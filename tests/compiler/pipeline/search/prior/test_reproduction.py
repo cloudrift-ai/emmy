@@ -35,6 +35,11 @@ TOLERANCE = 1.0
 #: Pools per node: enough for the tolerance to mean something, few enough that a schedule node — a draw per pool,
 #: seconds each — stays a few minutes on a CI runner, which is several times slower than a dev box.
 SLICE = 16
+#: The xdist groups a golden's nodes of one space run in. A worker that runs a node builds the golden's pools once and
+#: keeps them, which is most of a node's cost (on a CI runner about 20 minutes and 5 GB for the RTX 5090's placement
+#: pools, 11 s a node after that). Spread over every worker, those copies outgrew a runner's 30 GB and the kernel
+#: killed workers mid-suite; a few groups build them a few times.
+GROUPS = {"placement": 3, "schedule": 2}
 
 
 @functools.cache
@@ -113,7 +118,8 @@ KNOWN_MISSES: dict[tuple[str, str, int], str] = {
 
 def _marks(path: Path, space: str, k: int) -> tuple:
     reason = KNOWN_MISSES.get((path.name, space, k))
-    return golden_lane(path) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
+    group = pytest.mark.xdist_group(f"prior_gate_{path.stem}_{space}_{k % GROUPS[space]}")
+    return (*golden_lane(path), group) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
 
 
 def _parameters():
