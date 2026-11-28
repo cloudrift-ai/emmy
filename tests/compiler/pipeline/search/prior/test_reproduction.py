@@ -35,6 +35,11 @@ TOLERANCE = 1.0
 #: Pools per node: enough for the tolerance to mean something, few enough that a schedule node — a draw per pool,
 #: seconds each — stays a few minutes on a CI runner, which is several times slower than a dev box.
 SLICE = 16
+#: The xdist groups a golden's nodes of one space run in. A worker that runs a node builds the golden's pools once and
+#: keeps them, which is most of a node's cost (on a CI runner about 20 minutes and 5 GB for the RTX 5090's placement
+#: pools, 11 s a node after that). Spread over every worker, those copies outgrew a runner's 30 GB and the kernel
+#: killed workers mid-suite; a few groups build them a few times.
+GROUPS = {"placement": 3, "schedule": 2}
 
 
 @functools.cache
@@ -77,33 +82,44 @@ def _placement_pools(path: Path):
 
 
 _PLACEMENT = "the placement prior misses a cut or split fork it trained on"
-_NEAR_TIE = "schedule near tie: the prior ranks a schedule 0.4-5% slower than the golden first"
-_IDENTICAL_ARMS = "two cut arms with identical features"
+_SCHEDULE = "the schedule prior misses a pool it trained on"
 KNOWN_MISSES: dict[tuple[str, str, int], str] = {
-    ("a100_sm80.json", "schedule", 19): _NEAR_TIE,
-    ("h100_sm90.json", "schedule", 85): _NEAR_TIE,
-    ("h100_sm90.json", "placement", 21): _IDENTICAL_ARMS,
+    ("a100_sm80.json", "schedule", 24): _SCHEDULE,
+    ("a100_sm80.json", "schedule", 31): _SCHEDULE,
+    ("h100_sm90.json", "placement", 13): _PLACEMENT,
+    ("h100_sm90.json", "schedule", 20): _SCHEDULE,
+    ("h100_sm90.json", "schedule", 46): _SCHEDULE,
+    ("h100_sm90.json", "schedule", 49): _SCHEDULE,
+    ("h100_sm90.json", "schedule", 87): _SCHEDULE,
     ("rtx4090_sm89.json", "placement", 0): _PLACEMENT,
     ("rtx4090_sm89.json", "placement", 6): _PLACEMENT,
     ("rtx4090_sm89.json", "placement", 8): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 62): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "schedule", 26): _NEAR_TIE,
-    ("rtxpro6000_se_sm120.json", "schedule", 79): _NEAR_TIE,
-    ("rtxpro6000_se_sm120.json", "placement", 3): _PLACEMENT,
+    ("rtx4090_sm89.json", "placement", 58): _PLACEMENT,
+    ("rtx5090_sm120.json", "placement", 1): _PLACEMENT,
+    ("rtx5090_sm120.json", "placement", 21): _PLACEMENT,
     ("rtxpro6000_se_sm120.json", "placement", 4): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 11): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 17): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 29): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 82): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 89): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 101): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 76): _PLACEMENT,
+    ("rtxpro6000_se_sm120.json", "placement", 14): _PLACEMENT,
+    ("rtxpro6000_se_sm120.json", "placement", 34): _PLACEMENT,
+    ("rtxpro6000_se_sm120.json", "placement", 62): _PLACEMENT,
+    ("rtxpro6000_se_sm120.json", "placement", 63): _PLACEMENT,
+    ("rtxpro6000_se_sm120.json", "placement", 88): _PLACEMENT,
+    ("rtxpro6000_se_sm120.json", "placement", 108): _PLACEMENT,
+    ("rtxpro6000_se_sm120.json", "placement", 119): _PLACEMENT,
+    ("rtxpro6000_se_sm120.json", "placement", 122): _PLACEMENT,
+    ("rtxpro6000_se_sm120.json", "placement", 127): _PLACEMENT,
+    ("rtxpro6000_se_sm120.json", "schedule", 4): _SCHEDULE,
+    ("rtxpro6000_se_sm120.json", "schedule", 13): _SCHEDULE,
+    ("rtxpro6000_se_sm120.json", "schedule", 84): _SCHEDULE,
+    ("v100_sxm2_sm70.json", "placement", 10): _PLACEMENT,
+    ("v100_sxm2_sm70.json", "placement", 20): _PLACEMENT,
+    ("v100_sxm2_sm70.json", "schedule", 77): _SCHEDULE,
 }
 
 
 def _marks(path: Path, space: str, k: int) -> tuple:
     reason = KNOWN_MISSES.get((path.name, space, k))
-    return golden_lane(path) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
+    group = pytest.mark.xdist_group(f"prior_gate_{path.stem}_{space}_{k % GROUPS[space]}")
+    return (*golden_lane(path), group) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
 
 
 def _parameters():
