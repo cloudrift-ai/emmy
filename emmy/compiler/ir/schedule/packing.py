@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 
 from frozendict import frozendict
 
-from emmy.compiler.ir.expression import Expression, Var
+from emmy.compiler.ir.expression import BinaryExpression, CastExpression, Expression, Literal, Var
 from emmy.compiler.ir.stmt import Assign, Body, Load
 
 
@@ -98,7 +98,6 @@ def k_block_guard(expression, k_name: str) -> tuple[bool, set[int]]:
     ``B``. Any shape this walk does not prove declines the match; the operand then stays
     a generic computed B, never a wrong one.
     """
-    from emmy.compiler.ir.expression import BinaryExpression, CastExpression, Literal, Var  # noqa: PLC0415
 
     def multiple_of(e, b: int) -> bool:
         if isinstance(e, Literal):
@@ -148,6 +147,20 @@ def k_block_guard(expression, k_name: str) -> tuple[bool, set[int]]:
     return walk(expression)
 
 
+def _piece(index: Expression, k_name: str) -> list[tuple[str, int]]:
+    """``(coordinate, length)`` of the split piece an index ``length * coordinate + k`` walks; empty for any other
+    index."""
+    if not isinstance(index, BinaryExpression) or index.op != "+":
+        return []
+    starts = [e for e in (index.left, index.right) if e != Var(k_name)]
+    if len(starts) != 1 or not isinstance(starts[0], BinaryExpression) or starts[0].op != "*":
+        return []
+    match starts[0].left, starts[0].right:
+        case (Literal(value=int(length)), Var(name=name)) | (Var(name=name), Literal(value=int(length))):
+            return [(name, length)]
+    return []
+
+
 def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute: bool = False) -> PackedKBlockB | None:
     """Recognize the byte-slab k-block shape in a computed-B cone.
 
@@ -155,8 +168,10 @@ def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute:
     byte feeds an index copy and a pair-table gather reads it by data-dependent index. An fp8 byte,
     one element each (the block-scaled fp8 form): a stored fp8 load feeds its dtype's decode cast. Either way
     the final multiply combines the decoded value with a factor whose every ``k`` reference is
-    block-guarded (:func:`k_block_guard`). Everything else returns ``None``, and a k-invariant
-    factor in particular does too: that scale commutes out of the fold onto the epilogue instead.
+    block-guarded (:func:`k_block_guard`). A split's piece no longer than a block reads the scale by the
+    piece's own coordinate (``bits[n, length * piece + k]`` beside ``scale[piece]``): one block of the piece's
+    whole length. Everything else returns ``None``, and a factor that moves with neither ``k`` nor the piece
+    in particular does too: that scale commutes out of the fold onto the epilogue instead.
 
     The byte is normally a ``Load`` — a stored weight, or an activation whose codes a fan-out
     forced into memory. ``codes_may_compute`` also admits a packed pair whose quantize loop fusion
@@ -232,6 +247,10 @@ def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute:
             if naked:
                 return None
             blocks |= guards
+    if not blocks and bits is not None:
+        # The scale of a split's piece that lies inside one block reads the block's coordinate and not ``k``.
+        reads = {v for st in sides[factor] if isinstance(st, Load) for v in _idx_vars(st.index)}
+        blocks = {length for e in bits.index for coordinate, length in _piece(e, k_name) if coordinate in reads}
     if len(blocks) != 1:
         return None
     return PackedKBlockB(bits=bits, table=table, factor=factor, root=root.name, block=next(iter(blocks)), per_byte=per_byte, codes=codes)
