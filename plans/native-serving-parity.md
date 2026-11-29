@@ -711,9 +711,41 @@ What the session changes for the milestones:
     from the golden alone, and the recipe serves 1,024-row chunks. Strict pack against main's 64-row pack, same
     card: first token 1.84 -> 0.72 s at 256 tokens (bar 0.58), 52.9 -> 12.8 s at 7,680 (bar 4.4); TPOT 8.42 ->
     9.04 ms at 256 (bar 13.2), 7.86 -> 8.56 at 7,680. Card 23.0 -> 30.7 GiB of 31.8 at rest, host 19 GB. The
-    strict pack is slower than the non-strict one above (0.40 s, 7.31 s): ~0.7 s more per 1,024-row chunk, far
-    more than all its attention (~7 ms). Not profiled; first step of the next card run. Tokens: real text agrees
-    on 3 of 7 prompts' first words and parts after 0 to ~15 tokens on 4; not shown to be rounding.
+    strict pack is slower than the non-strict one above (0.40 s, 7.31 s). Tokens: real text agrees on 3 of 7 prompts'
+    first words and parts after 0 to ~15 tokens on 4.
+    *The slowdown is the host, 2026-11-29 (two RTX 5090s).* The strict pack of #1484's tree measured 0.417 / 7.21 s on
+    a one-node host (EPYC 9555) and 0.72 / 12.1 s on #1484's own host (two sockets, EPYC 9J14): the non-strict number
+    on one, #1484's on the other, with H2D copies of 57.0 and 56.8 GB/s. Both exports' expert rows are the same rows.
+    Every part of the chunk but the expert programs takes the same time on both. The copy rate does not measure an
+    in-place read of mapped host memory: a kernel reads it in order at 18.9 GB/s on the first host, 12.5 on the second
+    with the pages on the card's NUMA node, 10.4 with them on the other socket, where the server had put them. The
+    server started on the card's node (`taskset`) measured 0.62 / 10.3 s. One 1,024-row chunk under nsys, ms, and the
+    256-row chunk in brackets:
+
+    | | #1480 | one-node host | 9J14, card's node | 9J14, other socket |
+    | --- | --- | --- | --- | --- |
+    | expert programs | 676 (320) | 631 (308) | 980 (477) | 1,166 (561) |
+    | Gated DeltaNet | 90 (34) | 91 (34) | 89 (34) | 89 (34) |
+    | attention and rotary | 6 (6) | 8 (4) | 7 (4) | 7 (4) |
+    | routers | 7 (2) | 7 (2) | 7 (2) | 7 (2) |
+    | page copies | 6 (12) | 5 (16) | 5 (16) | 5 (16) |
+    | paging programs | 2 (2) | 2 (2) | 1 (1) | 1 (1) |
+    | the rest | 9 (3) | 9 (3) | 8 (3) | 8 (3) |
+    | the chunk | 802 (378) | 755 (365) | 1,105 (534) | 1,292 (617) |
+
+    The programs time 1.82 ms a layer on resident pages, 73 ms a chunk, so the in-place reads are 558, 907 and 1,093
+    ms of those chunks, and the rest of the chunk is ~197 ms everywhere, those 73 in it. Times the host's in-place
+    rate, the three agree within 8%. The experts read in place are at most 16 GB (128 a layer), 0.28 s at 57 GB/s:
+    copied in bulk and not overlapped, a chunk would be ~0.48 s, 3.6 s at 7,680. Not measured. The card at rest holds
+    30.7 GiB on both. Main at c19443d06 with the two rows re-recorded exports strictly, deploys 102 of 102 twins and
+    measures 0.424 / 7.27 s and TPOT 9.15 / 8.15 ms on the one-node host.
+    *Tokens.* Arithmetic order on near-ties, not a bug. The 1,024-row pack repeats its tokens on both hosts. At the
+    first token the packs part on, eager float32 separates the two tokens by 0.04, 0.04, 0.09 and 0.03 logits (prompts
+    of 300, 2,100, 7,232 and 7,424 tokens). Against eager float32 the packs' logits are off by 0.14-0.24 rms, eager
+    BF16's by 0.12-0.23, and the packs' from each other by 0.16-0.22; a pack picks eager float32's token on 22 to 24
+    of 24. At 2,100 tokens the packs' gaps are 1.0 apart; eager with the KV cache rounded to FP8, as native stores it,
+    moves by 0.6 there. TPOT does not differ either: the p90 step is 23.6 ms and 23.8 on #1484's card, and the rest is
+    the drafts accepted on different text.
 
 15. **Qwen3.6: the chunk's copies overlap its compute.** Prefill knows each layer's picks after its router, one
     layer ahead of the expert launches; a second stream listing the next layer's pages (the two-slot form the
@@ -721,7 +753,12 @@ What the session changes for the milestones:
     measurement had prefetch losing at decode on a link-bound box; a wide prefill chunk computes long enough per
     layer for the overlap to pay. Capture must keep the paging programs ordered against the launches they serve.
     Gate, no escape: at 14's kept width, the captured chunk <= 1.15x the larger of its copy term and its compute
-    term, the terms from 14's split. Needs 14.
+    term, the terms from 14's split. Needs 14. The terms, from 14's 2026-11-29 split of a 1,024-row chunk: compute is
+    ~197 ms (the expert programs on resident pages, 73, and the rest of the chunk, 124); the link term is today's
+    in-place reads, 558 ms on a one-node host and 907-1,093 on a two-socket one, and 0.28 s as bulk copies at H2D
+    57 GB/s (an estimate from ~16 GB, not a measurement). The page copies' own 5 ms are not the copy term. So the gain
+    is to copy a chunk's experts in bulk where the pager reads them in place; the overlap comes after. Measure on a
+    fixed host, and record its in-place rate beside H2D: the same pack differs 1.7x between hosts.
 
 16. **Gate: Qwen3.6 at the bar, or the fallback named.** The protocol re-run, all columns, one session; the
     DISCOVERY updated. If the first-token cells hold above the bar at the measured copy floor, the fallback goes
@@ -1048,6 +1085,16 @@ Perf ideas:
 
 Open items:
 
+- (2026-11-29) #1479 lost two FP8 rows of Qwen3.6's golden an `smem-async` schedule (read from the diff, not
+  bisected): a split piece one 128-element
+  scale block long now folds its scale index to a value per block, and the packed-weight reading wants a scale that
+  reads `k`. Main refused the strict export (`k_f172613cd1bc`, `k_6dc57f3d508e`); both rows were re-recorded on the
+  best schedule still offered, 1.55 -> 2.17 and 1.67 -> 2.10 us. Next: the reading takes a scale that is constant
+  over the piece as a block of its whole length. Until then a strict compile of every recipe golden is the check a
+  compiler change skips: `emmy golden check` stays current.
+- (2026-11-29) The native server should put its pinned pages on the card's NUMA node itself: on a two-socket host
+  they land where the loading thread runs, and the other socket costs 15% of a 7,680-token first token (12.1-12.6 ->
+  10.3 s). `taskset` on the card's node does it by hand.
 - (2026-11-27) Qwen3.6's long-window 1,024-row attention (131,072 cached tokens) is recorded uncut at 15.0 ms. Its
   greedy cut arm is no hang: neither piece has a row, so both take the plain scalar schedule, and the 16,384-block
   piece walks 131,072 positions per thread, far past the 2 s bench limit. The 7.9 ms "alone" time was taken while
