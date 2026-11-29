@@ -1876,9 +1876,9 @@ Rounds, as with DeepSeek. Each round starts from a profile and ends with a boot 
     The profile shows 1.2 to 2.2 ms per step of overlap, which the sum above cannot see. What it is worth was measured
     directly: two boots with it off (`VLLM_DISABLE_SHARED_EXPERTS_STREAM=1`) beside two with it on. Off, the step is
     9.63-9.66 ms against 9.60-9.61 at one request, 17.42-17.47 against 16.80-16.88 at four, 20.60-20.70 against
-    19.85-19.92 at eight (317 to 308 tok/s). So 0.05, 0.6 and 0.75 ms, a third of what the profile suggests: overlapped kernels
-    slow each other, and the stream costs events and a clone. Emmy's own shared expert is 1.05 ms per step (four
-    kernels, 22 us per layer) inside post8.
+    19.85-19.92 at eight (317 to 308 tok/s). So 0.05, 0.6 and 0.75 ms, a third of what the profile suggests: overlapped
+    kernels slow each other, and the stream costs events and a clone. Emmy's own shared expert is 1.05 ms per step
+    (four kernels, 22 us per layer) inside post8.
   - The 3,920-token step, GPU time by phase, profiled, rank 0, ms (the fork's eager row work between its router and
     its all-reduce counted with the experts):
 
@@ -1955,8 +1955,8 @@ Rounds, as with DeepSeek. Each round starts from a profile and ends with a boot 
     3. **The 4,096-row pre and post programs** (recorded rows, or compiler work for the pre4096 cone). At most 61 ms of
        the 3,920-token step (post4096 135 in 15 kernels, pre4096 77), and the fork's 151 includes the placement's work
        (round 4). Already tuned once (#1448; the phase fell by 54 ms, profiled). The #1479 residual is 4.3 ms of it.
-       Likely 15-25 ms, from kernels of 200-460 us. Risk: medium; the tuned set is already the best of 200 tries. Gate: pre4096
-       plus post4096 cold at least 0.4 ms per layer faster before any boot.
+       Likely 15-25 ms, from kernels of 200-460 us. Risk: medium; the tuned set is already the best of 200 tries. Gate:
+       pre4096 plus post4096 cold at least 0.4 ms per layer faster before any boot.
     4. **The prefill seams** (runner work; a twin for the norm). Three things the runner does around the programs of a
        wide step: copies into and out of every pre and post program (three of 80 MB and two to five of 20 MB per layer),
        the multiply and add that place the routed output on the streams, and the hosted Gated DeltaNet layers' output
