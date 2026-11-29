@@ -6,7 +6,7 @@
 //! stream the host adopted for the duration of a call.
 
 use crate::artifact::{
-    Artifact, Env, Layout, Paging, Placement, Program, Tma, dimensions, dtype_bytes,
+    Artifact, Env, Launch, Layout, Paging, Placement, Program, Tma, dimensions, dtype_bytes,
 };
 use anyhow::{Context, Result, bail, ensure};
 use cudarc::driver::{CudaContext, CudaEvent, CudaGraph, CudaStream, result, sys};
@@ -247,6 +247,60 @@ impl Function {
         Ok(loaded)
     }
 
+    /// Submit with parameter storage that remains stable until the driver call returns.
+    ///
+    /// # Safety
+    /// The stream and device pointers must be valid for this kernel's ABI and accesses.
+    /// Their owners must retain them through execution, including every captured graph replay.
+    unsafe fn launch(
+        &self,
+        grid: Dimensions,
+        block: Dimensions,
+        smem: u32,
+        stream: sys::CUstream,
+        params: &mut [Param],
+        dependent: bool,
+    ) -> Result<()> {
+        let mut raw: Vec<*mut c_void> = params
+            .iter_mut()
+            .map(|p| match p {
+                Param::Ptr(v) => v as *mut u64 as *mut c_void,
+                Param::Int(v) => v as *mut i32 as *mut c_void,
+            })
+            .collect();
+        let smem = smem.saturating_sub(self.static_smem);
+        unsafe {
+            if dependent {
+                let mut attribute: sys::CUlaunchAttribute = std::mem::zeroed();
+                attribute.id =
+                    sys::CUlaunchAttributeID::CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION;
+                attribute.value.programmaticStreamSerializationAllowed = 1;
+                let config = sys::CUlaunchConfig {
+                    gridDimX: grid.0,
+                    gridDimY: grid.1,
+                    gridDimZ: grid.2,
+                    blockDimX: block.0,
+                    blockDimY: block.1,
+                    blockDimZ: block.2,
+                    sharedMemBytes: smem,
+                    hStream: stream,
+                    attrs: &mut attribute,
+                    numAttrs: 1,
+                };
+                sys::cuLaunchKernelEx(
+                    &config,
+                    self.function,
+                    raw.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+                .result()?;
+            } else {
+                result::launch_kernel(self.function, grid, block, smem, stream, &mut raw)?;
+            }
+        }
+        Ok(())
+    }
+
     fn attribute(&self, attribute: sys::CUfunction_attribute) -> Result<i32> {
         Ok(unsafe { result::function::get_function_attribute(self.function, attribute) }?)
     }
@@ -415,6 +469,29 @@ type EnvKey = Vec<(String, i64)>;
 
 fn env_key(env: &Env) -> EnvKey {
     env.iter().map(|(k, v)| (k.clone(), *v)).collect()
+}
+
+type Dimensions = (u32, u32, u32);
+
+fn launch_dimensions(launch: &Launch, env: &Env) -> Result<(Dimensions, Dimensions)> {
+    let grid = dimensions(&launch.grid, env)?;
+    let block = dimensions(&launch.block, env)?;
+    ensure!(
+        u64::from(block.0) * u64::from(block.1) * u64::from(block.2) <= MAX_THREADS_PER_BLOCK
+            && block.0 <= MAX_BLOCK_DIMENSIONS.0
+            && block.1 <= MAX_BLOCK_DIMENSIONS.1
+            && block.2 <= MAX_BLOCK_DIMENSIONS.2,
+        "invalid CUDA block for {}",
+        launch.kernel
+    );
+    ensure!(
+        grid.0 <= MAX_GRID_DIMENSIONS.0
+            && grid.1 <= MAX_GRID_DIMENSIONS.1
+            && grid.2 <= MAX_GRID_DIMENSIONS.2,
+        "invalid CUDA grid for {}",
+        launch.kernel
+    );
+    Ok((grid, block))
 }
 
 enum Param {
@@ -1208,6 +1285,27 @@ impl Executor {
         Ok(descriptor)
     }
 
+    fn launch_params(&self, index: usize, env: &Env, key: &EnvKey) -> Result<Vec<Param>> {
+        let launch = &self.program.launches[index];
+        let descriptors = &self.descriptors[key];
+        let mut params: Vec<Param> =
+            Vec::with_capacity(launch.args.len() + launch.runtime_args.len() + 2);
+        for name in &launch.args {
+            if let Some(descriptor) = descriptors.get(&(index, name.clone())) {
+                params.push(Param::Ptr(descriptor.ptr));
+            } else {
+                params.push(Param::Ptr(self.address(name)?));
+            }
+        }
+        for name in &launch.runtime_args {
+            let value = *env
+                .get(name)
+                .with_context(|| format!("unbound runtime argument {name}"))?;
+            params.push(Param::Int(i32::try_from(value)?));
+        }
+        Ok(params)
+    }
+
     /// Launch `index` at `env`. `dependent` lets a kernel that waits on the grid ahead of it start
     /// while that grid drains: whole-program submission only, so a batch of one kernel timed on its
     /// own measures that kernel and not its overlap with itself.
@@ -1245,48 +1343,8 @@ impl Executor {
                 result::memset_d8_async(self.address(name)?, 0, placement.bytes.max(1), stream)?;
             }
         }
-        let descriptors = &self.descriptors[key];
-        let mut params: Vec<Param> =
-            Vec::with_capacity(launch.args.len() + launch.runtime_args.len() + 2);
-        for name in &launch.args {
-            if let Some(descriptor) = descriptors.get(&(index, name.clone())) {
-                params.push(Param::Ptr(descriptor.ptr));
-            } else {
-                params.push(Param::Ptr(self.address(name)?));
-            }
-        }
-        for name in &launch.runtime_args {
-            let value = *env
-                .get(name)
-                .with_context(|| format!("unbound runtime argument {name}"))?;
-            params.push(Param::Int(i32::try_from(value)?));
-        }
-        let mut raw: Vec<*mut c_void> = params
-            .iter_mut()
-            .map(|p| match p {
-                Param::Ptr(v) => v as *mut u64 as *mut c_void,
-                Param::Int(v) => v as *mut i32 as *mut c_void,
-            })
-            .collect();
-        let grid = dimensions(&launch.grid, env)?;
-        let block = dimensions(&launch.block, env)?;
-        ensure!(
-            u64::from(block.0) * u64::from(block.1) * u64::from(block.2) <= MAX_THREADS_PER_BLOCK
-                && block.0 <= MAX_BLOCK_DIMENSIONS.0
-                && block.1 <= MAX_BLOCK_DIMENSIONS.1
-                && block.2 <= MAX_BLOCK_DIMENSIONS.2,
-            "invalid CUDA block for {}",
-            launch.kernel
-        );
-        ensure!(
-            grid.0 <= MAX_GRID_DIMENSIONS.0
-                && grid.1 <= MAX_GRID_DIMENSIONS.1
-                && grid.2 <= MAX_GRID_DIMENSIONS.2,
-            "invalid CUDA grid for {}",
-            launch.kernel
-        );
-        let function = &self.functions[&launch.kernel];
-        let smem = launch.smem.saturating_sub(function.static_smem);
+        let mut params = self.launch_params(index, env, key)?;
+        let (grid, block) = launch_dimensions(launch, env)?;
         // A memset ahead of the kernel is not a grid it can wait on, so that launch stays serialized.
         let dependent = dependent
             && self.dependent_launch
@@ -1295,38 +1353,18 @@ impl Executor {
                 .kernels
                 .get(&launch.kernel)
                 .is_some_and(|k| k.dependent_launch);
-        // The compiler defines the ABI and access bounds. Every pointer resolved above stays
-        // alive and exclusively owned through completion.
+        // The compiler defines the ABI and access bounds. Every resolved device pointer stays
+        // alive and valid through completion, including when submission is captured in a graph.
         unsafe {
-            if dependent {
-                let mut attribute: sys::CUlaunchAttribute = std::mem::zeroed();
-                attribute.id =
-                    sys::CUlaunchAttributeID::CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION;
-                attribute.value.programmaticStreamSerializationAllowed = 1;
-                let config = sys::CUlaunchConfig {
-                    gridDimX: grid.0,
-                    gridDimY: grid.1,
-                    gridDimZ: grid.2,
-                    blockDimX: block.0,
-                    blockDimY: block.1,
-                    blockDimZ: block.2,
-                    sharedMemBytes: smem,
-                    hStream: stream,
-                    attrs: &mut attribute,
-                    numAttrs: 1,
-                };
-                sys::cuLaunchKernelEx(
-                    &config,
-                    function.function,
-                    raw.as_mut_ptr(),
-                    std::ptr::null_mut(),
-                )
-                .result()?;
-            } else {
-                result::launch_kernel(function.function, grid, block, smem, stream, &mut raw)?;
-            }
+            self.functions[&launch.kernel].launch(
+                grid,
+                block,
+                launch.smem,
+                stream,
+                &mut params,
+                dependent,
+            )
         }
-        Ok(())
     }
 
     fn submit(&mut self) -> Result<()> {

@@ -234,6 +234,11 @@ a per-launch window records a start and stop event around the batch and polls th
 Shared-memory requirements are resolved at load time: the cubin reserves its static storage, and each launch supplies
 the remaining dynamic bytes. The same rule applies below and above the default 48 KiB limit.
 
+The executor coordinates launch ranges, serial axes, output zeroing, and dependent-launch eligibility. Parameter
+resolution and dimension validation are separate from driver submission. The loaded function builds raw argument
+pointers from borrowed parameter storage for the driver call; device allocations remain valid through execution and
+every captured graph replay.
+
 A synchronous library call cannot enforce a hard deadline on a hung GPU operation. The process boundary supplies that
 contract. Callers needing fault isolation must use the supervised worker rather than wait indefinitely in-process.
 
