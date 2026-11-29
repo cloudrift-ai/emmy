@@ -6,7 +6,7 @@
 //! stream the host adopted for the duration of a call.
 
 use crate::artifact::{
-    Artifact, Env, Launch, Layout, Paging, Placement, Program, Tma, dimensions, dtype_bytes,
+    Artifact, Env, Layout, Paging, Placement, Program, Tma, dimensions, dtype_bytes,
 };
 use anyhow::{Context, Result, bail, ensure};
 use cudarc::driver::{CudaContext, CudaEvent, CudaGraph, CudaStream, result, sys};
@@ -254,8 +254,8 @@ impl Function {
     /// Their owners must retain them through execution, including every captured graph replay.
     unsafe fn launch(
         &self,
-        grid: Dimensions,
-        block: Dimensions,
+        grid: (u32, u32, u32),
+        block: (u32, u32, u32),
         smem: u32,
         stream: sys::CUstream,
         params: &mut [Param],
@@ -469,29 +469,6 @@ type EnvKey = Vec<(String, i64)>;
 
 fn env_key(env: &Env) -> EnvKey {
     env.iter().map(|(k, v)| (k.clone(), *v)).collect()
-}
-
-type Dimensions = (u32, u32, u32);
-
-fn launch_dimensions(launch: &Launch, env: &Env) -> Result<(Dimensions, Dimensions)> {
-    let grid = dimensions(&launch.grid, env)?;
-    let block = dimensions(&launch.block, env)?;
-    ensure!(
-        u64::from(block.0) * u64::from(block.1) * u64::from(block.2) <= MAX_THREADS_PER_BLOCK
-            && block.0 <= MAX_BLOCK_DIMENSIONS.0
-            && block.1 <= MAX_BLOCK_DIMENSIONS.1
-            && block.2 <= MAX_BLOCK_DIMENSIONS.2,
-        "invalid CUDA block for {}",
-        launch.kernel
-    );
-    ensure!(
-        grid.0 <= MAX_GRID_DIMENSIONS.0
-            && grid.1 <= MAX_GRID_DIMENSIONS.1
-            && grid.2 <= MAX_GRID_DIMENSIONS.2,
-        "invalid CUDA grid for {}",
-        launch.kernel
-    );
-    Ok((grid, block))
 }
 
 enum Param {
@@ -1285,27 +1262,6 @@ impl Executor {
         Ok(descriptor)
     }
 
-    fn launch_params(&self, index: usize, env: &Env, key: &EnvKey) -> Result<Vec<Param>> {
-        let launch = &self.program.launches[index];
-        let descriptors = &self.descriptors[key];
-        let mut params: Vec<Param> =
-            Vec::with_capacity(launch.args.len() + launch.runtime_args.len() + 2);
-        for name in &launch.args {
-            if let Some(descriptor) = descriptors.get(&(index, name.clone())) {
-                params.push(Param::Ptr(descriptor.ptr));
-            } else {
-                params.push(Param::Ptr(self.address(name)?));
-            }
-        }
-        for name in &launch.runtime_args {
-            let value = *env
-                .get(name)
-                .with_context(|| format!("unbound runtime argument {name}"))?;
-            params.push(Param::Int(i32::try_from(value)?));
-        }
-        Ok(params)
-    }
-
     /// Launch `index` at `env`. `dependent` lets a kernel that waits on the grid ahead of it start
     /// while that grid drains: whole-program submission only, so a batch of one kernel timed on its
     /// own measures that kernel and not its overlap with itself.
@@ -1338,13 +1294,46 @@ impl Executor {
         for name in &launch.zero_outputs {
             // memset, not a fill kernel: it records as a cheap node under graph capture, and
             // all-zero bytes are 0.0 in every buffer dtype.
-            let placement = self.placement(name)?;
-            unsafe {
-                result::memset_d8_async(self.address(name)?, 0, placement.bytes.max(1), stream)?;
+            let bytes = self.placement(name)?.bytes;
+            if bytes > 0 {
+                unsafe {
+                    result::memset_d8_async(self.address(name)?, 0, bytes, stream)?;
+                }
             }
         }
-        let mut params = self.launch_params(index, env, key)?;
-        let (grid, block) = launch_dimensions(launch, env)?;
+        let descriptors = &self.descriptors[key];
+        let mut params: Vec<Param> =
+            Vec::with_capacity(launch.args.len() + launch.runtime_args.len());
+        for name in &launch.args {
+            if let Some(descriptor) = descriptors.get(&(index, name.clone())) {
+                params.push(Param::Ptr(descriptor.ptr));
+            } else {
+                params.push(Param::Ptr(self.address(name)?));
+            }
+        }
+        for name in &launch.runtime_args {
+            let value = *env
+                .get(name)
+                .with_context(|| format!("unbound runtime argument {name}"))?;
+            params.push(Param::Int(i32::try_from(value)?));
+        }
+        let grid = dimensions(&launch.grid, env)?;
+        let block = dimensions(&launch.block, env)?;
+        ensure!(
+            u64::from(block.0) * u64::from(block.1) * u64::from(block.2) <= MAX_THREADS_PER_BLOCK
+                && block.0 <= MAX_BLOCK_DIMENSIONS.0
+                && block.1 <= MAX_BLOCK_DIMENSIONS.1
+                && block.2 <= MAX_BLOCK_DIMENSIONS.2,
+            "invalid CUDA block for {}",
+            launch.kernel
+        );
+        ensure!(
+            grid.0 <= MAX_GRID_DIMENSIONS.0
+                && grid.1 <= MAX_GRID_DIMENSIONS.1
+                && grid.2 <= MAX_GRID_DIMENSIONS.2,
+            "invalid CUDA grid for {}",
+            launch.kernel
+        );
         // A memset ahead of the kernel is not a grid it can wait on, so that launch stays serialized.
         let dependent = dependent
             && self.dependent_launch
