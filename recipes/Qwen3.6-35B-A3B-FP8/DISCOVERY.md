@@ -1,5 +1,25 @@
 # Qwen3.6-35B-A3B-FP8 discovery
 
+## The first token follows the host's in-place read rate (2026-11-29)
+
+Two RTX 5090s rented for about three hours. The strict 1,024-row pack of #1484's tree on two hosts; the same protocol
+as the section below.
+
+| | EPYC 9555, one NUMA node | EPYC 9J14, pages on the card's node | EPYC 9J14, pages on the other socket | bar |
+| --- | --- | --- | --- | --- |
+| first token, 256 tokens | 0.42 s | 0.62 s | 0.72 s | 0.58 s |
+| first token, 7,680 tokens | 7.21 s | 10.3 s | 12.1 s | 4.4 s |
+| TPOT, 256 / 7,680 tokens | 9.14 / 8.11 ms | 9.01 / 8.06 ms | 9.02 / 8.55 ms | 13.2 ms (256) |
+| 1,024-row chunk | 755 ms | 1,105 ms | 1,292 ms | |
+| in-place read, in order | 18.9 GB/s | 12.5 GB/s | 10.4 GB/s | |
+| pinned copy to the card | 57.0 GB/s | 56.8 GB/s | 56.8 GB/s | |
+
+Only the expert programs differ between the columns. They read the experts off the device in place over the link, and
+such a read is latency-bound. The 64-row pack on the 9J14 host took 1.84 s and 56.5 s. Real-text prompts of 300
+to 7,424 tokens part between the 64-row and 1,024-row packs on 4 of 7; at the first such token eager float32 separates
+the two by 0.03 to 0.09 logits, where each pack's logits and eager BF16's are 0.12 to 0.24 rms from eager float32, so
+the parting is arithmetic order on near-ties.
+
 ## Native prefill in 1,024-row chunks, strictly (2026-11-27)
 
 Milestone 14 of the native parity plan. One RTX 5090 rented for about four hours, on a host whose pinned-memory-to-card
@@ -22,11 +42,8 @@ of 256 tokens, 5 of 7,680. Medians:
 | TPOT, 7,680 tokens | 7.86 ms | 8.56 ms | |
 | card memory at rest | 23.0 GiB | 30.7 GiB | 31.8 GiB on the card |
 
-Host memory is 19 GB for both. The first-token bars are missed. A non-strict export of the same golden on another
-card (#1480) took 0.40 s and 7.31 s: the strict pack spends about 0.7 s more per 1,024-row chunk, far more than all its
-attention takes (about 7 ms). Its steps were not profiled. On random-token prompts the two packs' outputs part early,
-as before. On real text they agree on the first words of 3 of 7 prompts and part after 0 to about 15 tokens on 4;
-that this is rounding is not shown.
+Host memory is 19 GB for both. The first-token bars are missed. The next section names the host as the cause of the
+difference to #1480's numbers, and the token differences below as near-ties.
 
 ## The expert slots hold a verify step's picks (2026-11-25)
 

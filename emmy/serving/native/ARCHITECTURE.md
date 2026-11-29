@@ -155,7 +155,8 @@ both programs as they load (runtime `ARCHITECTURE.md`, "Cached generation"). The
 off the device, once, and the device holds the resident experts and the slots once; the trunk, the KV cache and the
 Gated DeltaNet state stay where they are. A prefill chunk lists more experts than the slots hold, and reads the misses
 past them in place over the link. That read is the cost of a wide chunk: a 1,024-row Qwen3.6 chunk reaches nearly
-every expert, and its expert programs take about 17 ms a layer on the RTX 5090, against 1.8 ms on resident pages.
+every expert, and its expert programs take 16 to 29 ms a layer on an RTX 5090, by the host and the NUMA node its pinned
+pages are on, against 1.8 ms on resident pages.
 A golden's traced program does not keep the paging, and a paged operand takes no TMA schedule, so a tune or record of
 a paged expert twin names its four inputs (`emmy run --golden ... --paged w_gate_up --paged w_down --paged
 w_gate_up_scale --paged w_down_scale`); rows timed without it are schedules the export never offers. The budget is fixed at preparation: a reused pack keeps the slots and resident experts
