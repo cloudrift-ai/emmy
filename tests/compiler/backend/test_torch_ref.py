@@ -633,6 +633,27 @@ def test_fp4_reference_rejects_nan():
         torch_ref._elementwise_callable("to_f4e2m1")([torch.tensor([float("nan")])])
 
 
+def test_fp4_reference_without_validation_encodes_nan_like_the_kernel():
+    # No assert: every midpoint comparison of a NaN is false, so it encodes to the zero code, signed by its sign bit,
+    # which is what the compiled encode (``emmy_to_f4e2m1``) returns.
+    nan = torch.tensor([float("nan")])
+    codes = torch_ref._elementwise_callable("to_f4e2m1", validate=False)([torch.cat([nan, -nan])])
+    torch.testing.assert_close(codes, torch.tensor([0, 8], dtype=torch.uint8), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("validate", [True, False])
+def test_build_callable_states_the_fp4_checks_only_when_validating(monkeypatch, validate):
+    asserts = []
+    monkeypatch.setattr(torch, "_assert_async", lambda *a, **k: asserts.append(a))
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("x", (4,), "f32"), node_id="x")
+    g.add_node(ElementwiseOp(op="to_f4e2m1"), ["x"], Tensor("codes", (4,), "i32"), node_id="codes")
+    g.inputs, g.outputs = ["x"], ["codes"]
+    fn, inputs = torch_ref.build_callable(g, {"x": torch.tensor([0.5, -1.0, 2.9, 7.0])}, validate=validate)
+    fn(*inputs)
+    assert bool(asserts) is validate
+
+
 def test_packed_fp4_table_lookup():
     from emmy.compiler.dtype import F4_VALUES, decode_f4x2
 

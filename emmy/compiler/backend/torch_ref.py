@@ -116,7 +116,7 @@ def is_runnable(graph: Graph) -> bool:
     return True
 
 
-def _build_elementwise_table() -> dict[str, Callable]:
+def _build_elementwise_table(validate: bool = True) -> dict[str, Callable]:
     import torch  # noqa: PLC0415
     import torch.nn.functional as F  # noqa: PLC0415
 
@@ -134,7 +134,8 @@ def _build_elementwise_table() -> dict[str, Callable]:
 
     def to_f4(a):
         x = a[0]
-        torch._assert_async(~torch.isnan(x).any(), "e2m1 cannot represent NaN")
+        if validate:
+            torch._assert_async(~torch.isnan(x).any(), "e2m1 cannot represent NaN")
         magnitude = x.abs()
         code = torch.zeros_like(x, dtype=torch.uint8)
         # Midpoints alternate between a lower even code and an upper even code.
@@ -148,7 +149,8 @@ def _build_elementwise_table() -> dict[str, Callable]:
         from emmy.compiler.dtype import F4_VALUES  # noqa: PLC0415
 
         codes = a[0].long()
-        torch._assert_async(((codes >= 0) & (codes < 16)).all(), "e2m1 codes must be in [0, 16)")
+        if validate:
+            torch._assert_async(((codes >= 0) & (codes < 16)).all(), "e2m1 codes must be in [0, 16)")
         return torch.tensor(F4_VALUES, dtype=torch.float32, device=codes.device)[codes]
 
     return {
@@ -206,14 +208,18 @@ def _build_elementwise_table() -> dict[str, Callable]:
 # per-name lookup happens at ``build_callable`` time, not inside the traced ``fn``,
 # so ``torch.compile`` doesn't re-trace per distinct elementwise op (the previous
 # in-trace ``if fn not in table`` was the dominant recompile trigger).
-_ELEMENTWISE_TABLE: dict[str, Callable] | None = None
+# One table per ``validate`` setting, built on first use.
+_ELEMENTWISE_TABLES: dict[bool, dict[str, Callable]] = {}
 
 
-def _elementwise_callable(fn: str) -> Callable:
-    global _ELEMENTWISE_TABLE
-    if _ELEMENTWISE_TABLE is None:
-        _ELEMENTWISE_TABLE = _build_elementwise_table()
-    op = _ELEMENTWISE_TABLE.get(fn)
+def _elementwise_callable(fn: str, validate: bool = True) -> Callable:
+    """The torch callable of elementwise ``fn``. ``validate`` keeps the input checks a reference states (an
+    e2m1 encode of a NaN, a decode of a code outside [0, 16)) as ``torch._assert_async``; without it the
+    callable computes the op alone, as a compiled kernel does."""
+    table = _ELEMENTWISE_TABLES.get(validate)
+    if table is None:
+        table = _ELEMENTWISE_TABLES[validate] = _build_elementwise_table(validate)
+    op = table.get(fn)
     if op is None:
         raise NotImplementedError(f"torch_ref: elementwise {fn!r} unmapped")
     return op
@@ -505,12 +511,20 @@ def _index_map(op, ins: list, sym_env: dict[str, int] | None = None, device=None
     return result
 
 
-def build_callable(graph: Graph, input_tensors: dict[str, torch.Tensor], *, compute_dtype=None) -> tuple[Callable, list]:
+def build_callable(
+    graph: Graph, input_tensors: dict[str, torch.Tensor], *, compute_dtype=None, validate: bool = True
+) -> tuple[Callable, list]:
     """Build a torch callable for ``graph`` plus its positional input list.
 
     ``compute_dtype`` (e.g. ``torch.float64``) evaluates every floating tensor of the graph in that dtype
     instead of its declared one: the high-precision evaluation a correctness check measures both the
     compiled program and the low-precision reference against.
+
+    ``validate=False`` leaves out the input checks the reference states (``to_f4e2m1`` asserting no NaN,
+    ``from_f4e2m1`` asserting codes in [0, 16)). A check is a global reduction plus a device assert that the
+    compiled program does not run, so a timed eager or ``torch.compile`` reference built with it does more work
+    than the kernel it is compared with: ``torch.compile`` cannot fuse the encode into its matmul epilogue and
+    runs it as a one-block reduction instead. The correctness reference keeps the checks (the default).
 
     The returned ``fn(*tensors)`` runs the frontend ops in topological order and
     returns a tensor for a single-output graph or a tuple following
@@ -564,7 +578,7 @@ def build_callable(graph: Graph, input_tensors: dict[str, torch.Tensor], *, comp
         if is_boundary(node.op):
             continue
         if type(node.op).__name__ == "ElementwiseOp":
-            op_callable = _elementwise_callable(node.op.op.name)
+            op_callable = _elementwise_callable(node.op.op.name, validate)
         elif type(node.op).__name__ == "RangeOp":
             op_callable = (
                 lambda n, d: (
