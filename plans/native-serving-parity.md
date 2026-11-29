@@ -737,6 +737,8 @@ What the session changes for the milestones:
     ms of those chunks, and the rest is ~265 ms everywhere with those 73. Times the host's in-place rate, the three
     agree within 8%. The experts read in place are at most 16 GB (128 a layer), 0.28 s at 57 GB/s: copied in bulk and
     not overlapped, a chunk would be ~0.54 s, 4.1 s at 7,680. Not measured. The card at rest holds 30.7 GiB on both.
+    Main at c19443d06 with the two rows re-recorded exports strictly, deploys 102 of 102 twins and measures 0.424 /
+    7.27 s and TPOT 9.15 / 8.15 ms on the one-node host.
     *Tokens.* Arithmetic order on near-ties, not a bug. The 1,024-row pack repeats its tokens on both hosts. At the
     first token the packs part on, eager float32 separates the two tokens by 0.04, 0.04, 0.09 and 0.03 logits (prompts
     of 300, 2,100, 7,232 and 7,424 tokens). Against eager float32 the packs' logits are off by 0.14-0.24 rms, eager

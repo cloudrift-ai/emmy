@@ -14,6 +14,9 @@ as the section below.
 | in-place read, in order | 18.9 GB/s | 12.5 GB/s | 10.4 GB/s | |
 | pinned copy to the card | 57.0 GB/s | 56.8 GB/s | 56.8 GB/s | |
 
+Main at c19443d06, with two rows re-recorded for #1479, exports strictly, passes the audit on 102 of 102 twins and
+measures 0.42 / 7.27 s on the one-node host. The first-token bars are met at 256 tokens there and missed at 7,680.
+
 Only the expert programs differ between the columns. They read the experts off the device in place over the link, and
 such a read is latency-bound. The 64-row pack on the 9J14 host took 1.84 s and 56.5 s. Real-text prompts of 300
 to 7,424 tokens part between the 64-row and 1,024-row packs on 4 of 7; at the first such token eager float32 separates
