@@ -716,10 +716,11 @@ What the session changes for the milestones:
     *The slowdown is the host, 2026-11-29 (two RTX 5090s).* The strict pack of #1484's tree measured 0.417 / 7.21 s on
     a one-node host (EPYC 9555) and 0.72 / 12.1 s on #1484's own host (two sockets, EPYC 9J14): the non-strict number
     on one, #1484's on the other, with H2D copies of 57.0 and 56.8 GB/s. Both exports' expert rows are the same rows.
-    Every part of the chunk but the expert programs takes the same time on both. The copy rate
-    does not measure an in-place read of mapped host memory: a kernel reads it in order at 18.9 GB/s on the first host, 12.5 on the second with the pages on the card's NUMA node, 10.4 with them on the other socket, where
-    the server had put them. The server started on the card's node (`taskset`) measured 0.62 / 10.3 s.
-    One 1,024-row chunk under nsys, ms, and the 256-row chunk in brackets:
+    Every part of the chunk but the expert programs takes the same time on both. The copy rate does not measure an
+    in-place read of mapped host memory: a kernel reads it in order at 18.9 GB/s on the first host, 12.5 on the second
+    with the pages on the card's NUMA node, 10.4 with them on the other socket, where the server had put them. The
+    server started on the card's node (`taskset`) measured 0.62 / 10.3 s. One 1,024-row chunk under nsys, ms, and the
+    256-row chunk in brackets:
 
     | | #1480 | one-node host | 9J14, card's node | 9J14, other socket |
     | --- | --- | --- | --- | --- |
@@ -733,11 +734,11 @@ What the session changes for the milestones:
     | the chunk | 802 (378) | 755 (365) | 1,105 (534) | 1,292 (617) |
 
     The programs time 1.82 ms a layer on resident pages, 73 ms a chunk, so the in-place reads are 558, 907 and 1,093
-    ms of those chunks, and the rest is ~265 ms everywhere with those 73. Times the host's in-place rate, the three
-    agree within 8%. The experts read in place are at most 16 GB (128 a layer), 0.28 s at 57 GB/s: copied in bulk and
-    not overlapped, a chunk would be ~0.54 s, 4.1 s at 7,680. Not measured. The card at rest holds 30.7 GiB on both.
-    Main at c19443d06 with the two rows re-recorded exports strictly, deploys 102 of 102 twins and measures 0.424 /
-    7.27 s and TPOT 9.15 / 8.15 ms on the one-node host.
+    ms of those chunks, and the rest of the chunk is ~197 ms everywhere, those 73 in it. Times the host's in-place
+    rate, the three agree within 8%. The experts read in place are at most 16 GB (128 a layer), 0.28 s at 57 GB/s:
+    copied in bulk and not overlapped, a chunk would be ~0.48 s, 3.6 s at 7,680. Not measured. The card at rest holds
+    30.7 GiB on both. Main at c19443d06 with the two rows re-recorded exports strictly, deploys 102 of 102 twins and
+    measures 0.424 / 7.27 s and TPOT 9.15 / 8.15 ms on the one-node host.
     *Tokens.* Arithmetic order on near-ties, not a bug. The 1,024-row pack repeats its tokens on both hosts. At the
     first token the packs part on, eager float32 separates the two tokens by 0.04, 0.04, 0.09 and 0.03 logits (prompts
     of 300, 2,100, 7,232 and 7,424 tokens). Against eager float32 the packs' logits are off by 0.14-0.24 rms, eager
@@ -753,7 +754,7 @@ What the session changes for the milestones:
     layer for the overlap to pay. Capture must keep the paging programs ordered against the launches they serve.
     Gate, no escape: at 14's kept width, the captured chunk <= 1.15x the larger of its copy term and its compute
     term, the terms from 14's split. Needs 14. The terms, from 14's 2026-11-29 split of a 1,024-row chunk: compute is
-    ~265 ms (the expert programs on resident pages, 73, and the rest of the chunk, ~190); the link term is today's
+    ~197 ms (the expert programs on resident pages, 73, and the rest of the chunk, 124); the link term is today's
     in-place reads, 558 ms on a one-node host and 907-1,093 on a two-socket one, and 0.28 s as bulk copies at H2D
     57 GB/s (an estimate from ~16 GB, not a measurement). The page copies' own 5 ms are not the copy term. So the gain
     is to copy a chunk's experts in bulk where the pager reads them in place; the overlap comes after. Measure on a
