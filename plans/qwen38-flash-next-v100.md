@@ -1989,10 +1989,10 @@ Rounds, as with DeepSeek. Each round starts from a profile and ends with a boot 
        token table read from the host, which ran 2.0 to 8.8 ms between boots of the same tree); the one-row dispatch
        (0.43 ms at one request); the short steps' host time (at most 0.04-0.05 s per first token); the hosted
        projections (0.3-0.5 ms per step, the same kernels running slower inside Emmy's step, no lever measured).
-  - Recommended: round 4, the prefill seams, first. It is not the largest bound, but its gain is the only one that
-    does not rest on a cold bench, it needs no compiler work, and it moves the first token at every length (3% at 4K)
-    and the prompt share at four and eight requests. Round 5 next, if the owner wants a decode gain, and round 1's gate
-    bench can run on a free card beside either, since it decides a round worth up to half of the first-token gap.
+  - Recommended: round 4, the prefill seams, first. It is not the largest bound, but its gain is kernels of the serving
+    profile that go away, with no cold bench in between, and it needs no compiler work. It moves the first token at
+    every length (3% at 4K) and the prompt share at four and eight requests. Round 5 next, if the owner wants a decode
+    gain. Round 1's gate bench can run on a free card beside either: it decides a round worth up to half of the gap.
   - Where this ranking could be wrong. Rounds 1, 2 and 5 rest on cold costs; the profile of rank 0 is one boot per side;
     the glue rows are split by position, not by the runner's own calls. The 32K drift is not placed.
 - Gate, the definition of done. Both sides run step 2's production configuration: the same checkpoint, layout,
