@@ -103,7 +103,7 @@ never written is dropped; a page nothing has written yet has nothing to copy in.
 so no launch reads an entry or a slot while it changes. **Placement is this fixed rule**: a page a launch reads is
 copied into a slot when the pool has one to give, read in place from host memory when it does not, and never computed
 where it lies. A kernel reads mapped host memory in order at 10 to 19 GB/s, by host and NUMA node, where a bulk copy
-moves 57 GB/s on all of them (RTX 5090): an in-place read is latency-bound and the copy rate says nothing about it.
+moves 57 GB/s on all of them (RTX 5090): the copy rate says nothing about the in-place one.
 
 **Writes into a page.** A program that writes rows into a buffer it also holds — the KV cache at the step's position,
 a recurrent state carried from one step to the next — spells its output as the input with those rows replaced (a

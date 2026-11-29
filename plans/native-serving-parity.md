@@ -716,9 +716,8 @@ What the session changes for the milestones:
     *The slowdown is the host, 2026-11-29 (two RTX 5090s).* The strict pack of #1484's tree measured 0.417 / 7.21 s on
     a one-node host (EPYC 9555) and 0.72 / 12.1 s on #1484's own host (two sockets, EPYC 9J14): the non-strict number
     on one, #1484's on the other, with H2D copies of 57.0 and 56.8 GB/s. Both exports' expert rows are the same rows.
-    Every part of the chunk but the expert programs takes the same time on both. An in-place read of mapped host
-    memory is latency-bound, and the copy rate does not measure it: a kernel reads it in order at 18.9 GB/s on the
-    first host, 12.5 on the second with the pages on the card's NUMA node, 10.4 with them on the other socket, where
+    Every part of the chunk but the expert programs takes the same time on both. The copy rate
+    does not measure an in-place read of mapped host memory: a kernel reads it in order at 18.9 GB/s on the first host, 12.5 on the second with the pages on the card's NUMA node, 10.4 with them on the other socket, where
     the server had put them. The server started on the card's node (`taskset`) measured 0.62 / 10.3 s.
     One 1,024-row chunk under nsys, ms, and the 256-row chunk in brackets:
 
@@ -1085,7 +1084,8 @@ Perf ideas:
 
 Open items:
 
-- (2026-11-29) #1479 lost two FP8 rows of Qwen3.6's golden an `smem-async` schedule: a split piece one 128-element
+- (2026-11-29) #1479 lost two FP8 rows of Qwen3.6's golden an `smem-async` schedule (read from the diff, not
+  bisected): a split piece one 128-element
   scale block long now folds its scale index to a value per block, and the packed-weight reading wants a scale that
   reads `k`. Main refused the strict export (`k_f172613cd1bc`, `k_6dc57f3d508e`); both rows were re-recorded on the
   best schedule still offered, 1.55 -> 2.17 and 1.67 -> 2.10 us. Next: the reading takes a scale that is constant

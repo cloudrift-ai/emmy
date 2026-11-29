@@ -17,8 +17,8 @@ as the section below.
 Main at c19443d06, with two rows re-recorded for #1479, exports strictly, passes the audit on 102 of 102 twins and
 measures 0.42 / 7.27 s on the one-node host. The first-token bars are met at 256 tokens there and missed at 7,680.
 
-Only the expert programs differ between the columns. They read the experts off the device in place over the link, and
-such a read is latency-bound. The 64-row pack on the 9J14 host took 1.84 s and 56.5 s. Real-text prompts of 300
+Only the expert programs differ between the columns. They read the experts off the device in place over the link, at a rate
+the pinned copy rate does not show. The 64-row pack on the 9J14 host took 1.84 s and 56.5 s. Real-text prompts of 300
 to 7,424 tokens part between the 64-row and 1,024-row packs on 4 of 7; at the first such token eager float32 separates
 the two by 0.03 to 0.09 logits, where each pack's logits and eager BF16's are 0.12 to 0.24 rms from eager float32, so
 the parting is arithmetic order on near-ties.
