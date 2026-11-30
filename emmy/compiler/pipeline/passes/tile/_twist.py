@@ -307,10 +307,13 @@ def rewrite_twisted(root, axes: tuple):
 def _two_pass(fold: Fold) -> Fold | None:
     """The two-pass form of one twisted ``fold``, exposing its states under their own names: the pivot's reduce and
     the dependent reduce reading its finished value, each channel folding its recipe's ``pattern``. ``None`` where the
-    stored injection does not hold every value the pattern reads (Welford's ``1/N``)."""
-    recipe = fold.twist.recipe
+    stored injection does not hold every value the pattern reads (Welford's ``1/N``), and for a split's finalize, which
+    merges finished states and names no channels."""
+    recipe, channels = fold.twist.recipe, fold.twist.channels
     names, results, inits = fold.exposes, fold.lift.results, fold.init
-    ops = tuple(ElementwiseImpl(recipe.base[0 if index == 0 else 1 + fold.twist.channels[index - 1]]) for index in range(len(names)))
+    if len(channels) != len(names) - 1:
+        return None
+    ops = tuple(ElementwiseImpl(recipe.base[index]) for index in (0, *(1 + channel for channel in channels)))
 
     def reduce(operands, lift, states: slice) -> Fold:
         return Fold(
@@ -324,7 +327,7 @@ def _two_pass(fold: Fold) -> Fold | None:
     pivot = reduce(fold.operands, fold.lift.replace(results=results[:1]), slice(1))
     body: list[Statement] = list(fold.lift.body)
     values: list[str] = []
-    for name, result, index in zip(names[1:], results[1:], fold.twist.channels, strict=True):
+    for name, result, index in zip(names[1:], results[1:], channels, strict=True):
         pattern, injection = recipe.channels[index].pattern, recipe.channels[index].injection
         if pattern is None:
             return None
