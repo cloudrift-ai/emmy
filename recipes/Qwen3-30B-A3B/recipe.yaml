@@ -1,0 +1,13 @@
+tags:
+  - onboarding
+  - untested
+
+model:
+  huggingface: "Qwen/Qwen3-30B-A3B"
+  rationale: "Hybrid-thinking mid-size A3B MoE, the base of the Instruct-2507 and Coder lines; requested manually."
+  heat: 0
+  task: generate
+
+matrices:
+  - deploy.gpu: "NVIDIA RTX PRO 6000 Blackwell Workstation Edition"
+    deploy.gpu_count: 1
