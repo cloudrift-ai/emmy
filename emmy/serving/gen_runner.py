@@ -196,7 +196,7 @@ class _Program:
             return [outs.get(n) if o is None else o.copy_(outs[n]) for o, n in zip(out, self.output_names, strict=True)]
         return [None if n not in outs else outs[n].clone() if clone else outs[n] for n in self.output_names]
 
-    def run_device_sym(self, arrays):
+    def run_device_sym(self, arrays, *, clone=True):
         """Device-resident twin of :meth:`run` for the SYMBOLIC (prefill) programs at any width
         ``T`` up to the build capacity: size the launch grids to ``T`` (``set_sym_values`` — no
         re-allocation, the buffers stay at capacity), upload the ``T`` real rows into the buffer
@@ -215,7 +215,8 @@ class _Program:
         instance. ``set_sym_values`` stays capture-safe because vLLM's uncaptured per-size warmup
         has already populated this sym key's TMA descriptor overlay — the descriptor H2D never
         lands inside the capture window. The uncaptured path keeps the clone: there the buffers
-        may be rewritten before the caller consumes the view."""
+        may be rewritten before the caller consumes the view. ``clone=False`` drops it there too, for
+        a caller that consumes the views on the stream before anything rewrites them."""
         import torch
 
         from emmy.compiler.backend.gpu_lock import gpu_lock
@@ -227,9 +228,8 @@ class _Program:
             self.program.upload_prefix_device(feed)
             self.program.run_once()
             outs = self.program.output_prefix_device({"num_tokens": t})
-            if torch.cuda.is_current_stream_capturing():
-                return [outs[n] for n in self.output_names]
-            return [outs[n].clone() for n in self.output_names]
+            clone = clone and not torch.cuda.is_current_stream_capturing()
+            return [outs[n].clone() if clone else outs[n] for n in self.output_names]
 
 
 def combine_routed_experts(xn, gated, run_experts, *, num_experts, accumulate_float32=False):
@@ -2393,12 +2393,46 @@ class EmmyGenRunner:
                     lends.append((post, post.output_names[0], dst))
                 if output_gates[j]:
                     post.program.alias_buffer(post.input_names[2], pre.program.buffer_view(pre.output_names[3]))
+        # A hyper-connection model's wider tiers alternate the same way, for its layer output is placed into the next
+        # layer's input (``seam_input``). Their two buffers are the arena's hidden and residual backings, whose bytes
+        # these programs hold already; a step runs one of these tiers, so they share them.
+        wide_tiers = {}
+        if carrier != hidden and max_tokens is not None:
+            if not static_only:
+                wide_tiers["sym"] = per_layer(pre_programs), per_layer(post_programs)
+            if use_prefill:
+                wide_tiers["chunk"] = per_layer(pre_prefill), per_layer(post_prefill)
         if lends:
             views = [program.program.buffer_view(name) for program, name, _ in lends]
             hidden_rows = [torch.empty(max(v.numel() for v in views), dtype=views[0].dtype, device=views[0].device) for _ in range(2)]
             for (program, name, k), view in zip(lends, views, strict=True):
                 if view.dtype == hidden_rows[k].dtype:
                     program.program.alias_buffer(name, hidden_rows[k][: view.numel()])
+        if wide_tiers:
+            wide = [
+                (program.program, name, (j + k) % 2)
+                for pres, posts in wide_tiers.values()
+                for j, (pre, post) in enumerate(zip(pres, posts, strict=True))
+                for program, name, k in (
+                    [(pre, pre.input_names[0], 0), (post, post.input_names[1], 0)]
+                    + [(post, post.output_names[0], 1)] * (len(post.output_names) == 1)
+                )
+            ]
+            pres, posts = next(iter(wide_tiers.values()))
+            rows = [pres[0].program.buffer_view(pres[0].input_names[0]), posts[0].program.buffer_view(posts[0].input_names[1])]
+            for program, name, k in wide:
+                view = program.buffer_view(name)
+                if view.dtype == rows[k].dtype and view.numel() <= rows[k].numel():
+                    program.alias_buffer(name, rows[k].flatten()[: view.numel()])
+        # Each tier's first pre and post input at its whole capacity, for ``seam_input`` to hand out: the symbolic
+        # programs' own views shrink to the width last run.
+        seam_inputs = {
+            (tier, site, j): program.program.buffer_view(program.input_names[0]).flatten()
+            for tier, sites in {"decode": (decode_pre, decode_post), **wide_tiers}.items()
+            for site, programs in zip(("pre", "post"), sites, strict=True)
+            for j, program in enumerate(programs)
+            if program is not None
+        }
 
         if plan_cache.hits or plan_cache.misses:
             logger.info(
@@ -2458,6 +2492,7 @@ class EmmyGenRunner:
         # pipeline transport on it, so it must not be re-derived from the config there.
         runner._carrier_size = carrier
         runner._hc_mult = carrier // hidden
+        runner._seam_inputs = seam_inputs
         runner._expert_slices = expert_slices
         runner._lora_rank = lora_rank
         del embed_weight  # the runner holds the table; ``_ensure_device`` may move it off the host
@@ -3019,12 +3054,13 @@ class EmmyGenRunner:
             raise ValueError("LoRA program inputs must match the runner's LoRA configuration")
         ins = [hidden, *lora] if lora else [hidden]
         t = hidden.shape[0]
+        views = [None] if self.hc_mult > 1 else None  # the sublayer reads the one output before any program rewrites it
         if t == 1 and self._pre_m1 is not None:
-            return tuple(self._pre_m1[layer].run_device(ins))
+            return tuple(self._pre_m1[layer].run_device(ins, out=views))
         if self._pre_decode is not None and t <= self._decode_bucket:
-            return tuple(self._pre_decode[layer].run_device(ins))
+            return tuple(self._pre_decode[layer].run_device(ins, out=views))
         if self._pre_prefill is not None and self._pads_into_chunk(t, lora):
-            return tuple(self._pre_prefill[layer].run_device(ins))
+            return tuple(self._pre_prefill[layer].run_device(ins, out=views))
         if lora and self._pre_prefill is not None and t > self._prefill_bucket:
             import torch  # noqa: PLC0415
 
@@ -3056,18 +3092,32 @@ class EmmyGenRunner:
         self._warn_symbolic_decode(t)
         if not self._pre:
             raise RuntimeError(f"token width {t} exceeds static-only capacity {self.prefill_capacity}")
-        return tuple(self._pre[layer].run_device_sym(ins))
+        return tuple(self._pre[layer].run_device_sym(ins, clone=views is None))
 
-    def decode_input(self, site, layer, like):
-        """The first input buffer of ``layer``'s ``site`` (``"pre"`` or ``"post"``) decode twin as a ``[T, W]`` view
-        when a step shaped like ``like`` fits that twin, else ``None``. A tensor written there is the program's input
+    def _tier(self, rows):
+        """Which program tier runs pre and post on ``rows`` rows: ``"m1"``, ``"decode"``, ``"chunk"`` or ``"sym"``, or
+        ``None`` for a step that splits over several programs or that no tier covers."""
+        lora = getattr(self, "_lora_rank", None) is not None
+        if rows == 1 and self._post_m1 is not None:
+            return "m1"
+        if self._post_decode is not None and rows <= self._decode_bucket:
+            return "decode"
+        if self._post_prefill is not None and self._pads_into_chunk(rows, lora):
+            return "chunk"
+        if lora and self._post_prefill is not None and rows > self._prefill_bucket:
+            return None  # multiple chunk programs have no single attention-output backing
+        if not lora and 0 < rows - self._prefill_bucket <= self.rider_width:
+            return None  # rider split: two programs, no single contiguous attn_out backing
+        return "sym" if self._prefill_capacity and rows <= self._prefill_capacity else None
+
+    def seam_input(self, site, layer, like):
+        """The first input buffer of ``layer``'s ``site`` (``"pre"`` or ``"post"``) program as a ``[T, W]`` view when one
+        program runs a step shaped like ``like``, else ``None``. A tensor written there is the program's input
         already, so its upload copies nothing."""
-        programs = self._pre_decode if site == "pre" else self._post_decode
-        if programs is None or layer >= len(programs) or programs[layer] is None or like.shape[0] > self._decode_bucket:
+        flat = self._seam_inputs.get((self._tier(like.shape[0]), site, layer))
+        if flat is None or flat.dtype != like.dtype or flat.numel() < like.numel():
             return None
-        p = programs[layer]
-        view = p.program.buffer_view(p.input_names[0])[: like.shape[0]]
-        return view if view.shape == like.shape and view.dtype == like.dtype else None
+        return flat[: like.numel()].view(like.shape)
 
     def forward_layer_post_device(self, layer, attn_out, residual, gate=None, token_ids=None, lora=None):
         """Device twin of :meth:`forward_layer_post`: ``(attn_out, residual[, gate])`` CUDA → ``[T,H]``
@@ -3096,8 +3146,8 @@ class EmmyGenRunner:
             # layer's pre uploads the carrier at the residual dtype.
             mixed = mixed.to(self.residual_dtype)
             xn = xn.to(self._activation_dtype)
-            # Placed straight into the next layer's decode input, which is also that layer's post residual.
-            out = self.decode_input("pre", layer + 1, mixed)
+            # Placed straight into the next layer's input, which is also that layer's post residual.
+            out = self.seam_input("pre", layer + 1, mixed)
             return place_routed_streams(mixed, self._moe_routed(moe, xn, token_ids, *shared), mix, out=out)
         if len(outs) == 3:
             h, xn, shared = outs
@@ -3128,6 +3178,18 @@ class EmmyGenRunner:
             routed = reduce_routed(routed)
         return routed
 
+    def _post_views(self, layer):
+        """The ``out`` of a hyper-connection MoE layer's post run that hands back views: the routed experts and the
+        placement that closes the layer read the outputs before another post run. ``None``, for copies, when an
+        expert program copies its rows through the arena the outputs live in instead of running on lent memory."""
+        if self.hc_mult == 1 or self._moe is None or (moe := self._moe[layer]) is None:
+            return None
+        tiers = self._expert_tiers[moe["group"]]
+        programs = [tiers[tier] for tier in ("sym", "bucket", "one", "m256") if tiers[tier] is not None]
+        if not all(self._expert_swap_safe[id(p)] for p in programs):
+            return None
+        return [None] * len((self._post or self._post_decode)[layer].output_names)
+
     def _route_post_device(self, layer, attn_out, residual, gate=None, *, lora=None):
         """Tier-route one post program launch; returns the full output list (1 output for a
         dense layer's post, 2 — ``h, xn`` — for an ordinary MoE post, or 3 — ``h, xn,
@@ -3138,12 +3200,13 @@ class EmmyGenRunner:
         if bool(lora) != (getattr(self, "_lora_rank", None) is not None):
             raise ValueError("LoRA program inputs must match the runner's LoRA configuration")
         ins = [attn_out, residual, *lora] if lora else ([attn_out, residual] if gate is None else [attn_out, residual, gate])
+        views = self._post_views(layer)
         if t == 1 and self._post_m1 is not None:
-            return self._post_m1[layer].run_device(ins)
+            return self._post_m1[layer].run_device(ins, out=views)
         if self._post_decode is not None and t <= self._decode_bucket:
-            return self._post_decode[layer].run_device(ins)
+            return self._post_decode[layer].run_device(ins, out=views)
         if self._post_prefill is not None and self._pads_into_chunk(t, lora):
-            return self._post_prefill[layer].run_device(ins)
+            return self._post_prefill[layer].run_device(ins, out=views)
         if lora and self._post_prefill is not None and t > self._prefill_bucket:
             output = torch.empty_like(residual)
             decode = self._post_decode[layer] if self._post_decode is not None else None
@@ -3185,7 +3248,7 @@ class EmmyGenRunner:
             return dests
         if not self._post:
             raise RuntimeError(f"token width {t} exceeds static-only capacity {self.prefill_capacity}")
-        return self._post[layer].run_device_sym(ins)
+        return self._post[layer].run_device_sym(ins, clone=views is None)
 
     def _route(self, moe, xn, token_ids):
         """One HF router call. A hash router selects experts by the step's TOKEN IDS (its frozen
@@ -3526,20 +3589,10 @@ class EmmyGenRunner:
         correct (the upload simply copies) but silently loses the skip. The view is CACHED per
         ``(layer, tier)`` and minted on an uncaptured (warmup) step; an uncached entry asked for
         mid-capture returns ``None`` (the caller falls back to the ordinary copy path)."""
-        if rows == 1 and self._post_m1 is not None:
-            handle, tier = self._post_m1[layer], "m1"
-        elif self._post_decode is not None and rows <= self._decode_bucket:
-            handle, tier = self._post_decode[layer], "decode"
-        elif self._post_prefill is not None and self._pads_into_chunk(rows, getattr(self, "_lora_rank", None) is not None):
-            handle, tier = self._post_prefill[layer], "chunk"
-        elif getattr(self, "_lora_rank", None) is not None and self._post_prefill is not None and rows > self._prefill_bucket:
-            return None  # multiple chunk programs have no single attention-output backing
-        elif getattr(self, "_lora_rank", None) is None and 0 < rows - self._prefill_bucket <= self.rider_width:
-            return None  # rider split: two programs, no single contiguous attn_out backing
-        elif self._prefill_capacity and rows <= self._prefill_capacity:
-            handle, tier = self._post[layer], "sym"
-        else:
+        tier = self._tier(rows)
+        if tier is None:
             return None
+        handle = {"m1": self._post_m1, "decode": self._post_decode, "chunk": self._post_prefill, "sym": self._post}[tier][layer]
         if handle is None:
             return None
         views = getattr(self, "_post_attn_views", None)

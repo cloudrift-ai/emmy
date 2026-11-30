@@ -1340,8 +1340,10 @@ def place_routed_streams(mixed, routed, mix, out=None):
     upload copies nothing."""
     import torch
 
-    t = routed.shape[0]
-    return torch.add(mixed, (mix.unsqueeze(-1) * routed.unsqueeze(-2)).reshape(t, -1), out=out)
+    streams = (routed.shape[0], mix.shape[1], routed.shape[1])
+    placed = None if out is None else out.view(streams)
+    placed = torch.addcmul(mixed.view(streams), mix.unsqueeze(-1), routed.unsqueeze(-2), out=placed)
+    return placed.view(mixed.shape) if out is None else out
 
 
 def _build_hyper_connection_split(block):

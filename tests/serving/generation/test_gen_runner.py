@@ -597,7 +597,7 @@ def test_lora_prefill_just_below_static_bucket_uses_static_programs():
         def __init__(self):
             self.inputs = []
 
-        def run_device(self, inputs):
+        def run_device(self, inputs, out=None):
             self.inputs.append(inputs)
             return [inputs[0]]
 
@@ -637,11 +637,11 @@ def test_a_step_above_the_decode_bucket_pads_into_a_narrow_or_nearly_full_chunk_
         def __init__(self):
             self.calls = []
 
-        def run_device(self, inputs):
+        def run_device(self, inputs, out=None):
             self.calls.append("static")
             return [inputs[0]]
 
-        def run_device_sym(self, inputs):
+        def run_device_sym(self, inputs, clone=True):
             self.calls.append("symbolic")
             return [inputs[0]]
 
