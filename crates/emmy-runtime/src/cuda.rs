@@ -1444,20 +1444,24 @@ impl Executor {
         );
         let key = self.ensure_descriptors()?;
         let env = self.env.clone();
-        let (staging, stream) = (self.staging.clone(), self.stream());
-        if let Some(staging) = &staging {
-            staging.start(stream)?;
-        }
-        for index in 0..self.program.launches.len() {
-            if let Some(staging) = &staging {
+        let Some(staging) = self.staging.clone() else {
+            return (0..self.program.launches.len())
+                .try_for_each(|index| self.launch(index, &env, &key, 0, true));
+        };
+        let stream = self.stream();
+        let submitted = staging.start(stream).and_then(|()| {
+            (0..self.program.launches.len()).try_for_each(|index| {
                 staging.before(index, stream)?;
-            }
-            self.launch(index, &env, &key, 0, true)?;
-            if let Some(staging) = &staging {
-                staging.after(index, stream)?;
-            }
+                self.launch(index, &env, &key, 0, true)?;
+                staging.after(index, stream)
+            })
+        });
+        if submitted.is_err() {
+            // The launches that would wait for the copies already queued never run, so nothing else
+            // drains them before their memory is freed or copied into again.
+            let _ = staging.stream.synchronize();
         }
-        Ok(())
+        submitted
     }
 
     /// Copy `stages`, in launch order, whenever the program runs; the host binds the page tables

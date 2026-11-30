@@ -153,8 +153,8 @@ reads each file's resident pages straight onto the device and the rest straight 
 declares both to the pager with the page count, page size, slots and resident count, and lends the pager's tables to
 both programs as they load (runtime `ARCHITECTURE.md`, "Cached generation"). The host therefore holds only the experts
 off the device, once, and the device holds the resident experts and the slots once; the trunk, the KV cache and the
-Gated DeltaNet state stay where they are. A narrow prefill chunk may list more
-experts than the slots hold, and reads the misses past them in place over the link.
+Gated DeltaNet state stay where they are. A narrow prefill chunk may list
+more experts than the slots hold, and reads the misses past them in place over the link.
 
 **A grouped chunk stages its experts.** It reaches nearly every expert, so its programs declare no slots for the
 expert inputs and run no paging program. The runtime copies every expert of a layer off the device, whole, ahead of
