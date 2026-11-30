@@ -424,6 +424,23 @@ def test_packed_kblock_b_declines_mixed_guarded_and_naked_k():
     assert match_packed_kblock_b(list(body.backward_cone(["v4"]).members), "a2", _packed_inputs()) is None
 
 
+def test_packed_kblock_b_declines_a_packed_pair_that_steps_a_byte_per_k():
+    # The piece reading is an fp8 byte's, one element each; a packed pair's byte holds two.
+    from emmy.compiler.ir.schedule.packing import match_packed_kblock_b
+
+    body = parse_body(
+        """
+        in1 = load w_scale_bits[a1, piece]
+        v0 = from_f8e4m3(in1)
+        in2 = load w_bits[a1, 16 * piece + a2]
+        v2 = copy(in2)
+        in3 = load w_f4_pairs[(int)v2, a2 % 2]
+        v4 = multiply(in3, v0)
+        """
+    )
+    assert match_packed_kblock_b(list(body), "a2", _packed_inputs()) is None
+
+
 def test_packed_kblock_b_declines_squared_gather():
     # multiply(in3, in3): the gathered value on both args leaves no factor — None, not
     # an exception.

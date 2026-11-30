@@ -167,8 +167,8 @@ def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute:
     Two decodes read the same way. A packed pair (the NVFP4 speller's lowered form): the packed
     byte feeds an index copy and a pair-table gather reads it by data-dependent index. An fp8 byte,
     one element each (the block-scaled fp8 form): a stored fp8 load feeds its dtype's decode cast. Either way
-    the final multiply combines the decoded value with a factor whose every ``k`` reference is
-    block-guarded (:func:`k_block_guard`). A split's piece no longer than a block reads the scale by the
+    the final multiply combines the decoded value with a factor whose every ``k`` reference is a
+    block-guarded index (:func:`k_block_guard`). An fp8 split piece no longer than a block reads the scale by the
     piece's own coordinate (``bits[n, length * piece + k]`` beside ``scale[piece]``): one block of the piece's
     whole length. Everything else returns ``None``, and a factor that moves with neither ``k`` nor the piece
     in particular does too: that scale commutes out of the fold onto the epilogue instead.
@@ -239,6 +239,8 @@ def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute:
     if len(factors) != 1:
         return None  # multiply(x, x): the gathered value on both operands leaves no factor
     factor = factors[0]
+    if any(k_name in e.free_vars() for e in (factor, *(st.value for st in sides[factor] if isinstance(st, Assign)))):
+        return None
     blocks: set[int] = set()
     for st in sides[factor]:
         expressions = st.index if isinstance(st, Load) else ()
@@ -247,7 +249,7 @@ def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute:
             if naked:
                 return None
             blocks |= guards
-    if not blocks and bits is not None:
+    if not blocks and per_byte == 1:
         # The scale of a split's piece that lies inside one block reads the block's coordinate and not ``k``.
         reads = {v for st in sides[factor] if isinstance(st, Load) for v in _idx_vars(st.index)}
         blocks = {length for e in bits.index for coordinate, length in _piece(e, k_name) if coordinate in reads}

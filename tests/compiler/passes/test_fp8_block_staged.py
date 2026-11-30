@@ -95,6 +95,25 @@ def test_an_fp8_weight_reads_as_one_value_bytes_only_under_a_k_block_scale(scale
         assert (read.per_byte, read.block, read.bits.input, str(read.factor)) == (1, block, "w_bits", "in0")
 
 
+@pytest.mark.parametrize(("scale_index", "position"), [("n, k / 128", "k"), ("n, piece", "128 * piece + k")])
+@pytest.mark.parametrize("factor", ["k", "in0"])
+def test_a_factor_that_computes_with_k_is_no_block_scale(scale_index, position, factor):
+    """The scale slab holds the factor once per block, so ``k`` in its arithmetic declines as ``k`` in an index does."""
+    cone = list(
+        parse_body(
+            f"""
+            in0 = load w_scale[{scale_index}]
+            in1 = load w_bits[n, {position}]
+            v0 = from_f8e4m3(in1)
+            v1 = multiply(in0, {factor})
+            v2 = multiply(v1, v0)
+            """
+        )
+    )
+    inputs = {"w_bits": Tensor("w_bits", (256, 256), F8E4M3), "w_scale": Tensor("w_scale", (256, 2), F32)}
+    assert (match_packed_kblock_b(cone, "k", inputs) is None) == (factor == "k")
+
+
 def test_the_cut_linear_lowers_to_the_fp8_byte_slab(tmp_path):
     """Under a copy stage the weight stages as raw e4m3 bytes in padded rows beside an f32 scale
     slab, and one drain reads both; no 16-bit weight tile and no packed-pair table appear."""
