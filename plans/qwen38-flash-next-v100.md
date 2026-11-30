@@ -11,19 +11,18 @@ Emmy serving the model correctly, step 5 closes the speed gap, and step 6 releas
 Written 2026-10-13, revised the same day after a review and after the owner fixed the goal. Each result is written
 under its step. Numbers marked "upstream" are 1Cat-vLLM's own reports.
 
-**Where it stands (2026-11-21).** Steps 1 to 4 are done; step 5's done gate is not met. Step 4's gate (2026-11-02):
+**Where it stands (2026-11-29).** Steps 1 to 4 are done; step 5's done gate is not met. Step 4's gate (2026-11-02):
 two boots give the same text and the accuracy sets pass, but the correctness limits are not met, and the fork does
 not meet them against itself either. Since the done gate's first run (2026-11-03), step 5 brought Emmy under the
 3 GiB per card margin, sliced the shared expert across ranks, split pre8's down rows across blocks, measured where
 the first-token and eight-request gaps sit (2026-11-07), ran the eight requests' routed experts in one launch (15%
 more output), and found the host time of a decode step equal on both sides. On 2026-11-11 the owner turned async
 scheduling on, on both sides, and on 2026-11-12 a prefill step's wider experts began running 32 per launch, the
-rest on 2026-11-14. Against the async fork, Emmy is now 1.41x slower to the first token at 1K and 1.44-1.51x at
-4K to 32K (2026-11-19), 1.58x slower per token at one request, and gives 0.87x the fork's output at two requests,
-0.79x at four and 0.78x at eight (2026-11-21). Async doubles the first token at the full context on both sides; the
-owner keeps the 2.5 GiB key/value pool, so that is a known limit (step 5). Of the 2026-11-19 ranking, round 1
-stopped at its gate, round 2 shipped and round 3 shipped short of its gate (2026-11-21); rounds 4 and 5 and the
-compiler items round 3 left are for the owner to pick. The minimums in step 2 and Qwen's license are still open with
+rest on 2026-11-14. Measured again on 2026-11-29, four boots a side against the async fork, Emmy is 1.58x slower per
+token at one request, gives 0.86x the fork's output at two requests and 0.78x at four and eight, and is 1.41x slower
+to the first token at 1K and 1.45-1.52x at 4K to 32K. Async doubles the first token at the full context on both sides;
+the owner keeps the 2.5 GiB key/value pool, so that is a known limit (step 5). The 2026-11-19 ranking is used up;
+2026-11-29's is the one for the owner to pick from. The minimums in step 2 and Qwen's license are still open with
 the owner, who plans as if the license were granted.
 
 ## What we know
@@ -1804,6 +1803,198 @@ Rounds, as with DeepSeek. Each round starts from a profile and ends with a boot 
     equal to its in all four phases, GSM8K is 126 of 128, and the six greedy texts are equal across four boots.
   - A row a restamp leaves unmeasured shows nowhere until a strict compile or a boot. Strict-compile every program
     of a recipe golden, GPU-free, after any restamp.
+- **Measurement round (2026-11-29): every serving point against the async fork, where the time goes, and a new
+  ranking.** Main `cfd285562` against the step 3 fork image, both in step 2's shape with async scheduling. All 19
+  programs of the recipe golden compile strict from the golden alone, GPU-free. Two of its 152 rows hold no measurement
+  (one post4096 row, one symbolic pre row); each is a proposal on a kernel that has a measured row, and both were so on
+  2026-11-25. Four boots a side, never profiled, give the numbers, in two waves with the card sets swapped (fork, Emmy,
+  Emmy, fork; then Emmy, fork, fork, Emmy), so each side ran on all four card sets; one server working at a time, a
+  fresh seed per run. One profiled boot a side gives the phase splits, py-spy the host time.
+
+  | Point | Fork | Emmy | Fork's lead | Emmy, 19-25 Nov |
+  | --- | ---: | ---: | --- | --- |
+  | One request, 1K / 512, per token | 9.59-9.62 ms | 15.21-15.22 ms | 1.58x | 15.16-15.2 ms |
+  | 2 requests, 4K / 1K, total output | 110.3-110.8 tok/s (16.55 ms) | 94.7-95.4 tok/s (18.7 ms) | 1.16x | 95.3-95.8 |
+  | 4 requests, 4K / 1K, total output | 203.4-204.2 tok/s (16.85 ms) | 159.1-159.8 tok/s (20.8 ms) | 1.28x | 159.4-160.3 |
+  | 8 requests, 4K / 1K, total output | 317.2-319.0 tok/s (19.9 ms) | 245.9-248.2 tok/s (24.3 ms) | 1.29x | 247.2-248.9 |
+  | First token, 1K | 0.431 s (0.422-0.478) | 0.609 s (0.601-0.636) | 1.41x | 0.60-0.64 s |
+  | First token, 4K | 0.828 s (0.814-0.861) | 1.198 s (1.188-1.216) | 1.45x | 1.19-1.24 s |
+  | First token, 8K | 1.467 s (1.457-1.490) | 2.230 s (2.220-2.252) | 1.52x | 2.21-2.23 s |
+  | First token, 32K | 5.975 s (5.919-6.028) | 9.015 s (8.955-9.296) | 1.51x | 8.93-8.95 s |
+
+  - In brackets: the median gap between tokens, or the range of 24 runs. Boots of one side agree within 0.4% between
+    tokens at every point, within 1% on output and within 1% on Emmy's first tokens; the fork's first token moves by
+    up to 15% between boots at 176 tokens and 10% at 1K (its short steps wait on its host). 130K was skipped.
+  - Moves against 19-25 Nov. The fork repeats every point. Emmy's decode points repeat within 1%, inside the noise.
+    One point moved outside it: the 32K first token reads 0.06-0.09 s more than on 2026-11-19 (9.00-9.02 s on each
+    of four boots against 8.93-8.95 on two), about 9 ms per 4K chunk. 8K points the same way (2.23 against 2.21), 4K
+    does not show it. The split pieces #1479 left slower explain about half by their cold benches (pre4096 90 us and
+    post4096 16 us per layer, 5 ms per chunk); the rest is not placed.
+
+  | Step of a first token | Fork | Emmy | Gap | Gap, 2026-11-19 |
+  | --- | ---: | ---: | ---: | ---: |
+  | 3,920 tokens of 4K (3,921 less 1) | 0.599 s | 0.944 s | 0.345 s | 0.40 s |
+  | 175 tokens of 4K (4,096 less 3,921) | 0.185 s | 0.226 s | 0.041 s | 0.04 s |
+  | 784 tokens of 1K (785 less 1) | 0.214 s | 0.356 s | 0.142 s | 0.14 s |
+  | 239 tokens of 1K (1,024 less 785) | 0.173 s | 0.225 s | 0.052 s | 0.04 s |
+  | 1 token and the request (a 1-token prompt) | 0.044 s | 0.028 s | -0.016 s | -0.02 s |
+
+  - Output at four and eight requests splits into steps between tokens and prompt work. Of the 22.3 s more Emmy takes
+    at four requests (102.7 s against 80.4), 16.2 are decode steps and 6.1 the prompts; of 29.5 s at eight (132.5
+    against 103.0), 17.9 and 11.6. So at eight requests a millisecond per step is worth about 8 tok/s, and 0.1 s per
+    4K prompt about 6 tok/s; at four, about 6.5 and 2.5.
+  - Decode, GPU time per step by phase, profiled, ms. Emmy at one request is rank 1, everything else rank 0: rank 0's
+    trace of that capture is stretched by 8% (its steps read 17.7 ms where the client saw 16.25 under the profiler;
+    ranks 1-3 read 16.2 and agree within 0.2%, and ranks in lockstep cannot differ). Every row of it read 8% slow.
+
+    | Per decode step, ms | Fork, 1 | Emmy, 1 | Fork, 4 | Emmy, 4 | Fork, 8 | Emmy, 8 |
+    | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+    | Pre and post: hyper-connection mixers, norms, shared expert | 3.22 | 6.62 | 5.65 | 6.77 | 5.79 | 6.75 |
+    | Router and its top-k | 0.78 | 0.95 | 1.20 | 1.21 | 1.16 | 1.21 |
+    | Routed experts, with their dispatch | 1.15 | 1.87 | 2.57 | 3.87 | 4.31 | 6.27 |
+    | Glue between programs | 0.60 | 0.98 | 1.62 | 1.52 | 1.65 | 1.59 |
+    | Hosted sublayers: projections, Gated DeltaNet, sparse attention | 3.33 | 3.60 | 6.10 | 6.47 | 6.86 | 7.35 |
+    | All-reduces | 0.50 | 0.65 | 0.85 | 0.67 | 0.75 | 0.72 |
+    | Embeddings and sampling | 0.04 | 0.05 | 0.14 | 0.15 | 0.19 | 0.20 |
+    | Sum of the kernels | 9.62 | 14.71 | 18.11 | 20.66 | 20.71 | 24.08 |
+    | less what ran at the same time on a second stream | 1.21 | 0 | 2.14 | 0 | 2.24 | 0 |
+    | Kernels | 1,434 | 2,149 | 2,054 | 2,529 | 2,054 | 2,529 |
+    | Step, never profiled | 9.6 | 15.2 | 16.85 | 20.8 | 19.9 | 24.3 |
+
+  - Host, py-spy on boots never profiled: per step a worker does 3.7-4.0 ms of host work on the fork and 5.0-6.6 on
+    Emmy (graph launch call 1.3-2.0), and rank 0's output thread waits on the GPU for 98-99% of the step on both, at
+    every width. No decode step waits on the host, so the whole decode gap is GPU time.
+  - One request, 5.6 ms behind. Pre and post 3.40: the four mixer products (18.1 us for the down rows of each site,
+    15.0 for the up rows) and about a dozen kernels of 3-9 us per layer, on 8-row programs that hold one row, where the
+    fork computes a quarter of each mixer per rank with one-row kernels. Routed experts 0.72 (gate and up 18.1 against
+    14.8 us per layer, the activation's finish 2.5, the down projection 9.2 against 9.2, two writes 6.8 against 0),
+    glue 0.38 (the closing placement's multiply and add, 8 us per layer), hosted 0.27, router 0.17, all-reduces 0.15.
+  - Four requests, 3.95 ms behind: experts 1.30 (gate and up 41.2 against 35.9 us per layer, its finish 2.9, down 24.0
+    against 17.6, five dispatch kernels 16.1 against 0), pre and post 1.13, hosted 0.38. Eight, 4.4 ms behind: experts
+    1.96 (73.3 against 59.6, 2.9, 41.4 against 30.2, 16.5 against 0), pre and post 0.96, hosted 0.49.
+  - The fork's shared expert runs on a stream of its own beside the routed experts, at steps of up to 256 tokens.
+    The profile shows 1.2 to 2.2 ms per step of overlap, which the sum above cannot see. What it is worth was measured
+    directly: two boots with it off (`VLLM_DISABLE_SHARED_EXPERTS_STREAM=1`) beside two with it on. Off, the step is
+    9.63-9.66 ms against 9.60-9.61 at one request, 17.42-17.47 against 16.80-16.88 at four, 20.60-20.70 against
+    19.85-19.92 at eight (317 to 308 tok/s). So 0.05, 0.6 and 0.75 ms, a third of what the profile suggests: overlapped
+    kernels slow each other, and the stream costs events and a clone. Emmy's own shared expert is 1.05 ms per step
+    (four kernels, 22 us per layer) inside post8.
+  - The 3,920-token step, GPU time by phase, profiled, rank 0, ms (the fork's eager row work between its router and
+    its all-reduce counted with the experts):
+
+    | Phase | Fork | Emmy | Gap |
+    | --- | ---: | ---: | ---: |
+    | Pre programs | (below) | 77 (86 on 19 Nov) | |
+    | Post programs | (below) | 135 (180) | |
+    | Pre and post: mixers, norms, shared expert | 151 | 212 (266) | 61 |
+    | Expert programs | 130 | 265 (267): 231 above eight rows, 34 up to eight | 135 |
+    | Row gather, sorts, weighting and sum | 23 | 93 (94): gather 33, sum 41 (the fork's 14), sorts and indices 19 | 70 |
+    | Copies between programs | 1 | 38 | 37 |
+    | Closing placement: the routed output onto the streams | (in the mixers) | 24 | 24 |
+    | Output norm of the hosted Gated DeltaNet layers | 4 | 19 | 15 |
+    | Other glue | 13 | 20 | 7 |
+    | Attention: hosted projections, recurrence, sparse attention | 154 | 160 | 5 |
+    | Router | 13 | 13 | 0 |
+    | All-reduces (of it, waiting for other ranks) | 38 (8) | 36 (6) | -2 |
+    | Embeddings | 1 | 14 | 13 |
+    | GPU busy | 527 | 893 (944) | 366 |
+    | Kernels | 3,087 | 9,683 | |
+    | Span; unprofiled step | 607; 599 | 1,039; 944 | |
+
+    The unprofiled steps leave 51 ms (Emmy) and 72 (fork) outside the kernels, host work and gaps, so the 345 ms gap is
+    366 of kernels less 21 of host: no host gap in this step. The fork places the routed output inside its
+    combine-and-norm kernel (35 ms, counted with the mixers).
+  - The shorter steps, GPU time, profiled, rank 0, ms. The fork's mixers and hosted projections share grids, so one row:
+
+    | Phase | Fork, 784 | Emmy, 784 | Fork, 239 | Emmy, 239 | Fork, 175 | Emmy, 175 |
+    | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+    | Expert programs | 42 | 130 | 23 | 81 | 21 | 73 |
+    | Row gather, sorts, weighting and sum | 8 | 34 | 5 | 21 | 4 | 19 |
+    | Pre, post and hosted projections | 60 | 97 | 27 | 42 | 24 | 37 |
+    | Glue between programs | 6 | 23 | 4 | 11 | 3 | 8 |
+    | Hosted Gated DeltaNet and sparse attention | 17 | 18 | 13 | 14 | 22 | 22 |
+    | GPU busy, less the all-reduces | 134 | 306 | 73 | 169 | 76 | 161 |
+
+    Host time of the short steps, py-spy, rank 0, per 176-token prompt: Emmy's expert launches 30 ms and routing 24, pre
+    and post calls 30, hosted Gated DeltaNet 32 and attention 17, and 43 ms waiting for the GPU's expert counts; the
+    fork's model forward 69, Gated DeltaNet 26, attention 14. Unchanged.
+  - Why the expert programs cost twice the fork's. At 3,920 tokens a layer routes 39,200 rows. The 154 experts with
+    more than eight rows fill 264 blocks of 256 rows, in launches of 32: about 71,000 rows of matmul for 38,800 real
+    ones, and each block decodes its expert's weights again (66 ms per step, where 29 experts hold 31,400 of the rows
+    in 139 blocks). At 784 tokens 81 such experts, at 175 37, every one decoded in its own block of 256 for
+    9 rows or more. The fork's grouped matmul decodes inside and runs each expert's own row count.
+  - The 2026-11-19 items, as they stand. The one-row down projection and sum: closed except 9 us per layer (11.5 plus
+    6.8 us of dispatch against the fork's 9.2, 0.43 ms per step at one request), since #1455 put the sum in. The
+    pre4096 residual of #1479: 4.3 ms per 4K chunk at most, cold. Host time per step: zero in decode, at most the 0.04
+    and 0.05 s of the short steps in the first token.
+  - One candidate was sized on the card, cold, scratch files only: pre and post programs for one row
+    (`SERVE_M1_TIER=1`, which the runner supports and this recipe turned off when the single-token pre program took
+    529 ms as picked). `emmy run --bench --tune 20` from an empty tune DB takes pre1 to 39.9 us in 3 kernels and post1
+    to 120.3 in 14, the sum of each piece alone; the same tune gives pre8 58.4 in 5, and post8's recorded set is 139.3
+    in 15. So 37 us per layer cold. Pre8 plus post8 serve at 0.70 of their cold time, which makes it about 1.25 ms per
+    step at one request if the one-row programs do too, and the cold gain of a kernel set has not always held.
+  - The next rounds, largest measured gain first. First-token rounds move every length and the prompt share of the
+    output at two to eight requests; decode rounds the steps. "At most" is the gap or time in the tables above, not an
+    estimate; "likely" is after the discount for how earlier estimates read (a third to a half of the bound).
+    1. **The prefill experts: decode a weight once, run the rows there are** (new twins and the runner, compiler work
+       if a block cannot share a decoded expert). A program that decodes 32 experts into a buffer, and a matmul program
+       over blocks of 64 or 128 rows whose selector names the decoded expert, so an expert of 1,000 rows is decoded
+       once and an expert of 20 does not run 256. At most 135 ms of the 3,920-token step, 52 of the 175, 89 of the 784
+       and 57 of the 239: 187 ms of the 0.37 s gap at 4K, 146 of 0.18 at 1K. Likely a third to a half: 60-90 ms at 4K,
+       0.05 at 1K. Risk: high. #1447 stopped on padding of part-filled launches, the same trap; this one has to split
+       the decode off and to fill launches with other experts' blocks. The likely range rests on cold numbers of
+       #1447 and is discounted. Memory: the decoded buffer is about 80 MB per launch. Gate, before any runner work:
+       both programs cold on the card, and the row counts of 2026-11-19 times their cost (that estimate matched the
+       profile within 2%) at most 185 ms at 3,920 tokens and 55 at 175 (265 and 73 now). Then in serving the 4K first
+       token at most 1.12 s and 1K at most 0.56 s, three boots a side.
+    2. **The prefill row gather, sort, weighting and sum** (a twin and the runner). The group programs read their rows
+       through an index, and the weighting and sum become an Emmy program. At most 70 ms of the 3,920-token step (33
+       gather, 27 sum, 10 sorts), 26 of the 784, about 15 of the 175. Likely 25-35 ms. Risk: medium; an index read
+       inside a tensor-core kernel may cost what the gather does, so half the gain may stay in the matmul. Gate: that
+       phase of the step at most 60 ms profiled (93 now).
+    3. **The 4,096-row pre and post programs** (recorded rows, or compiler work for the pre4096 cone). At most 61 ms of
+       the 3,920-token step (post4096 135 in 15 kernels, pre4096 77), and the fork's 151 includes the placement's work
+       (round 4). Already tuned once (#1448; the phase fell by 54 ms, profiled). The #1479 residual is 4.3 ms of it.
+       Likely 15-25 ms, from kernels of 200-460 us. Risk: medium; the tuned set is already the best of 200 tries. Gate:
+       pre4096 plus post4096 cold at least 0.4 ms per layer faster before any boot.
+    4. **The prefill seams** (runner work; a twin for the norm). Three things the runner does around the programs of a
+       wide step: copies into and out of every pre and post program (three of 80 MB and two to five of 20 MB per layer),
+       the multiply and add that place the routed output on the streams, and the hosted Gated DeltaNet layers' output
+       norm, which runs as eight eager kernels where the fork runs three. At most 37 ms of copies, 15 of norm and 24 of
+       placement: 52 ms of the 3,920-token step against the fork (the placement is inside its mixer kernel), about 12
+       of the 784 and 3 of the 175. The decode path already places in the next program's input (2026-11-03) and the
+       norms twin (#1437) is the same shape. Likely 40 ms at 4K, 0.3 s at 32K. Risk: low; nothing rests on a cold
+       bench, every microsecond is a kernel in the serving profile. Gate: in a profiled 3,920-token step the copies at
+       most 5 ms and the norm at most 8; in serving the 4K first token at least 30 ms less and 32K at most 8.75 s,
+       three boots a side.
+    5. **One-row pre and post programs** (recorded rows and the recipe's switch, no code). At most 3.4 ms per step at
+       one request, nothing else (at four and eight requests the 8-row programs are 1.1 and 1.0 ms behind). The cold
+       bench says 37 us per layer, about 1.25 ms in serving, discounted to 0.6-1.2. Risk: medium; the one-row programs
+       share the 8-row programs' weights, so a layout they choose must not move those, every layer gets two more
+       programs, and it is a cold gain. Gate: cold at most 160 us per layer together (39.9 + 120.3), then one
+       request at most 14.4 ms per token with two boots a side and the margin probe passing.
+    6. **The eight- and four-row slot programs** (compiler work, then rows). At most 1.96 ms per step at eight and 1.30
+       at four; of it 0.8 in the dispatch around the program (0.5 removable with the sum inside, as the 1- and 2-row
+       programs have), 0.66 and 0.25 in gate and up, 0.54 and 0.31 in the down projection. The compiler item is the
+       order of a workspace a product is cut from over a gathered weight. Likely 0.4-0.6 ms, 3-5 tok/s at eight. Risk:
+       high; the sum was slower warm (71.7 us against 41.5) although equal cold, so the gate must be measured in
+       serving. Gate: the eight-row down projection's piece at most 42 us warm, in a profiled step, with the sum in.
+    7. **The shared expert on a stream of its own** (twins, runner). At most the 1.05 ms per step Emmy's shared expert
+       takes; the fork's is worth 0.05, 0.6 and 0.75 ms at one, four and eight requests, measured, so about that
+       much: 0 at one, 4 at four and 6 tok/s at eight. Risk: medium; a second stream inside the decode graph, a post
+       program in two, its decode twins recorded again. Gate: a two-stream replay on one card, post's shared pieces
+       beside the eight-row slot program, at least 12 us per layer less than in sequence, before any runner work.
+    8. **The rest, each too small for a round of its own.** The closing placement (24 ms per 4K chunk, 8 us per layer
+       in decode, a fold into the next pre program); the embeddings (14 ms against 1 at 3,920 tokens, 8.8 of it the
+       token table read from the host, which ran 2.0 to 8.8 ms between boots of the same tree); the one-row dispatch
+       (0.43 ms at one request); the short steps' host time (at most 0.04-0.05 s per first token); the hosted
+       projections (0.3-0.5 ms per step, the same kernels running slower inside Emmy's step, no lever measured).
+  - Recommended: round 4, the prefill seams, first. It is not the largest bound, but its gain is kernels of the serving
+    profile that go away, with no cold bench in between, and it needs no compiler work. It moves the first token at
+    every length (3% at 4K) and the prompt share at four and eight requests. Round 5 next, if the owner wants a decode
+    gain. Round 1's gate bench can run on a free card beside either: it decides a round worth up to half of the gap.
+  - Where this ranking could be wrong. Rounds 1, 2 and 5 rest on cold costs; the profile of rank 0 is one boot per side;
+    the glue rows are split by position, not by the runner's own calls. The 32K drift is not placed.
 - Gate, the definition of done. Both sides run step 2's production configuration: the same checkpoint, layout,
   context, key/value pool, concurrency, prefix-cache and MTP settings; fork, Emmy, Emmy, fork rounds; three repeats
   each:
