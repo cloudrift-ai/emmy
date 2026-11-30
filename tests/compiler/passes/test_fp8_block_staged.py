@@ -69,6 +69,7 @@ def _lower(graph, pins):
         ("n / 128, k / 128", "k", 128),
         ("n", "128 * piece + k", None),
         ("n / 128, piece", "128 * piece + k", 128),
+        ("n / 128, piece", "piece * 128 + k", 128),
         ("n / 128, piece / 2", "64 * piece + k", 64),
     ],
 )

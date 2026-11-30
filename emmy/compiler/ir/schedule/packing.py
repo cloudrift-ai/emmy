@@ -155,9 +155,11 @@ def _piece(index: Expression, k_name: str) -> list[tuple[str, int]]:
     starts = [e for e in (index.left, index.right) if e != Var(k_name)]
     if len(starts) != 1 or not isinstance(starts[0], BinaryExpression) or starts[0].op != "*":
         return []
-    match starts[0].left, starts[0].right:
-        case (Literal(value=int(length)), Var(name=name)) | (Var(name=name), Literal(value=int(length))):
-            return [(name, length)]
+    length, coordinate = starts[0].left, starts[0].right
+    if isinstance(length, Var):
+        length, coordinate = coordinate, length
+    if isinstance(length, Literal) and isinstance(length.value, int) and isinstance(coordinate, Var):
+        return [(coordinate.name, length.value)]
     return []
 
 
