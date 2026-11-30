@@ -22,8 +22,8 @@ rest on 2026-11-14. Measured again on 2026-11-29, four boots a side against the 
 token at one request, gives 0.86x the fork's output at two requests and 0.78x at four and eight, and is 1.41x slower
 to the first token at 1K and 1.45-1.52x at 4K to 32K. Async doubles the first token at the full context on both sides;
 the owner keeps the 2.5 GiB key/value pool, so that is a known limit (step 5). The 2026-11-19 ranking is used up;
-2026-11-29's is the one for the owner to pick from; its round 4, the prefill seams, is done (2026-11-30). The minimums in step 2 and Qwen's license are still open with
-the owner, who plans as if the license were granted.
+2026-11-29's is the one for the owner to pick from; its round 4, the prefill seams, is done (2026-11-30). The
+minimums in step 2 and Qwen's license are still open with the owner, who plans as if the license were granted.
 
 ## What we know
 
