@@ -12,14 +12,15 @@
 //! and needs no host copy. Nothing here runs on the device; the tables change only through the
 //! program, on the stream, so a captured graph records every move. A buffer with no slots has no
 //! paging program, since nothing can move: its page table points every page at its home, and the
-//! kernels read each page there.
+//! kernels read each page there. A program that declares no slots for a buffer held in some reads
+//! nearly every page in a run: its pages are staged ([`Pager::stage`]).
 
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
 
-use crate::artifact::Paging;
-use crate::cuda::{Device, DeviceMemory, Executor};
+use crate::artifact::{Launch, Paging, Program};
+use crate::cuda::{Device, DeviceMemory, Executor, Stage};
 
 /// The tables, by the suffix their plan buffer takes after the paged buffer's name.
 pub const TABLES: [&str; 8] = [
@@ -33,15 +34,60 @@ pub const TABLES: [&str; 8] = [
     "slots",
 ];
 
+/// The alignment of a staged buffer's first page, past any load a kernel makes.
+const STAGE_ALIGNMENT: usize = 256;
+
 /// A paged buffer's tables, each with its byte length: the entries the paging program takes it
 /// with. A buffer with no slots holds only its page table.
 struct Buffer {
     tables: BTreeMap<&'static str, (DeviceMemory, usize)>,
+    /// Each page's home, the bytes of one, and how many of the first pages are resident.
+    home: Vec<i64>,
+    page_bytes: usize,
+    resident: usize,
+}
+
+/// The launches of one program that read a set of staged buffers, first and last.
+struct Span {
+    first: usize,
+    last: usize,
+    names: Vec<String>,
+}
+
+/// The spans of `names` in `program`, in launch order: buffers whose launches overlap share one, so
+/// each span's launches end before the next one's begin.
+fn spans(program: &Program, names: &[String]) -> Result<Vec<Span>> {
+    let mut each = Vec::new();
+    for name in names {
+        let table = Paging::table(name);
+        let reads = |launch: &Launch| launch.args.contains(&table);
+        let first = program.launches.iter().position(reads);
+        let last = program.launches.iter().rposition(reads);
+        let (first, last) = first
+            .zip(last)
+            .with_context(|| format!("nothing reads {name}"))?;
+        let names = vec![name.clone()];
+        each.push(Span { first, last, names });
+    }
+    each.sort_by_key(|span| span.first);
+    let mut merged: Vec<Span> = Vec::new();
+    for span in each {
+        match merged.last_mut().filter(|open| span.first <= open.last) {
+            Some(open) => {
+                open.last = open.last.max(span.last);
+                open.names.extend(span.names);
+            }
+            None => merged.push(span),
+        }
+    }
+    Ok(merged)
 }
 
 #[derive(Default)]
 pub struct Pager {
     buffers: BTreeMap<String, Buffer>,
+    /// The memory staged pages are copied into, and each program's page tables over it.
+    staged: Vec<DeviceMemory>,
 }
 
 fn i64s(values: impl IntoIterator<Item = i64>) -> Vec<u8> {
@@ -84,7 +130,7 @@ impl Pager {
             .collect();
         let mut tables = BTreeMap::new();
         let contents: Vec<(&'static str, Vec<u8>)> = if slots == 0 {
-            vec![("table", i64s(home))]
+            vec![("table", i64s(home.iter().copied()))]
         } else {
             let slot_memory = DeviceMemory::zeroed(device, (slots + 1) * page_bytes)?;
             let slot_address: Vec<i64> = (0..slots)
@@ -113,7 +159,13 @@ impl Pager {
             memory.write(0, &bytes)?;
             tables.insert(table, (memory, bytes.len()));
         }
-        self.buffers.insert(name.to_owned(), Buffer { tables });
+        let buffer = Buffer {
+            tables,
+            home,
+            page_bytes,
+            resident,
+        };
+        self.buffers.insert(name.to_owned(), buffer);
         Ok(())
     }
 
@@ -153,6 +205,73 @@ impl Pager {
             executor.set_external(&Paging::table(&format!("{name}__view")), host.ptr(), *len)?;
         }
         Ok(())
+    }
+
+    /// Stage the pages of the buffers each program of `programs` names: the pages off the device are
+    /// copied whole into staging memory ahead of the launches that read them, with no list of which
+    /// are read, so a captured graph records the copies. Each span of launches reads one half of the
+    /// memory and the next span the other, so a span's pages are copied while the one before it
+    /// runs; the programs run one at a time and share both halves. Resident pages are read at home.
+    pub fn stage(
+        &mut self,
+        device: &Device,
+        programs: &mut [(&mut Executor, Vec<String>)],
+    ) -> Result<()> {
+        if programs.is_empty() {
+            return Ok(());
+        }
+        let spans = programs
+            .iter()
+            .map(|(program, names)| spans(program.program(), names))
+            .collect::<Result<Vec<_>>>()?;
+        let mut halves = [0, 0];
+        for (at, span) in spans.iter().flat_map(|spans| spans.iter().enumerate()) {
+            let bytes = span
+                .names
+                .iter()
+                .map(|name| self.staged_bytes(name))
+                .sum::<Result<usize>>()?;
+            halves[at % 2] = bytes.max(halves[at % 2]);
+        }
+        let halves = [
+            DeviceMemory::zeroed(device, halves[0])?,
+            DeviceMemory::zeroed(device, halves[1])?,
+        ];
+        let mut tables = Vec::new();
+        for ((program, _), spans) in programs.iter_mut().zip(spans) {
+            let mut stages = Vec::new();
+            for (at, Span { first, last, names }) in spans.into_iter().enumerate() {
+                let (mut to, mut copies) = (halves[at % 2].ptr(), Vec::new());
+                for name in &names {
+                    let (buffer, bytes) = (self.buffer(name)?, self.staged_bytes(name)?);
+                    let (resident, off) = buffer.home.split_at(buffer.resident);
+                    let copied =
+                        (0..off.len()).map(|page| (to + (page * buffer.page_bytes) as u64) as i64);
+                    let table = i64s(resident.iter().copied().chain(copied));
+                    let memory = DeviceMemory::zeroed(device, table.len())?;
+                    memory.write(0, &table)?;
+                    program.set_external(&Paging::table(name), memory.ptr(), table.len())?;
+                    tables.push(memory);
+                    copies.push((to, off[0] as u64, off.len() * buffer.page_bytes));
+                    to += bytes as u64;
+                }
+                stages.push(Stage {
+                    first,
+                    last,
+                    copies,
+                });
+            }
+            program.set_stages(stages)?;
+        }
+        self.staged.extend(halves.into_iter().chain(tables));
+        Ok(())
+    }
+
+    /// The staging memory `name`'s pages off the device take.
+    fn staged_bytes(&self, name: &str) -> Result<usize> {
+        let buffer = self.buffer(name)?;
+        let bytes = (buffer.home.len() - buffer.resident) * buffer.page_bytes;
+        Ok(bytes.next_multiple_of(STAGE_ALIGNMENT))
     }
 
     fn buffer(&self, name: &str) -> Result<&Buffer> {

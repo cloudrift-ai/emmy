@@ -759,6 +759,16 @@ What the session changes for the milestones:
     57 GB/s (an estimate from ~16 GB, not a measurement). The page copies' own 5 ms are not the copy term. So the gain
     is to copy a chunk's experts in bulk where the pager reads them in place; the overlap comes after. Measure on a
     fixed host, and record its in-place rate beside H2D: the same pack differs 1.7x between hosts.
+    *Design, 2026-11-29.* A bulk copy must be a copy-engine copy: the pager's page copies are kernels, and a kernel
+    reads host memory at the in-place rate. A captured graph fixes a copy's addresses, so it cannot follow picks. It
+    need not: a grouped chunk reaches nearly every expert, so the list is fixed, every expert of the layer off the
+    device, which is one range of pinned memory per weight. Nothing is decided on the device and a grouped chunk runs
+    no paging program. A layer's two expert launches read one weight each, so the copies go to staging memory in two
+    halves the launches take in turns, one layer's off-device experts in all. They come out of the experts budget:
+    104 resident and 24 slots a layer become 100 resident, 24 slots and the staging memory, 156 experts, about 0.5
+    GiB, once. Decode's slots are untouched by a chunk and keep what decode left in them; the narrow 4-row chunk pages
+    as before. Ordering is events: the launch waits for its copy, the copy for the launch that last read its half; the
+    second stream joins the captured graph through them. The two rows #1486 re-recorded are already back (#1489).
 
 16. **Gate: Qwen3.6 at the bar, or the fallback named.** The protocol re-run, all columns, one session; the
     DISCOVERY updated. If the first-token cells hold above the bar at the measured copy floor, the fallback goes

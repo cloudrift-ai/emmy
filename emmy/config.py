@@ -360,6 +360,19 @@ def gen_expert_slots(experts: int, picks: int) -> tuple[int, int] | None:
     return paged_split(gen_experts_gpu(), experts, picks)
 
 
+def gen_expert_stage(experts: int, picks: int, layers: int) -> int | None:
+    """The resident experts of a layer of ``experts`` when native's wide prefill chunks stage the rest: copy a layer's
+    experts off the device whole, ahead of the launches that read them, into staging memory the ``layers`` paged
+    layers share. A layer's two expert launches read one weight each, and the staging memory holds two launches'
+    weights, so it is one layer's experts off the device and comes out of the resident ones. ``None`` where the budget
+    has no room for it: a chunk then reads the pages past the slots in place."""
+    paging = gen_expert_slots(experts, picks)
+    if paging is None or layers < 2:
+        return None
+    spare = layers * paging[1] - experts
+    return spare // (layers - 1) if spare >= 0 else None
+
+
 def gen_embed_slots(pages: int) -> tuple[int, int] | None:
     """``EMMY_GEN_EMBED_GPU`` — how many pages of the generative runner's token-embedding table the device holds
     (default: all), as the ``(slots, resident)`` split (:func:`paged_split`) a table of ``pages`` pages takes, or

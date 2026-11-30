@@ -6,7 +6,7 @@
 //! deciding on the device which drafts stand.
 
 use crate::{
-    artifact::{Artifact, Env, Paging, member},
+    artifact::{Artifact, Env, Paging, Program, member},
     cuda::{Device, DeviceMemory, Executor, HostMemory},
     pager::Pager,
     vision::{Image, Rows, STEP_INPUTS, Tower, Vision},
@@ -505,6 +505,21 @@ fn load_verify(root: &Path, config: &Config, vocab: i64) -> Result<Artifact> {
     Ok(verify)
 }
 
+/// Whether `borrower` stages decode's paged buffer `name`: decode holds it in slots and it declares
+/// none, so its pages are copied ahead of the launches that read them (`Pager::stage`).
+fn staged(owner: &Program, borrower: &Program, name: &str) -> bool {
+    match (owner.paged.get(name), borrower.paged.get(name)) {
+        (Some(held), Some(own)) => {
+            let shape = Paging {
+                slots: own.slots,
+                ..held.clone()
+            };
+            held.slots.is_some_and(|slots| slots > 0) && own.slots == Some(0) && *own == shape
+        }
+        _ => false,
+    }
+}
+
 /// The buffers `borrower` takes from decode's `owner` as it loads: every output decode carries
 /// (the cache, the state), constant whose binding is decode's file, and pager table, split into
 /// the flat ones it lends as regions and the paged ones whose page tables it lends. A program's
@@ -539,7 +554,8 @@ fn shared(owner: &Artifact, borrower: &mut Artifact) -> Result<(Vec<String>, Vec
             buffer.dtype == original.dtype
                 && buffer.role == original.role
                 && buffer.static_shape() == original.static_shape()
-                && own.paged.get(&buffer.name) == owner.program.paged.get(&buffer.name),
+                && (own.paged.get(&buffer.name) == owner.program.paged.get(&buffer.name)
+                    || staged(&owner.program, own, &buffer.name)),
             "invalid shared buffer {}",
             buffer.name
         );
@@ -570,6 +586,9 @@ fn borrow(
     }
     let mut borrower = Executor::load_with(device, artifact, None, Some(lent))?;
     for name in paged {
+        if staged(owner.program(), borrower.program(), &name) {
+            continue;
+        }
         let (ptr, len) = owner.page_table(&name)?;
         borrower.set_external(&Paging::table(&name), ptr, len)?;
     }
@@ -669,13 +688,26 @@ impl Generator {
             None => None,
         };
 
-        let prefill = prefill_artifacts
+        let mut prefill = prefill_artifacts
             .into_iter()
             .zip(prefill_shared)
             .map(|((size, artifact), shared)| {
                 Ok((size, borrow(device, &executor, artifact, shared)?))
             })
             .collect::<Result<Vec<_>>>()?;
+
+        let mut chunks: Vec<_> = prefill
+            .iter_mut()
+            .map(|(_, chunk)| {
+                let own = chunk.program();
+                let names = own.paged.keys();
+                let names = names.filter(|name| staged(executor.program(), own, name));
+                let names: Vec<_> = names.cloned().collect();
+                (chunk, names)
+            })
+            .filter(|(_, names)| !names.is_empty())
+            .collect();
+        pager.stage(device, &mut chunks)?;
 
         let verify = verify_artifact
             .zip(verify_shared)

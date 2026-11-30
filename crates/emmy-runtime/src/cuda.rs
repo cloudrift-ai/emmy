@@ -671,6 +671,85 @@ pub struct Run {
     pub outputs: Vec<Operand>,
 }
 
+/// One copy of host pages into staging memory: (device address, host address, bytes).
+pub type PageCopy = (u64, u64, usize);
+
+/// Pages a program reads from staging memory its launches share: copied there by `copies` before
+/// launch `first` reads them, and free for the stage after next once launch `last` has run.
+pub struct Stage {
+    pub first: usize,
+    pub last: usize,
+    pub copies: Vec<PageCopy>,
+}
+
+/// A program's stages in launch order, copied on a stream of their own while its launches run. The
+/// staging memory has two halves, which the stages take in turns.
+struct Staging {
+    stream: Arc<CudaStream>,
+    stages: Vec<Stage>,
+    /// Recorded where the program starts; the first two stages' copies wait for it.
+    started: CudaEvent,
+    /// Each stage's copies done, and its last launch done.
+    copied: Vec<CudaEvent>,
+    released: Vec<CudaEvent>,
+}
+
+impl Staging {
+    /// Copy `stage`'s pages once the launches behind `after` no longer read what they overwrite.
+    fn copy(&self, stage: usize, after: &CudaEvent) -> Result<()> {
+        let stream = self.stream.cu_stream();
+        unsafe {
+            result::stream::wait_event(
+                stream,
+                after.cu_event(),
+                sys::CUevent_wait_flags::CU_EVENT_WAIT_DEFAULT,
+            )?;
+            for &(device, host, bytes) in &self.stages[stage].copies {
+                sys::cuMemcpyAsync(device, host, bytes, stream).result()?;
+            }
+            result::event::record(self.copied[stage].cu_event(), stream)?;
+        }
+        Ok(())
+    }
+
+    /// Start the first two stages' copies, behind everything queued on the launches' `stream`.
+    fn start(&self, stream: sys::CUstream) -> Result<()> {
+        unsafe { result::event::record(self.started.cu_event(), stream) }?;
+        for stage in 0..self.stages.len().min(2) {
+            self.copy(stage, &self.started)?;
+        }
+        Ok(())
+    }
+
+    /// Hold the launches on `stream` ahead of launch `index` until the pages it is first to read are
+    /// there.
+    fn before(&self, index: usize, stream: sys::CUstream) -> Result<()> {
+        for (stage, copied) in self.stages.iter().zip(&self.copied) {
+            if stage.first == index {
+                unsafe {
+                    result::stream::wait_event(
+                        stream,
+                        copied.cu_event(),
+                        sys::CUevent_wait_flags::CU_EVENT_WAIT_DEFAULT,
+                    )
+                }?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy the stage that takes the memory launch `index` on `stream` is last to read.
+    fn after(&self, index: usize, stream: sys::CUstream) -> Result<()> {
+        for (at, stage) in self.stages.iter().enumerate() {
+            if stage.last == index && at + 2 < self.stages.len() {
+                unsafe { result::event::record(self.released[at].cu_event(), stream) }?;
+                self.copy(at + 2, &self.released[at])?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct Executor {
     pub load_times_ms: BTreeMap<&'static str, f64>,
     context: Arc<CudaContext>,
@@ -688,6 +767,7 @@ pub struct Executor {
     /// The pages the runtime allocated for a paged buffer, kept alive for its table.
     pages: BTreeMap<String, Vec<Region>>,
     bound: BTreeSet<String>,
+    staging: Option<Arc<Staging>>,
     descriptors: BTreeMap<EnvKey, BTreeMap<(usize, String), Descriptor>>,
     /// Whole-program graphs by symbol environment and batch, most recently used last.
     graphs: Vec<((EnvKey, u32), CudaGraph)>,
@@ -770,6 +850,7 @@ impl Executor {
             externals: BTreeMap::new(),
             pages: BTreeMap::new(),
             bound: BTreeSet::new(),
+            staging: None,
             descriptors: BTreeMap::new(),
             graphs: Vec::new(),
             launch_graphs: None,
@@ -1363,9 +1444,34 @@ impl Executor {
         );
         let key = self.ensure_descriptors()?;
         let env = self.env.clone();
-        for index in 0..self.program.launches.len() {
-            self.launch(index, &env, &key, 0, true)?;
+        let (staging, stream) = (self.staging.clone(), self.stream());
+        if let Some(staging) = &staging {
+            staging.start(stream)?;
         }
+        for index in 0..self.program.launches.len() {
+            if let Some(staging) = &staging {
+                staging.before(index, stream)?;
+            }
+            self.launch(index, &env, &key, 0, true)?;
+            if let Some(staging) = &staging {
+                staging.after(index, stream)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy `stages`, in launch order, whenever the program runs; the host binds the page tables
+    /// that point at what they copy.
+    pub fn set_stages(&mut self, stages: Vec<Stage>) -> Result<()> {
+        let events = |count: usize| (0..count).map(|_| self.event()).collect::<Result<Vec<_>>>();
+        let staging = Staging {
+            stream: self.context.new_stream()?,
+            started: self.event()?,
+            copied: events(stages.len())?,
+            released: events(stages.len())?,
+            stages,
+        };
+        self.staging = Some(Arc::new(staging));
         Ok(())
     }
 
