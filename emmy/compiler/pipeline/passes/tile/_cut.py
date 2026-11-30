@@ -64,6 +64,7 @@ from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, live_outputs_of, wrap_multi_output_fragment
 from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_kernel, lift_nest, reformed
 from emmy.compiler.pipeline.passes.tile._split import add_output_piece, output_root
+from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted, two_pass
 from emmy.compiler.structural import digest
 from emmy.compiler.tensor import Tensor
 
@@ -465,7 +466,8 @@ def join_pairs(seams) -> tuple[tuple[CutSite, CutSite], ...]:
     another seam stands for (a reduce both compute), and neither contains the other. Joined, that value is computed
     by one kernel, and :func:`lift_kernel` re-spells the two regions in the coordinates their shared reads agree
     on. In the GDN decode recurrence the recurrence output's producer and the new state's region share the
-    correction the state update subtracts, and both read the state."""
+    correction the state update subtracts, and both read the state. A cone the splicer cannot take (:func:`two_pass`)
+    has no pair."""
     within = {
         id(seam): {
             id(site.node)
@@ -475,8 +477,9 @@ def join_pairs(seams) -> tuple[tuple[CutSite, CutSite], ...]:
         for seam in seams
     }
     occurrences = {id(seam): _occurrences(seam) for seam in seams}
-    producers = [seam for seam in seams if seam.owned is None and seam.frontier is None and "@" in seam.spelling]
-    regions = [seam for seam in seams if seam.owned is not None and "@" in seam.spelling]
+    spliced = [seam for seam in seams if "@" in seam.spelling and two_pass(seam.node) is not None]
+    producers = [seam for seam in spliced if seam.owned is None and seam.frontier is None]
+    regions = [seam for seam in spliced if seam.owned is not None]
     return tuple(
         (producer, region)
         for producer in producers
@@ -2010,6 +2013,8 @@ def _fuse_sibling_producers(fragment: Graph, spelled: dict[str, str], parent: Ti
             continue  # dropped above
         if any(tensor.dtype.logical_elems > 1 for tensor in node.outputs):
             continue  # the Loop splicer cannot remove a packed tensor's storage relation
+        if two_pass(node.op.op) is None:
+            continue  # no Loop IR of independent reductions to splice
         by_dependencies.setdefault(frozenset(set(node.inputs) & workspace), set()).add(node.id)
     for members in by_dependencies.values():
         if len(members) < 2:
@@ -2019,11 +2024,12 @@ def _fuse_sibling_producers(fragment: Graph, spelled: dict[str, str], parent: Ti
 
 def _splice_pieces(fragment: Graph, members: set[str], spelled: dict[str, str], parent: TileOp, seams: str) -> None:
     """Replace the piece nodes ``members`` with ONE piece: their Loop IR spliced by the fusion splicer and lifted as a
-    kernel, named by the token of ``seams``, the decision that joined them."""
+    kernel, named by the token of ``seams``, the decision that joined them. The splicer rebuilds each reduction on its
+    own, so a twisted fold is spliced in its two-pass form and fused again in the piece."""
     loop_graph = fragment.copy()
     for nid in members:
         tile = loop_graph.nodes[nid].op
-        loop_graph.nodes[nid].op = LoopOp(body=tile.loop_body)
+        loop_graph.nodes[nid].op = LoopOp(body=replace(tile, op=two_pass(tile.op)).loop_body)
     live = live_outputs_of(loop_graph, members)
     merged = build_merged_region(loop_graph, members, live)
     if merged is None:
@@ -2034,7 +2040,11 @@ def _splice_pieces(fragment: Graph, members: set[str], spelled: dict[str, str], 
     replacement, output_map = wrap_multi_output_fragment(fragment, merged, live)
     merged_node = next(node for node in replacement.nodes.values() if isinstance(node.op, LoopOp))
     fused = lift_kernel(merged_node.op)
-    merged_node.op = replace(fused, split_consumed=any(fragment.nodes[nid].op.split_consumed for nid in members))
+    merged_node.op = replace(
+        fused,
+        op=rewrite_twisted(fused.op, fused.axes),
+        split_consumed=any(fragment.nodes[nid].op.split_consumed for nid in members),
+    )
     fragment.splice(replacement, consumed=members, output=output_map)
 
 

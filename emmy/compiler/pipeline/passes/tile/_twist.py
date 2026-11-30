@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 
+from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Expression, Literal, Var, affine_node, affine_sum, affine_terms, apply
 from emmy.compiler.ir.pure import Fold, Lambda
 from emmy.compiler.ir.pure.twist import RECIPES
@@ -303,4 +304,55 @@ def rewrite_twisted(root, axes: tuple):
     return root
 
 
-__all__ = ["rewrite_twisted"]
+def _two_pass(fold: Fold) -> Fold | None:
+    """The two-pass form of one twisted ``fold``, exposing its states under their own names: the pivot's reduce and
+    the dependent reduce reading its finished value, each channel folding its recipe's ``pattern``. ``None`` where the
+    stored injection does not hold every value the pattern reads (Welford's ``1/N``)."""
+    recipe = fold.twist.recipe
+    names, results, inits = fold.exposes, fold.lift.results, fold.init
+    ops = tuple(ElementwiseImpl(recipe.base[0 if index == 0 else 1 + fold.twist.channels[index - 1]]) for index in range(len(names)))
+
+    def reduce(operands, lift, states: slice) -> Fold:
+        return Fold(
+            operands=operands,
+            lift=lift,
+            init=inits[states],
+            base=Lambda.componentwise(ops[states], names[states]),
+            range=fold.range,
+        )
+
+    pivot = reduce(fold.operands, fold.lift.replace(results=results[:1]), slice(1))
+    body: list[Statement] = list(fold.lift.body)
+    values: list[str] = []
+    for name, result, index in zip(names[1:], results[1:], fold.twist.channels, strict=True):
+        pattern, injection = recipe.channels[index].pattern, recipe.channels[index].injection
+        if pattern is None:
+            return None
+        score, against, *extras = pattern.params
+        held = dict(zip(injection.results, (result,), strict=True))
+        if not held.keys() >= set(extras):
+            return None
+        roles = {score: results[0], against: names[0], **{extra: held[extra] for extra in extras}}
+        spelled = pattern.rename(lambda n, roles=roles, name=name: roles.get(n, f"{name}__{n}"))
+        body.extend(spelled.body)
+        values.extend(spelled.results)
+    bound = 1 + len(fold.bindings)
+    params = (*fold.lift.params[:bound], names[0], *fold.lift.params[bound:])
+    dependent = reduce((*fold.operands, pivot), Lambda(params, Body(body), tuple(values)), slice(1, None))
+    return Fold(operands=(pivot, dependent), lift=Lambda(names, Body(()), names))
+
+
+def two_pass(root: Fold) -> Fold | None:
+    """The tree with every twisted fold back in the two-pass form :func:`rewrite_twisted` fused, ``None`` where one has
+    no such form. Its Loop IR holds independent reductions alone — a twisted fold's holds states that read each other's
+    running values, which neither the Loop splicer nor the lift takes."""
+    if not any(term.twist is not None for term in _terms(root)):
+        return root
+    operands = tuple(two_pass(edge) for edge in root.operands)
+    if any(edge is None for edge in operands):
+        return None
+    term = root.replace(operands=operands)
+    return _two_pass(term) if term.twist is not None else term
+
+
+__all__ = ["rewrite_twisted", "two_pass"]
