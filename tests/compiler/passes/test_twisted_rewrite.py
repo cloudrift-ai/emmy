@@ -443,8 +443,7 @@ def test_twisted_folds_lowered_loop_is_well_formed() -> None:
     "code",
     [
         "torch.softmax(torch.randn(4,8), dim=-1)",
-        "torch.nn.functional.scaled_dot_product_attention("
-        "torch.randn(1,4,32,16,dtype=torch.float16), torch.randn(1,4,32,16,dtype=torch.float16), torch.randn(1,4,32,16,dtype=torch.float16))",
+        "F.scaled_dot_product_attention(*(torch.randn(1, 4, 32, 16, dtype=torch.float16) for _ in range(3)))",
     ],
 )
 def test_the_two_pass_form_lifts_back_to_the_same_twisted_kernel(code: str) -> None:
