@@ -616,8 +616,8 @@ same chunking reason the fp8 slab has. Everything outside the scope declines and
 a stored fp8 load whose own decode cast feeds the multiply by a block-guarded factor (`PackedKBlockB.per_byte == 1`). The bits slab is
 then the full K width in bytes, and the scale slab holds f32 — the dtype the fill multiplies the decoded value in
 before its round to the fragment — with one column per block the chunk spans; a 128-wide block holds whole atom
-steps and tiles every legal chunk or is tiled by it, so each drain step reads one scale. A split's piece that lies
-inside one block reads the scale by the piece's coordinate alone, one block of the piece's length. Its loader
+steps and tiles every legal chunk or is tiled by it, so each drain step reads one scale. A split's slice that
+lies inside one block reads the scale by the partition alone, one block of the slice's length. Its loader
 (`emmy_mma_load_b_smem_trans_f8s_<dtype>`) converts a lane's `(k, k+1)` byte pair with one hardware cvt, multiplies
 both by the f32 scale and rounds once — the compute fill's arithmetic, so the two are bit-identical.
 
