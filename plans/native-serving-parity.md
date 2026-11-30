@@ -759,16 +759,34 @@ What the session changes for the milestones:
     57 GB/s (an estimate from ~16 GB, not a measurement). The page copies' own 5 ms are not the copy term. So the gain
     is to copy a chunk's experts in bulk where the pager reads them in place; the overlap comes after. Measure on a
     fixed host, and record its in-place rate beside H2D: the same pack differs 1.7x between hosts.
-    *Design, 2026-11-29.* A bulk copy must be a copy-engine copy: the pager's page copies are kernels, and a kernel
-    reads host memory at the in-place rate. A captured graph fixes a copy's addresses, so it cannot follow picks. It
-    need not: a grouped chunk reaches nearly every expert, so the list is fixed, every expert of the layer off the
-    device, which is one range of pinned memory per weight. Nothing is decided on the device and a grouped chunk runs
-    no paging program. A layer's two expert launches read one weight each, so the copies go to staging memory in two
-    halves the launches take in turns, one layer's off-device experts in all. They come out of the experts budget:
-    104 resident and 24 slots a layer become 100 resident, 24 slots and the staging memory, 156 experts, about 0.5
-    GiB, once. Decode's slots are untouched by a chunk and keep what decode left in them; the narrow 4-row chunk pages
-    as before. Ordering is events: the launch waits for its copy, the copy for the launch that last read its half; the
-    second stream joins the captured graph through them. The two rows #1486 re-recorded are already back (#1489).
+    *Design.* A bulk copy must be a copy-engine copy: the pager's page copies are kernels, and a kernel reads host
+    memory at the in-place rate. A captured graph fixes a copy's addresses, so it cannot follow picks. It need not: a
+    grouped chunk reaches nearly every expert, so the list is fixed, every expert of the layer off the device. A grouped
+    chunk runs no paging program. Its copies go to staging memory in two halves that its launches take in turns, one
+    layer's experts off the device in all, out of the experts budget: 104 resident and 24 slots a layer become 100
+    resident, 24 slots and 156 staged experts, once. The copies run on a second stream that joins the captured graph
+    through events. The two rows #1486 re-recorded were already back (#1489), so this needs no record run.
+    *Measured 2026-11-30 (PR #1492), gate met.* One rented RTX 5090 on a two-socket EPYC 9V74, the server's pages on
+    the card's NUMA node, H2D 56.8 GB/s, in place 12.1 GB/s (10.1 from the other socket). Bulk copies alone, before
+    building: 128 experts a layer take 284 ms a chunk and 156 take 345 ms, from either socket. Strict packs of main
+    (bf3de6d9b) and of the PR, the PR's also with its copies on the launches' own stream (no overlap):
+
+    | | main | copies, no overlap | copies overlapped | bar |
+    | --- | --- | --- | --- | --- |
+    | first token, 256 tokens | 0.634 s | 0.428 s | 0.353 s | 0.58 s |
+    | first token, 7,680 tokens | 10.80 s | 4.53 s | 3.16 s | 4.4 s |
+    | TPOT, 256 / 7,680 tokens | 9.01 / 8.56 ms | 9.11 / 8.14 ms | 9.13 / 8.12 ms | 13.2 / 14.6 ms |
+    | 1,024-row chunk, captured | 1,129 ms | 518 ms | 347 ms | |
+    | its kernels / its bulk copies | 1,129 / 0 ms | 172 / 345 ms | 173 / 346 ms | |
+    | 256-row chunk, captured | 544 ms | 426 ms | 347 ms | |
+    | card at rest / peak in the 7,680 cell, MiB | 31,446 / 31,502 | 31,438 / 31,482 | 31,440 / 31,484 | |
+
+    The chunk is 1.006x the larger of its terms, the copies: 19.6 GB, 156 experts a layer. Against the 284 ms that the
+    128 experts of the estimate take it is 1.22x: the fixed list also copies the 24 a slot may hold and the 4 the
+    staging memory cost. How many of them a chunk reaches was not measured. Tokens and every logit are bit-identical
+    to main's on 7 real-text prompts of 300 to 7,424 tokens. The 64-row chunk stages too: first token 0.581 -> 0.352 s
+    at 64 tokens and 1.39 -> 1.04 s at 192, three 64-row chunks. A chunk now costs its copies whatever its width,
+    ~0.35 s, so a tail of narrow chunks is what is slow now. On a one-node host only main is measured (0.42 / 7.2 s).
 
 16. **Gate: Qwen3.6 at the bar, or the fallback named.** The protocol re-run, all columns, one session; the
     DISCOVERY updated. If the first-token cells hold above the bar at the measured copy floor, the fallback goes

@@ -107,6 +107,17 @@ copied into a slot when the pool has one to give, read in place from host memory
 where it lies. A kernel reads mapped host memory in order at 10 to 19 GB/s, by host and NUMA node, where a bulk copy
 moves 57 GB/s on all of them (RTX 5090): the copy rate says nothing about the in-place one.
 
+**Staged pages.** A program that reads nearly every page of a buffer in one run declares no slots for it while
+another program's slots hold it, and the runtime stages it: the pages off the device are copied whole into staging
+memory ahead of the launches that read them, and the program's page table points every one there, fixed at load.
+There is no page list and nothing to decide, so the copies are ordinary copies at fixed addresses, which a captured
+graph records. They run on a second stream, with the copy engine. The launches that read one set of buffers are a
+span; consecutive spans take the two halves of the staging memory in turns. A span's first launch waits for the event
+its copies record, and a span's copies wait for the event recorded past the last launch that reads the same half, so
+the copies of one span run under the launches of the one before. Programs that stage share the memory, since they run
+one after another. The copies are the host's only use of the second stream, and the first stream waits for every one,
+so a capture that forks onto it also joins it.
+
 **Writes into a page.** A program that writes rows into a buffer it also holds — the KV cache at the step's position,
 a recurrent state carried from one step to the next — spells its output as the input with those rows replaced (a
 scatter), and the compiler stores it into the input's own pages: the output is stored over the input (`Tensor.alias`)

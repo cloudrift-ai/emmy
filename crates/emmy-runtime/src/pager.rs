@@ -69,9 +69,14 @@ fn spans(program: &Program, names: &[String]) -> Result<Vec<Span>> {
         let names = vec![name.clone()];
         each.push(Span { first, last, names });
     }
-    each.sort_by_key(|span| span.first);
+    Ok(merge(each))
+}
+
+/// `spans` in launch order, those whose launches overlap as one.
+fn merge(mut spans: Vec<Span>) -> Vec<Span> {
+    spans.sort_by_key(|span| span.first);
     let mut merged: Vec<Span> = Vec::new();
-    for span in each {
+    for span in spans {
         match merged.last_mut().filter(|open| span.first <= open.last) {
             Some(open) => {
                 open.last = open.last.max(span.last);
@@ -80,7 +85,7 @@ fn spans(program: &Program, names: &[String]) -> Result<Vec<Span>> {
             None => merged.push(span),
         }
     }
-    Ok(merged)
+    merged
 }
 
 #[derive(Default)]
@@ -278,5 +283,36 @@ impl Pager {
         self.buffers
             .get(name)
             .with_context(|| format!("{name} is not a paged buffer the pager declared"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_spans_share_a_stage_and_the_rest_follow_in_launch_order() {
+        let span = |first, last, name: &str| Span {
+            first,
+            last,
+            names: vec![name.to_owned()],
+        };
+        let spans = merge(vec![
+            span(9, 9, "down"),
+            span(3, 7, "gate_up"),
+            span(5, 8, "gate_up_scale"),
+            span(9, 9, "down_scale"),
+        ]);
+        let found: Vec<_> = spans
+            .iter()
+            .map(|span| (span.first, span.last, span.names.join(" ")))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (3, 8, "gate_up gate_up_scale".to_owned()),
+                (9, 9, "down down_scale".to_owned()),
+            ]
+        );
     }
 }

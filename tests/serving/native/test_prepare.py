@@ -463,6 +463,21 @@ def test_wide_chunks_staging_memory_comes_out_of_the_resident_experts(monkeypatc
     assert config.gen_expert_stage(8, 2, 1) is None
 
 
+def test_a_grouped_chunk_stages_the_experts_decode_holds_in_slots(monkeypatch):
+    """An eight-row chunk groups its experts, so its program declares no slots for them, where the budget has
+    room for the staging memory; below that it reads them through decode's slots."""
+    import torch
+
+    from emmy.serving.native.prepare import trace_programs
+
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "7")
+    traced = trace_programs(qwen3_5_moe_model().to(torch.bfloat16), prefill_size=8, decode_width=1)
+    assert traced["experts8-native"].hints.get("cuda.paged_buffers") == (("w_gate_up", 0, 1, 0), ("w_down", 0, 1, 0))
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "4")
+    traced = trace_programs(qwen3_5_moe_model().to(torch.bfloat16), prefill_size=8, decode_width=1)
+    assert traced["experts8-native"].hints.get("cuda.paged_buffers") == (("w_gate_up", 0, 1, 2), ("w_down", 0, 1, 2))
+
+
 def test_a_drafted_export_slots_every_pick_of_its_verify_step(tmp_path, monkeypatch):
     """The slots hold every page one decode launch lists, so no verify step reads an expert in place over the link: one
     row's two picks without a drafter, the three verify rows' six with one, from the same budget of seven. The
