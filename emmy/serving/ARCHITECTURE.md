@@ -335,8 +335,11 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   pre twin's input buffer, which the post does not write, so the residual needs no protective copy; its gate input
   is its pre twin's gate output. The two buffers belong to these programs only: a mixed step's GDN calls must not
   write into the arena backing the other tiers' pre twins share. A hyper-connection MoE layer's output is computed in
-  torch (`place_routed_streams`), which writes it into the next layer's decode input, and a hosted Gated DeltaNet
-  layer writes into its post twin's attention input (`decode_input`), so neither upload copies.
+  torch (`place_routed_streams`), which writes it into the next layer's input, and a hosted Gated DeltaNet
+  layer writes into its post program's attention input (`seam_input`), so neither upload copies. Such a model's
+  symbolic and chunk programs alternate too, over the arena's hidden and residual backings, and its pre and post
+  hand back views on every tier: the hosted sublayer, the routed experts and the placement read them before
+  another program of that tier runs. An expert program that copies its rows through the same arena keeps the copies.
   **Post→pre chaining covers the other program families** (M=1, symbolic, prefill-chunk — the vLLM
   integration plan's Milestone A2): each family's post OUTPUT array is rewired at build onto its pre twins'
   shared hidden-INPUT backing, so the between-layer upload self-copy-skips on pointer equality. The skip pays
@@ -567,7 +570,8 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   GEMV, and a Gated DeltaNet layer onto its fused input (`_fork_fp16_projections`), as the fork's own model does; the
   fork admits that switch by its own architecture name, which serving replaces with Emmy's class. The V100 serving
   config turns on the fork's fused gated norm itself (`VLLM_SM70_RMSNORM_GATED_EXACT`), which the fork also sets by
-  its architecture name only. The
+  its architecture name only; that fusion takes a decode step's rows, and a wider step takes the norm's own one-pass
+  kernel (`_fork_one_pass_norms`), where the fork compiles it. The
   module keeps each request's state in vLLM's KV-cache blocks, sliced across tensor-parallel ranks, and
   `EmmyGenHybridModel` declares the layout the fork's model class declares. The n-gram PLE of layer 2 (one-indexed)
   is the fork's `Qwen4ExpPLELayer`: its output is added to the streams ahead of that layer's `pre`, as the fork's layer
