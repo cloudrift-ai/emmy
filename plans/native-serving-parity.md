@@ -1085,13 +1085,9 @@ Perf ideas:
 
 Open items:
 
-- (2026-11-29) #1479 lost two FP8 rows of Qwen3.6's golden an `smem-async` schedule (read from the diff, not
-  bisected): a split piece one 128-element
-  scale block long now folds its scale index to a value per block, and the packed-weight reading wants a scale that
-  reads `k`. Main refused the strict export (`k_f172613cd1bc`, `k_6dc57f3d508e`); both rows were re-recorded on the
-  best schedule still offered, 1.55 -> 2.17 and 1.67 -> 2.10 us. Next: the reading takes a scale that is constant
-  over the piece as a block of its whole length. Until then a strict compile of every recipe golden is the check a
-  compiler change skips: `emmy golden check` stays current.
+- (2026-11-29) A row a compiler change stops offering shows nowhere until a strict compile: `emmy golden check` stays
+  current, as it did on the two FP8 rows #1479 cost Qwen3.6's golden. `emmy golden realize` over the recipe goldens,
+  before and after, finds it without a card; the suite does not run it.
 - (2026-11-29) The native server should put its pinned pages on the card's NUMA node itself: on a two-socket host
   they land where the loading thread runs, and the other socket costs 15% of a 7,680-token first token (12.1-12.6 ->
   10.3 s). `taskset` on the card's node does it by hand.

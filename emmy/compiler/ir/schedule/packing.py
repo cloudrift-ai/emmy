@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 
 from frozendict import frozendict
 
-from emmy.compiler.ir.expression import Expression, Var
+from emmy.compiler.ir.expression import BinaryExpression, CastExpression, Expression, Literal, Var
 from emmy.compiler.ir.stmt import Assign, Body, Load
 
 
@@ -98,7 +98,6 @@ def k_block_guard(expression, k_name: str) -> tuple[bool, set[int]]:
     ``B``. Any shape this walk does not prove declines the match; the operand then stays
     a generic computed B, never a wrong one.
     """
-    from emmy.compiler.ir.expression import BinaryExpression, CastExpression, Literal, Var  # noqa: PLC0415
 
     def multiple_of(e, b: int) -> bool:
         if isinstance(e, Literal):
@@ -148,15 +147,34 @@ def k_block_guard(expression, k_name: str) -> tuple[bool, set[int]]:
     return walk(expression)
 
 
+def _partition_slice(index: Expression, k_name: str) -> list[tuple[str, int]]:
+    """``[(partition, length)]`` when ``index`` is ``length * partition + k``, the index a cross-CTA split leaves: the
+    fold runs over ``k``, one slice of ``length`` elements, and ``partition`` says which slice. Empty for any other
+    index. Only the spelling is read: nothing here proves that a split made ``partition``."""
+    if not isinstance(index, BinaryExpression) or index.op != "+":
+        return []
+    starts = [e for e in (index.left, index.right) if e != Var(k_name)]
+    if len(starts) != 1 or not isinstance(starts[0], BinaryExpression) or starts[0].op != "*":
+        return []
+    length, partition = starts[0].left, starts[0].right
+    if isinstance(length, Var):
+        length, partition = partition, length
+    if isinstance(length, Literal) and isinstance(length.value, int) and isinstance(partition, Var):
+        return [(partition.name, length.value)]
+    return []
+
+
 def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute: bool = False) -> PackedKBlockB | None:
     """Recognize the byte-slab k-block shape in a computed-B cone.
 
     Two decodes read the same way. A packed pair (the NVFP4 speller's lowered form): the packed
     byte feeds an index copy and a pair-table gather reads it by data-dependent index. An fp8 byte,
     one element each (the block-scaled fp8 form): a stored fp8 load feeds its dtype's decode cast. Either way
-    the final multiply combines the decoded value with a factor whose every ``k`` reference is
-    block-guarded (:func:`k_block_guard`). Everything else returns ``None``, and a k-invariant
-    factor in particular does too: that scale commutes out of the fold onto the epilogue instead.
+    the final multiply combines the decoded value with a factor whose every ``k`` reference is a
+    block-guarded index (:func:`k_block_guard`). An fp8 split whose slice is no longer than a block reads the scale by
+    the partition (``bits[n, length * partition + k]`` beside ``scale[partition]``): one block of the slice's
+    whole length. Everything else returns ``None``, and a factor that moves with neither ``k`` nor the partition
+    in particular does too: that scale commutes out of the fold onto the epilogue instead.
 
     The byte is normally a ``Load`` — a stored weight, or an activation whose codes a fan-out
     forced into memory. ``codes_may_compute`` also admits a packed pair whose quantize loop fusion
@@ -224,6 +242,8 @@ def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute:
     if len(factors) != 1:
         return None  # multiply(x, x): the gathered value on both operands leaves no factor
     factor = factors[0]
+    if any(k_name in e.free_vars() for e in (factor, *(st.value for st in sides[factor] if isinstance(st, Assign)))):
+        return None
     blocks: set[int] = set()
     for st in sides[factor]:
         expressions = st.index if isinstance(st, Load) else ()
@@ -232,6 +252,10 @@ def match_packed_kblock_b(cone: list, k_name: str, inputs, *, codes_may_compute:
             if naked:
                 return None
             blocks |= guards
+    if not blocks and per_byte == 1:
+        # The scale of a split's slice that lies inside one block reads the partition and not ``k``.
+        reads = {v for st in sides[factor] if isinstance(st, Load) for v in _idx_vars(st.index)}
+        blocks = {length for e in bits.index for partition, length in _partition_slice(e, k_name) if partition in reads}
     if len(blocks) != 1:
         return None
     return PackedKBlockB(bits=bits, table=table, factor=factor, root=root.name, block=next(iter(blocks)), per_byte=per_byte, codes=codes)
