@@ -361,6 +361,25 @@ impl Launch {
             .with_context(|| format!("unbound symbolic axis {name:?}"))?;
         Ok((first..=last).contains(&size))
     }
+
+    /// The buffers the launch stores: `writes`, or the buffer the launch is named after.
+    pub fn stored(&self) -> &[String] {
+        if self.writes.is_empty() {
+            std::slice::from_ref(&self.node_id)
+        } else {
+            &self.writes
+        }
+    }
+
+    /// The buffers the launch zeroes.
+    fn zeroed(&self) -> impl Iterator<Item = &str> {
+        (self.zero_outputs.iter().chain(&self.zero_prologues)).map(String::as_str)
+    }
+
+    /// The names the launch is handed: its arguments and its TMA descriptors' sources.
+    fn operands(&self) -> impl Iterator<Item = &str> {
+        (self.args.iter().map(String::as_str)).chain(self.tma.iter().map(|t| t.src_buf.as_str()))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -390,6 +409,15 @@ pub struct Layout {
     pub buffers: BTreeMap<String, Placement>,
 }
 
+/// Buffers that share one packed interval of the slab: a scratch buffer and every buffer stored
+/// over it, as indices into `Program::buffers`, live over the launches `first..free`.
+#[derive(Debug, Clone)]
+struct SlabGroup {
+    members: Vec<usize>,
+    first: usize,
+    free: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Program {
     pub format: u32,
@@ -415,6 +443,11 @@ pub struct Program {
     /// Each scratch buffer whose every launch runs in a range of one symbolic size: that size and
     /// the last value any of them runs at.
     ranged: HashMap<String, (String, i64)>,
+    /// Each buffer's root, by index: the buffer whose bytes it is stored in.
+    roots: Vec<usize>,
+    /// What shares bytes in the slab and for how long. The plan alone decides it; an environment
+    /// decides only the sizes.
+    slab: Vec<SlabGroup>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -662,12 +695,16 @@ impl Program {
             caps: symbols.caps,
             positions: HashMap::new(),
             ranged: HashMap::new(),
+            roots: Vec::new(),
+            slab: Vec::new(),
         };
         program.positions = (program.buffers.iter().enumerate())
             .map(|(index, buffer)| (buffer.name.clone(), index))
             .collect();
         program.ranged = program.ranged_scratch();
         program.validate()?;
+        program.roots = program.alias_roots()?;
+        program.slab = program.slab_groups()?;
         Ok(program)
     }
 
@@ -756,7 +793,6 @@ impl Program {
                 buffer.name
             );
         }
-        self.alias_roots()?;
         // A paged buffer is what a kernel reads or writes through a table: an input, an output or
         // a weight whose pages the host keeps, never a slab the runtime would allocate or zero.
         let tables: BTreeSet<String> = self.paged.keys().map(|n| Paging::table(n)).collect();
@@ -884,15 +920,9 @@ impl Program {
         let mut seen: HashMap<&str, Option<(&str, i64)>> = HashMap::new();
         for launch in &self.launches {
             let range = (launch.size_range.as_ref()).map(|(axis, _, last)| (axis.as_str(), *last));
-            let writes = if launch.writes.is_empty() {
-                std::slice::from_ref(&launch.node_id)
-            } else {
-                launch.writes.as_slice()
-            };
-            let touched = (launch.args.iter().chain(writes))
-                .chain(launch.zero_outputs.iter().chain(&launch.zero_prologues))
-                .map(String::as_str)
-                .chain(launch.tma.iter().map(|t| t.src_buf.as_str()));
+            let touched = (launch.stored().iter().map(String::as_str))
+                .chain(launch.zeroed())
+                .chain(launch.operands());
             for name in touched {
                 let entry = seen.entry(name).or_insert(range);
                 *entry = match (*entry, range) {
@@ -923,27 +953,30 @@ impl Program {
         self.hints.clone()
     }
 
-    /// Every buffer's placement under `env`. Scratch buffers share one slab: a buffer is live
-    /// from the launch that first writes it to the last launch that reads it, and buffers whose
-    /// intervals do not overlap share bytes (largest first, deterministic). A buffer stored over
-    /// another (`Buffer::alias`) takes that buffer's bytes: the same region and offset outside the
-    /// slab, one packed interval covering both inside it. A paged buffer has no place here: it is
-    /// reached through its table.
+    /// Every buffer's placement under `env`. A buffer stored over another (`Buffer::alias`) takes
+    /// its root's bytes. Outside the slab a root owns one region and what is stored over it starts
+    /// where it does. Scratch roots share one slab: a group is as large as its largest member, and
+    /// groups whose live intervals do not overlap share bytes (largest first, deterministic). A
+    /// paged buffer has no place here: it is reached through its table.
     pub fn layout(&self, env: &Env) -> Result<Layout> {
         let mut layout = Layout::default();
-        let roots = self.alias_roots()?;
-        let root_role =
-            |name: &str| -> &str { self.buffer(roots[name]).map_or("", |b| b.role.as_str()) };
-        for buffer in &self.buffers {
-            if buffer.role == "scratch"
-                || self.paged.contains_key(&buffer.name)
-                || buffer.alias.is_some()
-            {
+        for (buffer, &root) in self.buffers.iter().zip(&self.roots) {
+            let root = &self.buffers[root];
+            if root.role == "scratch" || self.paged.contains_key(&buffer.name) {
                 continue;
             }
             let bytes = buffer.byte_len(env)?;
-            let region = format!("{}:{}", buffer.role, buffer.name);
-            layout.regions.insert(region.clone(), bytes.max(1));
+            let region = format!("{}:{}", root.role, root.name);
+            if buffer.alias.is_none() {
+                layout.regions.insert(region.clone(), bytes.max(1));
+            } else {
+                ensure!(
+                    bytes == root.byte_len(env)?,
+                    "{} is stored over {} but their sizes differ",
+                    buffer.name,
+                    root.name
+                );
+            }
             layout.buffers.insert(
                 buffer.name.clone(),
                 Placement {
@@ -954,89 +987,36 @@ impl Program {
                 },
             );
         }
-        for buffer in &self.buffers {
-            // A paged alias shares its root's table, not a placement.
-            if buffer.alias.is_none()
-                || root_role(&buffer.name) == "scratch"
-                || self.paged.contains_key(&buffer.name)
-            {
-                continue;
-            }
-            let base = layout.buffers[roots[buffer.name.as_str()]].clone();
-            let bytes = buffer.byte_len(env)?;
-            ensure!(
-                bytes == base.bytes,
-                "{} is stored over {} but their sizes differ",
-                buffer.name,
-                roots[buffer.name.as_str()]
-            );
-            layout.buffers.insert(
-                buffer.name.clone(),
-                Placement {
-                    region: base.region,
-                    offset: base.offset,
-                    bytes,
-                    shape: buffer.resolve_shape(env)?,
-                },
-            );
-        }
-        let members: BTreeSet<&str> = self
-            .buffers
-            .iter()
-            .filter(|b| root_role(&b.name) == "scratch" && !self.paged.contains_key(&b.name))
-            .map(|b| b.name.as_str())
-            .collect();
-        if members.is_empty() {
+        if self.slab.is_empty() {
             return Ok(layout);
         }
-        let intervals = self.live_intervals(&members)?;
-        let mut grouped: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-        let mut sizes: BTreeMap<&str, usize> = BTreeMap::new();
-        for name in &members {
-            let root = roots[name];
-            let (first, last_read) = intervals[*name];
-            // A buffer nothing reads is live to the end when it is a program output, and to the
-            // store over it when another buffer is stored over it; otherwise it is dead scratch.
-            let free = match last_read {
-                Some(last) => last + 1,
-                None if self.outputs.iter().any(|o| o == name) => self.launches.len(),
-                None if members.iter().any(|m| {
-                    self.buffer(m)
-                        .is_ok_and(|b| b.alias.as_deref() == Some(name))
-                }) =>
-                {
-                    first + 1
-                }
-                None => bail!("scratch buffer {name:?} has no consuming launch (dead scratch)"),
-            };
-            if *name != root {
-                // The bytes are the root's until its last reader has run: a store over it before
-                // that would be read back as the root's value.
-                ensure!(
-                    intervals[root].1.is_none_or(|last| last <= first),
-                    "{name} is stored over {root}, which a later launch reads"
+        let mut sizes = vec![0; self.slab.len()];
+        for (group, size) in self.slab.iter().zip(&mut sizes) {
+            for &member in &group.members {
+                let buffer = &self.buffers[member];
+                let env = self.sizing_env(&buffer.name, env);
+                let bytes = buffer.byte_len(&env)?;
+                *size = (*size).max(bytes);
+                layout.buffers.insert(
+                    buffer.name.clone(),
+                    Placement {
+                        region: SCRATCH_REGION.to_owned(),
+                        offset: 0,
+                        bytes,
+                        shape: buffer.resolve_shape(&env)?,
+                    },
                 );
             }
-            let group = grouped.entry(root.to_owned()).or_insert((first, free));
-            *group = (group.0.min(first), group.1.max(free));
-            let size = sizes.entry(root).or_insert(0);
-            *size = (*size).max(self.buffer(name)?.byte_len(&self.sizing_env(name, env))?);
         }
-        let (offsets, total) = plan_offsets(&grouped, &sizes);
+        let (offsets, total) = plan_offsets(&self.slab, &sizes);
         layout
             .regions
             .insert(SCRATCH_REGION.to_owned(), total.max(1));
-        for name in &members {
-            let (buffer, env) = (self.buffer(name)?, self.sizing_env(name, env));
-            layout.buffers.insert(
-                (*name).to_owned(),
-                Placement {
-                    region: SCRATCH_REGION.to_owned(),
-                    offset: offsets[roots[name]],
-                    bytes: buffer.byte_len(&env)?,
-                    shape: buffer.resolve_shape(&env)?,
-                },
-            );
+        for (group, offset) in self.slab.iter().zip(offsets) {
+            for &member in &group.members {
+                let name = &self.buffers[member].name;
+                layout.buffers.get_mut(name).unwrap().offset = offset;
+            }
         }
         Ok(layout)
     }
@@ -1053,14 +1033,15 @@ impl Program {
         root
     }
 
-    /// Every buffer's root: the buffer whose bytes it is stored in, itself when it is no alias.
-    fn alias_roots(&self) -> Result<BTreeMap<&str, &str>> {
-        let mut roots = BTreeMap::new();
-        for buffer in &self.buffers {
-            let mut root = buffer.name.as_str();
+    /// Every buffer's root, as its index: the buffer whose bytes it is stored in, itself when it
+    /// is no alias.
+    fn alias_roots(&self) -> Result<Vec<usize>> {
+        let mut roots = Vec::with_capacity(self.buffers.len());
+        for (index, buffer) in self.buffers.iter().enumerate() {
+            let mut root = index;
             let mut hops = 0;
-            while let Some(alias) = &self.buffer(root)?.alias {
-                root = alias;
+            while let Some(alias) = &self.buffers[root].alias {
+                root = self.positions[alias];
                 hops += 1;
                 ensure!(
                     hops <= self.buffers.len(),
@@ -1068,81 +1049,108 @@ impl Program {
                     buffer.name
                 );
             }
-            roots.insert(buffer.name.as_str(), root);
+            roots.push(root);
         }
         Ok(roots)
     }
 
+    /// The slab's groups, in the order of their roots' names: each scratch buffer with every
+    /// buffer stored over it, live from the first launch that writes one of them until the last
+    /// that reads one.
+    fn slab_groups(&self) -> Result<Vec<SlabGroup>> {
+        let root = |index: usize| self.buffers[self.roots[index]].name.as_str();
+        let members: BTreeMap<&str, usize> = (0..self.buffers.len())
+            .filter(|&index| self.buffers[self.roots[index]].role == "scratch")
+            .map(|index| (self.buffers[index].name.as_str(), index))
+            .collect();
+        let intervals = self.live_intervals(&members)?;
+        let stored_over: BTreeSet<&str> = members
+            .values()
+            .filter_map(|&index| self.buffers[index].alias.as_deref())
+            .collect();
+        let mut groups: BTreeMap<&str, SlabGroup> = BTreeMap::new();
+        for (&name, &index) in &members {
+            let root = root(index);
+            let (first, last_read) = intervals[name];
+            // A buffer nothing reads is live to the end when it is a program output, and to the
+            // store over it when another buffer is stored over it; otherwise it is dead scratch.
+            let free = match last_read {
+                Some(last) => last + 1,
+                None if self.outputs.iter().any(|o| o == name) => self.launches.len(),
+                None if stored_over.contains(name) => first + 1,
+                None => bail!("scratch buffer {name:?} has no consuming launch (dead scratch)"),
+            };
+            if name != root {
+                // The bytes are the root's until its last reader has run: a store over it before
+                // that would be read back as the root's value.
+                ensure!(
+                    intervals[root].1.is_none_or(|last| last <= first),
+                    "{name} is stored over {root}, which a later launch reads"
+                );
+            }
+            let group = groups.entry(root).or_insert(SlabGroup {
+                members: Vec::new(),
+                first,
+                free,
+            });
+            group.members.push(index);
+            group.first = group.first.min(first);
+            group.free = group.free.max(free);
+        }
+        Ok(groups.into_values().collect())
+    }
+
     /// Per slab member, the launch that first writes it and the last that reads it (`None` when
-    /// nothing does). A launch reads a buffer named in its args or as a TMA source; a serial
-    /// launch also reads what its own earlier steps stored. A launch's output overlaps its inputs,
-    /// so an output never shares bytes with its own input unless the plan says it is stored over it.
-    fn live_intervals(
-        &self,
-        members: &BTreeSet<&str>,
-    ) -> Result<BTreeMap<String, (usize, Option<usize>)>> {
+    /// nothing does). A launch reads the operands it does not itself store; a serial launch also
+    /// reads what its own earlier steps stored. A launch's output overlaps its inputs, so an output
+    /// never shares bytes with its own input unless the plan says it is stored over it.
+    fn live_intervals<'a>(
+        &'a self,
+        members: &BTreeMap<&'a str, usize>,
+    ) -> Result<BTreeMap<&'a str, (usize, Option<usize>)>> {
         let mut first_write: BTreeMap<&str, usize> = BTreeMap::new();
         let mut last_read: BTreeMap<&str, usize> = BTreeMap::new();
         for (i, launch) in self.launches.iter().enumerate() {
-            let writes: Vec<&str> = if launch.writes.is_empty() {
-                vec![launch.node_id.as_str()]
-            } else {
-                launch.writes.iter().map(String::as_str).collect()
-            };
-            for w in writes.iter().chain(
-                launch
-                    .zero_outputs
-                    .iter()
-                    .chain(&launch.zero_prologues)
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .iter(),
-            ) {
-                if members.contains(w) {
-                    first_write.entry(w).or_insert(i);
+            let stored = launch.stored();
+            for name in stored.iter().map(String::as_str).chain(launch.zeroed()) {
+                if members.contains_key(name) {
+                    first_write.entry(name).or_insert(i);
                 }
             }
-            let reads = launch
-                .args
-                .iter()
-                .map(String::as_str)
-                .chain(launch.tma.iter().map(|t| t.src_buf.as_str()));
-            for name in reads {
-                if members.contains(name) && (!writes.contains(&name) || !launch.serial.is_empty())
-                {
+            for name in launch.operands() {
+                let reads = !launch.serial.is_empty() || !stored.iter().any(|s| s == name);
+                if reads && members.contains_key(name) {
                     last_read.insert(name, i);
                 }
             }
         }
         let mut intervals = BTreeMap::new();
-        for name in members {
+        for &name in members.keys() {
             let first = *first_write
                 .get(name)
                 .with_context(|| format!("scratch buffer {name:?} has no producing launch"))?;
-            intervals.insert((*name).to_owned(), (first, last_read.get(name).copied()));
+            intervals.insert(name, (first, last_read.get(name).copied()));
         }
         Ok(intervals)
     }
 }
 
-/// Greedy-by-size slab packing: place the largest buffers first, each at the lowest aligned
-/// offset that collides with no already-placed buffer whose live interval overlaps.
-fn plan_offsets(
-    intervals: &BTreeMap<String, (usize, usize)>,
-    sizes: &BTreeMap<&str, usize>,
-) -> (BTreeMap<String, usize>, usize) {
-    let mut order: Vec<&String> = intervals.keys().collect();
-    order.sort_by_key(|n| (std::cmp::Reverse(sizes[n.as_str()]), (*n).clone()));
-    let mut placed: Vec<(usize, usize, usize, usize)> = Vec::new();
-    let mut offsets = BTreeMap::new();
+/// Greedy-by-size slab packing: place the largest groups first, each at the lowest aligned offset
+/// that collides with no already-placed group whose live interval overlaps. Returns each group's
+/// offset and the slab's size.
+fn plan_offsets(groups: &[SlabGroup], sizes: &[usize]) -> (Vec<usize>, usize) {
+    // A stable sort: groups of one size keep the order of their roots' names.
+    let mut order: Vec<usize> = (0..groups.len()).collect();
+    order.sort_by_key(|&group| std::cmp::Reverse(sizes[group]));
+    let mut offsets = vec![0; groups.len()];
+    let mut placed: Vec<usize> = Vec::new();
     let mut total = 0;
-    for name in order {
-        let size = sizes[name.as_str()];
-        let (first, free) = intervals[name];
+    for group in order {
+        let (size, live) = (sizes[group], &groups[group]);
         let mut occupied: Vec<(usize, usize)> = placed
             .iter()
-            .filter(|&&(_, _, f, fr)| first < fr && f < free)
-            .map(|&(o, s, _, _)| (o, o + s))
+            .filter(|&&other| live.first < groups[other].free && groups[other].first < live.free)
+            .map(|&other| (offsets[other], offsets[other] + sizes[other]))
             .collect();
         occupied.sort_unstable();
         let mut off = 0;
@@ -1154,8 +1162,8 @@ fn plan_offsets(
                 off = hi.div_ceil(SLAB_ALIGN) * SLAB_ALIGN;
             }
         }
-        offsets.insert(name.clone(), off);
-        placed.push((off, size, first, free));
+        offsets[group] = off;
+        placed.push(group);
         total = total.max(off + size);
     }
     (offsets, total)
@@ -1550,8 +1558,7 @@ mod tests {
             .unwrap()
             .push(json!({"node_id":"u", "kernel":"k", "args":["s","y"], "grid":[[1],[1],[1]],"block":[[32],[1],[1]],
                 "smem":0, "zero_outputs":[],"runtime_args":[],"cuda":{"tma":[]}}));
-        let program = Program::parse(&plan.to_string()).unwrap();
-        assert!(program.layout(&Env::new()).is_err());
+        assert!(Program::parse(&plan.to_string()).is_err());
         for (pointer, value) in [
             ("/buffers/3/alias", json!("y")),
             ("/buffers/3/alias", json!("idx")),
@@ -1700,12 +1707,7 @@ mod tests {
         // A scratch buffer nobody reads is a lowering-contract violation, not a free slot.
         let mut dead = plan.clone();
         dead["launches"][3]["args"] = json!(["t2", "y"]);
-        assert!(
-            Program::parse(&dead.to_string())
-                .unwrap()
-                .layout(&Env::new())
-                .is_err()
-        );
+        assert!(Program::parse(&dead.to_string()).is_err());
     }
 
     #[test]
