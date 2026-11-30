@@ -41,7 +41,9 @@ directory. The whole plan grammar is read: an `int` literal, a `"name"` variable
   and packed fp4 carriers, and the packed f16 pair. bf16 payloads contain encoded uint16 bits.
 - Memory is a **layout** the runtime derives per environment (`Program::layout`): one region per input, constant and
   output buffer (`role:name`), and every scratch buffer packed by liveness into one `scratch` slab, 256-byte aligned,
-  largest first, deterministically. The host lends memory for any of the regions and the runtime allocates and
+  largest first, deterministically. Which buffers share bytes and over which launches each is live follows from the
+  plan alone, so it is worked out once, at parse, where a scratch buffer no launch writes or reads is refused; an
+  environment decides only the sizes. The host lends memory for any of the regions and the runtime allocates and
   zeroes its own for the rest; a region that survives a rebind keeps its contents. Empty buffers have an address
   but return zero bytes. A plan finds a buffer by name through an index it builds as it parses, never by a scan: with a
   scan per name, a plan of 120,000 buffers took six minutes to lay out, and with the index it takes a second.
