@@ -231,9 +231,13 @@ as one piece, which writes the workspace and the region's outputs. In the GDN de
 recurrence output `o` and the new-state region share the correction the update subtracts, and both read the state:
 joined, one kernel reads the state, writes the new state and computes `o`. The pin and the route key name both halves
 joined by `+`, `PLACE@<workspace seam>+<region seam>=cut`, and a composed route lists it beside its other keys. The
-single cuts of each half stay arms beside it. No join puts a projection's epilogue into the piece of its contraction:
-the epilogue's region contains the contraction, and a join needs neither cone to contain the other. Nothing here forms
-the chunked prefill recurrence as one kernel.
+single cuts of each half stay arms beside it. The splicer rebuilds each reduction on its own, so it cannot take a
+twisted fold, whose states read each other's running values: `_twist.two_pass` gives such a piece back as the reduces
+the fold was fused from, and the spliced piece fuses them again. A fold that does not store every value its recipe's
+pattern reads (Welford's `1/N`) has no such form: its cone has no join, and its piece is not fused with a sibling's.
+No join puts a projection's epilogue into the piece of its contraction: the epilogue's region contains the
+contraction, and a join needs neither cone to contain the other. Nothing here forms the chunked prefill recurrence as
+one kernel.
 The producer piece is minted with its workspace axes as its store's SWEEP and an EMPTY placement, so the same rank
 rule decides its grid: an axis the piece's own reduce does not read is that reduce's row statistic, and binding it
 folds the statistic once per output cell. A free axis per workspace dimension did exactly that, and a materialized
