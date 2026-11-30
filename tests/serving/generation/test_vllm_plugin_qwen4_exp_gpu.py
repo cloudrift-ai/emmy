@@ -212,9 +212,8 @@ def test_a_hosted_gdn_layers_gated_norm_is_the_eager_norm_at_every_width(built, 
 
 
 def test_a_wide_steps_layers_read_what_the_layer_before_wrote(built):
-    """The symbolic programs alternate two carrier buffers: the placement writes layer j's output into layer j + 1's
-    pre input, which is also its post residual, and layer j's own residual stays intact. A step wider than the
-    programs gets no buffer."""
+    """The placement writes layer j's output into layer j + 1's symbolic pre input, which is also its post residual and
+    which no post writes. A step wider than the programs gets no buffer."""
     import torch
 
     _path, _vllm_config, model = built
@@ -228,7 +227,6 @@ def test_a_wide_steps_layers_read_what_the_layer_before_wrote(built):
     for layer, (pre, post, view) in enumerate(zip(runner._pre, runner._post, reads, strict=True)):
         assert view.shape == carrier.shape
         assert view.data_ptr() == address(pre, pre.input_names[0]) == address(post, post.input_names[1])
-        assert layer == 0 or view.data_ptr() != reads[layer - 1].data_ptr()
         attn_out = runner.seam_input("post", layer, carrier[:, : runner._hidden_size])
         assert attn_out.data_ptr() == address(post, post.input_names[0])
         written = {address(post, name) for name in post.output_names}

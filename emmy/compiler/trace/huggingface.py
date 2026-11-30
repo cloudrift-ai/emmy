@@ -1341,9 +1341,8 @@ def place_routed_streams(mixed, routed, mix, out=None):
     import torch
 
     streams = (routed.shape[0], mix.shape[1], routed.shape[1])
-    placed = None if out is None else out.view(streams)
-    placed = torch.addcmul(mixed.view(streams), mix.unsqueeze(-1), routed.unsqueeze(-2), out=placed)
-    return placed.view(mixed.shape) if out is None else out
+    out = None if out is None else out.view(streams)
+    return torch.addcmul(mixed.view(streams), mix.unsqueeze(-1), routed.unsqueeze(-2), out=out).view(mixed.shape)
 
 
 def _build_hyper_connection_split(block):

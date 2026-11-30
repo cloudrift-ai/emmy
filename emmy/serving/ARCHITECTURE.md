@@ -337,9 +337,9 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   write into the arena backing the other tiers' pre twins share. A hyper-connection MoE layer's output is computed in
   torch (`place_routed_streams`), which writes it into the next layer's input, and a hosted Gated DeltaNet
   layer writes into its post program's attention input (`seam_input`), so neither upload copies. Such a model's
-  symbolic and chunk programs alternate too, over the arena's hidden and residual backings, and its pre and post
-  hand back views on every tier: the hosted sublayer, the routed experts and the placement read them before
-  another program of that tier runs. An expert program that copies its rows through the same arena keeps the copies.
+  symbolic and chunk posts read their residual from their pre program's input, and its pre and post hand back views
+  on every tier: the hosted sublayer, the routed experts and the placement read them before a program that writes
+  them runs. An expert program that copies its rows through the same arena keeps the copies.
   **Post→pre chaining covers the other program families** (M=1, symbolic, prefill-chunk — the vLLM
   integration plan's Milestone A2): each family's post OUTPUT array is rewired at build onto its pre twins'
   shared hidden-INPUT backing, so the between-layer upload self-copy-skips on pointer equality. The skip pays

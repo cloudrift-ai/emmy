@@ -1996,7 +1996,7 @@ Rounds, as with DeepSeek. Each round starts from a profile and ends with a boot 
   - Where this ranking could be wrong. Rounds 1, 2 and 5 rest on cold costs; the profile of rank 0 is one boot per side;
     the glue rows are split by position, not by the runner's own calls. The 32K drift is not placed.
 - **The prefill seams (2026-11-30, round 4 of the 2026-11-29 ranking).** No compiler change, no golden row. The
-  symbolic and chunk programs alternate two carrier buffers (the arena's own), the placement writes the next
+  symbolic and chunk posts read their residual from their pre program's input, the placement writes the next
   layer's input in one kernel, a hosted Gated DeltaNet layer writes the post program's input, pre and post hand
   back views, and the Gated DeltaNet output norm runs as the fork's one-pass kernel above the widths its exact
   fusion takes, in place of the planned twin. Four boots a side against main `a29d4fb11`, two waves with the card
