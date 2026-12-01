@@ -1,0 +1,66 @@
+# Qwen3-30B-A3B on one RTX PRO 6000 Blackwell Workstation Edition (sm_120, 96 GB): the serving protocol behind
+# recipes/Qwen3-30B-A3B.
+#
+# Fit. 30.53B total BF16 parameters (128 experts per layer, 8 routed per token) are 61.1 GB of weights and about
+# 79.4 GB at the 1.3x minimum-serving estimate, inside the card's 97,887 MiB. The key/value cache costs 96 KiB per
+# token in BF16 (48 layers x 4 KV heads x 128 x K and V), so the native 40,960-token window is 3.8 GiB per request.
+# One RTX 5090 (32 GB) cannot hold the weights; nothing is deployed there.
+#
+# The checkpoint thinks by default and emits Hermes-style JSON tool calls, so the server runs the qwen3 reasoning
+# parser and the hermes tool parser. Rows are the consumer onboarding rows (prompts/onboard-model/benchmark.md) and
+# the full-context latency lane.
+model:
+  huggingface: "Qwen/Qwen3-30B-A3B"
+  revision: ad44e777bcd18fa416d9da3bd8f70d33ebb85d39
+  task: generate
+
+engine:
+  llm:
+    tensor_parallel_size: 1
+    pipeline_parallel_size: 1
+    gpu_memory_utilization: 0.9
+    context_length: 40960
+    max_concurrent_requests: 8
+    vllm:
+      image: "vllm/vllm-openai:v0.32.0"
+      extra_args: >-
+        --no-enable-prefix-caching
+        --enable-auto-tool-choice
+        --tool-call-parser hermes
+        --reasoning-parser qwen3
+
+benchmark:
+  seed: 0
+  temperature: 0
+  ignore_eos: true
+  num_warmups: 2
+  repeats: 1
+
+matrices:
+  # Consumer onboarding rows.
+  - &rtxpro6000ws
+    deploy.gpu: "NVIDIA RTX PRO 6000 Blackwell Workstation Edition"
+    deploy.gpu_count: 1
+    benchmark.random_input_len:  [4096, 4096, 4096, 8192]
+    benchmark.random_output_len: [4096, 4096, 4096, 256]
+    benchmark.max_concurrency:   [1,    4,    8,    4]
+    benchmark.num_prompts:       [8,    32,   64,   20]
+    benchmark.repeats:           [3,    1,    1,    1]
+  - <<: *rtxpro6000ws
+    engine.llm.max_concurrent_requests: 64
+    benchmark.random_input_len: 256
+    benchmark.random_output_len: 256
+    benchmark.max_concurrency: 64
+    benchmark.num_prompts: 320
+    benchmark.repeats: 1
+  # Full-context latency lane: three non-streaming requests, one at a time, each filling the 40,960 context
+  # (40,448 prompt tokens, 512 generated). A request has the 290 s a deployed request has before Relay abandons it.
+  - <<: *rtxpro6000ws
+    benchmark.session_calls: 1
+    benchmark.session_request_timeout_s: 290
+    benchmark.random_input_len: 40448
+    benchmark.random_output_len: 512
+    benchmark.max_concurrency: 1
+    benchmark.num_prompts: 3
+    benchmark.num_warmups: 0
+    benchmark.repeats: 1
