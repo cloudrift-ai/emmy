@@ -209,11 +209,12 @@ private ranges the VLAN and Docker's networks live in.
 
 Every CloudRift request carries an envelope `{"version": API_VERSION, "data": {...}}`. The server versions its public
 types by calendar date and decodes each request against the newest declared schema whose date is `<= API_VERSION` (an
-unknown in-between date silently resolves *down* to the nearest older schema). `API_VERSION` (`cloudrift.py`) is pinned
-to `2026-09-08`: `instances/rent` rejects any older date with `unsupported version`, while `instances/list` and
-`instances/terminate` still resolve it down to `2026-08-05`. Pin to a date rather than `~upcoming` (CloudRift's own
-client default) so a future server release can't change request/response shapes under us. When the server stops
-accepting the pinned date, move the pin to the oldest date every endpoint used here accepts.
+unknown in-between date silently resolves *down* to the nearest older schema). `instances/list` and
+`instances/terminate` require `v065` (`cloudrift#1575`), which encodes `host_address` as a tagged `HostAddress` enum
+(`{"Ip": "<addr>"}` or `{"Dns": "<hostname>"}` rather than a plain string); `API_VERSION` (`cloudrift.py`) targets
+`v065` (`~upcoming` until the `0.65.0` release date is cut, at which point it should be pinned to that date so a future
+server release can't change request/response shapes under us). When the server stops accepting the pinned date, move
+the pin to the oldest date every endpoint used here accepts.
 
 CloudRift API behaviours the client relies on:
 

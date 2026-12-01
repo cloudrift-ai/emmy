@@ -24,11 +24,11 @@ DEFAULT_IMAGE_URL_NVIDIA_PROPRIETARY = (
 )
 DEFAULT_IMAGE_URL_AMD = "https://storage.googleapis.com/cloudrift-vm-disks/disks/github/ubuntu-noble-server-rocm-64-20260220-025112.img"
 DEFAULT_CLOUDINIT_URL = "https://storage.googleapis.com/cloudrift-vm-disks/cloudinit/ubuntu-base.cloudinit"
-# Pins the CloudRift protocol generation: instances/rent rejects anything older than
-# 2026-09-08, while instances/list and instances/terminate still resolve it to 2026-08-05.
-# Pin to the date rather than "~upcoming" so a future server version can't silently
-# change request/response shapes (e.g. add another default-off field mask) under us.
-API_VERSION = "2026-09-08"
+# Pins the CloudRift protocol generation: instances/list and instances/terminate moved to
+# v065 in cloudrift#1575 (returning tagged HostAddress `{"Ip": ...}` | `{"Dns": ...}`).
+# TODO(0.65.0 release): replace "~upcoming" with the pinned 0.65.0 release date once cut,
+# so future server releases can't change request/response shapes under us.
+API_VERSION = "~upcoming"
 TERMINAL_INSTANCE_STATUSES = {"Deleted", "Failed", "Inactive", "Terminated"}
 CLEANUP_ACCEPTED_INSTANCE_STATUSES = TERMINAL_INSTANCE_STATUSES | {"Deactivating"}
 
@@ -403,6 +403,17 @@ async def wait_for_status(
     return None
 
 
+def _extract_host_address(info):
+    """Decode CloudRift v065 ``host_address`` (``{"Ip": ...}`` | ``{"Dns": ...}`` | ``None``)."""
+    raw = info.get("host_address")
+    if isinstance(raw, dict):
+        for key in ("Ip", "Dns"):
+            value = raw.get(key)
+            if isinstance(value, str) and value:
+                return value
+    return None
+
+
 def _instance_fully_ready(info):
     """Return True if the instance has finished networking and (for VMs) is ready.
 
@@ -414,7 +425,7 @@ def _instance_fully_ready(info):
     allocation finishes for instances that expose ports directly on the host IP
     (no NAT forwarding). Both ``[]`` and a populated list count as ready.
     """
-    if not info.get("host_address") or info.get("port_mappings") is None:
+    if not _extract_host_address(info) or info.get("port_mappings") is None:
         return False
     vms = info.get("virtual_machines") or []
     if vms and not vms[0].get("ready"):
@@ -443,7 +454,7 @@ def _extract_connection_info(instance, delete_info=()):
     VMs provide login credentials in virtual_machines[].login_info.
     Port mappings are [internal_port, external_port] tuples.
     """
-    host = instance.get("host_address", "")
+    host = _extract_host_address(instance) or ""
     port_mappings = instance.get("port_mappings", [])
     username = _vm_username(instance)
 
@@ -469,7 +480,7 @@ def _log_connection_info(instance):
     VMs provide login credentials in virtual_machines[].login_info.
     Port mappings are [internal_port, external_port] tuples.
     """
-    host = instance.get("host_address")
+    host = _extract_host_address(instance)
     port_mappings = instance.get("port_mappings", [])
     username = _vm_username(instance)
 

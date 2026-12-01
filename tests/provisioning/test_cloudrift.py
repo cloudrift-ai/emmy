@@ -67,7 +67,7 @@ INSTANCE_ACTIVE_RESPONSE = {
             "status": "Active",
             "node_id": "2cb28df8-86fe-11f0-b32f-3b150b0bc471",
             "node_mode": "VirtualMachine",
-            "host_address": "203.0.113.10",
+            "host_address": {"Ip": "203.0.113.10"},
             "resource_info": {
                 "provider_name": "KonstTech",
                 "instance_type": "rtx49-7c-kn.1",
@@ -103,7 +103,7 @@ TERMINATE_RESPONSE = {
         {
             "id": "c4bf5e16-1063-11f1-9096-5f6ae8f8983f",
             "status": "Active",
-            "host_address": "203.0.113.10",
+            "host_address": {"Ip": "203.0.113.10"},
         }
     ]
 }
@@ -727,7 +727,7 @@ def test_log_connection_info_with_port_mappings(caplog):
 def test_log_connection_info_no_port_mappings(caplog):
     """Test with direct host address, no port mappings."""
     instance = {
-        "host_address": "1.2.3.4",
+        "host_address": {"Ip": "1.2.3.4"},
         "port_mappings": [],
         "virtual_machines": [
             {
@@ -744,6 +744,32 @@ def test_log_connection_info_no_port_mappings(caplog):
         _log_connection_info(instance)
     assert "ssh riftuser@1.2.3.4" in caplog.text
     assert "abc123" not in caplog.text  # password must not be logged
+
+
+def test_extract_and_log_dns_host_address(caplog):
+    """DNS-backed NAT instances (HostAddress::Dns) populate host and SSH logs."""
+    instance = {
+        "host_address": {"Dns": "internal.xamir.ai"},
+        "port_mappings": [[22, 57011]],
+        "virtual_machines": [
+            {
+                "ready": True,
+                "login_info": {
+                    "UsernameAndPassword": {
+                        "username": "riftuser",
+                        "password": "secret",
+                    }
+                },
+            }
+        ],
+    }
+    assert _instance_fully_ready(instance) is True
+    conn = _extract_connection_info(instance)
+    assert conn.host == "internal.xamir.ai"
+    assert conn.ssh_port == 57011
+    with caplog.at_level("INFO", logger="emmy.provisioning.cloudrift"):
+        _log_connection_info(instance)
+    assert "ssh -p 57011 riftuser@internal.xamir.ai" in caplog.text
 
 
 # ── DEFAULT_API_URL env var ──────────────────────────────────────
@@ -805,14 +831,14 @@ def test_instance_fully_ready_missing_host_address():
 
 
 def test_instance_fully_ready_null_port_mappings():
-    info = {"status": "Active", "host_address": "1.2.3.4", "port_mappings": None}
+    info = {"status": "Active", "host_address": {"Ip": "1.2.3.4"}, "port_mappings": None}
     assert _instance_fully_ready(info) is False
 
 
 def test_instance_fully_ready_vm_not_ready_yet():
     info = {
         "status": "Active",
-        "host_address": "1.2.3.4",
+        "host_address": {"Ip": "1.2.3.4"},
         "port_mappings": [[22, 22222]],
         "virtual_machines": [{"ready": False}],
     }
@@ -821,7 +847,7 @@ def test_instance_fully_ready_vm_not_ready_yet():
 
 def test_instance_fully_ready_bare_metal_no_vms():
     """Bare-metal instances have no virtual_machines list; networking alone suffices."""
-    info = {"status": "Active", "host_address": "1.2.3.4", "port_mappings": [[22, 22222]]}
+    info = {"status": "Active", "host_address": {"Ip": "1.2.3.4"}, "port_mappings": [[22, 22222]]}
     assert _instance_fully_ready(info) is True
 
 
@@ -829,7 +855,7 @@ def test_instance_fully_ready_direct_host_empty_port_mappings():
     """Some providers expose ports directly on the host IP (no NAT). port_mappings=[] is ready."""
     info = {
         "status": "Active",
-        "host_address": "203.0.113.11",
+        "host_address": {"Ip": "203.0.113.11"},
         "port_mappings": [],
         "virtual_machines": [{"ready": True, "state": "Running"}],
     }
@@ -850,8 +876,10 @@ def test_default_api_url_fallback(monkeypatch):
 # ── wait_for_status ───────────────────────────────────────────────
 
 
-def _active_response(ready=True, host="1.2.3.4", ports=None):
+def _active_response(ready=True, host=None, ports=None):
     """Build a minimal instance dict for wait_for_status tests."""
+    if host is None:
+        host = {"Ip": "1.2.3.4"}
     if ports is None:
         ports = [[22, 22222]]
     return {
@@ -874,7 +902,7 @@ async def test_wait_for_status_polls_until_ready(mock_get, mock_sleep):
     ]
     info = await wait_for_status(API_KEY, "inst-123", "Active", timeout=120, interval=10)
     assert info is not None
-    assert info["host_address"] == "1.2.3.4"
+    assert info["host_address"] == {"Ip": "1.2.3.4"}
     assert mock_get.await_count == 3
 
 
@@ -929,7 +957,7 @@ async def test_wait_for_status_target_wins_over_fail_for_same_string(mock_get, m
     mock_get.return_value = _active_response(ready=True)
     info = await wait_for_status(API_KEY, "inst-123", "Active", timeout=120, fail_statuses={"Active"})
     assert info is not None
-    assert info["host_address"] == "1.2.3.4"
+    assert info["host_address"] == {"Ip": "1.2.3.4"}
 
 
 # ── create_instance orphan termination ───────────────────────────
