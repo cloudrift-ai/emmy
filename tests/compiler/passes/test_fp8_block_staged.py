@@ -42,12 +42,12 @@ def _linear(tmp_path, *, m=16, k=256, n=256, dtype="bfloat16"):
     return graph, bundle, ckpt
 
 
-def _pins(place: str, stage: str, *, atom: str = K16_BF16, chunk: str = "k8") -> dict:
-    # The reduction is pinned unsplit: a split is the kernel-set pick's call, which a prior refit moves. The bare cut
-    # cuts the root-most seam once, the one at the frontier.
+def _pins(place: str, stage: str, *, atom: str = K16_BF16, chunk: str = "k8", reduce: str = "") -> dict:
+    # The reduction is pinned, unsplit by default: a split is the kernel-set pick's call, which a prior refit moves.
+    # The bare cut cuts the root-most seam once, the one at the frontier.
     return {
         "PLACE": place,
-        "REDUCE": "",
+        "REDUCE": reduce,
         "WORK": "w1x4",
         "TILE": f"{atom}/f1x1/{chunk}",
         "STAGE": stage,
@@ -63,18 +63,26 @@ def _lower(graph, pins):
 
 
 @pytest.mark.parametrize(
-    ("scale_index", "block"),
-    [("n", None), ("n / 128, k / 128", 128)],
+    ("scale_index", "position", "block"),
+    [
+        ("n", "k", None),
+        ("n / 128, k / 128", "k", 128),
+        ("n", "128 * partition + k", None),
+        ("n / 128, partition", "128 * partition + k", 128),
+        ("n / 128, partition", "partition * 128 + k", 128),
+        ("n / 128, partition / 2", "64 * partition + k", 64),
+    ],
 )
-def test_an_fp8_weight_reads_as_one_value_bytes_only_under_a_k_block_scale(scale_index, block):
+def test_an_fp8_weight_reads_as_one_value_bytes_only_under_a_k_block_scale(scale_index, position, block):
     """The decode cast of a stored fp8 byte times its scale: a scale that changes along K is a
     128-block reading one byte per element; one constant along K is not — it moves onto the
-    epilogue instead."""
+    epilogue instead. The slice of a split that lies inside one block reads the scale by the
+    partition: that is one block of the slice's length."""
     cone = list(
         parse_body(
             f"""
             in0 = load w_scale[{scale_index}]
-            in1 = load w_bits[n, k]
+            in1 = load w_bits[n, {position}]
             v0 = from_f8e4m3(in1)
             v1 = multiply(in0, v0)
             """
@@ -85,7 +93,26 @@ def test_an_fp8_weight_reads_as_one_value_bytes_only_under_a_k_block_scale(scale
     if block is None:
         assert read is None
     else:
-        assert (read.per_byte, read.block, read.bits.input, str(read.factor)) == (1, 128, "w_bits", "in0")
+        assert (read.per_byte, read.block, read.bits.input, str(read.factor)) == (1, block, "w_bits", "in0")
+
+
+@pytest.mark.parametrize(("scale_index", "position"), [("n, k / 128", "k"), ("n, partition", "128 * partition + k")])
+@pytest.mark.parametrize("factor", ["k", "in0"])
+def test_a_factor_that_computes_with_k_is_no_block_scale(scale_index, position, factor):
+    """The scale slab holds the factor once per block, so ``k`` in its arithmetic declines as ``k`` in an index does."""
+    cone = list(
+        parse_body(
+            f"""
+            in0 = load w_scale[{scale_index}]
+            in1 = load w_bits[n, {position}]
+            v0 = from_f8e4m3(in1)
+            v1 = multiply(in0, {factor})
+            v2 = multiply(v1, v0)
+            """
+        )
+    )
+    inputs = {"w_bits": Tensor("w_bits", (256, 256), F8E4M3), "w_scale": Tensor("w_scale", (256, 2), F32)}
+    assert (match_packed_kblock_b(cone, "k", inputs) is None) == (factor == "k")
 
 
 def test_the_cut_linear_lowers_to_the_fp8_byte_slab(tmp_path):
@@ -102,6 +129,16 @@ def test_the_cut_linear_lowers_to_the_fp8_byte_slab(tmp_path):
     slabs = {smem.name: (smem.dtype.name, math.prod(smem.extents)) for smem in statements(kernels, Smem)}
     assert slabs["_b_smem"] == ("f8e4m3", 9216) and slabs["_bs_smem"] == ("f32", 32)
     assert not [load for load in statements(kernels, FragmentLoad) if load.src_dtype.name.startswith("f4")], "no packed-pair table"
+
+
+def test_a_split_slice_one_block_long_lowers_to_the_fp8_byte_slab(tmp_path):
+    """Each slice of a split of K into the scale blocks reads one scale per row: the same byte slab and scale slab
+    as the unsplit matmul's, whose chunk is one block long too."""
+    graph, _, _ = _linear(tmp_path)
+    kernels = _lower(graph, _pins("cut", "d2/smem-async", reduce="g2k"))
+    b_loads = [load for load in statements(kernels, FragmentLoad) if load.role == "b"]
+    assert b_loads and all((load.src_dtype, load.scale_buffer) == (F8E4M3, "_bs_smem") for load in b_loads)
+    assert {smem.name: math.prod(smem.extents) for smem in statements(kernels, Smem)}["_bs_smem"] == 32
 
 
 def test_the_fused_quantize_refills_its_group_statistic_every_chunk(tmp_path):
@@ -187,6 +224,7 @@ def _run(graph, bundle, ckpt, pins):
 
 
 @requires_cuda
+@pytest.mark.parametrize("reduce", ["", "g4k", "g8k"])
 @pytest.mark.parametrize(
     ("dtype", "atom", "stage"),
     [
@@ -197,12 +235,14 @@ def _run(graph, bundle, ckpt, pins):
 )
 @pytest.mark.xdist_group("cuda")
 @requires_sm(8)
-def test_the_byte_slab_matches_the_compute_fill_bit_for_bit(tmp_path, dtype, atom, stage):
+def test_the_byte_slab_matches_the_compute_fill_bit_for_bit(tmp_path, dtype, atom, stage, reduce):
     """The staged fp8 drain and the compute fill hand the tensor cores the same 16-bit values, so
-    the matmul agrees to the bit on either copy transport and either fragment dtype."""
+    the matmul agrees to the bit on either copy transport and either fragment dtype, whole or split
+    into slices of one scale block or half of one."""
     graph, bundle, ckpt = _linear(tmp_path, k=512, n=512, dtype=dtype)
-    staged = _run(graph.copy(), bundle, ckpt, _pins("cut", stage, atom=atom))
-    filled = _run(graph.copy(), bundle, ckpt, _pins("cut", "d1/smem", atom=atom))
+    pins = dict(atom=atom, reduce=reduce, chunk="k4" if reduce == "g8k" else "k8")
+    staged = _run(graph.copy(), bundle, ckpt, _pins("cut", stage, **pins))
+    filled = _run(graph.copy(), bundle, ckpt, _pins("cut", "d1/smem", **pins))
     assert np.array_equal(staged, filled)
 
 

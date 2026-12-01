@@ -41,7 +41,9 @@ directory. The whole plan grammar is read: an `int` literal, a `"name"` variable
   and packed fp4 carriers, and the packed f16 pair. bf16 payloads contain encoded uint16 bits.
 - Memory is a **layout** the runtime derives per environment (`Program::layout`): one region per input, constant and
   output buffer (`role:name`), and every scratch buffer packed by liveness into one `scratch` slab, 256-byte aligned,
-  largest first, deterministically. The host lends memory for any of the regions and the runtime allocates and
+  largest first, deterministically. Which buffers share bytes and over which launches each is live follows from the
+  plan alone, so it is worked out once, at parse, where a scratch buffer no launch writes or reads is refused; an
+  environment decides only the sizes. The host lends memory for any of the regions and the runtime allocates and
   zeroes its own for the rest; a region that survives a rebind keeps its contents. Empty buffers have an address
   but return zero bytes. A plan finds a buffer by name through an index it builds as it parses, never by a scan: with a
   scan per name, a plan of 120,000 buffers took six minutes to lay out, and with the index it takes a second.
@@ -102,7 +104,8 @@ A page a kernel writes (a `Write` to the buffer, known at compile time) is copie
 never written is dropped; a page nothing has written yet has nothing to copy in. Everything runs on one stream in order,
 so no launch reads an entry or a slot while it changes. **Placement is this fixed rule**: a page a launch reads is
 copied into a slot when the pool has one to give, read in place from host memory when it does not, and never computed
-where it lies. The rate at which a kernel copies a page from mapped host memory is unmeasured.
+where it lies. A kernel reads mapped host memory in order at 10 to 19 GB/s, by host and NUMA node, where a bulk copy
+moves 57 GB/s on all of them (RTX 5090): the copy rate says nothing about the in-place one.
 
 **Writes into a page.** A program that writes rows into a buffer it also holds — the KV cache at the step's position,
 a recurrent state carried from one step to the next — spells its output as the input with those rows replaced (a
@@ -346,7 +349,9 @@ context. A window replays its own graph (`Executor` keeps one per environment), 
 attention program once per range of windows, each priced at one window of its range (the native export's
 `WINDOW_RANGES`), and each of their launches names its range (`size_range`, the size it reads and its first and last
 value): the executor skips a launch whose range misses the environment, so a window's graph holds its range's
-attention alone. The ranges' scratch shares one slab by liveness, since they run one after the other.
+attention alone. The ranges' scratch shares one slab by liveness, since they run one after the other, and a
+scratch buffer only one range's launches use is sized at that range's last window, not at the context
+(`Program::sizing_env`): a cut's scores between two attention pieces need room only for the windows it runs at.
 Nothing the device runs is hand-written. Its explicit `ignore_eos` control permits fixed-output serving benchmarks to
 continue after EOS; ordinary worker generation retains EOS stopping. `generate` owns the complete prompt/decode loop
 and stops at EOS or the requested output count, and returns each token with the time since the request started at

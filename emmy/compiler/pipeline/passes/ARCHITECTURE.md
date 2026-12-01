@@ -113,7 +113,13 @@ storage, one launch per step, is the third value.
 pass runs to a fixpoint over three ordered domains. It first offers the maximal fused tree beside every semantically
 closed stored Fold-edge cut whose workspace dtypes are determined (an undeterminable seam is not offered — the offer
 and realization must agree). Neither is a seam whose cone holds the only term defining a value the kernel stores: the
-consumer reads back only what the cone exposes, so the cut would leave that store naming nothing. Once placement is consumed, a weight whose constant ends in a rank-two transpose offers
+consumer reads back only what the cone exposes, so the cut would leave that store naming nothing. Nor is a seam whose
+cut alone hands one piece the kernel itself: the cone computes every value the kernel stores, and its workspace is
+typed and laid out as the kernel's own outputs, so what is left only copies it out. A piece an output-owning cut left
+stands this way, its root handing one cone's results to the stores. Such a cut is no decision, and a stored decision
+whose piece is its parent would price itself without end, which the tune DB refuses to store. Where the workspace
+differs from the outputs (FP32 sums ahead of a BF16 output) the cone's kernel is another kernel and the seam stays
+offered. Once placement is consumed, a weight whose constant ends in a rank-two transpose offers
 its folded layout beside the source storage layout, with its loads addressed through the source shape. Weights with
 equal read expressions can choose the source layout together. The source arm forms a fresh kernel so its schedule row
 cannot be mistaken for the folded arm's row. Only after those choices does the pass offer the unsplit tree beside every
@@ -225,9 +231,13 @@ as one piece, which writes the workspace and the region's outputs. In the GDN de
 recurrence output `o` and the new-state region share the correction the update subtracts, and both read the state:
 joined, one kernel reads the state, writes the new state and computes `o`. The pin and the route key name both halves
 joined by `+`, `PLACE@<workspace seam>+<region seam>=cut`, and a composed route lists it beside its other keys. The
-single cuts of each half stay arms beside it. No join puts a projection's epilogue into the piece of its contraction:
-the epilogue's region contains the contraction, and a join needs neither cone to contain the other. Nothing here forms
-the chunked prefill recurrence as one kernel.
+single cuts of each half stay arms beside it. The splicer rebuilds each reduction on its own, so it cannot take a
+twisted fold, whose states read each other's running values: `_twist.two_pass` gives such a piece back as the reduces
+the fold was fused from, and the spliced piece fuses them again. A state the two-pass form never had, and a value its
+pattern reads that the fold does not store, come from a reduce of the recipe's base form: Welford's count gives its
+running mean and its `1/N`. No join puts a projection's epilogue into the piece of its contraction: the epilogue's
+region contains the contraction, and a join needs neither cone to contain the other. Nothing here forms the chunked
+prefill recurrence as one kernel.
 The producer piece is minted with its workspace axes as its store's SWEEP and an EMPTY placement, so the same rank
 rule decides its grid: an axis the piece's own reduce does not read is that reduce's row statistic, and binding it
 folds the statistic once per output cell. A free axis per workspace dimension did exactly that, and a materialized

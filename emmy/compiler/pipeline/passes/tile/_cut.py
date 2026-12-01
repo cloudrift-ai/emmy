@@ -64,6 +64,7 @@ from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, live_outputs_of, wrap_multi_output_fragment
 from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_kernel, lift_nest, reformed
 from emmy.compiler.pipeline.passes.tile._split import add_output_piece, output_root
+from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted, two_pass
 from emmy.compiler.structural import digest
 from emmy.compiler.tensor import Tensor
 
@@ -2019,11 +2020,12 @@ def _fuse_sibling_producers(fragment: Graph, spelled: dict[str, str], parent: Ti
 
 def _splice_pieces(fragment: Graph, members: set[str], spelled: dict[str, str], parent: TileOp, seams: str) -> None:
     """Replace the piece nodes ``members`` with ONE piece: their Loop IR spliced by the fusion splicer and lifted as a
-    kernel, named by the token of ``seams``, the decision that joined them."""
+    kernel, named by the token of ``seams``, the decision that joined them. The splicer rebuilds each reduction on its
+    own, so a twisted fold is spliced in its two-pass form and fused again in the piece."""
     loop_graph = fragment.copy()
     for nid in members:
         tile = loop_graph.nodes[nid].op
-        loop_graph.nodes[nid].op = LoopOp(body=tile.loop_body)
+        loop_graph.nodes[nid].op = LoopOp(body=replace(tile, op=two_pass(tile.op)).loop_body)
     live = live_outputs_of(loop_graph, members)
     merged = build_merged_region(loop_graph, members, live)
     if merged is None:
@@ -2034,7 +2036,11 @@ def _splice_pieces(fragment: Graph, members: set[str], spelled: dict[str, str], 
     replacement, output_map = wrap_multi_output_fragment(fragment, merged, live)
     merged_node = next(node for node in replacement.nodes.values() if isinstance(node.op, LoopOp))
     fused = lift_kernel(merged_node.op)
-    merged_node.op = replace(fused, split_consumed=any(fragment.nodes[nid].op.split_consumed for nid in members))
+    merged_node.op = replace(
+        fused,
+        op=rewrite_twisted(fused.op, fused.axes),
+        split_consumed=any(fragment.nodes[nid].op.split_consumed for nid in members),
+    )
     fragment.splice(replacement, consumed=members, output=output_map)
 
 
@@ -2436,6 +2442,23 @@ def realize(match: Match, root: Node, seams, *, joins: tuple = ()) -> Graph:
     return _marked(fragment)
 
 
+def hands_the_kernel_back(match: Match, root: Node, seam: CutSite) -> bool:
+    """Whether cutting ``seam`` alone leaves one piece the kernel itself. That is so where the cone computes every
+    value the kernel stores and its workspace is typed and laid out as the kernel's own outputs: what is left only
+    copies the workspace out. A piece an output-owning cut made stands this way, its root handing one cone's
+    results to the stores. Such a cut is no decision: its price is the kernel's own plus a copy, and a stored
+    decision whose piece is its parent prices itself without end. A cone whose workspace differs from the outputs
+    (an FP32 accumulator stored ahead of a BF16 output) makes another kernel, and that cut is one."""
+    tile: TileOp = root.op
+    coordinates = {axis.name for axis in tile.axes}
+    if seam.owned is not None or not _stored_values(tile) - coordinates <= set(seam.node.exposes):
+        return False
+    whole = tile.with_io(match.graph, root).identity_key(structural=False, with_io=True)
+    fragment = realize(match, root, (seam,))
+    pieces = [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
+    return any(piece.identity_key(structural=False, with_io=True) == whole for piece in pieces)
+
+
 def _marked(fragment: Graph) -> Graph:
     """``fragment`` with every kernel it holds marked a piece of a cut (:data:`PIECE`)."""
     for node in fragment.nodes.values():
@@ -2624,6 +2647,7 @@ __all__ = [
     "Frontier",
     "cuttable_seams",
     "full_projection_seams",
+    "hands_the_kernel_back",
     "join_pairs",
     "joined_halves",
     "joined_spelling",
