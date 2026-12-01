@@ -1,0 +1,13 @@
+tags:
+  - onboarding
+  - untested
+
+model:
+  huggingface: "Qwen/Qwen3-30B-A3B-FP8"
+  rationale: "Official FP8 repository of the hybrid-thinking mid-size A3B MoE; requested manually."
+  heat: 0
+  task: generate
+
+matrices:
+  - deploy.gpu: "NVIDIA RTX PRO 6000 Blackwell Workstation Edition"
+    deploy.gpu_count: 1
