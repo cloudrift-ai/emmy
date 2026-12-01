@@ -1107,9 +1107,12 @@ def _register_copies(op: Fold, rloop, count: int, unit: int, stride: int, protec
     """``count`` copies of the reduce body, copy ``r`` reading ``r * unit`` positions on (:func:`_replicate`), for a
     loop that steps ``stride`` positions a trip. The copies are masked at the walk's end unless the walk is the whole
     of a static axis the stride divides; a twisted fold's masked tail clamps its pivot term to the pivot fold's
-    identity (:func:`_mask_streamed`)."""
+    identity (:func:`_mask_streamed`) where its monoid absorbs that score, which a maximum pivot's does (softmax).
+    Welford's counts every element it reads, so its tail is masked as a plain fold's: each state's own
+    accumulation folds its identity."""
     view = op.as_reduction()
-    stream_identity = (str(view.terms[0]), ElementwiseImpl("maximum").identity) if view.twisted else None
+    absorbed = view.twisted and op.twist.recipe.pivot == "maximum"
+    stream_identity = (str(view.terms[0]), ElementwiseImpl("maximum").identity) if absorbed else None
     axis = rloop.axis
     whole = rloop.range is None and axis.extent.is_static and axis.extent.as_static() % stride == 0
     end = None if count == 1 or whole else rloop.walk()[1]

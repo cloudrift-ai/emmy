@@ -144,7 +144,9 @@ own `axes` (`@property`). Keeping the schedule a single swappable
 slice is what lets the same operand/`acc` params be tiled by a *different* `Tile`.
 
 A symbolic / non-divisible tail is **clamp-to-identity** (the masked overhang folds a no-op or guards its store); the
-dynamic-grid tier ceil-divides the launch and threads the runtime extent as an `int seq_len` arg.
+dynamic-grid tier ceil-divides the launch and threads the runtime extent as an `int seq_len` arg. A plain fold's
+overhang folds each accumulation's identity. A softmax carrier's clamps the score to its pivot's identity, which its
+monoid absorbs. Welford's counts every element it reads and absorbs none, so its overhang is masked as a plain fold's.
 
 ### The one factorizer
 
