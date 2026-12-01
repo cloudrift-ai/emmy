@@ -22,8 +22,8 @@ rest on 2026-11-14. Measured again on 2026-11-29, four boots a side against the 
 token at one request, gives 0.86x the fork's output at two requests and 0.78x at four and eight, and is 1.41x slower
 to the first token at 1K and 1.45-1.52x at 4K to 32K. Async doubles the first token at the full context on both sides;
 the owner keeps the 2.5 GiB key/value pool, so that is a known limit (step 5). The 2026-11-19 ranking is used up;
-2026-11-29's is the one for the owner to pick from. The minimums in step 2 and Qwen's license are still open with
-the owner, who plans as if the license were granted.
+2026-11-29's is the one for the owner to pick from; its round 4, the prefill seams, is done (2026-11-30). The
+minimums in step 2 and Qwen's license are still open with the owner, who plans as if the license were granted.
 
 ## What we know
 
@@ -1995,6 +1995,26 @@ Rounds, as with DeepSeek. Each round starts from a profile and ends with a boot 
     gain. Round 1's gate bench can run on a free card beside either: it decides a round worth up to half of the gap.
   - Where this ranking could be wrong. Rounds 1, 2 and 5 rest on cold costs; the profile of rank 0 is one boot per side;
     the glue rows are split by position, not by the runner's own calls. The 32K drift is not placed.
+- **The prefill seams (2026-11-30, round 4 of the 2026-11-29 ranking).** No compiler change, no golden row. The
+  symbolic and chunk posts read their residual from their pre program's input, the placement writes the next
+  layer's input in one kernel, a hosted Gated DeltaNet layer writes the post program's input, pre and post hand
+  back views, and the Gated DeltaNet output norm runs as the fork's one-pass kernel above the widths its exact
+  fusion takes, in place of the planned twin. Four boots a side against main `a29d4fb11`, two waves with the card
+  sets swapped, never profiled:
+
+  | Point | Main | Seams |
+  | --- | ---: | ---: |
+  | First token, 1K | 0.627 s (0.617-0.663) | 0.599 s (0.593-0.641) |
+  | First token, 4K | 1.212 s (1.198-1.217) | 1.147 s (1.132-1.181) |
+  | First token, 8K | 2.236 s (2.233-2.249) | 2.113 s (2.107-2.121) |
+  | First token, 32K | 9.037 s (9.029-9.060) | 8.541 s (8.529-8.567) |
+  | One request, per token | 15.22 ms | 15.14 ms |
+  | Output at 4 / 8 requests | 159.5 / 247.3 tok/s | 161.1 / 249.6 tok/s |
+
+  Gate met: 4K 65 ms less (30 asked), 32K 8.54 s (at most 8.75), and in a profiled 3,920-token step copies 4.2 ms
+  (38; at most 5 asked), norm 2.2 (19; at most 8). Glue 124 ms against 184. The margin test holds: 610 MiB spare
+  against main's 376 (other cards). GSM8K 128 reads 96.9% and acceptance 27 of 28 in both modes, on both sides. The
+  one-kernel placement rounds once in fp16 where two kernels rounded twice, so texts move at rounding level.
 - Gate, the definition of done. Both sides run step 2's production configuration: the same checkpoint, layout,
   context, key/value pool, concurrency, prefix-cache and MTP settings; fork, Emmy, Emmy, fork rounds; three repeats
   each:

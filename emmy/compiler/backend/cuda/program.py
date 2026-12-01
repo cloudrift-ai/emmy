@@ -162,7 +162,8 @@ class BufferArena:
     the largest request so far; constants are never pooled. Growth allocates a fresh backing and
     keeps the older generations alive under the programs that still view them, so captured
     graphs never dangle. Safety is the caller's contract: programs sharing an arena never run
-    concurrently, and each program's outputs are consumed before the next program runs."""
+    concurrently, and each program's outputs are consumed before a program that writes their
+    regions runs."""
 
     def __init__(self) -> None:
         self._backings: dict[str, list] = {}
