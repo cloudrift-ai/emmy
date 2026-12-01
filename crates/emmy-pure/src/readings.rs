@@ -530,27 +530,14 @@ impl Fold {
                 return Ok(false);
             }
             let recipe = &twist.recipe;
-            if recipe.advance.is_none() || recipe.scale.is_none() {
-                return Ok(false);
-            }
             if twist.channels.len() != base.results().len() - 1 {
-                return Ok(false);
-            }
-            if twist
-                .channels
-                .iter()
-                .any(|&i| recipe.channels[i].pattern.is_none())
-            {
                 return Ok(false);
             }
             let channels = self.bilinear_channels()?;
             if channels.len() != 1 {
                 return Ok(false);
             }
-            let channel = &recipe.channels[twist.channels[channels[0].0 - 1]];
-            let Some(pattern) = &channel.pattern else {
-                return Ok(false);
-            };
+            let pattern = &recipe.channels[twist.channels[channels[0].0 - 1]].pattern;
             let Some(last) = pattern.body().stmts().last() else {
                 return Ok(false);
             };

@@ -137,8 +137,7 @@ def _hoist_invariant(fold: Fold) -> tuple[Fold, Fold] | None:
 def _inline(term: Fold, edge: Fold) -> Fold:
     """``term`` with its zero-axis operand ``edge`` composed into the lift — the reader binds the
     edge's operands in its place and computes the edge's body itself, a projection β-reduced into
-    its reader. What lets a recipe see a pivot a projection stands in front of (Welford's
-    ``mean = sum / N``); the tree keeps the projection for any other reader."""
+    its reader. What lets a recipe see a pivot a projection stands in front of; the tree keeps the projection for any other reader."""
     (param,) = [p for p, e, _ in term.bindings if e is edge]
     applied = edge.applied
     loads = tuple(stmt for stmt in applied.body if isinstance(stmt, Load))  # a projection keeps its gmem reads inline
@@ -242,7 +241,7 @@ def _click(root: Fold, axes: dict) -> dict[int, tuple[Fold, int]] | None:
     implies — the dependent and its pivot both become the fused fold, each of their states seated
     where the fused carrier now carries it (:func:`_seats`)."""
     for term in _terms(root):
-        # A reduce reading a reduce — directly, or through a projection of one (Welford's mean).
+        # A reduce reading a reduce — directly, or through a projection of one.
         if term.axis is None or not any(edge.axis is not None or _reads_reduce(edge) for edge in term.operands):
             continue
         for recipe in RECIPES:

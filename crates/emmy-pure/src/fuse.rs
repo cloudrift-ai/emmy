@@ -203,33 +203,6 @@ impl Fold {
         Ok(None)
     }
 
-    /// A channel's pattern as this fold spells it. A param past the pivot that is no role of the recipe's lift is the
-    /// reciprocal of the number of elements folded: the carrier counts them itself and holds no such factor, so the
-    /// pattern reads the literal, at the f32 a typed constant is stored in. `None` where the number is not known here.
-    fn spelled(&self, recipe: &Recipe, pattern: &Lambda, scope: &Scope) -> Result<Option<Lambda>> {
-        let (kept, extras) = pattern.params().split_at(2);
-        let (extras, factors): (Vec<Name>, Vec<Name>) = extras
-            .iter()
-            .partition(|param| recipe.lift.params().contains(param));
-        if factors.is_empty() {
-            return Ok(Some(pattern.clone()));
-        }
-        let Some(count) = self.axis().map(|axis| scope.axis(axis)).transpose()? else {
-            return Ok(None);
-        };
-        let (None, Some(count)) = (self.range(), count.extent.as_static()) else {
-            return Ok(None);
-        };
-        let literal = Expression::float(f64::from(1.0 / count as f32));
-        let sigma: HashMap<Name, Expression> =
-            factors.into_iter().map(|f| (f, literal.clone())).collect();
-        let body = pattern
-            .body()
-            .map_each(&mut |stmt| Statement::substitute(stmt, &sigma));
-        let params = [kept, &extras].concat();
-        Lambda::new(params, &body, pattern.results().to_vec()).map(Some)
-    }
-
     fn twisted(&self, pivot: &Fold, recipe: &Recipe, scope: &Scope) -> Result<Option<Fold>> {
         let missing = || Error::Value("a fused pair is two reduces".into());
         let view = self.as_reduction()?.ok_or_else(missing)?;
@@ -300,18 +273,17 @@ impl Fold {
             let plus = reduce_canon(view.ops.as_ref().ok_or_else(missing)?[0].name());
             let mut matched = None;
             for (index, channel) in recipe.channels.iter().enumerate() {
-                if let Some(pattern) = &channel.pattern
-                    && recipe.base[1 + index].name() == plus
-                    && let Some(pattern) = self.spelled(recipe, pattern, scope)?
-                    && rest.canonical()? == pattern.canonical()?
+                if recipe.base[1 + index].name() == plus
+                    && rest.canonical()? == channel.pattern.canonical()?
                 {
-                    matched = Some((index, pattern));
+                    matched = Some((index, channel));
                     break;
                 }
             }
-            let Some((matched, pattern)) = matched else {
+            let Some((matched, channel)) = matched else {
                 continue;
             };
+            let pattern = &channel.pattern;
             // Instantiate: every operand an extra binds joins, its axis spelled as the pivot's.
             let mut extra_edges: Vec<Fold> = Vec::new();
             for (param, edge) in &bound {
@@ -349,28 +321,12 @@ impl Fold {
                     })?;
                 }
             }
-            // The carrier's states: the pivot's, then every channel in recipe order — the matched one is this fold's
-            // own state, one without a pattern a state the recipe adds. The contribution stored is the recipe's
-            // authored INJECTION: the singleton in the carrier's own state space. Seeds are the carrier's.
+            // The carrier's states: the pivot's, then this fold's own as the matched channel. The contribution stored is
+            // the recipe's authored INJECTION: the singleton in the carrier's own state space.
             let state = view.states[0];
+            let init = self.init()[0].clone();
+            let injection = &channel.injection;
             let score_name = pivot.lift().results()[0];
-            let mut added: Vec<(Name, usize, Seed)> = recipe
-                .channels
-                .iter()
-                .enumerate()
-                .filter(|(index, channel)| *index == matched || channel.pattern.is_none())
-                .map(|(index, channel)| {
-                    if index == matched {
-                        (state, index, self.init()[0].clone())
-                    } else {
-                        (
-                            Name::new(&format!("{state}__{}", channel.name)),
-                            index,
-                            Seed::Float(channel.init),
-                        )
-                    }
-                })
-                .collect();
             let mut roles: HashMap<Name, Name> =
                 HashMap::from([(recipe.lift.params()[0], score_name)]);
             if pattern.params().len() - 2 != extras.len() {
@@ -403,100 +359,91 @@ impl Fold {
             let mut body: Vec<Arc<Statement>> = pivot.lift().body().stmts().to_vec();
             let mut results: Vec<Name> = pivot.lift().results().to_vec();
             let mut inits: Vec<Seed> = pivot.init().to_vec();
-            for (name, index, init) in added.clone() {
-                let mut taken: HashSet<Name> =
-                    body.iter().flat_map(|stmt| stmt.defines()).collect();
-                taken.extend(held.iter().flat_map(|(_, slot)| slot.iter().copied()));
-                let injection = &recipe.channels[index].injection;
-                let mut names: HashMap<Name, Name> = HashMap::new();
-                for param in injection.params() {
-                    let role = roles
-                        .get(param)
-                        .ok_or_else(|| Error::Key(format!("'{param}'")))?;
-                    names.insert(*param, *role);
-                }
-                // Statement by statement, so a channel BINDS what the body already computes rather than spelling it
-                // again: softmax's denominator and its expectation share the whole weight prefix.
-                let mut have: HashMap<Expression, Name> = body
-                    .iter()
-                    .filter_map(|stmt| assigned(stmt))
-                    .map(|(name, value)| (value.clone(), name))
+            if let Some(slot) = pview.states.iter().position(|s| *s == state) {
+                let mut bound_roles = roles.clone();
+                bound_roles.insert(recipe.lift.params()[0], x);
+                let spelling: HashMap<Name, Name> = injection
+                    .names()
+                    .into_iter()
+                    .map(|read| {
+                        let to = bound_roles
+                            .get(&read)
+                            .copied()
+                            .unwrap_or_else(|| Name::new(&format!("{state}__{read}")));
+                        (read, to)
+                    })
                     .collect();
-                for stmt in injection.body().stmts() {
-                    let own = *stmt.name().ok_or_else(|| {
-                        Error::Value("an injection statement defines one name".into())
-                    })?;
-                    let spelled = renamed(stmt, &names);
-                    if let Some((_, value)) = assigned(&spelled)
-                        && let Some(prior) = have.get(value)
-                    {
-                        names.insert(own, *prior);
-                        continue;
-                    }
-                    let fresh = if taken.contains(&own) {
-                        Name::new(&format!("{name}__{own}"))
-                    } else {
-                        own
-                    };
-                    names.insert(own, fresh);
-                    let spelled = renamed(stmt, &names);
-                    if let Some((_, value)) = assigned(&spelled) {
-                        have.insert(value.clone(), fresh);
-                    }
-                    body.push(spelled);
-                    taken.insert(fresh);
+                let injected = injection.rename(&spelling)?;
+                let mut stmts = found.body().stmts().to_vec();
+                stmts.extend(injected.body().stmts().iter().cloned());
+                let mut parts = self.parts();
+                parts.lift = Some(Lambda::closing(
+                    lift.params().to_vec(),
+                    &Body::new(stmts),
+                    injected.results().to_vec(),
+                )?);
+                let mut contribution = cone(&Fold::new(parts)?, injected.results()[0])?;
+                if old != new {
+                    contribution.lambda =
+                        contribution.lambda.rename(&HashMap::from([(old, new)]))?;
                 }
-                if let Some(slot) = pview.states.iter().position(|s| *s == name) {
-                    let mut bound_roles = roles.clone();
-                    bound_roles.insert(recipe.lift.params()[0], x);
-                    let spelling: HashMap<Name, Name> = injection
-                        .names()
-                        .into_iter()
-                        .map(|read| {
-                            let to = bound_roles
-                                .get(&read)
-                                .copied()
-                                .unwrap_or_else(|| Name::new(&format!("{name}__{read}")));
-                            (read, to)
-                        })
-                        .collect();
-                    let injected = injection.rename(&spelling)?;
-                    let mut stmts = found.body().stmts().to_vec();
-                    stmts.extend(injected.body().stmts().iter().cloned());
-                    let mut parts = self.parts();
-                    parts.lift = Some(Lambda::closing(
-                        lift.params().to_vec(),
-                        &Body::new(stmts),
-                        injected.results().to_vec(),
-                    )?);
-                    let mut contribution = cone(&Fold::new(parts)?, injected.results()[0])?;
-                    if old != new {
-                        contribution.lambda =
-                            contribution.lambda.rename(&HashMap::from([(old, new)]))?;
-                    }
-                    // A shared dependent can reach the pivot again through another score cone. Reuse its state only
-                    // when both copies inject the same value into the same channel.
-                    let agrees = slot != 0
-                        && pivot
-                            .twist()
-                            .is_some_and(|twist| twist.channels[slot - 1] == index)
-                        && pivot.init()[slot] == init
-                        && fusing
-                            .same(&cone(pivot, pivot.lift().results()[slot])?, &contribution)?;
-                    if !agrees {
-                        return Err(Error::Value(format!(
-                            "conflicting definitions of twisted state '{name}'"
-                        )));
-                    }
-                    added.retain(|(kept, at, _)| !(*kept == name && *at == index));
-                    continue;
+                // A shared dependent can reach the pivot again through another score cone. Reuse its state only
+                // when both copies inject the same value into the same channel.
+                let agrees = slot != 0
+                    && pivot
+                        .twist()
+                        .is_some_and(|twist| twist.channels[slot - 1] == matched)
+                    && pivot.init()[slot] == init
+                    && fusing.same(&cone(pivot, pivot.lift().results()[slot])?, &contribution)?;
+                if !agrees {
+                    return Err(Error::Value(format!(
+                        "conflicting definitions of twisted state '{state}'"
+                    )));
                 }
-                results.push(names[&injection.results()[0]]);
-                inits.push(init);
-            }
-            if added.is_empty() {
                 return Ok(Some(pivot.clone()));
             }
+            let mut taken: HashSet<Name> = body.iter().flat_map(|stmt| stmt.defines()).collect();
+            taken.extend(held.iter().flat_map(|(_, slot)| slot.iter().copied()));
+            let mut names: HashMap<Name, Name> = HashMap::new();
+            for param in injection.params() {
+                let role = roles
+                    .get(param)
+                    .ok_or_else(|| Error::Key(format!("'{param}'")))?;
+                names.insert(*param, *role);
+            }
+            // Statement by statement, so a channel BINDS what the body already computes rather than spelling it
+            // again: softmax's denominator and its expectation share the whole weight prefix.
+            let mut have: HashMap<Expression, Name> = body
+                .iter()
+                .filter_map(|stmt| assigned(stmt))
+                .map(|(name, value)| (value.clone(), name))
+                .collect();
+            for stmt in injection.body().stmts() {
+                let own = *stmt.name().ok_or_else(|| {
+                    Error::Value("an injection statement defines one name".into())
+                })?;
+                let spelled = renamed(stmt, &names);
+                if let Some((_, value)) = assigned(&spelled)
+                    && let Some(prior) = have.get(value)
+                {
+                    names.insert(own, *prior);
+                    continue;
+                }
+                let fresh = if taken.contains(&own) {
+                    Name::new(&format!("{state}__{own}"))
+                } else {
+                    own
+                };
+                names.insert(own, fresh);
+                let spelled = renamed(stmt, &names);
+                if let Some((_, value)) = assigned(&spelled) {
+                    have.insert(value.clone(), fresh);
+                }
+                body.push(spelled);
+                taken.insert(fresh);
+            }
+            results.push(names[&injection.results()[0]]);
+            inits.push(init);
             // An operand the lift no longer names is nobody's: the recipe's own contribution replaced the statements
             // that read it.
             let mut read: HashSet<Name> = body.iter().flat_map(|stmt| stmt.deps()).collect();
@@ -516,7 +463,7 @@ impl Fold {
                 .map(|twist| twist.channels.clone())
                 .unwrap_or_default()
                 .into_iter()
-                .chain(added.iter().map(|(_, index, _)| *index))
+                .chain([matched])
                 .collect();
             let mut order: Vec<usize> = (0..channels.len()).collect();
             order.sort_by_key(|slot| channels[*slot]);
@@ -525,21 +472,12 @@ impl Fold {
                     .chain(order.iter().map(|slot| all[1 + slot].clone()))
                     .collect()
             }
-            let states: Vec<Name> = pview
-                .states
-                .iter()
-                .copied()
-                .chain(added.iter().map(|(name, _, _)| *name))
-                .collect();
+            let states: Vec<Name> = pview.states.iter().copied().chain([state]).collect();
             let ops: Vec<ElementwiseOp> = pivot
                 .ops()
                 .ok_or_else(missing)?
                 .into_iter()
-                .chain(
-                    added
-                        .iter()
-                        .map(|(_, index, _)| recipe.base[1 + index].clone()),
-                )
+                .chain([recipe.base[1 + matched].clone()])
                 .collect();
             let channelled = by_channel(&order, &results);
             let mut wanted = channelled.clone();

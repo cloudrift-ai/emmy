@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.pure.twist import RECIPES, SOFTMAX, WELFORD, Recipe
+from emmy.compiler.ir.pure.twist import RECIPES, SOFTMAX, Recipe
 
 
 def _eval(lam, args: tuple) -> tuple:
@@ -21,20 +21,6 @@ def _eval(lam, args: tuple) -> tuple:
     return tuple(env[result] for result in lam.results)
 
 
-def _sample(recipe: Recipe, rng, arity: int) -> tuple:
-    """A random carrier state a partition could hold: Welford's needs a count of at least one."""
-    state = list(rng.normal(size=arity))
-    if recipe is WELFORD:
-        state[1] = float(rng.integers(1, 6))
-    return tuple(state)
-
-
-def _carriers(recipe: Recipe):
-    """Every arity the recipe's carrier takes — softmax with and without its expectation channel."""
-    n = len(recipe.base)
-    return [n] if recipe.combine is not None else list(range(2, n + 1))
-
-
 @pytest.mark.parametrize("recipe", RECIPES, ids=[recipe.name for recipe in RECIPES])
 def test_the_program_is_the_conjugate_of_its_base_monoid(recipe: Recipe) -> None:
     """``program(s, t) == ψ(ψ⁻¹(s) ⊕ ψ⁻¹(t))`` with ⊕ the base's componentwise monoid — the stable
@@ -43,14 +29,13 @@ def test_the_program_is_the_conjugate_of_its_base_monoid(recipe: Recipe) -> None
     ops = [ElementwiseImpl(name) for name in recipe.base]
     identities = tuple(op.identity for op in ops)
     rng = np.random.default_rng(0)
-    for arity in _carriers(recipe):
+    for arity in range(2, len(recipe.base) + 1):
         states = tuple(f"s{i}" for i in range(arity))
         program = recipe.program(states)
         assert program.params == (*states, *(f"{s}__o" for s in states)) and program.results == states
-        seeds = (identities[0], *(channel.init for channel in recipe.channels[: arity - 1]))
-        np.testing.assert_allclose(_eval(recipe.psi_inv, (*seeds, *identities[arity:]))[:arity], identities[:arity])
+        np.testing.assert_allclose(_eval(recipe.psi_inv, identities), identities)
         for _ in range(50):
-            s, t = _sample(recipe, rng, arity), _sample(recipe, rng, arity)
+            s, t = tuple(rng.normal(size=arity)), tuple(rng.normal(size=arity))
             base_s = _eval(recipe.psi_inv, (*s, *identities[arity:]))
             base_t = _eval(recipe.psi_inv, (*t, *identities[arity:]))
             merged = tuple(op(a, b) for op, a, b in zip(ops, base_s, base_t, strict=True))
@@ -61,8 +46,7 @@ def test_the_program_is_the_conjugate_of_its_base_monoid(recipe: Recipe) -> None
 @pytest.mark.parametrize("recipe", RECIPES, ids=[recipe.name for recipe in RECIPES])
 def test_the_injections_are_the_lift_seen_through_psi(recipe: Recipe) -> None:
     """What a channel injects at the singleton is ψ of one element's base contribution — softmax's
-    denominator injects ``1`` because ``eˢ·e⁻ˢ`` is ``1``, Welford's M2 injects ``0`` because one
-    element deviates from its own mean by nothing."""
+    denominator injects ``1`` because ``eˢ·e⁻ˢ`` is ``1``."""
     rng = np.random.default_rng(1)
     for _ in range(20):
         values = {param: float(rng.normal()) for param in recipe.lift.params}

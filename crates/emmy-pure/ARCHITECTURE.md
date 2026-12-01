@@ -12,7 +12,7 @@ emmy-pure` runs its tests, and the Python suite runs it through the `emmy.emmy_i
 Python holds a handle on a term and asks whole questions — a reading, the canonical form, a rewrite, the recipe
 matching, the tree normalization, the lowering — and never walks a term node by node across the boundary. What a pass
 DECIDES stays a pass in Python (the cut, the split, the layout, which recipe to try, the schedule), calling the crate
-for the mechanics. The recipe definitions (SOFTMAX, WELFORD) are Python data built through this crate's constructors.
+for the mechanics. The recipe definitions (SOFTMAX) are Python data built through this crate's constructors.
 The one Python member of a term is the `rewrite` glue, which turns a rename function and an axis function into the
 maps the crate takes.
 

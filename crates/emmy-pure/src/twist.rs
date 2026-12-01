@@ -4,8 +4,7 @@
 //! to each) conjugated by a bijection `psi` on the carrier. What the tree is matched on and what the kernel runs are
 //! data beside that definition, because stability is not preserved by conjugation: the `channels` say which
 //! per-element map a dependent's lift must spell and what each state is at the singleton, and the fused ⊕ is spelled
-//! in its stable form, as an `advance` and a per-channel `scale` (one recipe for any channel count) or as one
-//! `combine` lambda. The recipes themselves are defined in Python (`emmy.compiler.ir.pure.twist`); this module holds
+//! in its stable form, as an `advance` and a per-channel `scale`: one recipe for any channel count. The recipes themselves are defined in Python (`emmy.compiler.ir.pure.twist`); this module holds
 //! their type and the two programs a fold derives from one.
 
 use std::collections::HashMap;
@@ -20,15 +19,12 @@ use emmy_ir::{Error, Name, Result};
 use crate::lambda::Lambda;
 
 /// One state of the fused carrier beyond the pivot's. `injection` is the state at the injected singleton over
-/// `(score, *extras)`; with a `pattern` the state is a dependent fold's own, the per-element map over
-/// `(score, pivot, *extras)` that fold's lift must spell; without one it is a state the two-pass form never had,
-/// suffixed `name` and seeded `init`.
+/// `(score, *extras)`; `pattern` is the per-element map over `(score, pivot, *extras)` the dependent fold's lift must
+/// spell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Channel {
     pub injection: Lambda,
-    pub pattern: Option<Lambda>,
-    pub name: String,
-    pub init: f64,
+    pub pattern: Lambda,
 }
 
 /// A twisted monoid as data. Shared: a clone is the same recipe, and a fold names its recipe by it.
@@ -44,9 +40,8 @@ pub struct RecipeData {
     pub psi: Lambda,
     pub psi_inv: Lambda,
     pub channels: Vec<Channel>,
-    pub advance: Option<Lambda>,
-    pub scale: Option<Lambda>,
-    pub combine: Option<Lambda>,
+    pub advance: Lambda,
+    pub scale: Lambda,
 }
 
 impl PartialEq for Recipe {
@@ -90,32 +85,13 @@ impl Recipe {
     }
 
     /// The fused ⊕ over these state names, `S × S → S` with the second operand `<n>__o`. Temps are namespaced on the
-    /// second pivot's name, so two merges into one state never collide. The advance/scale spelling: the advance over
+    /// second pivot's name, so two merges into one state never collide. The advance over
     /// the pivot pair, each channel's two sides scaled by their factors and joined by the channel's base ⊕, the pivot
     /// written last (the channels read the old pivot through the factors).
     pub fn program(&self, states: &[Name]) -> Result<Lambda> {
         let other: Vec<Name> = states.iter().map(|s| name(&format!("{s}__o"))).collect();
         let key = other[0];
-        if let Some(combine) = &self.0.combine {
-            let roles = combine.results();
-            let mut names: HashMap<Name, Name> = HashMap::new();
-            let second: Vec<Name> = roles.iter().map(|r| name(&format!("{r}__o"))).collect();
-            if roles.len() + second.len() != states.len() + other.len() {
-                return Err(Error::Value(
-                    "recipe combine arity differs from the carrier".into(),
-                ));
-            }
-            for (role, state) in roles.iter().chain(&second).zip(states.iter().chain(&other)) {
-                names.insert(*role, *state);
-            }
-            return renamed(combine, &names, |n| name(&format!("{key}__{n}")));
-        }
-        let (Some(advance), Some(scale)) = (&self.0.advance, &self.0.scale) else {
-            return Err(Error::Value(format!(
-                "recipe {} spells no fused ⊕",
-                self.0.name
-            )));
-        };
+        let (advance, scale) = (&self.0.advance, &self.0.scale);
         let roles: HashMap<Name, Name> = advance
             .params()
             .iter()

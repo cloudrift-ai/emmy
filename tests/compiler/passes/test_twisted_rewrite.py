@@ -23,8 +23,8 @@ from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.kernel.ir import MmaSyncPtx, RegStore
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Fold, Lambda
-from emmy.compiler.ir.pure.twist import SOFTMAX, WELFORD
-from emmy.compiler.ir.stmt import Assign, Let, Loop, parse_body
+from emmy.compiler.ir.pure.twist import SOFTMAX
+from emmy.compiler.ir.stmt import Assign, Let, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
@@ -329,10 +329,6 @@ def _sum_x() -> str:
     )
 
 
-def _mean_of_sum() -> str:
-    return listing("mean = multiply(acc0, 0.0078125)")  # the literal ``1/128``, as a traced f32 mean spells it
-
-
 def _sum_sq_dev() -> str:
     return _reduce_loop(
         """
@@ -344,62 +340,19 @@ def _sum_sq_dev() -> str:
     )
 
 
-def test_welford_variance_pair_fuses_into_one_carrier() -> None:
-    """The two-pass variance — a sum, its mean, then the sum of squared deviations from it — fuses
-    by the Welford recipe into ONE fold carrying ``(sum, count, mean, M2)``: the pivot sits behind
-    the mean's projection, the factor inside the deviation is the literal ``1/N`` of the extent, and
-    the count and running mean are states the two-pass form never had."""
-    root, axes = _rewrite(_sum_x(), _mean_of_sum(), _sum_sq_dev())
-    (fold,) = _twisted_folds(root)
-    view = fold.as_reduction()
-    assert view.states == ("acc0", "acc1__n", "acc1__mean", "acc1")
-    assert fold.combine.alpha_eq(WELFORD.program(view.states))
-    assert fold.init == (0.0, 0.0, 0.0, 0.0)
-    score, one, mean, square = fold.lift.results
-    consts = {stmt.name: stmt.value.value for stmt in fold.lift.body if isinstance(stmt, Let)}
-    products = {stmt.name: stmt.args for stmt in fold.lift.body if isinstance(stmt, Assign) and stmt.op.name == "multiply"}
-    assert mean == score and consts[one] == 1.0, "the stable singleton is (x, 1, x, 0)"
-    assert consts[square] == 0.0, "one element deviates from its own mean by nothing"
-    assert products == {}, "no product in the term at all, so no channel reads bilinear"
-    injected = {stmt.name: stmt.value.value for stmt in fold.injected.body if isinstance(stmt, Let)}
-    assert injected[fold.injected.results[3]] == 0.0, "psi takes it to 0 — a lone element deviates from its own mean by nothing"
-    lowered = fold.lower(axes=axes)
-    (loop,) = [stmt for stmt in lowered if isinstance(stmt, Loop)]
-    defined = {loop.axis.name, "a0", *view.states, *(name for stmt in lowered for name in stmt.defines())}
-    for stmt in loop.body:
-        assert set(stmt.deps()) <= defined, f"{stmt} reads a name not yet defined"
-        defined |= set(stmt.defines())
-
-
 @pytest.mark.parametrize(
     "mean",
     [
         "w = load w[a0]\nmean = multiply(acc0, w)",
         "w = load w[]\nmean = multiply(acc0, w)",
-        "mean = multiply(acc0, 0.5)",
-        "mean = multiply(acc0, 0.015625)",
+        "mean = multiply(acc0, 0.0078125)",
     ],
-    ids=["row_load", "scalar_load", "half", "half_the_extent"],
+    ids=["row_load", "scalar_load", "reciprocal_of_the_extent"],
 )
-def test_welford_declines_a_factor_not_known_to_be_the_mean(mean: str) -> None:
-    """``Σ_k (x_k − g·c)²`` is the variance only where ``c`` is ``1/N``: the carrier deviates from the
-    mean it counts itself and reads no ``c``, so any other factor is a wrong value. A load's value is
-    not known at the term, whatever the buffer is called."""
+def test_a_sum_and_its_squared_deviations_stay_two_folds(mean: str) -> None:
+    """No recipe fuses ``Σ_k (x_k − g·c)²`` onto ``g = Σ_k x_k``: a carrier of the variance around the mean never reads
+    ``c``, so it is the wrong value for every ``c`` but ``1/N``, and a loaded ``c`` is not known at the term."""
     root, _ = _rewrite(_sum_x(), listing(mean), _sum_sq_dev())
-    assert not _twisted_folds(root)
-
-
-def test_welford_declines_a_deviation_that_is_not_squared() -> None:
-    """A sum followed by ``Σ (x − mean)`` is not the variance's second pass: no channel of the
-    recipe matches, and the pair stays two folds."""
-    linear = _reduce_loop(
-        """
-        in1 = load x[a0, a1]
-        v0 = subtract(in1, mean)
-        acc1 <- add(acc1, v0)
-        """
-    )
-    root, _ = _rewrite(_sum_x(), _mean_of_sum(), linear)
     assert not _twisted_folds(root)
 
 
