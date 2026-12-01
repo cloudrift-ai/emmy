@@ -583,7 +583,8 @@ conjugated by a bijection ψ gives the twisted combine `x ⊕ y = ψ(ψ⁻¹(x) 
 monoid is. A **recipe** (`ir/pure/twist.py`) states exactly that — the base's componentwise ⊕ per state, its
 per-element lift, ψ and ψ⁻¹ — and beside the definition stores what conjugation does not give stably: one pattern per
 channel (the per-element map a dependent reduce's lift must spell, over ROLES — `exp(s − g)` for a denominator,
-`exp(s − g)·v` for an expectation, `(s − g·c)²` for Welford's deviation), what each state is at the singleton (`1`,
+`exp(s − g)·v` for an expectation, `(s − g·c)²` for Welford's deviation, where `c` is the literal `1/N` of a static
+extent and no other factor), what each state is at the singleton (`1`,
 `v`, `0`), any state the two-pass form never had (Welford's count and running mean), and the fused ⊕ in its stable
 spelling: two lambdas over roles for an open channel count (softmax's pivot advance and the one-sided scale each
 channel takes to the advanced pivot, the two sides then joined by the channels' shared ⊕ — one recipe for softmax

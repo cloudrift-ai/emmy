@@ -2025,7 +2025,7 @@ def _splice_pieces(fragment: Graph, members: set[str], spelled: dict[str, str], 
     loop_graph = fragment.copy()
     for nid in members:
         tile = loop_graph.nodes[nid].op
-        loop_graph.nodes[nid].op = LoopOp(body=replace(tile, op=two_pass(tile.op)).loop_body)
+        loop_graph.nodes[nid].op = LoopOp(body=replace(tile, op=two_pass(tile.op, tile.axes)).loop_body)
     live = live_outputs_of(loop_graph, members)
     merged = build_merged_region(loop_graph, members, live)
     if merged is None:

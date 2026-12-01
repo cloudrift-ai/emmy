@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import logging
 
+import numpy as np
+
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Expression, Literal, Var, affine_node, affine_sum, affine_terms, apply
 from emmy.compiler.ir.pure import Fold, Lambda
 from emmy.compiler.ir.pure.twist import RECIPES
-from emmy.compiler.ir.stmt import Assign, Body, Load, Statement
+from emmy.compiler.ir.stmt import Assign, Body, Let, Load, Statement
 from emmy.compiler.pipeline.passes.tile._fromloop import product_spine
 
 logger = logging.getLogger(__name__)
@@ -304,12 +306,13 @@ def rewrite_twisted(root, axes: tuple):
     return root
 
 
-def _two_pass(fold: Fold) -> Fold:
+def _two_pass(fold: Fold, axes: dict) -> Fold:
     """The two-pass form of one twisted ``fold``, exposing its states under their own names: a reduce per state, each
     channel folding its recipe's ``pattern`` against the pivot's finished value. A state the two-pass form never had
     (Welford's count and running mean) is its base form's reduce taken through ``psi``, and the one value a pattern reads
-    that no injection holds (the ``1/N`` of the mean) is that count's reciprocal. Raises for a split's finalize, which
-    merges finished states and names no channels."""
+    that no injection holds (the ``1/N`` of the mean) is the literal the fusion matched: the f32 reciprocal of the
+    extent ``axes`` holds for the fold's axis. Raises for a split's finalize, which merges finished states and names no
+    channels."""
     recipe, channels = fold.twist.recipe, fold.twist.channels
     names, results = fold.exposes, fold.lift.results
     if len(channels) != len(names) - 1:
@@ -349,27 +352,26 @@ def _two_pass(fold: Fold) -> Fold:
             continue
         score, against, *extras = channel.pattern.params
         stored = dict(zip(channel.injection.results, (result,), strict=True))
-        held = [(names[0], pivot)]
         roles = {score: results[0], against: names[0]}
+        literals = []
         for extra in extras:
             if extra not in stored:
-                count, counted = base["n"]
-                reciprocal = Body((Assign(f"{name}__{extra}", apply("divide", Literal(1.0, "float"), Var(count))),))
-                held.append((f"{name}__{extra}", Fold(operands=(counted,), lift=Lambda((count,), reciprocal, (f"{name}__{extra}",)))))
+                reciprocal = float(np.float32(1.0) / np.float32(axes[fold.axis].extent.as_static()))
+                literals.append(Let(name=f"{name}__{extra}", value=reciprocal))
             roles[extra] = stored.get(extra, f"{name}__{extra}")
         spelled = channel.pattern.rename(lambda n, roles=roles, name=name: roles.get(n, f"{name}__{n}"))
-        edges.append(reduce(1 + index, name, init, spelled.results[0], spelled.body, tuple(held)))
+        edges.append(reduce(1 + index, name, init, spelled.results[0], (*literals, *spelled.body), ((names[0], pivot),)))
     return Fold(operands=tuple(edges), lift=Lambda(names, Body(()), names))
 
 
-def two_pass(root: Fold) -> Fold:
-    """The tree with every twisted fold back in the two-pass form :func:`rewrite_twisted` fused. Its Loop IR holds
-    independent reductions alone — a twisted fold's holds states that read each other's running values, which neither
-    the Loop splicer nor the lift takes."""
+def two_pass(root: Fold, axes: tuple) -> Fold:
+    """The tree with every twisted fold back in the two-pass form :func:`rewrite_twisted` fused, over the kernel's axis
+    table ``axes``. Its Loop IR holds independent reductions alone — a twisted fold's holds states that read each
+    other's running values, which neither the Loop splicer nor the lift takes."""
     if not any(term.twist is not None for term in _terms(root)):
         return root
-    term = root.replace(operands=tuple(two_pass(edge) for edge in root.operands))
-    return _two_pass(term) if term.twist is not None else term
+    term = root.replace(operands=tuple(two_pass(edge, axes) for edge in root.operands))
+    return _two_pass(term, {axis.name: axis for axis in axes}) if term.twist is not None else term
 
 
 __all__ = ["rewrite_twisted", "two_pass"]
