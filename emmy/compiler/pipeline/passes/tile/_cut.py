@@ -466,8 +466,7 @@ def join_pairs(seams) -> tuple[tuple[CutSite, CutSite], ...]:
     another seam stands for (a reduce both compute), and neither contains the other. Joined, that value is computed
     by one kernel, and :func:`lift_kernel` re-spells the two regions in the coordinates their shared reads agree
     on. In the GDN decode recurrence the recurrence output's producer and the new state's region share the
-    correction the state update subtracts, and both read the state. A cone the splicer cannot take (:func:`two_pass`)
-    has no pair."""
+    correction the state update subtracts, and both read the state."""
     within = {
         id(seam): {
             id(site.node)
@@ -477,9 +476,8 @@ def join_pairs(seams) -> tuple[tuple[CutSite, CutSite], ...]:
         for seam in seams
     }
     occurrences = {id(seam): _occurrences(seam) for seam in seams}
-    spliced = [seam for seam in seams if "@" in seam.spelling and two_pass(seam.node) is not None]
-    producers = [seam for seam in spliced if seam.owned is None and seam.frontier is None]
-    regions = [seam for seam in spliced if seam.owned is not None]
+    producers = [seam for seam in seams if seam.owned is None and seam.frontier is None and "@" in seam.spelling]
+    regions = [seam for seam in seams if seam.owned is not None and "@" in seam.spelling]
     return tuple(
         (producer, region)
         for producer in producers
@@ -2013,8 +2011,6 @@ def _fuse_sibling_producers(fragment: Graph, spelled: dict[str, str], parent: Ti
             continue  # dropped above
         if any(tensor.dtype.logical_elems > 1 for tensor in node.outputs):
             continue  # the Loop splicer cannot remove a packed tensor's storage relation
-        if two_pass(node.op.op) is None:
-            continue  # no Loop IR of independent reductions to splice
         by_dependencies.setdefault(frozenset(set(node.inputs) & workspace), set()).add(node.id)
     for members in by_dependencies.values():
         if len(members) < 2:
