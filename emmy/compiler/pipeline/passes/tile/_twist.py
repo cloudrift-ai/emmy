@@ -305,9 +305,7 @@ def rewrite_twisted(root, axes: tuple):
 
 def _two_pass(fold: Fold) -> Fold:
     """The two-pass form of one twisted ``fold``, exposing its states under their own names: a reduce per state, each
-    channel folding its recipe's ``pattern`` against the pivot's finished value. A state the two-pass form never had
-    (Welford's count and running mean) is its base form's reduce taken through ``psi``, and the one value a pattern reads
-    that no injection holds (the ``1/N`` of the mean) is that count's reciprocal. Raises for a split's finalize, which
+    channel folding its recipe's ``pattern`` against the pivot's finished value. Raises for a split's finalize, which
     merges finished states and names no channels."""
     recipe, channels = fold.twist.recipe, fold.twist.channels
     names, results = fold.exposes, fold.lift.results
@@ -315,49 +313,27 @@ def _two_pass(fold: Fold) -> Fold:
         raise ValueError(f"the merge of finished states {list(names)} has no two-pass form")
     bound = 1 + len(fold.bindings)
 
-    def reduce(component: int, name: str, init, value, body=(), held: tuple[tuple[str, Fold], ...] = ()) -> Fold:
-        """One state's reduce of ``value``, which the fold's own lift or ``body`` behind it computes; ``body`` reads the
-        ``held`` finished values by name."""
-        params = (*fold.lift.params[:bound], *(read for read, _ in held), *fold.lift.params[bound:])
+    def reduce(component: int, at: int, value, body=(), pivot: tuple[Fold, ...] = ()) -> Fold:
+        """The reduce of the state at ``at``, folding ``value``, which the fold's own lift or ``body`` behind it
+        computes; ``body`` reads the finished ``pivot`` by name."""
+        read = names[:1] if pivot else ()
         return Fold(
-            operands=(*fold.operands, *(edge for _, edge in held)),
-            lift=Lambda(params, Body((*fold.lift.body, *body)), (value,)),
-            init=(init,),
-            base=Lambda.componentwise((ElementwiseImpl(recipe.base[component]),), (name,)),
+            operands=(*fold.operands, *pivot),
+            lift=Lambda((*fold.lift.params[:bound], *read, *fold.lift.params[bound:]), Body((*fold.lift.body, *body)), (value,)),
+            init=(fold.init[at],),
+            base=Lambda.componentwise((ElementwiseImpl(recipe.base[component]),), (names[at],)),
             range=fold.range,
         )
 
-    states = list(zip(names[1:], channels, results[1:], fold.init[1:], strict=True))
-    pivot = reduce(0, names[0], fold.init[0], results[0])
-    base = {recipe.psi.params[0]: (names[0], pivot)}
-    for name, index, _, init in states:
-        if recipe.channels[index].pattern is None:
-            cone = recipe.lift.cone(recipe.lift.results[1 + index])
-            own = f"{name}__base"
-            spelled = cone.rename(lambda n, own=own: results[0] if n == recipe.lift.params[0] else f"{own}__{n}")
-            base[recipe.psi.params[1 + index]] = (own, reduce(1 + index, own, init, spelled.results[0], spelled.body))
-    edges: list[Fold] = [pivot]
-    for name, index, result, init in states:
-        channel = recipe.channels[index]
-        if channel.pattern is None:
-            cone = recipe.psi.cone(recipe.psi.results[1 + index])
-            read = [base[param] for param in cone.params]
-            spelled = cone.rename({param: own for param, (own, _) in zip(cone.params, read, strict=True)})
-            copy = Assign(name, spelled.results[0])
-            edges.append(Fold(operands=tuple(edge for _, edge in read), lift=Lambda(spelled.params, Body((*spelled.body, copy)), (name,))))
-            continue
-        score, against, *extras = channel.pattern.params
-        stored = dict(zip(channel.injection.results, (result,), strict=True))
-        held = [(names[0], pivot)]
-        roles = {score: results[0], against: names[0]}
-        for extra in extras:
-            if extra not in stored:
-                count, counted = base["n"]
-                reciprocal = Body((Assign(f"{name}__{extra}", apply("divide", Literal(1.0, "float"), Var(count))),))
-                held.append((f"{name}__{extra}", Fold(operands=(counted,), lift=Lambda((count,), reciprocal, (f"{name}__{extra}",)))))
-            roles[extra] = stored.get(extra, f"{name}__{extra}")
+    pivot = reduce(0, 0, results[0])
+    edges = [pivot]
+    for at, index in enumerate(channels, start=1):
+        channel, name = recipe.channels[index], names[at]
+        score, against, *_ = channel.pattern.params
+        # An extra the pattern reads is the value the channel injects, which the fold's lift stores.
+        roles = {**dict(zip(channel.injection.results, (results[at],), strict=True)), score: results[0], against: names[0]}
         spelled = channel.pattern.rename(lambda n, roles=roles, name=name: roles.get(n, f"{name}__{n}"))
-        edges.append(reduce(1 + index, name, init, spelled.results[0], spelled.body, tuple(held)))
+        edges.append(reduce(1 + index, at, spelled.results[0], spelled.body, (pivot,)))
     return Fold(operands=tuple(edges), lift=Lambda(names, Body(()), names))
 
 

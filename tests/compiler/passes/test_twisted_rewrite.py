@@ -425,20 +425,6 @@ def test_the_two_pass_form_lifts_back_to_the_same_twisted_kernel(code: str) -> N
     assert again.identity_key(structural=False) == fused.identity_key(structural=False)
 
 
-def test_the_two_pass_form_of_welford_lifts_back_to_the_same_carrier() -> None:
-    """No injection of Welford's holds the ``1/N`` its pattern reads, and the two-pass variance has neither a count nor
-    a running mean: the two-pass form folds the count and takes both from it."""
-    fused = lift_loop_op(_row(_sum_x(), _mean_of_sum(), _sum_sq_dev()))
-    fused = replace(fused, op=rewrite_twisted(fused.op, fused.axes))
-    apart = replace(fused, op=two_pass(fused.op))
-    assert not _twisted_folds(apart.op)
-    again = lift_loop_op(LoopOp(body=apart.loop_body))
-    again = replace(again, op=rewrite_twisted(again.op, again.axes))
-    (carrier,) = _twisted_folds(again.op)
-    assert carrier.twist.recipe == WELFORD
-    assert again.identity_key(structural=False) == fused.identity_key(structural=False)
-
-
 @pytest.mark.parametrize("spelling", ["reciprocal", "divide"])
 def test_an_invariant_factor_hoists_out_of_the_fold(spelling: str) -> None:
     """``Σ_k x_k / d`` and ``Σ_k x_k · (1/d)`` both hoist ``d`` — constant along ``k`` — into an

@@ -1,5 +1,4 @@
-"""Cut pieces holding a twisted fold are spliced like any other: no carrier is refused or left apart. Welford's is the
-hard one — its count and running mean are states the two-pass form never had."""
+"""Cut pieces holding a twisted fold are spliced like any other: no carrier is refused or left apart."""
 
 from __future__ import annotations
 
@@ -18,15 +17,15 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Match, Rule
 from emmy.compiler.pipeline.passes.tile._cut import _fuse_sibling_producers, cuttable_seams, join_pairs, realize
 from tests.compiler.helpers import case_target_tile
-from tests.compiler.passes.test_twisted_rewrite import _mean_of_sum, _rewrite, _sum_sq_dev, _sum_x, _twisted_folds
+from tests.compiler.passes.test_twisted_rewrite import _rewrite, _row_max, _sum_exp_shifted, _twisted_folds
 from tests.compiler.terms import projection, reduction, slab
 
-_INPUTS = {"x": Tensor("x", (4, 128), "f32"), "inv_n": Tensor("inv_n", (), "f32")}
+_INPUTS = {"x": Tensor("x", (4, 128), "f32")}
 
 
-def _variance() -> tuple:
-    """The Welford fold of one row and its kernel's axis table."""
-    return _rewrite(_sum_x(), _mean_of_sum(), _sum_sq_dev())
+def _statistic() -> tuple:
+    """The softmax pair of one row and its kernel's axis table."""
+    return _rewrite(_row_max(), _sum_exp_shifted())
 
 
 def _graph(tile: TileOp, inputs: dict, outputs: list[Tensor]) -> tuple[Graph, object]:
@@ -54,10 +53,10 @@ def _recipes(tile: TileOp) -> list[str]:
 
 
 def _two_readers() -> tuple[Graph, object]:
-    """A variance two contractions read, the first squared into an output of its own."""
-    variance, axes = _variance()
-    p = reduction("j", (variance, slab("uval", "u", "a0", "j")), "p__v = multiply(uval, acc1)", ("p",))
-    q = reduction("l", (variance, slab("vval", "v", "a0", "l")), "q__v = multiply(vval, acc1)", ("q",))
+    """A statistic two contractions read, the first squared into an output of its own."""
+    statistic, axes = _statistic()
+    p = reduction("j", (statistic, slab("uval", "u", "a0", "j")), "p__v = multiply(uval, acc1)", ("p",))
+    q = reduction("l", (statistic, slab("vval", "v", "a0", "l")), "q__v = multiply(vval, acc1)", ("q",))
     root = projection((projection((p,), "squared = multiply(p, p)"), q), (), ("squared", "q"))
     tile = TileOp(
         op=root,
@@ -69,50 +68,51 @@ def _two_readers() -> tuple[Graph, object]:
     return _graph(tile, inputs, [Tensor("out1", (4,), "f32"), Tensor("out2", (4,), "f32")])
 
 
-@pytest.mark.parametrize("cut_variance", [False, True], ids=["inside", "cut"])
-def test_readers_of_a_variance_join(cut_variance: bool) -> None:
-    """Joined, one piece computes both readers and the variance they share; with the variance cut too, it is a piece
+@pytest.mark.parametrize("cut_statistic", [False, True], ids=["inside", "cut"])
+def test_readers_of_a_statistic_join(cut_statistic: bool) -> None:
+    """Joined, one piece computes both readers and the statistic they share; with the statistic cut too, it is a piece
     of its own and the joined one reads it."""
     graph, node = _two_readers()
     seams = cuttable_seams(node.op)
     (pair,) = join_pairs(seams)
-    variance = [seam for seam in seams if seam.node.twist is not None] if cut_variance else []
-    pieces = _realized(graph, node, (*variance, *pair), (pair,))
-    assert len(pieces) == 2 + cut_variance
-    assert [recipe for piece in pieces for recipe in _recipes(piece)] == ["welford"], "the variance is computed once"
+    statistic = [seam for seam in seams if seam.node.twist is not None] if cut_statistic else []
+    pieces = _realized(graph, node, (*statistic, *pair), (pair,))
+    assert len(pieces) == 2 + cut_statistic
+    assert [recipe for piece in pieces for recipe in _recipes(piece)] == ["softmax"], "the statistic is computed once"
 
 
-def test_a_joined_output_may_be_guarded_by_a_variance() -> None:
+def test_a_joined_output_may_be_guarded_by_a_statistic() -> None:
     """The guard's reduction joins the output's piece without being part of the seam that was cut."""
     tile = case_target_tile("fused/softmax-pair-join-sm70.json")
-    variance, _ = _variance()
-    variance = variance.rewrite(lambda name: name if name == "a0" else f"w_{name}")
+    statistic, _ = _statistic()
+    statistic = statistic.rewrite(lambda name: name if name == "a0" else f"w_{name}")
     lift, bound = tile.op.lift, len(tile.op.bindings)
-    params = (*lift.params[:bound], *variance.exposes, *lift.params[bound:])
-    guard = apply("greater", Var(variance.exposes[-1]), Literal(0.0))
+    params = (*lift.params[:bound], *statistic.exposes, *lift.params[bound:])
+    guard = apply("greater", Var(statistic.exposes[-1]), Literal(0.0))
     tile = replace(
         tile,
-        op=tile.op.replace(operands=(*tile.op.operands, variance), lift=Lambda(params, lift.body, (*lift.results, *variance.exposes))),
+        op=tile.op.replace(operands=(*tile.op.operands, statistic), lift=Lambda(params, lift.body, (*lift.results, *statistic.exposes))),
         axes=(*tile.axes, Axis("w_a1", 128)),
         output_specs=tuple(replace(spec, when=guard) if spec.write.output == "softmax_1" else spec for spec in tile.output_specs),
     )
-    inputs = {**tile.inputs, "w_x": Tensor("w_x", (32, 128), "f32"), "w_inv_n": Tensor("w_inv_n", (), "f32")}
+    inputs = {**tile.inputs, "w_x": Tensor("w_x", (32, 128), "f32")}
     graph, node = _graph(tile, inputs, list(tile.outputs.values()))
     pair = next(pair for pair in join_pairs(cuttable_seams(node.op)) if any(spec.write.output == "softmax_1" for spec in pair[1].owned[1]))
-    assert any("welford" in _recipes(piece) for piece in _realized(graph, node, pair, (pair,)))
+    # The joined output's own pair of softmaxes, and the guard's.
+    assert ["softmax"] * 3 in [_recipes(piece) for piece in _realized(graph, node, pair, (pair,))]
 
 
-def test_sibling_variances_are_one_piece() -> None:
-    variance, axes = _variance()
+def test_sibling_statistics_are_one_piece() -> None:
+    statistic, axes = _statistic()
     graph = Graph()
     for name, tensor in _INPUTS.items():
         graph.add_node(InputOp(), [], tensor, node_id=name)
     for name in ("a", "b"):
         stores = (OutputSpec(*parse_body(f"{name}[a0] = acc1")),)
-        piece = TileOp(op=variance, axes=axes, place=Placement(free=(axes[0],)), output_specs=stores)
+        piece = TileOp(op=statistic, axes=axes, place=Placement(free=(axes[0],)), output_specs=stores)
         graph.add_node(piece, list(_INPUTS), Tensor(name, (4,), "f32"), node_id=name)
     graph.inputs, graph.outputs = list(_INPUTS), ["a", "b"]
     node = graph.nodes["a"]
     _fuse_sibling_producers(graph, {"a": "PLACE@a", "b": "PLACE@b"}, node.op.with_io(graph, node))
     (piece,) = _kernels(graph)
-    assert _recipes(piece) == ["welford"]
+    assert _recipes(piece) == ["softmax"]
