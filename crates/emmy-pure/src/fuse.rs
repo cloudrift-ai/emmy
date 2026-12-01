@@ -203,6 +203,33 @@ impl Fold {
         Ok(None)
     }
 
+    /// A channel's pattern as this fold spells it. A param past the pivot that is no role of the recipe's lift is the
+    /// reciprocal of the number of elements folded: the carrier counts them itself and holds no such factor, so the
+    /// pattern reads the literal, at the f32 a typed constant is stored in. `None` where the number is not known here.
+    fn spelled(&self, recipe: &Recipe, pattern: &Lambda, scope: &Scope) -> Result<Option<Lambda>> {
+        let (kept, extras) = pattern.params().split_at(2);
+        let (extras, factors): (Vec<Name>, Vec<Name>) = extras
+            .iter()
+            .partition(|param| recipe.lift.params().contains(param));
+        if factors.is_empty() {
+            return Ok(Some(pattern.clone()));
+        }
+        let Some(count) = self.axis().map(|axis| scope.axis(axis)).transpose()? else {
+            return Ok(None);
+        };
+        let (None, Some(count)) = (self.range(), count.extent.as_static()) else {
+            return Ok(None);
+        };
+        let literal = Expression::float(f64::from(1.0 / count as f32));
+        let sigma: HashMap<Name, Expression> =
+            factors.into_iter().map(|f| (f, literal.clone())).collect();
+        let body = pattern
+            .body()
+            .map_each(&mut |stmt| Statement::substitute(stmt, &sigma));
+        let params = [kept, &extras].concat();
+        Lambda::new(params, &body, pattern.results().to_vec()).map(Some)
+    }
+
     fn twisted(&self, pivot: &Fold, recipe: &Recipe, scope: &Scope) -> Result<Option<Fold>> {
         let missing = || Error::Value("a fused pair is two reduces".into());
         let view = self.as_reduction()?.ok_or_else(missing)?;
@@ -275,6 +302,7 @@ impl Fold {
             for (index, channel) in recipe.channels.iter().enumerate() {
                 if let Some(pattern) = &channel.pattern
                     && recipe.base[1 + index].name() == plus
+                    && let Some(pattern) = self.spelled(recipe, pattern, scope)?
                     && rest.canonical()? == pattern.canonical()?
                 {
                     matched = Some((index, pattern));

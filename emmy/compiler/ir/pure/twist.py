@@ -141,7 +141,7 @@ SOFTMAX = Recipe(
 WELFORD = Recipe(
     name="welford",
     base=("add", "add", "add", "add"),
-    lift=_lam(("s", "c"), (Let(name="one", value=1.0), Assign("sq", apply("multiply", "s", "s"))), "s", "one", "s", "sq"),
+    lift=_lam(("s",), (Let(name="one", value=1.0), Assign("sq", apply("multiply", "s", "s"))), "s", "one", "s", "sq"),
     psi=_lam(
         ("S", "n", "T", "W"),
         (Assign("mu", apply("divide", "T", "n")), Assign("Tmu", apply("multiply", "T", "mu")), Assign("M2", apply("subtract", "W", "Tmu"))),
@@ -163,8 +163,9 @@ WELFORD = Recipe(
         # one and averaging to itself.
         Channel(injection=_const("one", 1.0), name="n"),
         Channel(injection=_lam(("s",), (), "s"), name="mean"),
-        # The squared deviation from the mean, the mean being the pivot scaled by ``1/N`` — a scalar
-        # the tree reads like any operand; a single element deviates from its own mean by nothing.
+        # The squared deviation from the mean, the mean being the pivot scaled by ``1/N``: ``c`` is no
+        # role of the lift, so it matches only the literal reciprocal of the fold's extent
+        # (``Fold::spelled``). Any other factor is no mean. A single element deviates from its own mean by nothing.
         Channel(
             pattern=_lam(
                 ("s", "g", "c"),

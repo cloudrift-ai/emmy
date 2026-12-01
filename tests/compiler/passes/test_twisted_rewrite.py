@@ -330,13 +330,7 @@ def _sum_x() -> str:
 
 
 def _mean_of_sum() -> str:
-    # ``1/N`` is a scalar input, as the frontend spells a constant in Loop IR: a zero-index load.
-    return listing(
-        """
-        inv_n = load inv_n[]
-        mean = multiply(acc0, inv_n)
-        """
-    )
+    return listing("mean = multiply(acc0, 0.0078125)")  # the literal ``1/128``, as a traced f32 mean spells it
 
 
 def _sum_sq_dev() -> str:
@@ -353,8 +347,8 @@ def _sum_sq_dev() -> str:
 def test_welford_variance_pair_fuses_into_one_carrier() -> None:
     """The two-pass variance — a sum, its mean, then the sum of squared deviations from it — fuses
     by the Welford recipe into ONE fold carrying ``(sum, count, mean, M2)``: the pivot sits behind
-    the mean's projection, the ``1/N`` inside the deviation is a scalar operand the pattern binds
-    as an extra, and the count and running mean are states the two-pass form never had."""
+    the mean's projection, the factor inside the deviation is the literal ``1/N`` of the extent, and
+    the count and running mean are states the two-pass form never had."""
     root, axes = _rewrite(_sum_x(), _mean_of_sum(), _sum_sq_dev())
     (fold,) = _twisted_folds(root)
     view = fold.as_reduction()
@@ -370,11 +364,29 @@ def test_welford_variance_pair_fuses_into_one_carrier() -> None:
     injected = {stmt.name: stmt.value.value for stmt in fold.injected.body if isinstance(stmt, Let)}
     assert injected[fold.injected.results[3]] == 0.0, "psi takes it to 0 — a lone element deviates from its own mean by nothing"
     lowered = fold.lower(axes=axes)
-    (loop,) = [stmt for stmt in lowered if isinstance(stmt, Loop)]  # ``1/N`` is hoisted ahead of it
+    (loop,) = [stmt for stmt in lowered if isinstance(stmt, Loop)]
     defined = {loop.axis.name, "a0", *view.states, *(name for stmt in lowered for name in stmt.defines())}
     for stmt in loop.body:
         assert set(stmt.deps()) <= defined, f"{stmt} reads a name not yet defined"
         defined |= set(stmt.defines())
+
+
+@pytest.mark.parametrize(
+    "mean",
+    [
+        "w = load w[a0]\nmean = multiply(acc0, w)",
+        "w = load w[]\nmean = multiply(acc0, w)",
+        "mean = multiply(acc0, 0.5)",
+        "mean = multiply(acc0, 0.015625)",
+    ],
+    ids=["row_load", "scalar_load", "half", "half_the_extent"],
+)
+def test_welford_declines_a_factor_not_known_to_be_the_mean(mean: str) -> None:
+    """``Σ_k (x_k − g·c)²`` is the variance only where ``c`` is ``1/N``: the carrier deviates from the
+    mean it counts itself and reads no ``c``, so any other factor is a wrong value. A load's value is
+    not known at the term, whatever the buffer is called."""
+    root, _ = _rewrite(_sum_x(), listing(mean), _sum_sq_dev())
+    assert not _twisted_folds(root)
 
 
 def test_welford_declines_a_deviation_that_is_not_squared() -> None:
