@@ -10,6 +10,7 @@ slow kernel, and no numerics assert downstream would attribute the wrong answer 
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from textwrap import indent
 
 import pytest
@@ -28,7 +29,7 @@ from emmy.compiler.ir.stmt import Assign, Let, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
-from emmy.compiler.pipeline.passes.tile._twist import _hoist_invariant, _replace, rewrite_twisted
+from emmy.compiler.pipeline.passes.tile._twist import _hoist_invariant, _replace, rewrite_twisted, two_pass
 from tests.compiler.helpers import compile_with_kernels, statements
 from tests.compiler.ir.stmt import listing
 from tests.compiler.terms import contraction, projection, reduction, slab
@@ -401,6 +402,41 @@ def test_twisted_folds_lowered_loop_is_well_formed() -> None:
     for stmt in loop.body:
         assert set(stmt.deps()) <= defined, f"{stmt} reads {sorted(set(stmt.deps()) - defined)} before definition"
         defined |= set(stmt.defines())
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "torch.softmax(torch.randn(4,8), dim=-1)",
+        "F.scaled_dot_product_attention(*(torch.randn(1, 4, 32, 16, dtype=torch.float16) for _ in range(3)))",
+    ],
+)
+def test_the_two_pass_form_lifts_back_to_the_same_twisted_kernel(code: str) -> None:
+    """A twisted fold's own Loop IR does not lift back; its two-pass form holds one reduce per state, lifts, and fuses
+    into the same carrier: softmax's pair, and attention's expectation beside it."""
+    fused = _tile(code)
+    (pair,) = _twisted_folds(fused.op)
+    apart = replace(fused, op=two_pass(fused.op))
+    assert not _twisted_folds(apart.op)
+    again = lift_loop_op(LoopOp(body=apart.loop_body))
+    again = replace(again, op=rewrite_twisted(again.op, again.axes))
+    (carrier,) = _twisted_folds(again.op)
+    assert len(carrier.exposes) == len(pair.exposes)
+    assert again.identity_key(structural=False) == fused.identity_key(structural=False)
+
+
+def test_the_two_pass_form_of_welford_lifts_back_to_the_same_carrier() -> None:
+    """No injection of Welford's holds the ``1/N`` its pattern reads, and the two-pass variance has neither a count nor
+    a running mean: the two-pass form folds the count and takes both from it."""
+    fused = lift_loop_op(_row(_sum_x(), _mean_of_sum(), _sum_sq_dev()))
+    fused = replace(fused, op=rewrite_twisted(fused.op, fused.axes))
+    apart = replace(fused, op=two_pass(fused.op))
+    assert not _twisted_folds(apart.op)
+    again = lift_loop_op(LoopOp(body=apart.loop_body))
+    again = replace(again, op=rewrite_twisted(again.op, again.axes))
+    (carrier,) = _twisted_folds(again.op)
+    assert carrier.twist.recipe == WELFORD
+    assert again.identity_key(structural=False) == fused.identity_key(structural=False)
 
 
 @pytest.mark.parametrize("spelling", ["reciprocal", "divide"])
