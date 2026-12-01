@@ -236,7 +236,8 @@ twisted fold, whose states read each other's running values: `_twist.two_pass` g
 the fold was fused from, and the spliced piece fuses them again. A state the two-pass form never had comes from a
 reduce of the recipe's base form: Welford's count gives its running mean. The `1/N` its pattern reads and the fold
 does not store is spelled as the literal the fusion matches, the f32 reciprocal of the fold's extent, so the kernel's
-axis table goes in with the fold. No join puts a projection's epilogue into the piece of its contraction: the epilogue's
+axis table goes in with the fold. A contraction's producer is lifted from Loop IR as well, so a twisted fold in the
+contraction's cone is lowered there in the same two-pass form. No join puts a projection's epilogue into the piece of its contraction: the epilogue's
 region contains the contraction, and a join needs neither cone to contain the other. Nothing here forms the chunked
 prefill recurrence as one kernel.
 The producer piece is minted with its workspace axes as its store's SWEEP and an EMPTY placement, so the same rank

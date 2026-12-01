@@ -30,7 +30,7 @@ not.
 from __future__ import annotations
 
 import emmy.emmy_ir as _ir
-from emmy.compiler.ir.expression import Var, apply
+from emmy.compiler.ir.expression import Literal, Var, apply
 from emmy.compiler.ir.pure._fields import MISSING, declare
 from emmy.compiler.ir.pure.lam import Lambda
 from emmy.compiler.ir.stmt import Assign, Body, Let, Statement
@@ -137,7 +137,8 @@ SOFTMAX = Recipe(
 # ``(sum, count, mean, M2)`` — the running mean beside the sum so the seed ``(0, 0, 0, 0)`` is a true
 # identity (a mean of nothing is any value, a sum over nothing divided by its count is not), the sum
 # kept so the pivot's readers keep their value. Chan's merge: ``δ = mean′ − mean``, ``mean +=
-# δ·n′/n``, ``M2 += M2′ + δ²·n·n′/(n + n′)``.
+# δ·n′/(n + n′)``, ``M2 += M2′ + δ²·n·n′/(n + n′)``, the divisor held at one or more so the seed is
+# an identity against itself too.
 WELFORD = Recipe(
     name="welford",
     base=("add", "add", "add", "add"),
@@ -179,11 +180,13 @@ WELFORD = Recipe(
         ("g", "n", "m", "q", "g__o", "n__o", "m__o", "q__o"),
         (
             Assign("tn", apply("add", "n", "n__o")),
+            # Two empty partials (cooperating threads past a short extent) merge to the seed, never to ``0/0``.
+            Assign("dn", apply("maximum", "tn", Literal(1.0, "float"))),
             Assign("d", apply("subtract", "m__o", "m")),
-            Assign("w", apply("divide", "n__o", "tn")),
+            Assign("w", apply("divide", "n__o", "dn")),
             Assign("dw", apply("multiply", "d", "w")),
             Assign("nn", apply("multiply", "n", "n__o")),
-            Assign("r", apply("divide", "nn", "tn")),
+            Assign("r", apply("divide", "nn", "dn")),
             Assign("dd", apply("multiply", "d", "d")),
             Assign("corr", apply("multiply", "dd", "r")),
             Assign("q1", apply("add", "q", "q__o")),

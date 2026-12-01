@@ -591,7 +591,9 @@ channel takes to the advanced pivot, the two sides then joined by the channels' 
 and flash attention alike) or one lambda over every state pair (Welford's fixed carrier
 `(sum, count, mean, M2)`). `Recipe.program(states)` instantiates either over a fold's state names by renaming, and
 the definition certifies the data: the program is the conjugate of the base on random states, the seeds are the base
-identities under ψ⁻¹, the injections are the lift seen through ψ. `Fold.fuse(recipe)`
+identities under ψ⁻¹, the injections are the lift seen through ψ, and the seed merged with itself is the seed
+(cooperating threads past a short extent hold it, so Welford's merge keeps its divisor at one or more).
+`Fold.fuse(recipe)`
 fuses a reduce onto the reduce it reads, found among its operands, and the fused fold stores the recipe in its
 `twist` field so the stable ⊕ derives rather than being baked in: the pivot's state is the lift param bound to it,
 the score is the sub-cone of the lift equal to the pivot's own per-element map, through each projection's components.

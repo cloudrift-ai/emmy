@@ -2598,7 +2598,7 @@ def _contraction_body(tile: TileOp, group: ContractionGroup, buffer: str, others
         for (expression, placeholder), span in zip(table.items(), ranges, strict=True):
             inverse.update(_digits(expression, placeholder, by_name))
             preimages.update(_preimage(expression, placeholder, span, by_name, shared=shared))
-        lowered = Body(tuple(replaced.lower(bound=captured, axes=tile.axes))).pruned((name,))
+        lowered = Body(tuple(two_pass(replaced, tile.axes).lower(bound=captured, axes=tile.axes))).pruned((name,))
         # A captured unit axis reads at 0 wherever a nested cut left it in an index.
         inverse.update({axis: Literal(0, "int") for axis in captured if axis not in inverse and _unit(by_name[axis])})
         body = None
