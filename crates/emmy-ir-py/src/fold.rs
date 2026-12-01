@@ -104,11 +104,19 @@ pub struct PyChannel {
 #[pymethods]
 impl PyChannel {
     #[new]
-    fn py_new(injection: &Bound<'_, PyAny>, pattern: &Bound<'_, PyAny>) -> PyResult<Self> {
+    #[pyo3(signature = (injection, pattern = None, name = String::new(), init = 0.0))]
+    fn py_new(
+        injection: &Bound<'_, PyAny>,
+        pattern: Option<&Bound<'_, PyAny>>,
+        name: String,
+        init: f64,
+    ) -> PyResult<Self> {
         Ok(PyChannel {
             channel: Channel {
                 injection: PyLambda::from_py(injection)?,
-                pattern: PyLambda::from_py(pattern)?,
+                pattern: optional_lambda(pattern)?,
+                name,
+                init,
             },
         })
     }
@@ -119,8 +127,22 @@ impl PyChannel {
     }
 
     #[getter]
-    fn pattern<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyLambda>> {
-        PyLambda::wrap(py, self.channel.pattern.clone())
+    fn pattern<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyLambda>>> {
+        self.channel
+            .pattern
+            .clone()
+            .map(|p| PyLambda::wrap(py, p))
+            .transpose()
+    }
+
+    #[getter]
+    fn name(&self) -> &str {
+        &self.channel.name
+    }
+
+    #[getter]
+    fn init(&self) -> f64 {
+        self.channel.init
     }
 
     fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
@@ -133,7 +155,7 @@ impl PyChannel {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.channel.injection.hash(&mut hasher);
-        self.channel.pattern.hash(&mut hasher);
+        self.channel.name.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -142,16 +164,23 @@ impl PyChannel {
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let parts = PyTuple::new(
             slf.py(),
-            [slf.getattr("injection")?, slf.getattr("pattern")?],
+            [
+                slf.getattr("injection")?,
+                slf.getattr("pattern")?,
+                slf.getattr("name")?,
+                slf.getattr("init")?,
+            ],
         )?;
         Ok((slf.get_type().into_any(), parts))
     }
 
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         Ok(format!(
-            "Channel(injection={}, pattern={})",
+            "Channel(injection={}, pattern={}, name={}, init={})",
             slf.getattr("injection")?.repr()?,
-            slf.getattr("pattern")?.repr()?
+            slf.getattr("pattern")?.repr()?,
+            slf.getattr("name")?.repr()?,
+            slf.getattr("init")?.repr()?
         ))
     }
 }
@@ -175,6 +204,7 @@ fn op_from_py(value: &Bound<'_, PyAny>) -> PyResult<emmy_ir::elementwise::Elemen
 #[pymethods]
 impl PyRecipe {
     #[new]
+    #[pyo3(signature = (name, base, lift, psi, psi_inv, channels, advance = None, scale = None, combine = None))]
     #[allow(clippy::too_many_arguments)]
     fn py_new<'py>(
         name: String,
@@ -183,8 +213,9 @@ impl PyRecipe {
         psi: &Bound<'py, PyAny>,
         psi_inv: &Bound<'py, PyAny>,
         channels: &Bound<'py, PyAny>,
-        advance: &Bound<'py, PyAny>,
-        scale: &Bound<'py, PyAny>,
+        advance: Option<&Bound<'py, PyAny>>,
+        scale: Option<&Bound<'py, PyAny>>,
+        combine: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<PyRecipe> {
         let channels: Vec<Channel> = channels
             .try_iter()?
@@ -200,8 +231,9 @@ impl PyRecipe {
             psi: PyLambda::from_py(psi)?,
             psi_inv: PyLambda::from_py(psi_inv)?,
             channels,
-            advance: PyLambda::from_py(advance)?,
-            scale: PyLambda::from_py(scale)?,
+            advance: optional_lambda(advance)?,
+            scale: optional_lambda(scale)?,
+            combine: optional_lambda(combine)?,
         });
         Ok(PyRecipe { recipe })
     }
@@ -243,13 +275,30 @@ impl PyRecipe {
     }
 
     #[getter]
-    fn advance<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyLambda>> {
-        PyLambda::wrap(py, self.recipe.advance.clone())
+    fn advance<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyLambda>>> {
+        self.recipe
+            .advance
+            .clone()
+            .map(|l| PyLambda::wrap(py, l))
+            .transpose()
     }
 
     #[getter]
-    fn scale<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyLambda>> {
-        PyLambda::wrap(py, self.recipe.scale.clone())
+    fn scale<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyLambda>>> {
+        self.recipe
+            .scale
+            .clone()
+            .map(|l| PyLambda::wrap(py, l))
+            .transpose()
+    }
+
+    #[getter]
+    fn combine<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyLambda>>> {
+        self.recipe
+            .combine
+            .clone()
+            .map(|l| PyLambda::wrap(py, l))
+            .transpose()
     }
 
     #[getter]
@@ -295,7 +344,7 @@ impl PyRecipe {
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         let mut parts = Vec::new();
         for name in [
-            "name", "base", "lift", "psi", "psi_inv", "channels", "advance", "scale",
+            "name", "base", "lift", "psi", "psi_inv", "channels", "advance", "scale", "combine",
         ] {
             parts.push(format!("{name}={}", slf.getattr(name)?.repr()?));
         }
@@ -308,7 +357,7 @@ impl PyRecipe {
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let mut parts = Vec::new();
         for name in [
-            "name", "base", "lift", "psi", "psi_inv", "channels", "advance", "scale",
+            "name", "base", "lift", "psi", "psi_inv", "channels", "advance", "scale", "combine",
         ] {
             parts.push(slf.getattr(name)?);
         }
