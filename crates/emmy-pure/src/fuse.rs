@@ -204,14 +204,15 @@ impl Fold {
     }
 
     /// A channel's pattern as this fold spells it. A param past the pivot that is no role of the recipe's lift is the
-    /// reciprocal of the number of elements folded: the carrier counts them itself and holds no such factor, so the
-    /// pattern reads the literal, at the f32 a typed constant is stored in. `None` where the number is not known here.
+    /// number of elements folded: the carrier counts them itself and holds no such operand, so the pattern reads the
+    /// literal. The lambda's normal form spells a division by it as the traced mean's is spelled: the product by the
+    /// reciprocal where that is exact, the division otherwise. `None` where the number is not known here.
     fn spelled(&self, recipe: &Recipe, pattern: &Lambda, scope: &Scope) -> Result<Option<Lambda>> {
         let (kept, extras) = pattern.params().split_at(2);
-        let (extras, factors): (Vec<Name>, Vec<Name>) = extras
+        let (extras, counts): (Vec<Name>, Vec<Name>) = extras
             .iter()
             .partition(|param| recipe.lift.params().contains(param));
-        if factors.is_empty() {
+        if counts.is_empty() {
             return Ok(Some(pattern.clone()));
         }
         let Some(count) = self.axis().map(|axis| scope.axis(axis)).transpose()? else {
@@ -220,9 +221,9 @@ impl Fold {
         let (None, Some(count)) = (self.range(), count.extent.as_static()) else {
             return Ok(None);
         };
-        let literal = Expression::float(f64::from(1.0 / count as f32));
+        let literal = Expression::float(count as f64);
         let sigma: HashMap<Name, Expression> =
-            factors.into_iter().map(|f| (f, literal.clone())).collect();
+            counts.into_iter().map(|n| (n, literal.clone())).collect();
         let body = pattern
             .body()
             .map_each(&mut |stmt| Statement::substitute(stmt, &sigma));
