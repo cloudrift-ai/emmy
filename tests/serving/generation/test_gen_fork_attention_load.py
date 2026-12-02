@@ -120,7 +120,7 @@ def _model(fork_attn, vocab=8, hidden=4):
         lm_head=types.SimpleNamespace(weight=head),
         config=types.SimpleNamespace(tie_word_embeddings=False, num_attention_heads=N_HEADS),
         sinks=None,
-        runner=types.SimpleNamespace(_embed_scale=1.0, adopt_embed_table=lambda *a, **k: None),
+        runner=types.SimpleNamespace(_embed_scale=1.0, adopt_embed_table=lambda *a, **k: None, decode_bucket=0),
         _model_id="does-not-exist/nowhere",
         _is_last_rank=True,
         fork_attn=fork_attn,
