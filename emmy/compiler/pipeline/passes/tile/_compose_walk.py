@@ -292,8 +292,9 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
     triangular = bool(walk.conditions)
     if rows & (rows - 1) or walk.extent(column) != rows or first + steps > rows:
         raise ValueError(f"{rows} rows do not halve down to one row a part")
-    if not _reads_the_rows_above(walk, triangular, column) or any(walk.step in index.free_vars() for index in write.index):
-        raise ValueError("the step does not sum over every row above its own, or the kernel stores every step")
+    axes = {Var(loop.axis.name) for loop in walk.nest}
+    if not _reads_the_rows_above(walk, triangular, column) or not all(index in axes or isinstance(index, Literal) for index in write.index):
+        raise ValueError("the step does not sum over every row above its own, or the kernel does not store its cells one for one")
     seed, out = walk.carry.seed, write.output
     merge = _one_value(walk, column)
     # Row ``r`` is the step ``r - first``'s, and a row no step defines keeps the seed.
@@ -365,12 +366,14 @@ def _level(
     part's own rows, for a row no step of the walk writes (``written``), and for the columns no row of the upper
     part writes."""
     pair, row = "pair", walk.row
+    (stored,) = (write.index for write in walk.writes)
     low = f"{2 * size} * {pair}"
     first, past = written
 
     def at(row_at: str, column_at: str) -> str:
+        # Every buffer of the composition is indexed as the walk's own store is, its size-one dimensions included.
         spelled = {row: row_at, column: column_at}
-        return ", ".join(spelled.get(cell.name, cell.name) for cell in walk.carry.cell)
+        return ", ".join(spelled.get(index.name, index.name) if isinstance(index, Var) else str(index.value) for index in stored)
 
     def least(bounds: list[str]) -> str:
         return bounds[0] if len(bounds) == 1 else f"minimum({bounds[0]}, {least(bounds[1:])})"

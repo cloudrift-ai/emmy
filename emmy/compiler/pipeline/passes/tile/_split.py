@@ -497,7 +497,11 @@ def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[Def
     the unsplit walk beside its steps composed, one step a part to every depth — the last arm of
     :func:`_carry_split_forks`, spelled the same on the same site. ``None`` when the body is no such walk, or is a
     piece of a realized split."""
-    if tile.split_taken or _row_walk(tile) is None:
+    if tile.split_taken or (walk := _row_walk(tile)) is None:
+        return None
+    # The composition reads the seed where no step writes, at the index the walk stores at.
+    seed, buffers = walk.carry.seed, match.graph.buffer if match is not None else None
+    if buffers is not None and isinstance(seed, str) and buffers(seed).shape != buffers(walk.writes[0].output).shape:
         return None
     (time,) = tile.place.serial
     steps = time.extent.as_static()

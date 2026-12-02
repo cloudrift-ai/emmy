@@ -174,15 +174,15 @@ class RowLoop(nn.Module):
             a[..., i, :i] = row + (row.unsqueeze(-1) * sub).sum(-2)
         return a
 m = RowLoop()
-m(torch.randn(3, {rows}, {rows}) * 0.1)
+m(torch.randn({batch}, {rows}, {rows}) * 0.1)
 """
 
 
-def _traced(rows: int):
+def _traced(rows: int, batch: str = "3"):
     from emmy.commands.trace import graph_from_code  # noqa: PLC0415
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline  # noqa: PLC0415
 
-    graph, _, (module, _, _) = graph_from_code(_ROW_LOOP.format(rows=rows))
+    graph, _, (module, _, _) = graph_from_code(_ROW_LOOP.format(rows=rows, batch=batch))
     return Pipeline.build(LOOP_PASSES).run(graph), module
 
 
@@ -241,21 +241,24 @@ def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     assert [fork.knobs for fork in forks] == [{SCAN: ""}, {SCAN: "g5k3"}]
 
 
-@pytest.mark.parametrize(("rows", "pin"), [(8, "g5k3"), (16, "g13k4")])
-def test_the_split_of_a_traced_row_loop_leaves_no_kernel_that_carries_a_state(rows: int, pin: str) -> None:
+@pytest.mark.parametrize(("rows", "pin", "batch"), [(8, "g5k3", "3"), (16, "g13k4", "3"), (8, "g5k3", "1, 3, 1")])
+def test_the_split_of_a_traced_row_loop_leaves_no_kernel_that_carries_a_state(rows: int, pin: str, batch: str) -> None:
+    """A model's matrix has size-one dimensions among its batch (one sequence, one chunk): the pieces index every
+    buffer as the walk's own store does."""
     import torch  # noqa: PLC0415
 
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
-    graph, module = _traced(rows)
+    graph, module = _traced(rows, batch)
     with pinned_knobs({SCAN: pin}):
         cut = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(graph)
 
     tiles = [node for node in cut.nodes.values() if isinstance(node.op, TileOp)]
     assert not any(node.op.carries for node in tiles)
-    arrays = _inputs(3, rows)
+    shape = (*(int(size) for size in batch.split(",")), rows, rows)
+    arrays = {"a": _inputs(int(np.prod(shape[:-2])), rows)["a"].reshape(shape)}
     want = module(torch.from_numpy(arrays["a"].copy())).numpy()
     got = dict(arrays)
     for node_id in cut.topological_order():
