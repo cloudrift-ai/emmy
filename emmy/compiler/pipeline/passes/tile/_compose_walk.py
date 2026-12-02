@@ -1,4 +1,5 @@
-"""PROTOTYPE: the steps of a walk composed as maps on the rows they write.
+"""The steps of a walk composed as maps on the rows they write: the split of a carried state whose step defines one
+row of it (``_split.realize_walk_split``).
 
 A kernel that carries a matrix and defines one row of it a step from the rows above is a chain of affine maps, one a
 step: ``row r <- start[r] + matrix[r] . state``. Maps compose, so the chain need not run in order: the rows split
@@ -15,18 +16,14 @@ What makes this cheaper than the composition of dense maps is read from the step
 - **Which values are one value.** Where a step starts a row from the very coefficients it multiplies the rows above
   by, a part's matrix and what its rows start from are the same numbers, and one buffer holds both.
 
-:func:`walks` is the reading and :func:`composed` writes the kernels: one that walks every part at once, then one a
-level. The one decision is ``leaf``, the rows a part walks; it is the ``g<parts>k<levels>`` of the carried state's
-split, with every level taken.
+:func:`walks` is the reading and :func:`composition` writes the kernels: one that walks every part at once, then one
+a level. ``leaf`` is the rows a part walks; the split fork takes one row a part, where no kernel carries a state.
 
 The walk is read in the form a traced row loop takes in the normal form: one select, and the coefficients read
 from the seed, since the row a step is about to define still holds it. Its state is seeded from a buffer, and it
 leaves its first and last rows to the kernels beside it: the composition starts from the seed wherever no step
-writes.
-
-What the prototype does not do: it is no arm of the split fork yet (``leaf`` is an argument), and it composes every
-level, so it never carries a state across the parts that are left. A state seeded from a buffer composes at one row
-a part alone.
+writes. Every level is composed, so no state is carried across the parts that are left, and a state seeded from a
+buffer composes at one row a part alone.
 """
 
 from __future__ import annotations

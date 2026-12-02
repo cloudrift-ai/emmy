@@ -156,7 +156,10 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   prefix carries the state across the parts, and the walk
   runs every part from its start. A part of one step reads its map off the step with no probe. The parts' maps can
   first be composed pairwise, each composition a matrix product kernel over half the maps (`g<n>k<p>`, `p`
-  compositions).
+  compositions). A step that defines one row of the state from the rows above (a forward substitution) is such a map
+  with no one matrix for every kept cell, since it writes the cells left of its row's diagonal. Its split composes the
+  steps as the rows they wrote, one step a part to every depth (`g<steps>k<depth>`): no probe, no prefix, and no
+  kernel that carries a state.
 - **Componentwise / twisted combine** — The two shapes a stored fold combine takes: one independent ⊕ per state (a
   planar fold — sum, max — built by `Lambda.componentwise` and read back by `Lambda.components`), or a componentwise
   monoid conjugated by a bijection (a twist) such as the exp/LSE family behind online softmax, stated by a twist
