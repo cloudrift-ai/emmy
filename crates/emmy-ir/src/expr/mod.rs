@@ -1432,7 +1432,7 @@ pub mod polyhedron;
 pub mod simplify;
 
 pub use parse::*;
-pub use polyhedron::{Affine, Constraint, IntegerPolyhedron, Told};
+pub use polyhedron::{Affine, Constraint, IntegerPolyhedron, Told, bound_sides};
 pub use simplify::*;
 
 #[cfg(test)]

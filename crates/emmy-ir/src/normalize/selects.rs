@@ -16,54 +16,11 @@ use std::sync::Arc;
 use super::{inner_ctx, read_counts, with_bodies};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Expression, SimplifyCtx, affine_form};
+use crate::expr::{Constraint, Expression, IntegerPolyhedron, SimplifyCtx, Told, bound_sides};
 use crate::statement::*;
 use crate::{Name, Result};
 
 // --- two bounds that meet -----------------------------------------------------------------------------------
-
-/// A comparison as `upper - lower >= slack`, with `upper - lower` read as its constant and its coefficients.
-struct Bound {
-    lower: Expression,
-    upper: Expression,
-    slack: i64,
-    anchor: i64,
-    coefficients: Vec<(Name, i64)>,
-}
-
-/// `expression` over the names it reads: its constant and its coefficients, where it is affine with integers.
-pub(crate) fn affine(expression: &Expression) -> Option<(i64, Vec<(Name, i64)>)> {
-    let (anchor, coefficients) = affine_form(expression, &|_| true)?;
-    let anchor = anchor.simplify(&SimplifyCtx::empty()).ok()?.int_literal()?;
-    Some((
-        anchor,
-        coefficients.into_iter().filter(|(_, c)| *c != 0).collect(),
-    ))
-}
-
-/// `conjunct` as a bound on a difference of coordinates, or `None` where it is no comparison of affine sides.
-fn bound(conjunct: &Expression) -> Option<Bound> {
-    let (op, left, right) = conjunct.as_binary()?;
-    let (lower, upper, slack) = match op {
-        Operation::Less => (left, right, 1),
-        Operation::LessEqual => (left, right, 0),
-        Operation::Greater => (right, left, 1),
-        Operation::GreaterEqual => (right, left, 0),
-        _ => return None,
-    };
-    let (anchor, coefficients) = affine(&Expression::binary(
-        Operation::Subtract,
-        upper.clone(),
-        lower.clone(),
-    ))?;
-    (!coefficients.is_empty()).then(|| Bound {
-        lower: lower.clone(),
-        upper: upper.clone(),
-        slack,
-        anchor,
-        coefficients,
-    })
-}
 
 /// The conjunction `expression` heads with every pair of bounds that meet written as the equality they are, or
 /// `None` where no pair meets.
@@ -72,39 +29,35 @@ fn met(expression: &Expression) -> Option<Expression> {
     if conjuncts.len() < 2 {
         return None;
     }
-    let bounds: Vec<Option<Bound>> = conjuncts.iter().map(bound).collect();
+    let bounds: Vec<Option<Constraint>> = conjuncts
+        .iter()
+        .map(|conjunct| Constraint::of(conjunct).filter(|bound| !bound.equality))
+        .collect();
     for first in 0..conjuncts.len() {
         for second in first + 1..conjuncts.len() {
             let (Some(a), Some(b)) = (&bounds[first], &bounds[second]) else {
                 continue;
             };
-            // `a` says its gap is at least its slack. `b`'s gap is the negative of `a`'s plus the two constants, so
-            // it says `a`'s gap is at most their sum less `b`'s slack. Where the two agree the gap is one number.
-            let opposite = a.coefficients.len() == b.coefficients.len()
-                && a.coefficients
-                    .iter()
-                    .zip(&b.coefficients)
-                    .all(|(x, y)| x.0 == y.0 && x.1 == -y.1);
-            if !opposite || a.anchor + b.anchor - b.slack != a.slack {
+            // Two bounds meet where the polyhedron of the two is one equality.
+            let mut pair = IntegerPolyhedron::universe();
+            pair.constrain(a.clone());
+            if pair.constrain(b.clone()) != Told::Met(0) {
                 continue;
             }
             // The equality is spelled from a bound that already is one of its sides, `lower <= upper`, when there
             // is one: the form the program would have written.
-            let from = if a.slack != 0 && b.slack == 0 { b } else { a };
-            let lower = if from.slack == 0 {
-                from.lower.clone()
+            let (a, b) = (
+                bound_sides(&conjuncts[first])?,
+                bound_sides(&conjuncts[second])?,
+            );
+            let (lower, upper, slack) = if a.2 != 0 && b.2 == 0 { b } else { a };
+            let lower = if slack == 0 {
+                lower.clone()
             } else {
-                Expression::binary(
-                    Operation::Add,
-                    from.lower.clone(),
-                    Expression::int(from.slack),
-                )
+                Expression::binary(Operation::Add, lower.clone(), Expression::int(slack))
             };
-            let mut rest: Vec<Expression> = vec![Expression::binary(
-                Operation::Equal,
-                lower,
-                from.upper.clone(),
-            )];
+            let mut rest: Vec<Expression> =
+                vec![Expression::binary(Operation::Equal, lower, upper.clone())];
             rest.extend(
                 conjuncts
                     .iter()

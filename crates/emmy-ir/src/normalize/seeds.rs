@@ -14,11 +14,10 @@
 
 use std::sync::Arc;
 
-use super::selects::affine;
 use super::{inner_ctx, with_bodies};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Expression, SimplifyCtx};
+use crate::expr::{Affine, Expression, IntegerPolyhedron, SimplifyCtx};
 use crate::field::NumOr;
 use crate::statement::*;
 use crate::{Name, Result};
@@ -102,47 +101,34 @@ fn reached(body: &Body, step: Name, out: &mut Vec<Reached>) {
         );
         let same = old.input == carry.name
             && old.index.len() == carry.index.len()
-            && affine(&Expression::binary(
+            && Affine::of(&Expression::binary(
                 Operation::Subtract,
                 old.index[0].clone(),
                 back,
             ))
-            .is_some_and(|(anchor, coefficients)| anchor == 0 && coefficients.is_empty())
+            .is_some_and(|gap| gap.constant == 0 && gap.terms.is_empty())
             && old.index[1..] == carry.index[1..];
         if !kept.select.is_truthy() || !same {
             continue;
         }
-        for conjunct in new.select.chain(Operation::LogicalAnd) {
-            let Some((Operation::Equal, left, right)) = conjunct.as_binary() else {
-                continue;
-            };
-            let difference = Expression::binary(Operation::Subtract, left.clone(), right.clone());
-            let Some((anchor, coefficients)) = affine(&difference) else {
-                continue;
-            };
-            let [a, b] = &coefficients[..] else {
-                continue;
-            };
-            // `sign * (step - cell) + anchor == 0`: the cell is the step plus `sign * anchor`.
-            let (of_step, of_cell) = if a.0 == step { (a, b) } else { (b, a) };
+        // The first coordinate of the cell the test pins a constant ahead of the step.
+        let (held, _) = IntegerPolyhedron::of(&new.select);
+        let found = held.pinned_to(step).into_iter().find_map(|(name, ahead)| {
             let position = carry
                 .index
                 .iter()
                 .skip(1)
-                .position(|cell| cell.as_var() == Some(&of_cell.0));
-            if of_step.0 != step || of_step.1.abs() != 1 || of_cell.1 != -of_step.1 {
-                continue;
-            }
-            if let Some(position) = position {
-                out.push(Reached {
-                    state: carry.name,
-                    seed: carry.seed.clone(),
-                    step,
-                    position,
-                    ahead: anchor * of_step.1,
-                });
-                break;
-            }
+                .position(|cell| cell.as_var() == Some(&name))?;
+            Some((position, ahead))
+        });
+        if let Some((position, ahead)) = found {
+            out.push(Reached {
+                state: carry.name,
+                seed: carry.seed.clone(),
+                step,
+                position,
+                ahead,
+            });
         }
     }
 }
