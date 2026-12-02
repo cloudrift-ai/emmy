@@ -953,9 +953,16 @@ pub fn placeholder(py: Python<'_>, d: usize) -> PyResult<Py<PyAny>> {
     Ok(PyExpression::wrap(py, &Expression::placeholder(d))?.unbind())
 }
 
+/// The two sides of a coordinate's range, each an expression or `None`.
+type Sides<'py> = (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>);
+
 /// The integer points a conjunction of affine comparisons over coordinates holds at
 /// (`emmy_ir::expr::IntegerPolyhedron`): what a reader asks of a condition, whatever way it is spelled.
-#[pyclass(frozen, module = "emmy.compiler.ir.expression", name = "IntegerPolyhedron")]
+#[pyclass(
+    frozen,
+    module = "emmy.compiler.ir.expression",
+    name = "IntegerPolyhedron"
+)]
 pub struct PyIntegerPolyhedron {
     held: emmy_ir::expr::IntegerPolyhedron,
 }
@@ -990,7 +997,7 @@ impl PyIntegerPolyhedron {
         py: Python<'py>,
         name: &Bound<'py, PyAny>,
         over: &Bound<'py, PyAny>,
-    ) -> PyResult<(Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>)> {
+    ) -> PyResult<Sides<'py>> {
         let names: Vec<Name> = over
             .try_iter()?
             .map(|item| name_from_py(&item?))
