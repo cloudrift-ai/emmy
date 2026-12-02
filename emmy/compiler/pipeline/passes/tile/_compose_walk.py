@@ -308,16 +308,20 @@ def _one_value(walk: Walk, column: str) -> bool:
     return len(started) == 1 and isinstance(started[0], Load) and (started[0].input, started[0].index) == (read.input, at)
 
 
+def walk_of(body: Body) -> Walk | None:
+    """The reading of a kernel ``body`` that is one loop walking a matrix a row a step, or ``None``."""
+    stmts = list(body)
+    read = walks(stmts[0]) if len(stmts) == 1 else []
+    return read[0] if len(read) == 1 else None
+
+
 def _the_walk(graph: Graph) -> tuple[object, Walk]:
     """The one kernel of ``graph`` that walks a matrix a row a step, and its reading."""
-    found = []
-    for node in graph.nodes.values():
-        if not isinstance(node.op, LoopOp) or not node.op.body.carries:
-            continue
-        stmts = list(node.op.body)
-        read = walks(stmts[0]) if len(stmts) == 1 else []
-        if len(read) == 1:
-            found.append((node, read[0]))
+    found = [
+        (node, walk)
+        for node in graph.nodes.values()
+        if isinstance(node.op, LoopOp) and node.op.body.carries and (walk := walk_of(node.op.body)) is not None
+    ]
     if len(found) != 1:
         raise ValueError(f"{len(found)} kernels of the graph walk a matrix a row a step")
     return found[0]
@@ -335,13 +339,32 @@ def _reads_the_rows_above(walk: Walk, triangular: bool, column: str) -> bool:
 
 def composed(graph: Graph, leaf: int, merge: bool | None = None) -> Graph:
     """``graph`` with its kernel that walks a matrix a row a step replaced by the kernels of the composition of its
-    steps: one that walks every part of ``leaf`` rows at once and stores each part's map, then one a level that
-    composes neighbour parts. ``merge`` keeps a part's matrix and what its rows start from in one buffer; it is
-    taken where the two are one value (:func:`_one_value`) unless said otherwise.
+    steps (:func:`composition`), each buffer of theirs shaped as the walk's output."""
+    node, walk = _the_walk(graph)
+    tensor = node.outputs[0]
+    result = Graph()
+    for node_id in graph.topological_order():
+        other = graph.nodes[node_id]
+        if other is not node:
+            result.add_node(other.op, list(other.inputs), outputs=tuple(other.outputs), node_id=node_id)
+            continue
+        for body, stores in composition(walk, leaf, merge):
+            op = LoopOp(body=body)
+            tensors = tuple(replace(tensor, name=name) for name in stores)
+            result.add_node(replace(op, outputs={t.name: t for t in tensors}), list(op.inputs), outputs=tensors, node_id=stores[0])
+    result.inputs, result.outputs = list(graph.inputs), list(graph.outputs)
+    return result
+
+
+def composition(walk: Walk, leaf: int, merge: bool | None = None) -> list[tuple[Body, tuple[str, ...]]]:
+    """The kernels of the composition of ``walk``'s steps, each as its body and the buffers it stores, in order: one
+    that walks every part of ``leaf`` rows at once and stores each part's map, then one a level that composes
+    neighbour parts, the last storing what the walk stored. Every buffer has the shape of the walk's output.
+    ``merge`` keeps a part's matrix and what its rows start from in one buffer; it is taken where the two are one
+    value (:func:`_one_value`) unless said otherwise.
 
     A cell no step writes holds the seed, and the composition starts from it there. A state seeded from a buffer
     composes at one row a part: a walk of parts would carry the seed by a part coordinate the buffer does not have."""
-    node, walk = _the_walk(graph)
     (write,) = walk.writes
     step, row, first, total = walk.step, walk.row, walk.first, walk.total
     rows, summed, steps = walk.extent(row), total.loop.axis.name, walk.loop.axis.extent.as_static()
@@ -356,7 +379,7 @@ def composed(graph: Graph, leaf: int, merge: bool | None = None) -> Graph:
     if isinstance(seed, str) and leaf != 1:
         raise ValueError("a state seeded from a buffer composes at one row a part")
     merge = _one_value(walk, column) if merge is None else merge
-    out, tensor = write.output, node.outputs[0]
+    out = write.output
 
     # One kernel walks every part alone: the same step, on the rows of its part, from the seed. A part of one row
     # walks nothing, and its kernel carries no state.
@@ -439,37 +462,22 @@ def composed(graph: Graph, leaf: int, merge: bool | None = None) -> Graph:
             else alone([before], ["before"], ahead, False, "_m", matrix)
         )
 
-    result = Graph()
-
-    def add(body: Body, outputs: tuple[str, ...]) -> None:
-        op = LoopOp(body=body)
-        tensors = tuple(replace(tensor, name=name) for name in outputs)
-        result.add_node(replace(op, outputs={t.name: t for t in tensors}), list(op.inputs), outputs=tensors, node_id=outputs[0])
-
-    for node_id in graph.topological_order():
-        other = graph.nodes[node_id]
-        if other is not node:
-            result.add_node(other.op, list(other.inputs), outputs=tuple(other.outputs), node_id=node_id)
-            continue
-        stores = (start,) if merge else (start, matrix)
-        if leaf > 1:
-            add(Body((Loop(axis=Axis(step, leaf), body=Body((_nested(axes, stmts),))),)), stores)
-        else:
-            add(Body((_nested((axis for axis in axes if axis.name != row), stmts),)), stores)
-        # One kernel a level: the lower part of each pair takes the upper part's map through its own matrix.
-        batch = [loop.axis for loop in walk.nest if loop.axis.name not in (row, column)]
-        size = leaf
-        for level in range(levels):
-            (matrix, start), (next_matrix, next_start) = names[level], names[level + 1]
-            # The last level's matrix is over the rows before the first part: there are none.
-            kept = None if merge or level == levels - 1 else next_matrix
-            body = _level(
-                walk, batch, column, rows, size, triangular, (first, first + steps), start if merge else matrix, start, kept, next_start
-            )
-            add(body, (next_start,) if kept is None else (next_start, kept))
-            size *= 2
-    result.inputs, result.outputs = list(graph.inputs), list(graph.outputs)
-    return result
+    stores = (start,) if merge else (start, matrix)
+    if leaf > 1:
+        made = [(Body((Loop(axis=Axis(step, leaf), body=Body((_nested(axes, stmts),))),)), stores)]
+    else:
+        made = [(Body((_nested((axis for axis in axes if axis.name != row), stmts),)), stores)]
+    # One kernel a level: the lower part of each pair takes the upper part's map through its own matrix.
+    batch = [loop.axis for loop in walk.nest if loop.axis.name not in (row, column)]
+    size = leaf
+    for level in range(levels):
+        (matrix, start), (next_matrix, next_start) = names[level], names[level + 1]
+        # The last level's matrix is over the rows before the first part: there are none.
+        kept = None if merge or level == levels - 1 else next_matrix
+        body = _level(walk, batch, column, rows, size, triangular, (first, first + steps), start if merge else matrix, start, kept, next_start)
+        made.append((body, (next_start,) if kept is None else (next_start, kept)))
+        size *= 2
+    return made
 
 
 def _level(

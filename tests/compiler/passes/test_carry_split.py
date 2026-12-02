@@ -267,8 +267,9 @@ m(torch.randn(1, 32, 2, 8), torch.randn(1, 32, 2, 8), torch.randn(1, 32, 2, 8), 
 def test_the_chunk_loop_of_the_gated_delta_rule_composes_and_matches_eager(pin: str) -> None:
     """The rule as the Gated DeltaNet wrapper traces it holds two recurrences. The chunk loop is affine: it
     stores a second value beside its state every step, under the batch's one coordinate, and three parts
-    of one step read their maps off the step. The row substitution multiplies two reads of its state, so
-    the pin that reaches both carrying sites decides nothing on it."""
+    of one step read their maps off the step. The row substitution defines one row of its state a step, which
+    is no one matrix on every column: its split is its own (``test_compose_walk``), so the pin names the chunk
+    loop's kernel."""
     import torch  # noqa: PLC0415
 
     from emmy.commands.trace import graph_from_code  # noqa: PLC0415
@@ -276,8 +277,11 @@ def test_the_chunk_loop_of_the_gated_delta_rule_composes_and_matches_eager(pin: 
     from tests.compiler.passes.test_roll_recurrence import _run as run_loops  # noqa: PLC0415
 
     graph, _, (module, _, _) = graph_from_code(_WRAPPED_RULE)
-    with pinned_knobs({SCAN: pin, "REDUCE": ""}):
-        graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(Pipeline.build(LOOP_PASSES).run(graph))
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(Pipeline.build(LOOP_PASSES).run(graph))
+    carrying = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
+    (chunks,) = (node.op.with_io(lifted, node).name for node in carrying if _affine(node.op) is not None)
+    with pinned_knobs({f"REDUCE@{chunks}": pin, "REDUCE": ""}):
+        graph = Pipeline.build(["tile/cut"], select=["cut"]).run(lifted)
     names = [node.id for node in graph.nodes.values() if isinstance(node.op, TileOp)]
     assert not any(name.endswith("__probe") for name in names)
     assert sum("__map" in name for name in names) == int(pin[3:] or 0) + 1

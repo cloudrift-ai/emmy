@@ -27,6 +27,12 @@ the parts of a step affine in the state compose as affine maps, so a probe reads
 off two walks from known seeds, a prefix carries the state across the parts, and the walk itself
 runs every part from the state it starts from. The maps compose as matrix products, so the split
 can halve them pairwise before the prefix. Its pieces are Loop IR lifted like the walk.
+
+A step that defines ONE ROW of its state from the rows above (a forward substitution) is such a map too, but no one
+matrix acts on every kept cell: a step writes the cells left of its row's diagonal. Its maps differ from the identity
+on the rows they wrote, so the split composes them as those rows (:func:`realize_walk_split`,
+``_compose_walk.composition``): the same decision, one step a part composed to every depth, with no probe, no prefix
+and no kernel that carries a state.
 """
 
 from __future__ import annotations
@@ -54,6 +60,7 @@ from emmy.compiler.ir.tile.split import merged, split_axis
 from emmy.compiler.pipeline import Match
 from emmy.compiler.pipeline.fork import DeferredFork
 from emmy.compiler.pipeline.knob import axis_of, consume_kernel_row, kernel_pin
+from emmy.compiler.pipeline.passes.tile._compose_walk import composition, walk_of
 from emmy.compiler.pipeline.passes.tile._fromloop import carrying_loops, seed_index, stored_states
 from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_nest, reformed
 from emmy.compiler.pipeline.search.space import REDUCE, WORK
@@ -418,7 +425,9 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
     to add atomically. The pairwise compositions of the maps (``g<n>k<p>``) are offered at one step a part,
     where the maps cost no probe; a pin may name them at any width."""
     found = _affine_state(tile)
-    if found is None or tile.split_taken or (body := _carrying_body(tile.loop_body)) is None:
+    if found is None:
+        return _walk_split_forks(match, root, tile)
+    if tile.split_taken or (body := _carrying_body(tile.loop_body)) is None:
         return None
     carry, view = found
     (time,) = tile.place.serial
@@ -469,6 +478,74 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
     if steps > 1:
         options += [arm(steps, pairs) for pairs in range((steps - 1).bit_length() + 1)]
     return options
+
+
+def _row_walk(tile: TileOp):
+    """``tile``'s reading as a walk that defines one row of its one state a step and composes at one row a part
+    (``_compose_walk``), or ``None``."""
+    if len(tile.states) != 1 or (walk := walk_of(tile.loop_body)) is None:
+        return None
+    try:
+        composition(walk, 1)
+    except ValueError:
+        return None
+    return walk
+
+
+def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[DeferredFork] | None:
+    """The split fork for a kernel whose step defines one row of its state from the rows above (:func:`_row_walk`):
+    the unsplit walk beside its steps composed, one step a part to every depth — the last arm of
+    :func:`_carry_split_forks`, spelled the same on the same site. ``None`` when the body is no such walk, or is a
+    piece of a realized split."""
+    if tile.split_taken or _row_walk(tile) is None:
+        return None
+    (time,) = tile.place.serial
+    steps = time.extent.as_static()
+    key = f"REDUCE@{tile.state_routes[0]}" if tile.family_sites["REDUCE"] else "REDUCE"
+    unsplit = DeferredFork(lambda: replace(tile, split_consumed=True), {key: ""})
+    spelling = Reduce.of(cta=steps, pairs=(steps - 1).bit_length()).spell()
+    (stored,) = (spec.write.output for spec in tile.output_specs if spec not in tile.states)
+    output = redirects(output_root(root, {stored})) if match is not None else None  # an enumeration-only arm carries none
+    arm = DeferredFork(lambda: realize_walk_split(match, root), {key: spelling}, structural=True, output=output)
+    element = axis_of(key)
+    pin = kernel_pin("REDUCE", tile.name)
+    if pin is None:
+        pin = REDUCE.narrow_at(element) if element else REDUCE.raw()
+    if pin is None:
+        return [unsplit, arm]
+    work = kernel_pin("WORK", tile.name)
+    plan = Reduce.parse(pin, Work.parse(work if work is not None else WORK.raw()))
+    if not plan.needs_split:
+        return [unsplit]
+    if plan.spell() != spelling:
+        raise ValueError(f"REDUCE={pin}: a step that defines one row of its state composes at one step a part, to every depth ({spelling})")
+    return [arm]
+
+
+def realize_walk_split(match: Match, root: Node) -> Graph:
+    """Split a walk that defines one row of its state a step into the kernels of the composition of its steps
+    (``_compose_walk.composition`` at one row a part), lifted from Loop IR like the walk: the first holds what every
+    row starts from, then one a level composes neighbour parts. None carries a state, and the last stores what the
+    walk stored."""
+    tile: TileOp = root.op
+    made = composition(_row_walk(tile), 1)
+    (stored,) = (spec.write.output for spec in tile.output_specs if spec not in tile.states)
+    shapes = io_shapes(tile)
+    shapes |= {name: shapes[stored] for _, stores in made for name in stores}
+    frag = _frag(match, root)
+    fresh: list[str] = []  # the buffers the kernels before this one stored
+
+    def piece(body: Body) -> tuple[TileOp, list[str]]:
+        lifted = lift_nest(body, shapes)
+        reads = {load.input for load in body.loads}
+        return replace(lifted, knobs=consume_kernel_row(lifted.knobs)), _piece_inputs(root, body, *(name for name in fresh if name in reads))
+
+    for body, stores in made[:-1]:
+        op, inputs = piece(body)
+        frag.add_node(op=op, inputs=inputs, outputs=tuple(Tensor(name, shapes[name], F32) for name in stores), node_id=stores[0])
+        fresh += stores
+    op, inputs = piece(made[-1][0])
+    return add_output_piece(frag, output_root(root, {stored}), op, inputs)
 
 
 def state_ports(tile: TileOp, prefix: str) -> tuple[Tensor, ...]:
