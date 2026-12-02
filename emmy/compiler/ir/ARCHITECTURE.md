@@ -836,6 +836,30 @@ from that CSE form. Subroutine boundaries never limit fusion.
   statement; the host renderer spells a nested value as temps of its own.
 - `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
   it, no range where it is the whole axis, and the extent the least bound the analysis proves of the end.
+- `meet_bounds` — two bounds that meet are the equality they are: `i < s + 3 && s + 2 <= i` is `s + 2 == i`, in a
+  select's test, a guard inside an index, anywhere. A reader that wants the range a test leaves a coordinate reads an
+  equality as a bound on both sides.
+- `simplify_under_demand` — a value is simplified under the tests it is read under. A select reads its first branch's
+  value only where that branch's test holds, and what the value is computed from is read only there too, so a test
+  every reader of a value shares is true inside it. A pure value takes the simpler spelling at once. A load reads
+  memory on every trip, so its index drops a guard (`p ? i : 0`, what a scatter's lowering writes so a read no branch
+  takes stays inside its buffer) only where the unguarded index is proved inside the buffer: that is known of a
+  carried state and of the buffer that seeds it, whose shape is the loops over the state's cells. A body states no
+  shape of another buffer, and a guard on one stays. A masked step and its unmasked twin are one body after this
+  step, so they have one schedule space.
+- `flatten_selects` — a select says each thing it tests once. A select that picks another select nothing else reads
+  holds that select's branches, each under its own test; a branch that reads, where it holds, the cell the branch
+  after it reads binds that branch's value (under `s + 2 == i` a read of row `s + 2` is a read of row `i`); two
+  branches side by side that bind one value, the second under no test, are one. A scatter of a row into a matrix is
+  lowered as a test on the row inside a test on the columns, each with its own copy of what stays: it becomes one
+  select, the new cells under both tests, else the cell as it was.
+- `read_seeds` — a read of a carried state at a cell no earlier step defined is a read of the seed. A step that keeps
+  the state as it stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines
+  one row a step; a read at a row no earlier step reached is a load of the seed buffer, or the seed's number. A
+  forward substitution reads its coefficients from the row it is about to define, so they are no part of its state
+  and the step is affine in what is. Which copy of the value a kernel reads is where its bytes come from, and that is
+  a lowering's to say: a kernel that keeps its state in shared memory serves such a read from the state it holds
+  (`lowering/kernel/035_shared_carry`).
 - `merge_sibling_reduce_loops` — unify sibling reduce axes whose Load positions overlap, then merge matching Loops
   before descending into their children. Two loops match when they walk one extent and one range. A parent merge therefore exposes child reductions to the same walk.
   Overlapping reductions share one canonical axis name (softmax's max + sum sweeps; the two matmul reductions in
