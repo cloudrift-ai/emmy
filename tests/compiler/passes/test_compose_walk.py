@@ -70,9 +70,11 @@ def test_the_composition_is_one_walk_of_every_part_and_one_kernel_a_level(rows: 
 
     kernels = _kernels(graph)
     levels = (rows // leaf).bit_length() - 1
-    assert len(kernels) == 1 + levels and [len(node.op.body.carries) for node in kernels] == [1] + [0] * levels
-    (steps,) = kernels[0].op.body
-    assert steps.axis.extent.as_static() == leaf, "the serial chain is a part's rows"
+    # A part of one row walks nothing: its kernel carries no state, and no kernel of the composition is serial.
+    assert len(kernels) == 1 + levels and [len(node.op.body.carries) for node in kernels] == [int(leaf > 1)] + [0] * levels
+    if leaf > 1:
+        (steps,) = kernels[0].op.body
+        assert steps.axis.extent.as_static() == leaf, "the serial chain is a part's rows"
     np.testing.assert_allclose(_run(graph, arrays), _row_loop(arrays["a"]), rtol=1e-4, atol=1e-5)
 
 

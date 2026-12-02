@@ -323,7 +323,8 @@ def composed(graph: Graph, leaf: int, merge: bool | None = None) -> Graph:
     merge = _one_value(walk, column) if merge is None else merge
     out, tensor = write.output, node.outputs[0]
 
-    # One kernel walks every part alone: the same step, on the rows of its part, from a state of zeros.
+    # One kernel walks every part alone: the same step, on the rows of its part, from a state of zeros. A part of
+    # one row walks nothing, and its kernel carries no state.
     part = Axis("part", parts)
     row_of = _int(leaf) * Var(part.name) + Var(step)  # the row of the matrix a step of a part defines
     moved = {step: row_of - _int(first)} if first else {step: row_of}
@@ -358,6 +359,28 @@ def composed(graph: Graph, leaf: int, merge: bool | None = None) -> Graph:
         carried = Carry(name=state, value=f"value{suffix}", index=(Var(step), *cells), seed=0.0)
         return [*started, over, new, old, chosen, carried, Write(output=name, index=stored, values=(f"value{suffix}",))]
 
+    def alone(started: list[Statement], terms: list[str], where: list[Expression], suffix: str, name: str) -> list[Statement]:
+        """One buffer of the kernel where a part is one row: the row walks nothing, so it is what it starts from at
+        the cells its step writes, and zero elsewhere."""
+        value: Expression = Var(terms[0])
+        for found in terms[1:]:
+            value = value + Var(found)
+        new = [] if len(terms) == 1 else [Assign(name=f"new{suffix}", value=value)]
+        branches = (
+            SelectBranch(value=terms[0] if len(terms) == 1 else f"new{suffix}", select=_all([*here, *where])),
+            SelectBranch(value=f"zero{suffix}", select=Literal(True, "bool")),
+        )
+        zero = Assign(name=f"zero{suffix}", value=Literal(0.0, "float"))
+        stmts = [
+            *started,
+            *new,
+            zero,
+            Select(name=f"value{suffix}", branches=branches),
+            Write(output=name, index=stored, values=(f"value{suffix}",)),
+        ]
+        return [stmt.substitute({step: _int(0), row: _int(0)}) for stmt in stmts]
+
+    walked = walked if leaf > 1 else lambda _state, *rest: alone(*rest)
     levels = parts.bit_length() - 1
     names = [(f"{out}_m{level}", f"{out}_s{level}") for level in range(levels)] + [(f"{out}_m{levels}", out)]
     matrix, start = names[0]
@@ -383,7 +406,11 @@ def composed(graph: Graph, leaf: int, merge: bool | None = None) -> Graph:
         tensors = tuple(replace(tensor, name=name) for name in outputs)
         result.add_node(replace(op, outputs={t.name: t for t in tensors}), list(op.inputs), outputs=tensors, node_id=outputs[0])
 
-    add(Body((Loop(axis=Axis(step, leaf), body=Body((_nested(axes, stmts),))),)), (start,) if merge else (start, matrix))
+    stores = (start,) if merge else (start, matrix)
+    if leaf > 1:
+        add(Body((Loop(axis=Axis(step, leaf), body=Body((_nested(axes, stmts),))),)), stores)
+    else:
+        add(Body((_nested((axis for axis in axes if axis.name != row), stmts),)), stores)
 
     # One kernel a level: the lower part of each pair takes the upper part's map through its own matrix.
     batch = [loop.axis for loop in walk.nest if loop.axis.name not in (row, column)]
