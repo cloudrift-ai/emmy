@@ -12,7 +12,16 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as dtype_get
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Builtin, Literal, SimplifyCtx, TernaryExpression, Var, affine_form
+from emmy.compiler.ir.expression import (
+    BinaryExpression,
+    Builtin,
+    IntegerPolyhedron,
+    Literal,
+    SimplifyCtx,
+    TernaryExpression,
+    Var,
+    affine_form,
+)
 from emmy.compiler.ir.kernel import KernelOp, Smem, Sync, Tile
 from emmy.compiler.ir.stmt import (
     Assign,
@@ -29,7 +38,7 @@ from emmy.compiler.ir.stmt import (
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.types import value_dtypes
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, conjuncts, seed_index, shared_state
+from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, seed_index, shared_state
 
 PATTERN = [Pattern("root", KernelOp)]
 _resolve = import_module("emmy.compiler.pipeline.passes.lowering.kernel.045_merge_select_loads")._resolve
@@ -398,21 +407,9 @@ def _constant(expression) -> int | None:
 
 def _bounds(predicate, name, free):
     """``(low, high)`` with ``low <= name < high`` wherever ``predicate`` holds, each over ``free`` names alone
-    or ``None`` where no conjunct bounds that side."""
-    low = high = None
-    for condition in conjuncts(predicate):
-        if not isinstance(condition, BinaryExpression):
-            continue
-        if condition.op == "<" and condition.left == Var(name) and condition.right.free_vars() <= free:
-            high = condition.right
-        if condition.op == "<=" and condition.right == Var(name) and condition.left.free_vars() <= free:
-            low = condition.left
-        # A test that pins the coordinate bounds it on both sides: the normal form spells two bounds that meet so.
-        if condition.op == "==" and Var(name) in (condition.left, condition.right):
-            pinned = condition.right if condition.left == Var(name) else condition.left
-            if pinned.free_vars() <= free:
-                low, high = pinned, pinned + Literal(1, "int")
-    return low, high
+    or ``None`` where nothing bounds that side: the range the predicate's integer polyhedron gives the coordinate,
+    however the predicate spells it."""
+    return IntegerPolyhedron.of(predicate)[0].range_of(name, free)
 
 
 def rewrite(match: Match, root: Node, ctx=None):

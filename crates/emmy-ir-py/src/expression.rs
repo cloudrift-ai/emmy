@@ -953,8 +953,77 @@ pub fn placeholder(py: Python<'_>, d: usize) -> PyResult<Py<PyAny>> {
     Ok(PyExpression::wrap(py, &Expression::placeholder(d))?.unbind())
 }
 
+/// The integer points a conjunction of affine comparisons over coordinates holds at
+/// (`emmy_ir::expr::IntegerPolyhedron`): what a reader asks of a condition, whatever way it is spelled.
+#[pyclass(frozen, module = "emmy.compiler.ir.expression", name = "IntegerPolyhedron")]
+pub struct PyIntegerPolyhedron {
+    held: emmy_ir::expr::IntegerPolyhedron,
+}
+
+#[pymethods]
+impl PyIntegerPolyhedron {
+    /// The polyhedron of the comparisons `condition` joins with `&&`, and the conjuncts that are no constraint on
+    /// coordinates, in the order they stand.
+    #[staticmethod]
+    fn of<'py>(
+        py: Python<'py>,
+        condition: &Bound<'py, PyAny>,
+    ) -> PyResult<(Self, Vec<Bound<'py, PyAny>>)> {
+        let (held, rest) = emmy_ir::expr::IntegerPolyhedron::of(&expression_from_py(condition)?);
+        let rest = rest
+            .iter()
+            .map(|conjunct| PyExpression::wrap(py, conjunct))
+            .collect::<PyResult<_>>()?;
+        Ok((PyIntegerPolyhedron { held }, rest))
+    }
+
+    /// Whether no point is left.
+    #[getter]
+    fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// `(low, high)` with `low <= name < high`, from the constraints that name `name` beside `over` names alone,
+    /// each `None` where none bounds that side.
+    fn range_of<'py>(
+        &self,
+        py: Python<'py>,
+        name: &Bound<'py, PyAny>,
+        over: &Bound<'py, PyAny>,
+    ) -> PyResult<(Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>)> {
+        let names: Vec<Name> = over
+            .try_iter()?
+            .map(|item| name_from_py(&item?))
+            .collect::<PyResult<_>>()?;
+        let (low, high) = self
+            .held
+            .range_of(name_from_py(name)?, &|other| names.contains(&other));
+        let wrap = |side: Option<emmy_ir::expr::Affine>| {
+            side.map(|sum| PyExpression::wrap(py, &sum.expression()))
+                .transpose()
+        };
+        Ok((wrap(low)?, wrap(high)?))
+    }
+
+    /// Every coordinate pinned a constant away from `anchor`, as `(coordinate, coordinate - anchor)`.
+    fn pinned_to(&self, anchor: &Bound<'_, PyAny>) -> PyResult<Vec<(String, i64)>> {
+        let pinned = self.held.pinned_to(name_from_py(anchor)?);
+        Ok(pinned
+            .into_iter()
+            .map(|(name, gap)| (name.to_string(), gap))
+            .collect())
+    }
+
+    /// Whether `comparison` holds at every point, as far as the polyhedron sees: `False` for one it cannot read.
+    fn implies(&self, comparison: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let constraint = emmy_ir::expr::Constraint::of(&expression_from_py(comparison)?);
+        Ok(constraint.is_some_and(|constraint| self.held.implies(&constraint)))
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyExpression>()?;
+    m.add_class::<PyIntegerPolyhedron>()?;
     register_classes(m)?;
     m.add_class::<PyInterval>()?;
     m.add_class::<PySimplifyCtx>()?;

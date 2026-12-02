@@ -30,7 +30,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, Var
+from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, Var
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Carry, Load, Loop, Select, SelectBranch, Statement, Write, parse_body
 
 # --- reading a walk ---------------------------------------------------------------------------------------------
@@ -162,13 +162,18 @@ def walks(loop: Statement) -> list[Walk]:
         kept = isinstance(old, Load) and old.input == carry.name and _past(old.index[0], step) == -1 and old.index[1:] == carry.cell
         if not kept or not isinstance(new, Assign):
             continue
+        # The row a step defines is the cell coordinate its test pins a constant past the step; the rest of the test
+        # says which cells of that row it writes.
         row, first, conditions = None, 0, []
+        cells = {cell.name for cell in carry.cell}
         for condition in _chain(select.branches[0].select, "&&"):
-            sides = (condition.left, condition.right) if isinstance(condition, BinaryExpression) and condition.op == "==" else ()
-            cell = next((side for side in sides if side in carry.cell), None)
-            past = None if cell is None else _past(sides[1 - sides.index(cell)], step)
-            if row is None and past is not None:
-                row, first = cell.name, past
+            pinned = (
+                []
+                if row is not None
+                else [(name, past) for name, past in IntegerPolyhedron.of(condition)[0].pinned_to(step) if name in cells]
+            )
+            if pinned:
+                (row, first), *_ = pinned
             else:
                 conditions.append(condition)
         terms = _chain(new.value, "+")
@@ -244,10 +249,12 @@ def _left_of_diagonal(walk: Walk) -> str | None:
     if not walk.conditions:
         return None
     (condition,) = walk.conditions
-    below = isinstance(condition, BinaryExpression) and condition.op == "<" and _past(condition.right, walk.step) == walk.first
-    if not below or condition.left not in walk.carry.cell or condition.left == Var(walk.row):
-        raise ValueError(f"a step that writes the cells where {condition} is not read")
-    return condition.left.name
+    held, rest = IntegerPolyhedron.of(condition)
+    for cell in walk.carry.cell:
+        low, high = held.range_of(cell.name, {walk.step})
+        if not rest and cell.name != walk.row and low is None and high is not None and _past(high, walk.step) == walk.first:
+            return cell.name
+    raise ValueError(f"a step that writes the cells where {condition} is not read")
 
 
 def _one_value(walk: Walk, column: str) -> bool:
