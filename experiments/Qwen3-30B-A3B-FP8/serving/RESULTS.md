@@ -42,12 +42,66 @@ Against the BF16 checkpoint on the same card and protocol (`experiments/Qwen3-30
 directional above concurrency 1): 171 against 148 output tok/s at one stream, 626 against 543 at eight, 2,963
 against 2,103 at 64 short turns, and twice the key/value pool. No accuracy comparison between the two was run.
 
-Limitations. Stock vLLM only: no Emmy lane ran. One run per multi-stream row. The benchmark ran on the node itself
-(`emmy bench --local`), client and server sharing 7 vCPUs. The key/value cache stayed BF16; an FP8 cache was not
+Limitations. Stock vLLM only: no Emmy lane ran on this card. One run per multi-stream row. The benchmark ran on the
+node itself (`emmy bench --local`), client and server sharing 7 vCPUs. The key/value cache stayed BF16; an FP8 cache was not
 tried.
 
 Reproduce the selected lane:
 
 ```bash
 emmy bench experiments/Qwen3-30B-A3B-FP8/serving --filter benchmark.max_concurrency=8
+```
+
+## 1 x NVIDIA GeForce RTX 5090
+
+The question here: can the card serve the checkpoint at all with part of the experts in host memory, and how fast?
+
+Run `20261201T230338Z`, 2026-12-01, 3 rows `succeeded`, the full-context row `failed`. Archive:
+`results_rtx5090x1.tar.gz`, root member `2026-12-01_23-03-38/`, one `*.experiment.yaml`, `*.benchmark.log` and
+`*.server.log` per row.
+
+| Item | Value |
+| --- | --- |
+| Model | `Qwen/Qwen3-30B-A3B-FP8@d206ba732169f29bb77fbf80fc2c4b81d4d30782` |
+| GPU | 1 x RTX 5090, 32,607 MiB, driver 580.159.03 |
+| Host | Ubuntu 24.04.1, kernel 6.8.0-134, 3 vCPU, 23 GiB RAM, Docker 29.6.1 |
+| Engine | vLLM 0.25.1 + Emmy plugin, image `emmy-local/vllm-emmy:0.25.1-995e30b33`, built on the node, unpublished |
+| Serving shape | context 40,960, 1 request at a time, 64 of 128 experts per layer on the card, 64-token prefill steps, decode width 4 |
+| Memory | 14.1 GiB on the card after load; key/value pool 11.83 GiB = 129,184 tokens, 3.15 full-context requests |
+
+| Input / output tokens | Requests | Output tok/s | Median TTFT | P99 TTFT | Median TPOT | P99 TPOT |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 / 256 | 10 | 37.4 | 2.99 s | 3.14 s | 14.60 ms | 23.55 ms |
+| 4,096 / 1,024 | 4 | 19.3 | 43.9 s | 46.5 s | 9.84 ms | 13.89 ms |
+| 8,192 / 256 | 4 | 3.0 | 83.8 s | 92.8 s | 10.40 ms | 10.69 ms |
+
+Full-context latency lane: failed. The first request of 40,448 prompt tokens ran past the 290 s limit. At the
+measured prefill rate it needs about 7 minutes. Half the window (20,480) would take about 3.6 minutes by the same
+rate; that was not run.
+
+Conclusion. The card serves the checkpoint with half the experts paged. Decode is about 100 tok/s on a long
+generation and 68 tok/s on short turns, against 171 tok/s for stock vLLM on the PRO 6000. Prefill is 86 to 98 prompt
+tokens per second at every prompt length, which makes TTFT the whole cost of a long prompt and rules out the native
+window. The golden's 64-row layer programs total under 0.1 ms per layer, about 5 ms for 48 layers, while a 64-token
+step takes about 0.65 s, so kernel time is not the cause. The likely cause is expert paging: 64 tokens with 8
+experts each can route to more experts than the 64 on the card in every layer. No profile was taken, so this is a
+reading of the numbers, not a measurement.
+
+Stock vLLM 0.32.0 on the same node, before the Emmy lane. It has weight offload, and none of three settings served:
+
+| Setting | Result |
+| --- | --- |
+| `--cpu-offload-gb 15 --cpu-offload-params experts` | Host out-of-memory kill at about 20.6 GiB of shared memory |
+| `--cpu-offload-gb 10 --cpu-offload-params experts.w2_weight` | 29.28 GiB still on the card; key/value budget -1.9 GiB; start refused |
+| `--offload-backend prefetch --offload-group-size 2 --offload-num-in-group 1 --offload-params experts` | Host out-of-memory kill at about 20.9 GiB of shared memory |
+
+These are failures of this 23 GiB host, not proof that stock offload cannot work with more RAM.
+
+Limitations. One run, one request at a time, 4 to 10 requests per row. Boot took 6 to 29 minutes per row with the
+compiled programs already cached. The host has 23 GiB of RAM, with about 2 GiB free while serving. The server ran
+without the reasoning and tool parsers, and those probes were not run. The golden's expert rows time unpaged weights.
+vLLM here is 0.25.1, not the 0.32.0 of the PRO 6000 rows, so the two cards' numbers are directional.
+
+```bash
+emmy bench experiments/Qwen3-30B-A3B-FP8/serving --filter 'deploy.gpu=*5090*'
 ```

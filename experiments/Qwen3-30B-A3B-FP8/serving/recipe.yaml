@@ -1,11 +1,11 @@
-# Qwen3-30B-A3B-FP8 on one RTX PRO 6000 Blackwell Workstation Edition (sm_120, 96 GB): the serving protocol behind
-# recipes/Qwen3-30B-A3B-FP8.
+# Qwen3-30B-A3B-FP8 on one RTX PRO 6000 Blackwell Workstation Edition (sm_120, 96 GB) and one RTX 5090: the serving
+# protocol behind recipes/Qwen3-30B-A3B-FP8.
 #
 # Fit. 30.53B total parameters, 29.90B of them FP8 e4m3 and 0.64B FP32 (the router gates, norms and output head stay
 # unquantized), are 30.2 GiB of weights and about 42 GB at the 1.3x minimum-serving estimate, inside the card's
 # 97,887 MiB. The key/value cache stays BF16, 96 KiB per token (48 layers x 4 KV heads x 128 x K and V), so the native
 # 40,960-token window is 3.8 GiB per request. One RTX 5090 (32 GB) holds the weights with under 2 GiB to spare, which
-# is below the serving estimate; nothing is deployed there.
+# is below the serving estimate; the RTX 5090 rows below page half the experts from host memory.
 #
 # The checkpoint thinks by default and emits Hermes-style JSON tool calls, so the server runs the qwen3 reasoning
 # parser and the hermes tool parser. Rows are the consumer onboarding rows (prompts/onboard-model/benchmark.md) and
@@ -57,6 +57,50 @@ matrices:
   # Full-context latency lane: three non-streaming requests, one at a time, each filling the 40,960 context
   # (40,448 prompt tokens, 512 generated). A request has the 290 s a deployed request has before Relay abandons it.
   - <<: *rtxpro6000ws
+    benchmark.session_calls: 1
+    benchmark.session_request_timeout_s: 290
+    benchmark.random_input_len: 40448
+    benchmark.random_output_len: 512
+    benchmark.max_concurrency: 1
+    benchmark.num_prompts: 3
+    benchmark.num_warmups: 0
+    benchmark.repeats: 1
+  # One RTX 5090 (32 GB): the experts are 29 of the checkpoint's 30.2 GiB, so the card cannot hold them all. The
+  # vLLM + Emmy plugin lane keeps 64 of each layer's 128 routed experts on the card and pages the rest from pinned
+  # host memory, an expert at a time, as tokens route to them. vLLM schedules; Emmy runs every decoder layer (decode
+  # width 4, no width-1 tier, 64-row prefill chunks) from golden/rtx5090_sm120.json of the recipe. One request at a
+  # time: short turns, a long generation, a long prompt, and the full-context latency lane. Stock vLLM 0.32.0 does
+  # not serve this checkpoint on a 23 GiB host with any of its weight offload settings; RESULTS.md has the three
+  # attempts.
+  - &rtx5090
+    deploy.gpu: "NVIDIA GeForce RTX 5090"
+    deploy.gpu_count: 1
+    engine.llm.max_concurrent_requests: 1
+    engine.llm.vllm.image: "emmy-local/vllm-emmy:0.25.1-995e30b33"
+    engine.llm.vllm.extra_args: >-
+      --runner generate
+      --dtype bfloat16
+      --hf-overrides '{"architectures":["EmmyGenModel"]}'
+      --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1],"custom_ops":["+rotary_embedding"]}'
+      --attention-backend TRITON_ATTN
+      --max-num-batched-tokens 64
+      --no-enable-prefix-caching
+    engine.llm.vllm.extra_env:
+      EMMY_GEN_DECODE_BUCKET: "4"
+      EMMY_GEN_PREFILL_BUCKET: "64"
+      EMMY_GEN_M1_TIER: "0"
+      EMMY_GEN_EXPERTS_GPU: "64"
+      EMMY_GOLDEN_FILE: /hf_models/emmy-golden/rtx5090_sm120.json
+      EMMY_CUBIN_CACHE: /hf_models/emmy-cubins
+      EMMY_PACK_DIR: /hf_models/emmy-packs
+    benchmark.client_image: "vllm/vllm-openai:v0.25.1"
+    benchmark.random_input_len:  [256, 4096, 8192]
+    benchmark.random_output_len: [256, 1024, 256]
+    benchmark.max_concurrency:   [1,   1,    1]
+    benchmark.num_prompts:       [10,  4,    4]
+    benchmark.num_warmups:       [1,   1,    1]
+    benchmark.repeats:           [1,   1,    1]
+  - <<: *rtx5090
     benchmark.session_calls: 1
     benchmark.session_request_timeout_s: 290
     benchmark.random_input_len: 40448

@@ -3,7 +3,8 @@
 # 30.53B total parameters, 29.90B FP8 e4m3 and 0.64B FP32, are 30.2 GiB of weights (29.3 GiB loaded), about 42 GB at
 # the 1.3x minimum-serving estimate. At 0.9 utilization the BF16 key/value pool holds 601,264 tokens, 14.7 requests
 # of the full native 40,960-token window. One RTX 5090 (32 GB) holds the weights with under 2 GiB to spare, below
-# the serving estimate; its compiler golden is recorded and nothing is deployed there. See RESULTS.md.
+# the serving estimate. It serves there only with half the experts paged from host memory, measured in the experiment
+# and not a recipe row: the full window does not answer inside 290 s. See RESULTS.md.
 tags:
   - best-effort
 

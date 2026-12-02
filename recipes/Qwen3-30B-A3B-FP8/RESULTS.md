@@ -76,26 +76,63 @@ and image publication was not authorized.
 
 ## 1 x NVIDIA GeForce RTX 5090
 
-Failed gate: fit. About 42 GB to serve against 32,607 MiB; the 30.2 GiB of weights alone leave under 2 GiB for the
-key/value cache and the runtime. Nothing was deployed. Emmy serving with part of each layer's experts paged from
-host memory, as `recipes/Qwen3.6-35B-A3B-FP8` does on this card, was not tried.
+Not qualified: no recipe row. About 42 GB to serve against 32,607 MiB; the 30.2 GiB of weights alone leave under
+2 GiB for the key/value cache and the runtime, and the experts are 29 GiB of them. The checkpoint does serve on this
+card through the vLLM + Emmy plugin lane with 64 of each layer's 128 experts on the card and the rest paged from
+pinned host memory. The full window does not answer inside 290 s there, and the serving image is unpublished.
 
-The compiler golden is recorded all the same: `golden/rtx5090_sm120.json`, traced from `serving-rtx5090.env`, the same
-9 programs, complete coverage, every target correct against eager PyTorch, 7 kernels tuned.
+| Gate | Result |
+| --- | --- |
+| Stock vLLM 0.32.0, all weights on the card | Fail: fit |
+| Stock vLLM 0.32.0, weight offload (three settings) | Fail on this 23 GiB host: two host out-of-memory kills, one refused start |
+| Emmy plugin lane, load and health | Pass: 14.1 GiB on the card after load, 129,184-token key/value pool (3.15 full windows) |
+| Emmy plugin lane, coherent chat | Pass: `Paris` with thinking disabled |
+| Emmy plugin lane, full context | Fail: 40,448 prompt tokens ran past 290 s; prefill measures about 95 tok/s |
+| Tool calling, reasoning field | Not run on the plugin lane |
+
+Run `20261201T230338Z` of `experiments/Qwen3-30B-A3B-FP8/serving`, one request at a time, temperature 0, EOS
+ignored, one warm-up:
+
+| Input / output tokens | Requests | Output tok/s | Median TTFT | Median TPOT |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 / 256 | 10 | 37.4 | 2.99 s | 14.60 ms |
+| 4,096 / 1,024 | 4 | 19.3 | 43.9 s | 9.84 ms |
+| 8,192 / 256 | 4 | 3.0 | 83.8 s | 10.40 ms |
+
+Decode is usable: about 100 tok/s once a generation is under way, 68 tok/s on short turns. Prefill is the gap: 86 to
+98 prompt tokens per second at every length, against the PRO 6000's 40,448 tokens in about 4 s. The recorded 64-row
+layer programs total under 0.1 ms per layer, so the kernels do not explain 0.65 s per 64-token step; the time is
+most likely expert paging, since a 64-token step can route to more experts than the 64 on the card. That was not
+profiled. The experiment report has the stock vLLM offload attempts and the limitations.
+
+```bash
+emmy bench experiments/Qwen3-30B-A3B-FP8/serving --filter 'deploy.gpu=*5090*'
+```
+
+### Compiler golden
+
+`golden/rtx5090_sm120.json`, traced from `serving-rtx5090.env`, the paged serving shape: 12 programs, complete
+coverage, the FP8 weights kept coded. The pre-attention, post-attention and routed-expert programs at the decode
+width (4 rows), the prefill width (64 rows) and any width, the routed expert at 1 and 256 rows, and the expert slot
+program stand for all 48 layers. Every target passes the correctness check against eager PyTorch.
 
 | Target | Emmy | `torch.compile` | Ratio |
 | --- | ---: | ---: | ---: |
-| Pre-attention, any width | 94.9 us | 91.7 us | 1.03x |
-| Routed expert, any width | 43.6 us | 42.7 us | 1.02x |
-| Routed expert, 256 rows | 26.2 us | 26.3 us | 1.00x |
-| Post-attention, any width | 61.4 us | 62.9 us | 0.98x |
-| Expert slots | 15.4 us | 17.6 us | 0.88x |
-| Routed expert, 1 row | 4.8 us | 6.0 us | 0.80x |
-| Post-attention, 16 rows | 14.3 us | 20.1 us | 0.71x |
-| Routed expert, 16 rows | 8.0 us | 13.9 us | 0.58x |
-| Pre-attention, 16 rows | 19.6 us | 34.1 us | 0.57x |
+| Pre-attention, 64 rows | 42.1 us | 38.0 us | 1.11x slower |
+| Pre-attention, any width | 95.7 us | 93.7 us | 1.02x |
+| Routed expert, any width | 43.8 us | 43.1 us | 1.02x |
+| Routed expert, 256 rows | 26.3 us | 26.3 us | 1.00x |
+| Post-attention, any width | 61.4 us | 62.6 us | 0.98x |
+| Expert slots | 15.2 us | 17.7 us | 0.86x |
+| Post-attention, 64 rows | 23.2 us | 28.4 us | 0.82x |
+| Routed expert, 1 row | 4.7 us | 5.8 us | 0.82x |
+| Pre-attention, 4 rows | 23.0 us | 35.8 us | 0.64x |
+| Post-attention, 4 rows | 13.0 us | 20.4 us | 0.64x |
+| Routed expert, 64 rows | 11.1 us | 18.2 us | 0.61x |
+| Routed expert, 4 rows | 8.6 us | 15.3 us | 0.56x |
 
-Every target is on par with `torch.compile` or faster. Before tuning five were 15% to 52% slower.
+One target misses the on-par bar, by 11%. The rows time experts whose weights are all on the card; no row times a
+paged expert.
 
 ## Limitations
 
@@ -103,3 +140,5 @@ Every target is on par with `torch.compile` or faster. Before tuning five were 1
 - The goldens' rows stay in these model goldens: they are not in the cards' hardware goldens, so the priors have not
   learned them.
 - Multi-stream serving rows ran once each, and no accuracy comparison against the BF16 checkpoint was run.
+- The RTX 5090 lane ran on a locally built image (`emmy-local/vllm-emmy:0.25.1-995e30b33`, vLLM 0.25.1); none was
+  published. Native Emmy serving does not accept this architecture (`qwen3_moe`) yet.
