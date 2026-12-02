@@ -306,7 +306,8 @@ the step that follows a change to the golden. It logs the groups still under the
 fills, and `--json PATH` writes them with the kernel, regime and sizes a tune runs at: the list
 `.github/candidates-fill/recipe.yaml` tunes from. It warns of a candidate faster than its golden's row. A card nothing
 was measured on gets no file. `check`, `restamp` and `realize` are the
-`emmy golden` subcommands over the candidate files, every repository candidate file where no path is named.
+`emmy golden` subcommands over the candidate files, every repository candidate file where no path is named, the PTX
+baseline (`realize --ptx DIR`, `restamp --ptx-baseline DIR [--jobs N]`) included.
 
 `emmy golden realize PATH… [--drop] [--jobs N] [--json PATH] [--ptx DIR]` compiles every row that has a schedule under it — the
 row's kernel as the whole program, its regime and schedule pinned, the file the compile's golden evidence, at the file's
