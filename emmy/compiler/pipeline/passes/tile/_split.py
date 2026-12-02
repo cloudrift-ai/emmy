@@ -486,7 +486,7 @@ def _row_walk(tile: TileOp):
     if len(tile.states) != 1 or (walk := walk_of(tile.loop_body)) is None:
         return None
     try:
-        composition(walk, 1)
+        composition(walk)
     except ValueError:
         return None
     return walk
@@ -528,7 +528,7 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
     row starts from, then one a level composes neighbour parts. None carries a state, and the last stores what the
     walk stored."""
     tile: TileOp = root.op
-    made = composition(_row_walk(tile), 1)
+    made = composition(_row_walk(tile))
     (stored,) = (spec.write.output for spec in tile.output_specs if spec not in tile.states)
     shapes = io_shapes(tile)
     shapes |= {name: shapes[stored] for _, stores in made for name in stores}
@@ -538,7 +538,8 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
     def piece(body: Body) -> tuple[TileOp, list[str]]:
         lifted = lift_nest(body, shapes)
         reads = {load.input for load in body.loads}
-        return replace(lifted, knobs=consume_kernel_row(lifted.knobs)), _piece_inputs(root, body, *(name for name in fresh if name in reads))
+        inputs = _piece_inputs(root, body, *(name for name in fresh if name in reads))
+        return replace(lifted, knobs=consume_kernel_row(lifted.knobs)), inputs
 
     for body, stores in made[:-1]:
         op, inputs = piece(body)
