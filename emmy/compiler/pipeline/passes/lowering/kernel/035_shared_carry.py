@@ -125,13 +125,11 @@ def _resident(op, program, retained=frozenset()):
     for axis in reversed(grid):
         start, end = Literal(0, "int"), axis.extent_expression()
         if predicate is not None:
-            for condition in conjuncts(predicate):
-                if not isinstance(condition, BinaryExpression):
-                    continue
-                if condition.op == "<" and condition.left == Var(axis.name) and condition.right.free_vars() <= {*batch, loop.axis.name}:
-                    end = TernaryExpression(condition.right.lt(end), condition.right, end)
-                if condition.op == "<=" and condition.right == Var(axis.name) and condition.left.free_vars() <= {*batch, loop.axis.name}:
-                    start = TernaryExpression(start.lt(condition.left), condition.left, start)
+            low, high = _bounds(predicate, axis.name, {*batch, loop.axis.name})
+            if high is not None:
+                end = TernaryExpression(high.lt(end), high, end)
+            if low is not None:
+                start = TernaryExpression(start.lt(low), low, start)
         step = Body((Loop.strided(axis, start, Literal(1, "int"), step, end=end),))
     step = Body((Loop(loop.axis, (*copying, *step, Sync())),))
     suffix = _cells(Var("_carry_cell"), shape)
@@ -356,6 +354,11 @@ def _bounds(predicate, name, free):
             high = condition.right
         if condition.op == "<=" and condition.right == Var(name) and condition.left.free_vars() <= free:
             low = condition.left
+        # A test that pins the coordinate bounds it on both sides: the normal form spells two bounds that meet so.
+        if condition.op == "==" and Var(name) in (condition.left, condition.right):
+            pinned = condition.right if condition.left == Var(name) else condition.left
+            if pinned.free_vars() <= free:
+                low, high = pinned, pinned + Literal(1, "int")
     return low, high
 
 

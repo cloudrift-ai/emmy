@@ -179,10 +179,16 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         } else {
             stmts.clone()
         };
-        let simplified = canonicalize_expressions(
-            &drop_unread_values(&simplify_body(&inline_literals(&merged))?),
-            &[],
-        )?;
+        let mut simplified = simplify_body(&inline_literals(&merged))?;
+        if canonical_loops {
+            // What a Loop IR body says of its selects, each once: two bounds that meet as the equality they are, a
+            // value under the tests it is read under, and a select of a select as one.
+            let told = flatten_selects(&simplify_under_demand(&meet_bounds(&simplified)?)?)?;
+            if told != simplified {
+                simplified = simplify_body(&told)?;
+            }
+        }
+        let simplified = canonicalize_expressions(&drop_unread_values(&simplified), &[])?;
         if placed.as_ref() == Some(&simplified) {
             return Ok(simplified);
         }
@@ -243,9 +249,11 @@ pub mod axes;
 pub mod canonical;
 pub mod congruent;
 pub mod definitions;
+pub mod demand;
 pub mod fold;
 pub mod place;
 pub mod ranges;
+pub mod selects;
 pub mod siblings;
 pub mod simplify;
 pub mod ties;
@@ -254,9 +262,11 @@ pub use axes::*;
 pub use canonical::*;
 pub use congruent::*;
 pub use definitions::*;
+pub use demand::*;
 pub use fold::*;
 pub use place::*;
 pub use ranges::*;
+pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;
 

@@ -17,6 +17,7 @@ pub mod normalize;
 pub mod numbering;
 pub mod order;
 pub mod protocol;
+pub mod seeds;
 pub mod statement;
 pub mod strength;
 pub mod text;

@@ -831,6 +831,14 @@ pub fn normalize_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBo
     }
 }
 
+/// `body` with every read of a carried state at a cell no earlier step defined read from the seed
+/// (`emmy_ir::seeds::read_seeds`): a reading a pass asks for, not a step of the normal form.
+#[pyfunction]
+pub fn read_seeds<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let seen = emmy_ir::seeds::read_seeds(&PyBody::from_iterable(body)?).py()?;
+    PyBody::wrap(body.py(), &seen)
+}
+
 /// The optimizing half of the normal form, with the order and the names as they stand.
 #[pyfunction]
 pub fn optimize_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
@@ -1060,6 +1068,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_body, m)?)?;
     m.add_function(wrap_pyfunction!(pretty_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_body, m)?)?;
+    m.add_function(wrap_pyfunction!(read_seeds, m)?)?;
     m.add_function(wrap_pyfunction!(prove_steps, m)?)?;
     m.add_function(wrap_pyfunction!(optimize_body, m)?)?;
     m.add_function(wrap_pyfunction!(check_types, m)?)?;
