@@ -52,7 +52,7 @@ def register_candidates_command(subparsers) -> None:
 
     pr = sub.add_parser("restamp", help="Rewrite a candidate file onto the fresh lowering, as `emmy golden restamp` does a golden")
     pr.add_argument("paths", nargs="*", help=files)
-    pr.add_argument("--ptx-baseline", metavar="DIR", help="Decide every time by the code, against the PTX `candidates realize --ptx DIR` wrote.")
+    pr.add_argument("--ptx-baseline", metavar="DIR", help="Decide every time by the code, against the PTX `realize --ptx DIR` wrote.")
     pr.add_argument("--jobs", type=int, help="Worker processes compiling rows for --ptx-baseline (default: EMMY_WORKERS).")
     pr.set_defaults(func=_over_candidates(handle_golden_restamp))
 
@@ -60,7 +60,7 @@ def register_candidates_command(subparsers) -> None:
     pz.add_argument("paths", nargs="*", help=files)
     pz.add_argument("--jobs", type=int, help="Worker processes compiling rows side by side (default: EMMY_WORKERS, one per core).")
     pz.add_argument("--drop", action="store_true", help="Write each file back without the rows the compiler no longer realizes.")
-    pz.add_argument("--ptx", metavar="DIR", help="Write the PTX of every row that realizes under DIR: the baseline of `restamp --ptx-baseline`.")
+    pz.add_argument("--ptx", metavar="DIR", help="Write the PTX of every row that realizes under DIR, for `restamp --ptx-baseline`.")
     pz.add_argument("--json", dest="json_out", metavar="PATH", help="Write each file's report as JSON to PATH ('-' for stdout).")
     pz.set_defaults(func=_over_candidates(handle_golden_realize))
 
