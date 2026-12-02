@@ -303,3 +303,15 @@ def test_a_scan_that_keeps_its_last_state_matches_the_last_step_of_one_that_keep
         assert op.knobs[_SCAN] == storage
         outputs.append(CudaBackend().run(compiled, input_data={"seed": array})[0].outputs["out"])
     np.testing.assert_array_equal(outputs[0][2], outputs[1])
+
+
+@pytest.mark.parametrize("spelled", ["i < s + 3 && s + 2 <= i", "s + 2 == i", "i - s == 2", "s + 3 > i && i >= s + 2"])
+def test_a_row_range_is_read_from_a_test_however_the_test_is_spelled(spelled):
+    """The lowering once read a row range from two bounds alone, and walked every row when the normal form wrote
+    them as the equality they are. It asks the test's integer polyhedron, which answers the same for each spelling."""
+    from emmy.compiler.ir.expression import parse
+
+    shared = import_module("emmy.compiler.pipeline.passes.lowering.kernel.035_shared_carry")
+    low, high = shared._bounds(parse(spelled), "i", {"s"})
+    assert (str(low), str(high)) == ("s + 2", "s + 3")
+    assert shared._bounds(parse(spelled), "i", set()) == (None, None), "a bound over a name the reader does not allow"

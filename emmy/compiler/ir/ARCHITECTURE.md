@@ -837,8 +837,10 @@ from that CSE form. Subroutine boundaries never limit fusion.
 - `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
   it, no range where it is the whole axis, and the extent the least bound the analysis proves of the end.
 - `meet_bounds` — two bounds that meet are the equality they are: `i < s + 3 && s + 2 <= i` is `s + 2 == i`, in a
-  select's test, a guard inside an index, anywhere. A reader that wants the range a test leaves a coordinate reads an
-  equality as a bound on both sides.
+  select's test, a guard inside an index, anywhere. Whether two bounds meet is asked of their integer polyhedron
+  (GLOSSARY), and so is every other question a pass has of a condition: the range a test leaves a coordinate, the
+  row a step's test pins to the step. A reader that asks the polyhedron gets one answer for two bounds and for the
+  equality they are; a reader that matched the spelling ran every row when the spelling changed.
 - `simplify_under_demand` — a value is simplified under the tests it is read under. A select reads its first branch's
   value only where that branch's test holds, and what the value is computed from is read only there too, so a test
   every reader of a value shares is true inside it. A pure value takes the simpler spelling at once. A load reads
