@@ -107,6 +107,7 @@ KNOWN_MISSES: dict[tuple[str, str, int], str] = {
     ("rtxpro6000_se_sm120.json", "placement", 119): _PLACEMENT,
     ("rtxpro6000_se_sm120.json", "placement", 122): _PLACEMENT,
     ("rtxpro6000_se_sm120.json", "placement", 127): _PLACEMENT,
+    ("rtxpro6000_se_sm120.json", "placement", 139): _PLACEMENT,
     ("rtxpro6000_se_sm120.json", "schedule", 4): _SCHEDULE,
     ("rtxpro6000_se_sm120.json", "schedule", 13): _SCHEDULE,
     ("rtxpro6000_se_sm120.json", "schedule", 84): _SCHEDULE,

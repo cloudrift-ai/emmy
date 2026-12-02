@@ -21,7 +21,7 @@ from tests.compiler.helpers import case_target_tile
 from tests.compiler.passes.test_twisted_rewrite import _mean_of_sum, _rewrite, _sum_sq_dev, _sum_x, _twisted_folds
 from tests.compiler.terms import projection, reduction, slab
 
-_INPUTS = {"x": Tensor("x", (4, 128), "f32"), "inv_n": Tensor("inv_n", (), "f32")}
+_INPUTS = {"x": Tensor("x", (4, 128), "f32")}
 
 
 def _variance() -> tuple:
@@ -96,7 +96,7 @@ def test_a_joined_output_may_be_guarded_by_a_variance() -> None:
         axes=(*tile.axes, Axis("w_a1", 128)),
         output_specs=tuple(replace(spec, when=guard) if spec.write.output == "softmax_1" else spec for spec in tile.output_specs),
     )
-    inputs = {**tile.inputs, "w_x": Tensor("w_x", (32, 128), "f32"), "w_inv_n": Tensor("w_inv_n", (), "f32")}
+    inputs = {**tile.inputs, "w_x": Tensor("w_x", (32, 128), "f32")}
     graph, node = _graph(tile, inputs, list(tile.outputs.values()))
     pair = next(pair for pair in join_pairs(cuttable_seams(node.op)) if any(spec.write.output == "softmax_1" for spec in pair[1].owned[1]))
     assert any("welford" in _recipes(piece) for piece in _realized(graph, node, pair, (pair,)))
