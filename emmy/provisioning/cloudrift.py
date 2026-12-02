@@ -236,13 +236,16 @@ async def list_instances_by_tags(api_key, tags, api_url=DEFAULT_API_URL):
     return result.get("instances", [])
 
 
-async def terminate_instances_by_tags(api_key, tags, api_url=DEFAULT_API_URL, audit_attempts=12, audit_delay=10):
-    """Terminate all active tagged instances and verify CloudRift starts stopping them."""
+async def terminate_instances_by_tags(api_key, tags, api_url=DEFAULT_API_URL, audit_attempts=12, audit_delay=10, dry_run=False):
+    """Terminate all active tagged instances and verify CloudRift starts stopping them; ``dry_run`` only lists them."""
     tags = _validate_instance_tags(tags)
     instances = await list_instances_by_tags(api_key, tags, api_url)
     instance_ids = [
         instance["id"] for instance in instances if instance.get("id") and instance.get("status") not in CLEANUP_ACCEPTED_INSTANCE_STATUSES
     ]
+    if dry_run:
+        logger.info(f"[dry-run] Would terminate CloudRift instances selected by tags {tags}: {instance_ids}")
+        return instance_ids
     if instance_ids:
         logger.info(f"Terminating CloudRift instances selected by tags {tags}: {instance_ids}")
         await _api_request(
