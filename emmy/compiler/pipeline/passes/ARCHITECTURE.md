@@ -349,6 +349,14 @@ split's independent projection SIBLING has no sliced axis, so it carries the con
 refusals (one additive state, a distributive projection, an output that rounds once) sit beside the offer in
 `tile/_split.py`; the walk's own catalog carries no `GRID` stage at all.
 
+A kernel that carries a state takes the same fork across its steps (GLOSSARY, "Carried state"), and it has two
+realizations of one decision. Where one matrix acts on every kept cell (`Fold.affine`), the parts' maps are dense:
+a probe or the step itself gives them, and a prefix carries the state across them. Where a step defines one row of
+the state from the rows above and writes the cells left of that row's diagonal, no one matrix does; a part's map
+differs from the identity on the rows it wrote, so the steps compose as those rows (`tile/_compose_walk.py`), one
+step a part to every depth, and no piece carries a state. Both read the step and nothing else, both spell the arm
+`g<n>k<p>` on the state's site, and evidence decides between the arm and the walk whole.
+
 **A one-option fork is still a fork.** Every pass returns its decision as a fork even when nothing competes — the
 lone unsplit arm, a pinned `PLACE` fuse, a fully forced schedule walk — and the engine records a one-option fork as
 a decision, so a fully pinned kernel's row is keyed into the trace and the evidence exactly like a contested one.
