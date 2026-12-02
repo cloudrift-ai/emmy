@@ -107,6 +107,63 @@ def test_rows_that_do_not_halve_down_to_the_part_are_refused() -> None:
         compose_walk.composed(compose_walk.walk_graph(2, 12), 4)
 
 
+_ROW_LOOP = """
+import torch, torch.nn as nn
+class RowLoop(nn.Module):
+    # a model's forward substitution: the rows are defined in place, each from its own cells and the rows above
+    def forward(self, a):
+        a = a.tril(-1)
+        for i in range(1, {rows}):
+            row = a[..., i, :i].clone()
+            sub = a[..., :i, :i].clone()
+            a[..., i, :i] = row + (row.unsqueeze(-1) * sub).sum(-2)
+        return a
+m = RowLoop()
+m(torch.randn(3, {rows}, {rows}) * 0.1)
+"""
+
+
+def _traced(rows: int):
+    from emmy.commands.trace import graph_from_code  # noqa: PLC0415
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(_ROW_LOOP.format(rows=rows))
+    return Pipeline.build(LOOP_PASSES).run(graph), module
+
+
+@pytest.mark.parametrize("rows", [8, 16])
+def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: int) -> None:
+    """The traced loop reads its coefficients from the row of its state it is about to define, seeds the state from
+    a buffer, and leaves its first and last rows to the kernels beside it. The normal form gives its step one
+    select, the seed reading makes it a map on the rows above, and the composition starts from the seed wherever no
+    step writes."""
+    import torch  # noqa: PLC0415
+
+    graph, module = _traced(rows)
+    assert sum(bool(node.op.body.carries) for node in _kernels(graph)) == 1
+
+    composed = compose_walk.composed(graph, 1)
+
+    assert not any(node.op.body.carries for node in _kernels(composed))
+    arrays = _inputs(3, rows)
+    want = module(torch.from_numpy(arrays["a"].copy())).numpy()
+    (out,) = composed.outputs
+    got = dict(arrays)
+    for node_id in composed.topological_order():
+        node = composed.nodes[node_id]
+        if isinstance(node.op, LoopOp):
+            shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
+            result = execute_loop_op_cpp(node.op, got, shapes)
+            got.update(zip(node.op.outputs, result if isinstance(result, tuple) else (result,), strict=True))
+    np.testing.assert_allclose(got[out].reshape(want.shape), want, rtol=1e-4, atol=1e-5)
+
+
+def test_a_state_seeded_from_a_buffer_composes_at_one_row_a_part_alone() -> None:
+    graph, _ = _traced(8)
+    with pytest.raises(ValueError, match="one row a part"):
+        compose_walk.composed(graph, 2)
+
+
 @requires_cuda
 @pytest.mark.parametrize(("leaf", "merge"), [(1, None), (4, None), (4, False)])
 def test_the_composition_matches_the_row_loop_on_the_gpu(leaf: int, merge: bool | None) -> None:

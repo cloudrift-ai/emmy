@@ -19,10 +19,14 @@ What makes this cheaper than the composition of dense maps is read from the step
 level. The one decision is ``leaf``, the rows a part walks; it is the ``g<parts>k<levels>`` of the carried state's
 split, with every level taken.
 
-What the prototype does not do: it reads the walk in the form :func:`walk_body` writes (the coefficient one load),
-not in the form a traced model's row loop rolls into, where a step reads its coefficients from its own state. It is
-no arm of the split fork yet, and it composes every level, so it never carries a state across the parts that are
-left.
+The walk is read in the form a traced row loop takes in the normal form. Such a step reads its coefficients from
+the row of its state it is about to define: ``read_seeds`` spells that row as the seed's, which is what makes the
+step a map on the rows above. Its state is seeded from a buffer, and it leaves its first and last rows to the
+kernels beside it: the composition starts from the seed wherever no step writes.
+
+What the prototype does not do: it is no arm of the split fork yet (``leaf`` is an argument), and it composes every
+level, so it never carries a state across the parts that are left. A state seeded from a buffer composes at one row
+a part alone.
 """
 
 from __future__ import annotations
@@ -35,7 +39,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, Var
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Carry, Load, Loop, Select, SelectBranch, Statement, Write, parse_body
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Carry, Load, Loop, Select, SelectBranch, Statement, Write, parse_body, read_seeds
 
 
 def walk_body(batch: int, rows: int, source: str = "a", out: str = "out", start: str | None = None, whole: bool = False) -> Body:
@@ -304,33 +308,69 @@ def _one_value(walk: Walk, column: str) -> bool:
     return len(started) == 1 and isinstance(started[0], Load) and (started[0].input, started[0].index) == (read.input, at)
 
 
+def _the_walk(graph: Graph) -> tuple[object, Walk]:
+    """The one kernel of ``graph`` that walks a matrix a row a step, and its reading. A step that reads its
+    coefficients from the row it is about to define reads the seed there (``read_seeds``), which is what makes it a
+    map on the rows above."""
+    found = []
+    for node in graph.nodes.values():
+        if not isinstance(node.op, LoopOp) or not node.op.body.carries:
+            continue
+        stmts = list(LoopOp(body=read_seeds(node.op.body)).body)
+        read = walks(stmts[0]) if len(stmts) == 1 else []
+        if len(read) == 1:
+            found.append((node, read[0]))
+    if len(found) != 1:
+        raise ValueError(f"{len(found)} kernels of the graph walk a matrix a row a step")
+    return found[0]
+
+
+def _reads_the_rows_above(walk: Walk, triangular: bool, column: str) -> bool:
+    """Whether the step's sum is over every row above its own that holds anything: from the first row, or from past
+    the column where a step writes left of its diagonal over a state of zeros, since the cells it skips hold zero."""
+    if walk.total.loop.range is None:
+        return False
+    start, end = walk.total.loop.range
+    whole = start == _int(0) or (triangular and walk.carry.seed == 0.0 and _past(start, column) == 1)
+    return whole and _past(end, walk.step) == walk.first
+
+
 def composed(graph: Graph, leaf: int, merge: bool | None = None) -> Graph:
-    """``graph``, one kernel that walks a matrix a row a step, as the kernels of the composition of its steps: one
-    that walks every part of ``leaf`` rows at once and stores each part's map, then one a level that composes
-    neighbour parts. ``merge`` keeps a part's matrix and what its rows start from in one buffer; it is taken where
-    the two are one value (:func:`_one_value`) unless said otherwise."""
-    (node,) = (node for node in graph.nodes.values() if isinstance(node.op, LoopOp))
-    (loop,) = node.op.body
-    (walk,) = walks(loop)
+    """``graph`` with its kernel that walks a matrix a row a step replaced by the kernels of the composition of its
+    steps: one that walks every part of ``leaf`` rows at once and stores each part's map, then one a level that
+    composes neighbour parts. ``merge`` keeps a part's matrix and what its rows start from in one buffer; it is
+    taken where the two are one value (:func:`_one_value`) unless said otherwise.
+
+    A cell no step writes holds the seed, and the composition starts from it there. A state seeded from a buffer
+    composes at one row a part: a walk of parts would carry the seed by a part coordinate the buffer does not have."""
+    node, walk = _the_walk(graph)
     (write,) = walk.writes
     step, row, first, total = walk.step, walk.row, walk.first, walk.total
-    rows, summed = walk.extent(row), total.loop.axis.name
+    rows, summed, steps = walk.extent(row), total.loop.axis.name, walk.loop.axis.extent.as_static()
     column = _left_of_diagonal(walk) or next(cell.name for cell in reversed(walk.carry.cell) if cell.name != row)
     triangular = bool(walk.conditions)
     parts = rows // leaf
-    if rows % leaf or parts & (parts - 1) or leaf < 1 or walk.extent(column) != rows or first + loop.axis.extent.as_static() != rows:
+    if rows % leaf or parts & (parts - 1) or leaf < 1 or walk.extent(column) != rows or first + steps > rows:
         raise ValueError(f"{rows} rows do not split into a power of two of parts of {leaf} rows")
+    if not _reads_the_rows_above(walk, triangular, column) or any(walk.step in index.free_vars() for index in write.index):
+        raise ValueError("the step does not sum over every row above its own, or the kernel stores every step")
+    seed = walk.carry.seed
+    if isinstance(seed, str) and leaf != 1:
+        raise ValueError("a state seeded from a buffer composes at one row a part")
     merge = _one_value(walk, column) if merge is None else merge
     out, tensor = write.output, node.outputs[0]
 
-    # One kernel walks every part alone: the same step, on the rows of its part, from a state of zeros. A part of
-    # one row walks nothing, and its kernel carries no state.
+    # One kernel walks every part alone: the same step, on the rows of its part, from the seed. A part of one row
+    # walks nothing, and its kernel carries no state.
     part = Axis("part", parts)
     row_of = _int(leaf) * Var(part.name) + Var(step)  # the row of the matrix a step of a part defines
     moved = {step: row_of - _int(first)} if first else {step: row_of}
     cells = tuple(cell for found in walk.carry.cell for cell in ((Var(part.name), found) if found == Var(row) else (found,)))
     axes = [axis for loop in walk.nest for axis in ((part, Axis(row, leaf)) if loop.axis.name == row else (loop.axis,))]
-    here = [BinaryExpression("==", Var(row), Var(step)), *([BinaryExpression(">=", row_of, _int(first))] if first else [])]
+    # The rows a step of the walk defines: the kernel walks every row of every part, and keeps the others.
+    here = [BinaryExpression("==", Var(row), Var(step))]
+    here += [BinaryExpression(">=", row_of, _int(first))] if first else []
+    here += [BinaryExpression("<", row_of, _int(first + steps))] if first + steps < rows else []
     stored = tuple(index.substitute({row: _int(leaf) * Var(part.name) + Var(row)}) for index in write.index)
 
     def walked(state: str, started: list[Statement], terms: list[str], where: list[Expression], suffix: str, name: str) -> list[Statement]:
@@ -356,73 +396,81 @@ def composed(graph: Graph, leaf: int, merge: bool | None = None) -> Graph:
             SelectBranch(value=f"old{suffix}", select=Literal(True, "bool")),
         )
         chosen = Select(name=f"value{suffix}", branches=branches)
-        carried = Carry(name=state, value=f"value{suffix}", index=(Var(step), *cells), seed=0.0)
+        carried = Carry(name=state, value=f"value{suffix}", index=(Var(step), *cells), seed=seed)
         return [*started, over, new, old, chosen, carried, Write(output=name, index=stored, values=(f"value{suffix}",))]
 
-    def alone(started: list[Statement], terms: list[str], where: list[Expression], suffix: str, name: str) -> list[Statement]:
+    def alone(started: list[Statement], terms: list[str], where: list[Expression], held: bool, suffix: str, name: str) -> list[Statement]:
         """One buffer of the kernel where a part is one row: the row walks nothing, so it is what it starts from at
-        the cells its step writes, and zero elsewhere."""
+        the cells its step writes. Elsewhere what the rows start from is the seed (``held``), and a matrix is zero."""
         value: Expression = Var(terms[0])
         for found in terms[1:]:
             value = value + Var(found)
         new = [] if len(terms) == 1 else [Assign(name=f"new{suffix}", value=value)]
         branches = (
             SelectBranch(value=terms[0] if len(terms) == 1 else f"new{suffix}", select=_all([*here, *where])),
-            SelectBranch(value=f"zero{suffix}", select=Literal(True, "bool")),
+            SelectBranch(value=f"else{suffix}", select=Literal(True, "bool")),
         )
-        zero = Assign(name=f"zero{suffix}", value=Literal(0.0, "float"))
+        if held and isinstance(seed, str):
+            kept: Statement = Load(names=(f"else{suffix}",), input=seed, index=stored)
+        else:
+            kept = Assign(name=f"else{suffix}", value=Literal(float(seed) if held else 0.0, "float"))
         stmts = [
             *started,
             *new,
-            zero,
+            kept,
             Select(name=f"value{suffix}", branches=branches),
             Write(output=name, index=stored, values=(f"value{suffix}",)),
         ]
         return [stmt.substitute({step: _int(0), row: _int(0)}) for stmt in stmts]
 
-    walked = walked if leaf > 1 else lambda _state, *rest: alone(*rest)
     levels = parts.bit_length() - 1
     names = [(f"{out}_m{level}", f"{out}_s{level}") for level in range(levels)] + [(f"{out}_m{levels}", out)]
     matrix, start = names[0]
     # What a row starts from, at the cells the step writes.
-    stmts = walked(
-        "starts",
-        _copy(_cone(walk.scope, walk.offset), moved, "_start"),
-        [f"{name}_start" for name in walk.offset],
-        [c.substitute(moved) for c in walk.conditions],
-        "_s",
-        start,
-    )
+    started = _copy(_cone(walk.scope, walk.offset), moved, "_start")
+    terms = [f"{name}_start" for name in walk.offset]
+    where = [c.substitute(moved) for c in walk.conditions]
+    stmts = walked("starts", started, terms, where, "_s", start) if leaf > 1 else alone(started, terms, where, True, "_s", start)
     if not merge:
         # A part's matrix over the rows before the part: the step's own coefficient there, then the same sum.
         before = total.coefficient.substitute({**moved, summed: Var(column)}).rename({total.coefficient.name: "before"})
-        stmts += walked("matrix", [before], ["before"], [BinaryExpression("<", Var(column), _int(leaf) * Var(part.name))], "_m", matrix)
+        ahead = [BinaryExpression("<", Var(column), _int(leaf) * Var(part.name))]
+        stmts += (
+            walked("matrix", [before], ["before"], ahead, "_m", matrix)
+            if leaf > 1
+            else alone([before], ["before"], ahead, False, "_m", matrix)
+        )
+
     result = Graph()
-    for name in graph.inputs:
-        result.add_node(graph.nodes[name].op, [], graph.buffer(name), node_id=name)
 
     def add(body: Body, outputs: tuple[str, ...]) -> None:
         op = LoopOp(body=body)
         tensors = tuple(replace(tensor, name=name) for name in outputs)
         result.add_node(replace(op, outputs={t.name: t for t in tensors}), list(op.inputs), outputs=tensors, node_id=outputs[0])
 
-    stores = (start,) if merge else (start, matrix)
-    if leaf > 1:
-        add(Body((Loop(axis=Axis(step, leaf), body=Body((_nested(axes, stmts),))),)), stores)
-    else:
-        add(Body((_nested((axis for axis in axes if axis.name != row), stmts),)), stores)
-
-    # One kernel a level: the lower part of each pair takes the upper part's map through its own matrix.
-    batch = [loop.axis for loop in walk.nest if loop.axis.name not in (row, column)]
-    size = leaf
-    for level in range(levels):
-        (matrix, start), (next_matrix, next_start) = names[level], names[level + 1]
-        # The last level's matrix is over the rows before the first part: there are none.
-        kept = None if merge or level == levels - 1 else next_matrix
-        body = _level(walk, batch, column, rows, size, triangular, start if merge else matrix, start, kept, next_start)
-        add(body, (next_start,) if kept is None else (next_start, kept))
-        size *= 2
-    result.inputs, result.outputs = list(graph.inputs), [out]
+    for node_id in graph.topological_order():
+        other = graph.nodes[node_id]
+        if other is not node:
+            result.add_node(other.op, list(other.inputs), outputs=tuple(other.outputs), node_id=node_id)
+            continue
+        stores = (start,) if merge else (start, matrix)
+        if leaf > 1:
+            add(Body((Loop(axis=Axis(step, leaf), body=Body((_nested(axes, stmts),))),)), stores)
+        else:
+            add(Body((_nested((axis for axis in axes if axis.name != row), stmts),)), stores)
+        # One kernel a level: the lower part of each pair takes the upper part's map through its own matrix.
+        batch = [loop.axis for loop in walk.nest if loop.axis.name not in (row, column)]
+        size = leaf
+        for level in range(levels):
+            (matrix, start), (next_matrix, next_start) = names[level], names[level + 1]
+            # The last level's matrix is over the rows before the first part: there are none.
+            kept = None if merge or level == levels - 1 else next_matrix
+            body = _level(
+                walk, batch, column, rows, size, triangular, (first, first + steps), start if merge else matrix, start, kept, next_start
+            )
+            add(body, (next_start,) if kept is None else (next_start, kept))
+            size *= 2
+    result.inputs, result.outputs = list(graph.inputs), list(graph.outputs)
     return result
 
 
@@ -433,6 +481,7 @@ def _level(
     rows: int,
     size: int,
     triangular: bool,
+    written: tuple[int, int],
     matrix: str,
     start: str,
     next_matrix: str | None,
@@ -440,18 +489,26 @@ def _level(
 ) -> Body:
     """The kernel that composes the pairs of neighbour parts of ``size`` rows: the lower part's rows take what the
     upper part's rows hold, through the lower part's matrix over those rows. A sum is over no row for the upper
-    part's own rows, and for the columns no row of the upper part writes."""
+    part's own rows, for a row no step of the walk writes (``written``), and for the columns no row of the upper
+    part writes."""
     pair, row = "pair", walk.row
     low = f"{2 * size} * {pair}"
+    first, past = written
 
     def at(row_at: str, column_at: str) -> str:
         spelled = {row: row_at, column: column_at}
         return ", ".join(spelled.get(cell.name, cell.name) for cell in walk.carry.cell)
 
-    lower = f"{size} * ({row} - {size} + 1)"  # no trip for a row of the upper part
-    held = f"minimum({lower}, {size} * ({low} + {size} - {column}))" if triangular else lower
+    def least(bounds: list[str]) -> str:
+        return bounds[0] if len(bounds) == 1 else f"minimum({bounds[0]}, {least(bounds[1:])})"
+
+    # No trip for a row of the upper part, nor for a row the walk does not write.
+    taking = [str(size), f"{size} * ({row} - {size} + 1)"]
+    taking += [f"{size} * ({low} + {row} - {first} + 1)"] if first else []
+    taking += [f"{size} * ({past} - {low} - {row})"] if past < rows else []
+    held = [f"{size} * ({low} + {size} - {column})"] if triangular else []
     lines = [
-        f"for k in 0..minimum({size}, {held}) of {size}:",
+        f"for k in 0..{least([*taking, *held])} of {size}:",
         f"  through = load {matrix}[{at(f'{low} + {row}', f'{low} + k')}]",
         f"  upper = load {start}[{at(f'{low} + k', column)}]",
         "  term = through * upper",
@@ -462,7 +519,7 @@ def _level(
     ]
     if next_matrix is not None:
         lines += [
-            f"for n in 0..minimum({size}, minimum({lower}, {size} * ({low} - {column}))) of {size}:",
+            f"for n in 0..{least([*taking, f'{size} * ({low} - {column})'])} of {size}:",
             f"  through_m = load {matrix}[{at(f'{low} + {row}', f'{low} + n')}]",
             f"  upper_m = load {matrix}[{at(f'{low} + n', column)}]",
             "  term_m = through_m * upper_m",
