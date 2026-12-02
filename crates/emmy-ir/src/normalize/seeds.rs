@@ -1,27 +1,25 @@
-//! The seed reading: a read of a carried state at a cell no earlier step defined is a read of the seed.
+//! The seed step: a read of a carried state at a cell no earlier step defined is a read of the seed.
 //!
 //! A state holds its seed until a step defines a cell, and a step that keeps the state as it stands wherever a test
 //! fails defines exactly the cells the test holds for. Where the test pins one coordinate of the cell to the step
 //! (`s + 2 == i`: step `s` defines row `s + 2`), a read at a coordinate no earlier step reached is what the seed
-//! holds there. [`read_seeds`] spells it so: a load of the seed buffer, or the seed's number.
+//! holds there, and it is spelled so: a load of the seed buffer, or the seed's number.
 //!
 //! A forward substitution reads its coefficients from the row it is about to define. That row is still the seed, so
 //! the step's coefficients are no part of its state, and the step is affine in what is.
 //!
-//! This is a reading a pass asks for, not a step of the normal form: which copy of a value a kernel reads is where
-//! its bytes come from. A kernel that keeps its state in shared memory reads the row from there, and spelled as a
-//! read of the seed buffer the same row comes from global memory once a cell (measured on a 64-row forward
-//! substitution: 42 us against 516). It enters the normal form when a lowering serves a seed read from the state
-//! it has resident.
+//! Which copy of the value a kernel reads is where its bytes come from, and that is a lowering's to say, not this
+//! form's: a kernel that keeps its state in shared memory serves such a read from the state it holds, which still
+//! is the seed there (`lowering/kernel/035_shared_carry`).
 
 use std::sync::Arc;
 
+use super::selects::affine;
+use super::{inner_ctx, with_bodies};
 use crate::body::Body;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, SimplifyCtx};
 use crate::field::NumOr;
-use crate::normalize::selects::affine;
-use crate::normalize::{inner_ctx, with_bodies};
 use crate::statement::*;
 use crate::{Name, Result};
 

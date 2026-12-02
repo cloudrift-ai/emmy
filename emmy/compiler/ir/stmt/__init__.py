@@ -38,7 +38,6 @@ parse_body = _ir.parse_body
 pretty_body = _ir.pretty_body
 normalize_body = _ir.normalize_body
 prove_steps = _ir.prove_steps
-read_seeds = _ir.read_seeds
 optimize_body = _ir.optimize_body
 check_types = _ir.check_types
 check_input = _ir.check_input
@@ -88,7 +87,6 @@ __all__ = [
     "normalize_lambda_body",
     "optimize_body",
     "prove_steps",
-    "read_seeds",
     "check_types",
     "check_input",
     "reduce_strength",

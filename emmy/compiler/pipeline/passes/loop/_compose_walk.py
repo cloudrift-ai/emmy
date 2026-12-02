@@ -19,10 +19,10 @@ What makes this cheaper than the composition of dense maps is read from the step
 level. The one decision is ``leaf``, the rows a part walks; it is the ``g<parts>k<levels>`` of the carried state's
 split, with every level taken.
 
-The walk is read in the form a traced row loop takes in the normal form. Such a step reads its coefficients from
-the row of its state it is about to define: ``read_seeds`` spells that row as the seed's, which is what makes the
-step a map on the rows above. Its state is seeded from a buffer, and it leaves its first and last rows to the
-kernels beside it: the composition starts from the seed wherever no step writes.
+The walk is read in the form a traced row loop takes in the normal form: one select, and the coefficients read
+from the seed, since the row a step is about to define still holds it. Its state is seeded from a buffer, and it
+leaves its first and last rows to the kernels beside it: the composition starts from the seed wherever no step
+writes.
 
 What the prototype does not do: it is no arm of the split fork yet (``leaf`` is an argument), and it composes every
 level, so it never carries a state across the parts that are left. A state seeded from a buffer composes at one row
@@ -39,7 +39,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, Var
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Carry, Load, Loop, Select, SelectBranch, Statement, Write, parse_body, read_seeds
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Carry, Load, Loop, Select, SelectBranch, Statement, Write, parse_body
 
 
 def walk_body(batch: int, rows: int, source: str = "a", out: str = "out", start: str | None = None, whole: bool = False) -> Body:
@@ -309,14 +309,12 @@ def _one_value(walk: Walk, column: str) -> bool:
 
 
 def _the_walk(graph: Graph) -> tuple[object, Walk]:
-    """The one kernel of ``graph`` that walks a matrix a row a step, and its reading. A step that reads its
-    coefficients from the row it is about to define reads the seed there (``read_seeds``), which is what makes it a
-    map on the rows above."""
+    """The one kernel of ``graph`` that walks a matrix a row a step, and its reading."""
     found = []
     for node in graph.nodes.values():
         if not isinstance(node.op, LoopOp) or not node.op.body.carries:
             continue
-        stmts = list(LoopOp(body=read_seeds(node.op.body)).body)
+        stmts = list(node.op.body)
         read = walks(stmts[0]) if len(stmts) == 1 else []
         if len(read) == 1:
             found.append((node, read[0]))

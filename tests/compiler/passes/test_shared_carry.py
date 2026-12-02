@@ -75,6 +75,19 @@ def test_discarded_clamps_do_not_change_the_state_owner():
     assert owned_cells(body, carry) == (), "an unmasked reader can observe the other batch"
 
 
+def test_shared_storage_serves_a_read_of_the_seed_from_the_state_it_holds():
+    """The normal form reads the seed where no step has been: a step's coefficients come from the row it is about
+    to define, which no earlier step touched. The state the block holds still is the seed there, so the kernel reads
+    the seed buffer once, to fill that state, and every read of the step comes from shared memory."""
+    body, _ = _body()
+    step = [stmt for stmt in LoopOp(body=body).body.iter() if isinstance(stmt, Load)]
+    assert [load.input for load in step].count("seed") == 1, "the normal form spells the coefficient's row as the seed's"
+
+    with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
+        _, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
+    assert [load.input for load in statements(kernels, Load)].count("seed") == 1
+
+
 def test_shared_storage_keeps_the_ordered_loop_inside_one_launch():
     with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
         compiled, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))

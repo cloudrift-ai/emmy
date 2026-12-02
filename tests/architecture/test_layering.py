@@ -210,9 +210,6 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     functions += ["check_types", "check_input"]
     # The proof that bodies are one step taken again and again, which the roll of a recurrence asks of its copies.
     functions += ["prove_steps"]
-    # The reading of a carried state's reads at cells no earlier step defined as reads of its seed: what makes a
-    # step that reads its coefficients from the row it is about to define affine in its state.
-    functions += ["read_seeds"]
     # Normalization steps a pass calls on its own, and the two statement types fusion assembles a region with.
     steps = list(_STEPS)
     assembly = ["Call", "Subroutine"]

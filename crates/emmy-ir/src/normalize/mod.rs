@@ -181,9 +181,12 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         };
         let mut simplified = simplify_body(&inline_literals(&merged))?;
         if canonical_loops {
-            // What a Loop IR body says of its selects, each once: two bounds that meet as the equality they are, a
-            // value under the tests it is read under, and a select of a select as one.
-            let told = flatten_selects(&simplify_under_demand(&meet_bounds(&simplified)?)?)?;
+            // What a Loop IR body says of its selects and of the states it carries, each once: two bounds that meet
+            // as the equality they are, a value under the tests it is read under, a select of a select as one, and
+            // a read of a state where no step has been as a read of its seed.
+            let told = read_seeds(&flatten_selects(&simplify_under_demand(&meet_bounds(
+                &simplified,
+            )?)?)?)?;
             if told != simplified {
                 simplified = simplify_body(&told)?;
             }
@@ -253,6 +256,7 @@ pub mod demand;
 pub mod fold;
 pub mod place;
 pub mod ranges;
+pub mod seeds;
 pub mod selects;
 pub mod siblings;
 pub mod simplify;
@@ -266,6 +270,7 @@ pub use demand::*;
 pub use fold::*;
 pub use place::*;
 pub use ranges::*;
+pub use seeds::*;
 pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;
