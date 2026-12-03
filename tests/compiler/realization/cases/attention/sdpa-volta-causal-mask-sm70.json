@@ -56,5 +56,5 @@
    "kernel":0,
    "bindings":{"seq_len":512},
    "pins":{"FAST_MATH":false},
-   "knobs":{"TILE@map.1/twist":"mma_m8n8k4_f16_f32/f1x1/k4","TILE@map.1/twist.1/inner":"mma_m8n8k4_f16_f32/f1x1/k4","REDUCE@map.1/twist":"","REDUCE@map.1/twist.1/inner":"","WORK":"w1x1","STAGE":"","RASTER":""}}
+   "knobs":{"TILE@map.1/twist":"mma_m8n8k4_f16_f32/f1x1/k4","TILE@map.1/twist.1/inner":"mma_m8n8k4_f16_f32/f1x1","REDUCE@map.1/twist":"","REDUCE@map.1/twist.1/inner":"","WORK":"w1x1","STAGE":"","RASTER":""}}
  ]}
