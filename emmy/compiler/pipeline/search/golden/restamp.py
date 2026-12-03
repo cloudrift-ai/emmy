@@ -42,9 +42,8 @@ from emmy.compiler import pipeline
 from emmy.compiler.context import Context
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.schedule import Stage
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
-from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys, classic_state_keys
+from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection
 from emmy.compiler.pipeline import Pipeline
@@ -479,14 +478,11 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
 
     codecs: dict[tuple, ClassicScheduleCodec | None] = {}
 
-    def canonical(ref: int, knobs: dict, bindings: dict, carry: object = None) -> dict:
+    def canonical(ref: int, knobs: dict, bindings: dict) -> dict:
         """``knobs`` with its classic schedule spelled as the offer spells the kernel it builds on ``ref`` at
         ``bindings`` (:meth:`ClassicScheduleCodec.canonical`): on the tile this restamp built the kernel as, or, for a
         kernel it carries unchanged, on the stored body lifted at the row's sizes. Unchanged where the kernel is
-        neither, or a complete row does not decode (``golden realize`` names such a row). A row that names no storage
-        for the kernel's carried state — neither its ``STAGE`` key nor a bare ``STAGE`` pin the kernel does not spell,
-        which the compile reads for that site — was written before that ``STAGE`` took the decision over from the
-        retired ``SHARED_CARRY`` (``carry``, off unless spelled): its state is in shared memory for ``1``, else global."""
+        neither, or a complete row does not decode (``golden realize`` names such a row)."""
         key = (ref, tuple(sorted(bindings.items())))
         if key not in codecs:
             kernel = next(kernel for kernel in kernels if kernel.ref == ref)
@@ -502,9 +498,6 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         codec = codecs[key]
         if codec is None:
             return knobs
-        states = classic_state_keys(codec.tile_op)
-        if len(states) == 1 and states[0] not in knobs and ("STAGE" not in knobs or "STAGE" in codec.keys()):
-            knobs = {**knobs, states[0]: Stage(transport="smem").spell() if str(carry) == "1" else ""}
         try:
             spelled = codec.canonical({key: str(knobs[key]) for key in codec.keys() if key in knobs})
         except ValueError:
@@ -534,11 +527,9 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             # A value the kernel builder does not read is spelled as the offer spells the kernel it builds, which keeps
             # the measurement: the kernel is the one measured. A whole-file restamp spells the rows of the kernels it
             # carries too; one of a program leaves the others' as they are.
-            spelled = canonical(fresh_row.kernel, fresh_row.knobs, fresh_row.bindings, (row.knobs or {}).get("SHARED_CARRY"))
+            spelled = canonical(fresh_row.kernel, fresh_row.knobs, fresh_row.bindings)
             report.respelled_rows.extend(
-                f"{row.name} {key}={fresh_row.knobs.get(key)!r} -> {value!r}"
-                for key, value in spelled.items()
-                if value != fresh_row.knobs.get(key)
+                f"{row.name} {key}={fresh_row.knobs[key]!r} -> {value!r}" for key, value in spelled.items() if value != fresh_row.knobs[key]
             )
             fresh_row = replace(fresh_row, knobs=spelled)
         if row.measurements is not None and (stale(row.kernel) is not None or changed):

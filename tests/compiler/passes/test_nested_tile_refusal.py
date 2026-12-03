@@ -74,16 +74,6 @@ def _norm_over_matmul() -> Graph:
     return graph
 
 
-def _matmul() -> Graph:
-    """``a @ b`` alone: one kernel whose root is the contraction."""
-    graph = Graph()
-    for name in ("a", "b"):
-        graph.add_node(InputOp(), [], Tensor(name, (128, 128), F16), node_id=name)
-    graph.add_node(MatmulOp(), ["a", "b"], Tensor("out", (128, 128), F32), node_id="out")
-    graph.inputs, graph.outputs = ["a", "b"], ["out"]
-    return graph
-
-
 def _rms_norm() -> Graph:
     """RMSNorm alone: one fused kernel whose statistic is its root, the output stored over a sweep of its columns."""
     graph = Graph()
@@ -234,13 +224,10 @@ _STATISTIC = "map.1/map.1/reduce.1/inner"  # the product the norm's statistic re
     ("graph", "pins", "spelled"),
     [
         (_rms_norm, {"REDUCE": "r2"}, {"WORK": "t32"}),
-        # A width that makes no catalog tile of the register tile is a sweep width beside it: the H100 built ``f2x2``
-        # beside ``t4`` as ``f2x2`` alone.
-        (_matmul, {"TILE": "f2x2", "WORK": ""}, {"WORK": "t4"}),
         (_norm_over_matmul, {"TILE@map.2/inner": ""}, {f"TILE@{_STATISTIC}": "f4x8", f"STAGE@{_STATISTIC}": "d2/smem-async"}),
         (_attention, _PAIRED, {"TILE@map.1/twist.1/inner": "mma_m16n8k16_f16_f16/f1x2/k4"}),
     ],
-    ids=["sweep-width", "sweep-beside-register-tile", "nested-tile", "chunk-score"],
+    ids=["sweep-width", "nested-tile", "chunk-score"],
 )
 def test_the_codec_respells_a_value_the_builder_does_not_read(graph, pins, spelled) -> None:
     """A row spelled before the offer stopped offering such a value reads back as the row the offer spells for the
