@@ -101,7 +101,8 @@ whose values its sites offer where it names them. `ClassicScheduleContext` is th
 that problem. Everything a schedule choice cannot change is derived from the tile and the target and memoized on the
 term it derives from — a contraction's `ContractionFacts` on the Fold root (`TileOp.contractions`), the packed operand
 readings, the placement and the three site relations the binder dictates (`shared_roots`, `chain_pairs`,
-`nested_tiles`) on the TileOp, and a node choice's supports on the site that offers it. The compatibility rules —
+`nested_tiles`) on the TileOp, and a node choice's supports on the problem, in one table every problem narrowed from
+it shares (a support reads no row; a draw narrows one root to every golden row of its card). The compatibility rules —
 worker inventory, physical-axis agreement, fragment seams, the shared-root, chain and nested-tile rules — are stated
 in `refusals` beside the
 per-choice ones, as one function of a pick and a RELATION: what a prefix has decided that those rules read (the

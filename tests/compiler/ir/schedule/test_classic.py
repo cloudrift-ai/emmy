@@ -396,6 +396,24 @@ def test_a_draw_derives_the_supports_it_touches_and_never_a_site() -> None:
     assert all("supports" in choice.__dict__ for choice in site.compatible(context._site_relation(site.id)))
 
 
+def test_a_narrowed_problem_resolves_no_support_its_root_resolved(monkeypatch) -> None:
+    """A support reads the tile and the card, never the row, so a problem narrowed to a row reads the supports its
+    root resolved: a draw narrows one root to every golden row of the card and resolves each support once."""
+    from emmy.compiler.ir.schedule.classic import sites  # noqa: PLC0415
+
+    calls = []
+    resolve = sites.local_support
+    monkeypatch.setattr(sites, "local_support", lambda *args, **kwargs: calls.append(args) or resolve(*args, **kwargs))
+    root = ClassicProblem(*_problem(_contraction()))
+    supports = [choice.supports for site in root.node_sites for choice in site.choices]
+    resolved = len(calls)
+
+    narrowed = root.with_row({"RASTER": ""})
+
+    assert resolved and [choice.supports for site in narrowed.node_sites for choice in site.choices] == supports
+    assert len(calls) == resolved
+
+
 def test_a_composed_draw_is_the_extended_pick() -> None:
     """``random_step`` composes a drawn node support without ``extend``'s re-check, so every step it takes must be
     one ``extend`` accepts and composes to the same context, down to a complete schedule."""

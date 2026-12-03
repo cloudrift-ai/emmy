@@ -240,23 +240,22 @@ _WARP_TILE_SPACE = Space(
 )
 
 
-def warp_tile_moves(atom_names: tuple[str, ...]) -> list[Tile]:
-    """Return the finite warp tile domain for the supplied atom families."""
-    moves = []
-    for name in atom_names:
-        atom = ATOM_REGISTRY[name]
-        moves.extend(
-            Tile(
-                atom=atom,
-                units=(point["wm"], point["wn"]),
-                regs=(point["fm"], point["fn"]),
-                bk=point["bk"],
-            )
-            for point in _WARP_TILE_SPACE
-            if point["fm"] * point["fn"] * atom.accumulator_registers_per_lane <= MAX_FRAGMENT_REGISTERS
-            and _chunk_in_catalog(atom, point["bk"])
+@functools.cache
+def warp_tile_moves(atom_names: tuple[str, ...]) -> tuple[Tile, ...]:
+    """Return the finite warp tile domain for the supplied atom families — the same for every site that asks, so
+    kept: a pool's schedule tree asks once per site and per row it is narrowed to."""
+    return tuple(
+        Tile(
+            atom=ATOM_REGISTRY[name],
+            units=(point["wm"], point["wn"]),
+            regs=(point["fm"], point["fn"]),
+            bk=point["bk"],
         )
-    return moves
+        for name in atom_names
+        for point in _WARP_TILE_SPACE
+        if point["fm"] * point["fn"] * ATOM_REGISTRY[name].accumulator_registers_per_lane <= MAX_FRAGMENT_REGISTERS
+        and _chunk_in_catalog(ATOM_REGISTRY[name], point["bk"])
+    )
 
 
 #: The widest K chunk a stage carries, in elements: what the 16-deep atoms reach at ``bk`` 8. A shallower atom (Volta's
