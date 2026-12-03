@@ -235,7 +235,7 @@ LPT-bucketed across the remaining workers by cost, so the makespan approaches th
 rather than whatever an arbitrary split produced.
 
 The groups do more than route CUDA work: the prior reproduction gate's groups bound how many workers build a
-hardware golden's pools at once, which is what keeps the suite inside a CI runner's memory. pytest-xdist carries a
+hardware golden's pools, minutes each on a CI runner. pytest-xdist carries a
 group to its scheduler as a suffix of the test's node id (`...::test_name@group`), through a field of pytest's that is
 not public. pytest 9.2.0 dropped the field, so under pytest-xdist 3.8.0 every test was routed alone and nothing said
 so; the `test` extra caps pytest below 9.2 for that reason. `tests/test_xdist_groups.py` fails on a pair of the two
@@ -246,6 +246,16 @@ repository goldens therefore keeps nothing from the count: it reads a file with 
 process-wide `document_of`, and the prior reproduction gate counts a golden's pools on forked processes that take the
 pools with them. Kept, they were 2.7 GB a worker before the first test ran, which put eight workers at a CI runner's
 limit; a worker now holds 0.5 GB after collection and loads a golden when one of its own nodes reads it.
+
+A worker also keeps nothing from one test to the next that the next test does not need, because it never gives back
+the heap it once used: what a cache freed at the end of the run is still the worker's. The gate builds a golden's
+pools on a forked process that sends back only the pools (40 MB for the RTX 5090's placement pools, where the build
+left 1 GB in the process that ran it). And the root `conftest.py` empties the compiler's process-wide memos after every
+test: the body memos (`emmy_ir.clear_memos`, which also drops the statement wrappers only they kept alive), the pieces
+a cut lifted and the featurizer's schedule geometry. A test meets its own bodies again, the next test seldom does.
+Kept, they filled to their bounds in every worker of a CI run. It then asks glibc to give the freed heap back
+(`malloc_trim`, 2 ms), which glibc does only when asked. Restamping thirty programs of a golden takes the same time
+either way, and ends at 0.35 GB with both after each and 0.8 GB with neither.
 
 Routing every CUDA test onto one chain is what makes a faulting kernel expensive: an illegal or misaligned access
 leaves the context in a STICKY error state that no in-process caller can clear, so every later CUDA call in that

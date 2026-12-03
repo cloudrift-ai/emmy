@@ -1,5 +1,6 @@
 """Shared pytest fixtures for all test modules."""
 
+import ctypes
 import functools
 import json
 import os
@@ -154,14 +155,18 @@ def _clear_target_override():
     set_target(_LANE_TARGET)
 
 
+#: glibc's ``malloc_trim``, which gives the heap a process freed back to the system; ``None`` off glibc.
+_MALLOC_TRIM = getattr(ctypes.CDLL(None), "malloc_trim", None) if sys.platform == "linux" else None
+
+
 @pytest.fixture(autouse=True)
 def _forget_compiles():
-    """Empty the compiler's process-wide memos after every test: the body memos (normal forms, optimized forms and
-    identities, with the Python wrappers of the statements they hold), the pieces a cut lifted and the schedule
-    geometry the featurizer read. A test meets its own bodies again, the next test seldom does. Kept, they filled to
-    their bounds in every worker and held 0.6 to 1.3 GB of it by the end of a CI run, and a worker never gives freed
-    heap back; restamping thirty programs of the RTX 5090 golden ends at 0.35 GB with them emptied after each and at
-    0.8 GB without, in the same time."""
+    """Empty the compiler's process-wide memos after every test and give the freed heap back to the system. The memos
+    (the body memos, with the Python wrappers of the statements they hold; the pieces a cut lifted; the featurizer's
+    schedule geometry) filled to their bounds in every worker and held 0.55 to 1.3 GB of it at the end of a CI run,
+    where a test meets its own bodies again and the next test seldom does. glibc keeps what a process frees until it
+    is asked to return it, 2 ms a test. Restamping thirty programs of the RTX 5090 golden ends at 0.35 GB with both
+    after each and at 0.8 GB with neither, in the same time."""
     from emmy.emmy_ir import clear_memos  # noqa: PLC0415
 
     from emmy.compiler.pipeline.passes.tile._row import _lift_formed  # noqa: PLC0415
@@ -171,6 +176,8 @@ def _forget_compiles():
     clear_memos()
     _lift_formed.cache_clear()
     features._GEOMETRY_MEMO.clear()
+    if _MALLOC_TRIM is not None:
+        _MALLOC_TRIM(0)
 
 
 @pytest.fixture(autouse=True)
@@ -695,7 +702,3 @@ def sample_config_multi():
         },
         "deploy": {"gpu": "NVIDIA H100 80GB", "gpu_count": 8},
     }
-
-
-# TEMPORARY measurement, not for merge.
-from tests._worker_memory import *  # noqa: E402, F403

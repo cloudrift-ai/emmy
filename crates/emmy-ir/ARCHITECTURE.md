@@ -213,9 +213,10 @@ of two over a dividend the ranges prove non-negative as a shift and a mask, the 
 
 ## Memos
 
-What a process remembers across bodies is three `memo::Memo`s, the normal forms and the optimized forms
-(`normal_forms`, `optimized_forms` in the normalization driver) and the identities (`identities` in `identity.rs`),
-each bounded by the weight its entries hold between them: an entry weighs the statements of the bodies it holds,
+What a process remembers across bodies is four `memo::Memo`s, the normal forms and the optimized forms
+(`normal_forms`, `optimized_forms` in the normalization driver) and the identities and the keys apart (`identities`,
+`apart_identities` in `identity.rs`), each bounded by the weight its entries hold between them: an entry weighs the
+statements of the bodies it holds,
 `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of statements and a bound by entry count let a
 process that lowers many goldens hold gigabytes of normal forms. The caches are `quick_cache`'s: evicting by its one
 policy (S3-FIFO), sharded so no lock is held across a computation, and one asker computes a missing value while a
@@ -235,6 +236,10 @@ A purge of their dead entries walks the whole table, so the next one waits for a
 entries alive, never fewer than 1,024: an insert costs a constant share of the walks. (A purge due whenever the size
 was a multiple of 1,024 walked the table on every insert that reused a dead object's address, which a body made and
 dropped in a loop does every time: building one body took milliseconds once a few hundred thousand were alive.)
+`memo::clear_all` empties the four memos, and the extension's `clear_memos` does that and purges the wrapper tables of
+what only the memos kept alive. Nothing but time is lost, and only where a body comes back: the test suite calls it
+after every test, since a memo filled to its bound keeps its bodies and their statement wrappers in the worker to the
+end of the session.
 
 The canonical order decides what the digest leaves open, and the lift of a body into terms reads that order: sibling
 regions are addressed by position in every recorded cut decision, and a product's operand order is its orientation
