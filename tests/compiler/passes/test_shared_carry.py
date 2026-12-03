@@ -22,7 +22,7 @@ from emmy.compiler.pipeline.passes.tile._fromloop import owned_cells
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda, statements, text
 
-shared = import_module("emmy.compiler.pipeline.passes.lowering.kernel.035_shared_carry")
+shared = import_module("emmy.compiler.pipeline.passes.lowering.materialize.035_shared_carry")
 _PINS = {"PLACE": "fuse", "WORK": "t512", "REDUCE": "coop-t/n8/v4", "FAST_MATH": True}
 #: Where a row spells the state's storage: at the carrying fold. The step stages an operand too, masked or not: the
 #: normal form reads a masked step's operands as the unmasked step does, so both have the two stage sites.

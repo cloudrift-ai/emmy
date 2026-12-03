@@ -17,7 +17,7 @@ The main groups:
 
 - **Schedule codec knobs** (``WORK`` / ``REDUCE`` / ``TILE`` / ``STAGE`` / ``RASTER``) — the tile-lowering schedule
   fork points serialized by ``ClassicScheduleCodec``. The typed schedule is materialized in
-  ``lowering/kernel/010_materialize``; its encoded row rides on ``TileOp.knobs`` so the online
+  ``lowering/materialize/010_materialize``; its encoded row rides on ``TileOp.knobs`` so the online
   prior can featurize and tune the decision. ``off=""`` is the explicit direct leaf value.
 
 A kernel-lowering peephole that always runs declares no knob: it stops where it changes nothing.
@@ -54,7 +54,7 @@ REDUCE = Knob(
     KnobType.STR,
     help="Reduce-axis partition codec, site-local (g<n>[a|k[<p>]] cta / coop[-t] / r<n> reg; empty=serial; "
     "the coop WIDTH lives in WORK). "
-    "Decided in the tile schedule, materialized in lowering/kernel/010_materialize.",
+    "Decided in the tile schedule, materialized in lowering/materialize/010_materialize.",
     off="",
 )
 
@@ -70,7 +70,7 @@ TILE = Knob(
     KnobType.STR,
     help="Output-fragment codec, site-local — scalar tile (f<fn>[x<fm>]) OR warp mma tile "
     "(<atom>/f<FM>x<FN>[/k<bk>]); empty=per-cell, the worker widths live in WORK. "
-    "Decided in the tile schedule, materialized in lowering/kernel/010_materialize.",
+    "Decided in the tile schedule, materialized in lowering/materialize/010_materialize.",
     off="",
 )
 
@@ -84,7 +84,7 @@ STAGE = Knob(
     KnobType.STR,
     help="Intermediate-storage codec (d1/reg; d<depth>/smem|smem-async|smem-tma[/p<reg_depth>]; "
     "empty=no intermediate). "
-    "Decided in the tile schedule, materialized in lowering/kernel/010_materialize.",
+    "Decided in the tile schedule, materialized in lowering/materialize/010_materialize.",
     off="",
 )
 

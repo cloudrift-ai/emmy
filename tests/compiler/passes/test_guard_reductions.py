@@ -1,7 +1,6 @@
 """Coordinate selects can discard a scalar reduction without executing its loop."""
 
 from importlib import import_module
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -10,7 +9,6 @@ from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.kernel import KernelOp, Sync
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Body, Select, parse_body
-from emmy.compiler.pipeline import RuleSkipped
 
 guard = import_module("emmy.compiler.pipeline.passes.lowering.kernel.090_guard_reductions")
 
@@ -60,15 +58,6 @@ def test_coordinate_demand_preserves_values_and_skips_only_unused_iterations(str
             assert reduction.walk()[1].eval({"i": i}) == ((6 if strided else 7) if i < needed_rows else 0)
     for actual, expected in zip(_run(changed, extra_use=extra_use), _run(body, extra_use=extra_use), strict=True):
         np.testing.assert_array_equal(actual, expected)
-
-
-@pytest.mark.parametrize("overlapping", [False, True], ids=["reordered", "in-order"])
-def test_the_rule_stops_on_its_own_output(overlapping):
-    """Applied to its own output, the rule changes nothing: no marker on the kernel is what stops it. The kernel holds
-    the first body's predicate with its operands reordered, so the guarded bound is found by its shape."""
-    guarded = guard.rewrite(SimpleNamespace(op=KernelOp(body=_body(overlapping=overlapping))))
-    with pytest.raises(RuleSkipped):
-        guard.rewrite(SimpleNamespace(op=guarded))
 
 
 @pytest.mark.parametrize("unsafe", ["store", "sync", "carried", "later_predicate"])

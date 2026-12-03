@@ -42,7 +42,7 @@ from emmy.compiler.target import set_target
 from tests.compiler.helpers import compile_with_kernels, statements
 from tests.compiler.terms import projection, reduction, slab
 
-materialize = import_module("emmy.compiler.pipeline.passes.lowering.kernel.010_materialize")
+materialize = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")
 factor = import_module("emmy.compiler.pipeline.passes.lowering.kernel._factor")
 
 _CAP = (8, 0)

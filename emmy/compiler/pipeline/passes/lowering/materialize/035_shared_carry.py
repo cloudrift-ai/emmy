@@ -42,7 +42,7 @@ from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, seed_i
 
 PATTERN = [Pattern("root", KernelOp)]
 _resolve = import_module("emmy.compiler.pipeline.passes.lowering.kernel.045_merge_select_loads")._resolve
-_materialize = import_module("emmy.compiler.pipeline.passes.lowering.kernel.010_materialize")
+_materialize = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")
 
 
 def _lead(axes: tuple, split: int, batch: tuple[str, ...]) -> int | None:

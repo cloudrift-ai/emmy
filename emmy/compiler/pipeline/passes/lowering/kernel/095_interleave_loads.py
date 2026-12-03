@@ -26,8 +26,8 @@ and re-emit:
 Observed impact: two small V100 kernels ran 6 to 10% slower without it, which is why it stays a pass.
 
 One walk, not a fixpoint. A load whose value another load's address reads (a gather's index) lands where that load
-stood, while that load moves on to its own consumer, so a second walk would move the first one again. The stored rows
-were measured with one walk, and the engine applies an op rewrite once per pass, so each kernel takes this rule once.
+stood, while that load moves on to its own consumer, so a second walk would move the first one again. No rule splices in
+this pass (materialization runs in ``lowering/materialize``), so its scan runs once and each kernel takes one walk.
 """
 
 from __future__ import annotations

@@ -1613,7 +1613,7 @@ under those would hand every re-tune consumer the wrong kernel to rebuild. So th
 contractions and the LayerNorm statistic reduce now deploy off the prior; adding a LayerNorm-cone kind is what would
 let them be recorded.
 
-**`STAGE`** (STR codec, the tile schedule → `lowering/kernel/010_materialize`) — the operand-staging codec
+**`STAGE`** (STR codec, the tile schedule → `lowering/materialize/010_materialize`) — the operand-staging codec
 `d<depth>/smem|smem-async|smem-tma[/p<reg_depth>]` on the typed `Stage` schedule struct (composes with both
 fragments of the `TILE` knob): `d<depth>` the gmem→smem ring depth, `sync`/`cp.async`/TMA transport, `p<reg_depth>` the
 smem→register double-buffer (on a `wgmma` drain, which loads no fragments, the MMA groups left in flight).
@@ -1629,7 +1629,7 @@ carrying fold (bare when it is the row's only `STAGE` site), with three values:
 - empty — the state lives in global memory and each step is one ordered launch.
 - `d1/smem` — the state lives in two shared buffers, each row padded by one column, and the steps run inside one
   launch. The schedule offers it only when the state reads prove CTA ownership, both buffers fit the card's shared
-  memory, and the row runs a one-dimensional cooperative thread tile. `lowering/kernel/035_shared_carry` realizes it,
+  memory, and the row runs a one-dimensional cooperative thread tile. `lowering/materialize/035_shared_carry` realizes it,
   and rejects the row where the lowered kernel cannot hold the layout. A store that does not read the step — the
   state a rolled scan ends with — is written once under either storage. Shared storage is not a rule: with few
   independent batches and a large per-step grid it serializes the card (2 CTAs doing every row: 163 ms against
@@ -1654,7 +1654,7 @@ legal on a warp `TILE` over a resolved **TMA** `STAGE` within the thread budget 
 all, rather than silently degrading to uniform. Empty = uniform SIMT. Materialized as the staged K-loop's
 producer/compute band split (`_stage._producer_band_kloop`).
 
-**`RASTER`** (STR codec, the tile schedule → `lowering/kernel/010_materialize`) — the CTA launch-order
+**`RASTER`** (STR codec, the tile schedule → `lowering/materialize/010_materialize`) — the CTA launch-order
 codec (bare/root-global; the fifth schedule-fork level): `gm<G>` iterates `G` M block-tiles fastest per
 launch stripe so consecutive CTAs share the streamed B slab (L2 reuse — the flat order streams B from DRAM once per
 M-row: `A + C + B×2` measured on the 4090's `mlp_gate_up`, 503.6 vs cuBLAS's 365.8 MB); `gn<G>` is the transpose

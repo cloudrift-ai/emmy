@@ -1,7 +1,11 @@
 # Kernel lowering — `TileOp` → `KernelOp`
 
 This stage turns a scheduled `TileOp` into a `KernelOp` (a thread-bound CUDA-IR body), then runs a short chain of
-Kernel-IR peepholes over it. The CUDA lowering (`lowering/cuda`) compiles the `KernelOp` to PTX afterwards, after one
+Kernel-IR peepholes over it. It is two passes. `lowering/materialize` holds the rules that can splice: `010_materialize`,
+`030_stamp_types` and `035_shared_carry` (a kernel whose ports nothing reads leaves either through a fragment that drops
+them). A splice restarts its pass's scan, and every rule after it would visit each kernel again, a rewrite that
+skipped a kernel early then rewriting the body a later rule left. `lowering/kernel` holds the rewrites, and no rule
+splices there, so its scan runs once: each rule visits each kernel once, in order. The CUDA lowering (`lowering/cuda`) compiles the `KernelOp` to PTX afterwards, after one
 rule of its own: `007_decode_grid` turns the `Tile` into a `Grid` whose axes hold their decode as
 expressions over `thread_idx.x` and `block_idx.x` (`decode_tile`), its tail guard a `Cond` where the launch does not
 cover the cells exactly. The `Grid` states its launch's ranges of the built-ins, so the optimization the op takes at
@@ -1012,8 +1016,7 @@ collectives only with predicates independent of the swept output coordinate. See
 outside the collective guard.
 
 Memory and reduction peepholes (the vector widenings, the reduction guards, the load interleave, the fragment-load
-pairing) always run and decide nothing a row records. Each skips a kernel it would not change, and the engine applies
-each once per kernel: an op rewrite does not restart a pass.
+pairing) always run and decide nothing a row records. Each skips a kernel it would not change.
 
 `040_split_invariant_divides` replaces floating division by an axis-invariant divisor with a reciprocal and a
 multiply when the division knob `FAST_DIV` is on (it follows `FAST_MATH`); the normal form moves the reciprocal out

@@ -327,7 +327,7 @@ class TileOp(Op):
     placeholder node) plus the schedule fields — not a pre-lowered body. The per-cell loop-IR
     body is generated at materialize time by ``op.lower()``, and a bare reduction / contraction's
     output ``Write`` is glue generated there too (from ``place.grid`` + the graph node's output
-    buffer; see ``lowering/kernel/010_materialize``). ``inputs`` / ``outputs`` come from the base
+    buffer; see ``lowering/materialize/010_materialize``). ``inputs`` / ``outputs`` come from the base
     :meth:`Op.with_io` (graph edges) — no body walk.
 
     Schedule fields (all defaulted, so a fresh / placeholder node is well-formed):

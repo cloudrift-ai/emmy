@@ -72,7 +72,7 @@ def test_an_unmapped_carried_kernel_uses_ordered_cuda_launches() -> None:
     """The scalar fallback owns the same global state port as a classic schedule."""
     from emmy.compiler.ir.cuda import CudaOp  # noqa: PLC0415
 
-    graph = Pipeline.build(["tile/lift", "lowering/kernel", "lowering/cuda"]).run(_graph(steps=STEPS))
+    graph = Pipeline.build(["tile/lift", "lowering/materialize", "lowering/kernel", "lowering/cuda"]).run(_graph(steps=STEPS))
     (op,) = (node.op for node in graph.nodes.values() if isinstance(node.op, CudaOp))
     assert len(op.serial) == 1 and op.serial[0][1] == STEPS
     # The carried state is in registers: the kernel takes no local memory.
@@ -311,7 +311,7 @@ def test_a_store_of_another_value_without_the_step_offers_no_split() -> None:
 def test_an_unmapped_carried_kernel_matches_the_sequential_walk_on_the_gpu() -> None:
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
 
-    graph = Pipeline.build(["tile/lift", "lowering/kernel", "lowering/cuda"]).run(_graph(steps=STEPS))
+    graph = Pipeline.build(["tile/lift", "lowering/materialize", "lowering/kernel", "lowering/cuda"]).run(_graph(steps=STEPS))
     arrays = _inputs(steps=STEPS)
     result, _ = run_program(graph, arrays)
     want = _reference(arrays)

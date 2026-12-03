@@ -304,8 +304,10 @@ _ALLOWED_CALL_NAMES = frozenset({"classify_fragment_epilogue"})
 
 
 def _kernel_pass_files() -> list[pathlib.Path]:
-    assert _KERNEL_DIR.is_dir(), f"lowering/kernel/ not found at {_KERNEL_DIR}"
-    return sorted(_KERNEL_DIR.glob("*.py"))
+    """The kernel lowering's modules: ``lowering/materialize/`` and ``lowering/kernel/``."""
+    dirs = (_KERNEL_DIR.parent / "materialize", _KERNEL_DIR)
+    assert all(d.is_dir() for d in dirs), f"kernel lowering not found at {dirs}"
+    return sorted(py for d in dirs for py in d.glob("*.py"))
 
 
 def test_lowering_kernel_does_not_import_enumeration() -> None:

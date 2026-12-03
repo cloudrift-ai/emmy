@@ -78,10 +78,7 @@ def _guard(body: Body, axes: frozenset[str] = frozenset()) -> Body:
                 )
                 if carriers and scalar and wanted != _TRUE and wanted.free_vars() <= axes:
                     start, end, step = stmt.walk()
-                    # A guarded bound stays as it is. Its predicate is in the body's canonical order, which ``wanted`` is
-                    # not, and a guard only skips work nobody needs, so keeping the one there is always sound.
-                    if not (isinstance(end, TernaryExpression) and end.if_false == _FALSE):
-                        stmt = stmt.replace(range=(start, TernaryExpression(wanted, end, _FALSE)), step=step)
+                    stmt = stmt.replace(range=(start, TernaryExpression(wanted, end, _FALSE)), step=step)
             for name in free_names(stmt):
                 need(name, _TRUE)
         rewritten.append(stmt)
