@@ -484,8 +484,9 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         """``knobs`` with its classic schedule spelled as the offer spells the kernel it builds on ``ref`` at
         ``bindings`` (:meth:`ClassicScheduleCodec.canonical`): on the tile this restamp built the kernel as, or, for a
         kernel it carries unchanged, on the stored body lifted at the row's sizes. Unchanged where the kernel is
-        neither, or a complete row does not decode (``golden realize`` names such a row). A row that spells no
-        ``STAGE`` for the kernel's carried state was written before that ``STAGE`` took the decision over from the
+        neither, or a complete row does not decode (``golden realize`` names such a row). A row that names no storage
+        for the kernel's carried state — neither its ``STAGE`` key nor a bare ``STAGE`` pin the kernel does not spell,
+        which the compile reads for that site — was written before that ``STAGE`` took the decision over from the
         retired ``SHARED_CARRY`` (``carry``, off unless spelled): its state is in shared memory for ``1``, else global."""
         key = (ref, tuple(sorted(bindings.items())))
         if key not in codecs:
@@ -503,7 +504,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         if codec is None:
             return knobs
         states = classic_state_keys(codec.tile_op)
-        if len(states) == 1 and states[0] not in knobs:
+        if len(states) == 1 and states[0] not in knobs and ("STAGE" not in knobs or "STAGE" in codec.keys()):
             knobs = {**knobs, states[0]: Stage(transport="smem").spell() if str(carry) == "1" else ""}
         try:
             spelled = codec.canonical({key: str(knobs[key]) for key in codec.keys() if key in knobs})
