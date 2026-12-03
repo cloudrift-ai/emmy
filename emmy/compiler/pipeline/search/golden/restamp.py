@@ -477,18 +477,26 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             return None
         return frozenset(classic_keys(scheduled_form(tile, tile.name)))
 
-    codecs: dict[int, ClassicScheduleCodec | None] = {}
+    codecs: dict[tuple, ClassicScheduleCodec | None] = {}
 
-    def canonical(ref: int, knobs: dict) -> dict:
-        """``knobs`` with its classic schedule spelled as the offer spells the kernel it builds on ``ref``
-        (:meth:`ClassicScheduleCodec.canonical`); unchanged where a complete row does not decode (``golden realize``
-        names such a row)."""
-        if ref not in codecs:
-            tile = tiles.get(_identity(next(kernel for kernel in kernels if kernel.ref == ref)) or "")
-            scheduled = None if tile is None else scheduled_form(tile, tile.name)
+    def canonical(ref: int, knobs: dict, bindings: dict) -> dict:
+        """``knobs`` with its classic schedule spelled as the offer spells the kernel it builds on ``ref`` at
+        ``bindings`` (:meth:`ClassicScheduleCodec.canonical`): on the tile this restamp built the kernel as, or, for a
+        kernel it carries unchanged, on the stored body lifted at the row's sizes. Unchanged where the kernel is
+        neither, or a complete row does not decode (``golden realize`` names such a row)."""
+        key = (ref, tuple(sorted(bindings.items())))
+        if key not in codecs:
+            kernel = next(kernel for kernel in kernels if kernel.ref == ref)
+            tile = tiles.get(_identity(kernel) or "")
+            if tile is None and kernel.formed:
+                try:
+                    tile = kernel.op(bindings)
+                except Exception:  # noqa: BLE001 — a body the compiler stopped taking back keeps its rows as they are
+                    tile = None
+            scheduled = None if not isinstance(tile, TileOp) else scheduled_form(tile, tile.name)
             classic = isinstance(getattr(scheduled, "op", None), Fold)
-            codecs[ref] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if classic else None
-        codec = codecs[ref]
+            codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if classic else None
+        codec = codecs[key]
         if codec is None:
             return knobs
         try:
@@ -518,9 +526,11 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
             report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
             fresh_row = replace(fresh_row, knobs={moved[key]: value for key, value in fresh_row.knobs.items() if key not in dropped})
+        if fresh_row.knobs and (row.kernel in scope or traced is None):
             # A value the kernel builder does not read is spelled as the offer spells the kernel it builds, which keeps
-            # the measurement: the kernel is the one measured.
-            spelled = canonical(fresh_row.kernel, fresh_row.knobs)
+            # the measurement: the kernel is the one measured. A whole-file restamp spells the rows of the kernels it
+            # carries too; one of a program leaves the others' as they are.
+            spelled = canonical(fresh_row.kernel, fresh_row.knobs, fresh_row.bindings)
             report.respelled_rows.extend(
                 f"{row.name} {key}={fresh_row.knobs[key]!r} -> {value!r}" for key, value in spelled.items() if value != fresh_row.knobs[key]
             )
