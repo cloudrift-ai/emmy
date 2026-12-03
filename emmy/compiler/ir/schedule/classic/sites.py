@@ -362,14 +362,17 @@ class _Choice:
         tile = self.site.problem.tile
         return self.site.id in tile.contractions and _plan_refused(tile, self.site.problem.target, self.site.id, self.node, self.geometry)
 
-    @cached_method
     def support(self, edges: Mapping[EdgeSite, EdgeSchedule]) -> _LocalSupport | None:
-        """This choice with one transport on every incident edge, resolved — once per edge pick."""
+        """This choice with one transport on every incident edge, resolved — once per edge pick, for the problem
+        and every problem narrowed from it (:attr:`ClassicProblem._supports`)."""
         if self.plan_refused:
             return None
-        return local_support(
-            self.site.problem.tile, self.site.problem.target, self.site.id, self.node, edges, geometry=self.geometry, plan_checked=True
-        )
+        problem, key = self.site.problem, (self.site.id, self.node, edges)
+        if key not in problem._supports:
+            problem._supports[key] = local_support(
+                problem.tile, problem.target, self.site.id, self.node, edges, geometry=self.geometry, plan_checked=True
+            )
+        return problem._supports[key]
 
     @cached_property
     def supports(self) -> tuple[_LocalSupport, ...]:
@@ -882,6 +885,10 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
     #: True for a hand pin, which is wrong wherever it is published; ``with_row`` turns it off, since
     #: a row a descent follows is answered by an empty site and the caller re-decides.
     loud_pins: bool = True
+    #: Every support resolved so far, by site, node choice and transport pick. A support reads the tile and the
+    #: card, never the row, so :meth:`with_row` hands the same table to the problem it narrows to: a draw narrows
+    #: one root to every golden row of the card (``PoolSample.draw``), and each support is resolved once.
+    _supports: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "row", frozendict({str(key): str(value) for key, value in self.row.items()}))
