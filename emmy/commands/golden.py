@@ -64,7 +64,9 @@ def register_golden_command(subparsers) -> None:
         "`golden realize --ptx DIR` wrote for it before the change, re-keyed or not, and loses it when the PTX differs.",
     )
     pr.add_argument("--jobs", type=int, help="Worker processes compiling rows for --ptx-baseline (default: EMMY_WORKERS).")
-    pr.add_argument("--ptx", metavar="DIR", help="With --ptx-baseline, keep the PTX each row compiled to under DIR, as `golden realize --ptx` does.")
+    pr.add_argument(
+        "--ptx", metavar="DIR", help="With --ptx-baseline, keep the PTX each row compiled to under DIR, as `golden realize --ptx` does."
+    )
     pr.set_defaults(func=handle_golden_restamp)
 
     pz = sub.add_parser(

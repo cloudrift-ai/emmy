@@ -13,7 +13,6 @@ from emmy.compiler.ir.schedule.views import NodeId
 
 from .context import ClassicScheduleContext
 from .refusals import chunk_score_tile, shallowest_stage
-from .sites import stage_resolver
 from .schedule import (
     ClassicSchedule,
     EdgeSchedule,
@@ -28,6 +27,7 @@ from .schedule import (
     classic_state_tile_keys,
     node_id_spelling,
 )
+from .sites import stage_resolver
 
 
 class ClassicScheduleCodec:

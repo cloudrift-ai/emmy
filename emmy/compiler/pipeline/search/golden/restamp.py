@@ -486,7 +486,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         if ref not in codecs:
             tile = tiles.get(_identity(next(kernel for kernel in kernels if kernel.ref == ref)) or "")
             scheduled = None if tile is None else scheduled_form(tile, tile.name)
-            codecs[ref] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if isinstance(getattr(scheduled, "op", None), Fold) else None
+            classic = isinstance(getattr(scheduled, "op", None), Fold)
+            codecs[ref] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if classic else None
         codec = codecs[ref]
         if codec is None:
             return knobs
@@ -550,7 +551,9 @@ def _standing(rows: list[Row], respelled: set[int], report: Report) -> tuple[lis
     one kernel; the one kept is the one an import of the file leaves standing (``SearchDB.record_perf_row``: the row
     written last wins, and a proposal is no measurement), and the other is named in ``report.dropped_rows``. Rows the
     file already stored on one key stay as they are."""
-    keys = [None if row.knobs is None else (row.kernel, knobs_json(row.pins), knobs_json(row.bindings), row_text(row.knobs)) for row in rows]
+    keys = [
+        None if row.knobs is None else (row.kernel, knobs_json(row.pins), knobs_json(row.bindings), row_text(row.knobs)) for row in rows
+    ]
     collapsed = {keys[index] for index in respelled}
     standing: dict[tuple, int] = {}
     for index, (row, key) in enumerate(zip(rows, keys, strict=True)):
