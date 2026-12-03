@@ -562,7 +562,8 @@ def knob_sort_key(name: str) -> tuple[int, str]:
 def tuning_knob_items(knobs: dict) -> list[tuple[str, str]]:
     """The filtered, canonically-ordered ``(name, str(value))`` tuning knobs —
     the tuning-knob view, as items so callers can
-    build aligned columns. Marker booleans are dropped; the rest is sorted by :func:`knob_sort_key`. The unified
+    build aligned columns. A boolean knob is a regime pin, not a tuning knob, and is dropped; the rest is sorted by
+    :func:`knob_sort_key`. The unified
     ``TILE`` output-fragment knob is one column for both the scalar and warp tiers
     (the value self-describes), so there are no tier-foreign OFF knobs to hide.
 
@@ -572,8 +573,6 @@ def tuning_knob_items(knobs: dict) -> list[tuple[str, str]]:
     for k, v in knobs.items():
         knob = get(k)
         if knob is not None and knob.type is KnobType.BOOL:
-            continue
-        if knob is None and isinstance(v, bool):
             continue
         rendered.append((k, str(v)))
     return sorted(rendered, key=lambda kv: knob_sort_key(kv[0]))

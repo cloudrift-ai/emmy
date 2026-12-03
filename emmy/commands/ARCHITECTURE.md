@@ -291,8 +291,7 @@ deletes a file: one nothing survives in is left alone and reported. `restamp --p
 every time by the code in place of the identity: each row of the restamped file is compiled under its own schedule
 and compared with the PTX `golden realize --ptx DIR` wrote for it before the change. Equal bytes keep the
 measurement, whether or not the kernel was re-keyed; changed bytes, or a row that no longer realizes, lose it, and
-the command names each such row; `--ptx DIR` keeps the code it compiled there, in `golden realize --ptx`'s layout. A
-row the baseline holds no PTX for stays as the plain restamp left it. A
+the command names each such row. A row the baseline holds no PTX for stays as the plain restamp left it. A
 whole-target timing is kept when every kernel it timed still stands and every measured row of those kernels kept its
 code. Every command that reads a golden by path loads it
 through `GoldenFile.load`, which validates a repository golden strictly and anything else as a working file.
@@ -387,8 +386,8 @@ evidence for the greedy row. The selected realization's input regime is publishe
 pin, so its rows read as live measurements. A schedule or routing row deploys only where it is the fastest measured
 row for its kernel.
 Embedded Loop IR stores stable algebra rather than derived structural stamps. Registered
-Boolean values in an explicit `--ab` row remain input pins, so false values are not dropped with kernel pass markers
-and the JSON record identifies the inputs that were compiled. A scoped schedule-key OFF beside a non-OFF bare family
+Boolean values in an explicit `--ab` row remain input pins, so the JSON record identifies the inputs that were
+compiled. A scoped schedule-key OFF beside a non-OFF bare family
 pin also remains explicit as the exact-site exception to that bare pin. A failed row with
 no realized graph reports the precision lane requested by those parsed input pins, including explicit false
 overrides, rather than defaulting every failure to the standard lane. `run --golden PATH` replays it through the

@@ -1226,9 +1226,9 @@ schedule and loses its measurement — a proposal,
 no evidence until a record run on the card measures it again. A row's schedule is spelled as the offer spells the
 kernel it builds (`ClassicScheduleCodec.canonical`: a value the kernel builder does not read takes the one the offer
 keeps), and a key no registered knob declares is dropped; both keep the measurement, since the kernel is the one
-measured. A row so re-spelled onto the measurement key of another row of the file — kernel, regime, sizes and
-schedule — is a second measurement of one kernel, and the one a DB import leaves standing stays (the row written
-last, a proposal never over a measurement); rows the file already stored on one key stay. A whole-target latency is
+measured. Rows on one measurement key — kernel, regime, sizes and schedule — are measurements of one kernel, whether
+a re-spelling put them there or the file already held them, and the one a DB import leaves standing stays (the row
+written last, a proposal never over a measurement). A whole-target latency is
 cleared exactly when a kernel of the set it names is re-keyed or dropped, whichever row carries it; one written before
 latencies named their set is filled once, with every kernel the file's decisions reach from its row's target, and
 `GoldenFile.dump` refuses a latency naming no kernel, so no file keeps that shape. Unchanged isolated kernel
