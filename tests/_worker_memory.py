@@ -22,7 +22,10 @@ _libc = ctypes.CDLL("libc.so.6")
 
 
 class _MallInfo2(ctypes.Structure):
-    _fields_ = [(n, ctypes.c_size_t) for n in ("arena", "ordblks", "smblks", "hblks", "hblkhd", "usmblks", "fsmblks", "uordblks", "fordblks", "keepcost")]
+    _fields_ = [
+        (n, ctypes.c_size_t)
+        for n in ("arena", "ordblks", "smblks", "hblks", "hblkhd", "usmblks", "fsmblks", "uordblks", "fordblks", "keepcost")
+    ]
 
 
 _libc.mallinfo2.restype = _MallInfo2
@@ -126,7 +129,14 @@ def _breakdown(session) -> list[str]:
             continue
         cleared = []
         for attr, value in list(vars(mod).items()):
-            if attr.startswith("__") or type(value) not in (dict, list, set, collections.OrderedDict, collections.defaultdict, collections.deque):
+            if attr.startswith("__") or type(value) not in (
+                dict,
+                list,
+                set,
+                collections.OrderedDict,
+                collections.defaultdict,
+                collections.deque,
+            ):
                 continue
             if value:
                 cleared.append(f"{attr}[{len(value)}]")
