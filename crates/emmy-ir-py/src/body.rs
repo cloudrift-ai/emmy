@@ -1052,7 +1052,17 @@ pub fn prove_steps(bodies: Vec<Bound<'_, PyAny>>) -> PyResult<PyAdvance> {
     }
 }
 
+/// Empty the body memos (`memo::clear_all`), and drop now, not at the tables' next purge, the wrappers of the
+/// bodies and subroutines only the memos kept alive.
+#[pyfunction]
+fn clear_memos() {
+    emmy_ir::memo::clear_all();
+    purge(wrapper_tables());
+    purge(subroutines());
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(clear_memos, m)?)?;
     m.add_class::<PyBody>()?;
     m.add_class::<PyCone>()?;
     m.add_class::<PySubroutine>()?;

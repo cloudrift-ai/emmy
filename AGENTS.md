@@ -263,8 +263,8 @@ measured itself — README "Keep what a tune measured"), and the dataset `emmy d
 `manifest.json` beside one matrix file per pool, which `emmy fit` and `emmy eval prior` read; the readers never open
 the DB) — and nothing has a default, so a refit never touches the tune DB. The examples keep both under `_data/`,
 which git ignores. `emmy fit DATASET WEIGHTS` rewrites the checked-in weights of the dataset's space. When a PR must
-refit and when it may leave the weights to nightly refresh is finalization step 22. A stale dataset or artifact is
-refused after a featurizer version bump.
+refit is finalization step 22; no nightly job refits the priors. A stale dataset or artifact is refused after a
+featurizer version bump.
 
 Quick test models / scripts (for local iteration):
 
@@ -287,8 +287,8 @@ Quick test models / scripts (for local iteration):
   `make bench-kernels` and the golden workflows run)
 - `make test-corpus-regen` — restamp the realization corpus's derived half after a lowering or schedule-codec
   change (`make test` detects the staleness on any machine; this applies the fix)
-- `make test-durations` — re-measure `tests/durations_cpu.json`, the checked-in CPU test timings the suite balances its
-  xdist workers on; the **Nightly refresh** workflow commits updates directly to `main`
+- `make test-durations` — re-measure `tests/durations_cpu.json`, the checked-in CPU test timings that order the tests
+  each xdist worker takes; the **Nightly refresh** workflow commits updates directly to `main`
 - `make lint` — run `ruff check`, `ruff format --check`, and check test-duration formatting
 - `make format` — auto-format code, fix lint violations, and sort test durations without re-measuring
 - `make bench` — run benchmarks (`emmy bench recipes/*`)
@@ -408,9 +408,10 @@ Then update the documentation:
 Then run the gates, in this order, after every edit above is in:
 
 22. **Keep the prior reproduction gate green.** The priors train on the hardware goldens, and the gate holds them to
-    those alone. A PR that changes a hardware golden refits both priors (README, "Fit the priors") and commits the
-    weights. A recipe golden bears on neither: its rows reach the priors once promoted into the card's hardware
-    golden, which is a hardware golden change. Never lower the tolerance.
+    those alone. A PR that changes a hardware golden, or changes the compiler so the gate goes red, refits both priors
+    (README, "Fit the priors") and commits the weights: no nightly job refits them. A recipe golden bears on neither:
+    its rows reach the priors once promoted into the card's hardware golden, which is a hardware golden change. Never
+    lower the tolerance.
 23. **Run the full suite**: `make test` — fix any failures. If a realization case comes back stale, `make
     test-corpus-regen` applies the fix; if a repository golden stops being the fresh lowering, `emmy golden restamp`
     applies that one (the `refresh-golden` skill). If golden rows go red, name the change that did it in the PR body —
@@ -418,7 +419,6 @@ Then run the gates, in this order, after every edit above is in:
 24. **Let the nightly workflow refresh CPU test durations.** Missing duration rows do not fail `make test`.
     The nightly run re-measures the whole CPU suite and commits `tests/durations_cpu.json` directly to `main` when it
     changes. It records tests of 5 s or more; a recorded entry holds while new measurements stay within 50% of it.
-    GPU timings stay in `tests/durations_gpu.json` and are not rewritten on the CPU runner.
 25. **Run the linter**: `make lint` — if it fails, run `make format` and re-check
 26. **Write the PR body** in an untracked temporary file outside the repository, using
     `.github/PULL_REQUEST_TEMPLATE.md` as a guide. Never replace the tracked template with a PR's content. The title

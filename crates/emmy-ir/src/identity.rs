@@ -142,14 +142,18 @@ pub fn canonicalize_identity(
     })
 }
 
+/// The keys of [`identity_apart`] met in this process, by the exact form of the normal form they key.
+pub fn apart_identities() -> &'static Memo<MemoKey, String> {
+    static MEMO: OnceLock<Memo<MemoKey, String>> = OnceLock::new();
+    MEMO.get_or_init(|| Memo::weighted(BODY_MEMO_WEIGHT, |key, _| key.0.statement_count() as u64))
+}
+
 /// The key `body` shares with the same computation at other offsets, bounds and static extents: its exact identity
 /// with the integer of every affine coordinate expression and every static loop extent left out (`digest_apart`).
 /// Bodies with one such key are candidates for the copies of one step, which `numbering::prove` decides. It is no
 /// kernel's identity: nothing is keyed by it and nothing stores it.
 pub fn identity_apart(body: &Body) -> Result<String> {
-    static MEMO: OnceLock<Memo<MemoKey, String>> = OnceLock::new();
-    let memo = MEMO
-        .get_or_init(|| Memo::weighted(BODY_MEMO_WEIGHT, |key, _| key.0.statement_count() as u64));
+    let memo = apart_identities();
     let stmts = normalize_body(body)?;
     memo.get_or_try_insert(&MemoKey(stmts.clone()), || {
         Ok(hex(digest_apart(&stmts, None, Chains::Flat).0))
