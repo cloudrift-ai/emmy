@@ -1098,7 +1098,17 @@ fn _clear_memo(name: &str) {
     }
 }
 
+/// Empty the body memos (`memo::clear_all`), and drop now, not at the tables' next purge, the wrappers of the
+/// bodies and subroutines only the memos kept alive.
+#[pyfunction]
+fn clear_memos() {
+    emmy_ir::memo::clear_all();
+    purge(wrapper_tables());
+    purge(subroutines());
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(clear_memos, m)?)?;
     m.add_function(wrap_pyfunction!(_memo_weights, m)?)?;
     m.add_function(wrap_pyfunction!(_clear_memo, m)?)?;
     m.add_class::<PyBody>()?;

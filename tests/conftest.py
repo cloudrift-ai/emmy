@@ -155,6 +155,18 @@ def _clear_target_override():
 
 
 @pytest.fixture(autouse=True)
+def _forget_bodies():
+    """Empty the compiler's body memos after every test. A test meets its own bodies again, the next test seldom does,
+    and what the memos keep (up to a million statements each, with the Python wrappers of those statements) stays in
+    the worker's heap to the end of the session: restamping thirty programs of the RTX 5090 golden ends at 0.8 GB
+    with the memos kept and at 0.4 GB with them emptied after each, in the same time."""
+    from emmy.emmy_ir import clear_memos  # noqa: PLC0415
+
+    yield
+    clear_memos()
+
+
+@pytest.fixture(autouse=True)
 def _seed_rng():
     """Pin RNGs for every test so numerical-tolerance assertions
     (e.g. ``test_torch_ops.test_unary``) don't flake on inputs that
