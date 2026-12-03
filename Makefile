@@ -23,7 +23,7 @@ help:
 	@echo "  serve-models    - List the models with a pinned release config"
 	@echo "  native-image RECIPE=<dir> - Bake a recipe's native lane (emmy-server + pack) on the target GPU"
 	@echo "                    (docker/emmy-native)"
-	@echo "  test-durations - Re-measure tests/durations_cpu.json (the CI test-balancing baseline)"
+	@echo "  test-durations - Re-measure tests/durations_cpu.json (the order of the tests on CI)"
 	@echo "  test-corpus-regen - Restamp the realization corpus after a lowering / codec change (COMPLETE=1 adds entries)"
 	@echo "  clean          - Remove virtual environment and generated files"
 	@echo "  test-compose   - Test docker-compose generation with sample config"
@@ -101,9 +101,8 @@ test: setup
 test-corpus-regen: setup
 	./venv/bin/python -m tests.compiler.realization.regen $(if $(COMPLETE),--complete,)
 
-# Regenerate CPU test timings for CI's first (cache-less) run. A nightly workflow
-# commits the result to main. xdist uses all available cores for the CPU suite; GPU
-# timings remain in their separate checked-in file.
+# Regenerate the CPU test timings that order the tests on CI's cache-less run. A nightly
+# workflow commits the result to main. xdist uses all available cores for the CPU suite.
 test-durations: setup
 	EMMY_GOLDEN_FILE= ./venv/bin/pytest tests/ -q -p no:randomly -n auto --dist=loadgroup --write-durations
 
