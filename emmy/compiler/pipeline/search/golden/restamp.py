@@ -573,7 +573,7 @@ def _standing(rows: list[Row], report: Report) -> tuple[list[Row], list[int]]:
 
 
 def carried(
-    path: Path, document: GoldenFile, fresh: GoldenFile, report, baseline: Path, *, jobs: int | None = None, ptx: Path | None = None
+    path: Path, document: GoldenFile, fresh: GoldenFile, report, baseline: Path, *, jobs: int | None = None
 ) -> tuple[GoldenFile, list[str]]:
     """``fresh``, the restamp of ``document`` already written to ``path``, with every time decided by the code: a row
     whose kernel compiles under the row's schedule to the PTX ``baseline`` holds for it keeps the measurement
@@ -581,14 +581,12 @@ def carried(
     realizes, loses it. A row the baseline holds no PTX for stays as the restamp left it. A whole-target latency is
     kept when every kernel it timed still stands and every measured row of those kernels kept its code; a kernel of
     it with no such row decides by the restamp's own rule (re-keyed or not). The second value names each row whose
-    code changed. The report is the restamp's: it says which row of ``document`` each row came from. With ``ptx``, the
-    code each row compiled to stays under that directory (``realize``'s layout) instead of a scratch one."""
+    code changed. The report is the restamp's: it says which row of ``document`` each row came from."""
     import tempfile  # noqa: PLC0415
 
     from emmy.compiler.pipeline.search.golden.realize import _DOCUMENTS, ptx_path, realize  # noqa: PLC0415
 
-    with tempfile.TemporaryDirectory() as temporary:
-        scratch = ptx or temporary
+    with tempfile.TemporaryDirectory() as scratch:
         realize([path], jobs=jobs, ptx=Path(scratch))
         _DOCUMENTS.pop(str(path), None)
         verdict: dict[int, bool] = {}  # a fresh row's index -> whether its code is the baseline's
