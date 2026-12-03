@@ -172,5 +172,5 @@ def test_the_shipped_priors_reproduce_the_goldens(path: Path, space: str, k: int
     missed = [f"{v.pool.name}: {v.found} -> {v.golden}" for v in judged if not v.ok]
     assert rate >= TOLERANCE, (
         f"{path.name} {space}, slice {k}: {sum(v.ok for v in judged)}/{len(judged)} reproduced, "
-        f"below {TOLERANCE:.2f}; report this node in the PR and leave routine refits to nightly refresh:\n  " + "\n  ".join(missed)
+        f"below {TOLERANCE:.2f}; refit both priors in this PR (README, 'Fit the priors'):\n  " + "\n  ".join(missed)
     )

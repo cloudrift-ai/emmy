@@ -1146,8 +1146,7 @@ way. `emmy eval prior --rank-only --json PATH` writes the same golden rank repor
 skipping that walk. `emmy eval prior DATASET --offline-file CURRENT --compare-to CANDIDATE --json PATH` scores both
 weights over the same golden pools and writes their summaries and a comparison decision to one report. It requires a
 5% lower median golden rank in at least one GPU/tier/pool-size group, no higher median in any group, and unchanged
-coverage. `--min-rank-improvement` changes the threshold. The nightly CI optimization workflow uses this mode before
-running the reproduction gate for a candidate it would commit.
+coverage. `--min-rank-improvement` changes the threshold.
 
 ## Experiments
 
