@@ -304,8 +304,10 @@ def pytest_sessionfinish(session):
             json.dump(dict(sorted(fresh.items())), fh, indent=1)
             fh.write("\n")
 
+    # The controller alone writes the cache too: a worker that ends ahead of the others would put this run's
+    # timings under the order the workers still running were given.
     cache = getattr(session.config, "cache", None)
-    if cache is None or not _CALL_DURATIONS:
+    if cache is None or not _CALL_DURATIONS or not is_controller:
         return
     existing = cache.get(_DURATIONS_KEY, {}) or {}
     existing.update(_CALL_DURATIONS)
