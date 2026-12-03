@@ -32,3 +32,6 @@ The tile-tier kernel passes (mma fragment lowering, register-tile split, smem
 staging, fp16 K-window packing) stay demolished — they consume tile structures
 the current materializer doesn't produce and belong to the tile rebuild.
 """
+
+#: No rule here splices, so the pass's scan runs once (:attr:`~emmy.compiler.pipeline.pipeline.Pass.splices`).
+SPLICES = False
