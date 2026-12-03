@@ -4,6 +4,7 @@ its canonical row and decodes one row into a typed schedule, validating through 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import replace
 
 from emmy.compiler.ir.atom import ATOM_REGISTRY
@@ -12,7 +13,7 @@ from emmy.compiler.ir.schedule.choices import Raster, Reduce, Stage, Tile, Work,
 from emmy.compiler.ir.schedule.views import NodeId
 
 from .context import ClassicScheduleContext
-from .refusals import chunk_score_tile, shallowest_stage
+from .refusals import _scalar_catalog, chunk_score_tile, shallowest_stage
 from .schedule import (
     ClassicSchedule,
     EdgeSchedule,
@@ -149,7 +150,8 @@ class ClassicScheduleCodec:
         the offer spells for that kernel — no tile and no transport below a reduce that does not fold the site
         (:attr:`TileOp.nested_tiles`), a chunked carrier's score as the chunk tier builds it
         (:func:`~.refusals.chunk_score_tile`), a ring at its shallowest depth the builder builds alike
-        (:func:`~.refusals.shallowest_stage`), and, where the node choices realize no ``WORK`` or ``RASTER`` the row
+        (:func:`~.refusals.shallowest_stage`), a scalar contraction tile read per cell where the widths ``WORK`` gives
+        it make no tile of the catalog, and, where the node choices realize no ``WORK`` or ``RASTER`` the row
         spells, the inventory they claim (none when they claim none) and the direct raster. A partial row (a hand pin)
         takes the site rewrites of the keys it spells alone. Raises ``ValueError`` (``ScheduleRefused`` among them)
         for a complete row that does not decode."""
@@ -168,17 +170,24 @@ class ClassicScheduleCodec:
         if not self._keys <= out.keys():
             return out
         parsed = self._parse(out)
-        edges = dict(parsed.edges)
+        nodes, edges = dict(parsed.nodes), dict(parsed.edges)
         for site, facts in self.tile_op.contractions.items():
+            tile = nodes[site].tile
+            if site in self.tile_op.family_sites["TILE"] and not tile.is_warp and tile not in _scalar_catalog():
+                # The widths WORK gives this scalar tile make no tile of the catalog: the offer read the spelling
+                # per cell, WORK a sweep width beside it (the H100 built ``f2x2`` beside ``t4`` as ``f2x2`` alone).
+                with suppress(ValueError):
+                    if (per_cell := Tile.parse(out[classic_node_key(self.tile_op, "TILE", site)], None)) in _scalar_catalog():
+                        nodes[site] = replace(nodes[site], tile=per_cell)
             staged = [edge for edge in self.tile_op.incident_edges[site] if not edges[edge].stage.is_direct]
             if not staged or self.context.target is None:
                 continue
             stage = edges[staged[0]].stage
-            resolve = stage_resolver(self.tile_op, self.context.target, site, parsed.nodes[site])
+            resolve = stage_resolver(self.tile_op, self.context.target, site, nodes[site])
             if (resolved := resolve(stage)) is not None and resolved.choice == stage:
                 chunked = self.tile_op.sites[site].node.chunked()
                 edges.update(dict.fromkeys(staged, EdgeSchedule(shallowest_stage(stage, resolved, facts.k_axis, chunked, resolve))))
-        prefix = self.context.composed(Schedule(parsed.kernel, parsed.nodes, edges))
+        prefix = self.context.composed(Schedule(parsed.kernel, nodes, edges))
         # The row's kernel choice, then its raster where nothing it groups spans two blocks, then the inventory the
         # node choices claim: the first the prefix takes. The last raises for a row that does not decode.
         kernel = parsed.kernel
