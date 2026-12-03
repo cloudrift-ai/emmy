@@ -57,8 +57,6 @@ def test_onboarding_success_payload_has_target_pr_and_no_mentions():
 NIGHTLY_ENVIRONMENT = {
     **BASE_ENVIRONMENT,
     "WORKFLOW_KIND": "nightly",
-    "DURATIONS_RESULT": "success",
-    "DURATIONS_UPDATED": "true",
     "PRIOR_RESULT": "success",
     "SCHEDULE_PRIOR": "candidate rejected: median rank rose in 1 of 3 cells",
     "PLACEMENT_PRIOR": "Updated the weights on main; candidate qualifies: 2 of 3 cells improved by at least 5%, none regressed",
@@ -107,7 +105,6 @@ def test_nightly_success_payload_reports_every_job_and_groups_modified_models():
     assert embed["title"] == "Nightly refresh completed"
     assert embed["color"] == discord_notification.SUCCESS_COLOR
     assert embed["fields"] == [
-        {"name": "CPU test durations", "value": "Updated on main.", "inline": False},
         {"name": "Schedule prior", "value": "candidate rejected: median rank rose in 1 of 3 cells", "inline": False},
         {
             "name": "Placement prior",
@@ -124,13 +121,12 @@ def test_nightly_success_payload_reports_every_job_and_groups_modified_models():
     ]
 
 
-def test_nightly_payload_reports_no_recipe_changes_and_no_duration_push():
-    environment = {**NIGHTLY_ENVIRONMENT, "DURATIONS_UPDATED": "", "MODIFIED_MODELS": "[]"}
+def test_nightly_payload_reports_no_recipe_changes():
+    environment = {**NIGHTLY_ENVIRONMENT, "MODIFIED_MODELS": "[]"}
 
     payload = discord_notification.build_payload(environment)
     fields = payload["embeds"][0]["fields"]
 
-    assert fields[0] == {"name": "CPU test durations", "value": "No change on main.", "inline": False}
     assert {"name": "Modified models", "value": "None; the lifecycle review produced no recipe changes.", "inline": False} in fields
 
 
@@ -149,7 +145,6 @@ def test_nightly_failure_payload_names_the_failed_job_and_keeps_the_other_result
     assert embed["title"] == "Nightly refresh failed"
     assert embed["color"] == discord_notification.FAILURE_COLOR
     assert embed["fields"] == [
-        {"name": "CPU test durations", "value": "Updated on main.", "inline": False},
         {"name": "Schedule prior", "value": "candidate rejected: median rank rose in 1 of 3 cells", "inline": False},
         {"name": "Placement prior", "value": "Failed; open the run for the failing step and logs.", "inline": False},
         _GAPS_FIELD,

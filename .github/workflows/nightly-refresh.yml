@@ -10,61 +10,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  durations:
-    runs-on:
-      group: ubuntu-runners
-    timeout-minutes: 180
-    permissions:
-      contents: read
-    outputs:
-      updated: ${{ steps.commit.outcome == 'success' }}
-    env:
-      # The prior and discovery jobs may land their files on main while this job measures; any other move stops the push.
-      TOLERATED_PATHS: >-
-        emmy/compiler/pipeline/search/prior/weights/schedule.json
-        emmy/compiler/pipeline/search/prior/weights/placement.json
-        emmy/compiler/pipeline/search/golden/records/*.json
-        emmy/compiler/pipeline/search/candidates/records/*.json
-        recipes/*/recipe.yaml
-        recipes/*/DISCOVERY.md
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-emmy
-
-      - name: Cache HuggingFace models
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/huggingface
-          key: hf-models-v1
-
-      - name: Measure CPU test durations
-        timeout-minutes: 170
-        run: make test-durations
-
-      - name: Check for updated durations
-        id: changes
-        run: |
-          if git diff --quiet -- tests/durations_cpu.json; then
-            echo "updated=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "updated=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      # A dispatch from a branch measures that branch to test the workflow; only a run on main commits.
-      - name: Commit updated durations to main
-        if: steps.changes.outputs.updated == 'true' && github.ref == 'refs/heads/main'
-        id: commit
-        uses: ./.github/actions/push-to-main
-        with:
-          app-id: ${{ secrets.EXPERIMENT_APP_ID }}
-          private-key: ${{ secrets.EXPERIMENT_APP_PRIVATE_KEY }}
-          message: "tests: refresh CPU durations"
-          paths: tests/durations_cpu.json
-
   prior:
     strategy:
       fail-fast: false
@@ -83,9 +28,8 @@ jobs:
     env:
       SPACE: ${{ matrix.space }}
       WEIGHTS: emmy/compiler/pipeline/search/prior/weights/${{ matrix.space }}.json
-      # The duration and discovery jobs may land their files on main while this job fits; any other move stops the push.
+      # The other jobs may land their files on main while this job fits; any other move stops the push.
       TOLERATED_PATHS: >-
-        tests/durations_cpu.json
         emmy/compiler/pipeline/search/golden/records/*.json
         emmy/compiler/pipeline/search/candidates/records/*.json
         recipes/*/recipe.yaml
@@ -223,7 +167,6 @@ jobs:
       CLOUDRIFT_TEAM_ID: ${{ vars.CLOUDRIFT_TEAM_ID }}
       # The other jobs may land their files on main while this one measures; any other move stops the push.
       TOLERATED_PATHS: >-
-        tests/durations_cpu.json
         emmy/compiler/pipeline/search/prior/weights/schedule.json
         emmy/compiler/pipeline/search/prior/weights/placement.json
         emmy/compiler/pipeline/search/candidates/records/*.json
@@ -366,7 +309,6 @@ jobs:
       # The other jobs may land their files on main while this job compiles; any other move stops the push, so rows
       # realized under one compiler are never dropped from under another.
       TOLERATED_PATHS: >-
-        tests/durations_cpu.json
         emmy/compiler/pipeline/search/prior/weights/schedule.json
         emmy/compiler/pipeline/search/prior/weights/placement.json
         emmy/compiler/pipeline/search/golden/records/*.json
@@ -669,7 +611,7 @@ jobs:
 
   notify:
     name: Notify Discord
-    needs: [durations, prior, gaps, goldens, fill, candidates, discover]
+    needs: [prior, gaps, goldens, fill, candidates, discover]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -678,8 +620,6 @@ jobs:
     env:
       DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_EMMY_ROBOTS_WEBHOOK_URL }}
       WORKFLOW_KIND: nightly
-      DURATIONS_RESULT: ${{ needs.durations.result }}
-      DURATIONS_UPDATED: ${{ needs.durations.outputs.updated }}
       PRIOR_RESULT: ${{ needs.prior.result }}
       SCHEDULE_PRIOR: ${{ needs.prior.outputs.schedule }}
       PLACEMENT_PRIOR: ${{ needs.prior.outputs.placement }}

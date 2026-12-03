@@ -1,4 +1,4 @@
-.PHONY: help setup setup-agent clean bench bench-force bench-kernels bench-kernels-tune test-compose test-durations test-corpus-regen lint format git-sha-guard pypi-dist \
+.PHONY: help setup setup-agent clean bench bench-force bench-kernels bench-kernels-tune test-compose test-corpus-regen lint format git-sha-guard pypi-dist \
 	serve-models serve-config serve-config-guard serve-goldens serve-warm serve-image serve-verify serve-push native-image
 
 help:
@@ -23,7 +23,6 @@ help:
 	@echo "  serve-models    - List the models with a pinned release config"
 	@echo "  native-image RECIPE=<dir> - Bake a recipe's native lane (emmy-server + pack) on the target GPU"
 	@echo "                    (docker/emmy-native)"
-	@echo "  test-durations - Re-measure tests/durations_cpu.json (the CI test-balancing baseline)"
 	@echo "  test-corpus-regen - Restamp the realization corpus after a lowering / codec change (COMPLETE=1 adds entries)"
 	@echo "  clean          - Remove virtual environment and generated files"
 	@echo "  test-compose   - Test docker-compose generation with sample config"
@@ -69,7 +68,6 @@ setup-ci:
 lint: setup
 	./venv/bin/ruff check
 	./venv/bin/ruff format --check
-	@for file in tests/durations_*.json; do ./venv/bin/python -m json.tool --sort-keys --indent 1 "$$file" | diff -u "$$file" - || exit 1; done
 
 .PHONY: test-native lint-native
 test-native:
@@ -84,7 +82,6 @@ lint-native:
 format: setup
 	./venv/bin/ruff format
 	./venv/bin/ruff check --fix
-	@for file in tests/durations_*.json; do ./venv/bin/python -m json.tool --sort-keys --indent 1 "$$file" "$$file"; done
 
 # Every compile is the deployable one; the perf tests (tests/perf, -m perf) are skipped here and run via
 # `make bench-kernels`.
@@ -100,12 +97,6 @@ test: setup
 # is a realization regression to review, not a mechanical restamp.
 test-corpus-regen: setup
 	./venv/bin/python -m tests.compiler.realization.regen $(if $(COMPLETE),--complete,)
-
-# Regenerate CPU test timings for CI's first (cache-less) run. A nightly workflow
-# commits the result to main. xdist uses all available cores for the CPU suite; GPU
-# timings remain in their separate checked-in file.
-test-durations: setup
-	EMMY_GOLDEN_FILE= ./venv/bin/pytest tests/ -q -p no:randomly -n auto --dist=loadgroup --write-durations
 
 # The name the docs reference; the stock (no tune DB) lane is the default.
 bench-kernels: bench-kernels-clean

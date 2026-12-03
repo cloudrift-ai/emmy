@@ -150,16 +150,16 @@ def _job_status(result: str, success: str) -> str:
 
 
 def _nightly_summary(environment: Mapping[str, str]) -> tuple[str, str, int, list[dict[str, Any]]]:
-    jobs = ("DURATIONS", "PRIOR", "DISCOVER", "GAPS", "FILL", "GOLDENS", "CANDIDATES")
-    results = [environment.get(f"{job}_RESULT", "") for job in jobs]
-    if "cancelled" in results:
+    jobs = ("PRIOR", "DISCOVER", "GAPS", "FILL", "GOLDENS", "CANDIDATES")
+    results = {job: environment.get(f"{job}_RESULT", "") for job in jobs}
+    if "cancelled" in results.values():
         title = "Nightly refresh cancelled"
         description = "The nightly refresh was cancelled before every job completed."
         color = CANCELLED_COLOR
-    elif all(result == "success" for result in results):
+    elif all(result == "success" for result in results.values()):
         title = "Nightly refresh completed"
         description = (
-            "CPU test durations, the priors and the recipe lifecycle were refreshed on main; "
+            "The priors and the recipe lifecycle were refreshed on main; "
             "the compiler gaps were listed, every card's goldens held, the hardware goldens filled "
             "and the candidate files pruned."
         )
@@ -169,30 +169,29 @@ def _nightly_summary(environment: Mapping[str, str]) -> tuple[str, str, int, lis
         description = "A nightly refresh job failed. Open the run for the failing step and logs."
         color = FAILURE_COLOR
 
-    durations = "Updated on main." if environment.get("DURATIONS_UPDATED") == "true" else "No change on main."
-    fields = [{"name": "CPU test durations", "value": _job_status(results[0], durations), "inline": False}]
+    fields = []
     for space in ("schedule", "placement"):
         # A leg reports its own comparison; a leg that never got there is described by the job result.
         summary = environment.get(f"{space.upper()}_PRIOR", "").strip()
-        value = summary or _job_status(results[1], "No comparison reported; open the run.")
+        value = summary or _job_status(results["PRIOR"], "No comparison reported; open the run.")
         fields.append({"name": f"{space.capitalize()} prior", "value": value[:FIELD_VALUE_LIMIT], "inline": False})
-    gaps = environment.get("COMPILER_GAPS", "").strip() if results[3] == "success" else ""
-    value = gaps or _job_status(results[3], "No listing reported; open the run.")
+    gaps = environment.get("COMPILER_GAPS", "").strip() if results["GAPS"] == "success" else ""
+    value = gaps or _job_status(results["GAPS"], "No listing reported; open the run.")
     fields.append({"name": "Compiler gaps", "value": value[:FIELD_VALUE_LIMIT], "inline": False})
     # A failed fill can still have committed what it measured, so its own summary leads the job result.
     fill = environment.get("GOLDEN_FILL", "").strip()
-    status = _job_status(results[4], "")
-    value = fill if results[4] == "success" else " ".join(part for part in (status, fill) if part)
+    status = _job_status(results["FILL"], "")
+    value = fill if results["FILL"] == "success" else " ".join(part for part in (status, fill) if part)
     fields.append({"name": "Golden fill", "value": (value or "No fill reported; open the run.")[:FIELD_VALUE_LIMIT], "inline": False})
-    fields.append({"name": "Other cards' goldens", "value": _job_status(results[5], "Held."), "inline": False})
-    realized = environment.get("CANDIDATES_REALIZED", "").strip() if results[6] == "success" else ""
-    value = realized or _job_status(results[6], "No report; open the run.")
+    fields.append({"name": "Other cards' goldens", "value": _job_status(results["GOLDENS"], "Held."), "inline": False})
+    realized = environment.get("CANDIDATES_REALIZED", "").strip() if results["CANDIDATES"] == "success" else ""
+    value = realized or _job_status(results["CANDIDATES"], "No report; open the run.")
     fields.append({"name": "Candidate files", "value": value[:FIELD_VALUE_LIMIT], "inline": False})
-    if results[2] == "success":
+    if results["DISCOVER"] == "success":
         fields.extend(_modified_model_fields(environment.get("MODIFIED_MODELS", "")))
     else:
         # An unfinished agent reports how far it got; the job result alone says only that it stopped.
-        value = _job_status(results[2], "")
+        value = _job_status(results["DISCOVER"], "")
         if partial := environment.get("DISCOVER_PARTIAL", "").strip():
             value = f"{value} {partial}"
         fields.append({"name": "Modified models", "value": value[:FIELD_VALUE_LIMIT], "inline": False})

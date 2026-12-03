@@ -8,7 +8,7 @@ All tests use **pytest** with **pytest-asyncio** (`asyncio_mode = "auto"` in `py
 
 `tests/` mirrors the `emmy/` source tree: a test directory exists because a source package does, and a test
 module is named for the source module it covers. To find the tests for `emmy/<a>/<b>.py`, look in
-`tests/<a>/test_<b>.py`. Three files sit at the root: `conftest.py` — shared fixtures plus the CUDA / LPT xdist routing
+`tests/<a>/test_<b>.py`. Three files sit at the root: `conftest.py` — shared fixtures plus the CUDA xdist routing
 hook (see **Running**) — `test_emmy.py`, which mirrors `emmy/emmy.py`, the CLI entrypoint that belongs to no package,
 and `test_logging_setup.py`, which covers the process-wide CLI and serving-plugin logging boundary.
 
@@ -227,12 +227,16 @@ serial chains via dynamic `xdist_group` markers — `cuda` for in-process device
 the attention-chain accuracy thresholds deterministic) and `cuda-cli` for `run_cli` subprocess tests (each owns a
 fresh CUDA context; bounding their concurrency prevents GPU OOM from ~30 simultaneous subprocesses). CUDA items
 are detected via the `requires_cuda` skipif reason, a `[cuda...]` callspec id, or an explicit
-`xdist_group("cuda")` pytestmark (the `tests/serving/**/*_gpu.py` convention — honoring it matters because the LPT
-bucketing would otherwise add a function-level group that shadows the module-level mark). The hook is
+`xdist_group("cuda")` pytestmark (the `tests/serving/**/*_gpu.py` convention). The hook is
 `tryfirst` because xdist's worker-side hook bakes group names into nodeids before plain conftest hooks run —
-without it the markers land too late and CUDA tests silently scatter across workers. Non-CUDA tests are
-LPT-bucketed across the remaining workers by cost, so the makespan approaches the load of the heaviest bucket
-rather than whatever an arbitrary split produced.
+without it the markers land too late and CUDA tests silently scatter across workers. The hook puts the two chains
+first, so xdist starts them at once. Every other test is its own unit, which xdist hands to whichever worker is free.
+
+Nothing balances the workers by test cost. xdist's own dispatch already ends within a minute or so of an even split:
+on the CI runner the tests took 31.1 minutes on eight workers, where an even split is 30.0 and the longest chain of
+the prior reproduction gate is 29.8 on its own (2026-12-03). A test carries one group: pytest-xdist joins the group
+names on a test into a single name, so a hook that added a group per worker would take every test out of the group
+its module gave it.
 
 The groups do more than route CUDA work: the prior reproduction gate's groups bound how many workers build a
 hardware golden's pools at once, which is what keeps the suite inside a CI runner's memory. pytest-xdist carries a
@@ -257,24 +261,6 @@ bench worker already relies on in `_bench_worker._context_dirty`) and stops the 
 deferred deliberately, because dying mid-test leaves the controller re-queueing the poisoning test onto a fresh worker
 and poisoning that one too. Under xdist the controller respawns the worker on a clean context and reschedules only
 what it had not reached, so the run still finishes and reports exactly one failure, named.
-
-Those costs come from `tests/durations_cpu.json` and `tests/durations_gpu.json` — checked-in nodeid → seconds maps —
-with the box's own pytest cache overlaid on top. The files exist because CI starts every job with an empty cache:
-without a baseline the bucketing never fired there and the long poles landed wherever chance put them. They record
-only tests at or above 5 s, the few hundred that set the makespan; anything unlisted is noise to the bucketing and is
-assumed to cost 0.05 s. The **Nightly refresh** workflow runs `make test-durations` on the CPU runner, which measures
-on the machine the balance is for, replaces the CPU file with that run's timings, and commits a change directly to
-`main`. GPU rows remain in their own file. The refresh uses all available cores with xdist loadgroup. Point it at
-the whole suite, never a subset.
-
-A recorded CPU timing holds through any measurement within 50% of its value, even one under 5 s, so a test near the
-floor does not flip in and out of the file night after night. Outside that band the measurement replaces it, and a
-row enters only at 5 s or more. Rows for tests no longer measured are removed.
-
-Keep the JSON entries alphabetized by full node ID, one entry per line. `make format` restores this order without
-changing timings; `make lint` checks it. The duration writer uses the same format.
-
-Missing baseline rows do not fail the suite; the nightly run updates CPU rows.
 
 The `perf` marker gates **suite-wide**, not just `tests/perf/`: the root `tests/conftest.py` hook skips every
 perf-marked item unless `-m perf` was passed, and since the root conftest loads for any `tests/` collection the gate

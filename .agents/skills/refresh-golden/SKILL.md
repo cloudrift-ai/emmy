@@ -202,9 +202,8 @@ When the restamp leaves nothing, or drops the kernels a deploy needs (a serving 
   targets, the pieces only it reaches, their decisions and their rows. Trace the program as it is written today and
   add it as an unmeasured seed, the way a promotion adds one, then record it on the card. Give the candidate file its
   golden's tables again (`emmy candidates build GOLDEN`).
-- **No longer relevant** (an experiment's card, a retired quantization) — `git rm` the file and its nodes' entries in
-  `tests/durations.json`, and say in the PR what evidence went with it. That call is the author's; propose it, do not
-  make it.
+- **No longer relevant** (an experiment's card, a retired quantization) — `git rm` the file, and say in the PR what
+  evidence went with it. That call is the author's; propose it, do not make it.
 
 ### 5. Close the file
 

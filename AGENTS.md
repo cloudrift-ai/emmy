@@ -287,10 +287,8 @@ Quick test models / scripts (for local iteration):
   `make bench-kernels` and the golden workflows run)
 - `make test-corpus-regen` — restamp the realization corpus's derived half after a lowering or schedule-codec
   change (`make test` detects the staleness on any machine; this applies the fix)
-- `make test-durations` — re-measure `tests/durations_cpu.json`, the checked-in CPU test timings the suite balances its
-  xdist workers on; the **Nightly refresh** workflow commits updates directly to `main`
-- `make lint` — run `ruff check`, `ruff format --check`, and check test-duration formatting
-- `make format` — auto-format code, fix lint violations, and sort test durations without re-measuring
+- `make lint` — run `ruff check` and `ruff format --check`
+- `make format` — auto-format code and fix lint violations
 - `make bench` — run benchmarks (`emmy bench recipes/*`)
 - `make bench-kernels` — run per-kernel perf comparison vs PyTorch (`tests/perf/`, requires CUDA)
 - `make wheel` — build the wheel into `dist/` (stages the bundled recipes first; see the Release section of
@@ -415,23 +413,19 @@ Then run the gates, in this order, after every edit above is in:
     test-corpus-regen` applies the fix; if a repository golden stops being the fresh lowering, `emmy golden restamp`
     applies that one (the `refresh-golden` skill). If golden rows go red, name the change that did it in the PR body —
     do **not** re-record them to make it green, which enshrines the regression as the new reference.
-24. **Let the nightly workflow refresh CPU test durations.** Missing duration rows do not fail `make test`.
-    The nightly run re-measures the whole CPU suite and commits `tests/durations_cpu.json` directly to `main` when it
-    changes. It records tests of 5 s or more; a recorded entry holds while new measurements stay within 50% of it.
-    GPU timings stay in `tests/durations_gpu.json` and are not rewritten on the CPU runner.
-25. **Run the linter**: `make lint` — if it fails, run `make format` and re-check
-26. **Write the PR body** in an untracked temporary file outside the repository, using
+24. **Run the linter**: `make lint` — if it fails, run `make format` and re-check
+25. **Write the PR body** in an untracked temporary file outside the repository, using
     `.github/PULL_REQUEST_TEMPLATE.md` as a guide. Never replace the tracked template with a PR's content. The title
     is a functional description readable with no context. The abstract is one short plain-English paragraph — no
     bullets, no code references. One optional artifact may follow it — a small table, a diagram, a few lines of
     output — when it carries the claim better than the paragraph. Then a horizontal rule, then everything else —
     decisions, measurements, what broke, what got slower, what was removed — under headings that fit the story.
     `Abstract` is the only fixed heading.
-27. **Revise the PR body at least twice before posting.** Write it, then reread it as a reviewer with no
+26. **Revise the PR body at least twice before posting.** Write it, then reread it as a reviewer with no
     context, check it against the template and against the design philosophy below, cut, and repeat. A first
     draft is always too long: it lists what was done instead of saying what the change is, and it keeps
     sentences that no reviewer would miss. Stop when nothing else can come out without losing the point.
-28. **Mark the PR ready for review.** This is the last step. A draft PR that has not been through finalization
+27. **Mark the PR ready for review.** This is the last step. A draft PR that has not been through finalization
     is not ready, whatever else is green.
 
 # Behavioral Guidelines:
