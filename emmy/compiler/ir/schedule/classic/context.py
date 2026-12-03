@@ -218,13 +218,18 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
         ):
             self._refuse("complete schedule disagrees with the existing classic prefix")
         self._require_complete_shape(pick)
+        assert pick.kernel is not None
+        return self.composed(pick)._finish(Schedule(pick.kernel, {}, {}))
+
+    def composed(self, pick: ClassicSchedule) -> ClassicScheduleContext:
+        """The empty prefix with every node choice of ``pick`` and its edges composed, the kernel position next."""
         context = self._restart()
-        assert context.order is not None and pick.kernel is not None
+        assert context.order is not None
         for site in context.order:
             context = context._extend_local(
                 Schedule(None, {site: pick.nodes[site]}, {edge: pick.edges[edge] for edge in context.incident_edges(site)})
             )
-        return context._finish(Schedule(pick.kernel, {}, {}))
+        return context
 
     def _restart(self) -> ClassicScheduleContext:
         """Return the empty prefix carrying this context's unchanged ``c + p + t``."""
@@ -455,3 +460,8 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
     @property
     def work(self) -> Work | None:
         return self._relation.work
+
+    @property
+    def raster_eligible(self) -> bool:
+        """Whether a decided node tiles a contraction, the one choice a grouped ``RASTER`` reorders."""
+        return self._raster_eligible

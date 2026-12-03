@@ -470,13 +470,13 @@ def test_sm70_ring_splits_the_blocking_copy_across_the_drain(monkeypatch) -> Non
     _assert_volta_only(kernel)
 
 
-def test_sm70_depth_two_single_chunk_keeps_the_blocking_copy_before_the_drain(monkeypatch) -> None:
-    """A requested ring that holds only one K chunk is the depth-one blocking copy.
+def test_sm70_single_chunk_ring_is_the_depth_one_blocking_copy(monkeypatch) -> None:
+    """A ring over a stream of one K chunk holds that chunk alone whatever its depth: the depth-one blocking copy.
 
     Splitting that lone copy leaves no resident chunk to overlap: issue-before-drain followed by
-    deposit-after-drain makes the first drain read uninitialized shared memory. The depth-two row
-    must therefore lower exactly like its correct depth-one control while retaining its authored
-    schedule spelling.
+    deposit-after-drain makes the first drain read uninitialized shared memory. The depth-two row built
+    exactly the depth-one kernel, so the offer spells that kernel once, at depth one, and refuses the
+    depth-two pin.
     """
     monkeypatch.setenv("EMMY_TILE", f"{VOLTA}/f2x2/k8")
     monkeypatch.setenv("EMMY_WORK", "w2x2")
@@ -484,12 +484,11 @@ def test_sm70_depth_two_single_chunk_keeps_the_blocking_copy_before_the_drain(mo
     ctx = Context(compute_capability=(7, 0))
 
     monkeypatch.setenv("EMMY_STAGE", "d1/smem")
-    depth_one, _, _ = _source(_graph(m=64, n=64, k=32), ctx)
+    _, knobs, _ = _source(_graph(m=64, n=64, k=32), ctx)
+    assert family_value(knobs, "STAGE") == "d1/smem"
     monkeypatch.setenv("EMMY_STAGE", "d2/smem")
-    depth_two, knobs, _ = _source(_graph(m=64, n=64, k=32), ctx)
-
-    assert family_value(knobs, "STAGE") == "d2/smem"
-    assert text(depth_two) == text(depth_one)
+    with pytest.raises(ValueError, match="does not resolve"):
+        _source(_graph(m=64, n=64, k=32), ctx)
 
 
 def test_sm70_shallow_k_tile_keeps_store_addresses_near_the_deposit(monkeypatch) -> None:

@@ -412,8 +412,8 @@ def test_kernel_row_selector_disambiguates_only_with_explicit_pins(tmp_path, mon
         assert selection.rows == [other]
         assert selected_decisions(args, selection) == {"PLACE": "fuse", **other.knobs}
     # Boolean and integer storage spellings must compare through the knob codec.
-    selection = replace(selection, rows=[replace(other, knobs={"VECTORIZE_LOADS": False, "LOOPIFY": 0})])
-    with pinned_knobs({"VECTORIZE_LOADS": "off", "LOOPIFY": "0"}):
+    selection = replace(selection, rows=[replace(other, knobs={"VECTORIZE_LOADS": False, "UNROLL": 0})])
+    with pinned_knobs({"VECTORIZE_LOADS": "off", "UNROLL": "0"}):
         assert selected_decisions(args, selection)["VECTORIZE_LOADS"] is False
 
 
@@ -2105,9 +2105,9 @@ def test_ab_rows_compile_under_the_pinned_route(monkeypatch):
 @pytest.mark.parametrize(
     ("proposed", "realized"),
     [
-        ({}, {"LOOPIFY": "0"}),
-        ({"LOOPIFY": "0x0"}, {"LOOPIFY": "0"}),
-        ({"LOOPIFY": "0x4"}, {"LOOPIFY": 4}),
+        ({}, {"VECTORIZE_STORES": False}),
+        ({"UNROLL": "0x0"}, {"UNROLL": "0"}),
+        ({"UNROLL": "0x4"}, {"UNROLL": 4}),
         ({"VECTORIZE_LOADS": "off"}, {"VECTORIZE_LOADS": False}),
     ],
 )
@@ -2130,7 +2130,7 @@ def test_record_replaces_a_proposal_with_explicit_off_defaults(proposed, realize
     assert merged.measurements == recorded.measurements and merged.knobs == recorded.knobs
 
 
-@pytest.mark.parametrize("decision", [{"LOOPIFY": "4"}, {"STAGE": "d1/smem"}, {"VECTORIZE_LOADS": True}])
+@pytest.mark.parametrize("decision", [{"UNROLL": "4"}, {"STAGE": "d1/smem"}, {"VECTORIZE_LOADS": True}])
 def test_record_does_not_conflate_later_decisions(decision):
     proposal = Row(name="proposed", kernel=0, knobs={"WORK": "t256"})
     document = GoldenFile(compute_cap=(8, 9), rows=[proposal])

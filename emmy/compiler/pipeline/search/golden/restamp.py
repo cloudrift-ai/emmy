@@ -39,18 +39,21 @@ from pathlib import Path
 from emmy.compiler import pipeline
 from emmy.compiler.context import Context
 from emmy.compiler.graph import Graph
+from emmy.compiler.ir.pure.fold import Fold
+from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.fork import leaf_knobs
 from emmy.compiler.pipeline.knob import family_of
+from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._cut import joined_halves
 from emmy.compiler.pipeline.passes.tile._fromloop import scheduled_form
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
-from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json
+from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, row_text
 from emmy.compiler.pipeline.search.inventory import KernelInventory
 from emmy.compiler.pipeline.search.pins import composed_routes, seam_aliases, spelled_arm, unpinned_decisions
 from emmy.compiler.specialize import specialize_program
@@ -240,6 +243,8 @@ class Report:
     dropped_rows: list[str] = field(default_factory=list)
     respelled_rows: list[str] = field(default_factory=list)
     dropped_keys: list[str] = field(default_factory=list)
+    #: The row keys no knob declares, which a restamp drops: they decide nothing.
+    retired_keys: list[str] = field(default_factory=list)
     #: For each row of the restamped file, the position of the row of the file it was restamped from.
     sources: list[int] = field(default_factory=list)
     #: Every surviving kernel's ref in the file restamped from, to the ref it is stored under.
@@ -260,6 +265,7 @@ class Report:
                 self.dropped_rows,
                 self.respelled_rows,
                 self.dropped_keys,
+                self.retired_keys,
             )
         )
 
@@ -279,6 +285,8 @@ class Report:
         out.extend(f"dropped row {reason}" for reason in self.dropped_rows)
         out.extend(f"re-spelled row {change}" for change in self.respelled_rows)
         out.extend(f"dropped key {reason}" for reason in self.dropped_keys)
+        if self.retired_keys:
+            out.append(f"dropped {len(self.retired_keys)} keys no knob declares, first {self.retired_keys[0]}")
         return out
 
 
@@ -466,7 +474,27 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             return None
         return frozenset(classic_keys(scheduled_form(tile, tile.name)))
 
+    codecs: dict[int, ClassicScheduleCodec | None] = {}
+
+    def canonical(ref: int, knobs: dict) -> dict:
+        """``knobs`` with its classic schedule spelled as the offer spells the kernel it builds on ``ref``
+        (:meth:`ClassicScheduleCodec.canonical`); unchanged where a complete row does not decode (``golden realize``
+        names such a row)."""
+        if ref not in codecs:
+            tile = tiles.get(_identity(next(kernel for kernel in kernels if kernel.ref == ref)) or "")
+            scheduled = None if tile is None else scheduled_form(tile, tile.name)
+            codecs[ref] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if isinstance(getattr(scheduled, "op", None), Fold) else None
+        codec = codecs[ref]
+        if codec is None:
+            return knobs
+        try:
+            spelled = codec.canonical({key: str(knobs[key]) for key in codec.keys() if key in knobs})
+        except ValueError:
+            return knobs
+        return {key: spelled.get(key, value) for key, value in knobs.items()}
+
     rows: list[Row] = []
+    respelled: set[int] = set()  # the rows whose schedule this restamp spells anew, by position in ``rows``
     report.stored_as = stored_as
     for source, row in enumerate(document.rows):
         if row.kernel not in stored_as:
@@ -481,6 +509,17 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
             report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
             fresh_row = replace(fresh_row, knobs={moved[key]: value for key, value in row.knobs.items() if key not in dropped})
+            # A key no knob declares decides nothing, and a value the kernel builder does not read is spelled as the
+            # offer spells the kernel it builds: both keep the measurement, since the kernel is the one measured.
+            retired = [key for key in fresh_row.knobs if knob_of(family_of(key)) is None]
+            report.retired_keys.extend(f"{row.name} {key}" for key in retired)
+            spelled = canonical(fresh_row.kernel, {key: value for key, value in fresh_row.knobs.items() if key not in retired})
+            report.respelled_rows.extend(
+                f"{row.name} {key}={fresh_row.knobs[key]!r} -> {value!r}" for key, value in spelled.items() if value != fresh_row.knobs[key]
+            )
+            if retired or spelled != fresh_row.knobs:
+                respelled.add(len(rows))
+            fresh_row = replace(fresh_row, knobs=spelled)
         if row.measurements is not None and (stale(row.kernel) is not None or changed):
             fresh_row = replace(fresh_row, measurements=None)
             report.demoted.append(row.name)
@@ -497,12 +536,32 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             latencies[card] = replace(latency, kernels=tuple(dict.fromkeys(stored_as[ref] for ref in latency.kernels)))
         rows.append(replace(fresh_row, latency=latencies or None))
         report.sources.append(source)
+    rows, report.sources = _standing(rows, respelled, report)
     out = replace(document, kernels=kernels, routing=kept, rows=rows)
     return out, report
 
 
+def _standing(rows: list[Row], respelled: set[int], report: Report) -> tuple[list[Row], list[int]]:
+    """``rows`` with one row per measurement key — kernel, regime, sizes and schedule — wherever a row the restamp
+    ``respelled`` lands on the key of another, and the sources of the rows kept. Such rows are two measurements of
+    one kernel; the one kept is the one an import of the file leaves standing (``SearchDB.record_perf_row``: the row
+    written last wins, and a proposal is no measurement), and the other is named in ``report.dropped_rows``. Rows the
+    file already stored on one key stay as they are."""
+    keys = [None if row.knobs is None else (row.kernel, knobs_json(row.pins), knobs_json(row.bindings), row_text(row.knobs)) for row in rows]
+    collapsed = {keys[index] for index in respelled}
+    standing: dict[tuple, int] = {}
+    for index, (row, key) in enumerate(zip(rows, keys, strict=True)):
+        if key in collapsed and (key not in standing or row.measurements is not None or rows[standing[key]].measurements is None):
+            standing[key] = index
+    kept = [index for index, key in enumerate(keys) if key not in collapsed or standing[key] == index]
+    report.dropped_rows.extend(
+        f"{rows[index].name}: the schedule of {rows[standing[keys[index]]].name}" for index in range(len(rows)) if index not in kept
+    )
+    return [rows[index] for index in kept], [report.sources[index] for index in kept]
+
+
 def carried(
-    path: Path, document: GoldenFile, fresh: GoldenFile, report, baseline: Path, *, jobs: int | None = None
+    path: Path, document: GoldenFile, fresh: GoldenFile, report, baseline: Path, *, jobs: int | None = None, ptx: Path | None = None
 ) -> tuple[GoldenFile, list[str]]:
     """``fresh``, the restamp of ``document`` already written to ``path``, with every time decided by the code: a row
     whose kernel compiles under the row's schedule to the PTX ``baseline`` holds for it keeps the measurement
@@ -510,12 +569,14 @@ def carried(
     realizes, loses it. A row the baseline holds no PTX for stays as the restamp left it. A whole-target latency is
     kept when every kernel it timed still stands and every measured row of those kernels kept its code; a kernel of
     it with no such row decides by the restamp's own rule (re-keyed or not). The second value names each row whose
-    code changed. The report is the restamp's: it says which row of ``document`` each row came from."""
+    code changed. The report is the restamp's: it says which row of ``document`` each row came from. With ``ptx``, the
+    code each row compiled to stays under that directory (``realize``'s layout) instead of a scratch one."""
     import tempfile  # noqa: PLC0415
 
     from emmy.compiler.pipeline.search.golden.realize import _DOCUMENTS, ptx_path, realize  # noqa: PLC0415
 
-    with tempfile.TemporaryDirectory() as scratch:
+    with tempfile.TemporaryDirectory() as temporary:
+        scratch = ptx or temporary
         realize([path], jobs=jobs, ptx=Path(scratch))
         _DOCUMENTS.pop(str(path), None)
         verdict: dict[int, bool] = {}  # a fresh row's index -> whether its code is the baseline's

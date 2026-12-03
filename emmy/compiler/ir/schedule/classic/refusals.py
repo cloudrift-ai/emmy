@@ -17,6 +17,7 @@ from emmy.compiler.ir.address import gmem_axis_step, split_addressable
 from emmy.compiler.ir.atom import ATOM_REGISTRY, AtomKind, atoms_for, wide_accumulate
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule.catalog import (
+    STAGE_DEPTHS,
     WARP_LANES,
     coop_reduce_moves,
     scalar_tile_moves,
@@ -1032,6 +1033,30 @@ def chunk_score_tile(score: Tile) -> Tile:
     therefore the score's own cell at f32 with no K chunk: an accumulator or a K chunk spelled otherwise builds the
     same kernel."""
     return replace(score, atom=wide_accumulate(score.atom), bk=score.bk if score.atom.is_wgmma else 1)
+
+
+def shallowest_stage(stage: Stage, resolved: ResolvedStage, k_axis, chunked: bool, resolve) -> Stage:
+    """The shallowest ring of ``stage``'s transport the kernel builder builds as it builds ``stage``, resolved as
+    ``resolved`` (``resolve`` resolves another depth at the same site). The staged K loop keeps ``min(depth, chunks)``
+    slots of a static stream, one where the stream has fewer than two chunks, so a deeper ring is read nowhere —
+    unless it changes the slab the resolver sizes (the scalar tier honors a depth by narrowing its chunk), or, on the
+    chunk tier, whether the ring is a single slot, which decides how its operands group."""
+    if stage.is_direct or not k_axis.extent.is_static or k_axis.extent.as_static() // resolved.bk_elems >= stage.depth:
+        return stage  # a shallower ring over the same slab keeps fewer slots
+
+    def built(depth: int, bk_elems: int) -> tuple:
+        chunks = k_axis.extent.as_static() // bk_elems
+        return min(depth, chunks) if chunks >= 2 else 1, bk_elems, chunked and depth == 1
+
+    key = built(stage.depth, resolved.bk_elems)
+    for depth in STAGE_DEPTHS:
+        if depth >= stage.depth:
+            break
+        candidate = replace(stage, depth=depth)
+        found = resolve(candidate)
+        if found is not None and found.choice == candidate and built(depth, found.bk_elems) == key:
+            return candidate
+    return stage
 
 
 def _seam_layout(atom) -> str:

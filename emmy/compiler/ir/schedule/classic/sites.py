@@ -61,6 +61,7 @@ from .refusals import (
     _wgmma_slab_refusal,
     fill_stage_moves,
     fill_tma_moves,
+    shallowest_stage,
 )
 from .schedule import (
     ClassicSchedule,
@@ -199,10 +200,19 @@ def local_support(
     ):
         return None  # the fill tier's own transports, direct included, are the only ones a fill choice takes
 
-    def resolve(stage: Stage) -> ResolvedStage | None:
-        return _resolve_stage(tile_op, target, fold, node.tile, geometry, stage, tile_op.contractions[site])
+    return _contraction_support(tile_op, site, node, edges, geometry, stage_resolver(tile_op, target, site, node, geometry))
 
-    return _contraction_support(tile_op, site, node, edges, geometry, resolve)
+
+def stage_resolver(tile_op, target, site: NodeId, node: NodeSchedule, geometry=None) -> Callable[[Stage], ResolvedStage | None]:
+    """How a transport resolves at one contraction site under one node choice on ``target``: the resolver a support's
+    staging and its depth rule (:func:`~.refusals.shallowest_stage`) read."""
+    fold = tile_op.sites[site].node
+    placed = tile_op.grid_sched.placed(fold, node.tile) if geometry is None else geometry
+
+    def resolve(stage: Stage) -> ResolvedStage | None:
+        return _resolve_stage(tile_op, target, fold, node.tile, placed, stage, tile_op.contractions[site])
+
+    return resolve
 
 
 def stored_support(tile_op, site: NodeId, node: NodeSchedule, edges: Mapping[EdgeSite, EdgeSchedule]) -> _LocalSupport | None:
@@ -255,6 +265,8 @@ def _contraction_support(tile_op, site: NodeId, node: NodeSchedule, edges, geome
         resolved_stage = resolve(stage)
         if resolved_stage is None or resolved_stage.choice != stage:
             return None
+        if shallowest_stage(stage, resolved_stage, facts.k_axis, fold.chunked(), resolve) != stage:
+            return None
     if isinstance(geometry, PlacedTile) and _paired_budget_refusal(fold, facts.producer, geometry, resolved_stage) is not None:
         return None
     return _LocalSupport(
@@ -271,13 +283,21 @@ def _contraction_support(tile_op, site: NodeId, node: NodeSchedule, edges, geome
             if isinstance(geometry, PlacedTile)
             else ()
         ),
-        raster_eligible=node.tile.is_tiled and view.as_contraction() is not None,
+        raster_eligible=node.tile.is_tiled and view.as_contraction() is not None and _reorders(geometry),
         # A producer band splits the staged K-loop's phases across warp bands, which only the
         # contraction tier's skeleton drives; the chunk tier runs every warp through one uniform
         # ring, where an aux band decoding onto warp 0 would re-issue its elected TMA arrive.
         # TMA copies beside a compute fill (a packed weight's scales, a computed activation)
         # run as two groups of one uniform loop, which has no band split either.
         producer_eligible=not fold.chunked() and not (stage.transport == "smem-tma" and _needs_fill(tile_op, fold, node.tile)),
+    )
+
+
+def _reorders(geometry) -> bool:
+    """Whether a grouped ``RASTER`` reorders the CTAs of a tile placed as ``geometry``: the tile spans more than one block
+    along each output side. With one block along either, the grouped block decode simplifies to the flat one."""
+    return isinstance(geometry, PlacedTile) and all(
+        not side.axis.extent.is_static or side.axis.extent.as_static() > side.tile for side in geometry.mn
     )
 
 

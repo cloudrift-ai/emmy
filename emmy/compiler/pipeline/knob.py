@@ -86,12 +86,11 @@ class Knob:
     # means the knob is always stamped by its pass and is never auto-filled.
     off: Any = _UNSET
     # An **unfeatured** knob: it must never enter the online-prior feature vector
-    # (``knob_features`` skips it). Two families qualify: a name that decides nothing about the compiled
-    # kernel (the retired ``LOOPIFY``, which stored rows still carry), and a *meta / umbrella* pin that
-    # gates which forks are OFFERED without being a kernel property itself (``FAST_MATH`` — the realized
-    # fork is already fully identified by the knobs it enables, e.g. the ``TILE`` codec's atom token).
-    # Either way the value cannot disambiguate kernels, and letting it perturb the features would split
-    # one perf class into spurious variants.
+    # (``knob_features`` skips it). A *meta / umbrella* pin qualifies: it gates which forks are OFFERED
+    # without being a kernel property itself (``FAST_MATH`` — the realized fork is already fully
+    # identified by the knobs it enables, e.g. the ``TILE`` codec's atom token). Its value cannot
+    # disambiguate kernels, and letting it perturb the features would split one perf class into
+    # spurious variants.
     unfeatured: bool = False
 
     def __post_init__(self) -> None:

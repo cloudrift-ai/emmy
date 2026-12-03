@@ -18,14 +18,14 @@ from emmy.compiler.ir.kernel.ir import MmaSyncPtx, WgmmaMma
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.schedule import Stage
 from emmy.compiler.ir.schedule.base import clear_pin_refusals, pin_refusal
-from emmy.compiler.ir.schedule.classic import ClassicProblem, EdgeSchedule
+from emmy.compiler.ir.schedule.classic import ClassicProblem, ClassicScheduleCodec, ClassicScheduleContext, EdgeSchedule
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection
 from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
-from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, scheduled_form
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from emmy.compiler.pipeline.search.pool import PoolSample
 from emmy.compiler.pipeline.search.ranking import enumerate_graph
@@ -71,6 +71,16 @@ def _norm_over_matmul() -> Graph:
     graph.add_node(ElementwiseOp("add"), ["mm", "r"], Tensor("h", (128, 256), F16), node_id="h")
     graph.add_node(RmsNormOp(eps=1e-6), ["h", "w"], Tensor("out", (128, 256), F16), node_id="out")
     graph.inputs, graph.outputs = ["a", "b", "r"], ["h", "out"]
+    return graph
+
+
+def _rms_norm() -> Graph:
+    """RMSNorm alone: one fused kernel whose statistic is its root, the output stored over a sweep of its columns."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (128, 256), F16), node_id="x")
+    graph.add_node(ConstantOp(name="w"), [], Tensor("w", (256,), F16), node_id="w")
+    graph.add_node(RmsNormOp(eps=1e-6), ["x", "w"], Tensor("out", (128, 256), F16), node_id="out")
+    graph.inputs, graph.outputs = ["x"], ["out"]
     return graph
 
 
@@ -205,6 +215,33 @@ def test_a_chunk_score_is_spelled_as_the_tier_builds_it(value) -> None:
     with pinned_knobs({**carrier, score: value}):
         assert not enumerate_graph(_attention(), ctx).rows
     assert pin_refusal(score, value) == f"the chunk tier builds this score as {_PAIRED[score]}"
+
+
+_STATISTIC = "map.1/map.1/reduce.1/inner"  # the product the norm's statistic recomputes in ``_norm_over_matmul``
+
+
+@pytest.mark.parametrize(
+    ("graph", "pins", "spelled"),
+    [
+        (_rms_norm, {"REDUCE": "r2"}, {"WORK": "t32"}),
+        (_norm_over_matmul, {"TILE@map.2/inner": ""}, {f"TILE@{_STATISTIC}": "f4x8", f"STAGE@{_STATISTIC}": "d2/smem-async"}),
+        (_attention, _PAIRED, {"TILE@map.1/twist.1/inner": "mma_m16n8k16_f16_f16/f1x2/k4"}),
+    ],
+    ids=["sweep-width", "nested-tile", "chunk-score"],
+)
+def test_the_codec_respells_a_value_the_builder_does_not_read(graph, pins, spelled) -> None:
+    """A row spelled before the offer stopped offering such a value reads back as the row the offer spells for the
+    kernel it builds — the rewrite ``golden restamp`` gives every stored row, keeping its measurement."""
+    ctx = Context.from_target((8, 9))
+    with pinned_knobs({"PLACE": "fuse"}):  # the kernel the schedule pass is handed: after the cut pass twists a carrier
+        cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph(), ctx=ctx)
+    (tile,) = (node.op for node in cut.nodes.values() if isinstance(node.op, TileOp))
+    with pinned_knobs(pins):
+        leaf = next(iter_leaves(classic_forks(tile, tile.knobs, ctx))).knobs
+    codec = ClassicScheduleCodec(ClassicScheduleContext(scheduled_form(tile, tile.name), ctx))
+    row = {key: leaf[key] for key in codec.keys()}
+    assert {key: row[key] for key in spelled} != spelled
+    assert codec.canonical({**row, **spelled}) == row
 
 
 def test_binder_refuses_a_nested_tile_that_reaches_it(monkeypatch) -> None:
