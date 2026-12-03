@@ -237,6 +237,36 @@ def test_sibling_q_and_kv_regions_total_lift_with_separate_outputs() -> None:
     assert {frozenset((Dim(3), Dim(4))), frozenset((Dim(3), Dim(2)))} <= seam_scopes
 
 
+def test_which_output_takes_which_value_adds_no_layer_to_the_tree() -> None:
+    """Which output takes which value is the stores' to say, not the tree's: two accumulators of one reduce stored
+    in either order are the same twin term at the root, so a kernel offers the same sites however a cut numbered
+    its outputs. A root that only reordered them gave one body two trees."""
+
+    def twin(first: str, second: str):
+        body = parse_body(
+            f"""
+            for m in 0..3:
+                for n in 0..4:
+                    for k in 0..5:
+                        xv = load x[m, k]
+                        av = load a[n, k]
+                        bv = load b[n, k]
+                        pa = multiply(xv, av)
+                        pb = multiply(xv, bv)
+                        acc_a <- add(acc_a, pa) over k
+                        acc_b <- add(acc_b, pb) over k
+                    out_0[m, n] = {first}
+                    out_1[m, n] = {second}
+            """
+        )
+        return lift_loop_op(LoopOp(body=body), body=body)
+
+    straight, crossed = twin("acc_a", "acc_b"), twin("acc_b", "acc_a")
+    assert [spec.write.values for spec in crossed.output_specs] == [("acc_b",), ("acc_a",)]
+    assert crossed.op.axis is not None, "the twin reduce is the root, under no reordering map"
+    assert crossed.op == straight.op
+
+
 def test_an_output_sweeps_epilogue_lifts_to_a_term_declaring_the_sweep_axis() -> None:
     """The per-cell projection under an output loop is a zero-axis term of the level, evaluated
     over the sweep coordinate it declares and reading the reduce as an operand; the root wrapper

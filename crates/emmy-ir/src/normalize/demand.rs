@@ -1,0 +1,387 @@
+//! The demand step: a value is simplified under the conditions it is read under.
+//!
+//! A select reads its first branch's value only where that branch's predicate holds, and what the value is computed
+//! from is read only there too. So a predicate that holds wherever a value is read is true inside the value: an
+//! index a scatter's lowering guards by the branch it feeds (`p ? i : 0`, so a read no branch takes stays inside its
+//! buffer) is `i`, and a select nested in a branch tests only what the branch does not already say.
+//!
+//! A pure value takes the simpler spelling at once: where nothing reads it, what it holds is nobody's. A load reads
+//! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer.
+//! That is known of a carried state and of the buffer that seeds it, whose shape is the loops over the state's
+//! cells; of another buffer a body knows no shape, and its guards stay.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::{inner_ctx, with_bodies};
+use crate::body::Body;
+use crate::elementwise::Operation;
+use crate::expr::{ExprClass, Expression, LitType, Num, SimplifyCtx};
+use crate::field::NumOr;
+use crate::statement::*;
+use crate::{Name, Result};
+
+/// The predicates that hold wherever something is read, each a conjunct.
+type Facts = Vec<Expression>;
+
+/// Per buffer whose shape the body states, the extent of each index position, where it is static.
+type Extents = HashMap<Name, Vec<Option<i64>>>;
+
+/// `body` with every value simplified under the predicates it is read under.
+pub fn simplify_under_demand(body: &Body) -> Result<Body> {
+    let mut extents = Extents::new();
+    cell_extents(body, &mut Vec::new(), &mut extents);
+    scope(body, &Facts::new(), &SimplifyCtx::empty(), &extents)
+}
+
+/// The shape of every carried state of `body` and of the buffer that seeds it: the loops over the state's cells.
+fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Extents) {
+    for stmt in body.stmts() {
+        match &**stmt {
+            Statement::Loop(l) => {
+                axes.push((l.axis.name, l.axis.extent.as_static()));
+                cell_extents(&l.body, axes, out);
+                axes.pop();
+            }
+            Statement::Carry(carry) => {
+                let cells: Vec<Option<i64>> = carry
+                    .index
+                    .iter()
+                    .skip(1)
+                    .map(|cell| match cell.as_var() {
+                        Some(name) => axes
+                            .iter()
+                            .rev()
+                            .find(|(axis, _)| axis == name)
+                            .and_then(|(_, extent)| *extent),
+                        None => (cell.int_literal() == Some(0)).then_some(1),
+                    })
+                    .collect();
+                if let NumOr::Value(seed) = &carry.seed {
+                    out.insert(*seed, cells.clone());
+                }
+                // A state's first coordinate is the step, which is no cell.
+                out.insert(carry.name, std::iter::once(None).chain(cells).collect());
+            }
+            _ => {
+                for child in stmt.nested() {
+                    cell_extents(&child, axes, out);
+                }
+            }
+        }
+    }
+}
+
+fn truth() -> Expression {
+    Expression::literal(Num::Bool(true), LitType::Bool)
+}
+
+fn with(facts: &Facts, more: impl IntoIterator<Item = Expression>) -> Facts {
+    let mut out = facts.clone();
+    for fact in more {
+        if !out.contains(&fact) {
+            out.push(fact);
+        }
+    }
+    out
+}
+
+/// `expression` where every fact that stands in it is true, simplified until no more stands.
+fn assume(
+    expression: &Expression,
+    facts: &[Expression],
+    ctx: &SimplifyCtx,
+    class: ExprClass,
+) -> Result<Expression> {
+    fn held(expression: &Expression, facts: &[Expression]) -> Expression {
+        if facts.contains(expression) {
+            return truth();
+        }
+        expression.map_children(&mut |child| held(child, facts))
+    }
+    let mut current = expression.clone();
+    for _ in 0..4 {
+        let seen = held(&current, facts);
+        if seen == current {
+            break;
+        }
+        current = seen.simplify_as(ctx, class)?;
+    }
+    Ok(current)
+}
+
+/// `facts` with each read under the others, so a fact a guard hides (`(p ? i : 0) < n` beside `p`) is spelled as it
+/// stands once the guard is gone (`i < n`).
+fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {
+    let mut held = facts.clone();
+    for _ in 0..4 {
+        let mut next = Facts::new();
+        let mut changed = false;
+        for (position, fact) in held.iter().enumerate() {
+            let others: Facts = held
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != position)
+                .map(|(_, f)| f.clone())
+                .collect();
+            let seen = assume(fact, &others, ctx, ExprClass::Value)?;
+            changed |= seen != *fact;
+            for part in seen.chain(Operation::LogicalAnd) {
+                if !part.is_truthy() && !next.contains(&part) {
+                    next.push(part);
+                }
+            }
+        }
+        held = next;
+        if !changed {
+            break;
+        }
+    }
+    Ok(held)
+}
+
+/// Whether `l` folds and does nothing else: its statements are read where what it folds is read.
+fn folds(l: &Loop) -> bool {
+    fn pure(body: &Body) -> bool {
+        body.stmts().iter().all(|stmt| match &**stmt {
+            Statement::Load(_)
+            | Statement::Assign(_)
+            | Statement::Let(_)
+            | Statement::Select(_)
+            | Statement::Accum(_) => true,
+            Statement::Loop(inner) => pure(&inner.body),
+            _ => false,
+        })
+    }
+    pure(&l.body)
+        && l.body
+            .stmts()
+            .iter()
+            .any(|stmt| matches!(&**stmt, Statement::Accum(_)))
+}
+
+/// The names a statement gives the scope it stands in: what it defines, or what it folds.
+fn gives(stmt: &Statement) -> Vec<Name> {
+    match stmt {
+        Statement::Loop(l) => l
+            .body
+            .stmts()
+            .iter()
+            .filter_map(|inner| match &**inner {
+                Statement::Accum(accum) => Some(accum.name),
+                _ => None,
+            })
+            .collect(),
+        _ => stmt.defines(),
+    }
+}
+
+/// Every name `stmt` reads, its nested statements' among them.
+fn reads(stmt: &Statement, out: &mut Vec<Name>) {
+    out.extend(stmt.deps());
+    for child in stmt.nested() {
+        for inner in child.stmts() {
+            reads(inner, out);
+        }
+    }
+}
+
+fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Result<Body> {
+    // What each value of this scope is read under, beyond what the scope itself is: the facts every reader shares.
+    let mut demand: HashMap<Name, Facts> = HashMap::new();
+    let meet = |demand: &mut HashMap<Name, Facts>, name: Name, facts: &Facts| match demand
+        .get_mut(&name)
+    {
+        Some(held) => held.retain(|fact| facts.contains(fact)),
+        None => {
+            demand.insert(name, facts.clone());
+        }
+    };
+    let shared = |demand: &HashMap<Name, Facts>, stmt: &Statement| -> Option<Facts> {
+        gives(stmt)
+            .iter()
+            .filter_map(|name| demand.get(name).cloned())
+            .reduce(|held, other| {
+                held.into_iter()
+                    .filter(|fact| other.contains(fact))
+                    .collect()
+            })
+    };
+    let nothing = Facts::new();
+    for stmt in body.stmts().iter().rev() {
+        let read = match &**stmt {
+            Statement::Load(_)
+            | Statement::Assign(_)
+            | Statement::Let(_)
+            | Statement::Select(_) => shared(&demand, stmt),
+            Statement::Loop(l) if folds(l) => shared(&demand, stmt),
+            _ => Some(nothing.clone()),
+        };
+        // A value nothing reads is read under nothing known: what it reads keeps what its other readers say.
+        let Some(read) = read else { continue };
+        if let Statement::Select(select) = &**stmt {
+            for (position, branch) in select.branches.iter().enumerate() {
+                let under = if position == 0 {
+                    with(&read, branch.select.chain(Operation::LogicalAnd))
+                } else {
+                    read.clone()
+                };
+                meet(&mut demand, branch.value, &under);
+                for name in branch.select.free_vars() {
+                    meet(&mut demand, name, &read);
+                }
+            }
+            continue;
+        }
+        let mut names = Vec::new();
+        reads(stmt, &mut names);
+        for name in names {
+            meet(&mut demand, name, &read);
+        }
+    }
+
+    let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
+    for stmt in body.stmts() {
+        let folded = matches!(&**stmt, Statement::Loop(l) if folds(l));
+        let pure = folded
+            || matches!(
+                &**stmt,
+                Statement::Load(_)
+                    | Statement::Assign(_)
+                    | Statement::Let(_)
+                    | Statement::Select(_)
+            );
+        let own = if pure {
+            shared(&demand, stmt).unwrap_or_default()
+        } else {
+            Facts::new()
+        };
+        let facts = with(outer, own);
+        let mut stmt = stmt.clone();
+        if !facts.is_empty() && pure {
+            stmt = under(&stmt, &closed(&facts, ctx)?, ctx, extents)?;
+        }
+        let nested = stmt.nested();
+        if !nested.is_empty() {
+            let inner = inner_ctx(ctx, &stmt);
+            let below = if folded { &facts } else { outer };
+            let bodies: Result<Vec<Body>> = nested
+                .iter()
+                .map(|child| scope(child, below, &inner, extents))
+                .collect();
+            stmt = with_bodies(&stmt, bodies?);
+        }
+        out.push(stmt);
+    }
+    Ok(body.rebuilt(out))
+}
+
+/// `stmt` with its own expressions read under `facts`: a pure value whatever they give, a load's index only where
+/// the new index is proved inside the buffer.
+fn under(
+    stmt: &Arc<Statement>,
+    facts: &Facts,
+    ctx: &SimplifyCtx,
+    extents: &Extents,
+) -> Result<Arc<Statement>> {
+    let Statement::Load(load) = &**stmt else {
+        let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {
+            assume(expression, facts, ctx, class)
+        })?;
+        return Ok(if seen.same(stmt) { stmt.clone() } else { seen });
+    };
+    let Some(cells) = extents.get(&load.input) else {
+        return Ok(stmt.clone());
+    };
+    let mut index = load.index.to_vec();
+    let mut changed = false;
+    for (position, held) in load.index.iter().enumerate() {
+        let seen = assume(held, facts, ctx, ExprClass::Index)?;
+        let Some(extent) = cells.get(position).copied().flatten() else {
+            continue;
+        };
+        if seen != *held
+            && seen
+                .range(ctx)
+                .is_some_and(|reach| reach.lo >= 0 && reach.hi < i128::from(extent))
+        {
+            index[position] = seen;
+            changed = true;
+        }
+    }
+    Ok(if changed {
+        Arc::new(Statement::Load(Load {
+            index: index.into(),
+            ..load.clone()
+        }))
+    } else {
+        stmt.clone()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::simplify_under_demand;
+    use crate::normalize::testing::*;
+
+    fn seen(source: &str) -> String {
+        text(&simplify_under_demand(&body(source)).unwrap())
+    }
+
+    /// A step that writes one row of its state where the row's cells hold, as a scatter's lowering spells it: every
+    /// index guarded by the branch it feeds.
+    const SCATTER: &str = "
+for s in 0..5:
+  for i in 0..8:
+    for j in 0..8:
+      near = load S[s - 1, s + 2, (i < s + 3 && s + 2 <= i ? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j : 0 : 0]
+      doubled = near + near
+      row = load S[s - 1, s + 2, i < s + 3 && s + 2 <= i ? j : 0]
+      old = load S[s - 1, i, j]
+      inner = select:
+        doubled when (i < s + 3 && s + 2 <= i ? j : 0) < s + 2
+        row when true
+      v = select:
+        inner when i < s + 3 && s + 2 <= i
+        old when true
+      S[s, i, j] <- v seed seeded
+      out[i, j] = v
+";
+
+    #[test]
+    fn a_guard_the_branch_already_says_leaves_a_state_read_and_a_nested_test() {
+        let seen = seen(SCATTER);
+        assert!(seen.contains("near = load S[s - 1, s + 2, j]"), "{seen}");
+        assert!(seen.contains("row = load S[s - 1, s + 2, j]"), "{seen}");
+        assert!(seen.contains("doubled when j < s + 2"), "{seen}");
+    }
+
+    #[test]
+    fn a_guard_stays_on_a_buffer_whose_shape_the_body_does_not_state() {
+        let seen = seen(&SCATTER.replace("near = load S[s - 1, ", "near = load other[s, "));
+        assert!(
+            seen.contains("near = load other[s, s + 2, (i < s + 3"),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_guard_stays_where_the_unguarded_index_may_leave_the_state() {
+        // The guard keeps a column of nine inside a state of eight.
+        let seen = seen(&SCATTER.replace(
+            "? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j : 0 : 0]",
+            "? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j + 1 : 0 : 0]",
+        ));
+        assert!(seen.contains("? j + 1 : 0"), "{seen}");
+    }
+
+    #[test]
+    fn a_value_read_under_nothing_is_left_alone() {
+        let given = "
+for i in 0..8:
+  x = load X[i < 4 ? i : 0]
+  out[i] = x
+";
+        assert_eq!(seen(given).trim(), given.trim());
+    }
+}

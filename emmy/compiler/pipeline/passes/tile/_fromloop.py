@@ -776,7 +776,12 @@ def _lift_loop_op(op: LoopOp, body) -> TileOp:
     # It exposes what the kernel stores — its body's last definition, or with no body of its own
     # the operand values the boundary writes — so a wrapper over one operand is the identity
     # projection normalization dissolves, rather than a permanent layer over every bare kernel.
-    results = _root_results(Body(body)) or tuple(dict.fromkeys(value for spec in output_specs for value in spec.write.values))
+    # Those values keep the order the operands expose them in: which output takes which is the
+    # stores' to say, and a root that only reordered them would be a layer, and a site route, the
+    # same body has or lacks by how its outputs are numbered.
+    exposed = [name for edge in edges for name in edge.exposes]
+    stored = dict.fromkeys(value for spec in output_specs for value in spec.write.values)
+    results = _root_results(Body(body)) or tuple(sorted(stored, key=lambda name: exposed.index(name) if name in exposed else len(exposed)))
     edges, lift = _close((), edges, Body(body), results, tuple(free), ())
     # The kernel's axis table: the free axes and every loop the nest bound (reduce, sweep), by
     # name — the term names them, the kernel holds their extents.
