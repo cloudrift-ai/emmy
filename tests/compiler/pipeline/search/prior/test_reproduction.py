@@ -21,6 +21,7 @@ node into an unexpected pass, which is the signal to drop the entry.
 from __future__ import annotations
 
 import functools
+import operator
 from pathlib import Path
 
 import pytest
@@ -123,18 +124,30 @@ def _marks(path: Path, space: str, k: int) -> tuple:
     return (*golden_lane(path), group) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
 
 
+def _pool_counts(path: Path) -> dict[str, int]:
+    return {space: len(pools) for space, pools in _pools(path).items()}
+
+
 def _parameters():
-    """One node per slice of each hardware golden's pools, per space, in a stable order."""
+    """One node per slice of each hardware golden's pools, per space, in a stable order. Collection only counts the
+    pools, and building them lifts every kernel of every card's golden, which the process would then hold to the end
+    of the session (1.3 GB a worker). So the count is taken on forked processes, which take the pools with them
+    (two of them: one worker runs the jobs in this process), and a worker builds the pools of a golden when it runs
+    one of that golden's nodes. The counter rides as the shared object: a function is sent to a worker by name, and
+    this module is still being imported."""
+    from emmy.compiler.pipeline.fork import forked
+
+    paths = hardware_golden_paths()
     return [
         pytest.param(path, space, k, id=f"{path.name}/{space}/{k}", marks=_marks(path, space, k))
-        for path in hardware_golden_paths()
-        for space, pools in _pools(path).items()
-        for k in range(_slices(pools))
+        for path, counts in zip(paths, forked(operator.call, paths, 2, shared=_pool_counts), strict=True)
+        for space, count in counts.items()
+        for k in range(_slices(count))
     ]
 
 
-def _slices(pools) -> int:
-    return -(-len(pools) // SLICE)
+def _slices(count: int) -> int:
+    return -(-count // SLICE)
 
 
 @pytest.mark.parametrize(("path", "space", "k"), _parameters())
@@ -145,7 +158,7 @@ def test_the_shipped_priors_reproduce_the_goldens(path: Path, space: str, k: int
 
     prior = OfflinePrior(path=str(default_file(space)))
     every = _placement_pools(path) if space == "placement" else _pools(path)["schedule"]
-    pools = every[k :: _slices(every)]
+    pools = every[k :: _slices(len(every))]
     if space == "placement":
         # The decisions in scope are the whole golden's: a cut recorded on a piece outside the slice is on the path
         # of a kernel inside it.
