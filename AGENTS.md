@@ -287,8 +287,8 @@ Quick test models / scripts (for local iteration):
   `make bench-kernels` and the golden workflows run)
 - `make test-corpus-regen` — restamp the realization corpus's derived half after a lowering or schedule-codec
   change (`make test` detects the staleness on any machine; this applies the fix)
-- `make test-durations` — re-measure `tests/durations_cpu.json`, the checked-in CPU test timings the suite balances its
-  xdist workers on; the **Nightly refresh** workflow commits updates directly to `main`
+- `make test-durations` — re-measure `tests/durations_cpu.json`, the checked-in CPU test timings that order the tests
+  each xdist worker takes; the **Nightly refresh** workflow commits updates directly to `main`
 - `make lint` — run `ruff check`, `ruff format --check`, and check test-duration formatting
 - `make format` — auto-format code, fix lint violations, and sort test durations without re-measuring
 - `make bench` — run benchmarks (`emmy bench recipes/*`)
@@ -419,7 +419,6 @@ Then run the gates, in this order, after every edit above is in:
 24. **Let the nightly workflow refresh CPU test durations.** Missing duration rows do not fail `make test`.
     The nightly run re-measures the whole CPU suite and commits `tests/durations_cpu.json` directly to `main` when it
     changes. It records tests of 5 s or more; a recorded entry holds while new measurements stay within 50% of it.
-    GPU timings stay in `tests/durations_gpu.json` and are not rewritten on the CPU runner.
 25. **Run the linter**: `make lint` — if it fails, run `make format` and re-check
 26. **Write the PR body** in an untracked temporary file outside the repository, using
     `.github/PULL_REQUEST_TEMPLATE.md` as a guide. Never replace the tracked template with a PR's content. The title

@@ -60,8 +60,8 @@ still run and the message carries what a timed-out job finished. The jobs on `ub
 `.github/actions/push-to-main`. Every job runs the
 commit the run started from, so a manual dispatch from a branch tests the workflow on that branch; only a run on
 `main` commits anything to `main`. The durations job
-runs the CPU test lane with one xdist worker per available core. It rewrites only the CPU duration file, leaving GPU
-timings intact, records tests of 5 s or more, and keeps a recorded row while measurements stay within 50% of it. A
+runs the CPU test lane with one xdist worker per available core. It rewrites the CPU duration file, records tests
+without a group of 5 s or more, and keeps a recorded row while measurements stay within 50% of it. A
 successful run with changed timings commits and pushes directly to `main` with the repository's GitHub App token,
 through the `push_to_main` helper in `.github/workflows/scripts/bot_git.sh`, with the GitHub CLI as git's credential
 helper. The repository's pull-request ruleset grants that App a bypass; the separate rule still rejects force pushes.
@@ -73,7 +73,8 @@ also need more time and memory than one runner has.
 The shared push helper rebases and retries a push when `main` moved only in another job's file, named by
 `TOLERATED_PATHS`; any other move of `main` stops the push, so stale measurements cannot overwrite newer work. A job
 whose result depends on only part of the tree names that part in `GUARDED_PATHS` instead: discovery guards `recipes`,
-so a compiler change merged during its run is rebased over.
+so a compiler change merged during its run is rebased over, and the durations job guards only its own file, since a
+timing that went stale during the run costs only the order of the tests.
 
 The gap job runs `emmy golden list` over the repository goldens and the realization corpus and lists the corpus's
 expected-failure cases; `compiler_gaps.jq` turns them into one line: the rows behind `torch.compile` and the slowest

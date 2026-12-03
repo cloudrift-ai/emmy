@@ -97,11 +97,12 @@ def test_discovery_runs_the_dispatched_commit_and_commits_to_main():
     assert commit["if"] == "steps.changes.outputs.changed == 'true' && github.ref == 'refs/heads/main'"
     assert commit["uses"] == "./.github/actions/push-to-main"
     assert (commit["with"]["message"], commit["with"]["paths"]) == ("recipes: refresh model lifecycle", "recipes")
-    # Each nightly job tolerates only the files the others write.
-    assert "recipes/*/recipe.yaml" in document["jobs"]["durations"]["env"]["TOLERATED_PATHS"]
-    assert "recipes/*/DISCOVERY.md" in document["jobs"]["durations"]["env"]["TOLERATED_PATHS"]
+    # Each nightly job tolerates the files the others write, or guards only what its result depends on.
+    assert "recipes/*/recipe.yaml" in document["jobs"]["candidates"]["env"]["TOLERATED_PATHS"]
+    assert "recipes/*/DISCOVERY.md" in document["jobs"]["candidates"]["env"]["TOLERATED_PATHS"]
+    assert "emmy/compiler/pipeline/search/golden/records/*.json" in document["jobs"]["candidates"]["env"]["TOLERATED_PATHS"]
     assert job["env"]["GUARDED_PATHS"] == "recipes"
-    assert "emmy/compiler/pipeline/search/golden/records/*.json" in document["jobs"]["durations"]["env"]["TOLERATED_PATHS"]
+    assert document["jobs"]["durations"]["env"]["GUARDED_PATHS"] == "tests/durations_cpu.json"
     assert '"$AGENT_TASK"' in cleanup_script
     assert '"$AGENT_SELECTION"' in cleanup_script
 
@@ -207,8 +208,7 @@ def test_nightly_fill_rebuilds_the_candidate_file_of_the_golden_it_filled():
     assert sorted(steps, key=take["run"].index) == steps
     assert 'if [ -f "$candidates" ]' in take["run"]
     assert commit["with"]["paths"] == "${{ steps.choose.outputs.golden }} ${{ steps.take.outputs.candidates }}"
-    for job in ("durations", "fill"):
-        assert f"{candidates}/*.json" in jobs[job]["env"]["TOLERATED_PATHS"].split()
+    assert f"{candidates}/*.json" in jobs["fill"]["env"]["TOLERATED_PATHS"].split()
 
 
 def test_onboarding_requires_platform_results_snapshot_and_git_lfs():
