@@ -26,8 +26,7 @@ from the root, by operand position), and move with it: a key the kernel's fresh 
 the one offered key of its family and kind one segment away (:func:`_respelled_keys`), and a key that rule cannot map
 to exactly one site is dropped from its row and named, never guessed. A row's classic schedule is spelled as the offer
 spells the kernel it builds (:meth:`ClassicScheduleCodec.canonical`) and a key no knob declares is dropped, the
-measurement kept; a row that lands on another's measurement key leaves standing the one a DB import keeps
-(:func:`_standing`).
+measurement kept; of the rows on one measurement key stands the one a DB import keeps (:func:`_standing`).
 """
 
 from __future__ import annotations
@@ -513,7 +512,6 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         return {key: spelled.get(key, value) for key, value in knobs.items()}
 
     rows: list[Row] = []
-    respelled: set[int] = set()  # the rows whose schedule this restamp spells anew, by position in ``rows``
     report.stored_as = stored_as
     for source, row in enumerate(document.rows):
         if row.kernel not in stored_as:
@@ -524,7 +522,6 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         report.retired_keys.extend(f"{row.name} {key}" for key in retired)
         knobs = None if row.knobs is None else {key: value for key, value in row.knobs.items() if key not in retired}
         fresh_row = replace(row, kernel=stored_as[row.kernel], knobs=knobs)
-        respelled_row = bool(retired)
         offered_keys = keys_of(fresh_row.kernel) if fresh_row.knobs else None
         changed = False
         if offered_keys is not None:
@@ -543,10 +540,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 for key, value in spelled.items()
                 if value != fresh_row.knobs.get(key)
             )
-            respelled_row |= spelled != fresh_row.knobs
             fresh_row = replace(fresh_row, knobs=spelled)
-        if respelled_row:
-            respelled.add(len(rows))
         if row.measurements is not None and (stale(row.kernel) is not None or changed):
             fresh_row = replace(fresh_row, measurements=None)
             report.demoted.append(row.name)
@@ -563,26 +557,24 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             latencies[card] = replace(latency, kernels=tuple(dict.fromkeys(stored_as[ref] for ref in latency.kernels)))
         rows.append(replace(fresh_row, latency=latencies or None))
         report.sources.append(source)
-    rows, report.sources = _standing(rows, respelled, report)
+    rows, report.sources = _standing(rows, report)
     out = replace(document, kernels=kernels, routing=kept, rows=rows)
     return out, report
 
 
-def _standing(rows: list[Row], respelled: set[int], report: Report) -> tuple[list[Row], list[int]]:
-    """``rows`` with one row per measurement key — kernel, regime, sizes and schedule — wherever a row the restamp
-    ``respelled`` lands on the key of another, and the sources of the rows kept. Such rows are two measurements of
-    one kernel; the one kept is the one an import of the file leaves standing (``SearchDB.record_perf_row``: the row
-    written last wins, and a proposal is no measurement), and the other is named in ``report.dropped_rows``. Rows the
-    file already stored on one key stay as they are."""
+def _standing(rows: list[Row], report: Report) -> tuple[list[Row], list[int]]:
+    """``rows`` with one row per measurement key — kernel, regime, sizes and schedule — and the sources of the rows
+    kept. Rows on one key are measurements of one kernel; the one kept is the one an import of the file leaves
+    standing (``SearchDB.record_perf_row``: the row written last wins, and a proposal is no measurement), and each
+    other is named in ``report.dropped_rows``."""
     keys = [
         None if row.knobs is None else (row.kernel, knobs_json(row.pins), knobs_json(row.bindings), row_text(row.knobs)) for row in rows
     ]
-    collapsed = {keys[index] for index in respelled}
     standing: dict[tuple, int] = {}
     for index, (row, key) in enumerate(zip(rows, keys, strict=True)):
-        if key in collapsed and (key not in standing or row.measurements is not None or rows[standing[key]].measurements is None):
+        if key is not None and (key not in standing or row.measurements is not None or rows[standing[key]].measurements is None):
             standing[key] = index
-    kept = [index for index, key in enumerate(keys) if key not in collapsed or standing[key] == index]
+    kept = [index for index, key in enumerate(keys) if key is None or standing[key] == index]
     report.dropped_rows.extend(
         f"{rows[index].name}: the schedule of {rows[standing[keys[index]]].name}" for index in range(len(rows)) if index not in kept
     )
