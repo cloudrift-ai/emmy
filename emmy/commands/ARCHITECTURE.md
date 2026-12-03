@@ -291,7 +291,8 @@ deletes a file: one nothing survives in is left alone and reported. `restamp --p
 every time by the code in place of the identity: each row of the restamped file is compiled under its own schedule
 and compared with the PTX `golden realize --ptx DIR` wrote for it before the change. Equal bytes keep the
 measurement, whether or not the kernel was re-keyed; changed bytes, or a row that no longer realizes, lose it, and
-the command names each such row. A row the baseline holds no PTX for stays as the plain restamp left it. A
+the command names each such row; `--ptx DIR` keeps the code it compiled there, in `golden realize --ptx`'s layout. A
+row the baseline holds no PTX for stays as the plain restamp left it. A
 whole-target timing is kept when every kernel it timed still stands and every measured row of those kernels kept its
 code. Every command that reads a golden by path loads it
 through `GoldenFile.load`, which validates a repository golden strictly and anything else as a working file.

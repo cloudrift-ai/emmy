@@ -24,7 +24,10 @@ program's kernel set is current. A row's whole-target latency names the kernel s
 when one of those kernels is re-keyed or dropped. A row's scoped schedule keys address sites as a seam does (a path
 from the root, by operand position), and move with it: a key the kernel's fresh tile no longer offers is re-spelled to
 the one offered key of its family and kind one segment away (:func:`_respelled_keys`), and a key that rule cannot map
-to exactly one site is dropped from its row and named, never guessed.
+to exactly one site is dropped from its row and named, never guessed. A row's classic schedule is spelled as the offer
+spells the kernel it builds (:meth:`ClassicScheduleCodec.canonical`) and a key no knob declares is dropped, the
+measurement kept; a row that lands on another's measurement key leaves standing the one a DB import keeps
+(:func:`_standing`).
 """
 
 from __future__ import annotations

@@ -1223,7 +1223,12 @@ neither the stored ones nor read and write as they do (a chain of single cuts pe
 in another order) is re-spelled the same way — and is otherwise dropped with its pieces' rows, as is a decision the
 fresh parent takes with another arm or that mints another number of pieces; a row whose kernel was re-keyed keeps its
 schedule and loses its measurement — a proposal,
-no evidence until a record run on the card measures it again. A whole-target latency is
+no evidence until a record run on the card measures it again. A row's schedule is spelled as the offer spells the
+kernel it builds (`ClassicScheduleCodec.canonical`: a value the kernel builder does not read takes the one the offer
+keeps), and a key no registered knob declares is dropped; both keep the measurement, since the kernel is the one
+measured. A row so re-spelled onto the measurement key of another row of the file — kernel, regime, sizes and
+schedule — is a second measurement of one kernel, and the one a DB import leaves standing stays (the row written
+last, a proposal never over a measurement); rows the file already stored on one key stay. A whole-target latency is
 cleared exactly when a kernel of the set it names is re-keyed or dropped, whichever row carries it; one written before
 latencies named their set is filled once, with every kernel the file's decisions reach from its row's target, and
 `GoldenFile.dump` refuses a latency naming no kernel, so no file keeps that shape. Unchanged isolated kernel
@@ -1655,7 +1660,8 @@ launch stripe so consecutive CTAs share the streamed B slab (L2 reuse — the fl
 M-row: `A + C + B×2` measured on the 4090's `mlp_gate_up`, 503.6 vs cuBLAS's 365.8 MB); `gn<G>` is the transpose
 (A streamed); empty = the flat N-fastest row-major order. Changes
 no per-CTA work, layout, or schedule — only the block-id decode (`ir/kernel` `Tile`'s render, `Tile.raster_axes` the
-`grid_tile` eligibility). The fixed 2-D contraction domain is `('', 'gm8', 'gn4', 'gn8')`; the schedule restriction
+`grid_tile` eligibility), and only where the tiled grid spans more than one block along each side: with one block the
+grouped decode is the flat one. The fixed 2-D contraction domain is `('', 'gm8', 'gn4', 'gn8')`; the schedule restriction
 keeps `gn4` and `gn8` out unless an exact `RASTER` parameter selects one. Wall-time effect is small and shape-dependent
 (±2–4% measured), so golden evidence arbitrates per shape.
 
