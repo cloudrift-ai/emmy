@@ -4,7 +4,7 @@
 :mod:`~emmy.compiler.pipeline.knob` owns the ``Knob`` *descriptor* (the dataclass), the registry,
 and the env plumbing; :mod:`~emmy.compiler.pipeline.search.features` owns the featurizers; this
 module owns the concrete declarations. A rule that decides a knob imports it from here
-(``from emmy.compiler.pipeline.search.space import VECTORIZE_LOADS``) rather than declaring its
+(``from emmy.compiler.pipeline.search.space import UNROLL``) rather than declaring its
 own. Registration is construction (``Knob.__post_init__``), and ``knob.registry()`` imports this
 module before answering — so the registry is complete in any process that can ask, however little
 of the pipeline it loaded. When adding a knob, declare it here and import it into the owning rule.
@@ -19,9 +19,8 @@ The main groups:
   fork points serialized by ``ClassicScheduleCodec``. The typed schedule is materialized in
   ``lowering/kernel/010_materialize``; its encoded row rides on ``TileOp.knobs`` so the online
   prior can featurize and tune the decision. ``off=""`` is the explicit direct leaf value.
-- **Kernel-lowering policy knobs** (``VECTORIZE_LOADS`` / ``INTERLEAVE_LOADS``) — boolean codegen
-  policies recorded on the kernel op (idempotence + env override), on by default and not search
-  dimensions (``hints=(True,)``).
+
+A kernel-lowering peephole that always runs declares no knob: it stops where it changes nothing.
 """
 
 from __future__ import annotations
@@ -152,52 +151,6 @@ RASTER = Knob(
     off="",
 )
 
-
-# --- Kernel-lowering policy knobs -------------------------------------------
-#
-# Boolean codegen policies recorded on the kernel op — on by default, not search dimensions
-# (``hints=(True,)``); a rule records its knob for idempotence and honors the ``EMMY_<NAME>``
-# env override. Consumed by ``lowering/kernel/050_vectorize_loads`` / ``095_interleave_loads``.
-
-VECTORIZE_LOADS = Knob(
-    "VECTORIZE_LOADS",
-    KnobType.BOOL,
-    hints=(True,),  # on by default; not a search dimension — manual override only via the env var
-    help="Fold runs of consecutive scalar Loads into one wide vector Load (float4 / __half2).",
-    off=False,
-)
-
-INTERLEAVE_LOADS = Knob(
-    "INTERLEAVE_LOADS",
-    KnobType.BOOL,
-    hints=(True,),  # on by default; not a search dimension — manual override only via the env var
-    help="Sink each Load to just before its first SSA-consumer in flat compute blocks.",
-    off=False,
-)
-
-VECTORIZE_STORES = Knob(
-    "VECTORIZE_STORES",
-    KnobType.BOOL,
-    hints=(True,),  # on by default; not a search dimension — manual override only via the env var
-    help="Fold runs of consecutive scalar Writes into one wide vector Write (float4 / __half2).",
-    off=False,
-)
-
-GUARD_REDUCTIONS = Knob(
-    "GUARD_REDUCTIONS",
-    KnobType.BOOL,
-    hints=(True,),
-    help="Skip scalar reductions whose results are discarded by coordinate selects.",
-    off=False,
-)
-
-PAIR_LDMATRIX = Knob(
-    "PAIR_LDMATRIX",
-    KnobType.BOOL,
-    hints=(True,),  # on by default; not a search dimension — manual override only via the env var
-    help="Pair adjacent staged fragment loads into one wide shared-memory instruction.",
-    off=False,
-)
 
 #: The unroll budget — the max static loop trip count a lowering site flags for unrolling
 #: (``lowering/kernel/117_unroll_loops`` then writes the flagged loops out). Pin-only (``off`` defaults to

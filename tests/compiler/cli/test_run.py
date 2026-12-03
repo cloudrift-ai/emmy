@@ -580,15 +580,14 @@ def test_ab_samples_parse_label_and_shape():
     assert d.dynamic == ("seq_len@x0:0",)
 
     # Registered Boolean values are input pins, not kernel-row knobs: replay must
-    # retain an explicit False instead of dropping it with pass-marker booleans.
-    (p,) = _ab_samples(["FAST_MATH=False,FAST_EXP=0,VECTORIZE_LOADS=False,TILE=f2x4"])
-    assert p.pins == {"FAST_MATH": "False", "FAST_EXP": "0", "VECTORIZE_LOADS": "False"}
+    # retain an explicit False.
+    (p,) = _ab_samples(["FAST_MATH=False,FAST_EXP=0,TILE=f2x4"])
+    assert p.pins == {"FAST_MATH": "False", "FAST_EXP": "0"}
     assert p.knobs == {"TILE": "f2x4"}
 
     assert p.replay_knobs() == {
         "FAST_MATH": "False",
         "FAST_EXP": "0",
-        "VECTORIZE_LOADS": "False",
         "TILE": "f2x4",
     }
 

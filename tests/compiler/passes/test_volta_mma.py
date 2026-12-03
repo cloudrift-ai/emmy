@@ -362,20 +362,6 @@ def test_sm70_transposed_b_drains_the_crosswise_layout(monkeypatch) -> None:
     assert all(store.volta_interleaved for store in statements(kernel, RegStore))
 
 
-def test_sm70_pair_policy_off_retains_the_unpaired_gather(monkeypatch) -> None:
-    """The existing policy override disables the coupled layout as one complete choice."""
-    _pin(monkeypatch, VOLTA, tile="f2x2", stage="d1/smem")
-    monkeypatch.setenv("EMMY_PAIR_LDMATRIX", "0")
-    kernel, knobs, _ = _source(_graph(m=32, n=32, k=16), Context(compute_capability=(7, 0)))
-    assert not _slab_writes(kernel, "_a_smem", "V70A")
-    assert not _slab_writes(kernel, "_b_smem", "V70B")
-    drains = _drains(kernel, "a") + _drains(kernel, "b")
-    assert {load.role for load in drains} == {"a", "b"}
-    assert all(load.slab_layout == "NONE" and load.pair_frag is None and not load.b_trans for load in drains)
-    assert statements(kernel, MmaSyncPtx) and not any(mma.b_row_major for mma in statements(kernel, MmaSyncPtx))
-    assert knobs["PAIR_LDMATRIX"] is False
-
-
 def test_sm70_computed_tiles_use_the_same_paired_layouts(monkeypatch) -> None:
     _pin(monkeypatch, VOLTA, tile="f2x2/k4", stage="d1/smem")
     graph = _norm_linear_graph(m=32, n=32, k=32)

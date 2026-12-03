@@ -412,9 +412,9 @@ def test_kernel_row_selector_disambiguates_only_with_explicit_pins(tmp_path, mon
         assert selection.rows == [other]
         assert selected_decisions(args, selection) == {"PLACE": "fuse", **other.knobs}
     # Boolean and integer storage spellings must compare through the knob codec.
-    selection = replace(selection, rows=[replace(other, knobs={"VECTORIZE_LOADS": False, "UNROLL": 0})])
-    with pinned_knobs({"VECTORIZE_LOADS": "off", "UNROLL": "0"}):
-        assert selected_decisions(args, selection)["VECTORIZE_LOADS"] is False
+    selection = replace(selection, rows=[replace(other, knobs={"FAST_EXP": False, "UNROLL": 0})])
+    with pinned_knobs({"FAST_EXP": "off", "UNROLL": "0"}):
+        assert selected_decisions(args, selection)["FAST_EXP"] is False
 
 
 @pytest.mark.parametrize("flags", [["--record"], ["--record-greedy"]])
@@ -726,14 +726,14 @@ def test_recorded_regime_is_published_whole_and_a_hand_pin_against_it_is_refused
     pin that contradicts it is refused, because under the pinned regime none of the selected rows is evidence."""
     from emmy.commands.compile import selected_regime
 
-    pins = {"FAST_MATH": umbrella, "VECTORIZE_LOADS": False}
+    pins = {"FAST_MATH": umbrella, "UNROLL": 0}
     expected = precision_pins({"FAST_MATH": umbrella})
     if override:
         pins[override] = expected[override] = not umbrella
     row = Row(name="recorded", kernel=0, pins=dict(pins))
     selection = GoldenSelection(document=GoldenFile(compute_cap=(8, 9), rows=[row]))
     published = selected_regime(selection)
-    assert published == {**expected, "VECTORIZE_LOADS": False}
+    assert published == {**expected, "UNROLL": 0}
     with pinned_knobs(published):
         assert Context.from_target((8, 9)).precision_pins() == expected
     assert row.pins == pins, "publication must not rewrite the stored row's exact matching pins"
@@ -2105,10 +2105,10 @@ def test_ab_rows_compile_under_the_pinned_route(monkeypatch):
 @pytest.mark.parametrize(
     ("proposed", "realized"),
     [
-        ({}, {"VECTORIZE_STORES": False}),
+        ({}, {}),
         ({"UNROLL": "0x0"}, {"UNROLL": "0"}),
         ({"UNROLL": "0x4"}, {"UNROLL": 4}),
-        ({"VECTORIZE_LOADS": "off"}, {"VECTORIZE_LOADS": False}),
+        ({"FAST_EXP": "off"}, {"FAST_EXP": False}),
     ],
 )
 def test_record_replaces_a_proposal_with_explicit_off_defaults(proposed, realized):
@@ -2130,7 +2130,7 @@ def test_record_replaces_a_proposal_with_explicit_off_defaults(proposed, realize
     assert merged.measurements == recorded.measurements and merged.knobs == recorded.knobs
 
 
-@pytest.mark.parametrize("decision", [{"UNROLL": "4"}, {"STAGE": "d1/smem"}, {"VECTORIZE_LOADS": True}])
+@pytest.mark.parametrize("decision", [{"UNROLL": "4"}, {"STAGE": "d1/smem"}, {"FAST_EXP": True}])
 def test_record_does_not_conflate_later_decisions(decision):
     proposal = Row(name="proposed", kernel=0, knobs={"WORK": "t256"})
     document = GoldenFile(compute_cap=(8, 9), rows=[proposal])

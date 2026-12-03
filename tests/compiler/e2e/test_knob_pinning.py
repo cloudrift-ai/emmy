@@ -119,8 +119,6 @@ def test_flat_output_sweep_lowers_with_its_axis_bound(monkeypatch):
         # REDUCE leaves the cross-CTA split fair game — a split's pieces are new kernels with
         # their own sweeps.
         "REDUCE": "",
-        "INTERLEAVE_LOADS": "1",
-        "VECTORIZE_LOADS": "1",
     }.items():
         monkeypatch.setenv(f"EMMY_{key}", value)
 

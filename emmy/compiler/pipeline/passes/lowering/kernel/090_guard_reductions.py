@@ -9,7 +9,6 @@ from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, S
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Load, Loop, Select, free_names
 from emmy.compiler.pipeline import Pattern, RuleSkipped
-from emmy.compiler.pipeline.search.space import GUARD_REDUCTIONS
 
 PATTERN = [Pattern("root", KernelOp)]
 _TRUE, _FALSE = Literal(1, "int"), Literal(0, "int")
@@ -17,10 +16,10 @@ _TRUE, _FALSE = Literal(1, "int"), Literal(0, "int")
 
 def rewrite(root: Node) -> KernelOp:
     op: KernelOp = root.op
-    if GUARD_REDUCTIONS.name in op.knobs:
-        raise RuleSkipped("GUARD_REDUCTIONS already decided")
-    enabled = GUARD_REDUCTIONS.narrow((True,))[0]
-    return replace(op, body=_guard(op.body) if enabled else op.body, knobs={**op.knobs, GUARD_REDUCTIONS.name: enabled})
+    body = _guard(op.body)
+    if body == op.body:
+        raise RuleSkipped("no reduction to guard")
+    return replace(op, body=body)
 
 
 def _boolean(op: str, left: Expression, right: Expression) -> Expression:
@@ -79,7 +78,10 @@ def _guard(body: Body, axes: frozenset[str] = frozenset()) -> Body:
                 )
                 if carriers and scalar and wanted != _TRUE and wanted.free_vars() <= axes:
                     start, end, step = stmt.walk()
-                    stmt = stmt.replace(range=(start, TernaryExpression(wanted, end, _FALSE)), step=step)
+                    # A guarded bound stays as it is. Its predicate is in the body's canonical order, which ``wanted`` is
+                    # not, and a guard only skips work nobody needs, so keeping the one there is always sound.
+                    if not (isinstance(end, TernaryExpression) and end.if_false == _FALSE):
+                        stmt = stmt.replace(range=(start, TernaryExpression(wanted, end, _FALSE)), step=step)
             for name in free_names(stmt):
                 need(name, _TRUE)
         rewritten.append(stmt)

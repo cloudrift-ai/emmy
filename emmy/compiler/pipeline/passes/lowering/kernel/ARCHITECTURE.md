@@ -399,11 +399,11 @@ one 128-bit shared load drains each adjacent fragment pair and the store uses th
 accumulator map. Before the transposed B joined, it fell back to a plain row-major slab whose 64-byte row put sixteen
 rows on two bank pairs: on a V100 prefill query projection that was 2.1M conflict replays out of 3.1M shared-load
 wavefronts, about 21 µs of a 35 µs gap to Inductor. This
-is the SM70 default lowering, not a schedule-codec choice; the existing `PAIR_LDMATRIX` policy override disables the
-whole combination. For deep K slabs, the blocking copy also binds each lane's affine global-copy bases and K stride,
-plus the paired shared-store layout bases, once outside the K loop. Shallow slabs retain inline address calculation;
-the extra live indices cost more than they save there. Computed operands, transposed B, and an odd fragment count
-retain the cooperative gather path. Newer instruction families stay disabled. The
+is the SM70 default lowering, not a schedule-codec choice. For deep K slabs, the blocking copy also binds each lane's
+affine global-copy bases and K stride, plus the paired shared-store layout bases, once outside the K loop. Shallow
+slabs retain inline address calculation; the extra live indices cost more than they save there. Computed operands,
+transposed B, and an odd fragment count retain the cooperative gather path. Newer instruction families stay
+disabled. The
 **`smem-tma`** transport
 additionally requires **sm_90+**
 (Hopper/Blackwell): below it (the schedule's TMA gate, mirroring the frontend TMA-fold gate) the `d*/smem-tma*` moves
@@ -1011,9 +1011,9 @@ This pass also supplies the coordinate-demand transform for transposed cooperati
 collectives only with predicates independent of the swept output coordinate. Seeds, prologues and stores remain
 outside the collective guard.
 
-Memory and reduction peepholes record their decisions as on-by-default BOOL policy knobs on the `KernelOp`
-(`VECTORIZE_LOADS` / `VECTORIZE_STORES` / `GUARD_REDUCTIONS` / `PAIR_LDMATRIX` — the `050`
-pattern: idempotence via the recorded knob, `EMMY_<NAME>=0` pins it off, never a search dimension).
+Memory and reduction peepholes (the vector widenings, the reduction guards, the load interleave, the fragment-load
+pairing) always run and decide nothing a row records. Each skips a kernel it would not change, and the engine applies
+each once per kernel: an op rewrite does not restart a pass.
 
 `040_split_invariant_divides` replaces floating division by an axis-invariant divisor with a reciprocal and a
 multiply when the division knob `FAST_DIV` is on (it follows `FAST_MATH`); the normal form moves the reciprocal out

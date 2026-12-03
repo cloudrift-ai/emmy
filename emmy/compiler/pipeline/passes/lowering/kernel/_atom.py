@@ -111,7 +111,7 @@ from emmy.compiler.pipeline.passes.lowering.kernel._stage import (
     stat_rows,
     sync_stat_fill,
 )
-from emmy.compiler.pipeline.search.space import PAIR_LDMATRIX, UNROLL
+from emmy.compiler.pipeline.search.space import UNROLL
 
 #: The contraction semiring — multiply ⊗ then accumulate ⊕ (add). The same multiply-add ``mma.sync``
 #: realizes; in the scalar tier it is a plain scalar fma loop.
@@ -2255,7 +2255,7 @@ class _MmaOps(_AtomOps):
 
     def _volta_pair_layout(self, mn) -> bool:
         """Whether this staged cell can use the coupled Volta operand and accumulator layouts."""
-        if self.stage is None or self.tile.atom.fragment_layout != "m8n8k4" or PAIR_LDMATRIX.narrow((True,)) != (True,):
+        if self.stage is None or self.tile.atom.fragment_layout != "m8n8k4":
             return False
         return mn[0].reg % 2 == 0 and mn[1].reg % 2 == 0
 
@@ -2277,8 +2277,7 @@ class _MmaOps(_AtomOps):
         b16-indexed); the cp.async byte slab's bank spread is the row pad instead. Complete paired
         Volta tiles instead use CUTLASS's own layouts: crosswise for A, and for B the congruous
         layout when it is N-contiguous or crosswise again when it is TRANSPOSED, whose slab is
-        K-contiguous exactly like A's. The existing ``PAIR_LDMATRIX`` policy pin can disable that
-        lowering and retain the ordinary gather."""
+        K-contiguous exactly like A's; a tile of odd register rows or columns keeps the ordinary gather."""
         if self.tile.atom.fragment_layout == "m8n8k4":
             # Volta has no ldmatrix. Row-major A uses CUTLASS's crosswise layout; canonical B
             # uses its B-congruous layout and the row/row mma form, and a transposed B — staged

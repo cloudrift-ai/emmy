@@ -89,7 +89,7 @@ def tile_identity(knobs: dict) -> frozenset:
     for the trace entry of the pick a retry blocklists — the same dict, read at the fork and
     recorded by the resolve — so :func:`greedy_decide` can skip a leaf that already failed
     ``validate(ctx)`` downstream (the smem / thread-budget gate). The terminal node's own knob
-    row is NOT that key: a kernel-stage pass can stamp it with a policy knob no leaf spells."""
+    row is NOT that key: a later pass may stamp it with a knob no leaf spells."""
     from emmy.compiler.pipeline.knob import tuning_knob_items  # noqa: PLC0415
 
     return frozenset(tuning_knob_items(knobs))

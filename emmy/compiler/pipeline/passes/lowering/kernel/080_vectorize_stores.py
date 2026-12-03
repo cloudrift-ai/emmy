@@ -34,18 +34,13 @@ from emmy.compiler.graph import Node
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.pipeline import Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._vector import vectorize_stores
-from emmy.compiler.pipeline.search.space import VECTORIZE_STORES
 
 PATTERN = [Pattern("root", KernelOp)]
 
 
 def rewrite(root: Node) -> KernelOp | None:
     top: KernelOp = root.op
-    # Idempotence + override via the recorded VECTORIZE_STORES policy knob — symmetric to
-    # 050_vectorize_loads: only ``True`` is enumerated, ``EMMY_VECTORIZE_STORES=0`` pins ``False``.
-    if VECTORIZE_STORES.name in top.knobs:
-        raise RuleSkipped("VECTORIZE_STORES already decided (idempotence via knob)")
-    if not VECTORIZE_STORES.narrow((True,))[0]:
-        return replace(top, body=top.body, knobs={**top.knobs, VECTORIZE_STORES.name: False})
     new_body = vectorize_stores(top, top.body)
-    return replace(top, body=new_body, knobs={**top.knobs, VECTORIZE_STORES.name: True})
+    if new_body == top.body:
+        raise RuleSkipped("no run of writes to widen")
+    return replace(top, body=new_body)
