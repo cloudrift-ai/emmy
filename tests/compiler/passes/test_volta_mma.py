@@ -88,7 +88,7 @@ def _pin_sdpa(monkeypatch) -> None:
     # One fused kernel is what these tests read the source of; the placement prior would otherwise decide the cut.
     monkeypatch.setenv("EMMY_PLACE", "fuse")
     monkeypatch.setenv("EMMY_WORK", "w1x1")
-    monkeypatch.setenv("EMMY_TILE@map.1/twist.1/inner", f"{VOLTA}/f1x1/k4")
+    monkeypatch.setenv("EMMY_TILE@map.1/twist.1/inner", f"{VOLTA}/f1x1")
     monkeypatch.setenv("EMMY_TILE@map.1/twist", f"{VOLTA}/f1x1/k4")
     monkeypatch.setenv("EMMY_STAGE@map.1/twist.1/inner", "")
     monkeypatch.setenv("EMMY_STAGE@map.1/twist", "")
@@ -546,7 +546,7 @@ def test_sm70_attention_rings_its_key_and_value_through_registers(monkeypatch) -
     read yet."""
     monkeypatch.setenv("EMMY_PLACE", "fuse")
     monkeypatch.setenv("EMMY_WORK", "w4x1")
-    monkeypatch.setenv("EMMY_TILE@map.1/twist.1/inner", f"{VOLTA}/f1x2/k2")
+    monkeypatch.setenv("EMMY_TILE@map.1/twist.1/inner", f"{VOLTA}/f1x2")
     monkeypatch.setenv("EMMY_TILE@map.1/twist", f"{VOLTA}/f1x8/k8")
     monkeypatch.setenv("EMMY_STAGE@map.1/twist.1/inner", "")
     monkeypatch.setenv("EMMY_STAGE@map.1/twist", "d2/smem")

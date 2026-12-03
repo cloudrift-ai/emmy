@@ -784,27 +784,30 @@ class TileOp(Op):
 
     @cached_property
     def nested_tiles(self) -> frozendict[tuple[NodeId, NodeId], bool]:
-        """The ``(root, site)`` pairs of a kernel root (``ops.kernel_roots``) and a site below it that can
-        take a ``TILE``, each with whether the root folds that site: a chunked root folds its score
-        (``ContractionFacts.need``). The binder lowers such a tile only there, and only when the root
-        takes the tensor-core tier. A root it does not output-tile lowers its subtree serially, and an
-        output-tiled one evaluates any other nested site per cell in its fill, so either would drop the
-        tile; the binder refuses the row instead. The classic compatibility rules
-        (``refusals._relation_refusal``) apply this binder rule at the offer."""
+        """The ``(reduce, site)`` pairs of a reduce and a site below it that can take a ``TILE``, each with
+        whether the reduce folds that site: a chunked root folds its score (``ContractionFacts.need``). The
+        binder lowers such a tile only there, and only when the root takes the tensor-core tier. Anything
+        else below a reduce is evaluated once per step of that reduce's loop: a root it does not output-tile
+        lowers its subtree serially, an output-tiled one evaluates its cone per cell in its fill, and a reduce
+        the binder does not build around (a norm statistic beside the root, a fold the projection reads) is
+        lowered serially whole — so a tile there is dropped. A kernel root (``ops.kernel_roots``) is never
+        such a site. The classic compatibility rules (``refusals._relation_refusal``) apply this binder rule
+        at the offer."""
         if not isinstance(self.op, Fold):
             return frozendict()
-        roots = [self._node_ids[id(root)] for root in kernel_roots(self.op) if id(root) in self._node_ids]
+        roots = {self._node_ids[id(root)] for root in kernel_roots(self.op) if id(root) in self._node_ids}
         return frozendict(
-            ((root, site), self.views[root].chunked() and root in self.contractions and self.contractions[root].need == site)
-            for root in roots
+            ((reduce, site), self.views[reduce].chunked() and reduce in self.contractions and self.contractions[reduce].need == site)
+            for reduce in self.node_sites
+            if self.views[reduce].axis is not None
             for site in self.family_sites["TILE"]
-            if self.sites[site].under(self.sites[root])
+            if site not in roots and self.sites[site].under(self.sites[reduce])
         )
 
     @cached_property
     def nested_sites(self) -> frozenset[NodeId]:
-        """The sites below a kernel root (:attr:`nested_tiles`). None takes a transport of its own: the binder
-        reads one only at the root it builds around, and the chunk tier stages its score's operands through the
+        """The sites below a reduce (:attr:`nested_tiles`). None takes a transport of its own: the binder reads
+        one only at the root it builds around, and the chunk tier stages its score's operands through the
         carrier's."""
         return frozenset(site for _, site in self.nested_tiles)
 

@@ -8,7 +8,9 @@ import pytest
 
 from emmy.compiler.context import Context
 from emmy.compiler.dtype import F16, F32
-from emmy.compiler.graph import Tensor
+from emmy.compiler.graph import Graph, Tensor
+from emmy.compiler.ir.base import ConstantOp, InputOp
+from emmy.compiler.ir.frontend.ir import RmsNormOp
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import CastExpression, Var
@@ -122,10 +124,34 @@ def test_a_scalar_output_suppresses_sweep_worker_widths() -> None:
     assert _sweep_work((Axis("n", 16),), ()) == set()
 
 
-def test_a_node_owned_inventory_suppresses_sweep_worker_widths() -> None:
-    """A cooperating node's inventory must compose through the ordinary equality relation."""
+@pytest.mark.parametrize("reduce", ["coop", "r2"])
+def test_a_partitioned_reduce_suppresses_sweep_worker_widths(reduce) -> None:
+    """A cooperating node's inventory must compose through the ordinary equality relation, and a register fold
+    takes the binder's partitioned arm, which never reads a sweep width: ``t32`` and ``t8`` beside ``r2`` built
+    one kernel on the H100."""
     tile = _sweep_tile((Axis("n", 16),), (Axis("p", 32),))
-    assert not output_sweep_works(tile, Work.parse("t128"))
+    choice = ReductionSchedule(Tile(), Reduce.parse(reduce, Work.parse("t128")))
+    assert output_sweep_works(tile, (ReductionSchedule(Tile(), Reduce()),))
+    assert not output_sweep_works(tile, (choice,))
+
+
+def test_a_register_fold_spells_no_sweep_width() -> None:
+    """RMSNorm stores its output over a sweep, which the binder spreads across ``WORK`` threads only on its
+    unpartitioned arm. A register fold takes the partitioned arm, which reads no sweep width: ``t32`` and ``t8``
+    beside ``r2`` built one kernel on the H100. The serial fold keeps its widths, and a cooperative fold its own."""
+    from tests.compiler.passes.test_nested_tile_refusal import _lifted  # noqa: PLC0415
+
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (128, 256), F16), node_id="x")
+    graph.add_node(ConstantOp(name="w"), [], Tensor("w", (256,), F16), node_id="w")
+    graph.add_node(RmsNormOp(eps=1e-6), ["x", "w"], Tensor("out", (128, 256), F16), node_id="out")
+    graph.inputs, graph.outputs = ["x"], ["out"]
+    tile = _lifted(graph)
+    leaves = [leaf.knobs for leaf in iter_leaves(classic_forks(tile, tile.knobs, Context.from_target((9, 0))))]
+    works = {reduce: {leaf["WORK"] for leaf in leaves if leaf["REDUCE"] == reduce} for reduce in ("", "r2", "coop")}
+    assert works["r2"] == {""}
+    assert {"t32", "t128"} <= works[""]
+    assert "t32" in works["coop"]
 
 
 def _row_sum(k: Axis, n: Axis) -> TileOp:

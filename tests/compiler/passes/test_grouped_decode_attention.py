@@ -46,7 +46,7 @@ def _pins(cache, rows, split: int = 0) -> dict[str, str]:
         "WORK": f"w{-(-rows * GROUP // 16)}x1",
         "REDUCE@map.1/map.1/twist": f"g{split}k" if split else "",
         f"TILE@{site}twist": "mma_m16n8k16_bf16_f32/f1x32/k4",
-        f"TILE@{site}twist.1/inner": "mma_m16n8k16_bf16_f32/f1x8/k4",
+        f"TILE@{site}twist.1/inner": "mma_m16n8k16_bf16_f32/f1x8",
     }
     if cache != torch.bfloat16:
         pins[f"STAGE@{site}twist"] = ""  # an FP8 value stages no slab

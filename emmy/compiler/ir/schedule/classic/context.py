@@ -142,7 +142,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
         if (
             self._relation.work is None
             or site in tile.shared_roots
-            or any(site in pair for pair in (*tile.chain_pairs, *tile.nested_tiles))
+            or any(site in pair for pair in (*tile.chain_pairs, *(pair for pair, folded in tile.nested_tiles.items() if folded)))
         ):
             return replace(self._relation, nodes=self.schedule.nodes)
         return self._relation
@@ -408,7 +408,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
 
     def _output_sweeps_take(self, work: Work) -> bool:
         """Whether this serial-node prefix may take this exact output-sweep WORK offer."""
-        return work in output_sweep_works(self.tile_op, self._relation.work)
+        return work in output_sweep_works(self.tile_op, self.schedule.nodes.values())
 
     def _packs(self, work: Work) -> bool:
         """Whether ``work`` stacks several cells of this prefix's cooperative reduce in one CTA

@@ -205,7 +205,7 @@ def test_volta_sdpa_chunk_requires_a_full_c_fragment(tile, paired, unpinned, mon
         monkeypatch,
         **{
             "WORK": "w1x1",
-            "TILE@map.1/twist.1/inner": "mma_m8n8k4_f16_f32/f1x1/k4",
+            "TILE@map.1/twist.1/inner": "mma_m8n8k4_f16_f32/f1x1",
             "TILE@map.1/twist": f"mma_m8n8k4_f16_f32/{tile}",
             "REDUCE": "",
             "STAGE@map.1/twist.1/inner": "",

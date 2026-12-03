@@ -46,6 +46,7 @@ from .refusals import (
     _FragmentAgreement,
     _multi_fold_direct_refusal,
     _needs_fill,
+    _nested_refusal,
     _paired_budget_refusal,
     _plan_node_refusal,
     _reduction_domain,
@@ -487,10 +488,12 @@ class ClassicNodeSite(Site[ClassicSchedule]):
             # A hand-pinned tile is an authored choice past the precision policy; a followed row is not.
             followed = self.id in tile.family_sites["TILE"] and self.problem.followed(classic_node_key(tile, "TILE", self.id))
             atoms = self.problem.policy_atoms(self.id) if followed else self.problem.atoms_of(self.id)
-            swept = _swept_root_refusal(tile, node)
+            untiled = _swept_root_refusal(tile, node) or _nested_refusal(tile, self.id)
+            if untiled and (named := self._named("TILE")):  # every spelling but the empty one tiles
+                note_pin_refusal(classic_node_key(tile, "TILE", self.id), named, untiled)
 
             def refusal(plan: Tile) -> str | None:
-                return (swept if plan.is_tiled else None) or _contraction_plan_refusal(node, facts, atoms, plan)
+                return (untiled if plan.is_tiled else None) or _contraction_plan_refusal(node, facts, atoms, plan)
 
             def catalog() -> Iterator[Tile]:
                 yield from self.problem.derived(
@@ -498,7 +501,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
                     lambda: tuple(
                         plan
                         for plan in _contraction_plans(node, facts, self.problem.catalog_atoms(self.id))
-                        if not (swept and plan.is_tiled)
+                        if not (untiled and plan.is_tiled)
                     ),
                 )
 
@@ -804,7 +807,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         # sweep can be split across workers (``_factor`` distributes it through ``_lane_close``).
         # This widens only the worker inventory; the grid stays the cell count.
         tile = self.problem.tile
-        return set(output_sweep_works(tile, None))
+        return set(output_sweep_works(tile))
 
     def _works(self) -> tuple[Work, ...]:
         def catalog() -> tuple[Work, ...]:
