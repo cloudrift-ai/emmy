@@ -45,9 +45,7 @@ impl Facts {
         let mut out = self.clone();
         for fact in more {
             match Constraint::of(&fact, &|name| ctx.ranges.contains_key(&name)) {
-                Some(constraint) => {
-                    out.held.constrain(constraint);
-                }
+                Some(constraint) => out.held.constrain(constraint),
                 None if out.rest.contains(&fact) => {}
                 None => out.rest.push(fact),
             }

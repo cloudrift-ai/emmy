@@ -486,9 +486,7 @@ fn condition_canonical(
     let mut rest: Vec<Expression> = Vec::new();
     for conjunct in &conjuncts {
         match Constraint::of(conjunct, &is_coordinate) {
-            Some(constraint) => {
-                held.constrain(constraint);
-            }
+            Some(constraint) => held.constrain(constraint),
             None if rest.contains(conjunct) => {}
             None => rest.push(conjunct.clone()),
         }

@@ -10,8 +10,8 @@
 //!
 //! It is built up a constraint at a time, as the affine form of a sum is built a term at a time
 //! (`normalize::canonical::affine_terms`). Every constraint goes in scaled to its smallest integer coefficients, and
-//! [`Told`] says what it did: nothing new, a tighter bound, a bound that met the opposite one and made an equality, or
-//! a contradiction that leaves no point.
+//! is held once: one the polyhedron already says adds nothing, a tighter bound takes the place of the looser, a bound
+//! that meets the opposite one makes the equality they are, and a contradiction leaves no point.
 //!
 //! It answers exactly or not at all. A constraint is scaled only where that is exact (`2 * i <= 4` is `i <= 2`,
 //! `2 * i <= 5` stays), [`IntegerPolyhedron::implies`] reads equalities that pin a coordinate and bounds on the same
@@ -188,7 +188,7 @@ impl Constraint {
 }
 
 /// A bound (`<`, `<=`, `>`, `>=`) as `lower + slack <= upper`: its two sides as spelled, and one where it is strict.
-pub fn bound_sides(comparison: &Expression) -> Option<(&Expression, &Expression, i64)> {
+fn bound_sides(comparison: &Expression) -> Option<(&Expression, &Expression, i64)> {
     match comparison.as_binary()? {
         (Operation::Less, left, right) => Some((left, right, 1)),
         (Operation::LessEqual, left, right) => Some((left, right, 0)),
@@ -200,21 +200,6 @@ pub fn bound_sides(comparison: &Expression) -> Option<(&Expression, &Expression,
 
 fn gcd(a: i64, b: i64) -> i64 {
     if b == 0 { a } else { gcd(b, a % b) }
-}
-
-/// What one more constraint did to a polyhedron.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Told {
-    /// It bounds a sum nothing held bounded on that side: it is held as given.
-    New,
-    /// What is held already says it.
-    Known,
-    /// It is tighter than the held constraint at this position, which it replaces.
-    Tightened(usize),
-    /// It met the opposite bound held at this position: the two are now the equality held there.
-    Met(usize),
-    /// It contradicts what is held: no point is left.
-    Empty,
 }
 
 /// The integer points a conjunction of affine constraints holds at.
@@ -240,9 +225,7 @@ impl IntegerPolyhedron {
         let mut rest = Vec::new();
         for conjunct in condition.chain(Operation::LogicalAnd) {
             match Constraint::of(&conjunct, coordinates) {
-                Some(constraint) => {
-                    held.constrain(constraint);
-                }
+                Some(constraint) => held.constrain(constraint),
                 None => rest.push(conjunct),
             }
         }
@@ -257,12 +240,12 @@ impl IntegerPolyhedron {
         self.empty
     }
 
-    /// Hold `constraint` too, and say what that did.
-    pub fn constrain(&mut self, constraint: Constraint) -> Told {
+    /// Hold `constraint` too.
+    pub fn constrain(&mut self, constraint: Constraint) {
         let constraint = constraint.scaled();
         if self.empty || constraint.unsolvable() {
             self.empty = true;
-            return Told::Empty;
+            return;
         }
         // What is held on the sum `t` the constraint bounds, as `t + h`, and on the other side of it, as `-t + o`.
         let k = constraint.sum.constant;
@@ -290,31 +273,27 @@ impl IntegerPolyhedron {
             _ => None,
         };
         if let Some(value) = pinned {
-            let holds = if constraint.equality {
-                value == -k
+            self.empty = if constraint.equality {
+                value != -k
             } else {
-                value >= -k
+                value < -k
             };
-            self.empty = !holds;
-            return if holds { Told::Known } else { Told::Empty };
+            return;
         }
         let (floor, ceiling) = (floor.map(|(h, _)| -h), ceiling.map(|(o, _)| o));
         if constraint.equality {
-            if floor.is_some_and(|floor| -k < floor) || ceiling.is_some_and(|ceiling| -k > ceiling)
-            {
-                self.empty = true;
-                return Told::Empty;
+            self.empty = floor.is_some_and(|floor| -k < floor)
+                || ceiling.is_some_and(|ceiling| -k > ceiling);
+            if !self.empty {
+                self.place(constraint, same, opposite);
             }
-            return self.place(constraint, same, opposite, false);
+            return;
         }
         if floor.is_some_and(|floor| floor >= -k) {
-            return Told::Known;
+            return;
         }
         match ceiling {
-            Some(ceiling) if ceiling < -k => {
-                self.empty = true;
-                Told::Empty
-            }
+            Some(ceiling) if ceiling < -k => self.empty = true,
             // The floor is the ceiling: the two bounds are the equality `t == -k`.
             Some(ceiling) if ceiling == -k => {
                 let equality = Constraint {
@@ -322,38 +301,26 @@ impl IntegerPolyhedron {
                     equality: true,
                 };
                 self.empty = equality.unsolvable();
-                self.place(equality, opposite, same, true)
+                self.place(equality, opposite, same);
             }
-            _ => self.place(constraint, same, None, false),
+            _ => self.place(constraint, same, None),
         }
     }
 
     /// `constraint` in the earlier of the two places given, or at the end where there is none; what is held at the
-    /// later place goes. The answer is the place it took: a new one, or one a bound held (`Tightened`, and `Met` where
-    /// `met` says two bounds made the equality).
-    fn place(
-        &mut self,
-        constraint: Constraint,
-        one: Option<usize>,
-        other: Option<usize>,
-        met: bool,
-    ) -> Told {
+    /// later place goes.
+    fn place(&mut self, constraint: Constraint, one: Option<usize>, other: Option<usize>) {
         let (first, second) = match (one, other) {
             (Some(a), Some(b)) => (Some(a.min(b)), Some(a.max(b))),
             (held, None) | (None, held) => (held, None),
         };
         let Some(position) = first else {
             self.constraints.push(constraint.scaled());
-            return Told::New;
+            return;
         };
         self.constraints[position] = constraint.scaled();
         if let Some(second) = second {
             self.constraints.remove(second);
-        }
-        if met {
-            Told::Met(position)
-        } else {
-            Told::Tightened(position)
         }
     }
 
@@ -548,34 +515,31 @@ mod tests {
     }
 
     #[test]
-    fn each_constraint_says_what_it_did() {
+    fn each_constraint_is_held_once() {
         let mut polyhedron = IntegerPolyhedron::universe();
-        assert_eq!(polyhedron.constrain(constraint("i < s + 5")), Told::New);
-        assert_eq!(polyhedron.constrain(constraint("i < s + 9")), Told::Known);
-        assert_eq!(
-            polyhedron.constrain(constraint("i < s + 3")),
-            Told::Tightened(0)
-        );
-        assert_eq!(polyhedron.constrain(constraint("j < 8")), Told::New);
-        assert_eq!(polyhedron.constrain(constraint("s + 2 <= i")), Told::Met(0));
-        assert_eq!(polyhedron.constraints()[0], constraint("s + 2 == i"));
-        assert_eq!(polyhedron.constrain(constraint("i <= s + 4")), Told::Known);
-        assert_eq!(polyhedron.constrain(constraint("i < s + 2")), Told::Empty);
-        assert!(polyhedron.is_empty());
+        let mut told = |text: &str| {
+            polyhedron.constrain(constraint(text));
+            polyhedron.clone()
+        };
+        assert_eq!(told("i < s + 5"), held("i < s + 5"));
+        assert_eq!(told("i < s + 9"), held("i < s + 5"), "what is held says it");
+        assert_eq!(told("i < s + 3"), held("i < s + 3"), "the tighter bound");
+        assert_eq!(told("j < 8"), held("i < s + 3 && j < 8"));
+        // A bound that meets the opposite one makes the equality, where the first of the two stood.
+        assert_eq!(told("s + 2 <= i"), held("s + 2 == i && j < 8"));
+        assert_eq!(told("i <= s + 4"), held("s + 2 == i && j < 8"));
+        assert!(told("i < s + 2").is_empty(), "no point is left");
     }
 
     #[test]
     fn an_equality_takes_the_place_of_the_bounds_it_says() {
         let mut polyhedron = held("i < s + 5 && j < 8 && s <= i");
-        assert_eq!(
-            polyhedron.constrain(constraint("i == s + 2")),
-            Told::Tightened(0)
-        );
+        polyhedron.constrain(constraint("i == s + 2"));
         assert_eq!(
             polyhedron.constraints(),
             [constraint("i == s + 2"), constraint("j < 8")]
         );
-        assert_eq!(held("i < 3").constrain(constraint("i == 4")), Told::Empty);
+        assert!(held("i < 3 && i == 4").is_empty());
         assert_eq!(held("2 * i <= 5 && 5 <= 2 * i").constraints().len(), 1);
         assert!(
             held("2 * i <= 5 && 5 <= 2 * i").is_empty(),
