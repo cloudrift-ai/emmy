@@ -26,10 +26,12 @@ def _golden_id(path: Path) -> str:
 
 
 def _program_parameters():
+    # Read with ``GoldenFile.load``, not ``document_of``: collection reads every repository golden to count its
+    # programs, and a process keeps what ``document_of`` parsed. A worker keeps the files its own nodes read.
     parameters = []
     with repository_golden_paths() as paths:
         for path in sorted(paths, key=_golden_id):
-            for index in sorted({kernel.traced for kernel in document_of(path).targets()}):
+            for index in sorted({kernel.traced for kernel in GoldenFile.load(path).targets()}):
                 parameters.append(pytest.param(path, index, id=f"{_golden_id(path)}/program-{index}", marks=golden_lane(path)))
     return parameters
 
