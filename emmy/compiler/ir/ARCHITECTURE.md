@@ -836,14 +836,24 @@ from that CSE form. Subroutine boundaries never limit fusion.
   statement; the host renderer spells a nested value as temps of its own.
 - `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
   it, no range where it is the whole axis, and the extent the least bound the analysis proves of the end.
-- `meet_bounds` — two bounds that meet are the equality they are: `i < s + 3 && s + 2 <= i` is `s + 2 == i`, in a
-  select's test, a guard inside an index, anywhere. Whether two bounds meet is asked of their integer polyhedron
-  (GLOSSARY), and so is every other question a pass has of a condition: the range a test leaves a coordinate, the
-  row a step's test pins to the step. A reader that asks the polyhedron gets one answer for two bounds and for the
-  equality they are; a reader that matched the spelling ran every row when the spelling changed.
+- A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
+  `canonicalize_expressions` collects the comparisons of loop coordinates a condition joins with `&&` a constraint at
+  a time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are
+  (`i < s + 3 && s + 2 <= i` is `s + 2 == i`), and two that leave no point are `false`. Each constraint has one
+  spelling, read as a constraint on its innermost coordinate: an inclusive start (`s + 2 <= i`), an exclusive end
+  (`i < s + 3`), or an equality with that coordinate on the right, the constant on the other side. No part of the
+  shape reads the constant, so one test at another offset is the same test with another integer and the copies of
+  one step keep one identity with their integers apart. The equalities stand first, then the bounds, by the
+  coordinates they name from the outermost; a test that is no constraint follows, once, by rank. A coordinate is an
+  axis a loop binds. A comparison that reads any other name is no constraint: a loaded value may be a float, and
+  `y <= k && k < y + 1` holds at `k = y + 0.5`. Every question a step or a pass has of a condition is asked of the
+  polyhedron and never of the spelling: the range a test leaves a coordinate, the row a step's test pins to the
+  step, whether a test follows from the tests around it.
 - `simplify_under_demand` — a value is simplified under the tests it is read under. A select reads its first branch's
-  value only where that branch's test holds, and what the value is computed from is read only there too, so a test
-  every reader of a value shares is true inside it. A pure value takes the simpler spelling at once. A load reads
+  value only where that branch's test holds, and what the value is computed from is read only there too. What holds
+  there is the integer polyhedron of the tests over coordinates beside the tests that are no constraint; readers
+  share what their polyhedra both say. A comparison inside the value is true where the polyhedron implies it and
+  false where it refutes it, however either is spelled. A pure value takes the simpler spelling at once. A load reads
   memory on every trip, so its index drops a guard (`p ? i : 0`, what a scatter's lowering writes so a read no branch
   takes stays inside its buffer) only where the unguarded index is proved inside the buffer: that is known of a
   carried state and of the buffer that seeds it, whose shape is the loops over the state's cells. A body states no
@@ -851,7 +861,8 @@ from that CSE form. Subroutine boundaries never limit fusion.
   step, so they have one schedule space.
 - `flatten_selects` — a select says each thing it tests once. A select that picks another select nothing else reads
   holds that select's branches, each under its own test; a branch that reads, where it holds, the cell the branch
-  after it reads binds that branch's value (under `s + 2 == i` a read of row `s + 2` is a read of row `i`); two
+  after it reads binds that branch's value (where the test's polyhedron pins the row to `s + 2`, a read of row
+  `s + 2` is a read of row `i`); two
   branches side by side that bind one value, the second under no test, are one. A scatter of a row into a matrix is
   lowered as a test on the row inside a test on the columns, each with its own copy of what stays: it becomes one
   select, the new cells under both tests, else the cell as it was.

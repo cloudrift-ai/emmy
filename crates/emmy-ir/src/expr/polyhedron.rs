@@ -5,6 +5,9 @@
 //! set: whether two bounds meet, what a coordinate ranges over, whether the condition pins one coordinate to another.
 //! One type answers them, so no pass reads how a condition happens to be spelled.
 //!
+//! Which names are coordinates is the reader's to say: the axes its loops bind. A comparison that reads any other
+//! name is no constraint, since a loaded value may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`.
+//!
 //! It is built up a constraint at a time, as the affine form of a sum is built a term at a time
 //! (`normalize::canonical::affine_terms`). Every constraint goes in scaled to its smallest integer coefficients, and
 //! [`Told`] says what it did: nothing new, a tighter bound, a bound that met the opposite one and made an equality, or
@@ -29,21 +32,25 @@ pub struct Affine {
 }
 
 impl Affine {
-    /// `expression` as an affine sum with integer coefficients and an integer constant, or `None`.
-    pub fn of(expression: &Expression) -> Option<Affine> {
-        let (anchor, mut terms) = affine_form(expression, &|_| true)?;
+    /// `expression` as an affine sum of `coordinates` with integer coefficients and an integer constant, or `None`:
+    /// it is not affine, or it reads a name that is no coordinate.
+    pub fn of(expression: &Expression, coordinates: &dyn Fn(Name) -> bool) -> Option<Affine> {
+        let (anchor, mut terms) = affine_form(expression, coordinates)?;
         let constant = anchor.simplify(&SimplifyCtx::empty()).ok()?.int_literal()?;
         terms.retain(|_, coefficient| *coefficient != 0);
         Some(Affine { terms, constant })
     }
 
     /// `left - right`.
-    fn difference(left: &Expression, right: &Expression) -> Option<Affine> {
-        Affine::of(&Expression::binary(
-            Operation::Subtract,
-            left.clone(),
-            right.clone(),
-        ))
+    pub fn difference(
+        left: &Expression,
+        right: &Expression,
+        coordinates: &dyn Fn(Name) -> bool,
+    ) -> Option<Affine> {
+        Affine::of(
+            &Expression::binary(Operation::Subtract, left.clone(), right.clone()),
+            coordinates,
+        )
     }
 
     fn scaled(&self, factor: i64) -> Affine {
@@ -111,9 +118,9 @@ pub struct Constraint {
 }
 
 impl Constraint {
-    /// `comparison` (`<`, `<=`, `>`, `>=`, `==`) of two affine sides as a constraint on coordinates, or `None`: another
-    /// operation, a side that is not affine with integers, or a comparison that names no coordinate.
-    pub fn of(comparison: &Expression) -> Option<Constraint> {
+    /// `comparison` (`<`, `<=`, `>`, `>=`, `==`) of two affine sides as a constraint on `coordinates`, or `None`:
+    /// another operation, a side that is not affine in them with integers, or a comparison that names none.
+    pub fn of(comparison: &Expression, coordinates: &dyn Fn(Name) -> bool) -> Option<Constraint> {
         let (lower, upper, slack, equality) = match comparison.as_binary()? {
             (Operation::Equal, left, right) => (right, left, 0, true),
             _ => {
@@ -121,7 +128,7 @@ impl Constraint {
                 (lower, upper, slack, false)
             }
         };
-        let mut sum = Affine::difference(upper, lower)?;
+        let mut sum = Affine::difference(upper, lower, coordinates)?;
         sum.constant -= slack;
         (!sum.terms.is_empty()).then(|| Constraint { sum, equality }.scaled())
     }
@@ -152,6 +159,31 @@ impl Constraint {
             .values()
             .fold(0, |held, c| gcd(held, c.abs()));
         self.equality && divisor > 1 && self.sum.constant % divisor != 0
+    }
+
+    /// The bound `sum >= 0`.
+    fn at_least_zero(sum: Affine) -> Constraint {
+        Constraint {
+            sum,
+            equality: false,
+        }
+        .scaled()
+    }
+
+    /// The bounds an integer point that fails the constraint holds one of: a sum that is not at least zero is at
+    /// most minus one, and one that is not zero is below zero or above it.
+    fn failures(&self) -> Vec<Constraint> {
+        let past = |sum: Affine| {
+            let mut sum = sum;
+            sum.constant -= 1;
+            Constraint::at_least_zero(sum)
+        };
+        let below = past(self.sum.scaled(-1));
+        if self.equality {
+            vec![below, past(self.sum.clone())]
+        } else {
+            vec![below]
+        }
     }
 }
 
@@ -198,13 +230,16 @@ impl IntegerPolyhedron {
         IntegerPolyhedron::default()
     }
 
-    /// The polyhedron of the comparisons `condition` joins with `&&`, and the conjuncts that are no constraint on
-    /// coordinates, in the order they stand.
-    pub fn of(condition: &Expression) -> (IntegerPolyhedron, Vec<Expression>) {
+    /// The polyhedron of the comparisons of `coordinates` that `condition` joins with `&&`, and the conjuncts that
+    /// are no constraint on them, in the order they stand.
+    pub fn of(
+        condition: &Expression,
+        coordinates: &dyn Fn(Name) -> bool,
+    ) -> (IntegerPolyhedron, Vec<Expression>) {
         let mut held = IntegerPolyhedron::universe();
         let mut rest = Vec::new();
         for conjunct in condition.chain(Operation::LogicalAnd) {
-            match Constraint::of(&conjunct) {
+            match Constraint::of(&conjunct, coordinates) {
                 Some(constraint) => {
                     held.constrain(constraint);
                 }
@@ -361,16 +396,64 @@ impl IntegerPolyhedron {
         })
     }
 
-    /// `sum` without the coordinates the equalities pin: each equality says what its first coordinate at coefficient
-    /// one is, and the sum is spelled over the others.
+    /// Whether no point satisfies `constraint`: every point holds one bound that a point failing it holds. `false`
+    /// where this does not see it.
+    pub fn refutes(&self, constraint: &Constraint) -> bool {
+        constraint
+            .failures()
+            .iter()
+            .any(|failure| self.implies(failure))
+    }
+
+    /// What both this polyhedron and `other` say: every constraint of either that the other implies, an equality by
+    /// its two bounds where the other says one of them. It holds every point of both.
+    pub fn join(&self, other: &IntegerPolyhedron) -> IntegerPolyhedron {
+        if self.empty {
+            return other.clone();
+        }
+        if other.empty {
+            return self.clone();
+        }
+        let mut out = IntegerPolyhedron::universe();
+        for (from, to) in [(self, other), (other, self)] {
+            for held in &from.constraints {
+                if to.implies(held) {
+                    out.constrain(held.clone());
+                } else if held.equality {
+                    for sum in [held.sum.clone(), held.sum.scaled(-1)] {
+                        let bound = Constraint::at_least_zero(sum);
+                        if to.implies(&bound) {
+                            out.constrain(bound);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Each coordinate an equality gives as a sum of the others: the equality's first coordinate at a coefficient of
+    /// one, and what it equals.
+    pub fn pins(&self) -> Vec<(Name, Affine)> {
+        self.constraints
+            .iter()
+            .filter(|held| held.equality)
+            .filter_map(|held| {
+                let (name, coefficient) = held.sum.terms.iter().find(|(_, c)| c.abs() == 1)?;
+                // `c * name + rest == 0` with `c` of one: the coordinate is `-c * rest`.
+                let mut value = held.sum.scaled(-coefficient);
+                value.terms.remove(name);
+                Some((*name, value))
+            })
+            .collect()
+    }
+
+    /// `sum` without the coordinates the equalities pin, each spelled as what it equals.
     fn reduced(&self, sum: &Affine) -> Affine {
         let mut sum = sum.clone();
-        for held in self.constraints.iter().filter(|held| held.equality) {
-            let pinned = held.sum.terms.iter().find(|(_, c)| c.abs() == 1);
-            if let Some((name, coefficient)) = pinned
-                && let Some(mine) = sum.terms.get(name).copied()
-            {
-                sum = sum.plus(&held.sum.scaled(-mine * coefficient));
+        for (name, value) in self.pins() {
+            if let Some(mine) = sum.terms.remove(&name) {
+                sum = sum.plus(&value.scaled(mine));
             }
         }
         sum
@@ -437,11 +520,11 @@ mod tests {
     use crate::expr::parse as parse_expression;
 
     fn constraint(text: &str) -> Constraint {
-        Constraint::of(&parse_expression(text).unwrap()).unwrap()
+        Constraint::of(&parse_expression(text).unwrap(), &|_| true).unwrap()
     }
 
     fn held(text: &str) -> IntegerPolyhedron {
-        IntegerPolyhedron::of(&parse_expression(text).unwrap()).0
+        IntegerPolyhedron::of(&parse_expression(text).unwrap(), &|_| true).0
     }
 
     #[test]
@@ -454,8 +537,14 @@ mod tests {
             constraint("i <= 2"),
             "a bound is not rounded"
         );
-        assert!(Constraint::of(&parse_expression("x * y < 3").unwrap()).is_none());
-        assert!(Constraint::of(&parse_expression("1 < 3").unwrap()).is_none());
+        let any = |_: Name| true;
+        assert!(Constraint::of(&parse_expression("x * y < 3").unwrap(), &any).is_none());
+        assert!(Constraint::of(&parse_expression("1 < 3").unwrap(), &any).is_none());
+        // A name that is no coordinate may hold a float, and no bound on it is a bound on integers.
+        let axis = |name: Name| name == Name::from("i");
+        assert!(Constraint::of(&parse_expression("i < 3").unwrap(), &axis).is_some());
+        assert!(Constraint::of(&parse_expression("i < x").unwrap(), &axis).is_none());
+        assert!(Constraint::of(&parse_expression("x < 3").unwrap(), &axis).is_none());
     }
 
     #[test]
@@ -529,6 +618,42 @@ mod tests {
         assert_eq!(
             held("i == j").pinned_to(Name::from("j")),
             [(Name::from("i"), 0)]
+        );
+    }
+
+    #[test]
+    fn a_polyhedron_refutes_what_no_point_of_it_holds() {
+        let polyhedron = held("s + 2 == i && j < s + 2");
+        assert!(polyhedron.refutes(&constraint("s + 2 <= j")));
+        assert!(polyhedron.refutes(&constraint("i == s")));
+        assert!(polyhedron.refutes(&constraint("j == i")));
+        assert!(!polyhedron.refutes(&constraint("j < s")));
+        assert!(!polyhedron.refutes(&constraint("j == s")));
+    }
+
+    #[test]
+    fn a_join_says_what_both_say() {
+        let one = held("s + 2 == i && j < s + 2");
+        let other = held("i < s + 5 && s <= i && j < s");
+        // The equality is inside the other's bounds on the row, and the tighter bound on the column inside the wider.
+        assert_eq!(one.join(&other), held("j < s + 2 && i < s + 5 && s <= i"));
+        assert_eq!(other.join(&one), held("i < s + 5 && s <= i && j < s + 2"));
+        // An equality the other says half of is that half.
+        assert_eq!(one.join(&held("i <= s + 2")), held("i <= s + 2"));
+        assert_eq!(one.join(&held("k < 4")), IntegerPolyhedron::universe());
+        // No point is no reader: the join is what the other says.
+        assert_eq!(held("i < 3 && 4 <= i").join(&one), one);
+    }
+
+    #[test]
+    fn an_equality_gives_a_coordinate_as_a_sum_of_the_others() {
+        let pins = held("s + 2 == i && j < s + 2").pins();
+        let [(name, value)] = &pins[..] else {
+            panic!("{pins:?}")
+        };
+        assert_eq!(
+            (name.to_string(), value.expression().to_string()),
+            ("i".into(), "s + 2".into())
         );
     }
 }

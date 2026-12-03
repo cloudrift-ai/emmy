@@ -8,7 +8,7 @@ use super::ties;
 use super::{refilled, unify_siblings, with_bodies};
 use crate::body::{Body, free_names, unique};
 use crate::elementwise::{AffineRole, Operation};
-use crate::expr::{Expr, ExprClass, Expression, LitType};
+use crate::expr::{Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType};
 use crate::field::Rewriter;
 use crate::numbering::{Chains, Key, Numbering, params_key, roles, statement_tree, value_numbers};
 use crate::order::ordering_constraints_within;
@@ -357,8 +357,7 @@ pub fn canonical_order(body: &Body) -> Result<Body> {
     let result = rename_ssa_sequential(&placed);
     let operand = ties::operand_ranks(&placed, &result, &numbering);
     let operand_key = |name: &Name| operand.get(name).cloned().unwrap_or_else(ties::unranked);
-    let rank = |name: &Name| operand_key(name);
-    let listed = result.map_stmts(&mut |stmt| Some(canonical_fields(stmt, &rank)));
+    let listed = canonical_under(&result, &[], &|name, _| operand_key(name));
     // Sequential naming separates lexical binders. Restore shared reduction dimensions without merging dependent
     // loops or changing the order.
     let unified = listed.try_map_stmts(&mut |stmt| {
@@ -376,19 +375,25 @@ pub fn canonical_order(body: &Body) -> Result<Body> {
 }
 
 /// Every expression of `stmt` in canonical form, each in the coefficient domain its field's class declares
-/// (`Index`: integer coefficients, exact over coordinates; `Value`: float), its operands ranked by `rank`.
-fn canonical_fields(stmt: &Arc<Statement>, rank: &dyn Fn(&Name) -> Key) -> Arc<Statement> {
-    struct Canonical<'a>(&'a dyn Fn(&Name) -> Key);
+/// (`Index`: integer coefficients, exact over coordinates; `Value`: float), its operands ranked by `rank`, its
+/// conditions over the coordinates `coordinate` knows.
+fn canonical_fields(
+    stmt: &Arc<Statement>,
+    rank: &dyn Fn(&Name) -> Key,
+    coordinate: Coordinate,
+) -> Arc<Statement> {
+    struct Canonical<'a>(&'a dyn Fn(&Name) -> Key, Coordinate<'a>);
     impl Rewriter for Canonical<'_> {
         fn expression(&mut self, roles: Roles, expression: &Expression) -> Expression {
             value_canonical(
                 expression,
                 self.0,
                 class_of(roles).unwrap_or(ExprClass::Value),
+                self.1,
             )
         }
     }
-    let new = stmt.rewrite_fields(&mut Canonical(rank));
+    let new = stmt.rewrite_fields(&mut Canonical(rank, coordinate));
     if new.same(stmt) {
         stmt.clone()
     } else {
@@ -396,20 +401,31 @@ fn canonical_fields(stmt: &Arc<Statement>, rank: &dyn Fn(&Name) -> Key) -> Arc<S
     }
 }
 
-/// A value's canonical form: comparisons as `<` and `<=`, a commutative node's operands by rank, and every sum in
+/// Where an axis is bound, counted from the outermost, for a name that is one: the integer coordinates a condition
+/// is read over.
+pub(crate) type Coordinate<'a> = &'a dyn Fn(&Name) -> Option<usize>;
+
+/// A value's canonical form: comparisons as `<` and `<=`, a commutative node's operands by rank, every sum in
 /// affine form — its terms `coefficient * operand` collected through additions, subtractions, negations and literal
 /// factors or divisors, like terms merged, zero terms dropped, the terms by the rank of their operands and the
-/// literal offset last. The reassociation of a sum is the exactness every reduce schedule already takes; a literal
-/// divisor becomes its reciprocal only where that is exact, since a division's rounding is the division knob's.
+/// literal offset last — and every condition as its integer polyhedron spells it ([`condition_canonical`]). The
+/// reassociation of a sum is the exactness every reduce schedule already takes; a literal divisor becomes its
+/// reciprocal only where that is exact, since a division's rounding is the division knob's.
 pub(crate) fn value_canonical(
     e: &Expression,
     rank: &dyn Fn(&Name) -> Key,
     class: ExprClass,
+    coordinate: Coordinate,
 ) -> Expression {
-    let e = e.map_children(&mut |child| value_canonical(child, rank, class));
+    let e = e.map_children(&mut |child| value_canonical(child, rank, class, coordinate));
     let Some((op, args)) = e.operation() else {
         return e;
     };
+    if (op == Operation::LogicalAnd || op.is_comparison())
+        && let Some(condition) = condition_canonical(&e, rank, coordinate)
+    {
+        return condition;
+    }
     // A quotient of two integer literals that does not divide exactly is the class's to fold, ahead of the affine
     // form that would carry it as a term: an index floors it, a value computes it as the float the promotion makes
     // it (`(x - x + 3) / 2` over f32 is `1.5`).
@@ -450,6 +466,122 @@ pub(crate) fn value_canonical(
         return Expression::apply(op, vec![left, right]);
     }
     e
+}
+
+/// A condition's canonical form, which is to a conjunction what [`affine_sum`] is to a sum. The comparisons of
+/// integer coordinates it joins with `&&` are collected into its integer polyhedron a constraint at a time, so two
+/// bounds on one sum are the tighter, two that meet are the equality they are, and two that leave no point are
+/// `false`. It is spelled back with each constraint once, in one spelling ([`constraint_spelled`]): the equalities
+/// ahead of the bounds, each group by the coordinates it names from the outermost, a start ahead of an end. The
+/// tests that are no constraint on coordinates follow, each once, by rank. `None` for one test alone that is no
+/// constraint.
+fn condition_canonical(
+    e: &Expression,
+    rank: &dyn Fn(&Name) -> Key,
+    coordinate: Coordinate,
+) -> Option<Expression> {
+    let conjuncts = e.chain(Operation::LogicalAnd);
+    let is_coordinate = |name: Name| coordinate(&name).is_some();
+    let mut held = IntegerPolyhedron::universe();
+    let mut rest: Vec<Expression> = Vec::new();
+    for conjunct in &conjuncts {
+        match Constraint::of(conjunct, &is_coordinate) {
+            Some(constraint) => {
+                held.constrain(constraint);
+            }
+            None if rest.contains(conjunct) => {}
+            None => rest.push(conjunct.clone()),
+        }
+    }
+    if held.is_empty() {
+        return Some(Expression::int(0));
+    }
+    if held.constraints().is_empty() && conjuncts.len() == 1 {
+        return None;
+    }
+    let mut constraints: Vec<_> = held
+        .constraints()
+        .iter()
+        .map(|constraint| constraint_spelled(constraint, rank, coordinate))
+        .collect();
+    constraints.sort_by(|(a, _), (b, _)| a.cmp(b));
+    rest.sort_by_cached_key(|test| ranked(test, rank));
+    constraints
+        .into_iter()
+        .map(|(_, spelled)| spelled)
+        .chain(rest)
+        .reduce(|held, next| Expression::apply(Operation::LogicalAnd, vec![held, next]))
+}
+
+/// Where a constraint stands in its condition: an equality ahead of a bound, then by the coordinates it names from
+/// the outermost, a start ahead of an end, then by its coefficients. It reads no name, no spelling and no constant.
+type ConstraintPlace = (bool, Vec<usize>, std::cmp::Reverse<i64>, Vec<i64>);
+
+/// The one spelling of a constraint, and where it stands. A constraint is read as one on its innermost coordinate,
+/// with each side holding the coordinates that are positive there. A bound that holds it from below is an inclusive
+/// start (`s + 2 <= i`, `0 <= i`) and one that holds it from above an exclusive end (`i < s + 3`, `i < 4`), so a
+/// range reads `start <= i && i < end`, as a loop's does. An equality has it on the right (`s + 2 == i`, `3 == i`).
+/// The constant stands on the other side, whatever its sign. Nothing of the shape reads the constant, so one test at
+/// another offset is the same test with another integer.
+fn constraint_spelled(
+    constraint: &Constraint,
+    rank: &dyn Fn(&Name) -> Key,
+    coordinate: Coordinate,
+) -> (ConstraintPlace, Expression) {
+    let mut terms: Vec<(usize, Name, i64)> = constraint
+        .sum
+        .terms
+        .iter()
+        .map(|(name, coefficient)| {
+            let bound = coordinate(name).expect("a constraint names coordinates alone");
+            (bound, *name, *coefficient)
+        })
+        .collect();
+    terms.sort_by_key(|(bound, _, _)| *bound);
+    let mut constant = constraint.sum.constant;
+    let innermost = |terms: &[(usize, Name, i64)]| terms.last().map_or(0, |term| term.2);
+    // An equality is its sum or the sum negated: the one that holds the innermost coordinate positive.
+    if constraint.equality && innermost(&terms) < 0 {
+        terms
+            .iter_mut()
+            .for_each(|(_, _, coefficient)| *coefficient = -*coefficient);
+        constant = -constant;
+    }
+    let start = innermost(&terms) > 0;
+    let side = |sign: i64, offset: i64| {
+        let terms = terms
+            .iter()
+            .filter(|(_, _, coefficient)| coefficient.signum() == sign)
+            .map(|(_, name, coefficient)| (coefficient.abs() as f64, Expression::var(name)))
+            .collect();
+        affine_sum(
+            AffineTerms {
+                terms,
+                offset: offset as f64,
+                float: false,
+            },
+            rank,
+        )
+    };
+    // `upper - lower + constant` is zero, or at least zero.
+    let (op, lower, upper) = match (constraint.equality, start) {
+        (true, _) => (Operation::Equal, -constant, 0),
+        (false, true) => (Operation::LessEqual, -constant, 0),
+        (false, false) => (Operation::Less, 0, constant + 1),
+    };
+    let place = (
+        !constraint.equality,
+        terms.iter().map(|(bound, _, _)| *bound).collect(),
+        std::cmp::Reverse(innermost(&terms)),
+        terms
+            .iter()
+            .map(|(_, _, coefficient)| *coefficient)
+            .collect(),
+    );
+    (
+        place,
+        Expression::apply(op, vec![side(-1, lower), side(1, upper)]),
+    )
 }
 
 /// The rank a value sub-expression sorts by: a name's operand rank, then literals, built-ins and nodes by their text.
@@ -669,40 +801,48 @@ pub fn canonical_values(body: &Body) -> Body {
     Body::new(
         body.stmts()
             .iter()
-            .map(|stmt| canonical_fields(stmt, &|name: &Name| Key::Str(*name)))
+            // A fragment binds no axis: its names are values, and it holds no condition over coordinates.
+            .map(|stmt| canonical_fields(stmt, &|name: &Name| Key::Str(*name), &|_| None))
             .collect(),
     )
 }
 
+/// Every expression of `body` in canonical form, under the `axes` its reader binds: a bound axis ranks by its
+/// binding, as the index rules order it, and a value by its name until the order ranks it.
 pub fn canonicalize_expressions(body: &Body, axes: &[Name]) -> Result<Body> {
-    let axis_order: HashMap<Name, usize> = axes
-        .iter()
-        .enumerate()
-        .map(|(i, name)| (*name, i))
-        .collect();
+    Ok(canonical_under(body, axes, &|name, bound| match bound {
+        Some(index) => Key::tuple([Key::Int(0), Key::Int(index as i64)]),
+        None => Key::tuple([Key::Int(1), Key::Str(*name)]),
+    }))
+}
+
+/// Every expression of `body` in canonical form with its names ranked by `rank`, which is told where a name that is
+/// an axis is bound; `axes` are the ones bound around the body, from the outermost.
+fn canonical_under(body: &Body, axes: &[Name], rank: &dyn Fn(&Name, Option<usize>) -> Key) -> Body {
+    let coordinate = |name: &Name| axes.iter().position(|axis| axis == name);
     let out: Vec<Arc<Statement>> = body
         .stmts()
         .iter()
         .map(|stmt| {
-            // A bound axis ranks by its binding, as the index rules order it; a value by its name until the order ranks it.
-            let rewritten = canonical_fields(stmt, &|name: &Name| match axis_order.get(name) {
-                Some(index) => Key::tuple([Key::Int(0), Key::Int(*index as i64)]),
-                None => Key::tuple([Key::Int(1), Key::Str(*name)]),
-            });
-            let mut bound: Vec<Name> = axes.to_vec();
-            bound.extend(stmt.bound_axes().iter().map(|axis| axis.name));
+            let rewritten = canonical_fields(
+                stmt,
+                &|name: &Name| rank(name, coordinate(name)),
+                &coordinate,
+            );
             let nested = rewritten.nested();
             if nested.is_empty() {
-                return Ok(rewritten);
+                return rewritten;
             }
-            let bodies: Result<Vec<Body>> = nested
+            let mut bound: Vec<Name> = axes.to_vec();
+            bound.extend(stmt.bound_axes().iter().map(|axis| axis.name));
+            let bodies = nested
                 .iter()
-                .map(|child| canonicalize_expressions(child, &bound))
+                .map(|child| canonical_under(child, &bound, rank))
                 .collect();
-            Ok(with_bodies(&rewritten, bodies?))
+            with_bodies(&rewritten, bodies)
         })
-        .collect::<Result<_>>()?;
-    Ok(body.rebuilt(out))
+        .collect();
+    body.rebuilt(out)
 }
 
 #[cfg(test)]
@@ -1516,6 +1656,72 @@ for r in 0..4:
                 }
             }
         }
+    }
+
+    /// The test of a select under loops over `s`, `i` and `j`, with `k`, `y` and `m` loaded, in canonical form.
+    fn condition(test: &str) -> String {
+        let source = format!(
+            "for s in 0..5:\n  for i in 0..8:\n    for j in 0..8:\n      x = load X[s, i, j]\n      y = load Y[s, i, j]\n      k = load K[s, i, j]\n      m = load M[s, i, j]\n      v = select:\n        x when {test}\n        y when true\n      out[s, i, j] = v"
+        );
+        let seen = text(&canonicalize_expressions(&body(&source), &[]).unwrap());
+        let line = seen.lines().find(|line| line.contains("x when "));
+        line.unwrap_or_else(|| panic!("{seen}"))
+            .trim()
+            .trim_start_matches("x when ")
+            .to_string()
+    }
+
+    #[test]
+    fn a_condition_is_spelled_from_its_integer_polyhedron_however_it_was_written() {
+        for row in [
+            "i < s + 3 && s + 2 <= i",
+            "s + 2 <= i && i <= s + 2",
+            "s + 3 > i && i >= s + 2",
+            "i - s == 2",
+            "i == s + 2",
+            "2 * i == 2 * s + 4",
+        ] {
+            assert_eq!(condition(row), "s + 2 == i", "{row}");
+        }
+        // A range reads as a loop's does: an inclusive start, then an exclusive end.
+        for range in ["i < s + 4 && s + 2 <= i", "i <= s + 3 && i > s + 1"] {
+            assert_eq!(condition(range), "s + 2 <= i && i < s + 4", "{range}");
+        }
+        // Two bounds on one sum are the tighter, and two that leave no point are false.
+        assert_eq!(condition("i < s + 9 && i < s + 4"), "i < s + 4");
+        assert_eq!(condition("i < s && s < i"), "0");
+        // The equalities, then the bounds, by the coordinates they name from the outermost.
+        assert_eq!(
+            condition("j < 4 && j < s + 2 && 1 <= i && s + 2 == i"),
+            "s + 2 == i && j < s + 2 && 1 <= i && j < 4"
+        );
+    }
+
+    #[test]
+    fn a_constraint_keeps_its_shape_at_every_constant() {
+        // One test at another offset is the same test with another integer: nothing of its shape reads the constant.
+        assert_eq!(condition("i <= 0"), "i < 1");
+        assert_eq!(condition("i <= 2"), "i < 3");
+        assert_eq!(condition("i > 1"), "2 <= i");
+        assert_eq!(condition("i >= 0"), "0 <= i");
+        assert_eq!(condition("j <= i"), "j < i + 1");
+        assert_eq!(condition("j < i - 2"), "j < i - 2");
+        assert_eq!(condition("i <= j"), "i <= j");
+        assert_eq!(condition("i + 3 < j"), "i + 4 <= j");
+        assert_eq!(condition("i == 3"), "3 == i");
+        assert_eq!(condition("j + 1 == i"), "i - 1 == j");
+    }
+
+    #[test]
+    fn a_test_of_a_loaded_value_is_no_constraint() {
+        // `k` and `y` may be floats: `y <= k < y + 1` holds at `k = y + 0.5`, so the two bounds do not meet.
+        assert_eq!(condition("k < y + 1 && y <= k"), "k < y + 1 && y <= k");
+        assert_eq!(condition("k <= 2"), "k <= 2");
+        // The constraints stand first, and a test stands once.
+        assert_eq!(
+            condition("y <= k && m && j < 4 && m"),
+            "j < 4 && y <= k && m"
+        );
     }
 
     #[test]

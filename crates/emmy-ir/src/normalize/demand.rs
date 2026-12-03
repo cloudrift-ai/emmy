@@ -5,6 +5,10 @@
 //! index a scatter's lowering guards by the branch it feeds (`p ? i : 0`, so a read no branch takes stays inside its
 //! buffer) is `i`, and a select nested in a branch tests only what the branch does not already say.
 //!
+//! What holds where a value is read is a set of points, not a spelling: the tests over coordinates are one integer
+//! polyhedron, and a comparison inside the value is true where the polyhedron implies it and false where it refutes
+//! it, however either is spelled. A test that is no constraint on coordinates is known by the conjunct it is.
+//!
 //! A pure value takes the simpler spelling at once: where nothing reads it, what it holds is nobody's. A load reads
 //! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer.
 //! That is known of a carried state and of the buffer that seeds it, whose shape is the loops over the state's
@@ -16,13 +20,68 @@ use std::sync::Arc;
 use super::{inner_ctx, with_bodies};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{ExprClass, Expression, LitType, Num, SimplifyCtx};
+use crate::expr::{
+    Constraint, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
+};
 use crate::field::NumOr;
 use crate::statement::*;
 use crate::{Name, Result};
 
-/// The predicates that hold wherever something is read, each a conjunct.
-type Facts = Vec<Expression>;
+/// What holds wherever something is read: the integer polyhedron of the tests over coordinates, and the tests that
+/// are no constraint on them, each a conjunct.
+#[derive(Clone, Default, PartialEq)]
+struct Facts {
+    held: IntegerPolyhedron,
+    rest: Vec<Expression>,
+}
+
+impl Facts {
+    fn says_nothing(&self) -> bool {
+        self.held.constraints().is_empty() && !self.held.is_empty() && self.rest.is_empty()
+    }
+
+    /// These facts and every conjunct of `more`, over the coordinates `ctx` holds the ranges of: the axes in scope.
+    fn with(&self, more: impl IntoIterator<Item = Expression>, ctx: &SimplifyCtx) -> Facts {
+        let mut out = self.clone();
+        for fact in more {
+            match Constraint::of(&fact, &|name| ctx.ranges.contains_key(&name)) {
+                Some(constraint) => {
+                    out.held.constrain(constraint);
+                }
+                None if out.rest.contains(&fact) => {}
+                None => out.rest.push(fact),
+            }
+        }
+        out
+    }
+
+    /// These facts and `other`'s.
+    fn and(&self, other: &Facts) -> Facts {
+        let mut out = self.clone();
+        for constraint in other.held.constraints() {
+            out.held.constrain(constraint.clone());
+        }
+        for fact in &other.rest {
+            if !out.rest.contains(fact) {
+                out.rest.push(fact.clone());
+            }
+        }
+        out
+    }
+
+    /// What both these facts and `other` say: what two readers of one value share.
+    fn shared(&self, other: &Facts) -> Facts {
+        Facts {
+            held: self.held.join(&other.held),
+            rest: self
+                .rest
+                .iter()
+                .filter(|fact| other.rest.contains(fact))
+                .cloned()
+                .collect(),
+        }
+    }
+}
 
 /// Per buffer whose shape the body states, the extent of each index position, where it is static.
 type Extents = HashMap<Name, Vec<Option<i64>>>;
@@ -31,7 +90,7 @@ type Extents = HashMap<Name, Vec<Option<i64>>>;
 pub fn simplify_under_demand(body: &Body) -> Result<Body> {
     let mut extents = Extents::new();
     cell_extents(body, &mut Vec::new(), &mut extents);
-    scope(body, &Facts::new(), &SimplifyCtx::empty(), &extents)
+    scope(body, &Facts::default(), &SimplifyCtx::empty(), &extents)
 }
 
 /// The shape of every carried state of `body` and of the buffer that seeds it: the loops over the state's cells.
@@ -72,36 +131,36 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Exte
     }
 }
 
-fn truth() -> Expression {
-    Expression::literal(Num::Bool(true), LitType::Bool)
+fn truth(holds: bool) -> Expression {
+    Expression::literal(Num::Bool(holds), LitType::Bool)
 }
 
-fn with(facts: &Facts, more: impl IntoIterator<Item = Expression>) -> Facts {
-    let mut out = facts.clone();
-    for fact in more {
-        if !out.contains(&fact) {
-            out.push(fact);
-        }
-    }
-    out
-}
-
-/// `expression` where every fact that stands in it is true, simplified until no more stands.
+/// `expression` where every test the facts decide is what they say, simplified until none stands: a comparison of
+/// coordinates the polyhedron implies or refutes, and a test that is one of the other facts.
 fn assume(
     expression: &Expression,
-    facts: &[Expression],
+    facts: &Facts,
     ctx: &SimplifyCtx,
     class: ExprClass,
 ) -> Result<Expression> {
-    fn held(expression: &Expression, facts: &[Expression]) -> Expression {
-        if facts.contains(expression) {
-            return truth();
+    fn held(expression: &Expression, facts: &Facts, ctx: &SimplifyCtx) -> Expression {
+        if facts.rest.contains(expression) {
+            return truth(true);
         }
-        expression.map_children(&mut |child| held(child, facts))
+        if let Some(constraint) = Constraint::of(expression, &|name| ctx.ranges.contains_key(&name))
+        {
+            if facts.held.implies(&constraint) {
+                return truth(true);
+            }
+            if facts.held.refutes(&constraint) {
+                return truth(false);
+            }
+        }
+        expression.map_children(&mut |child| held(child, facts, ctx))
     }
     let mut current = expression.clone();
     for _ in 0..4 {
-        let seen = held(&current, facts);
+        let seen = held(&current, facts, ctx);
         if seen == current {
             break;
         }
@@ -110,27 +169,23 @@ fn assume(
     Ok(current)
 }
 
-/// `facts` with each read under the others, so a fact a guard hides (`(p ? i : 0) < n` beside `p`) is spelled as it
-/// stands once the guard is gone (`i < n`).
+/// `facts` with each test that is no constraint read under the others, so one a guard hides (`(p ? i : 0) < n`
+/// beside `p`) is the constraint it is once the guard is gone (`i < n`).
 fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {
     let mut held = facts.clone();
     for _ in 0..4 {
-        let mut next = Facts::new();
+        let mut next = Facts {
+            held: held.held.clone(),
+            rest: Vec::new(),
+        };
         let mut changed = false;
-        for (position, fact) in held.iter().enumerate() {
-            let others: Facts = held
-                .iter()
-                .enumerate()
-                .filter(|(other, _)| *other != position)
-                .map(|(_, f)| f.clone())
-                .collect();
+        for (position, fact) in held.rest.iter().enumerate() {
+            let mut others = held.clone();
+            others.rest.remove(position);
             let seen = assume(fact, &others, ctx, ExprClass::Value)?;
             changed |= seen != *fact;
-            for part in seen.chain(Operation::LogicalAnd) {
-                if !part.is_truthy() && !next.contains(&part) {
-                    next.push(part);
-                }
-            }
+            let parts = seen.chain(Operation::LogicalAnd);
+            next = next.with(parts.into_iter().filter(|part| !part.is_truthy()), ctx);
         }
         held = next;
         if !changed {
@@ -192,7 +247,7 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
     let meet = |demand: &mut HashMap<Name, Facts>, name: Name, facts: &Facts| match demand
         .get_mut(&name)
     {
-        Some(held) => held.retain(|fact| facts.contains(fact)),
+        Some(held) => *held = held.shared(facts),
         None => {
             demand.insert(name, facts.clone());
         }
@@ -201,13 +256,9 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
         gives(stmt)
             .iter()
             .filter_map(|name| demand.get(name).cloned())
-            .reduce(|held, other| {
-                held.into_iter()
-                    .filter(|fact| other.contains(fact))
-                    .collect()
-            })
+            .reduce(|held, other| held.shared(&other))
     };
-    let nothing = Facts::new();
+    let nothing = Facts::default();
     for stmt in body.stmts().iter().rev() {
         let read = match &**stmt {
             Statement::Load(_)
@@ -222,7 +273,7 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
         if let Statement::Select(select) = &**stmt {
             for (position, branch) in select.branches.iter().enumerate() {
                 let under = if position == 0 {
-                    with(&read, branch.select.chain(Operation::LogicalAnd))
+                    read.with(branch.select.chain(Operation::LogicalAnd), ctx)
                 } else {
                     read.clone()
                 };
@@ -254,11 +305,11 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
         let own = if pure {
             shared(&demand, stmt).unwrap_or_default()
         } else {
-            Facts::new()
+            Facts::default()
         };
-        let facts = with(outer, own);
+        let facts = outer.and(&own);
         let mut stmt = stmt.clone();
-        if !facts.is_empty() && pure {
+        if !facts.says_nothing() && pure {
             stmt = under(&stmt, &closed(&facts, ctx)?, ctx, extents)?;
         }
         let nested = stmt.nested();
@@ -354,6 +405,66 @@ for s in 0..5:
         assert!(seen.contains("near = load S[s - 1, s + 2, j]"), "{seen}");
         assert!(seen.contains("row = load S[s - 1, s + 2, j]"), "{seen}");
         assert!(seen.contains("doubled when j < s + 2"), "{seen}");
+    }
+
+    #[test]
+    fn a_guard_goes_wherever_the_branch_says_it_however_either_is_spelled() {
+        // The branch says the row is `s + 2` as an equality; the guards on its reads say it as two bounds.
+        for test in ["i - s == 2", "s + 2 == i", "s + 1 < i && i <= s + 2"] {
+            let seen = seen(&SCATTER.replace(
+                "inner when i < s + 3 && s + 2 <= i",
+                &format!("inner when {test}"),
+            ));
+            assert!(
+                seen.contains("near = load S[s - 1, s + 2, j]"),
+                "{test}: {seen}"
+            );
+            assert!(
+                seen.contains("row = load S[s - 1, s + 2, j]"),
+                "{test}: {seen}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_test_the_branch_refutes_is_false_inside_it() {
+        let seen = seen(
+            "
+for s in 0..5:
+  for j in 0..8:
+    a = load A[s, j]
+    b = load B[s, j]
+    t = s + 2 <= j ? a : b
+    v = select:
+      t when j < s + 2
+      b when true
+    out[s, j] = v
+",
+        );
+        assert!(seen.contains("t = b"), "{seen}");
+    }
+
+    #[test]
+    fn a_value_two_selects_read_keeps_what_both_say() {
+        // One reader holds the column below `s`, the other below `s + 2`: both hold it below `s + 4`.
+        let seen = seen(
+            "
+for s in 0..5:
+  for j in 0..8:
+    a = load A[s, j]
+    b = load B[s, j]
+    t = j < s + 4 ? a : b
+    v = select:
+      t when j < s
+      b when true
+    w = select:
+      t when j < s + 2
+      a when true
+    out[s, j] = v
+    other[s, j] = w
+",
+        );
+        assert!(seen.contains("t = a"), "{seen}");
     }
 
     #[test]

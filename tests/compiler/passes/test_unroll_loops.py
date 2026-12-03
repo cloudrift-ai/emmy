@@ -138,7 +138,7 @@ def test_a_trip_only_some_lanes_run_keeps_the_loop_bound_as_its_guard() -> None:
     op = _unrolled("for j in lane..6 step 4 unroll=true:\n    f32 a = load A[i, j]\n    f32 O[i, j] = a")
     assert not _loops(op)
     first, guard = op.body[0].body[:2], op.body[0].body[2]
-    assert [type(stmt) for stmt in first] == [Load, Write] and str(guard.cond) == "lane + 4 < 6"
+    assert [type(stmt) for stmt in first] == [Load, Write] and str(guard.cond) == "lane < 2"
     assert [str(stmt.index[1]) for stmt in guard.body] == ["lane + 4", "lane + 4"]
     [guard] = _unrolled("for j in lane..6 step 16 unroll=true:\n    f32 a = load A[i, j]\n    f32 O[i, j] = a", 16).body[0].body
     assert str(guard.cond) == "lane < 6" and len(guard.body) == 2

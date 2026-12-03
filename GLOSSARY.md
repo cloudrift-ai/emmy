@@ -65,10 +65,12 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   (`i < s + 3 && s + 2 <= i && j < i`), and the type that holds such a condition (`IntegerPolyhedron`, beside the
   affine form in the `emmy-ir` crate and in `ir.expression`). It is built a constraint at a time, each scaled to its
   smallest integer coefficients where that is exact, and each says what it did: nothing new, a tighter bound, a bound
-  that met the opposite one and made an equality, or a contradiction. A pass asks it what a condition says (the range
-  of a coordinate, what a coordinate is pinned to, whether another comparison follows) and never reads how the
-  condition is spelled. It answers exactly or not at all, and a test that is not affine in the coordinates (a
-  comparison of a loaded value) is no part of it.
+  that met the opposite one and made an equality, or a contradiction. A coordinate is an axis a loop binds; a
+  comparison that reads a loaded value is no constraint, since the value may be a float. The normal form spells a
+  condition from its polyhedron, each constraint once and in one spelling, as it spells a sum from its affine form.
+  A pass asks it what a condition says (the range of a coordinate, what a coordinate is pinned to, whether another
+  comparison follows or cannot hold) and never reads how the condition is spelled. It answers exactly or not at all,
+  and a test that is not affine in the coordinates is no part of it.
 - **Graph** — A representation of a program as nodes connected by data-flow edges. A node usually represents an
   operation; an edge means that one operation uses a value produced by another.
 - **Node** — One item in a graph. In Emmy, it stores an operation, the names of the input buffers it reads (usually

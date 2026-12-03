@@ -170,7 +170,7 @@ def walks(loop: Statement) -> list[Walk]:
             pinned = (
                 []
                 if row is not None
-                else [(name, past) for name, past in IntegerPolyhedron.of(condition)[0].pinned_to(step) if name in cells]
+                else [(name, past) for name, past in IntegerPolyhedron.of(condition, {step, *cells})[0].pinned_to(step) if name in cells]
             )
             if pinned:
                 (row, first), *_ = pinned
@@ -249,7 +249,7 @@ def _left_of_diagonal(walk: Walk) -> str | None:
     if not walk.conditions:
         return None
     (condition,) = walk.conditions
-    held, rest = IntegerPolyhedron.of(condition)
+    held, rest = IntegerPolyhedron.of(condition, {walk.step, *(cell.name for cell in walk.carry.cell)})
     for cell in walk.carry.cell:
         low, high = held.range_of(cell.name, {walk.step})
         if not rest and cell.name != walk.row and low is None and high is not None and _past(high, walk.step) == walk.first:
