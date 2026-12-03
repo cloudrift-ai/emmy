@@ -19,14 +19,9 @@ jobs:
     outputs:
       updated: ${{ steps.commit.outcome == 'success' }}
     env:
-      # The prior and discovery jobs may land their files on main while this job measures; any other move stops the push.
-      TOLERATED_PATHS: >-
-        emmy/compiler/pipeline/search/prior/weights/schedule.json
-        emmy/compiler/pipeline/search/prior/weights/placement.json
-        emmy/compiler/pipeline/search/golden/records/*.json
-        emmy/compiler/pipeline/search/candidates/records/*.json
-        recipes/*/recipe.yaml
-        recipes/*/DISCOVERY.md
+      # The timings only order the tests, so a merge during the run is rebased over: a test it changed keeps a stale
+      # row until the next night. Only a change to the file itself stops the push.
+      GUARDED_PATHS: tests/durations_cpu.json
     steps:
       - uses: actions/checkout@v4
         with:

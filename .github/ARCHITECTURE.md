@@ -59,8 +59,8 @@ carries what a timed-out job finished. The jobs on `ubuntu-runners` set up throu
 (Python, the Rust toolchain, `make setup-ci`) and commit through `.github/actions/push-to-main`. Every job runs the
 commit the run started from, so a manual dispatch from a branch tests the workflow on that branch; only a run on
 `main` commits anything to `main`. The durations job
-runs the CPU test lane with one xdist worker per available core. It rewrites only the CPU duration file, leaving GPU
-timings intact, records tests of 5 s or more, and keeps a recorded row while measurements stay within 50% of it. A
+runs the CPU test lane with one xdist worker per available core. It rewrites the CPU duration file, records tests
+without a group of 5 s or more, and keeps a recorded row while measurements stay within 50% of it. A
 successful run with changed timings commits and pushes directly to `main` with the repository's GitHub App token,
 through the `push_to_main` helper in `.github/workflows/scripts/bot_git.sh`, with the GitHub CLI as git's credential
 helper. The repository's pull-request ruleset grants that App a bypass; the separate rule still rejects force pushes.
@@ -73,9 +73,10 @@ with higher median rank, and unchanged scored-pool coverage. The matching space'
 qualified candidate is committed. The shared push helper rebases and retries a push when `main` moved only in the
 other job's file, named by `TOLERATED_PATHS`; any other move of `main` stops the push, so stale measurements or weights
 cannot overwrite newer work. A job whose result depends on only part of the tree names that part in `GUARDED_PATHS`
-instead: discovery guards `recipes`, so a compiler change merged during its run is rebased over. Each prior leg
-writes its comparison line to the job output named after its space, which GitHub combines across the matrix for the
-notification job. Each leg also runs `eval prior --json` on the weights it leaves on `main` and appends how many pools
+instead: discovery guards `recipes`, so a compiler change merged during its run is rebased over, and the durations
+job guards only its own file, since a timing that went stale during the run costs only the order of the tests.
+Each prior leg writes its comparison line to the job output named after its space, which GitHub combines across the
+matrix for the notification job. Each leg also runs `eval prior --json` on the weights it leaves on `main` and appends how many pools
 the prior re-decides as their golden did and the regret of the picks a golden row measured (`prior_picks.jq`).
 
 The gap job runs `emmy golden list` over the repository goldens and the realization corpus and lists the corpus's

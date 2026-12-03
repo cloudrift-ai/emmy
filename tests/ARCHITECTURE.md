@@ -8,7 +8,7 @@ All tests use **pytest** with **pytest-asyncio** (`asyncio_mode = "auto"` in `py
 
 `tests/` mirrors the `emmy/` source tree: a test directory exists because a source package does, and a test
 module is named for the source module it covers. To find the tests for `emmy/<a>/<b>.py`, look in
-`tests/<a>/test_<b>.py`. Three files sit at the root: `conftest.py` — shared fixtures plus the CUDA / LPT xdist routing
+`tests/<a>/test_<b>.py`. Three files sit at the root: `conftest.py` — shared fixtures plus the CUDA xdist routing
 hook (see **Running**) — `test_emmy.py`, which mirrors `emmy/emmy.py`, the CLI entrypoint that belongs to no package,
 and `test_logging_setup.py`, which covers the process-wide CLI and serving-plugin logging boundary.
 
@@ -227,12 +227,17 @@ serial chains via dynamic `xdist_group` markers — `cuda` for in-process device
 the attention-chain accuracy thresholds deterministic) and `cuda-cli` for `run_cli` subprocess tests (each owns a
 fresh CUDA context; bounding their concurrency prevents GPU OOM from ~30 simultaneous subprocesses). CUDA items
 are detected via the `requires_cuda` skipif reason, a `[cuda...]` callspec id, or an explicit
-`xdist_group("cuda")` pytestmark (the `tests/serving/**/*_gpu.py` convention — honoring it matters because the LPT
-bucketing would otherwise add a function-level group that shadows the module-level mark). The hook is
+`xdist_group("cuda")` pytestmark (the `tests/serving/**/*_gpu.py` convention). The hook is
 `tryfirst` because xdist's worker-side hook bakes group names into nodeids before plain conftest hooks run —
-without it the markers land too late and CUDA tests silently scatter across workers. Non-CUDA tests are
-LPT-bucketed across the remaining workers by cost, so the makespan approaches the load of the heaviest bucket
-rather than whatever an arbitrary split produced.
+without it the markers land too late and CUDA tests silently scatter across workers.
+
+xdist hands each worker one unit at a time, a group or a test without one, and a worker that runs low asks for the
+next. It orders its queue by unit size, so the groups go out first. On a worker the hook puts the tests without a
+group longest first, by recorded cost, so a long test does not start last and run alone at the end. It adds no group:
+pytest-xdist joins every group name on a test into one, so a second group would move a test out of the group its
+module gave it. `test_durations.py` checks on every `make test` worker that the order took effect. The order is worth
+little today: on the CI run of 2026-12-03 the test phase took 31.1 minutes where an even split of the work over the
+eight workers is 30.0, and the prior reproduction gate's longest chain alone is 29.8.
 
 The groups do more than route CUDA work: the prior reproduction gate's groups bound how many workers build a
 hardware golden's pools at once, which is what keeps the suite inside a CI runner's memory. pytest-xdist carries a
@@ -258,14 +263,12 @@ deferred deliberately, because dying mid-test leaves the controller re-queueing 
 and poisoning that one too. Under xdist the controller respawns the worker on a clean context and reschedules only
 what it had not reached, so the run still finishes and reports exactly one failure, named.
 
-Those costs come from `tests/durations_cpu.json` and `tests/durations_gpu.json` — checked-in nodeid → seconds maps —
-with the box's own pytest cache overlaid on top. The files exist because CI starts every job with an empty cache:
-without a baseline the bucketing never fired there and the long poles landed wherever chance put them. They record
-only tests at or above 5 s, the few hundred that set the makespan; anything unlisted is noise to the bucketing and is
-assumed to cost 0.05 s. The **Nightly refresh** workflow runs `make test-durations` on the CPU runner, which measures
-on the machine the balance is for, replaces the CPU file with that run's timings, and commits a change directly to
-`main`. GPU rows remain in their own file. The refresh uses all available cores with xdist loadgroup. Point it at
-the whole suite, never a subset.
+Those costs come from `tests/durations_cpu.json` — a checked-in nodeid → seconds map — with the box's own pytest
+cache overlaid on top. The file exists because CI starts every job with an empty cache. It records only tests without
+a group, at or above 5 s; anything unlisted keeps its collection order after them. The **Nightly refresh** workflow
+runs `make test-durations` on the CPU runner, which measures on the machine the order is for, replaces the file's rows
+with that run's timings, and commits a change directly to `main`. The refresh uses all available cores with xdist
+loadgroup. Point it at the whole suite, never a subset.
 
 A recorded CPU timing holds through any measurement within 50% of its value, even one under 5 s, so a test near the
 floor does not flip in and out of the file night after night. Outside that band the measurement replaces it, and a
