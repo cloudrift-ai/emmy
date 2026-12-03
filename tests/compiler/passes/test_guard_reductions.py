@@ -62,9 +62,10 @@ def test_coordinate_demand_preserves_values_and_skips_only_unused_iterations(str
         np.testing.assert_array_equal(actual, expected)
 
 
-@pytest.mark.parametrize("overlapping", [False, True])
+@pytest.mark.parametrize("overlapping", [False, True], ids=["reordered", "in-order"])
 def test_the_rule_stops_on_its_own_output(overlapping):
-    """Applied to its own output, the rule changes nothing: no marker on the kernel is what stops it."""
+    """Applied to its own output, the rule changes nothing: no marker on the kernel is what stops it. The kernel holds
+    the first body's predicate with its operands reordered, so the guarded bound is found by its shape."""
     guarded = guard.rewrite(SimpleNamespace(op=KernelOp(body=_body(overlapping=overlapping))))
     with pytest.raises(RuleSkipped):
         guard.rewrite(SimpleNamespace(op=guarded))

@@ -16,7 +16,7 @@ and re-emit:
   (they're consumed in a sibling / outer scope; sinking them would cross
   the body boundary).
 - Loads with consumers in the body get placed immediately before their
-  first consumer.
+  first consumer — or, when that consumer is a load, where it stood.
 - Non-Load stmts keep their relative order — no semantic reorder of
   Assigns / Accums.
 - A Load only a guarded block (``Cond`` with no else) reads moves into
@@ -25,8 +25,9 @@ and re-emit:
 
 Observed impact: two small V100 kernels ran 6 to 10% slower without it, which is why it stays a pass.
 
-One application is not always a fixpoint: a load that feeds another load lands where that load stood, not beside
-it. The engine applies a kernel rewrite once per pass, so each kernel takes this rule once.
+One walk, not a fixpoint. A load whose value another load's address reads (a gather's index) lands where that load
+stood, while that load moves on to its own consumer, so a second walk would move the first one again. The stored rows
+were measured with one walk, and the engine applies an op rewrite once per pass, so each kernel takes this rule once.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ def rewrite(root: Node) -> KernelOp | None:
     op: KernelOp = root.op
     new_body, _changed = _walk(op.body)
     if new_body == op.body:
-        raise RuleSkipped("every load already stands before its first consumer")
+        raise RuleSkipped("the walk moves no load")
     return replace(op, body=new_body)
 
 
