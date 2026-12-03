@@ -21,7 +21,6 @@ jobs:
     env:
       # The prior and discovery jobs may land their files on main while this job measures; any other move stops the push.
       TOLERATED_PATHS: >-
-        emmy/compiler/pipeline/search/prior/weights/schedule.json
         emmy/compiler/pipeline/search/prior/weights/placement.json
         emmy/compiler/pipeline/search/golden/records/*.json
         emmy/compiler/pipeline/search/candidates/records/*.json
@@ -65,24 +64,19 @@ jobs:
           message: "tests: refresh CPU durations"
           paths: tests/durations_cpu.json
 
+  # The placement prior's refit. The schedule prior is refit by the PR that changes a hardware golden (AGENTS.md
+  # step 22): at the hardware goldens' size its export, fit and evaluation outgrow one runner.
   prior:
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        space: [schedule, placement]
     runs-on:
       group: ubuntu-runners
     timeout-minutes: 180
     permissions:
       contents: read
-    # Each leg fills the output named after its space; the other stays empty and does not overwrite it.
     outputs:
-      schedule: ${{ steps.summary.outputs.schedule }}
       placement: ${{ steps.summary.outputs.placement }}
     env:
-      SPACE: ${{ matrix.space }}
-      WEIGHTS: emmy/compiler/pipeline/search/prior/weights/${{ matrix.space }}.json
+      SPACE: placement
+      WEIGHTS: emmy/compiler/pipeline/search/prior/weights/placement.json
       # The duration and discovery jobs may land their files on main while this job fits; any other move stops the push.
       TOLERATED_PATHS: >-
         tests/durations_cpu.json
@@ -120,7 +114,7 @@ jobs:
           EMMY_GOLDEN_FILE= ./venv/bin/pytest tests/compiler/pipeline/search/prior/test_reproduction.py \
             -k "$SPACE" -q -p no:randomly -n auto --dist=loadgroup
 
-      # The weights this leg leaves on main: each pool re-decided with no measurement in scope, the pick's regret
+      # The weights this job leaves on main: each pool re-decided with no measurement in scope, the pick's regret
       # read off the golden row that is the pick.
       - name: Evaluate the prior's picks
         timeout-minutes: 120
@@ -133,10 +127,10 @@ jobs:
         with:
           app-id: ${{ secrets.EXPERIMENT_APP_ID }}
           private-key: ${{ secrets.EXPERIMENT_APP_PRIVATE_KEY }}
-          message: "compiler: refresh ${{ matrix.space }} prior"
+          message: "compiler: refresh placement prior"
           paths: ${{ env.WEIGHTS }}
 
-      # Runs after a failed or timed-out step too, so the message carries what the leg finished.
+      # Runs after a failed or timed-out step too, so the message carries what the job finished.
       - name: Summarize the comparison
         id: summary
         if: always()
@@ -224,7 +218,6 @@ jobs:
       # The other jobs may land their files on main while this one measures; any other move stops the push.
       TOLERATED_PATHS: >-
         tests/durations_cpu.json
-        emmy/compiler/pipeline/search/prior/weights/schedule.json
         emmy/compiler/pipeline/search/prior/weights/placement.json
         emmy/compiler/pipeline/search/candidates/records/*.json
         recipes/*/recipe.yaml
@@ -367,7 +360,6 @@ jobs:
       # realized under one compiler are never dropped from under another.
       TOLERATED_PATHS: >-
         tests/durations_cpu.json
-        emmy/compiler/pipeline/search/prior/weights/schedule.json
         emmy/compiler/pipeline/search/prior/weights/placement.json
         emmy/compiler/pipeline/search/golden/records/*.json
         recipes/*/recipe.yaml
@@ -681,7 +673,6 @@ jobs:
       DURATIONS_RESULT: ${{ needs.durations.result }}
       DURATIONS_UPDATED: ${{ needs.durations.outputs.updated }}
       PRIOR_RESULT: ${{ needs.prior.result }}
-      SCHEDULE_PRIOR: ${{ needs.prior.outputs.schedule }}
       PLACEMENT_PRIOR: ${{ needs.prior.outputs.placement }}
       GAPS_RESULT: ${{ needs.gaps.result }}
       GOLDENS_RESULT: ${{ needs.goldens.result }}

@@ -159,7 +159,7 @@ def _nightly_summary(environment: Mapping[str, str]) -> tuple[str, str, int, lis
     elif all(result == "success" for result in results):
         title = "Nightly refresh completed"
         description = (
-            "CPU test durations, the priors and the recipe lifecycle were refreshed on main; "
+            "CPU test durations, the placement prior and the recipe lifecycle were refreshed on main; "
             "the compiler gaps were listed, every card's goldens held, the hardware goldens filled "
             "and the candidate files pruned."
         )
@@ -171,11 +171,9 @@ def _nightly_summary(environment: Mapping[str, str]) -> tuple[str, str, int, lis
 
     durations = "Updated on main." if environment.get("DURATIONS_UPDATED") == "true" else "No change on main."
     fields = [{"name": "CPU test durations", "value": _job_status(results[0], durations), "inline": False}]
-    for space in ("schedule", "placement"):
-        # A leg reports its own comparison; a leg that never got there is described by the job result.
-        summary = environment.get(f"{space.upper()}_PRIOR", "").strip()
-        value = summary or _job_status(results[1], "No comparison reported; open the run.")
-        fields.append({"name": f"{space.capitalize()} prior", "value": value[:FIELD_VALUE_LIMIT], "inline": False})
+    # The job reports its own comparison; one that never got there is described by its result.
+    value = environment.get("PLACEMENT_PRIOR", "").strip() or _job_status(results[1], "No comparison reported; open the run.")
+    fields.append({"name": "Placement prior", "value": value[:FIELD_VALUE_LIMIT], "inline": False})
     gaps = environment.get("COMPILER_GAPS", "").strip() if results[3] == "success" else ""
     value = gaps or _job_status(results[3], "No listing reported; open the run.")
     fields.append({"name": "Compiler gaps", "value": value[:FIELD_VALUE_LIMIT], "inline": False})

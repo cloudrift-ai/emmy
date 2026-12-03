@@ -60,7 +60,6 @@ NIGHTLY_ENVIRONMENT = {
     "DURATIONS_RESULT": "success",
     "DURATIONS_UPDATED": "true",
     "PRIOR_RESULT": "success",
-    "SCHEDULE_PRIOR": "candidate rejected: median rank rose in 1 of 3 cells",
     "PLACEMENT_PRIOR": "Updated the weights on main; candidate qualifies: 2 of 3 cells improved by at least 5%, none regressed",
     "DISCOVER_RESULT": "success",
     "GAPS_RESULT": "success",
@@ -108,7 +107,6 @@ def test_nightly_success_payload_reports_every_job_and_groups_modified_models():
     assert embed["color"] == discord_notification.SUCCESS_COLOR
     assert embed["fields"] == [
         {"name": "CPU test durations", "value": "Updated on main.", "inline": False},
-        {"name": "Schedule prior", "value": "candidate rejected: median rank rose in 1 of 3 cells", "inline": False},
         {
             "name": "Placement prior",
             "value": "Updated the weights on main; candidate qualifies: 2 of 3 cells improved by at least 5%, none regressed",
@@ -150,7 +148,6 @@ def test_nightly_failure_payload_names_the_failed_job_and_keeps_the_other_result
     assert embed["color"] == discord_notification.FAILURE_COLOR
     assert embed["fields"] == [
         {"name": "CPU test durations", "value": "Updated on main.", "inline": False},
-        {"name": "Schedule prior", "value": "candidate rejected: median rank rose in 1 of 3 cells", "inline": False},
         {"name": "Placement prior", "value": "Failed; open the run for the failing step and logs.", "inline": False},
         _GAPS_FIELD,
         _FILL_FIELD,

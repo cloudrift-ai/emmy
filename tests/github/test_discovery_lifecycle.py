@@ -146,15 +146,14 @@ def test_model_lifecycle_workflow_posts_discord_summary_from_separate_job(workfl
         # Discovery commits to main; there is no rolling PR to link.
         assert "pr_number" not in lifecycle["outputs"]
         assert "PR_NUMBER" not in notify["env"]
-        # One summary for the run: every job's result, each prior leg's own comparison line.
+        # One summary for the run: every job's result, the placement prior's own comparison line.
         for job in ("durations", "prior", "gaps", "goldens", "fill", "candidates", "discover"):
             assert notify["env"][f"{job.upper()}_RESULT"] == f"${{{{ needs.{job}.result }}}}"
         assert notify["env"]["DURATIONS_UPDATED"] == "${{ needs.durations.outputs.updated }}"
         prior = document["jobs"]["prior"]
-        assert prior["strategy"]["matrix"]["space"] == ["schedule", "placement"]
-        for space in ("schedule", "placement"):
-            assert prior["outputs"][space] == f"${{{{ steps.summary.outputs.{space} }}}}"
-            assert notify["env"][f"{space.upper()}_PRIOR"] == f"${{{{ needs.prior.outputs.{space} }}}}"
+        assert prior["env"]["SPACE"] == "placement"
+        assert prior["outputs"]["placement"] == "${{ steps.summary.outputs.placement }}"
+        assert notify["env"]["PLACEMENT_PRIOR"] == "${{ needs.prior.outputs.placement }}"
         assert 'echo "$SPACE=$summary" >> "$GITHUB_OUTPUT"' in next(step["run"] for step in prior["steps"] if step.get("id") == "summary")
     else:
         assert notify["env"]["WORKFLOW_RESULT"] == f"${{{{ needs.{primary_job}.result }}}}"

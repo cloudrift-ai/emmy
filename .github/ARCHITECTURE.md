@@ -11,7 +11,7 @@ skills and CloudRift inference endpoint.
 | Workflow | Trigger | Runner | Result |
 | --- | --- | --- | --- |
 | **Tests** | Pull request to `main` | GitHub-hosted + `ubuntu-runners` | Runs Ruff, the complete test suite, and a PyPI package dry run. |
-| **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` | Refreshes CPU test durations and qualified schedule or placement priors directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, drops the candidate rows the compiler no longer realizes, and posts one summary to #emmy-robots. |
+| **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` | Refreshes CPU test durations and a qualified placement prior directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, drops the candidate rows the compiler no longer realizes, and posts one summary to #emmy-robots. |
 | **Publish to PyPI** | Manual dispatch or published GitHub release | GitHub-hosted | Verifies the source and distribution, publishes to PyPI, and optionally creates the release. |
 | **Verify or onboard model** | Nightly schedule or manual dispatch | `agent-runners` / `agents` | Qualifies one available exact model/GPU deployment and updates the rolling lifecycle PR. |
 | **Corpus timings** | Weekly schedule or manual dispatch | `agent-runners` / `agents` | Rents one CloudRift card and records its realization corpus timings on a rolling PR. |
@@ -65,18 +65,20 @@ successful run with changed timings commits and pushes directly to `main` with t
 through the `push_to_main` helper in `.github/workflows/scripts/bot_git.sh`, with the GitHub CLI as git's credential
 helper. The repository's pull-request ruleset grants that App a bypass; the separate rule still rejects force pushes.
 
-The prior job runs beside durations, with schedule and placement one at a time. Each run imports the repository
-goldens into its own DB, exports that space's dataset, and fits a CatBoost candidate without cross-validation. The
+The prior job runs beside durations and refits the placement prior. It imports the repository goldens into its own
+DB, exports the placement dataset, and fits a CatBoost candidate without cross-validation. The
 comparison mode of `eval prior` scores both weights on the same dataset and skips the CLI's separate greedy
 reproduction walk. A candidate needs at least one GPU/tier/pool-size cell with 5% lower median golden rank, no cell
-with higher median rank, and unchanged scored-pool coverage. The matching space's reproduction tests run before a
-qualified candidate is committed. The shared push helper rebases and retries a push when `main` moved only in the
+with higher median rank, and unchanged scored-pool coverage. The placement reproduction tests run before a
+qualified candidate is committed. No nightly job refits the schedule prior: over the hardware goldens its export, fit
+and evaluation need more time and memory than one runner has, so the PR that changes a hardware golden refits it
+(AGENTS.md finalization step 22). The shared push helper rebases and retries a push when `main` moved only in the
 other job's file, named by `TOLERATED_PATHS`; any other move of `main` stops the push, so stale measurements or weights
 cannot overwrite newer work. A job whose result depends on only part of the tree names that part in `GUARDED_PATHS`
-instead: discovery guards `recipes`, so a compiler change merged during its run is rebased over. Each prior leg
-writes its comparison line to the job output named after its space, which GitHub combines across the matrix for the
-notification job. Each leg also runs `eval prior --json` on the weights it leaves on `main` and appends how many pools
-the prior re-decides as their golden did and the regret of the picks a golden row measured (`prior_picks.jq`).
+instead: discovery guards `recipes`, so a compiler change merged during its run is rebased over. The prior job
+writes its comparison line to its `placement` output for the notification job. It also runs `eval prior --json` on
+the weights it leaves on `main` and appends how many pools the prior re-decides as their golden did and the regret of
+the picks a golden row measured (`prior_picks.jq`).
 
 The gap job runs `emmy golden list` over the repository goldens and the realization corpus and lists the corpus's
 expected-failure cases; `compiler_gaps.jq` turns them into one line: the rows behind `torch.compile` and the slowest
@@ -103,8 +105,8 @@ built again from the tune DB those tunes wrote, returned with that tune DB. No w
 `refresh-candidates` skill does, on a rented card or a box handed to it.
 
 The workflow ends with one GitHub-hosted notification job that waits for every other job and posts a single summary to
-#emmy-robots: each job's result, whether the durations changed, each prior's comparison and picks, the compiler gaps,
-the golden fill, the candidate rows that realize, and the discovery outcome described below; a
+#emmy-robots: each job's result, whether the durations changed, the placement prior's comparison and picks, the
+compiler gaps, the golden fill, the candidate rows that realize, and the discovery outcome described below; a
 discovery agent that stopped short reports how many tool calls and notes it finished (`discovery_partial.jq`). Because that job is independent of the self-hosted ones, it still
 reports a failure, cancellation, or timeout.
 

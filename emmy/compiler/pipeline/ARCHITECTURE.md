@@ -1364,7 +1364,8 @@ every decision of its golden in scope — drawing schedule rows with the same `E
 the suite. A failure names the rows the prior cannot reproduce. A PR that changes a hardware golden refits both priors.
 A recipe golden is evidence for compiles, but neither training data nor gated: its rows reach the priors once promoted
 into the card's hardware golden. Never lower the tolerance or exempt a hardware golden. The [refit commands](../../../README.md#fit-the-priors) and
-[routine refresh workflow](../../../.github/ARCHITECTURE.md) document the two maintenance paths.
+[routine refresh workflow](../../../.github/ARCHITECTURE.md) document the two maintenance paths; the routine refresh
+refits the placement prior alone, since the schedule prior's refit over the hardware goldens outgrows one runner.
 
 **Two datasets, two questions, one report.** `search/prior/report.py` assembles both into one serialisable schema
 (`--json`). With `--compare-to`, `eval prior` scores two weights on the same golden pools and compares their median
@@ -1372,7 +1373,7 @@ ranks group by group; changed coverage or a higher median in any group prevents 
 skips the separate reproduction walk. Without it, `--json` also carries one entry per pool of that walk: the prior's
 pick, the closest golden row and, when a golden row of the pool is exactly the pick, its time over the pool's best as
 `regret` (`unmeasured` in the table otherwise — the cost of a pick nobody measured is unknown until that schedule is
-recorded as an ordinary row). The nightly refresh posts those counts per space.
+recorded as an ordinary row). The nightly refresh posts those counts for the placement prior.
 `emmy fit` writes the same summaries into its `metrics.json`, through the same
 `report.rank_metrics`. The report does not define the metrics:
 `search/metrics.py` owns every metric's definition, and `Prior.score_rows(group)` — the pool-shaped scoring surface,
