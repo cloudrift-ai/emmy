@@ -189,7 +189,8 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
                 simplified = simplify_body(&told)?;
             }
         }
-        let simplified = canonicalize_expressions(&drop_unread_values(&simplified), &[])?;
+        let simplified =
+            canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
         if placed.as_ref() == Some(&simplified) {
             return Ok(simplified);
         }

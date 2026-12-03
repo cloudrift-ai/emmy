@@ -849,7 +849,9 @@ from that CSE form. Subroutine boundaries never limit fusion.
   axis a loop binds. A comparison that reads any other name is no constraint: a loaded value may be a float, and
   `y <= k && k < y + 1` holds at `k = y + 0.5`. Every question a step or a pass has of a condition is asked of the
   polyhedron and never of the spelling: the range a test leaves a coordinate, the row a step's test pins to the
-  step, whether a test follows from the tests around it.
+  step, whether a test follows from the tests around it. The spelling is a Loop IR body's, where it is part of the
+  identity. A kernel body keeps the tests its passes wrote, as it keeps its loops: no identity reads it, and a test
+  spelled another way is other code under a schedule that was measured.
 - `simplify_under_demand` — a value is simplified under the tests it is read under. A select reads its first branch's
   value only where that branch's test holds, and what the value is computed from is read only there too. What holds
   there is the integer polyhedron of the tests over coordinates beside the tests that are no constraint; readers

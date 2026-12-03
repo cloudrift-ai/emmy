@@ -343,7 +343,7 @@ pub fn fragment_order(body: &Body, outer: &HashSet<Name>) -> Result<Body> {
 }
 
 pub fn canonical_order(body: &Body) -> Result<Body> {
-    let stmts = canonicalize_expressions(body, &[])?;
+    let stmts = canonicalize_expressions(body, &[], true)?;
     let role = roles(&stmts, None);
     let numbering = value_numbers(
         &stmts,
@@ -357,7 +357,7 @@ pub fn canonical_order(body: &Body) -> Result<Body> {
     let result = rename_ssa_sequential(&placed);
     let operand = ties::operand_ranks(&placed, &result, &numbering);
     let operand_key = |name: &Name| operand.get(name).cloned().unwrap_or_else(ties::unranked);
-    let listed = canonical_under(&result, &[], &|name, _| operand_key(name));
+    let listed = canonical_under(&result, &[], &|name, _| operand_key(name), true);
     // Sequential naming separates lexical binders. Restore shared reduction dimensions without merging dependent
     // loops or changing the order.
     let unified = listed.try_map_stmts(&mut |stmt| {
@@ -375,14 +375,14 @@ pub fn canonical_order(body: &Body) -> Result<Body> {
 }
 
 /// Every expression of `stmt` in canonical form, each in the coefficient domain its field's class declares
-/// (`Index`: integer coefficients, exact over coordinates; `Value`: float), its operands ranked by `rank`, its
-/// conditions over the coordinates `coordinate` knows.
+/// (`Index`: integer coefficients, exact over coordinates; `Value`: float), its operands ranked by `rank`, and its
+/// conditions over the coordinates `coordinate` knows, where it is given.
 fn canonical_fields(
     stmt: &Arc<Statement>,
     rank: &dyn Fn(&Name) -> Key,
-    coordinate: Coordinate,
+    coordinate: Option<Coordinate>,
 ) -> Arc<Statement> {
-    struct Canonical<'a>(&'a dyn Fn(&Name) -> Key, Coordinate<'a>);
+    struct Canonical<'a>(&'a dyn Fn(&Name) -> Key, Option<Coordinate<'a>>);
     impl Rewriter for Canonical<'_> {
         fn expression(&mut self, roles: Roles, expression: &Expression) -> Expression {
             value_canonical(
@@ -408,20 +408,22 @@ pub(crate) type Coordinate<'a> = &'a dyn Fn(&Name) -> Option<usize>;
 /// A value's canonical form: comparisons as `<` and `<=`, a commutative node's operands by rank, every sum in
 /// affine form — its terms `coefficient * operand` collected through additions, subtractions, negations and literal
 /// factors or divisors, like terms merged, zero terms dropped, the terms by the rank of their operands and the
-/// literal offset last — and every condition as its integer polyhedron spells it ([`condition_canonical`]). The
-/// reassociation of a sum is the exactness every reduce schedule already takes; a literal divisor becomes its
-/// reciprocal only where that is exact, since a division's rounding is the division knob's.
+/// literal offset last — and, where the coordinates are given, every condition as its integer polyhedron spells it
+/// ([`condition_canonical`]). The reassociation of a sum is the exactness every reduce schedule already takes; a
+/// literal divisor becomes its reciprocal only where that is exact, since a division's rounding is the division
+/// knob's.
 pub(crate) fn value_canonical(
     e: &Expression,
     rank: &dyn Fn(&Name) -> Key,
     class: ExprClass,
-    coordinate: Coordinate,
+    coordinate: Option<Coordinate>,
 ) -> Expression {
     let e = e.map_children(&mut |child| value_canonical(child, rank, class, coordinate));
     let Some((op, args)) = e.operation() else {
         return e;
     };
-    if (op == Operation::LogicalAnd || op.is_comparison())
+    if let Some(coordinate) = coordinate
+        && (op == Operation::LogicalAnd || op.is_comparison())
         && let Some(condition) = condition_canonical(&e, rank, coordinate)
     {
         return condition;
@@ -800,23 +802,36 @@ pub fn canonical_values(body: &Body) -> Body {
         body.stmts()
             .iter()
             // A fragment binds no axis: its names are values, and it holds no condition over coordinates.
-            .map(|stmt| canonical_fields(stmt, &|name: &Name| Key::Str(*name), &|_| None))
+            .map(|stmt| canonical_fields(stmt, &|name: &Name| Key::Str(*name), None))
             .collect(),
     )
 }
 
 /// Every expression of `body` in canonical form, under the `axes` its reader binds: a bound axis ranks by its
-/// binding, as the index rules order it, and a value by its name until the order ranks it.
-pub fn canonicalize_expressions(body: &Body, axes: &[Name]) -> Result<Body> {
-    Ok(canonical_under(body, axes, &|name, bound| match bound {
-        Some(index) => Key::tuple([Key::Int(0), Key::Int(index as i64)]),
-        None => Key::tuple([Key::Int(1), Key::Str(*name)]),
-    }))
+/// binding, as the index rules order it, and a value by its name until the order ranks it. `conditions` says
+/// whether a condition takes the spelling of its integer polyhedron. A Loop IR body's does: the spelling is part of
+/// its identity. A kernel body keeps the tests its passes wrote, as it keeps its loops: no identity reads it, and a
+/// test spelled another way is other code under a measured schedule.
+pub fn canonicalize_expressions(body: &Body, axes: &[Name], conditions: bool) -> Result<Body> {
+    Ok(canonical_under(
+        body,
+        axes,
+        &|name, bound| match bound {
+            Some(index) => Key::tuple([Key::Int(0), Key::Int(index as i64)]),
+            None => Key::tuple([Key::Int(1), Key::Str(*name)]),
+        },
+        conditions,
+    ))
 }
 
 /// Every expression of `body` in canonical form with its names ranked by `rank`, which is told where a name that is
 /// an axis is bound; `axes` are the ones bound around the body, from the outermost.
-fn canonical_under(body: &Body, axes: &[Name], rank: &dyn Fn(&Name, Option<usize>) -> Key) -> Body {
+fn canonical_under(
+    body: &Body,
+    axes: &[Name],
+    rank: &dyn Fn(&Name, Option<usize>) -> Key,
+    conditions: bool,
+) -> Body {
     let coordinate = |name: &Name| axes.iter().position(|axis| axis == name);
     let out: Vec<Arc<Statement>> = body
         .stmts()
@@ -825,7 +840,7 @@ fn canonical_under(body: &Body, axes: &[Name], rank: &dyn Fn(&Name, Option<usize
             let rewritten = canonical_fields(
                 stmt,
                 &|name: &Name| rank(name, coordinate(name)),
-                &coordinate,
+                conditions.then_some(&coordinate),
             );
             let nested = rewritten.nested();
             if nested.is_empty() {
@@ -835,7 +850,7 @@ fn canonical_under(body: &Body, axes: &[Name], rank: &dyn Fn(&Name, Option<usize
             bound.extend(stmt.bound_axes().iter().map(|axis| axis.name));
             let bodies = nested
                 .iter()
-                .map(|child| canonical_under(child, &bound, rank))
+                .map(|child| canonical_under(child, &bound, rank, conditions))
                 .collect();
             with_bodies(&rewritten, bodies)
         })
@@ -1661,7 +1676,7 @@ for r in 0..4:
         let source = format!(
             "for s in 0..5:\n  for i in 0..8:\n    for j in 0..8:\n      x = load X[s, i, j]\n      y = load Y[s, i, j]\n      k = load K[s, i, j]\n      m = load M[s, i, j]\n      v = select:\n        x when {test}\n        y when true\n      out[s, i, j] = v"
         );
-        let seen = text(&canonicalize_expressions(&body(&source), &[]).unwrap());
+        let seen = text(&canonicalize_expressions(&body(&source), &[], true).unwrap());
         let line = seen.lines().find(|line| line.contains("x when "));
         line.unwrap_or_else(|| panic!("{seen}"))
             .trim()
@@ -1711,6 +1726,25 @@ for r in 0..4:
     }
 
     #[test]
+    fn a_kernel_body_keeps_the_tests_its_passes_wrote() {
+        // No identity reads a kernel body, and a test spelled another way is other code under a measured schedule.
+        let given =
+            body("for lane in 0..4:\n  x = load X[lane]\n  if lane + 4 < 6 && x:\n    O[lane] = x");
+        let kept = canonicalize_expressions(&given, &[], false).unwrap();
+        assert!(
+            text(&kept).contains("if lane + 4 < 6 && x:"),
+            "{}",
+            text(&kept)
+        );
+        let spelled = canonicalize_expressions(&given, &[], true).unwrap();
+        assert!(
+            text(&spelled).contains("if lane < 2 && x:"),
+            "{}",
+            text(&spelled)
+        );
+    }
+
+    #[test]
     fn a_test_of_a_loaded_value_is_no_constraint() {
         // `k` and `y` may be floats: `y <= k < y + 1` holds at `k = y + 0.5`, so the two bounds do not meet.
         assert_eq!(condition("k < y + 1 && y <= k"), "k < y + 1 && y <= k");
@@ -1738,6 +1772,7 @@ for r in 0..4:
                     "
                 )),
                 &[],
+                true,
             )
             .unwrap();
             let scope = inner(&inner(&out.stmts()[0]).stmts()[0]);

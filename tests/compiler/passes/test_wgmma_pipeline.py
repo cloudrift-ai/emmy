@@ -62,7 +62,7 @@ def test_p2_keeps_one_group_in_flight_and_refills_past_the_barrier() -> None:
     loop = list(chunk.body)
     (drain,) = [i for i, stmt in enumerate(loop) if isinstance(stmt, Cond) and _waits([stmt])]
     guard = loop[drain]
-    assert str(guard.cond) == f"{chunk.axis.name} < 960", "the last chunk waits its group out inside the loop"
+    assert str(guard.cond) == f"{chunk.axis.name} + 64 < 1024", "the last chunk waits its group out inside the loop"
     assert (_waits(guard.body), _waits(guard.else_body)) == ([1], [0])
     barrier = next(i for i in range(drain, len(loop)) if isinstance(loop[i], Sync))
     refill = next(i for i, stmt in enumerate(loop) if isinstance(stmt, CpAsyncCopy))
