@@ -12,7 +12,16 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as dtype_get
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Builtin, Literal, SimplifyCtx, TernaryExpression, Var
+from emmy.compiler.ir.expression import (
+    BinaryExpression,
+    Builtin,
+    IntegerPolyhedron,
+    Literal,
+    SimplifyCtx,
+    TernaryExpression,
+    Var,
+    affine_form,
+)
 from emmy.compiler.ir.kernel import KernelOp, Smem, Sync, Tile
 from emmy.compiler.ir.stmt import (
     Assign,
@@ -29,7 +38,7 @@ from emmy.compiler.ir.stmt import (
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.types import value_dtypes
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, conjuncts, seed_index, shared_state
+from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, seed_index, shared_state
 
 PATTERN = [Pattern("root", KernelOp)]
 _resolve = import_module("emmy.compiler.pipeline.passes.lowering.kernel.045_merge_select_loads")._resolve
@@ -84,6 +93,24 @@ def _resident(op, program, retained=frozenset()):
     def cells_of(index):
         return tuple(index[dim] for dim in kept[1 + len(batch) :])
 
+    untouched = _untouched(loop, carry, batch) if isinstance(carry.seed, str) else None
+    seed_dims = tuple(dim for dim, n in enumerate(op.inputs[carry.seed].shape) if n != 1) if untouched is not None else ()
+    named = [cell.name for cell in carry.cell if isinstance(cell, Var)]
+
+    def seeded_cells(load):
+        """The cells of the block's own state that hold what ``load`` reads of the seed, or ``None``: the read is
+        in the block's own batch, at a row no step before this one defined, and the state keeps its precision."""
+        if untouched is None or len(seed_dims) != len(named) or load.dtype is None:
+            return None
+        dim, low = untouched
+        row = load.index[seed_dims[named.index(carry.cell[dim].name)]]
+        past = _constant(row - low)
+        own = tuple(load.index[at] for at in seed_dims[: len(batch)]) == tuple(Var(name) for name in batch)
+        kept_whole = dtype_get(dtype_promote("add", [load.dtype.name, tensor.dtype.name])) == tensor.dtype
+        if not own or not kept_whole or past is None or past < 0:
+            return None
+        return tuple(load.index[at] for at in seed_dims[len(batch) :])
+
     def rewrite(body):
         defs = {s.name: s for s in body if isinstance(s, Load)}
         uses = Counter(name for s in body.iter() for name in s.deps())
@@ -101,6 +128,10 @@ def _resident(op, program, retained=frozenset()):
                         stmt = Assign(stmt.name, Var(held.name), dtype=promoted)
             if isinstance(stmt, Load) and stmt.input == port:
                 stmt = stmt.replace(input=shared, index=(parity, *cells_of(stmt.index)), dtype=tensor.dtype)
+            elif isinstance(stmt, Load) and stmt.input == carry.seed and (cells := seeded_cells(stmt)) is not None:
+                # The normal form reads the seed where no step has been. The state the block holds is the seed
+                # there, so the read is served from it: the row comes from shared memory, not global memory.
+                stmt = stmt.replace(input=shared, index=(parity, *cells), dtype=tensor.dtype)
             elif isinstance(stmt, Write) and any(stmt.output == s.output for s in final):
                 continue
             elif isinstance(stmt, Write) and stmt.output == port:
@@ -125,13 +156,11 @@ def _resident(op, program, retained=frozenset()):
     for axis in reversed(grid):
         start, end = Literal(0, "int"), axis.extent_expression()
         if predicate is not None:
-            for condition in conjuncts(predicate):
-                if not isinstance(condition, BinaryExpression):
-                    continue
-                if condition.op == "<" and condition.left == Var(axis.name) and condition.right.free_vars() <= {*batch, loop.axis.name}:
-                    end = TernaryExpression(condition.right.lt(end), condition.right, end)
-                if condition.op == "<=" and condition.right == Var(axis.name) and condition.left.free_vars() <= {*batch, loop.axis.name}:
-                    start = TernaryExpression(start.lt(condition.left), condition.left, start)
+            low, high = _bounds(predicate, axis.name, {*batch, loop.axis.name})
+            if high is not None:
+                end = TernaryExpression(high.lt(end), high, end)
+            if low is not None:
+                start = TernaryExpression(start.lt(low), low, start)
         step = Body((Loop.strided(axis, start, Literal(1, "int"), step, end=end),))
     step = Body((Loop(loop.axis, (*copying, *step, Sync())),))
     suffix = _cells(Var("_carry_cell"), shape)
@@ -345,18 +374,42 @@ def _parallel_copy(op, program, step, shared, parity, shape, batch, threads, dty
     return (copying, Sync()), changed, predicate, lagging
 
 
+def _untouched(loop, carry, batch):
+    """``(dim, low)``: the cell coordinate of the state, by its place in the carry's cell, whose values at and past
+    ``low`` no step before this one has defined, or ``None``. A step that keeps the state as it stands wherever its
+    test fails, and whose test pins that coordinate to a row one further each step, defines one row a step."""
+    defs = {s.name: s for s in loop.body.iter() for _ in s.defines() if hasattr(s, "name")}
+    selected = defs.get(carry.value)
+    if not isinstance(selected, Select) or len(selected.branches) != 2:
+        return None
+    previous = defs.get(selected.branches[1].value)
+    if not isinstance(previous, Load) or previous.input != carry.name or tuple(previous.index[1:]) != tuple(carry.cell):
+        return None
+    for dim, cell in enumerate(carry.cell):
+        if not isinstance(cell, Var) or cell.name in batch:
+            continue
+        low, high = _bounds(selected.branches[0].select, cell.name, {*batch, loop.axis.name})
+        if low is None or high is None:
+            continue
+        if _constant(high - low) == 1 and _constant(low - Var(loop.axis.name)) is not None:
+            return dim, low
+    return None
+
+
+def _constant(expression) -> int | None:
+    """The integer ``expression`` is whatever its coordinates are, or ``None`` where it reads one."""
+    form = affine_form(expression, expression.free_vars())
+    if form is None or any(form[1].values()):
+        return None
+    anchor = form[0].simplify(SimplifyCtx.empty())
+    return int(anchor.value) if isinstance(anchor, Literal) else None
+
+
 def _bounds(predicate, name, free):
     """``(low, high)`` with ``low <= name < high`` wherever ``predicate`` holds, each over ``free`` names alone
-    or ``None`` where no conjunct bounds that side."""
-    low = high = None
-    for condition in conjuncts(predicate):
-        if not isinstance(condition, BinaryExpression):
-            continue
-        if condition.op == "<" and condition.left == Var(name) and condition.right.free_vars() <= free:
-            high = condition.right
-        if condition.op == "<=" and condition.right == Var(name) and condition.left.free_vars() <= free:
-            low = condition.left
-    return low, high
+    or ``None`` where nothing bounds that side: the range the predicate's integer polyhedron gives the coordinate,
+    however the predicate spells it."""
+    return IntegerPolyhedron.of(predicate)[0].range_of(name, free)
 
 
 def rewrite(match: Match, root: Node, ctx=None):

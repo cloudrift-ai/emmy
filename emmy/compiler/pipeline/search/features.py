@@ -648,15 +648,20 @@ def _tile_bk(knobs: dict) -> int:
 
 
 def _stage_sig(knobs: dict) -> tuple | None:
-    """The structural staging identity ``(depth, transport, split)`` for ``tile_signature``,
-    or ``None`` when ``STAGE`` is absent / empty (the gmem-direct baseline). ``split`` (one
-    transport per staged edge — the flash stream's form) is a different pipeline from the single
-    grouped transport, so it is part of the identity."""
-    _work, _tile, spec, _reduce = _row_values(knobs)
-    if not spec:
-        return None
-    st = _parsed_stage(str(spec))
-    return (st.depth, st.transport) if st is not None else None
+    """The structural staging identity for ``tile_signature``: the ``(depth, transport)`` of every site that
+    stages, in order, or ``None`` when none does (the gmem-direct baseline). A kernel that carries a state and
+    stages an operand has two ``STAGE`` sites, and a row that keeps the state in shared memory is another variant
+    than the one that keeps it in global memory whatever the operand's site says. The sites' names are no part of
+    it, so a row that spells a bare ``STAGE`` still meets the candidate that spells the site. ``split`` (one
+    transport per staged edge — the flash stream's form) is a different pipeline from the single grouped
+    transport, so it is part of the identity."""
+    staged = []
+    for key, spec in knobs.items():
+        if spec and (key == "STAGE" or key.startswith("STAGE@")):
+            st = _parsed_stage(str(spec))
+            if st is not None:
+                staged.append((st.depth, st.transport))
+    return tuple(sorted(staged, key=repr)) or None
 
 
 def _geom_feats(

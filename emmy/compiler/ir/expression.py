@@ -35,6 +35,7 @@ TernaryExpression = _ir.TernaryExpression
 CastExpression = _ir.CastExpression
 FlatIndex = _ir.FlatIndex
 Interval = _ir.Interval
+IntegerPolyhedron = _ir.IntegerPolyhedron
 SimplifyCtx = _ir.SimplifyCtx
 
 parse = _ir.parse

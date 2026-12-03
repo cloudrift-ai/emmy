@@ -3044,7 +3044,7 @@
   {"name":"k_matmul_reduce_ea7a5e.b824b8575982",
    "kernel":3,
    "pins":{"FAST_MATH":false},
-   "knobs":{"REDUCE@map.1/inner":"coop","REDUCE@map.1/inner.1/map.1/reduce":"","WORK":"t128","TILE":"","STAGE":"","RASTER":""}},
+   "knobs":{"REDUCE@inner":"coop","REDUCE@inner.1/map.1/reduce":"","WORK":"t128","TILE":"","STAGE":"","RASTER":""}},
   {"name":"k_matmul_c42469.cc87db99b60f.902140acd53e",
    "kernel":1,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false},

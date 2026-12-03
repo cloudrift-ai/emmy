@@ -6147,7 +6147,7 @@
   {"name":"k_matmul_reduce_ea7a5e.b824b8575982",
    "kernel":3,
    "pins":{"FAST_MATH":false},
-   "knobs":{"REDUCE@map.1/inner":"coop","REDUCE@map.1/inner.1/map.1/reduce":"","WORK":"t64","TILE":"","STAGE":"","RASTER":""}},
+   "knobs":{"REDUCE@inner":"coop","REDUCE@inner.1/map.1/reduce":"","WORK":"t64","TILE":"","STAGE":"","RASTER":""}},
   {"name":"k_linear_matmul_mean_reduce_3d9a86",
    "kernel":4,
    "pins":{"FAST_MATH":false},
