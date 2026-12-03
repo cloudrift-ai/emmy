@@ -1660,8 +1660,8 @@ launch stripe so consecutive CTAs share the streamed B slab (L2 reuse — the fl
 M-row: `A + C + B×2` measured on the 4090's `mlp_gate_up`, 503.6 vs cuBLAS's 365.8 MB); `gn<G>` is the transpose
 (A streamed); empty = the flat N-fastest row-major order. Changes
 no per-CTA work, layout, or schedule — only the block-id decode (`ir/kernel` `Tile`'s render, `Tile.raster_axes` the
-`grid_tile` eligibility), and only where the tiled grid spans more than one block along each side: with one block the
-grouped decode is the flat one. The fixed 2-D contraction domain is `('', 'gm8', 'gn4', 'gn8')`; the schedule restriction
+`grid_tile` eligibility), and only where the tiled grid spans the grouped side in more than one block: with one block
+there the decode renders the flat order. The fixed 2-D contraction domain is `('', 'gm8', 'gn4', 'gn8')`; the schedule restriction
 keeps `gn4` and `gn8` out unless an exact `RASTER` parameter selects one. Wall-time effect is small and shape-dependent
 (±2–4% measured), so golden evidence arbitrates per shape.
 

@@ -156,7 +156,8 @@ class _LocalSupport:
     work: Work | None = None
     axes: tuple[_AxisAgreement, ...] = ()
     fragments: tuple[_FragmentAgreement, ...] = ()
-    raster_eligible: bool = False
+    #: The orientations of a grouped ``RASTER`` that reorder this choice's CTAs (``m``, ``n``).
+    rasters: frozenset[str] = frozenset()
     producer_eligible: bool = True
 
     def __post_init__(self) -> None:
@@ -283,7 +284,7 @@ def _contraction_support(tile_op, site: NodeId, node: NodeSchedule, edges, geome
             if isinstance(geometry, PlacedTile)
             else ()
         ),
-        raster_eligible=node.tile.is_tiled and view.as_contraction() is not None and _reorders(geometry),
+        rasters=_reorders(geometry) if node.tile.is_tiled and view.as_contraction() is not None else frozenset(),
         # A producer band splits the staged K-loop's phases across warp bands, which only the
         # contraction tier's skeleton drives; the chunk tier runs every warp through one uniform
         # ring, where an aux band decoding onto warp 0 would re-issue its elected TMA arrive.
@@ -293,11 +294,16 @@ def _contraction_support(tile_op, site: NodeId, node: NodeSchedule, edges, geome
     )
 
 
-def _reorders(geometry) -> bool:
-    """Whether a grouped ``RASTER`` reorders the CTAs of a tile placed as ``geometry``: the tile spans more than one block
-    along each output side. With one block along either, the grouped block decode simplifies to the flat one."""
-    return isinstance(geometry, PlacedTile) and all(
-        not side.axis.extent.is_static or side.axis.extent.as_static() > side.tile for side in geometry.mn
+def _reorders(geometry) -> frozenset[str]:
+    """The orientations of a grouped ``RASTER`` that reorder the CTAs of a tile placed as ``geometry``: ``gm<G>`` groups
+    its M blocks and ``gn<G>`` its N blocks, and a side the tile spans in one block has nothing to group (the block
+    decode then renders the flat order)."""
+    if not isinstance(geometry, PlacedTile):
+        return frozenset()
+    return frozenset(
+        orient
+        for orient, side in zip("mn", geometry.mn, strict=True)
+        if not side.axis.extent.is_static or side.axis.extent.as_static() > side.tile
     )
 
 
@@ -332,7 +338,8 @@ def _intrinsic_support(tile_op, site: NodeId, node: NodeSchedule, edges: Mapping
         work = derive_inventory((node.tile,), coop=node.reduce.coop if isinstance(node, ReductionSchedule) else 1)
     except ValueError:
         return None
-    return _LocalSupport(node, edges, work=work, raster_eligible=node.tile.is_tiled and tile_op.views[site].as_contraction() is not None)
+    contraction = node.tile.is_tiled and tile_op.views[site].as_contraction() is not None
+    return _LocalSupport(node, edges, work=work, rasters=frozenset("mn") if contraction else frozenset())
 
 
 @dataclass(frozen=True, eq=False)

@@ -226,8 +226,9 @@ Where the builder reads only part of a value, the offer keeps one spelling of it
 - An output-sweep width (`output_sweep_works`) beside a reduce the binder builds around: the binder spreads a sweep
   across `WORK` threads only on its unpartitioned arm, and a register fold claims no inventory, so the width beside it
   went unread. A map's register strip keeps the arm.
-- A grouped `RASTER` on a tile with one block along a side: the grouped block decode simplifies to the flat one, so a
-  support is raster-eligible only where its placed tile spans more than one block along both sides.
+- A grouped `RASTER` on a tile with one block along the side it groups (`gm` the M blocks, `gn` the N blocks): the
+  block decode renders the flat order, so a support offers an orientation only where its placed tile spans that side
+  in more than one block.
 - A ring deeper than its stream (`shallowest_stage`): a static K loop keeps `min(depth, chunks)` slots, one below two
   chunks, so the offer keeps the shallowest depth the builder builds alike — the same slab width (the scalar resolver
   narrows its chunk to honor a depth) and, on the chunk tier, the same answer to whether the ring is a single slot.

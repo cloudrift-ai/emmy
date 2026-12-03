@@ -179,12 +179,17 @@ class ClassicScheduleCodec:
                 chunked = self.tile_op.sites[site].node.chunked()
                 edges.update(dict.fromkeys(staged, EdgeSchedule(shallowest_stage(stage, resolved, facts.k_axis, chunked, resolve))))
         prefix = self.context.composed(Schedule(parsed.kernel, parsed.nodes, edges))
-        try:
-            accepted = prefix.extend(Schedule(parsed.kernel, {}, {}))
-        except ScheduleRefused:
-            raster = parsed.kernel.raster if prefix.raster_eligible else Raster()
-            accepted = prefix.extend(Schedule(replace(parsed.kernel, work=prefix.work or Work(), raster=raster), {}, {}))
-        return {**out, **self._encode(accepted.schedule)}
+        # The row's kernel choice, then its raster where nothing it groups spans two blocks, then the inventory the
+        # node choices claim: the first the prefix takes. The last raises for a row that does not decode.
+        kernel = parsed.kernel
+        raster = kernel.raster if kernel.raster.is_direct or kernel.raster.orient in prefix.rasters else Raster()
+        picks = (kernel, replace(kernel, raster=raster), replace(kernel, raster=raster, work=prefix.work or Work()))
+        for pick in picks[:-1]:
+            try:
+                return {**out, **self._encode(prefix.extend(Schedule(pick, {}, {})).schedule)}
+            except ScheduleRefused:
+                continue
+        return {**out, **self._encode(prefix.extend(Schedule(picks[-1], {}, {})).schedule)}
 
     def _validate_row(self, schedule: ClassicSchedule, row: Mapping[str, str]) -> ClassicSchedule:
         """Validate a parsed schedule and its claimed canonical row exactly once."""

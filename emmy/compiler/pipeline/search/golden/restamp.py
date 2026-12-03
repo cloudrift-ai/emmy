@@ -504,26 +504,30 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         if row.kernel not in stored_as:
             report.dropped_rows.append(f"{row.name}: its kernel is gone")
             continue
-        fresh_row = replace(row, kernel=stored_as[row.kernel])
-        offered_keys = keys_of(fresh_row.kernel) if row.knobs else None
+        # A key no knob declares decides nothing: dropped from every row, the measurement kept.
+        retired = [key for key in row.knobs or {} if knob_of(family_of(key)) is None]
+        report.retired_keys.extend(f"{row.name} {key}" for key in retired)
+        knobs = None if row.knobs is None else {key: value for key, value in row.knobs.items() if key not in retired}
+        fresh_row = replace(row, kernel=stored_as[row.kernel], knobs=knobs)
+        respelled_row = bool(retired)
+        offered_keys = keys_of(fresh_row.kernel) if fresh_row.knobs else None
         changed = False
         if offered_keys is not None:
-            moved, dropped = _respelled_keys(row.knobs, offered_keys)
+            moved, dropped = _respelled_keys(fresh_row.knobs, offered_keys)
             changed = bool(dropped) or any(old != new for old, new in moved.items())
             report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
             report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
-            fresh_row = replace(fresh_row, knobs={moved[key]: value for key, value in row.knobs.items() if key not in dropped})
-            # A key no knob declares decides nothing, and a value the kernel builder does not read is spelled as the
-            # offer spells the kernel it builds: both keep the measurement, since the kernel is the one measured.
-            retired = [key for key in fresh_row.knobs if knob_of(family_of(key)) is None]
-            report.retired_keys.extend(f"{row.name} {key}" for key in retired)
-            spelled = canonical(fresh_row.kernel, {key: value for key, value in fresh_row.knobs.items() if key not in retired})
+            fresh_row = replace(fresh_row, knobs={moved[key]: value for key, value in fresh_row.knobs.items() if key not in dropped})
+            # A value the kernel builder does not read is spelled as the offer spells the kernel it builds, which keeps
+            # the measurement: the kernel is the one measured.
+            spelled = canonical(fresh_row.kernel, fresh_row.knobs)
             report.respelled_rows.extend(
                 f"{row.name} {key}={fresh_row.knobs[key]!r} -> {value!r}" for key, value in spelled.items() if value != fresh_row.knobs[key]
             )
-            if retired or spelled != fresh_row.knobs:
-                respelled.add(len(rows))
+            respelled_row |= spelled != fresh_row.knobs
             fresh_row = replace(fresh_row, knobs=spelled)
+        if respelled_row:
+            respelled.add(len(rows))
         if row.measurements is not None and (stale(row.kernel) is not None or changed):
             fresh_row = replace(fresh_row, measurements=None)
             report.demoted.append(row.name)

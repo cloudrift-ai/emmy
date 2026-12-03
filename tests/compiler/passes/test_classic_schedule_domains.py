@@ -683,9 +683,9 @@ def _warp_matmul(m: int, k: int):
 
 
 @pytest.mark.parametrize(("m", "grouped"), [(16, False), (64, True)])
-def test_a_grouped_raster_needs_more_than_one_block_on_each_side(m, grouped) -> None:
-    """A grouped raster reorders the CTAs of a two-sided block grid; with one block along a side the grouped decode
-    simplifies to the flat one, and on the RTX 4090 ``gm8`` and the flat order built one kernel."""
+def test_a_grouped_raster_needs_more_than_one_block_on_the_side_it_groups(m, grouped) -> None:
+    """``gm8`` groups the M blocks of a two-sided block grid; a tile that spans M in one block has nothing to group,
+    and its block decode renders the flat order."""
     rasters = {schedule.kernel.raster.spell() for schedule in _warp_matmul(m, 64)}
     assert rasters == ({"", "gm8"} if grouped else {""})
 

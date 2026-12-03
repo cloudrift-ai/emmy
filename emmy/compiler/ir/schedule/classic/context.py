@@ -58,7 +58,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
     position: int = 0
     _schedule: ClassicSchedule = field(default_factory=lambda: Schedule(None, {}, {}), repr=False)
     _relation: _Relation = field(default_factory=_Relation, repr=False)
-    _raster_eligible: bool = field(default=False, repr=False)
+    _rasters: frozenset[str] = field(default=frozenset(), repr=False)
     _producer_eligible: bool = field(default=True, repr=False)
 
     def __post_init__(self) -> None:
@@ -238,7 +238,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             position=0,
             _schedule=Schedule(None, {}, {}),
             _relation=_Relation(),
-            _raster_eligible=False,
+            _rasters=frozenset(),
             _producer_eligible=True,
         )
 
@@ -300,7 +300,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             position=self.position + 1,
             _schedule=Schedule(None, {**self.schedule.nodes, site: support.node}, {**self.schedule.edges, **support.edges}),
             _relation=composed,
-            _raster_eligible=self._raster_eligible or support.raster_eligible,
+            _rasters=self._rasters | support.rasters,
             _producer_eligible=self._producer_eligible and support.producer_eligible,
         )
 
@@ -342,7 +342,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             self._output_sweeps_take(pick.kernel.work) or self._packs(pick.kernel.work)
         ):
             self._refuse("kernel WORK does not realize the node choices")
-        if not pick.kernel.raster.is_direct and not self._raster_eligible:
+        if not pick.kernel.raster.is_direct and pick.kernel.raster.orient not in self._rasters:
             self._refuse("RASTER requires a tiled contraction site")
         if pick.kernel.work.producer and not self._producer_eligible:
             self._refuse("producer band is incompatible with the selected transport")
@@ -449,7 +449,11 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             or self._output_sweeps_take(kernel.work)
             or self._packs(kernel.work)
         )
-        return agrees and (not kernel.work.producer or self._producer_eligible) and (kernel.raster.is_direct or self._raster_eligible)
+        return (
+            agrees
+            and (not kernel.work.producer or self._producer_eligible)
+            and (kernel.raster.is_direct or kernel.raster.orient in self._rasters)
+        )
 
     def node_choice(self, site: NodeId) -> NodeSchedule:
         return self.schedule.nodes[site]
@@ -462,6 +466,6 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
         return self._relation.work
 
     @property
-    def raster_eligible(self) -> bool:
-        """Whether a decided node tiles a contraction, the one choice a grouped ``RASTER`` reorders."""
-        return self._raster_eligible
+    def rasters(self) -> frozenset[str]:
+        """The orientations of a grouped ``RASTER`` that reorder a decided node's tiled contraction."""
+        return self._rasters

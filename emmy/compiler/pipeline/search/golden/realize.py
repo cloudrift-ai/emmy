@@ -118,7 +118,12 @@ def realize(paths: Iterable[Path], *, jobs: int | None = None, drop: bool = Fals
     if jobs == 1 or not tasks:
         return list(_collect(files, map(_realize_task, tasks), drop))
     context = get_context("spawn")
-    with ProcessPoolExecutor(min(jobs, len(tasks)), mp_context=context, initializer=config.set_workers, initargs=(1,)) as workers:
+    # A worker's caches grow with every kernel it lowers (93 GB after a few hundred rows of a candidate file), so each
+    # takes a bounded share of the rows and is replaced.
+    pool = ProcessPoolExecutor(
+        min(jobs, len(tasks)), mp_context=context, initializer=config.set_workers, initargs=(1,), max_tasks_per_child=16
+    )
+    with pool as workers:
         return list(_collect(files, workers.map(_realize_task, tasks, chunksize=4), drop))
 
 
