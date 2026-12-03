@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import functools
 import operator
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 
 import pytest
@@ -37,17 +39,14 @@ TOLERANCE = 1.0
 #: seconds each — stays a few minutes on a CI runner, which is several times slower than a dev box.
 SLICE = 16
 #: The xdist groups a golden's nodes of one space run in. A worker that runs a node builds the golden's pools once and
-#: keeps them, which is most of a node's cost (on a CI runner about 20 minutes and 5 GB for the RTX 5090's placement
-#: pools, 11 s a node after that). Spread over every worker, those copies outgrew a runner's 30 GB and the kernel
-#: killed workers mid-suite; a few groups build them a few times.
+#: keeps them, which is most of a node's cost (on a CI runner about 5 minutes for the RTX 5090's placement pools, half
+#: a minute a node after that); a few groups build them a few times.
 GROUPS = {"placement": 3, "schedule": 2}
 
 
-@functools.cache
 def _imported(path: Path):
     """A DB holding exactly the golden's rows, each kernel re-lowered by this compiler, with the document and the
-    source they were filed under. The constants the targets' programs bind are not filed here: collection only counts
-    pools, and filing them lowers a twin per target (:func:`_placement_pools` files them when a placement node runs)."""
+    source they were filed under."""
     from emmy.compiler.pipeline.search.db import SearchDB
     from emmy.compiler.pipeline.search.golden import GoldenFile
     from emmy.compiler.pipeline.search.golden.evidence import file_source, import_rows, regime_context
@@ -61,25 +60,36 @@ def _imported(path: Path):
     return db, document, source
 
 
-@functools.cache
-def _pools(path: Path):
-    """The golden's pools — the schedule pools and the placement pools, which are the subset with a placement fork."""
+def _pool_counts(path: Path) -> dict[str, int]:
+    """How many pools the golden has in each space: the schedule pools, and the placement pools, which are the subset
+    with a placement fork."""
     from emmy.compiler.pipeline.search.db.export import golden_pools, placement_pools
 
     db, _document, _source = _imported(path)
     pools, _dropped = golden_pools(db)
-    return {"schedule": pools, "placement": placement_pools(db, pools)}
+    return {"schedule": len(pools), "placement": len(placement_pools(db, pools))}
 
 
-@functools.cache
-def _placement_pools(path: Path):
-    """The placement pools with the constant inputs their programs bind, filed once per golden on first use."""
-    from emmy.compiler.pipeline.search.db.export import placement_pools
+def _build(path: Path, space: str) -> list:
+    """The golden's pools in one space; a placement pool carries the constant inputs its program binds."""
+    from emmy.compiler.pipeline.search.db.export import golden_pools, placement_pools
     from emmy.compiler.pipeline.search.golden.evidence import import_constants
 
     db, document, source = _imported(path)
+    pools, _dropped = golden_pools(db)
+    if space == "schedule":
+        return pools
     import_constants(db, document, document.rows, source=source)
-    return placement_pools(db, _pools(path)["schedule"])
+    return placement_pools(db, pools)
+
+
+@functools.cache
+def _pools(path: Path, space: str) -> list:
+    """The golden's pools in one space, built on a forked process that sends back only the pools: the build lifts
+    every kernel of the golden, and a worker that built them itself would keep what the lift left behind to the end of
+    the session, about 1 GB for the RTX 5090's placement pools where the pools are 40 MB."""
+    with ProcessPoolExecutor(1, mp_context=get_context("fork")) as process:
+        return process.submit(_build, path, space).result()
 
 
 _PLACEMENT = "the placement prior misses a cut or split fork it trained on"
@@ -124,17 +134,13 @@ def _marks(path: Path, space: str, k: int) -> tuple:
     return (*golden_lane(path), group) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
 
 
-def _pool_counts(path: Path) -> dict[str, int]:
-    return {space: len(pools) for space, pools in _pools(path).items()}
-
-
 def _parameters():
     """One node per slice of each hardware golden's pools, per space, in a stable order. Collection only counts the
     pools, and building them lifts every kernel of every card's golden, which the process would then hold to the end
     of the session (1.3 GB a worker). So the count is taken on forked processes, which take the pools with them
-    (two of them: one worker runs the jobs in this process), and a worker builds the pools of a golden when it runs
-    one of that golden's nodes. The counter rides as the shared object: a function is sent to a worker by name, and
-    this module is still being imported."""
+    (two of them: one worker runs the jobs in this process), and a worker has the pools of a golden built
+    (:func:`_pools`) when it runs one of that golden's nodes. The counter rides as the shared object: a function is
+    sent to a worker by name, and this module is still being imported."""
     from emmy.compiler.pipeline.fork import forked
 
     paths = hardware_golden_paths()
@@ -157,7 +163,7 @@ def test_the_shipped_priors_reproduce_the_goldens(path: Path, space: str, k: int
     from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement, reproduction_rate, schedule_ranks
 
     prior = OfflinePrior(path=str(default_file(space)))
-    every = _placement_pools(path) if space == "placement" else _pools(path)["schedule"]
+    every = _pools(path, space)
     pools = every[k :: _slices(len(every))]
     if space == "placement":
         # The decisions in scope are the whole golden's: a cut recorded on a piece outside the slice is on the path
