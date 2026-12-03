@@ -234,6 +234,13 @@ without it the markers land too late and CUDA tests silently scatter across work
 LPT-bucketed across the remaining workers by cost, so the makespan approaches the load of the heaviest bucket
 rather than whatever an arbitrary split produced.
 
+The groups do more than route CUDA work: the prior gate's groups bound how many workers build a hardware golden's
+pools at once, which is what keeps the suite inside a CI runner's memory. pytest-xdist carries a group to its
+scheduler as a suffix of the test's node id (`...::test_name@group`), through a field of pytest's that is not public.
+pytest 9.2.0 dropped the field, so under pytest-xdist 3.8.0 every test was routed alone and nothing said so; the
+`test` extra caps pytest below 9.2 for that reason. `tests/test_xdist_groups.py` fails on a pair of the two that
+loses a test's group, and is the check to run before lifting the cap.
+
 Routing every CUDA test onto one chain is what makes a faulting kernel expensive: an illegal or misaligned access
 leaves the context in a STICKY error state that no in-process caller can clear, so every later CUDA call in that
 worker returns the same status. One fault therefore takes the whole chain down, and the reports name the innocent
