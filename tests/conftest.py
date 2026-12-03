@@ -676,3 +676,7 @@ def sample_config_multi():
         },
         "deploy": {"gpu": "NVIDIA H100 80GB", "gpu_count": 8},
     }
+
+
+# TEMPORARY measurement, not for merge.
+from tests._worker_memory import *  # noqa: E402, F403

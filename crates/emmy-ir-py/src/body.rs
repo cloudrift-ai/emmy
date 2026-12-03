@@ -1052,7 +1052,55 @@ pub fn prove_steps(bodies: Vec<Bound<'_, PyAny>>) -> PyResult<PyAdvance> {
     }
 }
 
+/// MEASUREMENT ONLY: the weight each body memo holds.
+#[pyfunction]
+fn _memo_weights() -> Vec<(String, u64)> {
+    vec![
+        (
+            "normal_forms".to_string(),
+            emmy_ir::normalize::normal_forms().weight(),
+        ),
+        (
+            "optimized_forms".to_string(),
+            emmy_ir::normalize::optimized_forms().weight(),
+        ),
+        (
+            "identities".to_string(),
+            emmy_ir::identity::identities().weight(),
+        ),
+        (
+            "apart_identities".to_string(),
+            emmy_ir::identity::apart_identities().weight(),
+        ),
+        ("names".to_string(), emmy_ir::Name::interned() as u64),
+        (
+            "wrapper_entries".to_string(),
+            wrapper_tables().lock().entries.len() as u64,
+        ),
+        (
+            "subroutine_entries".to_string(),
+            subroutines().lock().entries.len() as u64,
+        ),
+    ]
+}
+
+/// MEASUREMENT ONLY: drop one body memo.
+#[pyfunction]
+fn _clear_memo(name: &str) {
+    match name {
+        "normal_forms" => emmy_ir::normalize::normal_forms().clear(),
+        "optimized_forms" => emmy_ir::normalize::optimized_forms().clear(),
+        "identities" => emmy_ir::identity::identities().clear(),
+        "apart_identities" => emmy_ir::identity::apart_identities().clear(),
+        "wrapper_entries" => purge(wrapper_tables()),
+        "subroutine_entries" => purge(subroutines()),
+        _ => {}
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(_memo_weights, m)?)?;
+    m.add_function(wrap_pyfunction!(_clear_memo, m)?)?;
     m.add_class::<PyBody>()?;
     m.add_class::<PyCone>()?;
     m.add_class::<PySubroutine>()?;
