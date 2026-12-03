@@ -114,7 +114,7 @@ def test_a_candidate_file_holds_candidates_of_its_hardware_goldens_groups(path: 
 def _program_parameters():
     parameters = []
     for path in candidate_paths():
-        document = document_of(path)
+        document = GoldenFile.load(path)  # not ``document_of``: a worker keeps the files its own nodes read
         # A piece has no program of its own: its rows are held to the program of the target it was cut from.
         roots = {path_to[0].parent if (path_to := document.path_to(row.kernel)) else row.kernel for row in document.rows}
         for index in sorted({document.kernel(root).traced for root in roots} - {None}):
