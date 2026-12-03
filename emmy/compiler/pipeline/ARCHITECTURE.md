@@ -1361,11 +1361,11 @@ against every hardware golden with no measurements in scope. A placement fork mu
 choose its recorded arm, at every fork of the golden's path to its kernel set; a recorded schedule must rank within
 the better half of its sampled pool. Tests split each golden's pools into slices of 16 — a placement slice walks with
 every decision of its golden in scope — drawing schedule rows with the same `EMMY_POOL_DRAW` as a greedy compile in
-the suite. A failure names the rows the prior cannot reproduce. A PR that changes a hardware golden refits both priors.
+the suite. A failure names the rows the prior cannot reproduce. A PR that changes a hardware golden, or turns the
+gate red with a compiler change, refits both priors; no nightly job does.
 A recipe golden is evidence for compiles, but neither training data nor gated: its rows reach the priors once promoted
-into the card's hardware golden. Never lower the tolerance or exempt a hardware golden. The [refit commands](../../../README.md#fit-the-priors) and
-[routine refresh workflow](../../../.github/ARCHITECTURE.md) document the two maintenance paths; the routine refresh
-refits the placement prior alone, since the schedule prior's refit over the hardware goldens outgrows one runner.
+into the card's hardware golden. Never lower the tolerance or exempt a hardware golden. The
+[refit commands](../../../README.md#fit-the-priors) are that refit.
 
 **Two datasets, two questions, one report.** `search/prior/report.py` assembles both into one serialisable schema
 (`--json`). With `--compare-to`, `eval prior` scores two weights on the same golden pools and compares their median
@@ -1373,7 +1373,7 @@ ranks group by group; changed coverage or a higher median in any group prevents 
 skips the separate reproduction walk. Without it, `--json` also carries one entry per pool of that walk: the prior's
 pick, the closest golden row and, when a golden row of the pool is exactly the pick, its time over the pool's best as
 `regret` (`unmeasured` in the table otherwise — the cost of a pick nobody measured is unknown until that schedule is
-recorded as an ordinary row). The nightly refresh posts those counts for the placement prior.
+recorded as an ordinary row).
 `emmy fit` writes the same summaries into its `metrics.json`, through the same
 `report.rank_metrics`. The report does not define the metrics:
 `search/metrics.py` owns every metric's definition, and `Prior.score_rows(group)` — the pool-shaped scoring surface,

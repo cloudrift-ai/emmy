@@ -263,8 +263,8 @@ measured itself — README "Keep what a tune measured"), and the dataset `emmy d
 `manifest.json` beside one matrix file per pool, which `emmy fit` and `emmy eval prior` read; the readers never open
 the DB) — and nothing has a default, so a refit never touches the tune DB. The examples keep both under `_data/`,
 which git ignores. `emmy fit DATASET WEIGHTS` rewrites the checked-in weights of the dataset's space. When a PR must
-refit is finalization step 22; the nightly refresh refits only the placement prior, so the schedule prior moves only
-in a PR. A stale dataset or artifact is refused after a featurizer version bump.
+refit is finalization step 22; no nightly job refits the priors. A stale dataset or artifact is refused after a
+featurizer version bump.
 
 Quick test models / scripts (for local iteration):
 
@@ -408,9 +408,10 @@ Then update the documentation:
 Then run the gates, in this order, after every edit above is in:
 
 22. **Keep the prior reproduction gate green.** The priors train on the hardware goldens, and the gate holds them to
-    those alone. A PR that changes a hardware golden refits both priors (README, "Fit the priors") and commits the
-    weights. A recipe golden bears on neither: its rows reach the priors once promoted into the card's hardware
-    golden, which is a hardware golden change. Never lower the tolerance.
+    those alone. A PR that changes a hardware golden, or changes the compiler so the gate goes red, refits both priors
+    (README, "Fit the priors") and commits the weights: no nightly job refits them. A recipe golden bears on neither:
+    its rows reach the priors once promoted into the card's hardware golden, which is a hardware golden change. Never
+    lower the tolerance.
 23. **Run the full suite**: `make test` — fix any failures. If a realization case comes back stale, `make
     test-corpus-regen` applies the fix; if a repository golden stops being the fresh lowering, `emmy golden restamp`
     applies that one (the `refresh-golden` skill). If golden rows go red, name the change that did it in the PR body —
