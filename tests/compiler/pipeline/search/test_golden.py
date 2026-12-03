@@ -123,6 +123,32 @@ def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
     assert [row.knobs for row in fresh.rows] == [row.knobs for row in rows]
 
 
+@pytest.mark.parametrize("carry", [None, "0", "1"])
+def test_restamp_reads_a_retired_shared_carry_as_its_states_stage(carry) -> None:
+    """A row written before a carried state's storage became its ``STAGE`` spells none for it, and ``SHARED_CARRY``
+    (off unless spelled) decided it: a restamp spells the state as that knob did and drops the knob, which no
+    registered knob declares, keeping the measurement."""
+    from dataclasses import replace
+
+    from emmy.compiler.ir.schedule import Stage
+    from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
+    from emmy.compiler.pipeline.passes.tile._fromloop import scheduled_form
+    from emmy.compiler.pipeline.search.golden.format import Measurements
+    from emmy.compiler.pipeline.search.golden.restamp import restamp
+
+    document = GoldenFile.load(Path(__file__).resolve().parents[4] / "emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json")
+    kernel = document.kernels[615]  # a kernel that carries a state
+    row = next(row for row in document.rows if row.kernel == kernel.ref and row.knobs)
+    tile = kernel.op(dict(row.bindings))
+    (state,) = classic_state_keys(scheduled_form(tile, tile.name))
+    written = {key: value for key, value in row.knobs.items() if key != state} | ({} if carry is None else {"SHARED_CARRY": carry})
+    measured = replace(row, knobs=written, measurements=Measurements(emmy_us=12.5))
+    fresh, report = restamp(replace(document, kernels=[kernel], routing=[], rows=[measured]))
+    knobs = fresh.rows[0].knobs
+    assert knobs[state] == (Stage(transport="smem").spell() if carry == "1" else "") and "SHARED_CARRY" not in knobs, report.lines()
+    assert fresh.rows[0].measurements == measured.measurements
+
+
 def test_lora_serving_golden_replays_nested_cuts() -> None:
     path = (
         Path(__file__).resolve().parents[4] / "experiments/Meta-Llama-3.1-8B-Instruct/lora_v100_sxm3_32gb/golden/v100_sxm3_sm70_lora8.json"
