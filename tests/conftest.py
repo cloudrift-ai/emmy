@@ -155,15 +155,22 @@ def _clear_target_override():
 
 
 @pytest.fixture(autouse=True)
-def _forget_bodies():
-    """Empty the compiler's body memos after every test. A test meets its own bodies again, the next test seldom does,
-    and what the memos keep (up to a million statements each, with the Python wrappers of those statements) stays in
-    the worker's heap to the end of the session: restamping thirty programs of the RTX 5090 golden ends at 0.8 GB
-    with the memos kept and at 0.4 GB with them emptied after each, in the same time."""
+def _forget_compiles():
+    """Empty the compiler's process-wide memos after every test: the body memos (normal forms, optimized forms and
+    identities, with the Python wrappers of the statements they hold), the pieces a cut lifted and the schedule
+    geometry the featurizer read. A test meets its own bodies again, the next test seldom does. Kept, they filled to
+    their bounds in every worker and held 0.6 to 1.3 GB of it by the end of a CI run, and a worker never gives freed
+    heap back; restamping thirty programs of the RTX 5090 golden ends at 0.35 GB with them emptied after each and at
+    0.8 GB without, in the same time."""
     from emmy.emmy_ir import clear_memos  # noqa: PLC0415
+
+    from emmy.compiler.pipeline.passes.tile._row import _lift_formed  # noqa: PLC0415
+    from emmy.compiler.pipeline.search import features  # noqa: PLC0415
 
     yield
     clear_memos()
+    _lift_formed.cache_clear()
+    features._GEOMETRY_MEMO.clear()
 
 
 @pytest.fixture(autouse=True)
