@@ -11,12 +11,13 @@ epilogue — so the bilinear reading is canonical by construction. There is no r
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from functools import reduce
 from itertools import count
 from math import prod
 
 from emmy.compiler.dtype import F32
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, TernaryExpression, Var, apply
+from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, TernaryExpression, Var, apply
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
@@ -817,6 +818,14 @@ def conjuncts(expression):
     )
 
 
+def _says(path, axes):
+    """Whether a condition holds wherever every test of ``path`` does: each conjunct of it stands in the path, or is
+    implied by the integer polyhedron of the path's tests over ``axes``, however either is spelled."""
+    tests = sorted(path, key=str)
+    held = IntegerPolyhedron.of(reduce(lambda joined, test: BinaryExpression("&&", joined, test), tests), axes)[0] if tests else None
+    return lambda condition: all(part in path or (held is not None and held.implies(part)) for part in conjuncts(condition))
+
+
 def owned_cells(body, carry):
     """The leading cells every live state read addresses in its own independent batch.
 
@@ -845,6 +854,7 @@ def owned_cells(body, carry):
         elif isinstance(stmt, (Carry, Write)):
             need(stmt.value, {frozenset()})
     states = {stmt.name for stmt in body.carries}
+    axes = {stmt.axis.name for stmt in body.iter() if isinstance(stmt, Loop)}
     reads = tuple(stmt for stmt in body.iter() if isinstance(stmt, Load) and stmt.input in states)
     owned = []
     for dim, cell in enumerate(carry.cell):
@@ -855,8 +865,9 @@ def owned_cells(body, carry):
                 return ()
             coordinate = read.index[1 + dim]
             for path in demand.get(read.name, {frozenset()}):
+                says = _says(path, axes)
                 value = coordinate
-                while isinstance(value, TernaryExpression) and conjuncts(value.cond) <= path:
+                while isinstance(value, TernaryExpression) and says(value.cond):
                     value = value.if_true
                 if value != cell:
                     return tuple(owned)

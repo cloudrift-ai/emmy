@@ -1,91 +1,25 @@
-//! The select steps: a select says each thing it tests once, in one statement.
+//! The select step: a select says each thing it tests once, in one statement.
 //!
-//! - Two bounds that meet are an equality: `i < s + 3 && s + 2 <= i` is `s + 2 == i`, wherever it stands.
 //! - A select that picks another select nothing else reads is one select: the inner branches each under the outer
 //!   branch's test.
-//! - A branch that reads, where it holds, the very cell the branch after it reads is that branch: under
-//!   `s + 2 == i` a read of row `s + 2` is a read of row `i`.
+//! - A branch that reads, where it holds, the very cell the branch after it reads is that branch: where the test
+//!   says the row is `s + 2`, a read of row `s + 2` is a read of row `i`.
 //! - Two branches side by side that bind one value, the second under no test, are one.
 //!
 //! A scatter of a row into a matrix is lowered as a test on the row inside a test on the columns, each with its own
-//! copy of what stays. After these steps it is one select: the new cells under both tests, else the cell as it was.
+//! copy of what stays. After this step it is one select: the new cells under both tests, else the cell as it was.
+//! What a test says is read off its integer polyhedron, however the test is spelled; the canonical spelling of the
+//! joined test is the canonical order's (`canonical::condition_canonical`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{inner_ctx, read_counts, with_bodies};
+use super::{coordinates, inner_ctx, read_counts, with_bodies};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Constraint, Expression, IntegerPolyhedron, SimplifyCtx, Told, bound_sides};
+use crate::expr::{Expression, IntegerPolyhedron, SimplifyCtx};
 use crate::statement::*;
 use crate::{Name, Result};
-
-// --- two bounds that meet -----------------------------------------------------------------------------------
-
-/// The conjunction `expression` heads with every pair of bounds that meet written as the equality they are, or
-/// `None` where no pair meets.
-fn met(expression: &Expression) -> Option<Expression> {
-    let conjuncts = expression.chain(Operation::LogicalAnd);
-    if conjuncts.len() < 2 {
-        return None;
-    }
-    let bounds: Vec<Option<Constraint>> = conjuncts
-        .iter()
-        .map(|conjunct| Constraint::of(conjunct).filter(|bound| !bound.equality))
-        .collect();
-    for first in 0..conjuncts.len() {
-        for second in first + 1..conjuncts.len() {
-            let (Some(a), Some(b)) = (&bounds[first], &bounds[second]) else {
-                continue;
-            };
-            // Two bounds meet where the polyhedron of the two is one equality.
-            let mut pair = IntegerPolyhedron::universe();
-            pair.constrain(a.clone());
-            if pair.constrain(b.clone()) != Told::Met(0) {
-                continue;
-            }
-            // The equality is spelled from a bound that already is one of its sides, `lower <= upper`, when there
-            // is one: the form the program would have written.
-            let (a, b) = (
-                bound_sides(&conjuncts[first])?,
-                bound_sides(&conjuncts[second])?,
-            );
-            let (lower, upper, slack) = if a.2 != 0 && b.2 == 0 { b } else { a };
-            let lower = if slack == 0 {
-                lower.clone()
-            } else {
-                Expression::binary(Operation::Add, lower.clone(), Expression::int(slack))
-            };
-            let mut rest: Vec<Expression> =
-                vec![Expression::binary(Operation::Equal, lower, upper.clone())];
-            rest.extend(
-                conjuncts
-                    .iter()
-                    .enumerate()
-                    .filter(|(position, _)| *position != first && *position != second)
-                    .map(|(_, c)| c.clone()),
-            );
-            let joined = rest
-                .into_iter()
-                .reduce(|held, next| Expression::binary(Operation::LogicalAnd, held, next))?;
-            return Some(met(&joined).unwrap_or(joined));
-        }
-    }
-    None
-}
-
-/// `body` with every pair of bounds that meet written as an equality, in every expression.
-pub fn meet_bounds(body: &Body) -> Result<Body> {
-    body.try_map_stmts(&mut |stmt| {
-        let seen = Statement::try_map_classed_expressions(stmt, &mut |_, expression| {
-            Ok::<_, crate::Error>(expression.rebuild(&mut |node| match node.operation() {
-                Some((Operation::LogicalAnd, _)) => met(&node).unwrap_or(node),
-                _ => node,
-            }))
-        })?;
-        Ok(Some(if seen.same(stmt) { stmt.clone() } else { seen }))
-    })
-}
 
 // --- one select ---------------------------------------------------------------------------------------------
 
@@ -198,7 +132,8 @@ fn one_select(
 }
 
 /// Whether `here` and `next` read one cell of one buffer wherever `here`'s test holds: their indices are the same
-/// once every coordinate the test pins is spelled as what it equals.
+/// once every coordinate the test's polyhedron pins is spelled as what it equals. The coordinates are the axes in
+/// scope, which `ctx` holds the ranges of.
 fn same_cell(
     here: &SelectBranch,
     next: &SelectBranch,
@@ -215,16 +150,12 @@ fn same_cell(
     {
         return Ok(false);
     }
-    let mut pinned: HashMap<Name, Expression> = HashMap::new();
-    for conjunct in here.select.chain(Operation::LogicalAnd) {
-        if let Some((Operation::Equal, left, right)) = conjunct.as_binary() {
-            match (left.as_var(), right.as_var()) {
-                (_, Some(name)) if !left.reads(*name) => pinned.insert(*name, left.clone()),
-                (Some(name), _) if !right.reads(*name) => pinned.insert(*name, right.clone()),
-                _ => None,
-            };
-        }
-    }
+    let (held, _) = IntegerPolyhedron::of(&here.select, &coordinates(ctx));
+    let pinned: HashMap<Name, Expression> = held
+        .pinned()
+        .into_iter()
+        .map(|(name, value)| (name, value.expression()))
+        .collect();
     if pinned.is_empty() {
         return Ok(false);
     }
@@ -238,50 +169,8 @@ fn same_cell(
 
 #[cfg(test)]
 mod tests {
-    use super::{flatten_selects, meet_bounds};
+    use super::flatten_selects;
     use crate::normalize::testing::*;
-
-    fn line(
-        source: &str,
-        marker: &str,
-        step: fn(&crate::body::Body) -> crate::Result<crate::body::Body>,
-    ) -> String {
-        let seen = text(&step(&body(source)).unwrap());
-        seen.lines()
-            .find(|line| line.contains(marker))
-            .unwrap_or_else(|| panic!("no line with {marker}:\n{seen}"))
-            .trim()
-            .to_string()
-    }
-
-    fn tested(predicate: &str) -> String {
-        let source = format!(
-            "for s in 0..5:\n  for i in 0..8:\n    x = load X[s, i]\n    y = load Y[s, i]\n    v = select:\n      x when {predicate}\n      y when true\n    out[s, i] = v"
-        );
-        line(&source, " when ", meet_bounds)
-    }
-
-    #[test]
-    fn two_bounds_that_meet_are_an_equality() {
-        assert_eq!(tested("i < s + 3 && s + 2 <= i"), "x when s + 2 == i");
-        assert_eq!(tested("s + 2 <= i && i <= s + 2"), "x when s + 2 == i");
-        assert_eq!(
-            tested("i < s + 3 && s + 2 <= i && s < 3"),
-            "x when s + 2 == i && s < 3"
-        );
-    }
-
-    #[test]
-    fn two_bounds_that_leave_room_stay_bounds() {
-        assert_eq!(
-            tested("i < s + 4 && s + 2 <= i"),
-            "x when i < s + 4 && s + 2 <= i"
-        );
-        assert_eq!(
-            tested("i < s + 3 && s + 2 <= s"),
-            "x when i < s + 3 && s + 2 <= s"
-        );
-    }
 
     const NESTED: &str = "
 for s in 0..5:
@@ -311,6 +200,21 @@ for s in 0..5:
                 .starts_with("new when s + 2 == i && j < s + 2\n        old when true"),
             "{seen}"
         );
+    }
+
+    #[test]
+    fn a_branch_reads_the_next_ones_cell_however_its_test_is_spelled() {
+        for test in ["i < s + 3 && s + 2 <= i", "i - s == 2", "i == s + 2"] {
+            let seen = text(
+                &flatten_selects(&body(
+                    &NESTED.replace("inner when s + 2 == i", &format!("inner when {test}")),
+                ))
+                .unwrap(),
+            );
+            let chosen = seen.split("v = select:").nth(1).unwrap_or_default();
+            assert!(chosen.contains("old when true"), "{seen}");
+            assert!(!chosen.contains("row when"), "{test}: {seen}");
+        }
     }
 
     #[test]

@@ -101,18 +101,18 @@ fn reached(body: &Body, step: Name, out: &mut Vec<Reached>) {
         );
         let same = old.input == carry.name
             && old.index.len() == carry.index.len()
-            && Affine::of(&Expression::binary(
-                Operation::Subtract,
-                old.index[0].clone(),
-                back,
-            ))
-            .is_some_and(|gap| gap.constant == 0 && gap.terms.is_empty())
+            // An index is an integer whatever it reads.
+            && Affine::difference(&old.index[0], &back, &|_| true)
+                .is_some_and(|gap| gap.constant == 0 && gap.terms.is_empty())
             && old.index[1..] == carry.index[1..];
         if !kept.select.is_truthy() || !same {
             continue;
         }
-        // The first coordinate of the cell the test pins a constant ahead of the step.
-        let (held, _) = IntegerPolyhedron::of(&new.select);
+        // The first coordinate of the cell the test pins a constant ahead of the step. The step and the cells are
+        // the coordinates.
+        let (held, _) = IntegerPolyhedron::of(&new.select, &|name| {
+            name == step || carry.index.iter().any(|cell| cell.as_var() == Some(&name))
+        });
         let found = held.pinned_to(step).into_iter().find_map(|(name, ahead)| {
             let position = carry
                 .index
