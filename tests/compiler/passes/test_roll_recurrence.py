@@ -299,6 +299,48 @@ def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_match
         np.testing.assert_allclose(arrays[name], want.numpy(), rtol=1e-4, atol=1e-5)
 
 
+def test_the_lift_cuts_a_recurrence_out_of_the_step_of_another_and_matches_eager() -> None:
+    """A Tile kernel's term is one step, so it holds no loop that carries a state. The rows read nothing the chunks
+    carry: one kernel stores their seed for every chunk, one carries them with the chunk among the state's cells,
+    and the kernel that carries the chunks reads the state each chunk's rows end with."""
+    graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=8, chunk=8))
+    graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph)
+
+    rows, chunks = (
+        node.op for node_id in graph.topological_order() if isinstance((node := graph.nodes[node_id]).op, TileOp) and node.op.carries
+    )
+    assert [axis.extent.as_static() for axis in (*rows.place.serial, *chunks.place.serial)] == [5, 4]
+    (seed,) = (carry.seed for carry in rows.loop_body.carries)
+    assert graph.buffer(seed).shape[0].as_static() == 4, "the seed of every chunk"
+    assert not graph.buffer_users(seed) - {node_id for node_id, node in graph.nodes.items() if node.op is rows}
+
+    arrays = _run(graph)
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
+    for name, want in zip(graph.outputs, reference, strict=True):
+        np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_recurrence_inside_the_step_of_another_matches_eager_on_the_gpu() -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=8, chunk=8))
+    rng = np.random.default_rng(0)
+    arrays = {
+        tensor.name: (rng.standard_normal(tuple(dim.as_static() for dim in tensor.shape)) * 0.3).astype(np.float32)
+        for tensor in map(graph.buffer, graph.inputs)
+    }
+
+    with pinned_knobs({"FAST_MATH": False}):
+        result, _ = run_program(Pipeline.build(CUDA_PASSES).run(graph), arrays)
+
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
+    for got, want in zip(result.outputs.values(), reference, strict=True):
+        np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+
+
 def test_steps_that_are_not_one_body_at_a_stride_do_not_roll() -> None:
     """The second chunk decays by a different tensor, so its step is not the first step read one
     stride later. Rolling it would fold ``h`` where the program said ``g``."""
