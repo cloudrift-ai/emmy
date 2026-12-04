@@ -320,6 +320,34 @@ for k in 0..3:
     }
 
     #[test]
+    fn stores_of_different_rank_order_the_free_loops_they_agree_on() {
+        // Both stores carry `i` ahead of `j`, at different depths from the right: the loop over `i` is outermost
+        // however the body was spelled, and whatever it computes.
+        let spelled = |outer: &str, inner: &str, extents: (i64, i64)| {
+            format!(
+                "for {outer} in 0..{}:
+  for {inner} in 0..{}:
+    x = load a[i, j]
+    y = exp(x)
+    row[i, j] = y
+    for k in 0..3:
+      z = load b[i, j, k]
+      cube[i, j, k] = z",
+                extents.0, extents.1
+            )
+        };
+        let rows_first = normalize_body(&parse_body(&spelled("i", "j", (4, 32))).unwrap()).unwrap();
+        let columns_first =
+            normalize_body(&parse_body(&spelled("j", "i", (32, 4))).unwrap()).unwrap();
+        let text = body_text(&rows_first).unwrap();
+        assert!(
+            text.starts_with("for a0 in 0..4:\n  for a1 in 0..32:"),
+            "{text}"
+        );
+        assert_eq!(text, body_text(&columns_first).unwrap());
+    }
+
+    #[test]
     fn a_normal_form_is_freed_with_its_body() {
         let body = parse_body("x = load X[a]\nO[a] = x").unwrap();
         let normal = normalize_body(&body).unwrap();

@@ -174,6 +174,65 @@ pub(crate) fn output_storage_depth(stmts: &Body, axis: &Name) -> Option<usize> {
     }
 }
 
+/// The order every store agrees on for a chain of free loops, outermost first. A store orders the axes it carries
+/// by their index positions, and stores of different rank agree where they order every pair they both carry the
+/// same way. `None` where no store carries some pair together, two stores order a pair differently, or a store
+/// carries an axis with a stride.
+fn agreed_storage_order(stmts: &Body, chain: &[Loop]) -> Option<Vec<Loop>> {
+    let count = chain.len();
+    let mut ahead: Vec<Vec<Option<bool>>> = vec![vec![None; count]; count];
+    for write in stmts.writes() {
+        let Statement::Write(w) = &**write.stmt() else {
+            continue;
+        };
+        let mut carried: Vec<Option<usize>> = Vec::with_capacity(count);
+        for l in chain {
+            let axis = &l.axis.name;
+            let mut last = None;
+            for (position, expression) in w.index.iter().enumerate() {
+                if !expression.reads(*axis) {
+                    continue;
+                }
+                if let Some((_, coeffs)) = affine_form(expression, &|name| name == **axis)
+                    && coeffs.get(axis).copied().unwrap_or(0) != 1
+                {
+                    return None;
+                }
+                last = Some(position);
+            }
+            carried.push(last);
+        }
+        for one in 0..count {
+            for other in 0..count {
+                let (Some(here), Some(there)) = (carried[one], carried[other]) else {
+                    continue;
+                };
+                if one == other {
+                    continue;
+                }
+                if here == there || ahead[one][other].is_some_and(|known| known != (here < there)) {
+                    return None;
+                }
+                ahead[one][other] = Some(here < there);
+            }
+        }
+    }
+    let mut ranked: Vec<(usize, Loop)> = Vec::with_capacity(count);
+    for (one, l) in chain.iter().enumerate() {
+        let mut outer = 0;
+        for other in (0..count).filter(|other| *other != one) {
+            outer += usize::from(!ahead[one][other]?);
+        }
+        ranked.push((outer, l.clone()));
+    }
+    let ranks: HashSet<usize> = ranked.iter().map(|(rank, _)| *rank).collect();
+    if ranks.len() != count {
+        return None;
+    }
+    ranked.sort_by_key(|(rank, _)| *rank);
+    Some(ranked.into_iter().map(|(_, l)| l).collect())
+}
+
 pub(crate) fn loop_over(axis: AxisRef, body: Body, l: &Loop) -> Body {
     Body::new(vec![Arc::new(Statement::Loop(Loop {
         axis,
@@ -246,8 +305,9 @@ pub(crate) fn text_key(body: &Body) -> Key {
     Key::text(structural_body_text(body))
 }
 
-/// Sort an outer free-loop chain by row-major output storage order; where the writes do not order it, by the least
-/// renamed structural form.
+/// Sort an outer free-loop chain by row-major output storage order: by the depth every store carries each axis at,
+/// or, where stores of different rank carry them at different depths, by the order the stores agree on. Where the
+/// stores do not order it, by the least renamed structural form.
 pub fn canonicalize_free_axis_order(body: &Body) -> Result<Body> {
     let mut chain: Vec<Loop> = Vec::new();
     let mut current = body.clone();
@@ -294,6 +354,8 @@ pub fn canonicalize_free_axis_order(body: &Body) -> Result<Body> {
             .collect();
         pairs.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
         pairs.into_iter().map(|(_, l)| l).collect()
+    } else if let Some(agreed) = agreed_storage_order(&terminal, &chain) {
+        agreed
     } else {
         let axis_metadata = |l: &Loop| -> Result<Key> {
             let mut mapping: HashMap<Name, Name> =
