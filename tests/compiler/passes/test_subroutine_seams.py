@@ -19,7 +19,7 @@ for i in 0..4:
         h[i, j] = s
 """
 
-# A row statistic of the product, and the product over it: the product is read by the root and by the statistic.
+# A row statistic of the product, and the product over it: the product is read by the output and by the statistic.
 _NORM = """
 for i in 0..4:
     for j in 0..6:
@@ -50,24 +50,55 @@ def _inputs() -> dict[str, np.ndarray]:
 
 
 def test_one_subroutine_is_one_key_for_every_call():
-    """The root and the statistic call the same product, whichever Python object each call hands out."""
+    """The output and the statistic call the same product, whichever Python object each call hands out. The value
+    the region stores is a subroutine like the ones it reads."""
     body = _fused()
-    product, statistic = definitions(body)
-    called = [call.target for call in (*body.iter_of_type(Call), *statistic.body.iter_of_type(Call))]
-    assert len(called) == 3 and set(called) == {product, statistic}
+    product, statistic, output = definitions(body)
+    called = [call.target for stmts in (body, output.body, statistic.body) for call in stmts.iter_of_type(Call)]
+    assert called.count(product) == 2 and set(called) == {product, statistic, output}
 
 
 def test_a_seam_is_a_subroutine_a_stored_value_saves_work_for():
-    """The product is read by the statistic and by the output. The statistic is called once, at every coordinate
-    of its scope: storing it would only copy it."""
+    """The product is read by the statistic and by the output, and the statistic by every element of its row. The
+    output's value is called once, at every coordinate of its scope: storing it would only copy it."""
     body = _fused()
-    product, _ = definitions(body)
-    assert seams(body) == (product,)
+    product, statistic, _ = definitions(body)
+    assert seams(body) == (product, statistic)
+
+
+_SUM = """
+for i in 0..4:
+    for j in 0..6:
+        xv = load x[i, j]
+        wv = load w[i, j]
+        s = add(xv, wv)
+        h[i, j] = s
+"""
+
+_SQUARE = """
+for i in 0..4:
+    for j in 0..6:
+        hv = load h[i, j]
+        o = multiply(hv, hv)
+        y[i, j] = o
+"""
+
+
+def test_a_value_the_region_stores_and_reads_is_one_subroutine():
+    """The region stores the sum and reads it. The store and the reader call one subroutine, so the sum is a seam
+    and the kernel computes it once."""
+    loops = {"h": LoopOp(body=parse_body(_SUM)), "y": LoopOp(body=parse_body(_SQUARE))}
+    program = Program({tag: op.analyze() for tag, op in loops.items()}, {("y", "h"): ("h", "h")})
+    body = Splicer(program, roots=(("h", "h"), ("y", "y"))).compact()
+    total, _ = definitions(body)
+    assert seams(body) == (total,)
+    kernel = splice_loops(loops, {("y", "h"): ("h", "h")}, roots=(("h", "h"), ("y", "y")))
+    assert str(kernel.expanded.body).count(" + ") == 1
 
 
 def test_a_cut_stores_the_subroutine_and_every_call_reads_the_store():
     body = _fused()
-    product, _ = definitions(body)
+    product, *_ = definitions(body)
     pieces, rest = cut_subroutines(body, {product: "ws"})
     piece = LoopOp(body=expand_calls(pieces["ws"]))
     reader = LoopOp(body=expand_calls(rest))
@@ -82,7 +113,7 @@ def test_a_cut_stores_the_subroutine_and_every_call_reads_the_store():
 
 def test_cuts_compose_and_a_piece_reads_another_pieces_store():
     body = _fused()
-    product, statistic = definitions(body)
+    product, statistic, _ = definitions(body)
     pieces, rest = cut_subroutines(body, {product: "ws_h", statistic: "ws_m"})
     assert set(LoopOp(body=expand_calls(pieces["ws_m"])).inputs) == {"ws_h"}
     assert set(LoopOp(body=expand_calls(rest)).inputs) == {"ws_h", "ws_m"}
@@ -107,13 +138,13 @@ def _kernel() -> LoopOp:
 
 
 def test_fusion_keeps_the_calls_of_its_seams():
-    """The fused kernel calls the product, which its root and its row statistic both read, and holds every other
-    value itself: the statistic is read once a row, where it stands. The subroutine is named by its content, with
-    the parameters a call binds."""
+    """The fused kernel calls the product, which its output and its row statistic both read, and the statistic,
+    which every element of a row reads, and holds every other value itself. A subroutine is named by its content,
+    with the parameters a call binds."""
     kernel = _kernel()
-    (product,) = definitions(kernel.body)
-    assert seams(kernel.body) == (product,)
+    product, statistic = definitions(kernel.body)
     assert product.name.startswith("s_") and [axis.name for axis in product.axes] == ["p0", "p1"]
+    assert statistic.name.startswith("s_") and [axis.name for axis in statistic.axes] == ["p0"]
     assert len(kernel.body.iter_of_type(Call)) == 2 and set(kernel.inputs) == {"x", "w"}
 
 

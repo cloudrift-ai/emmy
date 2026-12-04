@@ -14,6 +14,7 @@ from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
     Body,
+    Call,
     Carry,
     Cond,
     Init,
@@ -25,6 +26,7 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Write,
     ZeroPrologue,
+    normalize_body,
     parse_body,
 )
 from tests.compiler.realization import helpers
@@ -123,8 +125,12 @@ def test_every_corpus_kernel_reads_back_from_its_text():
     assert len(stored) > 200
     for body in stored:
         back = parse_body(str(body))
-        assert _exact(back) == _exact(body)
         assert str(back) == str(body)
+        if body.iter_of_type(Call):
+            # A subroutine is compared by object, and each read builds its own: the two meet at the normal form,
+            # which the stored body is, where a subroutine is one object per content.
+            body, back = normalize_body(body), normalize_body(back)
+        assert _exact(back) == _exact(body)
 
 
 #: Six cases whose Kernel IR reaches every statement type the corpus lowers to; ``SetMaxNReg`` is in no corpus kernel.

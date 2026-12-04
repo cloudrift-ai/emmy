@@ -346,8 +346,17 @@ class Splicer(BodyBuilder):
                     origin=root_tag,
                 )
             # A store under a loop that carries a state is a statement of that step (``_steps``).
+            stored = scope
             sigma, scope = self._steps(root_tag, scope, output if apart else None)
-            v_bound = self._ensure_dep(w.value, root_tag, sigma, scope)
+            call = None
+            if self.expand is None and scope is stored and isinstance(root.defs[w.value], (Assign, Select)):
+                # The stored value is the subroutine a reader of the buffer calls (``_resolve_splice_load``): a value
+                # the region stores and reads is one value, and a seam.
+                definition = self.program.subroutine(root_tag, w.value)
+                v_bound = self.fresh(w.value)
+                call = Call(v_bound, definition, tuple(Var(name) for name in definition.params))
+            else:
+                v_bound = self._ensure_dep(w.value, root_tag, sigma, scope)
             # A scatter's index and guard read values of the body too: they are demanded like the stored
             # value, and the store keeps its guard.
             guard = root.guards.get(id(w))
@@ -364,6 +373,8 @@ class Splicer(BodyBuilder):
             if guard is not None:
                 store = Cond(cond=sigma.apply(guard).substitute(rename), body=(store,))
             self.insert(store, scope)
+            if call is not None:
+                self.insert(call, scope)
 
     def _carry(self, tag: str) -> None:
         """Emit the carried states of loop ``tag``: each ``Carry`` under the loops of its own nest, the loop over the
