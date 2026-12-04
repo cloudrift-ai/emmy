@@ -160,7 +160,9 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   step) and the last step after it. The loop that carries it is the one its first coordinate names, outside the loops
   over its cells; its steps are ordered and its step is any computation, so it has no op. In Tile IR the kernel's
   term is one step and the loop that carries the state is the kernel's serial axis: the `Carry` rides among the
-  kernel's stores, and a slab over a load of the state is how the step reads it at any cell.
+  kernel's stores, and a slab over a load of the state is how the step reads it at any cell. A Loop IR kernel may
+  carry a state inside the step of another, started from its seed at every outer step; the Tile lift cuts that
+  inner recurrence out into its own kernel.
   A step affine in the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan`
   where the step has a reduction of its own): a probe reads each part's affine map off two walks from known seeds, a
   prefix carries the state across the parts, and the walk
