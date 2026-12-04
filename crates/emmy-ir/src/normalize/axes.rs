@@ -342,6 +342,7 @@ pub fn canonicalize_free_axis_order(body: &Body) -> Result<Body> {
             let focused = canonicalize_expressions(
                 &rename_axes(&terminal, &mapping),
                 &[Name::from("__self__"), Name::from("__other__")],
+                true,
             )?;
             let source_arity = focus.axis.source_axis().map_or(1, |source| {
                 source_counts.get(&source.name).copied().unwrap_or(1)

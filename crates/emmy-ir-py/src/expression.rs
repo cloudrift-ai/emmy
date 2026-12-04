@@ -965,23 +965,33 @@ type Sides<'py> = (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>);
 )]
 pub struct PyIntegerPolyhedron {
     held: emmy_ir::expr::IntegerPolyhedron,
+    coordinates: Vec<Name>,
 }
 
 #[pymethods]
 impl PyIntegerPolyhedron {
-    /// The polyhedron of the comparisons `condition` joins with `&&`, and the conjuncts that are no constraint on
-    /// coordinates, in the order they stand.
+    /// The polyhedron of the comparisons of `coordinates` (the names of the axes in scope) that `condition` joins
+    /// with `&&`, and the conjuncts that are no constraint on them, in the order they stand. A comparison that reads
+    /// any other name is no constraint: a loaded value may be a float.
     #[staticmethod]
     fn of<'py>(
         py: Python<'py>,
         condition: &Bound<'py, PyAny>,
+        coordinates: &Bound<'py, PyAny>,
     ) -> PyResult<(Self, Vec<Bound<'py, PyAny>>)> {
-        let (held, rest) = emmy_ir::expr::IntegerPolyhedron::of(&expression_from_py(condition)?);
+        let coordinates: Vec<Name> = coordinates
+            .try_iter()?
+            .map(|item| name_from_py(&item?))
+            .collect::<PyResult<_>>()?;
+        let (held, rest) =
+            emmy_ir::expr::IntegerPolyhedron::of(&expression_from_py(condition)?, &|name| {
+                coordinates.contains(&name)
+            });
         let rest = rest
             .iter()
             .map(|conjunct| PyExpression::wrap(py, conjunct))
             .collect::<PyResult<_>>()?;
-        Ok((PyIntegerPolyhedron { held }, rest))
+        Ok((PyIntegerPolyhedron { held, coordinates }, rest))
     }
 
     /// Whether no point is left.
@@ -1023,7 +1033,9 @@ impl PyIntegerPolyhedron {
 
     /// Whether `comparison` holds at every point, as far as the polyhedron sees: `False` for one it cannot read.
     fn implies(&self, comparison: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let constraint = emmy_ir::expr::Constraint::of(&expression_from_py(comparison)?);
+        let constraint = emmy_ir::expr::Constraint::of(&expression_from_py(comparison)?, &|name| {
+            self.coordinates.contains(&name)
+        });
         Ok(constraint.is_some_and(|constraint| self.held.implies(&constraint)))
     }
 }

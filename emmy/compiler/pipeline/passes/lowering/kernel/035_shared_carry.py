@@ -409,7 +409,7 @@ def _bounds(predicate, name, free):
     """``(low, high)`` with ``low <= name < high`` wherever ``predicate`` holds, each over ``free`` names alone
     or ``None`` where nothing bounds that side: the range the predicate's integer polyhedron gives the coordinate,
     however the predicate spells it."""
-    return IntegerPolyhedron.of(predicate)[0].range_of(name, free)
+    return IntegerPolyhedron.of(predicate, {name, *free})[0].range_of(name, free)
 
 
 def rewrite(match: Match, root: Node, ctx=None):

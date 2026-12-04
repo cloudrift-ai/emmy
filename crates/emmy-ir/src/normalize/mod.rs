@@ -44,6 +44,12 @@ pub fn launch_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> Option<SimplifyCtx> {
     })
 }
 
+/// Whether a name is an integer coordinate under `ctx`: an axis in scope, which is what it holds a range of. A
+/// condition's integer polyhedron is read over these.
+pub(crate) fn coordinates(ctx: &SimplifyCtx) -> impl Fn(Name) -> bool + '_ {
+    |name| ctx.ranges.contains_key(&name)
+}
+
 /// `ctx` inside `stmt`'s child bodies: under the ranges of the axes it binds for them. A loop that walks a range
 /// binds its axis to that range, with the comparisons it states.
 pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
@@ -181,17 +187,16 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         };
         let mut simplified = simplify_body(&inline_literals(&merged))?;
         if canonical_loops {
-            // What a Loop IR body says of its selects and of the states it carries, each once: two bounds that meet
-            // as the equality they are, a value under the tests it is read under, a select of a select as one, and
-            // a read of a state where no step has been as a read of its seed.
-            let told = read_seeds(&flatten_selects(&simplify_under_demand(&meet_bounds(
-                &simplified,
-            )?)?)?)?;
+            // What a Loop IR body says of its selects and of the states it carries, each once: a value under the
+            // tests it is read under, a select of a select as one, and a read of a state where no step has been as
+            // a read of its seed. Each reads a test off its integer polyhedron, so none waits on its spelling.
+            let told = read_seeds(&flatten_selects(&simplify_under_demand(&simplified)?)?)?;
             if told != simplified {
                 simplified = simplify_body(&told)?;
             }
         }
-        let simplified = canonicalize_expressions(&drop_unread_values(&simplified), &[])?;
+        let simplified =
+            canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
         if placed.as_ref() == Some(&simplified) {
             return Ok(simplified);
         }
