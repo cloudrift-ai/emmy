@@ -221,7 +221,7 @@ def test_the_factors_are_the_two_exponentials_bits_on_the_device(pins) -> None:
     factors = Tensor("F", (2, n), F32)
     graph.add_node(KernelOp(body=body, inputs=io, outputs={"F": factors}), list(io), factors, node_id="F")
     graph.inputs, graph.outputs = list(io), ["F"]
-    _both(graph, pins, [{"G": g, "GO": g_o}], passes=["lowering/kernel", FINAL_LOWERING_PASS])
+    _both(graph, pins, [{"G": g, "GO": g_o}], passes=["lowering/materialize", "lowering/kernel", FINAL_LOWERING_PASS])
 
 
 def _partition_merge(count: int) -> Graph:
