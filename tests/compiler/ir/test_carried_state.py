@@ -334,6 +334,61 @@ def test_the_last_step_is_what_a_read_sees_after_the_loop_closes() -> None:
     np.testing.assert_allclose(got, update.sum(0))
 
 
+def test_a_state_carried_inside_the_step_of_another_starts_from_its_seed_at_every_step() -> None:
+    """A loop that carries ``T`` under the loop that carries ``S``: the cell of ``T`` names the outer step, so each
+    outer step runs the inner steps again, from that step's slice of the seed, and reads the state they leave."""
+    chunks, rows = 3, 3
+    op = LoopOp(
+        body=parse_body(
+            f"""
+            for c in 0..{chunks}:
+                decay = load D[c]
+                for r in 0..{rows}:
+                    for i in 0..{N}:
+                        for j in 0..{N}:
+                            for k in 0..{N}:
+                                w = load W[c, i, k]
+                                other = load T[r - 1, c, k, j]
+                                p = multiply(w, other)
+                                mixed <- add(mixed, p)
+                            own = load T[r - 1, c, i, j]
+                            next = add(own, mixed)
+                            T[r, c, i, j] <- next seed A
+                for i2 in 0..{N}:
+                    for j2 in 0..{N}:
+                        for k2 in 0..{N}:
+                            t = load T[{rows - 1}, c, i2, k2]
+                            s = load S[c - 1, k2, j2]
+                            q = multiply(t, s)
+                            m <- add(m, q)
+                        own2 = load S[c - 1, i2, j2]
+                        kept = multiply(own2, decay)
+                        nxt = add(kept, m)
+                        S[c, i2, j2] <- nxt seed B
+                        out[c, i2, j2] = nxt
+            """
+        )
+    )
+    rng = np.random.default_rng(0)
+    arrays = {
+        "D": rng.standard_normal(chunks).astype(np.float32),
+        "W": (rng.standard_normal((chunks, N, N)) * 0.3).astype(np.float32),
+        "A": rng.standard_normal((chunks, N, N)).astype(np.float32),
+        "B": rng.standard_normal((N, N)).astype(np.float32),
+    }
+
+    got = np.asarray(execute_loop_op_cpp(op, arrays, {"out": (chunks, N, N)}))
+
+    state, want = arrays["B"], np.zeros((chunks, N, N), np.float32)
+    for c in range(chunks):
+        solved = arrays["A"][c]
+        for _ in range(rows):
+            solved = solved + arrays["W"][c] @ solved
+        state = arrays["D"][c] * state + solved @ state
+        want[c] = state
+    np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-5)
+
+
 def test_a_carried_state_round_trips_the_wire() -> None:
     body = LoopOp(body=_step("c, i, j")).body
 

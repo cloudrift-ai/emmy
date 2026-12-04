@@ -40,7 +40,7 @@ from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp, UnfusableStmt
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Carry, Load, Loop, Statement, Write, prove_steps
 from emmy.compiler.pipeline import Match, RuleSkipped
-from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, live_outputs_of
+from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, live_outputs_of, seeds_of
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +182,11 @@ def _spliced(graph: Graph, region: set[str], state: str, stored: str) -> tuple[B
     copy of a scalar constant; the body names each by its position, so two steps reading equal
     constants spell the same body, and the rolled kernel reads the first step's copies."""
     stateful = _stateful(graph, region, state)
-    live = (stored, *(name for name in live_outputs_of(graph, region) if name != stored and graph.producer(name).id in stateful))
+    seeds = seeds_of(graph, region)
+    live = (
+        stored,
+        *(name for name in live_outputs_of(graph, region) if name != stored and (name in seeds or graph.producer(name).id in stateful)),
+    )
     try:
         merged = build_merged_region(graph, region, live)
     except UnfusableStmt as doom:
@@ -226,12 +230,14 @@ def _rolled(step: Body, steps: int, seed: float | str, every: bool) -> Body:
     """The step under a loop that carries its state: the state read becomes a load of the state one step
     back, its store the state's definition, and every kept buffer gains the step as its leading axis. A state
     read at its last step alone (``every`` false) gains none: each step stores over the last one's,
-    so the buffer holds the state the loop ended with."""
+    so the buffer holds the state the loop ended with. Nor does the seed of a state the step itself carries: the
+    step stores it and starts that state from it, every step over the last one's."""
+    seeds = _seeds(step)
 
     def roll(stmt: Statement) -> Statement | tuple[Statement, ...]:
         if isinstance(stmt, Load) and stmt.input == _STATE:
             return stmt.replace(index=(Var("step") - Literal(1, "int"), *stmt.index))
-        if not isinstance(stmt, Write):
+        if not isinstance(stmt, Write) or stmt.output in seeds:
             return stmt
         kept = stmt.replace(index=(Var("step"), *stmt.index))
         if stmt.output != f"{_STEP}0":
@@ -241,6 +247,11 @@ def _rolled(step: Body, steps: int, seed: float | str, every: bool) -> Body:
         return (Carry(name=_STATE, value=stmt.values[0], index=kept.index, seed=seed), kept if every else stmt)
 
     return Body((Loop(axis=Axis("step", steps), body=step.map(roll)),))
+
+
+def _seeds(body: Body) -> set[str]:
+    """The buffers ``body`` stores that seed a state it carries."""
+    return {carry.seed for carry in body.carries if isinstance(carry.seed, str)} & {write.output for write in body.writes}
 
 
 def _slice(tensor: Tensor, source: str, step: int | None) -> LoopOp:
@@ -267,7 +278,17 @@ def roll(match: Match, partition: dict[str, frozenset[str]]) -> Graph | None:
     # A chain is two states of one kind: most loops have no such second.
     firsts = [graph.nodes[node_id] for node_id in kind.order if len(kind.alike[kind.of[node_id]]) > 1]
     readings = [recurrence for first in firsts for recurrence in found(graph, first, kind)]
-    for recurrence in sorted(readings, key=lambda reading: -sum(map(len, reading.steps))):
+    # A recurrence whose step holds another one waits for it: over states of another kind and still unrolled, or
+    # rolled already, a kernel that carries a state. The step then splices with that state carried, where it would
+    # have re-derived it, and every step of the outer recurrence holds the same kernel by the time they are compared.
+    carried = {node.id for node in graph.nodes.values() if isinstance(node.op, LoopOp) and node.op.body.carries}
+    held = [(kind.of[reading.chain[0].id], frozenset().union(*reading.steps)) for reading in readings]
+    outer = [
+        any(step & carried or any(of != other and nodes <= step for other, nodes in held) for step in reading.steps)
+        for reading, (of, _) in zip(readings, held, strict=True)
+    ]
+    order = sorted(range(len(readings)), key=lambda index: (outer[index], -sum(map(len, readings[index].steps))))
+    for recurrence in (readings[index] for index in order):
         try:
             return _fragment(match, recurrence, *_proved(graph, recurrence))
         except RuleSkipped as why:
@@ -350,8 +371,11 @@ def _fragment(match: Match, recurrence: Recurrence, body: Body, kept: list[tuple
     back = {f"{_STEP}{i}": name for i, name in enumerate(stores)}
     back.update((f"{_CONST}{index}", name) for index, (name, _) in enumerate(constants))
     rolled = LoopOp(body=body.rename_buffers(back))
+    seeds = _seeds(rolled.body)
     tensors = tuple(
-        Tensor(name, (*((len(steps),) if every or index else ()), *graph.buffer(old).shape), graph.buffer(old).dtype)
+        Tensor(
+            name, (*((len(steps),) if (every or index) and name not in seeds else ()), *graph.buffer(old).shape), graph.buffer(old).dtype
+        )
         for index, (name, old) in enumerate(zip(stores, kept[0], strict=True))
     )
     fragment = Graph()
@@ -364,8 +388,8 @@ def _fragment(match: Match, recurrence: Recurrence, body: Body, kept: list[tuple
     for index, live in enumerate(kept):
         for store, old in zip(stores, live, strict=True):
             last = store == stores[0] and not every
-            if last and index < len(steps) - 1:
-                continue
+            if store in seeds or (last and index < len(steps) - 1):
+                continue  # a seed is the kernel's own: its producer stays for whatever else reads it
             # The splice restores the replaced buffer's id on the slice; its tensor carries that name.
             renamed[old] = f"{old}__rolled"
             tensor = replace(graph.buffer(old), name=old)

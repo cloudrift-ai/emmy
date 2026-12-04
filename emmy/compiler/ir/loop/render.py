@@ -88,10 +88,11 @@ class RenderCtx:
     """Per-render state. ``intrinsics`` / ``builtins`` map an abstract function or builtin name to its spelling.
     ``shapes`` maps every buffer to its declared shape, for the statements that hold one index per dimension.
     ``ssa_dtypes`` records the dtype each name was declared at as ``render_body`` walks: the source dtype a
-    conversion reads. ``states`` names the carried states the loops met so far declared."""
+    conversion reads. ``states`` holds the carried states the loops met so far declared, each with the coordinates of
+    its cell that a loop around the carrying one binds (``None`` at a coordinate of its own)."""
 
     shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)
-    states: set[str] = field(default_factory=set)
+    states: dict[str, tuple[Expression | None, ...]] = field(default_factory=dict)
     indent: int = 1
     intrinsics: dict[str, str] = field(default_factory=dict)
     builtins: dict[str, str] = field(default_factory=dict)
@@ -356,7 +357,7 @@ def _(stmt: Load, ctx: RenderCtx) -> list[str]:
         # A carried state: the slot the previous step left (the last step, after the loop), at the cell past the step.
         dtype = ctx.ssa_dtypes[stmt.input]
         ctx.ssa_dtypes[stmt.name] = dtype
-        return [f"{pad}{type_name(dtype)} {stmt.name} = {stmt.input}[{render_index(stmt.input, stmt.index[1:], ctx)}];"]
+        return [f"{pad}{type_name(dtype)} {stmt.name} = {stmt.input}[{_cell_index(stmt.input, stmt.index[1:], ctx)}];"]
     src_dt = _declared(stmt, stmt.dtype)
     out: list[str] = []
     for k, nm in enumerate(stmt.names):
@@ -442,7 +443,18 @@ def _(stmt: Accum, ctx: RenderCtx) -> list[str]:
 @render_stmt.register
 def _(stmt: Carry, ctx: RenderCtx) -> list[str]:
     # The carrying ``Loop`` declared this slot beside the one loads see, and commits it after every step.
-    return [f"{_pad(ctx.indent)}{stmt.name}{NEXT_STEP}[{render_index(stmt.name, stmt.cell, ctx)}] = {stmt.value};"]
+    return [f"{_pad(ctx.indent)}{stmt.name}{NEXT_STEP}[{_cell_index(stmt.name, stmt.cell, ctx)}] = {stmt.value};"]
+
+
+def _cell_index(state: str, cell: tuple, ctx: RenderCtx) -> str:
+    """The flat index of ``cell`` in the slots of ``state``. A coordinate a loop AROUND the carrying one binds holds
+    one cell of the slot: the state is that trip's own, so every read of it stands at the trip's coordinate."""
+    at = []
+    for entry, enclosing in zip(cell, ctx.states[state], strict=True):
+        if enclosing is not None and entry != enclosing:
+            raise ValueError(f"render: {state} is read at {entry} where the loop around its steps stands at {enclosing}")
+        at.append(entry if enclosing is None else Literal(0, "int"))
+    return render_index(state, tuple(at), ctx)
 
 
 @render_stmt.register
@@ -494,13 +506,27 @@ def _(node: Loop, ctx: RenderCtx) -> list[str]:
         size = 1
         for extent in extents:
             size *= extent
-        # The seed is a constant in every cell or a buffer of the state's shape, copied whole.
+        # The seed is a constant in every cell or a buffer of the state's shape, copied whole. A coordinate a loop
+        # around this one binds is no dimension of the slot (``_cell_index``): the state is declared inside that
+        # loop's body, one recurrence a trip, and its seed is the buffer at the trip's coordinate.
+        enclosing = [isinstance(entry, Var) and isinstance(d, int) for entry, d in zip(carry.cell, shape, strict=True)]
         seed = f"{carry.seed}, {carry.seed} + {size}" if isinstance(carry.seed, str) else f"{size}, {_float_lit(float(carry.seed))}"
+        if isinstance(carry.seed, str) and any(enclosing):
+            seed = f"{size}"
         for slot in (name, f"{name}{NEXT_STEP}"):
             ctx.shapes[slot] = extents
             out.append(f"{pad}std::vector<{type_name(carry.dtype)}> {slot}({seed});")
+        if isinstance(carry.seed, str) and any(enclosing):
+            at, stride = [], size
+            for entry, own, extent in zip(carry.cell, enclosing, extents, strict=True):
+                stride //= extent
+                at.append(
+                    entry if own else BinaryExpression("%", BinaryExpression("/", Var("s"), Literal(stride, "int")), Literal(extent, "int"))
+                )
+            source = render_index(carry.seed, tuple(at), ctx)
+            out.append(f"{pad}for (int s = 0; s < {size}; ++s) {name}[s] = {name}{NEXT_STEP}[s] = {carry.seed}[{source}];")
         ctx.ssa_dtypes[name] = (carry.dtype or F32).name
-        ctx.states.add(name)
+        ctx.states[name] = tuple(entry if own else None for entry, own in zip(carry.cell, enclosing, strict=True))
     out.extend(_seeds(node, ctx))
     var = node.axis.name
     # A loop that walks a range takes the values from its start to its end, and one that steps every ``step``-th of

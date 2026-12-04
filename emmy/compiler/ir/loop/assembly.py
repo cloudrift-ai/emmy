@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from graphlib import TopologicalSorter
 
@@ -24,6 +24,7 @@ from emmy.compiler.ir.stmt import (
     Assign,
     Body,
     Call,
+    Carry,
     Cond,
     Let,
     Load,
@@ -134,7 +135,7 @@ def expand_calls(body: Body) -> Body:
     loops = {tags[target]: BodyAnalysis.from_body(target.body, target.axes) for target in targets}
     loops["root"] = BodyAnalysis.from_body(body)
     builder = Splicer(Program(loops, {}), roots=tuple(("root", w.output) for w, _ in loops["root"].writes), expand=tags)
-    builder._seed()
+    builder._sinks()
     # A statement body may end in values rather than writes. Keep every terminal definition
     # live, including unused values beside output writes; normalization is not dead-code removal.
     root = loops["root"]
@@ -154,6 +155,10 @@ class Program:
 
     loops: dict[str, BodyAnalysis]
     splice_edges: dict[tuple[str, str], tuple[str, str]]
+    #: The name each loop's carried state takes in the merged body, by ``(loop, state)``: a state is a buffer of its
+    #: kernel's own, and two loops of a region may each call theirs by one name. Empty where one body is spliced
+    #: alone (the expansion of its calls), which keeps its names.
+    states: dict[tuple[str, str], str] = field(default_factory=dict)
 
     @cached_property
     def used_names(self) -> set[str]:
@@ -226,6 +231,7 @@ class Splicer(BodyBuilder):
         self.bound = frozenset(axis.name for axis in self.loops[outline[0]].scopes[outline[1]].enclosing) if outline else frozenset()
         self._pending: deque[_Demand] = deque()
         self._binding: dict[_BindKey, str] = {}
+        self._carried: dict[tuple[str, str | None], dict[Axis, Axis]] = {}
         self._reduce_axes: dict[tuple[Scope, Expression, int], Axis] = {}
         self._free_vars_by_expression_id: dict[int, tuple[Expression, frozenset[str]]] = {}
 
@@ -253,7 +259,7 @@ class Splicer(BodyBuilder):
             self._resolve(self._pending.popleft())
 
     def run(self) -> Body:
-        self._seed()
+        self._sinks()
         self.resolve()
         # Body normalization restores sibling order when a consumer prepends above
         # an already-emitted producer. Reconstruction itself only orders new demands.
@@ -265,8 +271,18 @@ class Splicer(BodyBuilder):
 
     # -- Seed: every selected root Write, with its value queued -------------
 
-    def _seed(self) -> None:
-        for root_tag, output in self.roots:
+    def _sinks(self) -> None:
+        """Emit what the body is for: its stores and the states it carries. A new statement goes ahead of the ones
+        emitted before it, so the store of a buffer that seeds a state is emitted after the state: it is stored
+        before the loop that starts from it runs."""
+        seeds = {carry.seed for loop in self.loops.values() for carry, _ in loop.carries if isinstance(carry.seed, str)}
+        self._seed([root for root in self.roots if root[1] not in seeds], apart=False)
+        for tag in self.loops:
+            self._carry(tag)
+        self._seed([root for root in self.roots if root[1] in seeds], apart=True)
+
+    def _seed(self, roots: list[tuple[str, str]], apart: bool) -> None:
+        for root_tag, output in roots:
             root = self.loops.get(root_tag)
             if root is None:
                 raise NotSupported(f"root names unknown loop {root_tag!r}")
@@ -279,23 +295,63 @@ class Splicer(BodyBuilder):
                     f"root Write to {w.output!r} observes running accumulator {w.value!r}; ordered loop cannot be spliced",
                     origin=root_tag,
                 )
-            v_bound = self._ensure_dep(w.value, root_tag, Sigma(), scope)
+            # A store under a loop that carries a state is a statement of that step (``_steps``).
+            sigma, scope = self._steps(root_tag, scope, output if apart else None)
+            v_bound = self._ensure_dep(w.value, root_tag, sigma, scope)
             # A scatter's index and guard read values of the body too: they are demanded like the stored
             # value, and the store keeps its guard.
             guard = root.guards.get(id(w))
             read = {name for expression in (*w.index, *(() if guard is None else (guard,))) for name in expression.free_vars()}
-            rename = {name: Var(self._ensure_dep(name, root_tag, Sigma(), scope)) for name in read if name in root.defs}
+            rename = {name: Var(self._ensure_dep(name, root_tag, sigma, scope)) for name in read if name in root.defs}
             store = Write(
                 output=w.output,
-                index=tuple(e.substitute(rename) for e in w.index),
+                index=tuple(sigma.apply(e).substitute(rename) for e in w.index),
                 values=(v_bound,),
                 value_dtype=w.value_dtype,
                 atomic=w.atomic,
                 swizzle=w.swizzle,
             )
             if guard is not None:
-                store = Cond(cond=guard.substitute(rename), body=(store,))
+                store = Cond(cond=sigma.apply(guard).substitute(rename), body=(store,))
             self.insert(store, scope)
+
+    def _carry(self, tag: str) -> None:
+        """Emit the carried states of loop ``tag``: each ``Carry`` under the loops of its own nest, the loop over the
+        steps among them, with the value it defines demanded there. A state is a sink of the body like a ``Write``,
+        and no reader's coordinates reach it: the steps run once, in order, whoever reads the state they leave."""
+        for carry, scope in self.loops[tag].carries:
+            sigma, own = self._steps(tag, scope)
+            value = self._ensure_dep(carry.value, tag, sigma, own)
+            name = self.program.states.get((tag, carry.name), carry.name)
+            self.insert(carry.replace(name=name, value=value, index=tuple(sigma.apply(entry) for entry in carry.index)), own)
+
+    def _steps(self, tag: str, scope: Scope, seed: str | None = None) -> tuple[Sigma, Scope]:
+        """``scope`` of loop ``tag`` in the merged body, where it lies under a loop that carries a state: the loops
+        of that nest under names of their own, and the σ that takes the loop's coordinates to them. The steps of a
+        recurrence are no reader's loop, so they share an axis with no other loop of the region. Nor do the loops
+        that store ``seed``, the buffer a state starts from: they run before that state's steps, where a reader's
+        loop may have to run after them. Any other scope is itself."""
+        carrying = {carry.step for carry, _ in self.loops[tag].carries}
+        stepped = any(axis.name in carrying for axis in scope.enclosing)
+        if self.expand is not None or not (stepped or seed):
+            return Sigma(), scope
+        axes = self._carried.setdefault((tag, None if stepped else seed), {})
+        for axis in scope.enclosing:
+            if axis not in axes:
+                axes[axis] = Axis(self.fresh(axis.name), axis.extent)
+        return Sigma({axis.name: Var(axes[axis].name) for axis in scope.enclosing}), Scope(tuple(axes[axis] for axis in scope.enclosing))
+
+    def _stored_state(self, target: BodyAnalysis, write: Write, scope: Scope) -> Carry | None:
+        """The carried state ``write`` stores as each step leaves it, where it stores one: the store of a rolled
+        recurrence that keeps the last state alone, which a reader after the loop reads as the state itself."""
+        return next(
+            (
+                carry
+                for carry, carried in target.carries
+                if carried == scope and write.values == (carry.value,) and tuple(write.index) == tuple(carry.cell)
+            ),
+            None,
+        )
 
     # -- Dep binding: look up or queue --------------------------------------
 
@@ -352,7 +408,11 @@ class Splicer(BodyBuilder):
 
         if isinstance(stmt, Load):
             edge = self.splice_edges.get((d.origin, stmt.input))
-            if edge is not None:
+            state = self.program.states.get((d.origin, stmt.input))
+            if state is not None:
+                # A read of the loop's own state, one step back or after its steps: the state under its merged name.
+                self._resolve_plain(stmt.replace(input=state), d)
+            elif edge is not None:
                 target_tag, target_output_buf = edge
                 self._resolve_splice_load(stmt, d, target_tag, target_output_buf)
             else:
@@ -411,6 +471,15 @@ class Splicer(BodyBuilder):
             name: Var(self._ensure_dep(name, d.origin, d.sigma, d.demand_scope)) for name in stmt.deps() if name in source_meta.defs
         }
         effective_index = tuple(d.sigma.apply(e).substitute(index_rename) for e in stmt.index)
+        if any(axis.name == carry.step for carry, _ in target.carries for axis in target_scope.enclosing):
+            # The steps of a carried state run once, where ``_carry`` put them; a reader takes the state they left.
+            carry = self._stored_state(target, target_write, target_scope)
+            if carry is None:
+                raise NotSupported(f"splice edge into {target_tag!r}: {target_output_buf!r} is not the last state of a carried state")
+            last = next(axis for axis in target_scope.enclosing if axis.name == carry.step).extent.as_static() - 1
+            state = self.program.states[target_tag, carry.name]
+            self.insert(Load(names=(d.bound_as,), input=state, index=(Literal(last, "int"), *effective_index)), d.demand_scope)
+            return
         sigma = _solve_sigma(target_write.index, effective_index, target.body.axis_names)
         if sigma is None:
             raise NotSupported(f"σ-solve failed pairing target write index {target_write.index} against reader index {effective_index}")
