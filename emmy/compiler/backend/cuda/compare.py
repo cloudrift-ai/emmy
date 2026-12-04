@@ -449,6 +449,10 @@ async def bench_lowered_vs_torch(
 
     if torch_available:
         backends = resolve_backends(bench_backends)
+        # The timed torch reference computes the program alone: the correctness check above keeps the reference's
+        # input checks (e2m1 asserting no NaN), which the compiled program does not run and which would otherwise
+        # be timed as part of eager and torch.compile (``torch_ref.build_callable``'s ``validate``).
+        torch_fn, torch_inputs = torch_ref.build_callable(frontend, input_tensors, validate=False)
 
         async def timed(torch_fns):
             if capture_graphs:
