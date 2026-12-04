@@ -158,6 +158,33 @@ def test_a_carrying_loop_under_an_outer_loop_keeps_that_coordinate_in_its_port()
         np.testing.assert_allclose(np.asarray(got), _reference(arrays), rtol=1e-5, atol=1e-6)
 
 
+def test_a_loop_around_the_carrying_one_adds_no_cell_the_state_already_names() -> None:
+    """A cut's consumer is formed again with its grid loops outside the loop that carries the state. A state whose
+    cell names such a loop's coordinate has that cell already: given it a second time, the state has more cells
+    than its seed has dims, and the serial form cannot read the seed."""
+    from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+
+    step = """
+        for t in 0..3:
+            for r in 0..4:
+                old = load S[t - 1, b, r]
+                scale = load x[b, r]
+                new = multiply(old, scale)
+                S[t, b, r] <- new seed `S0`
+                out[b, r] = new
+    """
+    graph = Graph()
+    for name in ("x", "S0"):
+        graph.add_node(InputOp(), [], Tensor(name, (2, 4), "f32"), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(f"for b in 0..2:{step}")), ["x", "S0"], Tensor("out", (2, 4), "f32"), node_id="out")
+    (batch,) = (loop for loop in parse_body(f"for b in 0..2:{step}") if isinstance(loop, Loop))
+
+    tile = lift_loop_op(graph.nodes["out"].op, body=Body((batch,)))
+
+    (state,) = tile.states
+    assert [str(entry) for entry in state.write.index] == ["t", "b", "r"]
+
+
 def _unit_seeded_graph() -> Graph:
     """The step over a state with a size-one leading dim, started from a seed tensor of that shape: the
     Loop IR spells that dim's coordinate 0 in every index over the state, as the Sinkhorn loop of
