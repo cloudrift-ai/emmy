@@ -44,6 +44,12 @@ pub fn launch_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> Option<SimplifyCtx> {
     })
 }
 
+/// Whether a name is an integer coordinate under `ctx`: an axis in scope, which is what it holds a range of. A
+/// condition's integer polyhedron is read over these.
+pub(crate) fn coordinates(ctx: &SimplifyCtx) -> impl Fn(Name) -> bool + '_ {
+    |name| ctx.ranges.contains_key(&name)
+}
+
 /// `ctx` inside `stmt`'s child bodies: under the ranges of the axes it binds for them. A loop that walks a range
 /// binds its axis to that range, with the comparisons it states.
 pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {

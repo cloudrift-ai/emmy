@@ -403,7 +403,7 @@ fn canonical_fields(
 
 /// Where an axis is bound, counted from the outermost, for a name that is one: the integer coordinates a condition
 /// is read over.
-pub(crate) type Coordinate<'a> = &'a dyn Fn(&Name) -> Option<usize>;
+type Coordinate<'a> = &'a dyn Fn(Name) -> Option<usize>;
 
 /// A value's canonical form: comparisons as `<` and `<=`, a commutative node's operands by rank, every sum in
 /// affine form — its terms `coefficient * operand` collected through additions, subtractions, negations and literal
@@ -473,7 +473,7 @@ pub(crate) fn value_canonical(
 /// A condition's canonical form, which is to a conjunction what [`affine_sum`] is to a sum. The comparisons of
 /// integer coordinates it joins with `&&` are collected into its integer polyhedron a constraint at a time, so two
 /// bounds on one sum are the tighter, two that meet are the equality they are, and two that leave no point are
-/// `false`. It is spelled back with each constraint once, in one spelling ([`constraint_spelled`]): the equalities
+/// `0`. It is spelled back with each constraint once, in one spelling ([`constraint_spelled`]): the equalities
 /// ahead of the bounds, each group by the coordinates it names from the outermost, a start ahead of an end. The
 /// tests that are no constraint on coordinates follow, each once, by rank. `None` for one test alone that is no
 /// constraint.
@@ -482,21 +482,12 @@ fn condition_canonical(
     rank: &dyn Fn(&Name) -> Key,
     coordinate: Coordinate,
 ) -> Option<Expression> {
-    let conjuncts = e.chain(Operation::LogicalAnd);
-    let is_coordinate = |name: Name| coordinate(&name).is_some();
-    let mut held = IntegerPolyhedron::universe();
-    let mut rest: Vec<Expression> = Vec::new();
-    for conjunct in &conjuncts {
-        match Constraint::of(conjunct, &is_coordinate) {
-            Some(constraint) => held.constrain(constraint),
-            None if rest.contains(conjunct) => {}
-            None => rest.push(conjunct.clone()),
-        }
-    }
+    let (held, mut rest) = IntegerPolyhedron::of(e, &|name| coordinate(name).is_some());
     if held.is_empty() {
         return Some(Expression::int(0));
     }
-    if held.constraints().is_empty() && conjuncts.len() == 1 {
+    let joined = matches!(e.operation(), Some((Operation::LogicalAnd, _)));
+    if held.constraints().is_empty() && !joined {
         return None;
     }
     let mut constraints: Vec<_> = held
@@ -533,8 +524,8 @@ fn constraint_spelled(
         .terms
         .iter()
         .map(|(name, coefficient)| {
-            let bound = coordinate(name).expect("a constraint names coordinates alone");
-            (bound, *name, *coefficient)
+            // A constraint names coordinates alone.
+            (coordinate(*name).unwrap_or(usize::MAX), *name, *coefficient)
         })
         .collect();
     terms.sort_by_key(|(bound, _, _)| *bound);
@@ -832,14 +823,14 @@ fn canonical_under(
     rank: &dyn Fn(&Name, Option<usize>) -> Key,
     conditions: bool,
 ) -> Body {
-    let coordinate = |name: &Name| axes.iter().position(|axis| axis == name);
+    let coordinate = |name: Name| axes.iter().rposition(|axis| *axis == name);
     let out: Vec<Arc<Statement>> = body
         .stmts()
         .iter()
         .map(|stmt| {
             let rewritten = canonical_fields(
                 stmt,
-                &|name: &Name| rank(name, coordinate(name)),
+                &|name: &Name| rank(name, coordinate(*name)),
                 conditions.then_some(&coordinate),
             );
             let nested = rewritten.nested();
@@ -1685,7 +1676,7 @@ for r in 0..4:
     }
 
     #[test]
-    fn a_condition_is_spelled_from_its_integer_polyhedron_however_it_was_written() {
+    fn one_set_of_constraints_has_one_spelling() {
         for row in [
             "i < s + 3 && s + 2 <= i",
             "s + 2 <= i && i <= s + 2",

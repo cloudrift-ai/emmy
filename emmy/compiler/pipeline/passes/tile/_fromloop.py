@@ -11,6 +11,7 @@ epilogue — so the bilinear reading is canonical by construction. There is no r
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from functools import reduce
 from itertools import count
 from math import prod
 
@@ -817,15 +818,12 @@ def conjuncts(expression):
     )
 
 
-def _says(path, condition, axes) -> bool:
-    """Whether ``condition`` holds wherever every test of ``path`` does: each conjunct of it stands in the path, or
-    is implied by the integer polyhedron of the path's tests over ``axes``, however either is spelled."""
-    tests = iter(path)
-    joined = next(tests, None)
-    for test in tests:
-        joined = BinaryExpression("&&", joined, test)
-    held = None if joined is None else IntegerPolyhedron.of(joined, axes)[0]
-    return all(part in path or (held is not None and held.implies(part)) for part in conjuncts(condition))
+def _says(path, axes):
+    """Whether a condition holds wherever every test of ``path`` does: each conjunct of it stands in the path, or is
+    implied by the integer polyhedron of the path's tests over ``axes``, however either is spelled."""
+    tests = sorted(path, key=str)
+    held = IntegerPolyhedron.of(reduce(lambda joined, test: BinaryExpression("&&", joined, test), tests), axes)[0] if tests else None
+    return lambda condition: all(part in path or (held is not None and held.implies(part)) for part in conjuncts(condition))
 
 
 def owned_cells(body, carry):
@@ -867,8 +865,9 @@ def owned_cells(body, carry):
                 return ()
             coordinate = read.index[1 + dim]
             for path in demand.get(read.name, {frozenset()}):
+                says = _says(path, axes)
                 value = coordinate
-                while isinstance(value, TernaryExpression) and _says(path, value.cond, axes):
+                while isinstance(value, TernaryExpression) and says(value.cond):
                     value = value.if_true
                 if value != cell:
                     return tuple(owned)

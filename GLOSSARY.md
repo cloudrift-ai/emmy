@@ -67,10 +67,10 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   smallest integer coefficients where that is exact and held once: a tighter bound takes the place of the looser, a
   bound that meets the opposite one makes the equality they are, and a contradiction leaves no point. A coordinate
   is an axis a loop binds; a comparison that reads a loaded value is no constraint, since the value may be a float.
-  The normal form spells a condition from its polyhedron, each constraint once and in one spelling, as it spells a
-  sum from its affine form. A pass asks it what a condition says (the range of a coordinate, what a coordinate is
-  pinned to, whether another comparison follows or cannot hold) and never reads how the condition is spelled. It
-  answers exactly or not at all, and a test that is not affine in the coordinates is no part of it.
+  The normal form spells a condition from its polyhedron, and a pass asks it what a condition says (the range of a
+  coordinate, what a coordinate is pinned to, whether another comparison follows or cannot hold) and never reads how
+  the condition is spelled. It answers exactly or not at all, and a test that is not affine in the coordinates is no
+  part of it.
 - **Graph** — A representation of a program as nodes connected by data-flow edges. A node usually represents an
   operation; an edge means that one operation uses a value produced by another.
 - **Node** — One item in a graph. In Emmy, it stores an operation, the names of the input buffers it reads (usually

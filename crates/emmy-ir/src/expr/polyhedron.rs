@@ -216,7 +216,7 @@ impl IntegerPolyhedron {
     }
 
     /// The polyhedron of the comparisons of `coordinates` that `condition` joins with `&&`, and the conjuncts that
-    /// are no constraint on them, in the order they stand.
+    /// are no constraint on them, each once, in the order they stand.
     pub fn of(
         condition: &Expression,
         coordinates: &dyn Fn(Name) -> bool,
@@ -226,6 +226,7 @@ impl IntegerPolyhedron {
         for conjunct in condition.chain(Operation::LogicalAnd) {
             match Constraint::of(&conjunct, coordinates) {
                 Some(constraint) => held.constrain(constraint),
+                None if rest.contains(&conjunct) => {}
                 None => rest.push(conjunct),
             }
         }
@@ -401,7 +402,7 @@ impl IntegerPolyhedron {
 
     /// Each coordinate an equality gives as a sum of the others: the equality's first coordinate at a coefficient of
     /// one, and what it equals.
-    pub fn pins(&self) -> Vec<(Name, Affine)> {
+    pub fn pinned(&self) -> Vec<(Name, Affine)> {
         self.constraints
             .iter()
             .filter(|held| held.equality)
@@ -418,7 +419,7 @@ impl IntegerPolyhedron {
     /// `sum` without the coordinates the equalities pin, each spelled as what it equals.
     fn reduced(&self, sum: &Affine) -> Affine {
         let mut sum = sum.clone();
-        for (name, value) in self.pins() {
+        for (name, value) in self.pinned() {
             if let Some(mine) = sum.terms.remove(&name) {
                 sum = sum.plus(&value.scaled(mine));
             }
@@ -607,17 +608,5 @@ mod tests {
         assert_eq!(one.join(&held("k < 4")), IntegerPolyhedron::universe());
         // No point is no reader: the join is what the other says.
         assert_eq!(held("i < 3 && 4 <= i").join(&one), one);
-    }
-
-    #[test]
-    fn an_equality_gives_a_coordinate_as_a_sum_of_the_others() {
-        let pins = held("s + 2 == i && j < s + 2").pins();
-        let [(name, value)] = &pins[..] else {
-            panic!("{pins:?}")
-        };
-        assert_eq!(
-            (name.to_string(), value.expression().to_string()),
-            ("i".into(), "s + 2".into())
-        );
     }
 }

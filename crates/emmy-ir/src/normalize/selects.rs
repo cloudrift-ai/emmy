@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{inner_ctx, read_counts, with_bodies};
+use super::{coordinates, inner_ctx, read_counts, with_bodies};
 use crate::body::Body;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, IntegerPolyhedron, SimplifyCtx};
@@ -150,9 +150,9 @@ fn same_cell(
     {
         return Ok(false);
     }
-    let (held, _) = IntegerPolyhedron::of(&here.select, &|name| ctx.ranges.contains_key(&name));
+    let (held, _) = IntegerPolyhedron::of(&here.select, &coordinates(ctx));
     let pinned: HashMap<Name, Expression> = held
-        .pins()
+        .pinned()
         .into_iter()
         .map(|(name, value)| (name, value.expression()))
         .collect();

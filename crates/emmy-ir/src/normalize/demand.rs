@@ -17,9 +17,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{inner_ctx, with_bodies};
+use super::{coordinates, inner_ctx, with_bodies};
 use crate::body::Body;
-use crate::elementwise::Operation;
 use crate::expr::{
     Constraint, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
 };
@@ -36,21 +35,10 @@ struct Facts {
 }
 
 impl Facts {
-    fn says_nothing(&self) -> bool {
-        self.held.constraints().is_empty() && !self.held.is_empty() && self.rest.is_empty()
-    }
-
-    /// These facts and every conjunct of `more`, over the coordinates `ctx` holds the ranges of: the axes in scope.
-    fn with(&self, more: impl IntoIterator<Item = Expression>, ctx: &SimplifyCtx) -> Facts {
-        let mut out = self.clone();
-        for fact in more {
-            match Constraint::of(&fact, &|name| ctx.ranges.contains_key(&name)) {
-                Some(constraint) => out.held.constrain(constraint),
-                None if out.rest.contains(&fact) => {}
-                None => out.rest.push(fact),
-            }
-        }
-        out
+    /// These facts and what `condition` says over the coordinates of `ctx`.
+    fn with(&self, condition: &Expression, ctx: &SimplifyCtx) -> Facts {
+        let (held, rest) = IntegerPolyhedron::of(condition, &coordinates(ctx));
+        self.and(&Facts { held, rest })
     }
 
     /// These facts and `other`'s.
@@ -145,8 +133,7 @@ fn assume(
         if facts.rest.contains(expression) {
             return truth(true);
         }
-        if let Some(constraint) = Constraint::of(expression, &|name| ctx.ranges.contains_key(&name))
-        {
+        if let Some(constraint) = Constraint::of(expression, &coordinates(ctx)) {
             if facts.held.implies(&constraint) {
                 return truth(true);
             }
@@ -167,8 +154,8 @@ fn assume(
     Ok(current)
 }
 
-/// `facts` with each test that is no constraint read under the others, so one a guard hides (`(p ? i : 0) < n`
-/// beside `p`) is the constraint it is once the guard is gone (`i < n`).
+/// `facts` with each test that is no constraint read under the others, so one a guard hides (`(p ? i : 0) < 4`
+/// beside `p`) is the constraint it is once the guard is gone (`i < 4`).
 fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {
     let mut held = facts.clone();
     for _ in 0..4 {
@@ -182,8 +169,9 @@ fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {
             others.rest.remove(position);
             let seen = assume(fact, &others, ctx, ExprClass::Value)?;
             changed |= seen != *fact;
-            let parts = seen.chain(Operation::LogicalAnd);
-            next = next.with(parts.into_iter().filter(|part| !part.is_truthy()), ctx);
+            if !seen.is_truthy() {
+                next = next.with(&seen, ctx);
+            }
         }
         held = next;
         if !changed {
@@ -271,7 +259,7 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
         if let Statement::Select(select) = &**stmt {
             for (position, branch) in select.branches.iter().enumerate() {
                 let under = if position == 0 {
-                    read.with(branch.select.chain(Operation::LogicalAnd), ctx)
+                    read.with(&branch.select, ctx)
                 } else {
                     read.clone()
                 };
@@ -307,7 +295,7 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
         };
         let facts = outer.and(&own);
         let mut stmt = stmt.clone();
-        if !facts.says_nothing() && pure {
+        if facts != Facts::default() && pure {
             stmt = under(&stmt, &closed(&facts, ctx)?, ctx, extents)?;
         }
         let nested = stmt.nested();

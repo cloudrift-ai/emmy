@@ -840,18 +840,22 @@ from that CSE form. Subroutine boundaries never limit fusion.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
   `canonicalize_expressions` collects the comparisons of loop coordinates a condition joins with `&&` a constraint at
   a time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are
-  (`i < s + 3 && s + 2 <= i` is `s + 2 == i`), and two that leave no point are `false`. Each constraint has one
-  spelling, read as a constraint on its innermost coordinate: an inclusive start (`s + 2 <= i`), an exclusive end
+  (`i < s + 3 && s + 2 <= i` is `s + 2 == i`), and two that leave no point are the literal `0`. Each constraint has
+  one spelling, read as a constraint on its innermost coordinate: an inclusive start (`s + 2 <= i`), an exclusive end
   (`i < s + 3`), or an equality with that coordinate on the right, the constant on the other side. No part of the
-  shape reads the constant, so one test at another offset is the same test with another integer and the copies of
-  one step keep one identity with their integers apart. The equalities stand first, then the bounds, by the
-  coordinates they name from the outermost; a test that is no constraint follows, once, by rank. A coordinate is an
-  axis a loop binds. A comparison that reads any other name is no constraint: a loaded value may be a float, and
-  `y <= k && k < y + 1` holds at `k = y + 0.5`. Every question a step or a pass has of a condition is asked of the
-  polyhedron and never of the spelling: the range a test leaves a coordinate, the row a step's test pins to the
-  step, whether a test follows from the tests around it. The spelling is a Loop IR body's, where it is part of the
-  identity. A kernel body keeps the tests its passes wrote, as it keeps its loops: no identity reads it, and a test
-  spelled another way is other code under a schedule that was measured.
+  shape reads the constant, so one test at another offset is the same test with another integer: the copies of an
+  unrolled step stay one tree once their integers are left out (`value_numbers_apart`), which is how the roll finds
+  them. The price is one addition where an end has no offset (`j <= i` is `j < i + 1`). The equalities stand first,
+  then the bounds, by the coordinates they name from the outermost; a test that is no constraint follows, once, by
+  rank. A coordinate is an axis a loop binds. A comparison that reads any other name is no constraint and stays as it
+  was written: a loaded value may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`; a symbolic size is
+  an integer no loop binds, and is not read as a coordinate yet. The spelling is one per set of constraints, not per
+  set of points: a bound that follows from two others on different sums stays, and a bound is not rewritten through
+  an equality beside it. Every question a step or a pass has of a condition is asked of the polyhedron and never of
+  the spelling: the range a test leaves a coordinate, the row a step's test pins to the step, whether a test follows
+  from the tests around it. The spelling is a Loop IR body's, where it is part of the identity. A kernel body keeps
+  the tests its passes wrote, as it keeps its loops: no identity reads it, and a test spelled another way is other
+  code under a schedule that was measured.
 - `simplify_under_demand` — a value is simplified under the tests it is read under. A select reads its first branch's
   value only where that branch's test holds, and what the value is computed from is read only there too. What holds
   there is the integer polyhedron of the tests over coordinates beside the tests that are no constraint; readers
@@ -865,10 +869,9 @@ from that CSE form. Subroutine boundaries never limit fusion.
 - `flatten_selects` — a select says each thing it tests once. A select that picks another select nothing else reads
   holds that select's branches, each under its own test; a branch that reads, where it holds, the cell the branch
   after it reads binds that branch's value (where the test's polyhedron pins the row to `s + 2`, a read of row
-  `s + 2` is a read of row `i`); two
-  branches side by side that bind one value, the second under no test, are one. A scatter of a row into a matrix is
-  lowered as a test on the row inside a test on the columns, each with its own copy of what stays: it becomes one
-  select, the new cells under both tests, else the cell as it was.
+  `s + 2` is a read of row `i`); two branches side by side that bind one value, the second under no test, are one.
+  A scatter of a row into a matrix is lowered as a test on the row inside a test on the columns, each with its own
+  copy of what stays: it becomes one select, the new cells under both tests, else the cell as it was.
 - `read_seeds` — a read of a carried state at a cell no earlier step defined is a read of the seed. A step that keeps
   the state as it stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines
   one row a step; a read at a row no earlier step reached is a load of the seed buffer, or the seed's number. A
