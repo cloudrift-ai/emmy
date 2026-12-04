@@ -230,9 +230,7 @@ class Pass:
                 if isinstance(v, Knob):
                     declared.setdefault(v.name, v)
         package = importlib.import_module("emmy.compiler.pipeline.passes." + name.replace("/", "."))
-        return cls(
-            name=name, rules=rules, index=index, declared_knobs=tuple(declared.values()), splices=getattr(package, "SPLICES", True)
-        )
+        return cls(name=name, rules=rules, index=index, declared_knobs=tuple(declared.values()), splices=getattr(package, "SPLICES", True))
 
 
 @dataclass
