@@ -240,6 +240,107 @@ def test_a_scan_whose_states_only_the_next_step_reads_stores_the_last_one_alone(
     np.testing.assert_allclose(got, reference, rtol=1e-4, atol=1e-5)
 
 
+_NESTED = """
+import torch, torch.nn as nn
+class Delta(nn.Module):
+    # a chunked delta rule whose step solves its chunk by forward substitution, a row a step: a recurrence over
+    # the rows of a chunk inside the step of the recurrence over the chunks
+    def forward(self, q, k, v, g, s0):
+        C = {chunk}
+        S = s0
+        eye = torch.eye(C, dtype=q.dtype)
+        outs = []
+        for c in range(q.shape[1] // C):
+            qc, kc, vc = q[:, c*C:(c+1)*C], k[:, c*C:(c+1)*C], v[:, c*C:(c+1)*C]
+            gc = g[:, c*C:(c+1)*C].sum(1)[:, None, None]
+            inv = -(kc @ kc.transpose(1, 2)).tril(-1)
+            for i in range(1, C):
+                row = inv[:, i, :i].clone()
+                sub = inv[:, :i, :i].clone()
+                inv[:, i, :i] = row + (row.unsqueeze(-1) * sub).sum(-2)
+            u = (inv + eye) @ (vc - kc @ S)
+            outs.append(qc @ S + (qc @ kc.transpose(1, 2)).tril() @ u)
+            S = S * torch.exp(gc) + kc.transpose(1, 2) @ u
+        return torch.cat(outs, 1), S
+m = Delta()
+m(torch.randn(1, {t}, {d}), torch.randn(1, {t}, {d}), torch.randn(1, {t}, {d}), torch.randn(1, {t}), torch.randn(1, {d}, {d}))
+"""
+
+
+def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_matches_eager() -> None:
+    """The rows of a chunk roll first, into a kernel that carries the solve from a seed the chunk computes. The
+    chunks then roll over steps that each hold that kernel: one kernel carries both states, stores the seed of
+    the inner one ahead of its rows, and starts it from that seed at every chunk."""
+    graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=8, chunk=8))
+    graph = Pipeline.build(LOOP_PASSES).run(graph)
+    (rolled,) = _carriers(graph)
+    (chunks,) = (loop for loop in rolled.body if isinstance(loop, Loop) and loop.carries)
+    (rows,) = (loop for loop in statements(rolled, Loop) if loop.carries and loop is not chunks)
+    (inner,) = (carry for carry in rolled.body.carries if carry.seed in rolled.outputs)
+    assert (chunks.axis.extent.as_static(), rows.axis.extent.as_static()) == (4, 5), "every chunk a step, and the rows between"
+    assert text(rolled.body).index(f"{inner.seed}[") < text(rolled.body).index(f"seed {inner.seed}")
+
+    rng = np.random.default_rng(0)
+    arrays = {}
+    for node in graph.nodes.values():
+        if isinstance(node.op, InputOp | ConstantOp):
+            shape = tuple(dim.as_static() for dim in node.outputs[0].shape)
+            fill = rng.standard_normal(shape) * 0.3 if isinstance(node.op, InputOp) else np.full(shape, node.op.value)
+            arrays[node.outputs[0].name] = fill.astype(np.float32)
+    for node_id in graph.topological_order():
+        node = graph.nodes[node_id]
+        if isinstance(node.op, LoopOp):
+            shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
+            result = execute_loop_op_cpp(node.op, arrays, shapes)
+            arrays.update(zip(node.op.outputs, result if isinstance(result, tuple) else (result,), strict=True))
+
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
+    for name, want in zip(graph.outputs, reference, strict=True):
+        np.testing.assert_allclose(arrays[name], want.numpy(), rtol=1e-4, atol=1e-5)
+
+
+def test_the_lift_cuts_a_recurrence_out_of_the_step_of_another_and_matches_eager() -> None:
+    """A Tile kernel's term is one step, so it holds no loop that carries a state. The rows read nothing the chunks
+    carry: one kernel stores their seed for every chunk, one carries them with the chunk among the state's cells,
+    and the kernel that carries the chunks reads the state each chunk's rows end with."""
+    graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=8, chunk=8))
+    graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph)
+
+    rows, chunks = (
+        node.op for node_id in graph.topological_order() if isinstance((node := graph.nodes[node_id]).op, TileOp) and node.op.carries
+    )
+    assert [axis.extent.as_static() for axis in (*rows.place.serial, *chunks.place.serial)] == [5, 4]
+    (seed,) = (carry.seed for carry in rows.loop_body.carries)
+    assert graph.buffer(seed).shape[0].as_static() == 4, "the seed of every chunk"
+    assert not graph.buffer_users(seed) - {node_id for node_id, node in graph.nodes.items() if node.op is rows}
+
+    arrays = _run(graph)
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
+    for name, want in zip(graph.outputs, reference, strict=True):
+        np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_recurrence_inside_the_step_of_another_matches_eager_on_the_gpu() -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=8, chunk=8))
+    rng = np.random.default_rng(0)
+    arrays = {
+        tensor.name: (rng.standard_normal(tuple(dim.as_static() for dim in tensor.shape)) * 0.3).astype(np.float32)
+        for tensor in map(graph.buffer, graph.inputs)
+    }
+
+    with pinned_knobs({"FAST_MATH": False}):
+        result, _ = run_program(Pipeline.build(CUDA_PASSES).run(graph), arrays)
+
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
+    for got, want in zip(result.outputs.values(), reference, strict=True):
+        np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+
+
 def test_steps_that_are_not_one_body_at_a_stride_do_not_roll() -> None:
     """The second chunk decays by a different tensor, so its step is not the first step read one
     stride later. Rolling it would fold ``h`` where the program said ``g``."""

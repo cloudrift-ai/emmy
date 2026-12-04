@@ -908,6 +908,54 @@ def test_literal_producer_write_index():
 # ---------------------------------------------------------------------------
 
 
+def test_a_seed_the_region_computes_is_stored_ahead_of_the_state_it_starts() -> None:
+    """A kernel that carries a state, the producer of its seed and a reader of the state it leaves: the merged body
+    stores the seed in loops of its own before the steps run, starts the state from that store, and the reader
+    reads the last step. No statement reads a seed, so the store is what orders the two."""
+    steps, n = 3, 4
+    seed = _loop(
+        f"for i in 0..{n}:\n  for j in 0..{n}:\n    for k in 0..{n}:\n      x = load X[i, k]\n      y = load X[j, k]\n"
+        "      p = multiply(x, y)\n      dot <- add(dot, p)\n    seed[i, j] = dot"
+    )
+    carrier = _loop(
+        f"for r in 0..{steps}:\n  for i in 0..{n}:\n    for j in 0..{n}:\n      for k in 0..{n}:\n        w = load W[r, i, k]\n"
+        "        other = load T[r - 1, k, j]\n        p = multiply(w, other)\n        mixed <- add(mixed, p)\n"
+        "      own = load T[r - 1, i, j]\n      next = add(own, mixed)\n      T[r, i, j] <- next seed seed\n      last[i, j] = next"
+    )
+    reader = _loop(
+        f"for i in 0..{n}:\n  for j in 0..{n}:\n    for k in 0..{n}:\n      t = load last[i, k]\n      u = load U[k, j]\n"
+        "      q = multiply(t, u)\n      m <- add(m, q)\n    out[i, j] = m"
+    )
+    rng = np.random.default_rng(0)
+    arrays = {
+        "X": rng.standard_normal((n, n)).astype(np.float32),
+        "W": (rng.standard_normal((steps, n, n)) * 0.3).astype(np.float32),
+        "U": rng.standard_normal((n, n)).astype(np.float32),
+    }
+    graph = Graph()
+    for name, array in arrays.items():
+        graph.add_node(InputOp(), [], Tensor(name, array.shape, "f32"), node_id=name)
+    graph.add_node(seed, ["X"], Tensor("seed", (n, n), "f32"), node_id="seed")
+    graph.add_node(carrier, ["W", "seed"], Tensor("last", (n, n), "f32"), node_id="last")
+    graph.add_node(reader, ["last", "U"], Tensor("out", (n, n), "f32"), node_id="out")
+    graph.inputs, graph.outputs = list(arrays), ["seed", "out"]
+
+    merged, external = splice_graph(graph)
+
+    (carry,) = merged.body.carries
+    store, carrying, _ = (stmt for stmt in merged.body if isinstance(stmt, Loop))
+    assert external == ["X", "W", "U"] and carry.seed == "seed" and carrying.carries
+    assert [write.output for write in LoopOp(body=(store,)).body.writes] == ["seed"]
+
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+
+    _, got = execute_loop_op_cpp(merged, arrays, {"seed": (n, n), "out": (n, n)})
+    state = arrays["X"] @ arrays["X"].T
+    for step in range(steps):
+        state = state + arrays["W"][step] @ state
+    np.testing.assert_allclose(np.asarray(got), state @ arrays["U"], rtol=1e-4, atol=1e-5)
+
+
 def _affine_recurrence_chain(depth: int) -> tuple[dict[str, LoopOp], dict, tuple]:
     """A chain whose σs compose into exponentially many distinct bindings.
 

@@ -474,7 +474,10 @@ step defines, so the loads and the definition of one step are order-free. The st
 coordinate names (`carried_cells`), which is therefore a reduce loop the free-axis order never sorts under the
 cells, and its shape is the loops over its cells. The Loop IR rendering keeps two slots of the cell shape and
 commits the second after each step; how many slots survive and where they are stored is a schedule's question, not
-the statement's. The Tile lift takes the loop that carries a state as the kernel's serial axis: the term is one
+the statement's. A loop that carries a state may stand inside the step of another: its state starts from its seed
+at every trip of the loop around it, and a seed that step computes is a buffer the kernel stores ahead of the inner
+loop; the Tile lift cuts such a loop out into a kernel of its own (`pipeline/passes/ARCHITECTURE.md`).
+The Tile lift takes the loop that carries a state as the kernel's serial axis: the term is one
 step, the `Carry` one of the kernel's stores, and a load of the state a slab (`ir/tile/ARCHITECTURE.md`).
 The classic schedule realizes the steps as launches in order over a state buffer, or, where the row's `STAGE` keeps
 the state in shared memory or registers, inside a CTA as a loop.
