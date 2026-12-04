@@ -58,7 +58,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
     position: int = 0
     _schedule: ClassicSchedule = field(default_factory=lambda: Schedule(None, {}, {}), repr=False)
     _relation: _Relation = field(default_factory=_Relation, repr=False)
-    _raster_eligible: bool = field(default=False, repr=False)
+    _rasters: frozenset[str] = field(default=frozenset(), repr=False)
     _producer_eligible: bool = field(default=True, repr=False)
 
     def __post_init__(self) -> None:
@@ -142,7 +142,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
         if (
             self._relation.work is None
             or site in tile.shared_roots
-            or any(site in pair for pair in (*tile.chain_pairs, *tile.nested_tiles))
+            or any(site in pair for pair in (*tile.chain_pairs, *(pair for pair, folded in tile.nested_tiles.items() if folded)))
         ):
             return replace(self._relation, nodes=self.schedule.nodes)
         return self._relation
@@ -218,13 +218,18 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
         ):
             self._refuse("complete schedule disagrees with the existing classic prefix")
         self._require_complete_shape(pick)
+        assert pick.kernel is not None
+        return self.composed(pick)._finish(Schedule(pick.kernel, {}, {}))
+
+    def composed(self, pick: ClassicSchedule) -> ClassicScheduleContext:
+        """The empty prefix with every node choice of ``pick`` and its edges composed, the kernel position next."""
         context = self._restart()
-        assert context.order is not None and pick.kernel is not None
+        assert context.order is not None
         for site in context.order:
             context = context._extend_local(
                 Schedule(None, {site: pick.nodes[site]}, {edge: pick.edges[edge] for edge in context.incident_edges(site)})
             )
-        return context._finish(Schedule(pick.kernel, {}, {}))
+        return context
 
     def _restart(self) -> ClassicScheduleContext:
         """Return the empty prefix carrying this context's unchanged ``c + p + t``."""
@@ -233,7 +238,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             position=0,
             _schedule=Schedule(None, {}, {}),
             _relation=_Relation(),
-            _raster_eligible=False,
+            _rasters=frozenset(),
             _producer_eligible=True,
         )
 
@@ -295,7 +300,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             position=self.position + 1,
             _schedule=Schedule(None, {**self.schedule.nodes, site: support.node}, {**self.schedule.edges, **support.edges}),
             _relation=composed,
-            _raster_eligible=self._raster_eligible or support.raster_eligible,
+            _rasters=self._rasters | support.rasters,
             _producer_eligible=self._producer_eligible and support.producer_eligible,
         )
 
@@ -337,7 +342,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             self._output_sweeps_take(pick.kernel.work) or self._packs(pick.kernel.work)
         ):
             self._refuse("kernel WORK does not realize the node choices")
-        if not pick.kernel.raster.is_direct and not self._raster_eligible:
+        if not pick.kernel.raster.is_direct and pick.kernel.raster.orient not in self._rasters:
             self._refuse("RASTER requires a tiled contraction site")
         if pick.kernel.work.producer and not self._producer_eligible:
             self._refuse("producer band is incompatible with the selected transport")
@@ -408,7 +413,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
 
     def _output_sweeps_take(self, work: Work) -> bool:
         """Whether this serial-node prefix may take this exact output-sweep WORK offer."""
-        return work in output_sweep_works(self.tile_op, self._relation.work)
+        return work in output_sweep_works(self.tile_op, self.schedule.nodes.values())
 
     def _packs(self, work: Work) -> bool:
         """Whether ``work`` stacks several cells of this prefix's cooperative reduce in one CTA
@@ -444,7 +449,11 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             or self._output_sweeps_take(kernel.work)
             or self._packs(kernel.work)
         )
-        return agrees and (not kernel.work.producer or self._producer_eligible) and (kernel.raster.is_direct or self._raster_eligible)
+        return (
+            agrees
+            and (not kernel.work.producer or self._producer_eligible)
+            and (kernel.raster.is_direct or kernel.raster.orient in self._rasters)
+        )
 
     def node_choice(self, site: NodeId) -> NodeSchedule:
         return self.schedule.nodes[site]
@@ -455,3 +464,8 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
     @property
     def work(self) -> Work | None:
         return self._relation.work
+
+    @property
+    def rasters(self) -> frozenset[str]:
+        """The orientations of a grouped ``RASTER`` that reorder a decided node's tiled contraction."""
+        return self._rasters

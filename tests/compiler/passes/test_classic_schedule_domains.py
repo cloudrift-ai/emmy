@@ -122,10 +122,29 @@ def test_a_scalar_output_suppresses_sweep_worker_widths() -> None:
     assert _sweep_work((Axis("n", 16),), ()) == set()
 
 
-def test_a_node_owned_inventory_suppresses_sweep_worker_widths() -> None:
-    """A cooperating node's inventory must compose through the ordinary equality relation."""
+@pytest.mark.parametrize("reduce", ["coop", "r2"])
+def test_a_partitioned_reduce_suppresses_sweep_worker_widths(reduce) -> None:
+    """A cooperating node's inventory must compose through the ordinary equality relation, and a register fold
+    takes the binder's partitioned arm, which never reads a sweep width: ``t32`` and ``t8`` beside ``r2`` built
+    one kernel on the H100."""
     tile = _sweep_tile((Axis("n", 16),), (Axis("p", 32),))
-    assert not output_sweep_works(tile, Work.parse("t128"))
+    choice = ReductionSchedule(Tile(), Reduce.parse(reduce, Work.parse("t128")))
+    assert output_sweep_works(tile, (ReductionSchedule(Tile(), Reduce()),))
+    assert not output_sweep_works(tile, (choice,))
+
+
+def test_a_register_fold_spells_no_sweep_width() -> None:
+    """RMSNorm stores its output over a sweep, which the binder spreads across ``WORK`` threads only on its
+    unpartitioned arm. A register fold takes the partitioned arm, which reads no sweep width: ``t32`` and ``t8``
+    beside ``r2`` built one kernel on the H100. The serial fold keeps its widths, and a cooperative fold its own."""
+    from tests.compiler.passes.test_nested_tile_refusal import _lifted, _rms_norm  # noqa: PLC0415
+
+    tile = _lifted(_rms_norm())
+    leaves = [leaf.knobs for leaf in iter_leaves(classic_forks(tile, tile.knobs, Context.from_target((9, 0))))]
+    works = {reduce: {leaf["WORK"] for leaf in leaves if leaf["REDUCE"] == reduce} for reduce in ("", "r2", "coop")}
+    assert works["r2"] == {""}
+    assert {"t32", "t128"} <= works[""]
+    assert "t32" in works["coop"]
 
 
 def _row_sum(k: Axis, n: Axis) -> TileOp:
@@ -239,7 +258,7 @@ def test_deferred_states_offer_and_lower_the_requested_reduction(count, reduce, 
     tile = _deferred_softmax_merge(count)
     assert merges_partition(tile)
     graph = _deferred_merge_graph(tile)
-    row = {"WORK": work, "REDUCE": reduce, "RASTER": "", "PLACE": "fuse", "LOOPIFY": "0"}
+    row = {"WORK": work, "REDUCE": reduce, "RASTER": "", "PLACE": "fuse"}
     with pinned_knobs(row):
         compiled, kernels = compile_with_kernels(graph, ctx=Context.from_target((8, 0)), db=None)
     (kernel,) = [node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
@@ -496,7 +515,7 @@ def test_materialized_multi_channel_fill_requires_complete_copied_n_chunks(n, wo
         inputs={name: Tensor(name, shape, "bf16") for name, shape in (("a", (64, 64)), ("b0", (64, n)), ("b1", (64, n)))},
         outputs={"out": Tensor("out", (64, n), "f32")},
     )
-    row = {"WORK": work, "TILE": f"mma_m16n8k16_bf16_f32/{fragment}/k4", "STAGE": "d2/smem", "REDUCE": "", "RASTER": ""}
+    row = {"WORK": work, "TILE": f"mma_m16n8k16_bf16_f32/{fragment}/k4", "STAGE": "d1/smem", "REDUCE": "", "RASTER": ""}
     pins = {key: ((key, value),) for key, value in row.items()}
     context = _context(tile, Context.from_target((12, 0)), pins=pins)
     if legal:
@@ -647,6 +666,36 @@ def test_producer_band_is_a_restricted_kernel_domain_choice(monkeypatch) -> None
     assert {_signature(codec, leaf.schedule) for leaf in leaves} == {_signature(codec, schedule) for schedule in restricted}
     assert restricted and all(schedule.kernel.work.spell() == "w2x2+p1" for schedule in restricted)
     assert leaves[0].expand()[0].workers.producer_warps == 1
+
+
+def _warp_matmul(m: int, k: int):
+    """A ``64``-column f16 matmul of ``m`` rows over ``k``, its warp tile pinned (one warp, one 16x16 cell, a 32-wide
+    K chunk): the transport and the raster are left to the offer."""
+    tile = _matmul(
+        Axis("m", m),
+        Axis("n", 64),
+        Axis("k", k),
+        inputs={"a": Tensor("a", (m, k), "f16"), "b": Tensor("b", (k, 64), "f16")},
+        outputs={"out": Tensor("out", (m, 64), "f16")},
+    )
+    pins = {"WORK": (("WORK", "w1x1"),), "TILE": (("TILE", "mma_m16n8k16_f16_f32/f1x2/k2"),)}
+    return tuple(_enumerate_context(_context(tile, Context.from_target((8, 9)), pins=pins)))
+
+
+@pytest.mark.parametrize(("m", "grouped"), [(16, False), (64, True)])
+def test_a_grouped_raster_needs_more_than_one_block_on_the_side_it_groups(m, grouped) -> None:
+    """``gm8`` groups the M blocks of a two-sided block grid; a tile that spans M in one block has nothing to group,
+    and its block decode renders the flat order."""
+    rasters = {schedule.kernel.raster.spell() for schedule in _warp_matmul(m, 64)}
+    assert rasters == ({"", "gm8"} if grouped else {""})
+
+
+@pytest.mark.parametrize(("k", "depths"), [(32, {1}), (64, {1, 2}), (128, {1, 2, 3, 4})])
+def test_a_ring_deeper_than_its_stream_is_offered_once(k, depths) -> None:
+    """The staged K loop keeps ``min(depth, chunks)`` slots, one for a stream of fewer than two chunks, so a ring
+    deeper than the stream is the ring as deep as the stream: on the A100 ``d3`` and ``d2`` built one kernel."""
+    stages = {edge.stage for schedule in _warp_matmul(64, k) for edge in schedule.edges.values()}
+    assert {stage.depth for stage in stages if stage.transport == "smem-async"} == depths
 
 
 def test_schedule_parameters_select_from_the_catalog_without_adding_a_member(monkeypatch) -> None:

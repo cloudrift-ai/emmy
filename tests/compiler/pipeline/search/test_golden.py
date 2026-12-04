@@ -123,6 +123,23 @@ def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
     assert [row.knobs for row in fresh.rows] == [row.knobs for row in rows]
 
 
+def test_restamp_keeps_of_one_keys_rows_the_one_an_import_keeps() -> None:
+    """Rows on one measurement key — kernel, regime, sizes, schedule — are measurements of one kernel, whether or not
+    the restamp spelled them anew: the measured row written last stands, as a DB import leaves it, a proposal never
+    over a measurement, and each other row leaves, named."""
+    from emmy.compiler.pipeline.search.golden import Measurements, Row
+    from emmy.compiler.pipeline.search.golden.restamp import Report, _standing
+
+    def row(name: str, us: float | None = None, kernel: int = 0, knobs: dict | None = None) -> Row:
+        return Row(name=name, kernel=kernel, knobs=knobs or {"WORK": "w4x1"}, measurements=None if us is None else Measurements(emmy_us=us))
+
+    rows = [row("first", 2.0), row("second", 3.0), row("proposal"), row("other kernel", 1.0, kernel=1), row("w2", knobs={"WORK": "w2x1"})]
+    report = Report(sources=list(range(len(rows))))
+    kept, sources = _standing(rows, report)
+    assert [row.name for row in kept] == ["second", "other kernel", "w2"] and sources == [1, 3, 4]
+    assert report.dropped_rows == ["first: the schedule of second", "proposal: the schedule of second"]
+
+
 def test_lora_serving_golden_replays_nested_cuts() -> None:
     path = (
         Path(__file__).resolve().parents[4] / "experiments/Meta-Llama-3.1-8B-Instruct/lora_v100_sxm3_32gb/golden/v100_sxm3_sm70_lora8.json"

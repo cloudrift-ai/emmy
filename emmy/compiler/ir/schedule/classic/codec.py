@@ -4,12 +4,15 @@ its canonical row and decodes one row into a typed schedule, validating through 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 
-from emmy.compiler.ir.schedule.base import Schedule
+from emmy.compiler.ir.atom import ATOM_REGISTRY
+from emmy.compiler.ir.schedule.base import Schedule, ScheduleRefused
 from emmy.compiler.ir.schedule.choices import Raster, Reduce, Stage, Tile, Work, resolve_site_tile
 from emmy.compiler.ir.schedule.views import NodeId
 
 from .context import ClassicScheduleContext
+from .refusals import chunk_score_tile, shallowest_stage
 from .schedule import (
     ClassicSchedule,
     EdgeSchedule,
@@ -24,6 +27,7 @@ from .schedule import (
     classic_state_tile_keys,
     node_id_spelling,
 )
+from .sites import stage_resolver
 
 
 class ClassicScheduleCodec:
@@ -139,6 +143,53 @@ class ClassicScheduleCodec:
                 for edge in self.tile_op.edge_sites
             },
         )
+
+    def canonical(self, row: Mapping[str, str]) -> dict[str, str]:
+        """The canonical row of the kernel ``row`` builds: each value the kernel builder does not read set to the one
+        the offer spells for that kernel — no tile and no transport below a reduce that does not fold the site
+        (:attr:`TileOp.nested_tiles`), a chunked carrier's score as the chunk tier builds it
+        (:func:`~.refusals.chunk_score_tile`), a ring at its shallowest depth the builder builds alike
+        (:func:`~.refusals.shallowest_stage`), and, where the node choices realize no ``WORK`` or ``RASTER`` the row
+        spells, the inventory they claim (none when they claim none) and the direct raster. A partial row (a hand pin)
+        takes the site rewrites of the keys it spells alone. Raises ``ValueError`` (``ScheduleRefused`` among them)
+        for a complete row that does not decode."""
+        out = dict(row)
+        unfolded = {site for (_, site), folded in self.tile_op.nested_tiles.items() if not folded}
+        for site in self.tile_op.nested_sites:
+            key = classic_node_key(self.tile_op, "TILE", site)
+            value = out.get(key)
+            if site in unfolded and value:
+                out[key] = ""
+            elif value and value.partition("/")[0] in ATOM_REGISTRY:  # the units ride WORK, which the spelling never reads
+                out[key] = chunk_score_tile(Tile.parse(value, Work(kind="warp", units=(1, 1)))).spell()
+            stage = next((classic_stage_key(self.tile_op, edge) for edge in self.tile_op.stage_edges if edge[0] == site), None)
+            if stage in out:
+                out[stage] = ""
+        if not self._keys <= out.keys():
+            return out
+        parsed = self._parse(out)
+        edges = dict(parsed.edges)
+        for site, facts in self.tile_op.contractions.items():
+            staged = [edge for edge in self.tile_op.incident_edges[site] if not edges[edge].stage.is_direct]
+            if not staged or self.context.target is None:
+                continue
+            stage = edges[staged[0]].stage
+            resolve = stage_resolver(self.tile_op, self.context.target, site, parsed.nodes[site])
+            if (resolved := resolve(stage)) is not None and resolved.choice == stage:
+                chunked = self.tile_op.sites[site].node.chunked()
+                edges.update(dict.fromkeys(staged, EdgeSchedule(shallowest_stage(stage, resolved, facts.k_axis, chunked, resolve))))
+        prefix = self.context.composed(Schedule(parsed.kernel, parsed.nodes, edges))
+        # The row's kernel choice, then its raster where nothing it groups spans two blocks, then the inventory the
+        # node choices claim: the first the prefix takes. The last raises for a row that does not decode.
+        kernel = parsed.kernel
+        raster = kernel.raster if kernel.raster.is_direct or kernel.raster.orient in prefix.rasters else Raster()
+        picks = (kernel, replace(kernel, raster=raster), replace(kernel, raster=raster, work=prefix.work or Work()))
+        for pick in picks[:-1]:
+            try:
+                return {**out, **self._encode(prefix.extend(Schedule(pick, {}, {})).schedule)}
+            except ScheduleRefused:
+                continue
+        return {**out, **self._encode(prefix.extend(Schedule(picks[-1], {}, {})).schedule)}
 
     def _validate_row(self, schedule: ClassicSchedule, row: Mapping[str, str]) -> ClassicSchedule:
         """Validate a parsed schedule and its claimed canonical row exactly once."""

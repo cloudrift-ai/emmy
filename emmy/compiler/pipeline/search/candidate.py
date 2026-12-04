@@ -206,6 +206,8 @@ class Candidate:
         else:
             assert isinstance(option, Graph), f"expected Graph or Op; got {type(option).__name__}"
             pass_ = match.rule.pass_
+            if pass_ is not None and not pass_.splices:
+                raise RuntimeError(f"{pass_.name} takes no splice, and {match.rule.name} spliced at {match.root_node_id}")
             pass_name = pass_.name if pass_ is not None else ""
             strategies = self.run.pipeline.strategies
             event = SpliceEvent(

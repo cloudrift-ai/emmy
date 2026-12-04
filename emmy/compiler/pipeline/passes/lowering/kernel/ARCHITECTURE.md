@@ -1,7 +1,11 @@
 # Kernel lowering — `TileOp` → `KernelOp`
 
 This stage turns a scheduled `TileOp` into a `KernelOp` (a thread-bound CUDA-IR body), then runs a short chain of
-Kernel-IR peepholes over it. The CUDA lowering (`lowering/cuda`) compiles the `KernelOp` to PTX afterwards, after one
+Kernel-IR peepholes over it. It is two passes. `lowering/materialize` holds the rules that can splice: `010_materialize`,
+`030_stamp_types` and `035_shared_carry` (a kernel whose ports nothing reads leaves either through a fragment that drops
+them). A splice restarts its pass's scan, and every rule after it would visit each kernel again, a rewrite that
+skipped a kernel early then rewriting the body a later rule left. `lowering/kernel` holds the rewrites, and no rule
+splices there, so its scan runs once: each rule visits each kernel once, in order. The CUDA lowering (`lowering/cuda`) compiles the `KernelOp` to PTX afterwards, after one
 rule of its own: `007_decode_grid` turns the `Tile` into a `Grid` whose axes hold their decode as
 expressions over `thread_idx.x` and `block_idx.x` (`decode_tile`), its tail guard a `Cond` where the launch does not
 cover the cells exactly. The `Grid` states its launch's ranges of the built-ins, so the optimization the op takes at
@@ -399,11 +403,11 @@ one 128-bit shared load drains each adjacent fragment pair and the store uses th
 accumulator map. Before the transposed B joined, it fell back to a plain row-major slab whose 64-byte row put sixteen
 rows on two bank pairs: on a V100 prefill query projection that was 2.1M conflict replays out of 3.1M shared-load
 wavefronts, about 21 µs of a 35 µs gap to Inductor. This
-is the SM70 default lowering, not a schedule-codec choice; the existing `PAIR_LDMATRIX` policy override disables the
-whole combination. For deep K slabs, the blocking copy also binds each lane's affine global-copy bases and K stride,
-plus the paired shared-store layout bases, once outside the K loop. Shallow slabs retain inline address calculation;
-the extra live indices cost more than they save there. Computed operands, transposed B, and an odd fragment count
-retain the cooperative gather path. Newer instruction families stay disabled. The
+is the SM70 default lowering, not a schedule-codec choice. For deep K slabs, the blocking copy also binds each lane's
+affine global-copy bases and K stride, plus the paired shared-store layout bases, once outside the K loop. Shallow
+slabs retain inline address calculation; the extra live indices cost more than they save there. Computed operands,
+transposed B, and an odd fragment count retain the cooperative gather path. Newer instruction families stay
+disabled. The
 **`smem-tma`** transport
 additionally requires **sm_90+**
 (Hopper/Blackwell): below it (the schedule's TMA gate, mirroring the frontend TMA-fold gate) the `d*/smem-tma*` moves
@@ -1011,9 +1015,8 @@ This pass also supplies the coordinate-demand transform for transposed cooperati
 collectives only with predicates independent of the swept output coordinate. Seeds, prologues and stores remain
 outside the collective guard.
 
-Memory and reduction peepholes record their decisions as on-by-default BOOL policy knobs on the `KernelOp`
-(`VECTORIZE_LOADS` / `VECTORIZE_STORES` / `GUARD_REDUCTIONS` / `PAIR_LDMATRIX` — the `050`
-pattern: idempotence via the recorded knob, `EMMY_<NAME>=0` pins it off, never a search dimension).
+Memory and reduction peepholes (the vector widenings, the reduction guards, the load interleave, the fragment-load
+pairing) always run and decide nothing a row records. Each skips a kernel it would not change.
 
 `040_split_invariant_divides` replaces floating division by an axis-invariant divisor with a reciprocal and a
 multiply when the division knob `FAST_DIV` is on (it follows `FAST_MATH`); the normal form moves the reciprocal out

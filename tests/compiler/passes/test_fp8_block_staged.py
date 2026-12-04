@@ -133,9 +133,9 @@ def test_the_cut_linear_lowers_to_the_fp8_byte_slab(tmp_path):
 
 def test_a_split_slice_one_block_long_lowers_to_the_fp8_byte_slab(tmp_path):
     """Each slice of a split of K into the scale blocks reads one scale per row: the same byte slab and scale slab
-    as the unsplit matmul's, whose chunk is one block long too."""
+    as the unsplit matmul's, whose chunk is one block long too. A slice is one chunk, so its ring is one slot."""
     graph, _, _ = _linear(tmp_path)
-    kernels = _lower(graph, _pins("cut", "d2/smem-async", reduce="g2k"))
+    kernels = _lower(graph, _pins("cut", "d1/smem-async", reduce="g2k"))
     b_loads = [load for load in statements(kernels, FragmentLoad) if load.role == "b"]
     assert b_loads and all((load.src_dtype, load.scale_buffer) == (F8E4M3, "_bs_smem") for load in b_loads)
     assert {smem.name: math.prod(smem.extents) for smem in statements(kernels, Smem)}["_bs_smem"] == 32

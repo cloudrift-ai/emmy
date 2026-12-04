@@ -36,7 +36,7 @@ def test_select_preserves_the_common_type_in_its_consumers(left, right, result, 
         outputs={"out": output},
         body=body,
     )
-    stamped = import_module("emmy.compiler.pipeline.passes.lowering.kernel.030_stamp_types").rewrite(
+    stamped = import_module("emmy.compiler.pipeline.passes.lowering.materialize.030_stamp_types").rewrite(
         Node(id="out", op=op, inputs=["lhs", "rhs"], outputs=(output,))
     )
     lines = str(stamped.body).splitlines()

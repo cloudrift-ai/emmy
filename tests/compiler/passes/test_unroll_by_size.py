@@ -1,7 +1,6 @@
 """``118_unroll_by_size`` writes the copies NVIDIA's compilers gave a loop no lowering site flagged, by its size, and
 ``119_vectorize_copies`` widens the runs of loads the copies line up."""
 
-from dataclasses import replace
 from importlib import import_module
 from types import SimpleNamespace
 
@@ -146,6 +145,6 @@ def test_the_rule_takes_no_loop_it_wrote() -> None:
 def test_the_copies_of_a_load_along_the_axis_are_vector_loads() -> None:
     """Copies stepping 32 trips at a time read consecutive elements from a multiple of 32: eight 4-wide loads."""
     op = _unrolled(_SUM.replace("0..n", "0..1024").replace("A[i, j]", "A[1024 * i + j]"))
-    op = _WIDEN.rewrite(SimpleNamespace(op=replace(op, knobs={"VECTORIZE_LOADS": True, "VECTORIZE_STORES": True})))
+    op = _WIDEN.rewrite(SimpleNamespace(op=op))
     [loop] = _loops(op)
     assert [len(stmt.names) for stmt in loop.body if isinstance(stmt, Load)] == [4] * 8

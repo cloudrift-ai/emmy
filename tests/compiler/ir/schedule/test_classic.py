@@ -194,10 +194,11 @@ def test_attention_score_tiles_its_consumers_row_across_grid_orders(free_order, 
     codec = ClassicScheduleCodec(context)
     knobs = codec.encode(_direct(context))
     knobs["WORK"] = "w4x1"
-    # The chunk tier stages the score's operands through the carrier's transport: the score takes none.
-    for node, fragment, stage in ((carrier, "f1x16", "d2/smem-async"), (score, "f1x8", "")):
+    # The chunk tier stages the score's operands through the carrier's transport: the score takes none, and its chunk
+    # covers the score's whole contraction, which therefore spells no K chunk of its own.
+    for node, tile_value, stage in ((carrier, "f1x16/k4", "d2/smem-async"), (score, "f1x8", "")):
         path = geometry.site_of(node).path
-        knobs[f"TILE@{path}"] = f"mma_m16n8k16_f16_f32/{fragment}/k4"
+        knobs[f"TILE@{path}"] = f"mma_m16n8k16_f16_f32/{tile_value}"
         knobs[f"STAGE@{path}"] = stage
     schedule = codec.decode(knobs)
     scheduled = materialize_classic(tile, knobs=knobs, target=target, schedule=schedule)

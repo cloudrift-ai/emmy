@@ -88,7 +88,7 @@ def _pin_sdpa(monkeypatch) -> None:
     # One fused kernel is what these tests read the source of; the placement prior would otherwise decide the cut.
     monkeypatch.setenv("EMMY_PLACE", "fuse")
     monkeypatch.setenv("EMMY_WORK", "w1x1")
-    monkeypatch.setenv("EMMY_TILE@map.1/twist.1/inner", f"{VOLTA}/f1x1/k4")
+    monkeypatch.setenv("EMMY_TILE@map.1/twist.1/inner", f"{VOLTA}/f1x1")
     monkeypatch.setenv("EMMY_TILE@map.1/twist", f"{VOLTA}/f1x1/k4")
     monkeypatch.setenv("EMMY_STAGE@map.1/twist.1/inner", "")
     monkeypatch.setenv("EMMY_STAGE@map.1/twist", "")
@@ -362,20 +362,6 @@ def test_sm70_transposed_b_drains_the_crosswise_layout(monkeypatch) -> None:
     assert all(store.volta_interleaved for store in statements(kernel, RegStore))
 
 
-def test_sm70_pair_policy_off_retains_the_unpaired_gather(monkeypatch) -> None:
-    """The existing policy override disables the coupled layout as one complete choice."""
-    _pin(monkeypatch, VOLTA, tile="f2x2", stage="d1/smem")
-    monkeypatch.setenv("EMMY_PAIR_LDMATRIX", "0")
-    kernel, knobs, _ = _source(_graph(m=32, n=32, k=16), Context(compute_capability=(7, 0)))
-    assert not _slab_writes(kernel, "_a_smem", "V70A")
-    assert not _slab_writes(kernel, "_b_smem", "V70B")
-    drains = _drains(kernel, "a") + _drains(kernel, "b")
-    assert {load.role for load in drains} == {"a", "b"}
-    assert all(load.slab_layout == "NONE" and load.pair_frag is None and not load.b_trans for load in drains)
-    assert statements(kernel, MmaSyncPtx) and not any(mma.b_row_major for mma in statements(kernel, MmaSyncPtx))
-    assert knobs["PAIR_LDMATRIX"] is False
-
-
 def test_sm70_computed_tiles_use_the_same_paired_layouts(monkeypatch) -> None:
     _pin(monkeypatch, VOLTA, tile="f2x2/k4", stage="d1/smem")
     graph = _norm_linear_graph(m=32, n=32, k=32)
@@ -470,13 +456,13 @@ def test_sm70_ring_splits_the_blocking_copy_across_the_drain(monkeypatch) -> Non
     _assert_volta_only(kernel)
 
 
-def test_sm70_depth_two_single_chunk_keeps_the_blocking_copy_before_the_drain(monkeypatch) -> None:
-    """A requested ring that holds only one K chunk is the depth-one blocking copy.
+def test_sm70_single_chunk_ring_is_the_depth_one_blocking_copy(monkeypatch) -> None:
+    """A ring over a stream of one K chunk holds that chunk alone whatever its depth: the depth-one blocking copy.
 
     Splitting that lone copy leaves no resident chunk to overlap: issue-before-drain followed by
-    deposit-after-drain makes the first drain read uninitialized shared memory. The depth-two row
-    must therefore lower exactly like its correct depth-one control while retaining its authored
-    schedule spelling.
+    deposit-after-drain makes the first drain read uninitialized shared memory. The depth-two row built
+    exactly the depth-one kernel, so the offer spells that kernel once, at depth one, and refuses the
+    depth-two pin.
     """
     monkeypatch.setenv("EMMY_TILE", f"{VOLTA}/f2x2/k8")
     monkeypatch.setenv("EMMY_WORK", "w2x2")
@@ -484,12 +470,11 @@ def test_sm70_depth_two_single_chunk_keeps_the_blocking_copy_before_the_drain(mo
     ctx = Context(compute_capability=(7, 0))
 
     monkeypatch.setenv("EMMY_STAGE", "d1/smem")
-    depth_one, _, _ = _source(_graph(m=64, n=64, k=32), ctx)
+    _, knobs, _ = _source(_graph(m=64, n=64, k=32), ctx)
+    assert family_value(knobs, "STAGE") == "d1/smem"
     monkeypatch.setenv("EMMY_STAGE", "d2/smem")
-    depth_two, knobs, _ = _source(_graph(m=64, n=64, k=32), ctx)
-
-    assert family_value(knobs, "STAGE") == "d2/smem"
-    assert text(depth_two) == text(depth_one)
+    with pytest.raises(ValueError, match="does not resolve"):
+        _source(_graph(m=64, n=64, k=32), ctx)
 
 
 def test_sm70_shallow_k_tile_keeps_store_addresses_near_the_deposit(monkeypatch) -> None:
@@ -546,7 +531,7 @@ def test_sm70_attention_rings_its_key_and_value_through_registers(monkeypatch) -
     read yet."""
     monkeypatch.setenv("EMMY_PLACE", "fuse")
     monkeypatch.setenv("EMMY_WORK", "w4x1")
-    monkeypatch.setenv("EMMY_TILE@map.1/twist.1/inner", f"{VOLTA}/f1x2/k2")
+    monkeypatch.setenv("EMMY_TILE@map.1/twist.1/inner", f"{VOLTA}/f1x2")
     monkeypatch.setenv("EMMY_TILE@map.1/twist", f"{VOLTA}/f1x8/k8")
     monkeypatch.setenv("EMMY_STAGE@map.1/twist.1/inner", "")
     monkeypatch.setenv("EMMY_STAGE@map.1/twist", "d2/smem")

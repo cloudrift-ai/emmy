@@ -1,4 +1,5 @@
-"""A schedule must not stamp a TILE or a STAGE below a kernel root that the binder would silently discard."""
+"""A schedule must not stamp a TILE or a STAGE below a reduce that the binder would silently discard, nor spell a chunk
+score other than as the chunk tier builds it."""
 
 from dataclasses import replace
 from importlib import import_module
@@ -10,19 +11,21 @@ from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F16, F32
 from emmy.compiler.graph import Graph, Tensor
-from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda.ir import CudaOp
-from emmy.compiler.ir.frontend.ir import MatmulOp, ReshapeOp, SdpaOp
+from emmy.compiler.ir.frontend.ir import MatmulOp, ReshapeOp, RmsNormOp, SdpaOp
 from emmy.compiler.ir.kernel.ir import MmaSyncPtx, WgmmaMma
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.schedule import Stage
 from emmy.compiler.ir.schedule.base import clear_pin_refusals, pin_refusal
-from emmy.compiler.ir.tensor.ir import ReduceOp
+from emmy.compiler.ir.schedule.classic import ClassicProblem, ClassicScheduleCodec, ClassicScheduleContext, EdgeSchedule
+from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection
 from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
-from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, scheduled_form
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from emmy.compiler.pipeline.search.pool import PoolSample
 from emmy.compiler.pipeline.search.ranking import enumerate_graph
@@ -54,6 +57,30 @@ def _back_to_back() -> Graph:
     graph.add_node(MatmulOp(), ["a", "b"], Tensor("mm", (128, 128), F16), node_id="mm")
     graph.add_node(MatmulOp(), ["mm", "c"], Tensor("out", (128, 128), F32), node_id="out")
     graph.inputs, graph.outputs = ["a", "b", "c"], ["out"]
+    return graph
+
+
+def _norm_over_matmul() -> Graph:
+    """``h = a @ b + r`` and its RMS norm: one fused kernel whose root is the matmul, beside the norm's statistic,
+    which recomputes the same product once per step of its own loop — a decoder layer's post-attention norm."""
+    graph = Graph()
+    for name, shape in (("a", (128, 64)), ("b", (64, 256)), ("r", (128, 256))):
+        graph.add_node(InputOp(), [], Tensor(name, shape, F16), node_id=name)
+    graph.add_node(ConstantOp(name="w"), [], Tensor("w", (256,), F16), node_id="w")
+    graph.add_node(MatmulOp(), ["a", "b"], Tensor("mm", (128, 256), F16), node_id="mm")
+    graph.add_node(ElementwiseOp("add"), ["mm", "r"], Tensor("h", (128, 256), F16), node_id="h")
+    graph.add_node(RmsNormOp(eps=1e-6), ["h", "w"], Tensor("out", (128, 256), F16), node_id="out")
+    graph.inputs, graph.outputs = ["a", "b", "r"], ["h", "out"]
+    return graph
+
+
+def _rms_norm() -> Graph:
+    """RMSNorm alone: one fused kernel whose statistic is its root, the output stored over a sweep of its columns."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (128, 256), F16), node_id="x")
+    graph.add_node(ConstantOp(name="w"), [], Tensor("w", (256,), F16), node_id="w")
+    graph.add_node(RmsNormOp(eps=1e-6), ["x", "w"], Tensor("out", (128, 256), F16), node_id="out")
+    graph.inputs, graph.outputs = ["x"], ["out"]
     return graph
 
 
@@ -146,6 +173,75 @@ def test_an_output_tiled_root_offers_no_tile_on_the_matmul_in_its_cone(gpu_name,
     with pinned_knobs({tile_key: "mma_m16n8k16_f16_f32/f1x2"}):
         assert not list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
     assert "does not fold it" in (pin_refusal(tile_key, "mma_m16n8k16_f16_f32/f1x2") or "")
+
+
+@pytest.mark.parametrize(("gpu_name", "cap"), _CARDS)
+def test_a_norm_statistic_offers_no_tile_on_the_product_it_recomputes(gpu_name, cap) -> None:
+    """The statistic is no kernel root, so the binder lowers it serially beside the root, and the product inside it
+    once per step of its loop. A tile, a transport and the worker inventory the tile claimed were offered there,
+    stamped on the row and dropped: on the RTX 4090 nine rows of one such kernel, from ``f4x8`` to ``f2x14`` and from
+    ``d1/smem`` to ``d2/smem-async``, built one kernel. Only the root tiles now, and a pin naming the recomputed
+    product is refused with the rule's reason."""
+    ctx = Context.from_target(cap, gpu_name=gpu_name)
+    tile = _lifted(_norm_over_matmul())
+    (nested,) = (site for (_reduce, site), folded in tile.nested_tiles.items() if not folded)
+    (root,) = (site for site in tile.family_sites["TILE"] if site != nested)
+    problem = ClassicProblem(tile, ctx)
+    assert not any(choice.tile.is_tiled for choice in problem.node_site(nested).nodes)
+    assert problem.node_site(nested).edges == (EdgeSchedule(Stage.direct()),)
+    assert any(choice.tile.is_tiled for choice in problem.node_site(root).nodes), "the root still tiles"
+
+    key = f"TILE@{tile.sites[nested].path}"
+    clear_pin_refusals()
+    with pinned_knobs({key: "f4x8", "WORK": "t16x8"}):
+        assert not list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
+    assert "does not fold it" in (pin_refusal(key, "f4x8") or "")
+
+
+@pytest.mark.parametrize("value", ["mma_m16n8k16_f16_f32/f1x2/k2", "mma_m16n8k16_f16_f16/f1x2"])
+def test_a_chunk_score_is_spelled_as_the_tier_builds_it(value) -> None:
+    """The chunk tier runs the score at an f32 accumulator and covers the score's whole contraction in one pass, so
+    the accumulator and the K chunk a score spells are read nowhere: on the A100 an f16 and an f32 accumulator, ``k2``
+    and ``k4``, built one attention kernel. The score is offered the one spelling the tier builds, and a pin on
+    another is refused with that spelling."""
+    ctx = replace(Context.from_target((8, 9)), pool_sample=PoolSample(rows=64, seed=0))
+    score = "TILE@map.1/twist.1/inner"
+    carrier = {key: pin for key, pin in _PAIRED.items() if key != score}
+    with pinned_knobs(carrier):
+        rows = enumerate_graph(_attention(), ctx).rows
+    assert {row[score] for row in rows} == {_PAIRED[score]}
+
+    clear_pin_refusals()
+    with pinned_knobs({**carrier, score: value}):
+        assert not enumerate_graph(_attention(), ctx).rows
+    assert pin_refusal(score, value) == f"the chunk tier builds this score as {_PAIRED[score]}"
+
+
+_STATISTIC = "map.1/map.1/reduce.1/inner"  # the product the norm's statistic recomputes in ``_norm_over_matmul``
+
+
+@pytest.mark.parametrize(
+    ("graph", "pins", "spelled"),
+    [
+        (_rms_norm, {"REDUCE": "r2"}, {"WORK": "t32"}),
+        (_norm_over_matmul, {"TILE@map.2/inner": ""}, {f"TILE@{_STATISTIC}": "f4x8", f"STAGE@{_STATISTIC}": "d2/smem-async"}),
+        (_attention, _PAIRED, {"TILE@map.1/twist.1/inner": "mma_m16n8k16_f16_f16/f1x2/k4"}),
+    ],
+    ids=["sweep-width", "nested-tile", "chunk-score"],
+)
+def test_the_codec_respells_a_value_the_builder_does_not_read(graph, pins, spelled) -> None:
+    """A row spelled before the offer stopped offering such a value reads back as the row the offer spells for the
+    kernel it builds — the rewrite ``golden restamp`` gives every stored row, keeping its measurement."""
+    ctx = Context.from_target((8, 9))
+    with pinned_knobs({"PLACE": "fuse"}):  # the kernel the schedule pass is handed: after the cut pass twists a carrier
+        cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph(), ctx=ctx)
+    (tile,) = (node.op for node in cut.nodes.values() if isinstance(node.op, TileOp))
+    with pinned_knobs(pins):
+        leaf = next(iter_leaves(classic_forks(tile, tile.knobs, ctx))).knobs
+    codec = ClassicScheduleCodec(ClassicScheduleContext(scheduled_form(tile, tile.name), ctx))
+    row = {key: leaf[key] for key in codec.keys()}
+    assert {key: row[key] for key in spelled} != spelled
+    assert codec.canonical({**row, **spelled}) == row
 
 
 def test_binder_refuses_a_nested_tile_that_reaches_it(monkeypatch) -> None:

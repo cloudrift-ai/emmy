@@ -580,15 +580,14 @@ def test_ab_samples_parse_label_and_shape():
     assert d.dynamic == ("seq_len@x0:0",)
 
     # Registered Boolean values are input pins, not kernel-row knobs: replay must
-    # retain an explicit False instead of dropping it with pass-marker booleans.
-    (p,) = _ab_samples(["FAST_MATH=False,FAST_EXP=0,VECTORIZE_LOADS=False,TILE=f2x4"])
-    assert p.pins == {"FAST_MATH": "False", "FAST_EXP": "0", "VECTORIZE_LOADS": "False"}
+    # retain an explicit False.
+    (p,) = _ab_samples(["FAST_MATH=False,FAST_EXP=0,TILE=f2x4"])
+    assert p.pins == {"FAST_MATH": "False", "FAST_EXP": "0"}
     assert p.knobs == {"TILE": "f2x4"}
 
     assert p.replay_knobs() == {
         "FAST_MATH": "False",
         "FAST_EXP": "0",
-        "VECTORIZE_LOADS": "False",
         "TILE": "f2x4",
     }
 
@@ -2619,7 +2618,7 @@ def test_write_ab_json_records_a_forkless_kernel_row(tmp_path):
     from emmy.compiler.pipeline.knob import schedule_row_key
 
     graph = Graph()
-    forkless = CudaOp(kernel_name="k", knobs={"WORK": "", "RASTER": "", "LOOPIFY": 0})
+    forkless = CudaOp(kernel_name="k", knobs={"WORK": "", "RASTER": "", "UNROLL": 0})
     graph.add_node(op=forkless, inputs=[], output=Tensor("o", (4,)), node_id="n0")
     args = SimpleNamespace(
         json=str(tmp_path / "ab.json"), code="torch.zeros(4)", input=None, ir=None, golden=None, dynamic=None, warmup=1, iters=1
@@ -2628,7 +2627,7 @@ def test_write_ab_json_records_a_forkless_kernel_row(tmp_path):
     _write_ab_json(args, {}, graph, None, [])
 
     rec = json.loads((tmp_path / "ab.json").read_text())
-    assert rec["greedy"]["kernels"][0]["record_knobs"] == {"WORK": "", "RASTER": "", "LOOPIFY": "0"}
+    assert rec["greedy"]["kernels"][0]["record_knobs"] == {"WORK": "", "RASTER": "", "UNROLL": "0"}
     assert schedule_row_key(rec["greedy"]["kernels"][0]["record_knobs"]) == (("WORK", ""), ("RASTER", ""))
 
 
