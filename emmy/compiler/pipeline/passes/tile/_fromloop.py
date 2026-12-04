@@ -688,16 +688,18 @@ def _peel(body: Body) -> tuple[list, list, list[Statement]]:
 def _under(cell: list[Statement], outer: tuple[Axis, ...]) -> Body:
     """``cell`` with every carried state indexed by the ``outer`` coordinates too, behind the step: a parallel
     loop around the one that carries a state runs the recurrence once per trip, each from the seed, so the state has
-    a cell for each, and the steps may then stand outside it."""
+    a cell for each, and the steps may then stand outside it. A state whose cell names the trip's coordinate
+    already has that cell."""
     body = Body(cell)
     lead = tuple(Var(axis.name) for axis in outer if axis.extent != 1)
-    states = {carry.name for carry in body.carries}
-    if not lead or not states:
+    held = {carry.name: tuple(trip for trip in lead if trip not in carry.cell) for carry in body.carries}
+    if not any(held.values()):
         return body
 
     def indexed(stmt: Statement) -> Statement:
-        if isinstance(stmt, Carry) or (isinstance(stmt, Load) and stmt.input in states):
-            return stmt.replace(index=(stmt.index[0], *lead, *stmt.index[1:]))
+        state = stmt.name if isinstance(stmt, Carry) else stmt.input if isinstance(stmt, Load) else None
+        if held.get(state):
+            return stmt.replace(index=(stmt.index[0], *held[state], *stmt.index[1:]))
         return stmt
 
     return body.map(indexed)

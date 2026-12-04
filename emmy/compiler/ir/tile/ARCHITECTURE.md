@@ -131,7 +131,8 @@ finished evaluating its outputs. The domain and choices are described in
    position after the node, where output-spec extraction claims it as an ordinary boundary write;
 5. a loop that carries a state (`Loop.carries`) is peeled with the parallel loops, as the kernel's serial axis: its
    body lifts as any step does, each `Carry` a store the boundary extracts beside the writes, each load of the
-   state a slab.
+   state a slab. A loop that carries a state inside that step is cut out before the lift, into a kernel that
+   carries it for every outer step (`tile/lift/005_cut_inner_recurrence`), so one loop carries a kernel's states.
 
 There is no SDPA matching, byte-identity recognition gate, softmax pairing, fused view, or raw-loop fallback at this
 boundary. Unsupported non-canonical Loop IR fails loudly. Kernel placement is a later fork over this complete tree.

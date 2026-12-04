@@ -159,6 +159,10 @@ two sides enter the digest in content order (an operand's whole value, its numbe
 once to learn the order on state rolled back, once in it, so a parameter or buffer first met inside the node takes the
 index the content gives it. Two loads of one buffer that tie on rank order the normal form by their names, and the
 identity stays the same whatever the buffers are called.
+Under the numbering with integers apart the order reads an integer taken apart as one mark first, whatever it is,
+so the copies of one step lay their sides alike; the integer added to a choice between coordinates (`c ? i : 0`)
+is taken apart as an affine form's is. The proof tells a place by its expression node, so it first gives every place
+a node of its own (`Statement::copy_expressions`, which keeps an equal expression as another object).
 
 ## Kernel IR bodies
 

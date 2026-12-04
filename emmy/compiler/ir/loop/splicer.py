@@ -127,7 +127,9 @@ def splice_loops(
     if not roots:
         return None
     try:
-        body = Splicer(Program({tag: op.analyze() for tag, op in loops.items()}, splice_edges), roots=roots).run()
+        analyses = {tag: op.analyze() for tag, op in loops.items()}
+        states = {(tag, carry.name): f"{tag}__{carry.name}" for tag, meta in analyses.items() for carry, _ in meta.carries}
+        body = Splicer(Program(analyses, splice_edges, states), roots=roots).run()
         return LoopOp(body=body)
     except (NotSupported, ValueError) as exc:
         # NotSupported = splicer hit an unsupported pattern (σ-solve, scope).
@@ -194,8 +196,11 @@ def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
     seen_external: set[str] = set()
 
     for node_id, op in loops.items():
+        own = {carry.name for carry in op.body.carries}
         for ld in op.body.loads:
             inp = ld.input
+            if inp in own:
+                continue  # the loop's own carried state: no buffer of the graph
             # A Load is a splice edge if its source buf names another LoopOp node;
             # otherwise it's an external input. We key edges off the buf name
             # (Load.source is the producing node's id), not a positional input

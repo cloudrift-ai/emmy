@@ -199,21 +199,40 @@ impl Rewriter for WithBodies {
     }
 }
 
-struct MapExpressions<'a>(&'a mut dyn FnMut(&Expression) -> Expression);
+/// `f` on every expression a statement holds, a term's and a carried statement's included. `copied` keeps the
+/// statement `f` gave equal expressions for: they are other nodes ([`Statement::copy_expressions`]).
+struct MapExpressions<'a> {
+    f: &'a mut dyn FnMut(&Expression) -> Expression,
+    copied: bool,
+}
+
+impl MapExpressions<'_> {
+    fn statement(&mut self, stmt: &Arc<Statement>) -> Arc<Statement> {
+        let new = stmt.rewrite_fields(self);
+        if !self.copied && new.same(stmt) {
+            stmt.clone()
+        } else {
+            Arc::new(new)
+        }
+    }
+}
 
 impl Rewriter for MapExpressions<'_> {
     fn expression(&mut self, _roles: Roles, expression: &Expression) -> Expression {
-        (self.0)(expression)
+        (self.f)(expression)
     }
     fn body(&mut self, roles: Roles, body: &Body) -> Body {
         if roles.contains_any(TERM) {
-            body.map_each(&mut |stmt| Statement::map_expressions(stmt, self.0))
+            body.map_each(&mut |stmt| self.statement(stmt))
         } else {
             body.clone()
         }
     }
     fn carried(&mut self, _roles: Roles, stmt: &Arc<Statement>) -> Arc<Statement> {
-        Statement::map_expressions(stmt, self.0)
+        self.statement(stmt)
+    }
+    fn copies(&self) -> bool {
+        self.copied
     }
 }
 
@@ -610,12 +629,17 @@ impl Statement {
         this: &Arc<Statement>,
         f: &mut dyn FnMut(&Expression) -> Expression,
     ) -> Arc<Statement> {
-        let new = this.rewrite_fields(&mut MapExpressions(f));
-        if new.same(this) {
-            this.clone()
-        } else {
-            Arc::new(new)
-        }
+        MapExpressions { f, copied: false }.statement(this)
+    }
+
+    /// This statement over the expressions `f` gives, a statement of its own even where each is equal to the one
+    /// it replaces: a reader that tells a place by its node (`numbering::prove`) takes a copy of a node for another
+    /// place, which [`Statement::map_expressions`] reads as no change.
+    pub fn copy_expressions(
+        this: &Arc<Statement>,
+        f: &mut dyn FnMut(&Expression) -> Expression,
+    ) -> Arc<Statement> {
+        MapExpressions { f, copied: true }.statement(this)
     }
 
     /// This statement with its expressions replaced positionally, as `expressions` lists them; itself when none

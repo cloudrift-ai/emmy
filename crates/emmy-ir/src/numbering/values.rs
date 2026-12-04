@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::{Key, Number, Param, Tag, expression_key, hash_parts, params_key};
 use crate::Name;
 use crate::body::{Body, StmtRef};
+use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, ExprType, Expression, affine_form};
 use crate::field::NumOr;
 use crate::normalize::{affine_node, affine_terms};
@@ -327,8 +328,15 @@ impl Context<'_> {
                     let marks = (self.out.buffers.len(), self.out.states.len());
                     let (mut params, mut ops, mut touched) = (Vec::new(), Vec::new(), Vec::new());
                     let key = self.value_key(side, &mut params, &mut ops, &mut touched);
+                    let whole = by_content(&key, &ops, &params, &|param| Key::Param(param.clone()));
+                    // With integers apart the order reads them last: the copies of one step lay their sides alike.
+                    let first = if self.apart {
+                        by_content(&key, &ops, &params, &ordered)
+                    } else {
+                        Key::None
+                    };
                     Side {
-                        order: Key::tuple([by_content(&key, &ops, &params), weight.clone()]),
+                        order: Key::tuple([first, whole, weight.clone()]),
                         weight: weight.clone(),
                         key,
                         ops,
@@ -409,10 +417,35 @@ impl Context<'_> {
         ops: &mut Vec<Value>,
         touched: &mut Vec<Name>,
     ) -> Key {
+        self.abstract_under(e, None, params, ops, touched)
+    }
+
+    /// [`Context::abstract_`], with the node at `kept` keyed by its parts: the term [`Context::term_apart`] found.
+    fn abstract_under(
+        &mut self,
+        e: &Expression,
+        kept: Option<usize>,
+        params: &mut Vec<Param>,
+        ops: &mut Vec<Value>,
+        touched: &mut Vec<Name>,
+    ) -> Key {
         expression_key(e, &mut |e| {
             if self.apart && self.coordinate_only(e) {
+                if kept == Some(Arc::as_ptr(&e.0) as usize) {
+                    return None;
+                }
                 if let Some(key) = self.offset_apart(e, params) {
                     return Some(key);
+                }
+                if let Some((term, offset)) = Context::term_apart(e) {
+                    // An integer coordinate with no affine form is a term of its own, its parts keyed one by one,
+                    // and the integer added to it is apart as an affine form's is: zero where none is written.
+                    let at = Some(Arc::as_ptr(&term.0) as usize);
+                    let term = self.abstract_under(term, at, params, ops, touched);
+                    params.push(self.site(Arc::as_ptr(&e.0) as usize, false, offset));
+                    let integer =
+                        Key::tuple([Key::tag(Tag::Coordinate), Key::Int(params.len() as i64 - 1)]);
+                    return Some(Key::tuple([Key::str("apart"), term, integer]));
                 }
                 // No affine form: its parts are keyed one by one, each with its own integer apart.
                 if !matches!(&**e, Expr::Var(_) | Expr::Literal(_) | Expr::Builtin(_)) {
@@ -438,6 +471,24 @@ impl Context<'_> {
                 _ => None,
             }
         })
+    }
+
+    /// An integer coordinate expression with no affine form as its term and the integer added to it: a choice
+    /// between coordinates (`c ? i : 0`), alone or under a sum with one integer. `None` for any other expression.
+    fn term_apart(e: &Expression) -> Option<(&Expression, i64)> {
+        let integer = |e: &Expression| match &**e {
+            Expr::Literal(lit) => lit.value.int(),
+            _ => None,
+        };
+        let choice = |e: &Expression| matches!(&**e, Expr::Ternary(..));
+        match e.operation() {
+            Some((Operation::Add, [term, added])) | Some((Operation::Add, [added, term]))
+                if choice(term) && integer(added).is_some() =>
+            {
+                Some((term, integer(added)?))
+            }
+            _ => choice(e).then_some((e, 0)),
+        }
     }
 
     /// An affine coordinate expression with the integer it adds taken apart: the form is every axis with its
@@ -1246,7 +1297,7 @@ fn placeholder(spellings: &mut Vec<(Name, String)>, spelling: String) -> Name {
 /// `op` node, left to right.
 /// `key` with every operand placeholder replaced by the number of the value it stands for, and every coordinate
 /// placeholder by its parameter: what an operand computes, for ordering two operands of one commutative node.
-fn by_content(key: &Key, ops: &[Value], params: &[Param]) -> Key {
+fn by_content(key: &Key, ops: &[Value], params: &[Param], read: &dyn Fn(&Param) -> Key) -> Key {
     match key {
         Key::Tuple(parts) => match &parts[..] {
             // The whole value, its parameters with its number: two operands that tie on the number alone can still
@@ -1254,20 +1305,33 @@ fn by_content(key: &Key, ops: &[Value], params: &[Param]) -> Key {
             [tag, Key::Int(index)] if *tag == Key::tag(Tag::Operand) => {
                 ops.get(*index as usize).map_or_else(
                     || key.clone(),
-                    |value| Key::tuple([Key::Num(value.0), params_key(&value.1)]),
+                    |value| {
+                        let bound = Key::Tuple(value.1.iter().map(read).collect());
+                        Key::tuple([Key::Num(value.0), bound])
+                    },
                 )
             }
             [tag, Key::Int(index)] if *tag == Key::tag(Tag::Coordinate) => params
                 .get(*index as usize)
-                .map_or_else(|| key.clone(), |param| Key::Param(param.clone())),
+                .map_or_else(|| key.clone(), read),
             _ => Key::Tuple(
                 parts
                     .iter()
-                    .map(|part| by_content(part, ops, params))
+                    .map(|part| by_content(part, ops, params, read))
                     .collect(),
             ),
         },
         other => other.clone(),
+    }
+}
+
+/// A parameter as the content order of a commutative node reads it first: itself, and an integer taken apart as one
+/// mark whatever it is and wherever it is written, so the copies of one step lay their sides in one order. Two
+/// sides that differ in such integers alone are then ordered by them.
+fn ordered(param: &Param) -> Key {
+    match offset_of(param) {
+        Some(_) => Key::str(OFFSET),
+        None => Key::Param(param.clone()),
     }
 }
 

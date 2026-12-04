@@ -98,7 +98,13 @@ cones, the edges between them and the seams `030_cut` offers do not depend on ho
 schedule's fork realizes that kernel over a state buffer (`serial_form`): the state a buffer the node owns and
 keeps every step of, a load of the state a load of that buffer one launch back (the seed at the first), and the
 `Carry` a store of its value at this step. The step's own algebra is untouched, so a contraction over the previous
-state is a contraction whose B slab is that buffer. The runner
+state is a contraction whose B slab is that buffer. A term is one step, so it holds no loop that carries a state: a
+recurrence inside the step of another is cut out ahead of the lift (`tile/lift/005_cut_inner_recurrence`), at the
+seam of its last state, as `030_cut` cuts any cone of a step that reads no state. One kernel stores its seed for
+every outer step, one carries its state with the outer step among the cells and stores the state each outer step's
+loop ends with, and the outer kernel reads that back. The cut is taken, not offered: one launch that runs both
+loops has no row yet. An inner recurrence that reads the outer state has no such cut, and the lift refuses it.
+The runner
 launches one kernel's steps to completion before the next kernel's first, so two pieces that read the state could
 not interleave step by step: `030_cut` cuts out of such a kernel only a cone that reads no state, which a kernel
 ahead of the loop computes for every step (below). Where the state lives
@@ -868,6 +874,15 @@ step's own bound — the mask the tracer itself spells a partial reduction with.
 (a triangular inverse's row substitutions, a Sinkhorn iteration) is stored for no one until the last: its store has
 the state's shape and no step axis, each step stores over the last one's, and the one reader reads the whole of it.
 Ordinary fusion then inlines one slice of those stores per replaced buffer into its reader.
+
+**A recurrence inside a step.** A step may hold a recurrence of its own: each chunk of a delta rule solves a
+triangular system row by row before it updates the state the chunks carry. The inner one rolls first, and a reading
+whose steps hold a kernel that carries a state, or an unrolled chain of another kind, waits for it. The outer steps
+are then spliced with that kernel inside them, and the one kernel written carries both states: the inner loop stands
+in the outer step, its state starts from its seed at every outer step, and a seed the step computes is a buffer the
+kernel stores ahead of the inner loop, once per outer step and with no step axis. The proof holds an integer that
+stays apart from one that moves even where one expression node spells both, and lays the sides of a commutative
+operation alike in every step before it pairs them.
 
 What the roll leaves unrolled, fusion splices whole, up to the splicer's construction bound. A kernel that carries a
 state is a fusion region of its own (`carries_state`): the splice inlines a store into its readers, and a state is

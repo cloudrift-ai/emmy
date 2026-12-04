@@ -46,7 +46,7 @@ fn unshared(body: &Body) -> Body {
         Expression::new(over.0.expr.clone())
     }
     body.map(&mut |stmt| {
-        let stmt = Statement::map_expressions(stmt, &mut |e| fresh(e));
+        let stmt = Statement::copy_expressions(stmt, &mut |e| fresh(e));
         Some(vec![match &*stmt {
             Statement::Loop(l) => Arc::new(Statement::Loop(Loop {
                 axis: Arc::new((*l.axis).clone()),
@@ -298,6 +298,81 @@ mod tests {
 
     fn normal(body: &Body) -> String {
         body_text(&normalize_body(body).unwrap()).unwrap()
+    }
+
+    /// `body` with every integer literal of one value one shared node, as the bodies Python builds hold them.
+    fn sharing(body: &Body) -> Body {
+        let mut held: HashMap<i64, Expression> = HashMap::new();
+        fn shared(e: &Expression, held: &mut HashMap<i64, Expression>) -> Expression {
+            if let Expr::Literal(lit) = &**e
+                && let Some(value) = lit.value.int()
+            {
+                return held.entry(value).or_insert_with(|| e.clone()).clone();
+            }
+            e.map_children(&mut |child| shared(child, held))
+        }
+        body.map(&mut |stmt| {
+            Some(vec![Statement::copy_expressions(stmt, &mut |e| {
+                shared(e, &mut held)
+            })])
+        })
+    }
+
+    #[test]
+    fn an_integer_that_stays_shares_no_place_with_one_that_moves() {
+        let row = |at: i64| {
+            step(&format!(
+                "for a0 in 0..4:\n  in0 = load x[{at}, a0]\n  in1 = load s[a0]\n  v0 = select:\n    in0 when a0 < 1\n    \
+                 in1 when true\n  out[a0] = v0"
+            ))
+        };
+        let copies = [sharing(&row(1)), sharing(&row(9))];
+        let proved = prove(&copies).unwrap();
+        assert_eq!(proved.moving(), [(1, 8)]);
+        assert_eq!(
+            normal(&proved.at(&By::Step(1), 2).unwrap()),
+            normal(&copies[1])
+        );
+    }
+
+    #[test]
+    fn an_integer_added_to_a_choice_between_coordinates_moves_as_any_other() {
+        // The first copy reads at no offset, so its choice stands alone; the later ones add their integer to it.
+        let chosen = |offset: i64| {
+            let added = if offset == 0 {
+                String::new()
+            } else {
+                format!(" + {offset}")
+            };
+            step(&format!(
+                "for a0 in 0..4:\n  for a1 in 0..4:\n    in0 = load x[(1 == a0 ? a1 : 0){added}]\n    out[a0, a1] = in0"
+            ))
+        };
+        let copies = [chosen(0), chosen(8), chosen(16)];
+        let proved = prove(&copies).unwrap();
+        assert_eq!((proved.steps, proved.moving()), (3, vec![(0, 8)]));
+        for (index, copy) in copies.iter().enumerate() {
+            assert_eq!(
+                normal(&proved.at(&By::Step(index as i64), 3).unwrap()),
+                normal(copy)
+            );
+        }
+    }
+
+    #[test]
+    fn two_factors_that_differ_in_the_loop_they_read_are_laid_alike_however_they_are_written() {
+        // Both reads lead with a literal coordinate, so the first thing that tells them apart is an integer taken
+        // apart; the loop each reads is what orders them, in every copy.
+        let product = |offset: i64, flipped: bool| {
+            let (first, second) = if flipped { ("a1", "a0") } else { ("a0", "a1") };
+            step(&format!(
+                "for a0 in 0..4:\n  for a1 in 0..4:\n    for a2 in 0..4:\n      in0 = load x[0, {first} + {offset}, a2]\n      \
+                 in1 = load x[0, {second} + {offset}, a2]\n      v0 = in0 * in1\n      acc0 <- add(acc0, v0) over a2\n    \
+                 out[a0, a1] = acc0"
+            ))
+        };
+        let proved = prove(&[product(8, false), product(16, true), product(24, false)]).unwrap();
+        assert_eq!((proved.steps, &proved.stopped), (3, &None));
     }
 
     #[test]
