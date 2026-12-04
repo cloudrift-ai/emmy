@@ -37,9 +37,8 @@ ptxas coalesces scalar ``ld.shared`` runs once alignment is known, so for
 shared memory the two source forms compile alike. Global f16 loads are
 different: ptxas cannot prove their alignment and keeps them 2 bytes wide,
 so an unrolled pointwise kernel reads a quarter of its bandwidth per
-instruction until this pass widens them. ``VECTORIZE_LOADS`` is still not a
-search dimension — only ``True`` is enumerated. ``EMMY_VECTORIZE_LOADS=0`` is
-a manual override.
+instruction until this pass widens them. The pass stops where it widens nothing: a widened load is no scalar run
+any more, so it reaches its fixpoint in one application.
 """
 
 from __future__ import annotations
@@ -50,22 +49,13 @@ from emmy.compiler.graph import Node
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.pipeline import Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._vector import vectorize_loads
-from emmy.compiler.pipeline.search.space import VECTORIZE_LOADS
 
 PATTERN = [Pattern("root", KernelOp)]
 
 
 def rewrite(root: Node) -> KernelOp | None:
     top: KernelOp = root.op
-    # Idempotence: the policy is recorded as the VECTORIZE_LOADS knob, so a
-    # re-scan of the rebound op skips here.
-    if VECTORIZE_LOADS.name in top.knobs:
-        raise RuleSkipped("VECTORIZE_LOADS already decided (idempotence via knob)")
-    # Only ``True`` is enumerated, so the autotuner never forks on this knob;
-    # ``EMMY_VECTORIZE_LOADS=0`` still pins ``False``.
-    if not VECTORIZE_LOADS.narrow((True,))[0]:
-        return replace(top, body=top.body, knobs={**top.knobs, VECTORIZE_LOADS.name: False})
-    # Stamp the policy (True) even when no run is foldable — the realized config
-    # records that vectorization was enabled, keeping a uniform knob set.
     new_body = vectorize_loads(top, top.body)
-    return replace(top, body=new_body, knobs={**top.knobs, VECTORIZE_LOADS.name: True})
+    if new_body == top.body:
+        raise RuleSkipped("no run of loads to widen")
+    return replace(top, body=new_body)

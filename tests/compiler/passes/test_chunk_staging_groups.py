@@ -24,7 +24,7 @@ def _chunk_loop(stage: str) -> str:
         "REDUCE@map.1/twist": "",
         "REDUCE@map.1/twist.1/inner": "",
         "TILE@map.1/twist": "mma_m16n8k16_f16_f32/f1x8/k4",
-        "TILE@map.1/twist.1/inner": "mma_m16n8k16_f16_f32/f1x8/k4",
+        "TILE@map.1/twist.1/inner": "mma_m16n8k16_f16_f32/f1x8",
         "STAGE@map.1/twist": stage,
         "STAGE@map.1/twist.1/inner": "",
         "WORK": "w2x1",

@@ -4,7 +4,7 @@
 :mod:`~emmy.compiler.pipeline.knob` owns the ``Knob`` *descriptor* (the dataclass), the registry,
 and the env plumbing; :mod:`~emmy.compiler.pipeline.search.features` owns the featurizers; this
 module owns the concrete declarations. A rule that decides a knob imports it from here
-(``from emmy.compiler.pipeline.search.space import VECTORIZE_LOADS``) rather than declaring its
+(``from emmy.compiler.pipeline.search.space import UNROLL``) rather than declaring its
 own. Registration is construction (``Knob.__post_init__``), and ``knob.registry()`` imports this
 module before answering — so the registry is complete in any process that can ask, however little
 of the pipeline it loaded. When adding a knob, declare it here and import it into the owning rule.
@@ -17,11 +17,10 @@ The main groups:
 
 - **Schedule codec knobs** (``WORK`` / ``REDUCE`` / ``TILE`` / ``STAGE`` / ``RASTER``) — the tile-lowering schedule
   fork points serialized by ``ClassicScheduleCodec``. The typed schedule is materialized in
-  ``lowering/kernel/010_materialize``; its encoded row rides on ``TileOp.knobs`` so the online
+  ``lowering/materialize/010_materialize``; its encoded row rides on ``TileOp.knobs`` so the online
   prior can featurize and tune the decision. ``off=""`` is the explicit direct leaf value.
-- **Kernel-lowering policy knobs** (``VECTORIZE_LOADS`` / ``INTERLEAVE_LOADS``) — boolean codegen
-  policies recorded on the kernel op (idempotence + env override), on by default and not search
-  dimensions (``hints=(True,)``).
+
+A kernel-lowering peephole that always runs declares no knob: it stops where it changes nothing.
 """
 
 from __future__ import annotations
@@ -55,7 +54,7 @@ REDUCE = Knob(
     KnobType.STR,
     help="Reduce-axis partition codec, site-local (g<n>[a|k[<p>]] cta / coop[-t] / r<n> reg; empty=serial; "
     "the coop WIDTH lives in WORK). "
-    "Decided in the tile schedule, materialized in lowering/kernel/010_materialize.",
+    "Decided in the tile schedule, materialized in lowering/materialize/010_materialize.",
     off="",
 )
 
@@ -71,7 +70,7 @@ TILE = Knob(
     KnobType.STR,
     help="Output-fragment codec, site-local — scalar tile (f<fn>[x<fm>]) OR warp mma tile "
     "(<atom>/f<FM>x<FN>[/k<bk>]); empty=per-cell, the worker widths live in WORK. "
-    "Decided in the tile schedule, materialized in lowering/kernel/010_materialize.",
+    "Decided in the tile schedule, materialized in lowering/materialize/010_materialize.",
     off="",
 )
 
@@ -85,7 +84,7 @@ STAGE = Knob(
     KnobType.STR,
     help="Intermediate-storage codec (d1/reg; d<depth>/smem|smem-async|smem-tma[/p<reg_depth>]; "
     "empty=no intermediate). "
-    "Decided in the tile schedule, materialized in lowering/kernel/010_materialize.",
+    "Decided in the tile schedule, materialized in lowering/materialize/010_materialize.",
     off="",
 )
 
@@ -152,52 +151,6 @@ RASTER = Knob(
     off="",
 )
 
-
-# --- Kernel-lowering policy knobs -------------------------------------------
-#
-# Boolean codegen policies recorded on the kernel op — on by default, not search dimensions
-# (``hints=(True,)``); a rule records its knob for idempotence and honors the ``EMMY_<NAME>``
-# env override. Consumed by ``lowering/kernel/050_vectorize_loads`` / ``095_interleave_loads``.
-
-VECTORIZE_LOADS = Knob(
-    "VECTORIZE_LOADS",
-    KnobType.BOOL,
-    hints=(True,),  # on by default; not a search dimension — manual override only via the env var
-    help="Fold runs of consecutive scalar Loads into one wide vector Load (float4 / __half2).",
-    off=False,
-)
-
-INTERLEAVE_LOADS = Knob(
-    "INTERLEAVE_LOADS",
-    KnobType.BOOL,
-    hints=(True,),  # on by default; not a search dimension — manual override only via the env var
-    help="Sink each Load to just before its first SSA-consumer in flat compute blocks.",
-    off=False,
-)
-
-VECTORIZE_STORES = Knob(
-    "VECTORIZE_STORES",
-    KnobType.BOOL,
-    hints=(True,),  # on by default; not a search dimension — manual override only via the env var
-    help="Fold runs of consecutive scalar Writes into one wide vector Write (float4 / __half2).",
-    off=False,
-)
-
-GUARD_REDUCTIONS = Knob(
-    "GUARD_REDUCTIONS",
-    KnobType.BOOL,
-    hints=(True,),
-    help="Skip scalar reductions whose results are discarded by coordinate selects.",
-    off=False,
-)
-
-PAIR_LDMATRIX = Knob(
-    "PAIR_LDMATRIX",
-    KnobType.BOOL,
-    hints=(True,),  # on by default; not a search dimension — manual override only via the env var
-    help="Pair adjacent staged fragment loads into one wide shared-memory instruction.",
-    off=False,
-)
 
 #: The unroll budget — the max static loop trip count a lowering site flags for unrolling
 #: (``lowering/kernel/117_unroll_loops`` then writes the flagged loops out). Pin-only (``off`` defaults to
@@ -441,10 +394,3 @@ def regime_pins(pins: dict | None = None) -> dict[str, bool]:
         return {knob.name: regime_pin(knob) for knob in REGIME_KNOBS}
     others = {knob.name: bool(pins.get(knob.name, knob.hints[0])) for knob in REGIME_KNOBS if knob not in PRECISION_KNOBS}
     return {**precision_pins(pins), **others}
-
-
-#: Retired: the pass that read it (a re-roller of statement runs into ``#pragma unroll`` loops, for listings) is gone
-#: and nothing stamps or reads it. The name stays registered because the rows stored while that pass ran (the
-#: goldens, the candidate files, tune DBs) carry ``LOOPIFY: 0``, and a row key no knob declares is a number to the priors'
-#: featurizer. It goes with a rewrite of those rows.
-LOOPIFY = Knob("LOOPIFY", KnobType.INT, hints=(0,), help="Retired; stored rows carry its 0.", off=0, unfeatured=True)

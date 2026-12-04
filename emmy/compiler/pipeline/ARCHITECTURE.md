@@ -171,7 +171,7 @@ Everything in this table recurs on nearly every page below. The rest of the docu
 | `fork.py` | The `Fork` interface, `DeferredFork` (a leaf whose rewrite is built on expansion) and the lazy schedule tree (`_ScheduleTree` / `_ScheduleFork`) that `schedule.py` builds; `iter_leaves` / `leaf_for`, the walks `ForkPoint` wraps. |
 | `schedule.py` | The generic adapter from a semantic `ScheduleContext` and codec to lazy schedule Forks, including pool sampling. |
 | `knob.py` | The `Knob` descriptor system and the `EMMY_<KNOB>` env namespace (borrowing `config.knob_var` / `config.knob_raw`; `tuning_knob_items` is the tuning-knob view of a row). Holds NO concrete knob declarations. |
-| `search/space.py` | **The single home of concrete `Knob` declarations.** It declares schedule codec knobs and kernel-lowering policy knobs; the classic typed move catalogs live with the classic model under `ir/schedule`. Registration is construction (`Knob.__post_init__`), and `knob.registry()` imports `space.py` before answering. |
+| `search/space.py` | **The single home of concrete `Knob` declarations.** It declares the structural, schedule codec, pin-only and precision knobs; the classic typed move catalogs live with the classic model under `ir/schedule`. Registration is construction (`Knob.__post_init__`), and `knob.registry()` imports `space.py` before answering. |
 | `search/features.py` | The featurizers (`Featurizer`, the one feature row every prior reads; `stamps`, a kernel's `S_*` features computed from its body; `knob_features`, `tile_signature`, the `D_*` / `MMA_*` encodings) — kept beside `space.py` so the whole space (dimensions × values × encoding) is analyzable in one package. |
 | `search/db.py` | `SearchDB`, the persistent SQLite store (Part 6). |
 | `search/policy/greedy.py` | `greedy_decide` — the fork resolver `compile` / `run` / `serve` use: Part 3's hierarchy, one pick per fork. |
@@ -795,8 +795,8 @@ retirement is logged at WARNING with the rejection reason.
 predicted latency, which can rank a tile that fails `validate(ctx)` (smem / thread budget) first, and greedy
 benches nothing, so it cannot find out by trying. So when a deterministic compile leaves a node un-lowered, the
 strategy blocklists the `tile_identity` of the pick the resolve made at that node — read off the trace, never off
-the terminal node's own knob row, which a kernel-stage pass can stamp with a policy knob no schedule
-leaf spells — and re-resolves: `greedy_decide(blocked=…)` drops the matching leaf and picks the next-best. This is
+the terminal node's own knob row, which a later pass may stamp with a knob no schedule leaf spells — and
+re-resolves: `greedy_decide(blocked=…)` drops the matching leaf and picks the next-best. This is
 bounded by `_MAX_GREEDY_RETRIES`.
 When the retry budget runs out, or the retries have nothing left to block, with the node still un-lowered (a prior
 can rank many over-budget tiles above the first in-budget one), the strategy takes one last **emission-order resolve**
@@ -1223,7 +1223,12 @@ neither the stored ones nor read and write as they do (a chain of single cuts pe
 in another order) is re-spelled the same way — and is otherwise dropped with its pieces' rows, as is a decision the
 fresh parent takes with another arm or that mints another number of pieces; a row whose kernel was re-keyed keeps its
 schedule and loses its measurement — a proposal,
-no evidence until a record run on the card measures it again. A whole-target latency is
+no evidence until a record run on the card measures it again. A row's schedule is spelled as the offer spells the
+kernel it builds (`ClassicScheduleCodec.canonical`: a value the kernel builder does not read takes the one the offer
+keeps), and a key no registered knob declares is dropped; both keep the measurement, since the kernel is the one
+measured. Rows on one measurement key — kernel, regime, sizes and schedule — are measurements of one kernel, whether
+a re-spelling put them there or the file already held them, and the one a DB import leaves standing stays (the row
+written last, a proposal never over a measurement). A whole-target latency is
 cleared exactly when a kernel of the set it names is re-keyed or dropped, whichever row carries it; one written before
 latencies named their set is filled once, with every kernel the file's decisions reach from its row's target, and
 `GoldenFile.dump` refuses a latency naming no kernel, so no file keeps that shape. Unchanged isolated kernel
@@ -1608,7 +1613,7 @@ under those would hand every re-tune consumer the wrong kernel to rebuild. So th
 contractions and the LayerNorm statistic reduce now deploy off the prior; adding a LayerNorm-cone kind is what would
 let them be recorded.
 
-**`STAGE`** (STR codec, the tile schedule → `lowering/kernel/010_materialize`) — the operand-staging codec
+**`STAGE`** (STR codec, the tile schedule → `lowering/materialize/010_materialize`) — the operand-staging codec
 `d<depth>/smem|smem-async|smem-tma[/p<reg_depth>]` on the typed `Stage` schedule struct (composes with both
 fragments of the `TILE` knob): `d<depth>` the gmem→smem ring depth, `sync`/`cp.async`/TMA transport, `p<reg_depth>` the
 smem→register double-buffer (on a `wgmma` drain, which loads no fragments, the MMA groups left in flight).
@@ -1624,7 +1629,7 @@ carrying fold (bare when it is the row's only `STAGE` site), with three values:
 - empty — the state lives in global memory and each step is one ordered launch.
 - `d1/smem` — the state lives in two shared buffers, each row padded by one column, and the steps run inside one
   launch. The schedule offers it only when the state reads prove CTA ownership, both buffers fit the card's shared
-  memory, and the row runs a one-dimensional cooperative thread tile. `lowering/kernel/035_shared_carry` realizes it,
+  memory, and the row runs a one-dimensional cooperative thread tile. `lowering/materialize/035_shared_carry` realizes it,
   and rejects the row where the lowered kernel cannot hold the layout. A store that does not read the step — the
   state a rolled scan ends with — is written once under either storage. Shared storage is not a rule: with few
   independent batches and a large per-step grid it serializes the card (2 CTAs doing every row: 163 ms against
@@ -1649,13 +1654,14 @@ legal on a warp `TILE` over a resolved **TMA** `STAGE` within the thread budget 
 all, rather than silently degrading to uniform. Empty = uniform SIMT. Materialized as the staged K-loop's
 producer/compute band split (`_stage._producer_band_kloop`).
 
-**`RASTER`** (STR codec, the tile schedule → `lowering/kernel/010_materialize`) — the CTA launch-order
+**`RASTER`** (STR codec, the tile schedule → `lowering/materialize/010_materialize`) — the CTA launch-order
 codec (bare/root-global; the fifth schedule-fork level): `gm<G>` iterates `G` M block-tiles fastest per
 launch stripe so consecutive CTAs share the streamed B slab (L2 reuse — the flat order streams B from DRAM once per
 M-row: `A + C + B×2` measured on the 4090's `mlp_gate_up`, 503.6 vs cuBLAS's 365.8 MB); `gn<G>` is the transpose
 (A streamed); empty = the flat N-fastest row-major order. Changes
 no per-CTA work, layout, or schedule — only the block-id decode (`ir/kernel` `Tile`'s render, `Tile.raster_axes` the
-`grid_tile` eligibility). The fixed 2-D contraction domain is `('', 'gm8', 'gn4', 'gn8')`; the schedule restriction
+`grid_tile` eligibility), and only where the tiled grid spans the grouped side in more than one block: with one block
+there the decode renders the flat order. The fixed 2-D contraction domain is `('', 'gm8', 'gn4', 'gn8')`; the schedule restriction
 keeps `gn4` and `gn8` out unless an exact `RASTER` parameter selects one. Wall-time effect is small and shape-dependent
 (±2–4% measured), so golden evidence arbitrates per shape.
 
@@ -1711,10 +1717,9 @@ never migrated. `tuning_knob_items` renders keys as stored and all decode paths 
 
 - `BINMASK` parsing accepts a binary string (`"101"` = bits 0 and 2), the keywords `"all"` / `"none"`, or a decimal /
   `0x`-hex int clamped to the candidate width.
-- `tuning_knob_items` leaves `BOOL` knobs out of the tuning-knob view — they are treated as markers saying that a
-  pass ran.
-- `HOIST_COMPUTE` and `PAD_SMEM` are BOOL autotune forks emitted in a fixed order, with the greedy default first
-  (inline-fuse and pad-on respectively); both honor their `EMMY_*` pin.
+- `tuning_knob_items` leaves `BOOL` knobs out of the tuning-knob view: a `BOOL` a row carries is a decision of its
+  regime (`FAST_EXP`, …), not a schedule choice. No pass stamps a marker knob; a kernel-lowering peephole that always
+  runs stops where it changes nothing.
 - The alignment padding for a masked-K MMA block is **not** a fork. It is written onto the `Source` at staging as an
   intrinsic property, because it is almost always a win, and a greedy compile deploys it without needing a measurement.
 

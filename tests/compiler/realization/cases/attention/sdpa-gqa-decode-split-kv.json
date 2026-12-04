@@ -124,7 +124,7 @@
   {"name":"k_sdpa_e02804.335a7769bd8d",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"TILE@twist":"mma_m16n8k16_f16_f32/f1x16/k4","TILE@twist.1/inner":"mma_m16n8k16_f16_f32/f1x8/k4","REDUCE@twist":"","REDUCE@twist.1/inner":"","STAGE@twist":"d2/smem-tma","STAGE@twist.1/inner":"","WORK":"w4x1","RASTER":""}},
+   "knobs":{"TILE@twist":"mma_m16n8k16_f16_f32/f1x16/k4","TILE@twist.1/inner":"mma_m16n8k16_f16_f32/f1x8","REDUCE@twist":"","REDUCE@twist.1/inner":"","STAGE@twist":"d2/smem-tma","STAGE@twist.1/inner":"","WORK":"w4x1","RASTER":""}},
   {"name":"k_sdpa_e02804.e9ae8e5f2fed",
    "kernel":2,
    "pins":{"FAST_MATH":false},

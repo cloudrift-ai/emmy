@@ -38,6 +38,7 @@ PASS_SHORTHAND = {
     "tile/lift": "t",
     "tile/cut": "p",
     "tile/schedule": "h",
+    "lowering/materialize": "m",
     "lowering/kernel": "k",
     "lowering/cuda": "c",
 }

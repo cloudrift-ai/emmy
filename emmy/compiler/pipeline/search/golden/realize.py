@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Iterator
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from multiprocessing import get_context
 from pathlib import Path
@@ -117,9 +116,10 @@ def realize(paths: Iterable[Path], *, jobs: int | None = None, drop: bool = Fals
     logger.info("Realizing %d rows of %d file(s), %d at a time ...", len(tasks), len(files), jobs)
     if jobs == 1 or not tasks:
         return list(_collect(files, map(_realize_task, tasks), drop))
-    context = get_context("spawn")
-    with ProcessPoolExecutor(min(jobs, len(tasks)), mp_context=context, initializer=config.set_workers, initargs=(1,)) as workers:
-        return list(_collect(files, workers.map(_realize_task, tasks, chunksize=4), drop))
+    # A worker's caches grow with every kernel it lowers (93 GB after a few hundred rows of a candidate file), so each
+    # takes a bounded share of the rows and is replaced; a process pool's executor deadlocks replacing its workers.
+    with get_context("spawn").Pool(min(jobs, len(tasks)), initializer=config.set_workers, initargs=(1,), maxtasksperchild=16) as workers:
+        return list(_collect(files, workers.imap(_realize_task, tasks, chunksize=4), drop))
 
 
 def _collect(files: list[tuple[Realization, GoldenFile, list[int]]], reasons: Iterator[str | None], drop: bool) -> Iterator[Realization]:

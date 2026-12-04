@@ -72,7 +72,6 @@ from emmy.compiler.pipeline.passes.lowering.kernel._atom import (
 )
 from emmy.compiler.pipeline.passes.lowering.kernel._stage import sync_row_fill
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
-from emmy.compiler.pipeline.search.space import GUARD_REDUCTIONS
 
 _guard_reductions = import_module("emmy.compiler.pipeline.passes.lowering.kernel.090_guard_reductions")
 
@@ -956,11 +955,8 @@ def _tile_reduce_axis_transposed(
     assert not (stage is not None and stage.smem), "transposed coop cannot ride shared-row staging"
     *hoisted, rloop = op.lower(axes=ctx.sched.tile.axes)
     out_ax = _coalescing_axis(rloop, grid, ctx.inputs)
-    candidate = rloop
-    if GUARD_REDUCTIONS.narrow((True,))[0]:
-        guarded = _guard_reductions._guard(Body((*hoisted, rloop, *tail)), frozenset(ax.name for ax in (*grid, *ctx.serial)))
-        candidate = guarded[len(hoisted)]
-    stops = candidate.walk()[1]
+    guarded = _guard_reductions._guard(Body((*hoisted, rloop, *tail)), frozenset(ax.name for ax in (*grid, *ctx.serial)))
+    stops = guarded[len(hoisted)].walk()[1]
     predicate = stops.cond if isinstance(stops, TernaryExpression) else None
 
     def uniform_parts(expression):

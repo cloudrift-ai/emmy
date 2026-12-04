@@ -159,6 +159,9 @@ class Pass:
       or ``""`` for empty / nameless pass slots (early-exit stubs).
     * ``rules`` — the rules in this pass, in load order.
     * ``index`` — 0-based position in the pipeline.
+    * ``splices`` — ``False`` for a pass whose rules rewrite ops in place: a splice restarts a pass's
+      scan, so with none each rule visits each node once, in order. The pass package's ``SPLICES``
+      declares it, and a splice there raises.
 
     Stamps each rule's ``pass_`` backref on construction so a ``Match``
     that carries a ``Rule`` can resolve pass metadata without holding a
@@ -174,6 +177,7 @@ class Pass:
     # planner's ``_enumeration`` set count too). :meth:`Cursor.advance` stamps
     # any of these with a defined ``off`` onto the variant at the pass boundary.
     declared_knobs: tuple[Knob, ...] = ()
+    splices: bool = True
 
     def __post_init__(self) -> None:
         for r in self.rules:
@@ -225,7 +229,8 @@ class Pass:
             for v in vars(module).values():
                 if isinstance(v, Knob):
                     declared.setdefault(v.name, v)
-        return cls(name=name, rules=rules, index=index, declared_knobs=tuple(declared.values()))
+        package = importlib.import_module("emmy.compiler.pipeline.passes." + name.replace("/", "."))
+        return cls(name=name, rules=rules, index=index, declared_knobs=tuple(declared.values()), splices=getattr(package, "SPLICES", True))
 
 
 @dataclass

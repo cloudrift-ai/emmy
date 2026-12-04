@@ -6,7 +6,7 @@ here too, so the context composes without owning legality."""
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from typing import TYPE_CHECKING
 
@@ -17,6 +17,7 @@ from emmy.compiler.ir.address import gmem_axis_step, split_addressable
 from emmy.compiler.ir.atom import ATOM_REGISTRY, AtomKind, atoms_for, wide_accumulate
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule.catalog import (
+    STAGE_DEPTHS,
     WARP_LANES,
     coop_reduce_moves,
     scalar_tile_moves,
@@ -127,6 +128,14 @@ def _swept_root_refusal(tile: TileOp, node) -> str | None:
     if not swept:
         return None
     return f"its output sweep {sorted(swept)[0]!r} stays a serial loop the grid does not bind, so no tile cell owns that coordinate"
+
+
+def _nested_refusal(tile: TileOp, site: NodeId) -> str | None:
+    """Why no tile at this contraction site is realized, whatever its plan: it lies below a reduce that does not fold
+    it (:attr:`TileOp.nested_tiles`), which evaluates it once per step of its own loop — or ``None``."""
+    if any(not folded for (_, nested), folded in tile.nested_tiles.items() if nested == site):
+        return "a contraction tile below a reduce that does not fold it, whose lowering would drop it"
+    return None
 
 
 def _contraction_reductions(tile: TileOp, node, facts: ContractionFacts, target) -> tuple[Reduce, ...]:
@@ -906,13 +915,11 @@ def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, pairs, 
         if picks[root].reduce.coop_transposed:
             return "a partitioned chain member under a transposed band, which binds its fold alone"
     for (root, nested), folded in nests.items():
-        if site not in (root, nested):
-            continue
+        if not folded or site not in (root, nested):
+            continue  # an unfolded site takes no tile at all (:func:`_nested_refusal`)
         picks = {**relation.nodes, site: node}
         if nested not in picks or not picks[nested].tile.is_tiled:
             continue
-        if not folded:
-            return "a contraction tile below a kernel root that does not fold it, whose lowering would drop it"
         if root in picks and not picks[root].tile.is_warp:
             return "a score tile under a root that is not tensor-core tiled, whose lowering would drop it"
     work = relation.work
@@ -958,6 +965,8 @@ def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, pairs, 
                 return f"the score's N tile ({keys[1]} warp columns, {keys[2]} wide) is not the carrier's chunk ({need[3]} wide)"
             if rows[3] != need[4]:  # the same register rows the carrier holds
                 return f"the score holds {rows[3]} register rows where the carrier holds {need[4]}"
+            if (spelled := chunk_score_tile(offer[6])) != offer[6]:
+                return f"the chunk tier builds this score as {spelled.spell()}"
             compatible = True
         elif offer[0] == "free":
             compatible = need[0] != "step"
@@ -994,7 +1003,7 @@ def _fragment_agreements(
             # whichever side carries ITS key, and the term's canonical orientation decides which
             # that is (a score whose A edge is the key tiles the key as M).
             sides = tuple((side.axis.name, side.units, side.tile, side.reg) for side in (placed.m, placed.n))
-            offer = ("warp", plan.atom.shape, _seam_layout(plan.atom), placed.n.units, placed.n.tile, sides)
+            offer = ("warp", plan.atom.shape, _seam_layout(plan.atom), placed.n.units, placed.n.tile, sides, plan)
         else:
             offer = ("scalar",)
         out.append(_FragmentAgreement("offer", node_id_spelling(site), offer))
@@ -1014,6 +1023,40 @@ def _fragment_agreements(
             need = ("free",)
         out.append(_FragmentAgreement("need", node_id_spelling(facts.need), need))
     return tuple(out)
+
+
+def chunk_score_tile(score: Tile) -> Tile:
+    """The one spelling of a chunked carrier's warp-tiled score whose tile spells ``score``. The chunk tier runs the score
+    at an f32 accumulator (:func:`wide_accumulate`), on the carrier's cell unless either side is a warp-group one, whose
+    instruction it reads off the score; and its chunk covers the score's whole contraction in one pass, so an
+    ``mma.sync`` score's own K chunk is read nowhere (a warp-group score's is fixed by its descriptor). The spelling is
+    therefore the score's own cell at f32 with no K chunk: an accumulator or a K chunk spelled otherwise builds the
+    same kernel."""
+    return replace(score, atom=wide_accumulate(score.atom), bk=score.bk if score.atom.is_wgmma else 1)
+
+
+def shallowest_stage(stage: Stage, resolved: ResolvedStage, k_axis, chunked: bool, resolve) -> Stage:
+    """The shallowest ring of ``stage``'s transport the kernel builder builds as it builds ``stage``, resolved as
+    ``resolved`` (``resolve`` resolves another depth at the same site). The staged K loop keeps ``min(depth, chunks)``
+    slots of a static stream, one where the stream has fewer than two chunks, so a deeper ring is read nowhere —
+    unless it changes the slab the resolver sizes (the scalar tier honors a depth by narrowing its chunk), or, on the
+    chunk tier, whether the ring is a single slot, which decides how its operands group."""
+    if stage.is_direct or not k_axis.extent.is_static or k_axis.extent.as_static() // resolved.bk_elems >= stage.depth:
+        return stage  # a shallower ring over the same slab keeps fewer slots
+
+    def built(depth: int, bk_elems: int) -> tuple:
+        chunks = k_axis.extent.as_static() // bk_elems
+        return min(depth, chunks) if chunks >= 2 else 1, bk_elems, chunked and depth == 1
+
+    key = built(stage.depth, resolved.bk_elems)
+    for depth in STAGE_DEPTHS:
+        if depth >= stage.depth:
+            break
+        candidate = replace(stage, depth=depth)
+        found = resolve(candidate)
+        if found is not None and found.choice == candidate and built(depth, found.bk_elems) == key:
+            return candidate
+    return stage
 
 
 def _seam_layout(atom) -> str:

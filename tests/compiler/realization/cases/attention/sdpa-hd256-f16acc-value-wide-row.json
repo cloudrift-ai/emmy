@@ -55,5 +55,5 @@
   {"name":"k_sdpa_f386fe",
    "kernel":0,
    "pins":{"FAST_MATH":true},
-   "knobs":{"TILE@map.1/twist":"mma_m16n8k16_f16_f16/f1x32/k2","TILE@map.1/twist.1/inner":"mma_m16n8k16_f16_f32/f1x4/k4","REDUCE@map.1/twist":"","REDUCE@map.1/twist.1/inner":"","STAGE@map.1/twist":"d2/smem-tma","STAGE@map.1/twist.1/inner":"","WORK":"w4x1","RASTER":""}}
+   "knobs":{"TILE@map.1/twist":"mma_m16n8k16_f16_f16/f1x32/k2","TILE@map.1/twist.1/inner":"mma_m16n8k16_f16_f32/f1x4","REDUCE@map.1/twist":"","REDUCE@map.1/twist.1/inner":"","STAGE@map.1/twist":"d2/smem-tma","STAGE@map.1/twist.1/inner":"","WORK":"w4x1","RASTER":""}}
  ]}

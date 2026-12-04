@@ -70,7 +70,7 @@ def test_ilp_merge_keeps_the_streaming_accumulator_dtype(op, dtype, masked):
     loop = parse_body("\n".join(["for k in 0..2:", *(f"    {line}" for line in step)]))
     body = Body((*loop, *combine_tail(fold, reg=2, coop=1, lane=None)))
     kernel = KernelOp(body=body, inputs={"x": Tensor("x", (4,), F16)})
-    stamped = import_module("emmy.compiler.pipeline.passes.lowering.kernel.030_stamp_types").rewrite(
+    stamped = import_module("emmy.compiler.pipeline.passes.lowering.materialize.030_stamp_types").rewrite(
         Node(id="out", op=kernel, inputs=["x"], outputs=())
     )
     accumulators = [stmt for stmt in stamped.body.iter() if isinstance(stmt, Accum)]
@@ -90,7 +90,7 @@ def test_an_integer_state_combines_across_threads_at_its_own_dtype():
     loop = parse_body("for k in 0..256:\n    a = load x[k]\n    acc <- maximum(acc, a)")
     body = Body((*loop, *combine_tail(fold, reg=1, coop=256, lane=Axis("t", 256))))
     kernel = KernelOp(body=body, inputs={"x": Tensor("x", (256,), I64)})
-    stamped = import_module("emmy.compiler.pipeline.passes.lowering.kernel.030_stamp_types").rewrite(
+    stamped = import_module("emmy.compiler.pipeline.passes.lowering.materialize.030_stamp_types").rewrite(
         Node(id="out", op=kernel, inputs=["x"], outputs=())
     )
     combines = [stmt for stmt in stamped.body.iter() if isinstance(stmt, (WarpShuffle, TreeHalve, Smem))]

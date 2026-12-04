@@ -7,8 +7,7 @@ The two widenings run again on the unrolled body
 several trips at a time states its step, so an axis it steps four at a time is a multiple of four; a copy of the
 remainder, at an offset the launch decides, proves nothing and stays scalar.
 
-It widens what the vector passes widened before it, under the same decisions: nothing when ``VECTORIZE_LOADS`` /
-``VECTORIZE_STORES`` was pinned off. What is already a vector stays one, so a second run changes nothing.
+What is already a vector stays one, so a second run changes nothing.
 """
 
 from __future__ import annotations
@@ -19,18 +18,13 @@ from emmy.compiler.graph import Node
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.pipeline import Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._vector import vectorize_loads, vectorize_stores
-from emmy.compiler.pipeline.search.space import VECTORIZE_LOADS, VECTORIZE_STORES
 
 PATTERN = [Pattern("root", KernelOp)]
 
 
 def rewrite(root: Node) -> KernelOp:
     op: KernelOp = root.op
-    body = op.body
-    if op.knobs.get(VECTORIZE_LOADS.name):
-        body = vectorize_loads(op, body)
-    if op.knobs.get(VECTORIZE_STORES.name):
-        body = vectorize_stores(op, body)
+    body = vectorize_stores(op, vectorize_loads(op, op.body))
     if body == op.body:
         raise RuleSkipped("no run of copies to widen")
-    return replace(op, body=body, knobs=dict(op.knobs))
+    return replace(op, body=body)

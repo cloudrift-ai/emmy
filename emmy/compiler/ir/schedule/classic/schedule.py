@@ -201,13 +201,19 @@ def packed_works(work: Work | None) -> frozenset[Work]:
     return frozenset({Work(kind="thread", units=(work.units[0], PACKED_CTA_THREADS // work.units[0]))})
 
 
-def output_sweep_works(tile_op, claimed_work: Work | None) -> frozenset[Work]:
-    """The ``WORK`` values that may stripe every output sweep of a kernel whose nodes stay serial.
+def output_sweep_works(tile_op, nodes=()) -> frozenset[Work]:
+    """The ``WORK`` values that may stripe every output sweep of a kernel whose node choices ``nodes`` stay serial.
 
-    Each output must own a sweep, because a scalar sibling would be repeated by every lane. A tiled
-    or cooperative node choice that already claims an inventory must agree through the ordinary
-    compatibility relation instead.
+    Each output must own a sweep, because a scalar sibling would be repeated by every lane. The binder
+    distributes a sweep only on its untiled, unpartitioned arm: a reduce it builds around (:func:`binds_root`)
+    takes another, so a tiled or cooperative choice's inventory must agree through the ordinary compatibility
+    relation instead, and a register fold, which claims none, leaves a sweep width beside it unread. A map's
+    register strip is applied after that arm and keeps it.
     """
-    if claimed_work is not None or not tile_op.output_specs or not all(spec.sweep for spec in tile_op.output_specs):
+    if (
+        any(isinstance(choice, ReductionSchedule) and binds_root(choice) for choice in nodes)
+        or not tile_op.output_specs
+        or not all(spec.sweep for spec in tile_op.output_specs)
+    ):
         return frozenset()
     return frozenset(Work(kind="thread", units=(move.coop, 1)) for move in coop_reduce_moves() if move.coop > 1)

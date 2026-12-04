@@ -221,7 +221,7 @@ def test_the_factors_are_the_two_exponentials_bits_on_the_device(pins) -> None:
     factors = Tensor("F", (2, n), F32)
     graph.add_node(KernelOp(body=body, inputs=io, outputs={"F": factors}), list(io), factors, node_id="F")
     graph.inputs, graph.outputs = list(io), ["F"]
-    _both(graph, pins, [{"G": g, "GO": g_o}], passes=["lowering/kernel", FINAL_LOWERING_PASS])
+    _both(graph, pins, [{"G": g, "GO": g_o}], passes=["lowering/materialize", "lowering/kernel", FINAL_LOWERING_PASS])
 
 
 def _partition_merge(count: int) -> Graph:
@@ -263,7 +263,7 @@ def test_a_partition_merge_keeps_every_bit(fast_math, reduce, work) -> None:
         states = np.abs(rng.normal(size=(3, count, 8))).astype(np.float32) + 0.5
         states[0] = rng.choice(_PIVOTS, size=(count, 8))
         feeds.append({"x": states})
-    pins = {"WORK": work, "REDUCE": reduce, "RASTER": "", "PLACE": "fuse", "LOOPIFY": "0", "FAST_MATH": fast_math, "FAST_EXP": False}
+    pins = {"WORK": work, "REDUCE": reduce, "RASTER": "", "PLACE": "fuse", "FAST_MATH": fast_math, "FAST_EXP": False}
     _both(_partition_merge(count), pins, feeds)
 
 

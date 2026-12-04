@@ -24,7 +24,9 @@ program's kernel set is current. A row's whole-target latency names the kernel s
 when one of those kernels is re-keyed or dropped. A row's scoped schedule keys address sites as a seam does (a path
 from the root, by operand position), and move with it: a key the kernel's fresh tile no longer offers is re-spelled to
 the one offered key of its family and kind one segment away (:func:`_respelled_keys`), and a key that rule cannot map
-to exactly one site is dropped from its row and named, never guessed.
+to exactly one site is dropped from its row and named, never guessed. A row's classic schedule is spelled as the offer
+spells the kernel it builds (:meth:`ClassicScheduleCodec.canonical`) and a key no knob declares is dropped, the
+measurement kept; of the rows on one measurement key stands the one a DB import keeps (:func:`_standing`).
 """
 
 from __future__ import annotations
@@ -39,18 +41,21 @@ from pathlib import Path
 from emmy.compiler import pipeline
 from emmy.compiler.context import Context
 from emmy.compiler.graph import Graph
+from emmy.compiler.ir.pure.fold import Fold
+from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.fork import leaf_knobs
 from emmy.compiler.pipeline.knob import family_of
+from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._cut import joined_halves
 from emmy.compiler.pipeline.passes.tile._fromloop import scheduled_form
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
-from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json
+from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, row_text
 from emmy.compiler.pipeline.search.inventory import KernelInventory
 from emmy.compiler.pipeline.search.pins import composed_routes, seam_aliases, spelled_arm, unpinned_decisions
 from emmy.compiler.specialize import specialize_program
@@ -240,6 +245,8 @@ class Report:
     dropped_rows: list[str] = field(default_factory=list)
     respelled_rows: list[str] = field(default_factory=list)
     dropped_keys: list[str] = field(default_factory=list)
+    #: The row keys no knob declares, which a restamp drops: they decide nothing.
+    retired_keys: list[str] = field(default_factory=list)
     #: For each row of the restamped file, the position of the row of the file it was restamped from.
     sources: list[int] = field(default_factory=list)
     #: Every surviving kernel's ref in the file restamped from, to the ref it is stored under.
@@ -260,6 +267,7 @@ class Report:
                 self.dropped_rows,
                 self.respelled_rows,
                 self.dropped_keys,
+                self.retired_keys,
             )
         )
 
@@ -279,6 +287,8 @@ class Report:
         out.extend(f"dropped row {reason}" for reason in self.dropped_rows)
         out.extend(f"re-spelled row {change}" for change in self.respelled_rows)
         out.extend(f"dropped key {reason}" for reason in self.dropped_keys)
+        if self.retired_keys:
+            out.append(f"dropped {len(self.retired_keys)} keys no knob declares, first {self.retired_keys[0]}")
         return out
 
 
@@ -466,21 +476,62 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             return None
         return frozenset(classic_keys(scheduled_form(tile, tile.name)))
 
+    codecs: dict[tuple, ClassicScheduleCodec | None] = {}
+
+    def canonical(ref: int, knobs: dict, bindings: dict) -> dict:
+        """``knobs`` with its classic schedule spelled as the offer spells the kernel it builds on ``ref`` at
+        ``bindings`` (:meth:`ClassicScheduleCodec.canonical`): on the tile this restamp built the kernel as, or, for a
+        kernel it carries unchanged, on the stored body lifted at the row's sizes. Unchanged where the kernel is
+        neither, or a complete row does not decode (``golden realize`` names such a row)."""
+        key = (ref, tuple(sorted(bindings.items())))
+        if key not in codecs:
+            kernel = next(kernel for kernel in kernels if kernel.ref == ref)
+            tile = tiles.get(_identity(kernel) or "")
+            if tile is None and kernel.formed:
+                try:
+                    tile = kernel.op(bindings)
+                except Exception:  # noqa: BLE001 — a body the compiler stopped taking back keeps its rows as they are
+                    tile = None
+            scheduled = None if not isinstance(tile, TileOp) else scheduled_form(tile, tile.name)
+            classic = isinstance(getattr(scheduled, "op", None), Fold)
+            codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if classic else None
+        codec = codecs[key]
+        if codec is None:
+            return knobs
+        try:
+            spelled = codec.canonical({key: str(knobs[key]) for key in codec.keys() if key in knobs})
+        except ValueError:
+            return knobs
+        return {key: spelled.get(key, value) for key, value in knobs.items()}
+
     rows: list[Row] = []
     report.stored_as = stored_as
     for source, row in enumerate(document.rows):
         if row.kernel not in stored_as:
             report.dropped_rows.append(f"{row.name}: its kernel is gone")
             continue
-        fresh_row = replace(row, kernel=stored_as[row.kernel])
-        offered_keys = keys_of(fresh_row.kernel) if row.knobs else None
+        # A key no knob declares decides nothing: dropped from every row, the measurement kept.
+        retired = [key for key in row.knobs or {} if knob_of(family_of(key)) is None]
+        report.retired_keys.extend(f"{row.name} {key}" for key in retired)
+        knobs = None if row.knobs is None else {key: value for key, value in row.knobs.items() if key not in retired}
+        fresh_row = replace(row, kernel=stored_as[row.kernel], knobs=knobs)
+        offered_keys = keys_of(fresh_row.kernel) if fresh_row.knobs else None
         changed = False
         if offered_keys is not None:
-            moved, dropped = _respelled_keys(row.knobs, offered_keys)
+            moved, dropped = _respelled_keys(fresh_row.knobs, offered_keys)
             changed = bool(dropped) or any(old != new for old, new in moved.items())
             report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
             report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
-            fresh_row = replace(fresh_row, knobs={moved[key]: value for key, value in row.knobs.items() if key not in dropped})
+            fresh_row = replace(fresh_row, knobs={moved[key]: value for key, value in fresh_row.knobs.items() if key not in dropped})
+        if fresh_row.knobs and (row.kernel in scope or traced is None):
+            # A value the kernel builder does not read is spelled as the offer spells the kernel it builds, which keeps
+            # the measurement: the kernel is the one measured. A whole-file restamp spells the rows of the kernels it
+            # carries too; one of a program leaves the others' as they are.
+            spelled = canonical(fresh_row.kernel, fresh_row.knobs, fresh_row.bindings)
+            report.respelled_rows.extend(
+                f"{row.name} {key}={fresh_row.knobs[key]!r} -> {value!r}" for key, value in spelled.items() if value != fresh_row.knobs[key]
+            )
+            fresh_row = replace(fresh_row, knobs=spelled)
         if row.measurements is not None and (stale(row.kernel) is not None or changed):
             fresh_row = replace(fresh_row, measurements=None)
             report.demoted.append(row.name)
@@ -497,8 +548,28 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             latencies[card] = replace(latency, kernels=tuple(dict.fromkeys(stored_as[ref] for ref in latency.kernels)))
         rows.append(replace(fresh_row, latency=latencies or None))
         report.sources.append(source)
+    rows, report.sources = _standing(rows, report)
     out = replace(document, kernels=kernels, routing=kept, rows=rows)
     return out, report
+
+
+def _standing(rows: list[Row], report: Report) -> tuple[list[Row], list[int]]:
+    """``rows`` with one row per measurement key — kernel, regime, sizes and schedule — and the sources of the rows
+    kept. Rows on one key are measurements of one kernel; the one kept is the one an import of the file leaves
+    standing (``SearchDB.record_perf_row``: the row written last wins, and a proposal is no measurement), and each
+    other is named in ``report.dropped_rows``."""
+    keys = [
+        None if row.knobs is None else (row.kernel, knobs_json(row.pins), knobs_json(row.bindings), row_text(row.knobs)) for row in rows
+    ]
+    standing: dict[tuple, int] = {}
+    for index, (row, key) in enumerate(zip(rows, keys, strict=True)):
+        if key is not None and (key not in standing or row.measurements is not None or rows[standing[key]].measurements is None):
+            standing[key] = index
+    kept = [index for index, key in enumerate(keys) if key is None or standing[key] == index]
+    report.dropped_rows.extend(
+        f"{rows[index].name}: the schedule of {rows[standing[keys[index]]].name}" for index in range(len(rows)) if index not in kept
+    )
+    return [rows[index] for index in kept], [report.sources[index] for index in kept]
 
 
 def carried(

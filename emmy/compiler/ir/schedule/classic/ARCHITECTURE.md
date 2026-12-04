@@ -159,7 +159,7 @@ thread t of CTA c:
 ```
 
 **Row.** `TILE=f<n>` hands a thread 2, 3, 4 or 8 contiguous elements of the inner axis, and the strip's consecutive
-loads and stores fold into vector accesses (`VECTORIZE_LOADS`, `VECTORIZE_STORES`, on by default). Fusion is maximal,
+loads and stores fold into vector accesses (`050_vectorize_loads`, `080_vectorize_stores`). Fusion is maximal,
 so the chain is one kernel by construction.
 
 **Verdict: reproduces.** `pointwise.n16384`, RTX 5090, recorded `TILE=f2`: 11.0 against `torch.compile` 11.6 and

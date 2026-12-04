@@ -16,19 +16,18 @@ and re-emit:
   (they're consumed in a sibling / outer scope; sinking them would cross
   the body boundary).
 - Loads with consumers in the body get placed immediately before their
-  first consumer.
+  first consumer — or, when that consumer is a load, where it stood.
 - Non-Load stmts keep their relative order — no semantic reorder of
   Assigns / Accums.
 - A Load only a guarded block (``Cond`` with no else) reads moves into
   that block, so a cell the guard skips never reads it: a scatter pointed
   at its spare row loads nothing.
 
-Observed impact: an IR-legibility transform; ptxas reschedules both forms to
-nearly the same SASS at deployable opt levels, so ``INTERLEAVE_LOADS`` is
-*not* a search dimension — only ``True`` is enumerated.
-``EMMY_INTERLEAVE_LOADS=0`` remains a manual override.
+Observed impact: two small V100 kernels ran 6 to 10% slower without it, which is why it stays a pass.
 
-Idempotent — a body already in interleaved form is a no-op.
+One walk, not a fixpoint. A load whose value another load's address reads (a gather's index) lands where that load
+stood, while that load moves on to its own consumer, so a second walk would move the first one again. No rule splices in
+this pass (materialization runs in ``lowering/materialize``), so its scan runs once and each kernel takes one walk.
 """
 
 from __future__ import annotations
@@ -39,25 +38,16 @@ from emmy.compiler.graph import Node
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.stmt import Assign, Body, Cond, Load, Statement
 from emmy.compiler.pipeline import Pattern, RuleSkipped
-from emmy.compiler.pipeline.search.space import INTERLEAVE_LOADS
 
 PATTERN = [Pattern("root", KernelOp)]
 
 
 def rewrite(root: Node) -> KernelOp | None:
     op: KernelOp = root.op
-    # Idempotence: the policy is recorded as the INTERLEAVE_LOADS knob, so a
-    # re-scan of the rebound op skips here.
-    if INTERLEAVE_LOADS.name in op.knobs:
-        raise RuleSkipped("INTERLEAVE_LOADS already decided (idempotence via knob)")
-    # Only ``True`` is enumerated, so the autotuner never forks on this knob;
-    # ``EMMY_INTERLEAVE_LOADS=0`` still pins ``False``.
-    if not INTERLEAVE_LOADS.narrow((True,))[0]:
-        return replace(op, body=op.body, knobs={**op.knobs, INTERLEAVE_LOADS.name: False})
-    # Stamp the policy (True) even when no cluster benefits — the realized
-    # config records that interleaving was enabled, keeping a uniform knob set.
     new_body, _changed = _walk(op.body)
-    return replace(op, body=new_body, knobs={**op.knobs, INTERLEAVE_LOADS.name: True})
+    if new_body == op.body:
+        raise RuleSkipped("the walk moves no load")
+    return replace(op, body=new_body)
 
 
 def _walk(body: Body) -> tuple[Body, bool]:

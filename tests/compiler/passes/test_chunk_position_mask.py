@@ -46,7 +46,7 @@ CELLS = {  # the twist's cell and an FP8 cache's transport; the score inner stay
 
 def _flash(cell: str, stage: str | None, split: str = "") -> dict[str, str]:
     """The chunk tier's pins on the twin, or on the partial piece of its key split, whose site keys drop the map prefix."""
-    pins = {"TILE@twist": f"{cell}/f1x16/k4", "TILE@twist.1/inner": "mma_m16n8k16_bf16_f32/f1x8/k4"}
+    pins = {"TILE@twist": f"{cell}/f1x16/k4", "TILE@twist.1/inner": "mma_m16n8k16_bf16_f32/f1x8"}
     if stage is not None:
         pins["STAGE@twist"] = stage
     site = "" if split else "map.1/map.1/"
@@ -143,7 +143,8 @@ def test_a_staged_key_is_read_only_by_a_cell_that_converts_it(cache, target, sco
     converts as it reads. A warp-group score reads its key slab through a descriptor, which converts nothing: it takes
     a bf16 key, and refuses an FP8 one, so no kernel reads the key's bytes as bf16."""
     _, graph = _attention(cache)
-    pins = {**_flash("mma_m16n8k16_bf16_f32", BYTES), "TILE@map.1/map.1/twist.1/inner": f"{score}/f1x8/k4"}
+    score_tile = f"{score}/f1x8" + ("/k4" if score.startswith("wgmma") else "")  # a warp-group score's descriptor chunk
+    pins = {**_flash("mma_m16n8k16_bf16_f32", BYTES), "TILE@map.1/map.1/twist.1/inner": score_tile}
     with pinned_knobs(pins):
         _, kernels = compile_with_kernels(graph, ctx=Context.from_target(target))
     (kernel,) = kernels.values()

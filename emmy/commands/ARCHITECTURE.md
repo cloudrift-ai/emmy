@@ -386,8 +386,8 @@ evidence for the greedy row. The selected realization's input regime is publishe
 pin, so its rows read as live measurements. A schedule or routing row deploys only where it is the fastest measured
 row for its kernel.
 Embedded Loop IR stores stable algebra rather than derived structural stamps. Registered
-Boolean values in an explicit `--ab` row remain input pins, so false values are not dropped with kernel pass markers
-and the JSON record identifies the inputs that were compiled. A scoped schedule-key OFF beside a non-OFF bare family
+Boolean values in an explicit `--ab` row remain input pins, so the JSON record identifies the inputs that were
+compiled. A scoped schedule-key OFF beside a non-OFF bare family
 pin also remains explicit as the exact-site exception to that bare pin. A failed row with
 no realized graph reports the precision lane requested by those parsed input pins, including explicit false
 overrides, rather than defaulting every failure to the standard lane. `run --golden PATH` replays it through the

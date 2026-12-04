@@ -36,7 +36,7 @@ def _stamped(result: str) -> list[str]:
         outputs={"out": out},
     )
     root = Node(id="out", op=kernel, inputs=["lhs", "rhs"], outputs=(out,))
-    stamped = import_module("emmy.compiler.pipeline.passes.lowering.kernel.030_stamp_types").rewrite(root)
+    stamped = import_module("emmy.compiler.pipeline.passes.lowering.materialize.030_stamp_types").rewrite(root)
     assert stamped is not None
     return str(stamped.body).splitlines()
 
