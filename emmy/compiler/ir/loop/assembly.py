@@ -32,6 +32,7 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Subroutine,
     Write,
+    optimize_body,
     prepare_body,
 )
 from emmy.utils import cached_method
@@ -87,13 +88,13 @@ class _Demand:
 
 def definitions(body: Body) -> tuple[Subroutine, ...]:
     """Definitions in dependency order, each visited once regardless of the number of calls."""
-    seen: set[int] = set()
+    seen: set[Subroutine] = set()
     out: list[Subroutine] = []
 
     def visit(stmts: Body) -> None:
         for stmt in stmts.iter():
-            if isinstance(stmt, Call) and id(stmt.target) not in seen:
-                seen.add(id(stmt.target))
+            if isinstance(stmt, Call) and stmt.target not in seen:
+                seen.add(stmt.target)
                 visit(stmt.target.body)
                 out.append(stmt.target)
 
@@ -101,13 +102,13 @@ def definitions(body: Body) -> tuple[Subroutine, ...]:
     return tuple(out)
 
 
-def reduction_depths(body: Body, inputs: dict[str, int], calls: dict[int, int]) -> dict[str, int]:
+def reduction_depths(body: Body, inputs: dict[str, int], calls: dict[Subroutine, int]) -> dict[str, int]:
     """Reduction depth including the reductions held in shared definitions, each one's depth kept in ``calls``."""
 
     def called(target: Subroutine) -> int:
-        depth = calls.get(id(target))
+        depth = calls.get(target)
         if depth is None:
-            depth = calls[id(target)] = reduction_depths(target.body, {}, calls)[target.result]
+            depth = calls[target] = reduction_depths(target.body, {}, calls)[target.result]
         return depth
 
     memo = body.fold(
@@ -127,7 +128,9 @@ def expand_calls(body: Body) -> Body:
     The calls are simplified and placed first, so equal calls are one demand."""
     if not definitions(body):
         return body
-    body = prepare_body(body)
+    # The loops stay as written: an order chosen while the values are behind calls puts a value under a loop it
+    # does not read. The expanded body takes its canonical order when it is whole.
+    body = optimize_body(body)
     targets = definitions(body)
     if not targets:
         return body
@@ -176,7 +179,7 @@ class Program:
         for (origin, source), target in self.splice_edges.items():
             dependencies[origin][source] = target
         depths: dict[str, dict[str, int]] = {}
-        calls: dict[int, int] = {}
+        calls: dict[Subroutine, int] = {}
         order = TopologicalSorter({tag: {origin for origin, _ in edges.values()} for tag, edges in dependencies.items()})
         for tag in order.static_order():
             inputs = {
@@ -258,7 +261,9 @@ class Splicer(BodyBuilder):
         while self._pending:
             self._resolve(self._pending.popleft())
 
-    def run(self) -> Body:
+    def compact(self) -> Body:
+        """The region with every reduction, and every buffer fusion removed, a call of its shared subroutine: the
+        body a cut rewrites."""
         self._sinks()
         self.resolve()
         # Body normalization restores sibling order when a consumer prepends above
@@ -266,8 +271,11 @@ class Splicer(BodyBuilder):
         body = Body.coerce(self.finish())
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("Compact fusion:\n%s", body)
+        return body
+
+    def run(self) -> Body:
         # Calls are storage sharing while the region is built: the body that leaves holds every operation.
-        return expand_calls(body)
+        return expand_calls(self.compact())
 
     # -- Seed: every selected root Write, with its value queued -------------
 
@@ -483,7 +491,14 @@ class Splicer(BodyBuilder):
         sigma = _solve_sigma(target_write.index, effective_index, target.body.axis_names)
         if sigma is None:
             raise NotSupported(f"σ-solve failed pairing target write index {target_write.index} against reader index {effective_index}")
-        v_bound = self._ensure_dep(target_write.value, target_tag, _canonical(sigma, d.demand_scope), d.demand_scope)
+        sigma = _canonical(sigma, d.demand_scope)
+        if self.expand is None and isinstance(target.defs[target_write.value], (Assign, Select)):
+            # The buffer fusion removed is a value a cut can store again: a subroutine over the buffer's coordinates,
+            # called where the reader loaded it.
+            definition = self.program.subroutine(target_tag, target_write.value)
+            self.insert(Call(d.bound_as, definition, tuple(sigma.apply(Var(name)) for name in definition.params)), d.demand_scope)
+            return
+        v_bound = self._ensure_dep(target_write.value, target_tag, sigma, d.demand_scope)
         self.insert(Assign(d.bound_as, Var(v_bound)), d.demand_scope)
 
     def _resolve_accum(self, stmt: Accum, d: _Demand) -> None:

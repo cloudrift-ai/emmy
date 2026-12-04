@@ -768,6 +768,18 @@ impl PySubroutine {
         str_tuple(py, &self.sub.params())
     }
 
+    /// One subroutine is one key, whichever Python object holds it: the one a constructor returned or the one a
+    /// call hands out.
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<PySubroutine>()
+            .is_ok_and(|other| Arc::ptr_eq(&other.get().sub, &self.sub))
+    }
+
+    fn __hash__(&self) -> usize {
+        Arc::as_ptr(&self.sub) as usize
+    }
+
     /// Rebind the captured buffers once for all calls sharing this definition.
     fn with_buffers<'py>(
         &self,
