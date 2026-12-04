@@ -1,9 +1,10 @@
-"""Harvest every finished single-kernel lowering into the session kernel cache.
+"""Harvest every materialized single-kernel lowering into the session kernel cache.
 
-An observer rule at the head of ``lowering/cuda`` — the cache boundary: the ``KernelOp`` here is
-fully scheduled and materialized but not yet touched by the per-graph negotiations (zero-init
-delegation rewrites a NEIGHBOR kernel's body; rendering bakes graph buffer names), so it is the
-pure function-of-the-kernel artifact. The origin is the tile the kernel's kernel-set decisions started from
+An observer rule at the head of ``lowering/kernel`` — the cache boundary: the ``KernelOp`` here is scheduled and
+materialized, and no kernel rewrite has touched it yet, so a replayed kernel takes the rewrites as a fresh one does,
+once each (they are one walk, not a fixpoint). It is also above the per-graph negotiations (zero-init delegation
+rewrites a NEIGHBOR kernel's body; rendering bakes graph buffer names), so it is the pure function-of-the-kernel
+artifact. The origin is the tile the kernel's kernel-set decisions started from
 (:meth:`~emmy.compiler.pipeline.kernel_cache.KernelCache.origin_of`), the tile the replay rule meets; a second,
 different kernel from one origin poisons the key — a split lowered the origin to a graph fragment, which the
 single-kernel cache deliberately refuses.

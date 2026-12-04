@@ -527,10 +527,11 @@ tier cannot erase "tensor cores were on offer here" from the rows it does enumer
 
 **The session kernel cache.** Greedy lowering of one kernel is a function — the tile its kernel-set decisions start
 from in, lowered `KernelOp` out — and `pipeline/kernel_cache.py` memoizes it at its boundary: `tile/cut/010` fetches a
-finished lowering (io rebound through `Statement.rename_buffers`) ahead of the cut, and `lowering/cuda/001` harvests
-every single-kernel lowering under that tile just before the per-graph negotiations (zero-init delegation, code
-generation) that deliberately sit below the boundary. The tile is the hit's `source`, so a hit's name and code are a
-fresh lowering's, and each piece a cut leaves is cached as a kernel of its own. Caller-owned on `Context.kernel_cache`
+materialized lowering (io rebound through `Statement.rename_buffers`) ahead of the cut, and `lowering/kernel/001`
+harvests every single-kernel lowering under that tile before the kernel rewrites, which are one walk each and so run
+on a hit as on a fresh kernel, and above the per-graph negotiations (zero-init delegation, code generation) that
+deliberately sit below the boundary. The tile is the hit's `source`, so a hit's name and code are a fresh lowering's,
+and each piece a cut leaves is cached as a kernel of its own. Caller-owned on `Context.kernel_cache`
 (nothing installs it by default), greedy-only (tune strips it, pricing probes strip it), a split's origin poisons its
 key.
 
