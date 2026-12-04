@@ -47,8 +47,9 @@ def live_outputs_of(graph: Graph, region: set[str]) -> tuple[str, ...]:
     return tuple(live)
 
 
-def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...]) -> LoopOp | None:
-    """Splice one maximal region, sharing equal upstream demands across roots."""
+def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...], *, whole: bool = False) -> LoopOp | None:
+    """Splice one maximal region, sharing equal upstream demands across roots. ``whole`` expands every call of the
+    kernel, its seams included."""
     order = [nid for nid in graph.topological_order() if nid in region]
     sub = Graph()
     external: list[str] = []
@@ -67,7 +68,7 @@ def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str,
         sub.add_node(node.op, list(node.inputs), outputs=node.outputs, node_id=nid)
     sub.outputs = list(live_outputs)
 
-    result = splice_graph(sub)
+    result = splice_graph(sub, whole=whole)
     return result[0] if result is not None else None
 
 

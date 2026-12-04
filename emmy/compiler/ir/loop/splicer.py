@@ -101,6 +101,7 @@ def splice_loops(
     splice_edges: dict[tuple[str, str], tuple[str, str]],
     *,
     roots: tuple[tuple[str, str], ...] | None = None,
+    whole: bool = False,
 ) -> LoopOp | None:
     """Splice a DAG of ``LoopOp``s into one merged kernel.
 
@@ -127,9 +128,9 @@ def splice_loops(
     if not roots:
         return None
     try:
-        analyses = {tag: op.analyze() for tag, op in loops.items()}
+        analyses = {tag: op.expanded.analyze() for tag, op in loops.items()}
         states = {(tag, carry.name): f"{tag}__{carry.name}" for tag, meta in analyses.items() for carry, _ in meta.carries}
-        body = Splicer(Program(analyses, splice_edges, states), roots=roots).run()
+        body = Splicer(Program(analyses, splice_edges, states), roots=roots).run(whole=whole)
         return LoopOp(body=body)
     except (NotSupported, ValueError) as exc:
         # NotSupported = splicer hit an unsupported pattern (σ-solve, scope).
@@ -143,7 +144,7 @@ def splice_loops(
         return None
 
 
-def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
+def splice_graph(graph, *, whole: bool = False) -> tuple[LoopOp, list[str]] | None:
     """Splice a subgraph of ``LoopOp`` nodes into one merged kernel.
 
     Each ``LoopOp`` node in ``graph`` becomes a registered loop tagged
@@ -214,7 +215,7 @@ def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
                 seen_external.add(inp)
                 external_order.append(inp)
 
-    merged = splice_loops(loops=loops, splice_edges=splice_edges, roots=tuple(roots))
+    merged = splice_loops(loops=loops, splice_edges=splice_edges, roots=tuple(roots), whole=whole)
     if merged is None:
         return None
     return merged, external_order

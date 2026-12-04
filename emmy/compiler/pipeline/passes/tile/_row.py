@@ -131,6 +131,7 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None) -> TileOp:
     so a bare nest a cut is forming binds the row its stored definition binds when the lift takes it back: the piece
     and its stored definition are one kernel with one identity."""
     shapes = io_shapes(loop) if shapes is None else shapes
+    loop = loop.expanded  # a term holds every operation: a call of the kernel's is the subroutine at its arguments
     if (body := canonical_free_axes(loop.body, shapes)) is not None:
         loop = replace(loop, body=body)
     tile = lift_loop_op(loop)

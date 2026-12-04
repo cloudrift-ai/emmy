@@ -30,7 +30,7 @@ def _loop(text: str) -> LoopOp:
 
 
 def _count_type(op: LoopOp, cls: type) -> int:
-    return sum(1 for s in op.body.iter() if isinstance(s, cls))
+    return sum(1 for s in op.expanded.body.iter() if isinstance(s, cls))
 
 
 def _is_copy(stmt) -> bool:
@@ -71,12 +71,12 @@ def _operations(body) -> list[str]:
 
 
 def _elementwise_fns(op: LoopOp) -> list[str]:
-    return _operations(op.body)
+    return _operations(op.expanded.body)
 
 
 def _affine_shapes(op: LoopOp) -> list[tuple[tuple[float, ...], float]]:
     """Every sum's top-level shape in a body (see ``test_fusion_rules._affine_shapes``)."""
-    return sorted(shape for s in op.body.iter() if isinstance(s, (Assign, Accum)) for shape in _spine(s.value))
+    return sorted(shape for s in op.expanded.body.iter() if isinstance(s, (Assign, Accum)) for shape in _spine(s.value))
 
 
 def _splice_loop_ops(producer: LoopOp, consumer: LoopOp, source: str) -> LoopOp | None:
@@ -285,7 +285,7 @@ def test_reductions_share_dependencies_in_cse_form(dependent, offset):
     )
     assert merged is not None
     assert _elementwise_fns(merged).count("exp") == (2 if dependent or offset else 1)
-    assert sum(loop.is_reduce for loop in merged.body.iter_of_type(Loop)) == (2 if dependent else 1)
+    assert sum(loop.is_reduce for loop in merged.expanded.body.iter_of_type(Loop)) == (2 if dependent else 1)
     x = np.linspace(-1, 1, 4 * (16 + offset), dtype=np.float32).reshape(4, 16 + offset)
     results = dict(zip(merged.outputs, merged.forward(x), strict=True))
     values = np.exp(x)
@@ -993,9 +993,10 @@ def test_shallow_affine_recurrence_still_fuses():
 
 
 def test_deep_affine_recurrence_raises_past_the_binding_ratio():
-    """Depth 16 → 32768 bindings per stage-0 stmt: constructing the merge is hopeless, so the
-    splicer raises at the construction bound instead of multiplying bindings without end. Fusion
-    never catches it — a chain that multiplies is the roller's to roll — so the doom names the loop."""
+    """Depth 16 → 32768 bindings per stage-0 stmt. The region is built, every stage a call; holding every operation
+    is hopeless, so the expansion raises at the construction bound instead of multiplying bindings without end.
+    Nothing catches it — a chain that multiplies is the roller's to roll — so the doom names the loop."""
     loops, edges, roots = _affine_recurrence_chain(16)
+    merged = splice_loops(loops=loops, splice_edges=edges, roots=roots)
     with pytest.raises(UnfusableStmt, match="bindings per source statement"):
-        splice_loops(loops=loops, splice_edges=edges, roots=roots)
+        merged.expanded  # noqa: B018

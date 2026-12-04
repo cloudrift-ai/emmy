@@ -226,6 +226,45 @@ stands on its own and is worth landing if nothing after it is built.
 2. **Calls in the normal form, and the inline arm.** Normalization, identity, the wire form and the Loop IR runner
    accept a body with calls. Fusion stops expanding; the expansion it has moves behind the placement decision as the
    inline arm. Verify: with every site inline, the PTX of all corpus cases is byte-identical to `main`.
+
+   Decided 2026-12-04:
+   - A subroutine of a normal form is canonical itself. Its content is the kernel that stores it: its body under
+     loops over its parameters, with one store of the result. Its parameters are `p0..`, its body is that kernel's
+     normal form with the parameter loops taken off. Its name is `s_` and the first 12 hex digits of the digest of
+     that form's text, the buffers as placeholders. One subroutine is one object per content and buffer binding, so
+     two calls agree by object. (First built with the storing kernel's exact identity as the name. That identity
+     leaves ties open, so two spellings shared a name, and the one a kernel got depended on what the process had
+     compiled before.)
+   - Fusion keeps the subroutines that are reused (several calls, or a call under a loop it does not name) and
+     expands the rest. Normalization never forms or expands a call.
+   - A kernel's identity is the digest of its normal form, calls included. A root that holds a call is a new kernel;
+     a root that holds none is unchanged. Stored rows are kept by a one-time rewrite of the goldens: where a stored
+     root equals the expansion of the fresh one, the body is replaced and the measurements stay.
+   - `LoopOp.expanded` is the kernel with every call expanded, computed where it is read. The lift, the host runner
+     and every reader that needs each operation read it.
+
+   Built 2026-12-04, and what it showed:
+   - Fusion keeps the seams (`seams`: the reused subroutines and the reductions under one) and expands the rest. The
+     splicer reads its source loops expanded, the roller splices each step whole, the lift and the host runner expand.
+   - **Measured evidence keeps its key.** A kernel's evidence is keyed by its tile, whose body comes from the term,
+     and the term is lifted from the expanded kernel. So the decision above is wrong on one point: a root that holds a
+     call is the same kernel to the tune DB. A golden's stored body is the one with calls, and a restamp writes it
+     without moving a row.
+   - **The expanded kernel is not always spelled as before.** The normal form breaks a tie between equal siblings,
+     and picks a loop order where the stores do not, by the spelling it is given. A body that was normalized with
+     its calls and then expanded gives another spelling than one expanded first. Same kernel, other positions.
+     Corpus: 257 of 260 cases keep their kernels. Qwen3.6 on the 5090: 14 of 784 kernels re-keyed, none of them
+     measured, no decision dropped. Two small 5090 goldens: no change.
+   - **Three corpus cases are open.** `gdn-recurrence-join`, `gdn-recurrence-join-shared-key` and
+     `gdn-conv-cut-inside-contraction` fuse to another root, and the restamp cannot take their recorded cut on it,
+     so it refuses them. In the two join cases the cause is the loop order: the root stores two buffers of different
+     rank, the stores do not order its two free loops, and the normal form then picks the order by spelling. With
+     calls it picks the other one, and the row statistic lands under a loop it does not read. The third case has had
+     a smaller root since the prototype (three statistics shared). Two ways out: let stores of different rank order
+     the loops where they agree (a change of the normal form, so a restamp decision for every golden), or take these
+     cases up in step 3, where a cut names a subroutine and the pieces are the subroutines' own kernels.
+   - **A chain the roller does not roll now fails at the lift.** Fusion builds the region, every stage a call. The
+     construction bound is hit when the kernel is expanded.
 3. **The cut is a rewrite of the body.** A seam is a subroutine, so a cut happens before the lift: the piece is the
    subroutine under a loop over its parameters, storing to a workspace, and each call becomes a load at its
    arguments. A piece is a body like any other and lifts once. Verify: every recorded cut arm resolves to the same

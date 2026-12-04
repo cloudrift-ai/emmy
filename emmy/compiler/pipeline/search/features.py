@@ -504,7 +504,7 @@ def stamps(op: Op) -> dict[str, float]:
     kernel = kernel_tile(op) or op
     cached = kernel.__dict__.get("_stamps")
     if cached is None:
-        body = kernel.body if isinstance(kernel, LoopOp) else getattr(kernel, "loop_body", None)
+        body = kernel.expanded.body if isinstance(kernel, LoopOp) else getattr(kernel, "loop_body", None)
         cached = structure_features(body, {**kernel.outputs, **kernel.inputs}) if body is not None else {}
         kernel.__dict__["_stamps"] = cached
     return cached

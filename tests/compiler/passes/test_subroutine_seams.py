@@ -3,10 +3,10 @@ subroutine's parameters, and every call of it reads that store."""
 
 import numpy as np
 
-from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import Program, Splicer, definitions, expand_calls
+from emmy.compiler.ir.loop import LoopOp, splice_loops
+from emmy.compiler.ir.loop.assembly import Program, Splicer, definitions, expand_calls, seams
 from emmy.compiler.ir.stmt import Body, Call, parse_body
-from emmy.compiler.pipeline.passes.tile._subroutine import cut_subroutines, seams
+from emmy.compiler.pipeline.passes.tile._subroutine import cut_subroutines
 
 _PRODUCT = """
 for i in 0..4:
@@ -99,3 +99,39 @@ def test_the_body_with_calls_expands_to_the_fused_kernel():
     pieces, rest = cut_subroutines(body, {})
     assert not pieces
     assert LoopOp(body=expand_calls(rest)).body.structural_key() == LoopOp(body=expand_calls(body)).body.structural_key()
+
+
+def _kernel() -> LoopOp:
+    loops = {"h": LoopOp(body=parse_body(_PRODUCT)), "y": LoopOp(body=parse_body(_NORM))}
+    return splice_loops(loops, {("y", "h"): ("h", "h")}, roots=(("y", "y"),))
+
+
+def test_fusion_keeps_the_calls_of_its_seams():
+    """The fused kernel calls the product, which its root and its row statistic both read, and holds every other
+    value itself: the statistic is read once a row, where it stands. The subroutine is named by its content, with
+    the parameters a call binds."""
+    kernel = _kernel()
+    (product,) = definitions(kernel.body)
+    assert seams(kernel.body) == (product,)
+    assert product.name.startswith("s_") and [axis.name for axis in product.axes] == ["p0", "p1"]
+    assert len(kernel.body.iter_of_type(Call)) == 2 and set(kernel.inputs) == {"x", "w"}
+
+
+def test_a_kernel_with_calls_reads_back_as_itself():
+    """The text of a kernel is its body with its subroutines ahead of it: read back, it is the same kernel, and its
+    calls name the same subroutines as the kernel fusion built."""
+    kernel = _kernel()
+    again = LoopOp(body=parse_body(str(kernel.body)))
+    assert again.body == kernel.body and again.name == kernel.name
+    assert set(definitions(again.body)) == set(definitions(kernel.body))
+
+
+def test_the_expanded_kernel_holds_every_operation_and_computes_the_same():
+    """With every call expanded the kernel holds no call: it is the region spliced whole, and the host runner, which
+    runs the expanded kernel, computes what the pieces of a cut compute."""
+    kernel, arrays = _kernel(), _inputs()
+    loops = {"h": LoopOp(body=parse_body(_PRODUCT)), "y": LoopOp(body=parse_body(_NORM))}
+    whole = splice_loops(loops, {("y", "h"): ("h", "h")}, roots=(("y", "y"),), whole=True)
+    assert not definitions(kernel.expanded.body) and kernel.expanded.body == whole.body
+    assert whole.expanded is whole
+    np.testing.assert_allclose(kernel.forward(*(arrays[name] for name in kernel.inputs)), _run(_fused(), arrays), rtol=1e-6)

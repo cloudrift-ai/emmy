@@ -295,7 +295,7 @@ fn definition(sub: &Subroutine, out: &mut Vec<String>) -> Result<()> {
     body_lines(&sub.body, INDENT, out)
 }
 
-fn definition_text(sub: &Subroutine) -> Result<Vec<String>> {
+pub(crate) fn definition_text(sub: &Subroutine) -> Result<Vec<String>> {
     let mut out = Vec::new();
     definition(sub, &mut out)?;
     Ok(out)

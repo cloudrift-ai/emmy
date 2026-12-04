@@ -321,10 +321,11 @@ macro_rules! with_statement_types {
                     body: Body [BODY],
                     else_body: Body [BODY] = Body::empty(),
                 }
-                /// A fusion-only scalar call; its definition stays outside generic statement-tree walks.
+                /// A scalar call of a subroutine; its definition stays outside generic statement-tree walks.
                 ///
-                /// Fusion expands its calls before a LoopOp is built. They are not members of Tile IR lambdas, and a body that
-                /// holds one has no normal form.
+                /// A Loop IR body holds the calls fusion kept, and its normal form names each subroutine by its content
+                /// (`normalize::subroutines`). They are not members of Tile IR lambdas: the lift takes the body with
+                /// every call expanded.
                 shared Call {DEPS_DEEP | CHECKED} {
                     name: Name [DEFINES],
                     target: SubroutineRef [],

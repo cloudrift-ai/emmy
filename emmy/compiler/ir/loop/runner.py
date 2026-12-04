@@ -99,7 +99,7 @@ def render_loopop_cpp(
     params_text = ", ".join(sig_parts)
 
     # The reference computes every float in f32, so no operation is native at f16; every buffer is a float array.
-    body_text = "\n".join(render_body(flat_accesses(explicit_conversions(loop.body, {}, frozenset()), shapes), ctx))
+    body_text = "\n".join(render_body(flat_accesses(explicit_conversions(loop.expanded.body, {}, frozenset()), shapes), ctx))
     return f'extern "C" void {fn_name}({params_text}) {{\n{body_text}\n}}\n'
 
 

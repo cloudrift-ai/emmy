@@ -954,7 +954,9 @@ pub fn free_names(stmt: &Statement) -> Vec<Name> {
     unique(reads.into_iter().filter(|name| !defined.contains(name)))
 }
 
-/// One shared, read-only reduction cone with explicit coordinate parameters. Compared by object.
+/// One shared, read-only value with explicit coordinate parameters: a reduction, or a buffer fusion removed.
+/// Compared by object, and a normal form's subroutines are one object per content
+/// ([`canonical_subroutine`](crate::normalize::canonical_subroutine)).
 pub struct Subroutine {
     pub name: Name,
     pub axes: Axes,
@@ -962,6 +964,8 @@ pub struct Subroutine {
     pub result: Name,
     /// The buffers the body reads, each once, in first appearance.
     pub buffers: Names,
+    /// Whether this is the canonical form of its content: what a normal form calls.
+    pub canonical: bool,
 }
 
 impl std::fmt::Debug for Subroutine {
@@ -972,6 +976,26 @@ impl std::fmt::Debug for Subroutine {
 
 impl Subroutine {
     pub fn new(name: Name, axes: Axes, body: Body, result: Name) -> Result<Arc<Subroutine>> {
+        Subroutine::formed(name, axes, body, result, false)
+    }
+
+    /// A subroutine normalization formed: named by its content, its body in normal form.
+    pub(crate) fn canonical(
+        name: Name,
+        axes: Axes,
+        body: Body,
+        result: Name,
+    ) -> Result<Arc<Subroutine>> {
+        Subroutine::formed(name, axes, body, result, true)
+    }
+
+    fn formed(
+        name: Name,
+        axes: Axes,
+        body: Body,
+        result: Name,
+        canonical: bool,
+    ) -> Result<Arc<Subroutine>> {
         if !body.carries().is_empty() || body.stmts().iter().any(|stmt| stmt.has_side_effects()) {
             return Err(Error::Value("a fusion subroutine must be read-only".into()));
         }
@@ -992,6 +1016,7 @@ impl Subroutine {
             body,
             result,
             buffers,
+            canonical,
         }))
     }
 
@@ -999,7 +1024,8 @@ impl Subroutine {
         self.axes.iter().map(|axis| axis.name).collect()
     }
 
-    /// Rebind the captured buffers once for all calls sharing this definition.
+    /// Rebind the captured buffers once for all calls sharing this definition. A body's canonical order can read a
+    /// buffer's spelling, so the result is canonical only once normalization has formed it again.
     pub fn with_buffers(&self, buffers: Names) -> Arc<Subroutine> {
         let mapping: HashMap<Name, Name> = self
             .buffers
@@ -1014,6 +1040,7 @@ impl Subroutine {
             body,
             result: self.result,
             buffers,
+            canonical: false,
         })
     }
 }

@@ -493,7 +493,7 @@ def kernel_bindings(op) -> dict[str, int]:
 
     if isinstance(op, TileOp) and op.op is not None:
         formed = formed_from(op)
-        extents = tuple(loop.axis.extent for loop in (formed.body if formed is not None else op.loop_body).loops)
+        extents = tuple(loop.axis.extent for loop in (formed.expanded.body if formed is not None else op.loop_body).loops)
     else:
         extents = tuple(axis.extent for axis in getattr(op, "axes", ()))
     return symbolic_bindings((*op.inputs.values(), *op.outputs.values()), extents)
