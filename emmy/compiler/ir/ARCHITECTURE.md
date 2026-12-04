@@ -587,9 +587,9 @@ channel (the per-element map a dependent reduce's lift must spell, over ROLES �
 the fold and nothing else: normalization spells the division as the product by `1/N` where that is exact, so one
 pattern matches a traced mean of any width, and a load or any other number declines), what each state is at the
 singleton (`1`, `v`, `0`), any state the two-pass form never had (Welford's count and running mean), and the fused ⊕
-in its stable spelling: two lambdas over roles for an open channel count (softmax's pivot advance and the one-sided scale each
-channel takes to the advanced pivot, the two sides then joined by the channels' shared ⊕ — one recipe for softmax
-and flash attention alike) or one lambda over every state pair (Welford's fixed carrier
+in its stable spelling: two lambdas over roles for an open channel count (softmax's pivot advance and the one-sided
+scale each channel takes to the advanced pivot, the two sides then joined by the channels' shared ⊕ — one recipe for
+softmax and flash attention alike) or one lambda over every state pair (Welford's fixed carrier
 `(sum, count, mean, M2)`). `Recipe.program(states)` instantiates either over a fold's state names by renaming, and
 the definition certifies the data: the program is the conjugate of the base on random states, the seeds are the base
 identities under ψ⁻¹, the injections are the lift seen through ψ, and the seed merged with itself is the seed
