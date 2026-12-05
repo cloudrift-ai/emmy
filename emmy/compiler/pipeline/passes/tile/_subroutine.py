@@ -17,6 +17,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.axis import Axis
@@ -81,12 +82,16 @@ class Seam:
 def cut_subroutines(body: Body, cuts: dict[Subroutine, str], orders: dict[Subroutine, tuple[int, ...]] | None = None):
     """``body`` cut at every subroutine of ``cuts``, each named with the workspace that holds its value: the piece
     that writes each workspace, and the rest of ``body`` reading them. ``orders`` gives, per subroutine, the order its
-    parameters index the workspace in, where that is not their own."""
+    parameters index the workspace in, where that is not their own. A subroutine with no parameter is stored in one
+    cell."""
     rewritten: dict[Subroutine, Subroutine] = {}
     orders = orders or {}
 
-    def stored_at(target: Subroutine, at: tuple) -> tuple:
+    def ordered(target: Subroutine, at: tuple) -> tuple:
         return tuple(at[position] for position in orders.get(target, range(len(at))))
+
+    def stored_at(target: Subroutine, at: tuple) -> tuple:
+        return ordered(target, at) or (Literal(0, "int"),)
 
     def reads_workspaces(stmts: Body) -> Body:
         return stmts.map(read)
@@ -112,7 +117,7 @@ def cut_subroutines(body: Body, cuts: dict[Subroutine, str], orders: dict[Subrou
             Call(target.result, over_workspaces(target), at),
             Write(workspace, stored_at(target, at), (target.result,)),
         )
-        for axis in reversed(stored_at(target, target.axes)):
+        for axis in reversed(ordered(target, target.axes)):
             stmts = (Loop(axis, stmts),)
         return Body(stmts)
 
@@ -366,8 +371,8 @@ def _only_copied(body: Body, target: Subroutine, narrow) -> bool:
     _, rest = cut_subroutines(body, {target: "_"})
     read: tuple | None = None
     for stmt in rest.iter():
-        if isinstance(stmt, Load) and stmt.input == "_" and read in (None, stmt.index):
-            read = stmt.index
+        if isinstance(stmt, Load) and stmt.input == "_" and read in (None, stmt.index if target.axes else ()):
+            read = stmt.index if target.axes else ()
         elif isinstance(stmt, Write):
             if tuple(at for at in stmt.index if not isinstance(at, Literal)) != read:
                 return False
@@ -378,10 +383,10 @@ def _only_copied(body: Body, target: Subroutine, narrow) -> bool:
 
 def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     """Every seam of ``tile``'s kernel: the reductions of its body and the values it reads again, at any depth, and
-    its output regions where it has several. A subroutine with no parameter is a scalar, and one that only loads
-    copies global memory: storing either removes no work. One that reads a carried state runs inside the step, after
-    the step before it, so its own kernel would run every step ahead of the first. One the kernel only copies to its
-    outputs is the kernel itself (:func:`_only_copied`)."""
+    its output regions where it has several. A subroutine with no parameter that folds nothing is a scalar the kernel
+    computes in passing, and one that only loads copies global memory: storing either removes no work. One that reads
+    a carried state runs inside the step, after the step before it, so its own kernel would run every step ahead of
+    the first. One the kernel only copies to its outputs is the kernel itself (:func:`_only_copied`)."""
     if tile.loop is None:
         return ()
     body = outlined(tile)
@@ -392,7 +397,7 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         target
         for target in definitions(body)
         if target not in stored
-        and target.axes
+        and (target.axes or _folds(target))
         and not states & set(target.buffers)
         and not all(isinstance(stmt, Load) for stmt in target.body.iter())
         and not _only_copied(body, target, narrowed.get(target))
@@ -408,6 +413,12 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         for target in offered
     ]
     return (*found, *region_seams(tile))
+
+
+def _folds(target: Subroutine) -> bool:
+    """Whether ``target`` is a reduction or calls one, at any depth: a one-row kernel's statistic has no parameter."""
+    bodies = (target.body, *(called.body for called in definitions(target.body)))
+    return any(isinstance(stmt, Accum) for stmts in bodies for stmt in stmts.iter())
 
 
 def _listed(tile: TileOp) -> dict[str, int]:
@@ -668,7 +679,7 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     tensors = {
         workspace: Tensor(
             name=workspace,
-            shape=tuple(target.axes[position].extent for position in orders[target]),
+            shape=tuple(target.axes[position].extent for position in orders[target]) or (Dim(1),),
             dtype=workspace_dtype(target, tile.inputs, narrowed, known),
         )
         for target, workspace in workspaces.items()

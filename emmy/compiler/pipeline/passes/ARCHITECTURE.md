@@ -132,13 +132,14 @@ and an element read as one feature) become that expression's value. Two subrouti
 kernels that would store them have the same normal form and the arguments stay inside the stored extent. A kernel
 whose ordered loop the splicer does not take is left whole and offers no subroutine.
 
-Every subroutine is a seam (`cuttable_seams`) but five kinds: one with no parameter is a scalar; one that only loads
-copies global memory; one that reads a carried state runs inside the step, after the step before it; a pointwise value
-the kernel only stores is the value of an output, which a cut would store and copy; and one the kernel only copies to
-its outputs is the kernel itself: every store writes it at the coordinates it is computed at and at most converts it.
-That last cut is no decision, and a stored decision whose piece is its parent would price itself without end, which the
-tune DB refuses to store. Where the kernel does more with the value (f32 sums that one statement rounds and another
-reads) the piece is another kernel and the seam stays offered.
+Every subroutine is a seam (`cuttable_seams`) but five kinds: one with no parameter that folds nothing is a scalar the
+kernel computes in passing (a one-row kernel's statistic has no parameter either, and is a seam stored in one cell); one
+that only loads copies global memory; one that reads a carried state runs inside the step, after the step before it; a
+pointwise value the kernel only stores is the value of an output, which a cut would store and copy; and one the kernel
+only copies to its outputs is the kernel itself: every store writes it at the coordinates it is computed at and at most
+converts it. That last cut is no decision, and a stored decision whose piece is its parent would price itself without
+end, which the tune DB refuses to store. Where the kernel does more with the value (f32 sums that one statement rounds
+and another reads) the piece is another kernel and the seam stays offered.
 
 A seam is spelled by its subroutine's name, `PLACE@s_<12 hex>`: the digest of the subroutine's content, its buffers
 placeholders. Subroutines of one content that read different buffers take `.<n>`, numbered by where the body the

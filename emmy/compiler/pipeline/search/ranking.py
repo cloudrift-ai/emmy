@@ -425,9 +425,6 @@ def _place_ballot(
     positives = complete or [
         i for i in whole if carved[i] and Counter({key: n for key, n in carved[i].items() if key not in continued}) <= pending
     ]
-    # Deepest seam first: a cone is carved before the cone containing it, so the outer piece reads the inner
-    # workspace — the kernel a composed cut of both leaves — and a seam's spelling never moves under the walk.
-    positives.sort(key=lambda i: -max(key.count("/") for key in seams[i]))
     return positives, labels, carved
 
 
