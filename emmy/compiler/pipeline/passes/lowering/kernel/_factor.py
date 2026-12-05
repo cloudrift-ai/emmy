@@ -70,7 +70,7 @@ from emmy.compiler.pipeline.passes.lowering.kernel._atom import (
     store_sink,
     unroll_ok_n,
 )
-from emmy.compiler.pipeline.passes.lowering.kernel._stage import sync_row_fill
+from emmy.compiler.pipeline.passes.lowering.kernel._stage import kept_fill, sync_row_fill
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
 
 _guard_reductions = import_module("emmy.compiler.pipeline.passes.lowering.kernel.090_guard_reductions")
@@ -146,6 +146,13 @@ def _wire(op: Fold) -> Handle:
     if op.exposes:
         return Handle(op.exposes[0])
     return _wire(op.operands[0]) if op.operands else Handle("")
+
+
+def _holds_kept(ctx: Ctx) -> bool:
+    """Whether the schedule holds the kernel's kept values in shared memory (``STAGE=d1/smem`` at their route): a
+    direct read computes the value where it reads it, as the lowering of the term does by itself."""
+    kernel = getattr(getattr(ctx.sched, "schedule", None), "kernel", None)
+    return bool(ctx.sched.tile.kept_routes) and kernel is not None and kernel.state.transport == "smem"
 
 
 def _sweep_workers(tile) -> int:
@@ -639,19 +646,23 @@ def _bind(op, ctx: Ctx, tail: tuple, out_val: str, store=None, *, output_specs: 
             # kernel's identity (``TileOp.loop_body``) already reads.
             axes = ctx.sched.tile.axes
             bound = frozenset(axis.name for axis in (*ctx.grid, *ctx.sched.tile.place.serial))
-            placed = op.lower(bound, output_specs, axes) if output_specs else op.lower(axes=axes)
-            body = _one_value_per_name(dict.fromkeys([*placed, *tail]))
             # A kernel whose only work is a FREE output sweep — the elementwise half a placement
             # cut leaves behind a reduction — distributes that sweep across threads exactly as a
             # cooperating reduce distributes its projection (:func:`_lane_close`). Each lane owns a
             # strided slice of the sweep and writes its own cells, so there is nothing to combine
             # and no store to guard. Without a width the arm stays the one-thread-per-cell fold.
             width = ctx.sweep_workers
+            lane = Axis(name="sweep_co", extent=width)
+            held: list[Statement] = []
+            if width > 1 and _holds_kept(ctx):
+                op, held = kept_fill(op, axes, bound, Var(lane.name), width)
+            placed = op.lower(bound, output_specs, axes) if output_specs else op.lower(axes=axes)
+            body = _one_value_per_name(dict.fromkeys([*placed, *tail]))
             if width > 1 and any(isinstance(s, Loop) and not s.is_reduce for s in body):
-                lane = Axis(name="sweep_co", extent=width)
-                state, fold, close, bt = [], _lane_close(body, lane, width, ctx, out_val), [], width
+                state, fold, close, bt = held, _lane_close(body, lane, width, ctx, out_val), [], width
                 t = replace(t, axes=(lane,))
             else:
+                assert not held, "a kept value's fill needs the lanes of an output sweep"
                 state, fold, close, bt = [], with_store(body, ctx.output, grid, out_val), [], None
         else:
             # The ``coop-t`` k-major matvec partition: the output axis splits into a shrunk

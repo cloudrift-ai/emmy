@@ -158,6 +158,10 @@ def classic_forks(
             state_stages += (Stage(transport="smem"),)
         if state_tiles:
             state_stages += (Stage(transport="reg"),)
+    # A kept value has a ``STAGE`` site too: direct computes it at each read, ``d1/smem`` holds it for the block's
+    # own cells, filled once ahead of its readers.
+    if tile.kept_routes:
+        state_stages += (Stage(transport="smem"),)
     # A block of a partition walks from zero, and each range is stated of the axis as a tier walks it.
     tile = tile.scheduled()
 

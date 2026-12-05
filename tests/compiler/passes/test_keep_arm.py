@@ -134,3 +134,79 @@ def test_a_compile_with_no_evidence_ranks_a_keep_after_the_arms_the_prior_scores
     Run(Pipeline.build(["tile/cut"]), _CTX).resolve(graph, decide)
     (first, *_) = ranked
     assert [set(arm.values()) for arm in first] == [{"cut"}, {"fuse"}, {"keep"}]
+
+
+# A head's norm of a projection: the projection is read at every column of the head, by the head's statistic and
+# by its output, and the fused kernel computes it at each read.
+_QK = """
+for a0 in 0..2:
+  for a1 in 0..8:
+    for a3 in 0..16:
+      for a4 in 0..64:
+        in1 = load w[a4, 16 * a0 + a3]
+        in2 = load x[a1, a4]
+        v10 = in1 * in2
+        acc2 <- add(acc2, v10) over a4
+      v13 = acc2 * acc2
+      acc1 <- add(acc1, v13) over a3
+    v15 = rsqrt(acc1)
+    for a5 in 0..16:
+      for a6 in 0..64:
+        in4 = load w[a6, 16 * a0 + a5]
+        in5 = load x[a1, a6]
+        v21 = in4 * in5
+        acc3 <- add(acc3, v21) over a6
+      v24 = v15 * acc3
+      y[a1, 16 * a0 + a5] = v24
+"""
+
+
+def _qk_kernel(storage: str):
+    """The q norm compiled for sm_120 with the projection kept and every other placement fused, the kept value's
+    storage pinned: its one Kernel IR body and its PTX."""
+    from emmy.compiler.ir.cuda import CudaOp
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.policy.greedy import greedy_decide
+    from tests.compiler.helpers import compile_with_kernels
+
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (8, 64), "f32"), node_id="x")
+    graph.add_node(InputOp(), [], Tensor("w", (64, 32), "f32"), node_id="w")
+    graph.add_node(LoopOp(body=parse_body(_QK)), ["x", "w"], outputs=(Tensor("y", (8, 32), "f32"),), node_id="y")
+    graph.inputs, graph.outputs = ["x", "w"], ["y"]
+    greedy = greedy_decide(db=SearchDB())
+
+    def decide(fork):
+        arms = [(arm, set((getattr(arm, "knobs", None) or {}).values())) for arm in fork.flat()]
+        if any("keep" in values or values == {"fuse"} for _, values in arms):
+            return next((arm for arm, values in arms if "keep" in values), None) or next(arm for arm, values in arms if values == {"fuse"})
+        return greedy(fork)
+
+    with pinned_knobs({"WORK": "t32", "STAGE@map.1/map.1/reduce.1/map": storage}):
+        compiled, kernels = compile_with_kernels(graph, ctx=_CTX, decide=decide)
+    ((kernel,),) = (tuple(kernels.values()),)
+    (code,) = (node.op.kernel_source for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
+    return kernel, code
+
+
+def test_a_value_held_in_shared_memory_is_filled_once_and_read():
+    """``STAGE=d1/smem`` at a kept value: the block fills a buffer of the cells its reads reach once, the projection's
+    operands read only by that fill, and both readers load the buffer. Direct, each reader computes the value."""
+    from emmy.compiler.ir.kernel import Smem
+    from emmy.compiler.ir.stmt import Load, Loop
+    from tests.compiler.helpers import statements
+
+    kernel, code = _qk_kernel("d1/smem")
+    (held,) = [stmt for stmt in statements(kernel, Smem) if stmt.name.startswith("_held")]
+    assert held.extents == (16,), "the block holds its head's 16 columns, not every column"
+    (fill,) = [stmt for stmt in statements(kernel, Loop) if stmt.axis.name == f"{held.name}_cell"]
+    inside = {id(stmt) for stmt in fill.body.iter()}
+    weights = [stmt for stmt in statements(kernel, Load) if stmt.input == "w"]
+    assert weights and all(id(stmt) in inside for stmt in weights), "the projection is computed by the fill alone"
+    readers = [stmt for stmt in statements(kernel, Load) if stmt.input == held.name]
+    assert len(readers) == 17, "the statistic reads the head's 16 cells, the output its own"
+    assert ".shared" in code
+
+    direct, _ = _qk_kernel("")
+    assert not [stmt for stmt in statements(direct, Smem) if stmt.name.startswith("_held")]
+    assert len([stmt for stmt in statements(direct, Load) if stmt.input == "w"]) > len(weights), "direct reads recompute it"

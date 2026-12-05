@@ -86,6 +86,26 @@ def keeping(names):
         _KEPT.reset(token)
 
 
+def reads(fold: Fold) -> tuple[Fold, ...]:
+    """Every read of a kept value in ``fold``'s tree (a term with ``at``), each once, in walk order."""
+    found: dict[int, Fold] = {}
+    pending, seen = [fold], set()
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if node.at is not None:
+            found.setdefault(id(node), node)
+        pending.extend(node.operands)
+    return tuple(found.values())
+
+
+def kept_targets(tile) -> frozenset[str]:
+    """The names of the subroutines ``tile`` holds as kept values: each kept term's names carry its subroutine's."""
+    return frozenset(read.operands[0].exposes[0].rpartition("__")[2] for read in reads(tile.op))
+
+
 def kept_axes() -> tuple[Axis, ...]:
     """The axes the kept subroutines lifted so far bind: their coordinates and their loops, for the kernel's table."""
     return tuple(axis for entry in (_KEPT.get() or {}).values() if entry is not None for axis in entry[1])
@@ -96,9 +116,7 @@ def _kept_term(target) -> tuple[Fold, tuple[Axis, ...]]:
     tag = f"__{target.name}"
     axes = {axis.name: replace(axis, name=f"{axis.name}{tag}") for axis in (*target.axes, *(loop.axis for loop in target.body.loops))}
     coordinates = Sigma({name: Var(axis.name) for name, axis in axes.items()})
-    body = Body(
-        stmt.rewrite(lambda name: f"{name}{tag}", coordinates, lambda axis: axes.get(axis.name, axis)) for stmt in target.body
-    )
+    body = Body(stmt.rewrite(lambda name: f"{name}{tag}", coordinates, lambda axis: axes.get(axis.name, axis)) for stmt in target.body)
     params = tuple(axes[axis.name] for axis in target.axes)
     result = f"{target.result}{tag}"
     edges, cell = lift_body(body, params)

@@ -513,6 +513,25 @@ class TileOp(Op):
         return tuple(f"map.{position + 1}/scan" for position in range(count))
 
     @cached_property
+    def kept_routes(self) -> tuple[str, ...]:
+        """The route each value this kernel keeps (a term its reads read at their own coordinates) is addressed by,
+        in walk order: its first read's, the edge the value is held on. The value's own route already names how its
+        operands are staged. A kept value is held where the kernel can hold it once, like a carried state, so each
+        route is a ``STAGE`` site: direct reads compute the value where they read it, shared memory holds it for the
+        block's own cells."""
+        first: dict[int, str] = {}
+        for site in self.sites:
+            if site.node.at is not None:
+                first.setdefault(id(site.node.operands[0]), site.path)
+        return tuple(first.values())
+
+    @cached_property
+    def storage_routes(self) -> tuple[str, ...]:
+        """The routes of every value this kernel can keep between its readers: its carried states', then its kept
+        values' (:attr:`state_routes`, :attr:`kept_routes`), each one ``STAGE`` site."""
+        return (*self.state_routes, *self.kept_routes)
+
+    @cached_property
     def resident_state(self) -> ResidentState | None:
         """The one state this kernel keeps between steps, where register fragments can hold it, else ``None``. One
         warp owns sixteen positions of the state's last cell and every position of the one before it, so: one state

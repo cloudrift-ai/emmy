@@ -12,6 +12,7 @@ kernel like any other: it is lifted once, from its own body.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
@@ -46,6 +47,7 @@ from emmy.compiler.ir.tile.ops import _promoted as promoted
 from emmy.compiler.ir.tile.ops import owns_outputs_it_cannot_bind
 from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, live_outputs_of, wrap_multi_output_fragment
+from emmy.compiler.pipeline.passes.tile._fromloop import kept_targets
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 from emmy.compiler.pipeline.passes.tile._split import input_fragment
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
@@ -470,10 +472,12 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     states = {carry.name for carry in body.iter_of_type(Carry)}
     stored = _stored_whole(body)
     narrowed = _narrowed(body)
+    kept = kept_targets(tile)  # the parent decided this value: kept, not cut
     offered = [
         target
         for target in definitions(body)
         if target not in stored
+        and target.name not in kept
         and (target.axes or _folds(target))
         and not states & set(target.buffers)
         and not all(isinstance(stmt, Load) for stmt in target.body.iter())
@@ -603,9 +607,13 @@ def split_loops(body: Body, splits: dict[str, int]) -> Body:
 
 
 def keepable(tile: TileOp, seams) -> tuple[Seam, ...]:
-    """The subroutine seams among ``seams`` a keep can hold in the kernel that reads them (:func:`kept_splits`)."""
+    """The subroutine seams among ``seams`` a keep can hold in the kernel that reads them: a value read at a quotient
+    of a loop (:func:`kept_splits`), or one read by more than one call, which the fused kernel computes at each."""
     body = outlined(tile)
-    return tuple(seam for seam in seams if seam.target is not None and kept_splits(body, seam.target))
+    if any(True for _ in body.iter_of_type(Carry)):
+        return ()
+    calls = Counter(call.target for stmts in (body, *(target.body for target in definitions(body))) for call in stmts.iter_of_type(Call))
+    return tuple(seam for seam in seams if seam.target is not None and (calls[seam.target] > 1 or kept_splits(body, seam.target)))
 
 
 def _called(body: Body) -> set[Subroutine]:
@@ -865,13 +873,15 @@ def realize(root: Node, seams, *, joins: tuple = (), kept_seams: tuple = ()) -> 
     for node in fragment.nodes.values():
         if isinstance(node.op, LoopOp):
             loop = node.op.with_io(fragment, node)
-            lifted = lift_kernel(loop)
+            lifted = lift_kernel(loop, kept=frozenset(seam.target.name for seam in kept_seams))
+            # The keep is the decision the piece holding the value was minted under: a knob of that piece.
+            held_here = {seam.spelling: "keep" for seam in kept_seams if kept_targets(lifted) & {seam.target.name}}
             node.op = replace(
                 lifted,
                 op=rewrite_twisted(lifted.op, lifted.axes),
                 loop=loop,
                 split_consumed=tile.split_taken,
-                knobs=consume_kernel_row(lifted.knobs),
+                knobs={**consume_kernel_row(lifted.knobs), **held_here},
             )
             node.hints.set(PIECE, True)
     return fragment

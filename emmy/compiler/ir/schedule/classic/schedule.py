@@ -148,13 +148,14 @@ def classic_stage_key(sites, edge: EdgeSite) -> str:
     if edge not in sites.stage_edges:
         raise ValueError(f"{edge_site_spelling(edge)} is not a STAGE edge")
     consumers = tuple(dict.fromkeys(candidate[0] for candidate in sites.stage_edges))
-    return "STAGE" if len(consumers) == 1 and not sites.state_routes else f"STAGE@{sites.sites[edge[0]].path}"
+    return "STAGE" if len(consumers) == 1 and not sites.storage_routes else f"STAGE@{sites.sites[edge[0]].path}"
 
 
 def classic_state_keys(sites) -> tuple[str, ...]:
-    """The canonical key of each carried state's storage, by the rule every ``STAGE`` site follows: bare when it
-    is the kernel's one ``STAGE`` site, else the state's route (:attr:`TileOp.state_routes`)."""
-    routes = sites.state_routes
+    """The canonical key of the storage of each value the kernel keeps between its readers, a carried state or a
+    kept value, by the rule every ``STAGE`` site follows: bare when it is the kernel's one ``STAGE`` site, else the
+    value's route (:attr:`TileOp.storage_routes`)."""
+    routes = sites.storage_routes
     if len(routes) == 1 and not sites.stage_edges:
         return ("STAGE",)
     keys = tuple(f"STAGE@{route}" for route in routes)
@@ -172,8 +173,9 @@ def classic_state_tile_keys(sites) -> tuple[str, ...]:
 
 
 def holds_state(work: Work, raster: Raster) -> bool:
-    """Whether a kernel under this inventory can keep its carried state in shared memory: one CTA owns a state
-    whole and its threads stripe every cell copy, which the one-dimensional cooperative thread tile is."""
+    """Whether a kernel under this inventory can keep what it holds between its readers in shared memory, a carried
+    state or a kept value: one CTA owns the cells it reads whole and its threads stripe every cell's fill and copy,
+    which the one-dimensional cooperative thread tile is."""
     return work.kind == "thread" and work.units[1] == 1 and work.units[0] > 1 and raster.is_direct
 
 
