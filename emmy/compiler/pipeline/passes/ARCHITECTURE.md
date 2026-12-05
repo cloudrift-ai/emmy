@@ -137,10 +137,22 @@ does not move. It applies bottom-up: a caller whose only use of a coordinate is 
 subroutines are one value only where the two kernels that would store them have the same normal form and the arguments
 stay inside the stored extent. The two are compared with every call put back in, so one that calls a value and one
 that computes the same value in place are one: a reduction over flattened columns that recomputes the normalized query
-becomes a call of the one over head and column, and a cut of the normalized query leaves no read of the query behind. One coordinate may run past that extent, where the other value is the first one read right behind its last cell (the second
-half of a row beside the first): the two are then one subroutine over both halves. A value the kernel decodes from codes
-it computed itself (a quantized FP8 activation) is a call of the subroutine of the codes, so the codes are the seam and
-every reader decodes them. A kernel whose ordered loop the splicer does not take is left whole and offers no subroutine.
+becomes a call of the one over head and column, and a cut of the normalized query leaves no read of the query behind.
+One coordinate may run past that extent, where the other value is the first one read right behind its last cell (the
+second half of a row beside the first): the two are then one subroutine over both halves. A value the kernel decodes
+from codes it computed itself (a quantized FP8 activation) is a call of the subroutine of the codes, so the codes are
+the seam and every reader decodes them. A kernel whose ordered loop the splicer does not take is left whole and offers
+no subroutine.
+
+A piece that stores a workspace takes one more rewrite as the cut makes it. A loop around its store whose coordinate
+`i` is two coordinates under one name becomes two loops, the quotient over `extent / c` around the remainder over `c`:
+`i` is read at `i / c` beside `i % c` or `i` itself, and one contraction reads the quotient on one operand and the
+remainder or the whole coordinate on another. Attention's chunk and position arrive fused that way, because a reshape
+downstream flattened them. Only the first such loop is split, outermost first. The store keeps the fused index, so the
+workspace and the piece that reads it do not change; the rest piece is not split. A contraction with fewer than two
+loops around it does not count: the split would invent its second free axis, and a DeepSeek V4 post block measured
+that as a piece that did not finish. Without the split a readout piece of Qwen3.6 runs 20 to 45 times slower on an RTX
+5090, under its recorded schedule and under a tuned one.
 
 Every subroutine is a seam (`cuttable_seams`) but five kinds: one with no parameter that folds nothing is a scalar the
 kernel computes in passing (a one-row kernel's statistic has no parameter either, and is a seam stored in one cell); one
@@ -160,7 +172,10 @@ kernel moves. A key therefore stays put when another part of the kernel changes,
 value in a workspace. Every call of it becomes a load of the workspace at the call's arguments, in the rest of the
 kernel, in the other subroutines and in the other pieces. A piece that reads another's workspace follows the node that
 writes it. The workspace spans the subroutine's parameters, in the order the loops around its first call bind them, so
-it is laid out as the kernel that reads it walks it. A reduction's workspace holds the f32 carrier, or the one narrower
+it is laid out as the kernel that reads it walks it. It also keeps the size-one axes the kernel's placement holds (the
+row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what
+a program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters
+only index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace holds the f32 carrier, or the one narrower
 dtype every reader converts it to: that conversion is then performed once by the piece, and a 16-bit workspace is one
 a warp atom's copy transports can stage. Any other value is stored at the dtype it is computed at, the way the lift
 types a term's results, so a later output encode cannot choose an earlier value's type. Each piece is a Loop kernel

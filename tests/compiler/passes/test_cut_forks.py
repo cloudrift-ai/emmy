@@ -640,6 +640,64 @@ def test_a_seam_the_re_keyed_parent_still_offers_but_that_cuts_other_pieces_is_r
     assert {fresh.kernel(ref).exact_identity for ref in route.children} == {document.kernel(ref).exact_identity for ref in route.children}
 
 
+def test_a_piece_stored_for_two_cuts_is_re_spelled_by_what_it_writes() -> None:
+    """Two projections of one shape cut into pieces of one identity, which the file stores once, under the buffer
+    names of the cut recorded first. Those names say nothing of the other cut, so when a change re-keys its pieces
+    and moves its key, the restamp re-spells it at the cut whose other piece reads and writes as the stored one."""
+    import json
+
+    code = (
+        "(lambda x, wq, wk, gq, gk: (lambda h: ((h @ wq) * gq, (h @ wk) + gk))(x * torch.rsqrt((x * x).mean(-1, keepdim=True))))"
+        "(torch.randn(4, 64, dtype=torch.float16), torch.randn(64, 32, dtype=torch.float16),"
+        " torch.randn(64, 32, dtype=torch.float16), torch.randn(32, dtype=torch.float16), torch.randn(32, dtype=torch.float16))"
+    )
+    document = inventory_document(_traced(code), (12, 0))
+    first, recorded = sorted(seam.spelling for seam in _target_seams(document) if _reduces(seam) and len(seam.target.params) == 2)
+    document, _ = _routed(document, {first: "cut"})
+    document, route = _routed(document, {recorded: "cut"})
+    held = [ref for ref in route.children if sum(ref in other.children for other in document.routing) == 2]
+    assert len(held) == 1, "the two projections' pieces are one stored kernel"
+    stale = {
+        ref: replace(document.kernel(ref), loop_ir=json.loads(json.dumps(document.kernel(ref).loop_ir).replace(" * ", " + ")))
+        for ref in route.children
+    }
+    moved = replace(
+        document,
+        kernels=[stale.get(kernel.ref, kernel) for kernel in document.kernels],
+        routing=[*document.routing[:-1], replace(route, arm={_STALE: "cut"})],
+    )
+    fresh, report = restamp(moved)
+    assert report.respelled == [f"{document.kernel(route.parent).name} { {_STALE: 'cut'} } -> { {recorded: 'cut'} }"]
+    assert not report.dropped_routes and fresh.routing[-1] == route
+
+
+def test_a_target_stored_as_another_programs_piece_stays_the_target_when_the_cut_mints_another_kernel() -> None:
+    """One stored kernel can be one program's target and the piece of another program's cut. When the fresh cut mints
+    a piece of another identity, the decision points at that piece and the target keeps its own body, so a restamp of
+    the whole file and a restamp of each program agree."""
+    from emmy.compiler.pipeline.search.golden.working import _append
+
+    x = "torch.randn(4, 64, dtype=torch.float16)"
+    fused = f"(lambda x, w: (x * torch.rsqrt((x * x).mean(-1, keepdim=True))) @ w)({x}, torch.randn(64, 32, dtype=torch.float16))"
+    document = inventory_document(_traced(fused), (12, 0))
+    (normed,) = [seam.spelling for seam in _target_seams(document) if not _reduces(seam) and len(seam.target.params) == 2]
+    document, route = _routed(document, {normed: "cut"})
+    [target] = document.targets()
+    _append(_traced(f"(lambda x: x * torch.rsqrt((x * x).mean(-1, keepdim=True) + 1e-6))({x})"), ctx=_CTX, document=document)
+    [other] = [kernel for kernel in document.targets() if kernel.ref != target.ref]
+    [piece] = [ref for ref in route.children if not set(document.kernel(ref).loop_ir["outputs"]) & set(target.loop_ir["outputs"])]
+    held = replace(
+        document,
+        kernels=[kernel for kernel in document.kernels if kernel.ref != piece],
+        rows=[row for row in document.rows if row.kernel != piece],
+        routing=[replace(route, children=tuple(other.ref if ref == piece else ref for ref in route.children))],
+    )
+    fresh, _ = restamp(held)
+    assert fresh.kernel(other.ref) == other and other.ref not in fresh.routing[0].children
+    for kernel in fresh.targets():
+        assert not restamp(fresh, traced=kernel.traced)[1].changed
+
+
 def _pieces_minted(target, arm: dict) -> set[str]:
     """The identities of the pieces cutting ``target`` at ``arm`` mints."""
     probe = RoutingRow(target.ref, arm, ("a piece",))
@@ -1217,15 +1275,45 @@ def _flat_row_mix_graph() -> Graph:
 
 def test_a_flat_row_product_reads_a_nested_cut_at_its_own_coordinate() -> None:
     """The softmax's maximum, its denominator and its output read one product at the flat row: one seam, stored over
-    the 16 rows read. The normed vector cut inside it keeps its workspace over its own 64 elements; the product's
-    piece loads it there, and the cut computes what the fused kernel does."""
+    the 16 rows read. The normed vector cut inside it keeps its workspace over its own 64 elements, in the size-one
+    row the kernel holds; the product, a contraction over its own coordinates, keeps none. The product's piece loads the vector there, and
+    the cut computes what the fused kernel does."""
     lifted, root = _lifted(_flat_row_mix_graph())
     product = _seam(root.op, reads={"x0", "x1"}, reduces=True, extents=(16,))
     normed = _seam(root.op, reads={"x0"}, reduces=False, extents=(64,))
     assert normed.target in {call.target for call in product.target.body.iter_of_type(Call)}
     fragment = realize(root, (product, normed))
-    assert sorted(_shape(node.output) for node in _producers(fragment)) == [(16,), (64,)]
+    assert sorted(_shape(node.output) for node in _producers(fragment)) == [(1, 64), (16,)]
     _assert_cut_computes_the_kernel(lifted, fragment, seed=3, atol=1e-6)
+
+
+_DECODE_NORM = "(x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-6)) * g"
+
+
+def test_a_cut_piece_is_the_kernel_its_value_lifts_to_as_a_program_of_its_own(monkeypatch) -> None:
+    """A one-row decode norm feeding a projection, cut at the normed vector: the piece stores the vector in the
+    size-one row the kernel holds, as the program that computes the norm alone stores it, so the piece is that
+    program's kernel, whatever its workspace is called. Stored without the row, it is another kernel."""
+    _, root = _lifted(_traced(f"(lambda x,g,w: ({_DECODE_NORM}) @ w.t())(torch.randn(1,64), torch.randn(64), torch.randn(32,64))"))
+    _, alone = _lifted(_traced(f"(lambda x,g: {_DECODE_NORM})(torch.randn(1,64), torch.randn(64))"))
+    normed = next(seam for seam in cuttable_seams(root.op) if seam.target is not None and not _reduces(seam) and _extents(seam) == (64,))
+    want = alone.op.identity_key(structural=False, with_io=True)
+
+    def piece() -> TileOp:
+        fragment = realize(root, (normed,))
+        (producer,) = _producers(fragment)
+        assert producer.outputs[0].name not in alone.op.outputs, "the workspace is not named as the program's output"
+        return producer.op.with_io(fragment, producer)
+
+    kept = piece()
+    assert _shape(next(iter(kept.outputs.values()))) == (1, 64)
+    assert kept.identity_key(structural=False, with_io=True) == want
+    module = import_module(realize.__module__)
+    orders = module.workspace_orders
+    monkeypatch.setattr(module, "workspace_orders", lambda body, targets, units=(): orders(body, targets))
+    rowless = piece()
+    assert _shape(next(iter(rowless.outputs.values()))) == (64,)
+    assert rowless.identity_key(structural=False, with_io=True) != want
 
 
 def test_re_keyed_pieces_pair_with_the_stored_pieces_that_read_the_same_inputs() -> None:

@@ -24,7 +24,7 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
+from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
 from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, definitions, expand_calls, read_again
@@ -45,6 +45,7 @@ from emmy.compiler.ir.stmt import (
     Write,
     dtype_promote,
     normalize_body,
+    simplify_body,
 )
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
@@ -83,19 +84,20 @@ class Seam:
     outputs: tuple[str, ...] = ()
 
 
-def cut_subroutines(body: Body, cuts: dict[Subroutine, str], orders: dict[Subroutine, tuple[int, ...]] | None = None):
+def cut_subroutines(body: Body, cuts: dict[Subroutine, str], orders: dict[Subroutine, tuple[int | None, ...]] | None = None):
     """``body`` cut at every subroutine of ``cuts``, each named with the workspace that holds its value: the piece
     that writes each workspace, and the rest of ``body`` reading them. ``orders`` gives, per subroutine, the order its
-    parameters index the workspace in, where that is not their own. A subroutine with no parameter is stored in one
-    cell."""
+    parameters index the workspace in, where that is not their own; a ``None`` there is a size-one dimension, indexed
+    at 0. A subroutine with no parameter is stored in one cell."""
     rewritten: dict[Subroutine, Subroutine] = {}
     orders = orders or {}
 
     def ordered(target: Subroutine, at: tuple) -> tuple:
-        return tuple(at[position] for position in orders.get(target, range(len(at))))
+        return tuple(at[position] for position in orders.get(target, range(len(at))) if position is not None)
 
     def stored_at(target: Subroutine, at: tuple) -> tuple:
-        return ordered(target, at) or (Literal(0, "int"),)
+        layout = orders.get(target, range(len(at)))
+        return tuple(Literal(0, "int") if position is None else at[position] for position in layout) or (Literal(0, "int"),)
 
     def reads_workspaces(stmts: Body) -> Body:
         return stmts.map(read)
@@ -128,11 +130,19 @@ def cut_subroutines(body: Body, cuts: dict[Subroutine, str], orders: dict[Subrou
     return {workspace: piece(target, workspace) for target, workspace in cuts.items()}, reads_workspaces(body)
 
 
-def workspace_orders(body: Body, targets) -> dict[Subroutine, tuple[int, ...]]:
+def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[Subroutine, tuple[int | None, ...]]:
     """For each of ``targets``, the order its parameters index its workspace in: the order the parameters and loops
     around its first call bind the coordinates the call names, so a workspace is laid out as the kernel that reads it
-    walks it. A call that names something else than one coordinate per parameter keeps the parameters' own order."""
-    out: dict[Subroutine, tuple[int, ...]] = {}
+    walks it. A call that names something else than one coordinate per parameter keeps the parameters' own order.
+
+    ``units`` are the size-one axes the kernel's placement holds, each as the number of the placement's other axes
+    ahead of it: the row the lift binds back, a matvec's unit row. A workspace keeps them, as the value has them in
+    the kernel (``None``, a size-one dimension), ahead of its first parameter that is not bound by one of the
+    placement's axes ahead of the unit, which are the loops around every store of ``body``, outermost first. A piece
+    that computes what a program's kernel computes then stores it in the shape that kernel does, and is that kernel.
+    A sum of products whose parameters only index its loads keeps none: its workspace is laid out in the
+    contraction's own coordinates."""
+    out: dict[Subroutine, tuple[int | None, ...]] = {}
     for stmts, bound in ((body, ()), *((target.body, target.axes) for target in definitions(body))):
         scopes = BodyAnalysis.from_body(stmts, bound).scopes
         for call in stmts.iter_of_type(Call):
@@ -144,6 +154,56 @@ def workspace_orders(body: Body, targets) -> dict[Subroutine, tuple[int, ...]]:
                 out[call.target] = tuple(range(len(named)))
             else:
                 out[call.target] = tuple(sorted(range(len(named)), key=lambda position: depth[named[position]]))
+    if not units:
+        return out
+    held = _held_coordinates(body)
+    for target, layout in out.items():
+        if _sums_products(target) and _indexes_only(target):
+            continue
+        pending, laid = sorted(units), []
+        for position in layout:
+            at = held.get(target, {}).get(position)
+            while pending and (at is None or at >= pending[0]):
+                pending.pop(0)
+                laid.append(None)
+            laid.append(position)
+        out[target] = (*laid, *(None for _ in pending))
+    return out
+
+
+def _indexes_only(target: Subroutine) -> bool:
+    """Whether ``target``'s parameters, its calls expanded, are read only by load indices, each index reading them
+    alone: the free operand indices of a contraction, which its own coordinates are."""
+    names = {axis.name for axis in target.axes}
+    for stmt in expand_calls(target.body).iter():
+        load = isinstance(stmt, Load)
+        if any(expression.free_vars() & names and not (load and expression.free_vars() <= names) for expression in stmt.expressions()):
+            return False
+    return True
+
+
+def _held_coordinates(body: Body) -> dict[Subroutine, dict[int, int]]:
+    """Per subroutine, the parameters its first call binds to one of the loops around every store of ``body``, and
+    that loop's place among them, outermost first: through the calls of the subroutines that pass one on."""
+    loops: list[str] = []
+    stmts = body
+    while len(holders := [stmt for stmt in stmts if any(isinstance(inner, Write) for inner in Body((stmt,)).iter())]) == 1:
+        if not isinstance(holders[0], Loop) or holders[0].is_reduce:
+            break
+        loops.append(holders[0].axis.name)
+        stmts = holders[0].body
+    out: dict[Subroutine, dict[int, int]] = {}
+    for stmts, bound in ((body, None), *((target, target.axes) for target in reversed(definitions(body)))):
+        if bound is None:
+            names = {name: at for at, name in enumerate(loops)}
+        else:
+            names = {bound[position].name: at for position, at in out.get(stmts, {}).items()}
+            stmts = stmts.body
+        for call in stmts.iter_of_type(Call):
+            if call.target not in out:
+                out[call.target] = {
+                    position: names[arg.name] for position, arg in enumerate(call.args) if isinstance(arg, Var) and arg.name in names
+                }
     return out
 
 
@@ -827,6 +887,137 @@ def _reads(body: Body, buffers) -> list[str]:
     return [name for name in buffers if name in read]
 
 
+def _divided(expression: Expression, name: str) -> int | None:
+    """What ``expression`` divides the bare coordinate ``name`` by through positive integer divisions, or ``None``."""
+    if expression == Var(name):
+        return 1
+    if not (isinstance(expression, BinaryExpression) and expression.op in ("/", "//") and isinstance(expression.right, Literal)):
+        return None
+    if expression.right.dtype != "int" or expression.right.value <= 0 or (inner := _divided(expression.left, name)) is None:
+        return None
+    return inner * int(expression.right.value)
+
+
+def _divmod_reads(expression: Expression, name: str) -> list[tuple[str, int]]:
+    """How ``expression`` reads the coordinate ``name``: ``("/", d)`` per outermost chain of integer divisions
+    (``(i / a) / b`` reads ``i / (a * b)``), ``("%", m)`` per remainder, ``("", 1)`` per bare use."""
+    parts = tuple(expression.subterms())
+    chains = {
+        id(part): divisor
+        for part in parts
+        if isinstance(part, BinaryExpression) and (divisor := _divided(part, name)) is not None and divisor > 1
+    }
+    inner = {id(part.left) for part in parts if id(part) in chains}
+    reads = [("/", divisor) for key, divisor in chains.items() if key not in inner]
+    reads += [
+        ("%", int(part.right.value))
+        for part in parts
+        if isinstance(part, BinaryExpression)
+        and part.op == "%"
+        and part.left == Var(name)
+        and isinstance(part.right, Literal)
+        and part.right.dtype == "int"
+        and isinstance(part.right.value, int)
+        and part.right.value > 1
+    ]
+    uses = sum(isinstance(part, Var) and part.name == name for part in parts)
+    return reads + [("", 1)] * (uses - len(reads))
+
+
+def _loops(body: Body, enclosing: tuple[Loop, ...] = ()):
+    """Every loop of ``body`` with the loops around it, outermost first."""
+    for stmt in body:
+        if isinstance(stmt, Loop):
+            yield stmt, enclosing
+            yield from _loops(stmt.body, (*enclosing, stmt))
+
+
+def _cone(children: tuple[Statement, ...], value: str) -> list[Statement]:
+    """The statements of ``children`` that ``value`` is computed through, the one that defines it first."""
+    found: list[Statement] = []
+    pending = [value]
+    while pending:
+        wanted = pending.pop()
+        for child in children:
+            if not any(child is seen for seen in found) and any(wanted in stmt.defines() for stmt in Body((child,)).iter()):
+                found.append(child)
+                pending.extend(var for stmt in Body((child,)).iter() for var in stmt.deps())
+    return found
+
+
+def _straddles_a_contraction(body: Body, name: str, factor: int) -> bool:
+    """Whether one contraction of ``body`` reads ``name / factor`` on one operand and ``name``'s low part (``name %
+    factor``, or ``name`` itself, which depends on both halves) on another. The operand read at the quotient then
+    depends on the coordinate the other contracts into, so the contraction is not a matmul the warp tier can tile.
+    The operands are the values the accumulated value is computed from, each with the statements of the reduction it
+    is computed through: a weight and its block scale read for one operand straddle nothing. A division by a multiple
+    of ``factor`` reads the quotient again (GQA's k at the head's group)."""
+    for loop, enclosing in _loops(body):
+        if not loop.is_reduce or len(enclosing) < 2:
+            continue
+        children = tuple(loop.body)
+        for accum in (child for child in children if isinstance(child, Accum)):
+            producer = next(iter(_cone(children, next(iter(accum.deps()), ""))), None)
+            if producer is None:
+                continue
+            divs, mods = set(), set()
+            for position, operand in enumerate(sorted(set(producer.deps()))):
+                for stmt in (inner for child in _cone(children, operand) for inner in Body((child,)).iter()):
+                    for expression in stmt.expressions():
+                        for op, value in _divmod_reads(expression, name):
+                            (divs if op == "/" and value % factor == 0 else mods).add(position)
+            if divs and mods and divs != mods:
+                return True
+    return False
+
+
+def _split_fused_pair(body: Body, workspace: str) -> Body:
+    """``body``, the piece that stores ``workspace``, with one loop around the store split in two where its coordinate
+    ``i`` is two coordinates under one name: read as ``i / c`` beside ``i % c`` or ``i`` itself, every division a
+    multiple of ``c``, with one contraction straddling the pair (:func:`_straddles_a_contraction`). The loop becomes
+    its quotient over ``extent / c`` around its remainder over ``c``, and the contraction's operands read the bare
+    coordinates. Attention's (chunk, position) and (head, head-dim) pairs arrive fused that way: a reshape downstream
+    flattened them, and the kernel the cut reads keeps that spelling.
+
+    Only the first such loop around the store, outermost first, is split. The store keeps the fused index, so the
+    workspace and the piece that reads it are unchanged. A contraction with fewer than two loops around it does not
+    count: there the split invents its second free axis, and the DeepSeek V4 post block measured what that costs, a
+    piece that did not complete one iteration in 90 s."""
+    around = next(
+        ((*enclosing, loop) for loop, enclosing in _loops(body) if any(isinstance(s, Write) and s.output == workspace for s in loop.body)),
+        (),
+    )
+    for loop in around:
+        axis, name = loop.axis, loop.axis.name
+        if loop.is_reduce or axis.window is not None or not axis.extent.is_static:
+            continue
+        extent = axis.extent.as_static()
+        reads = {read for stmt in loop.body.iter() for expression in stmt.expressions() for read in _divmod_reads(expression, name)}
+        divisors = {value for op, value in reads if op == "/"}
+        remainders = {value for op, value in reads if op == "%"}
+        factor = min(divisors, default=0)
+        if not divisors or any(value % factor for value in divisors) or not remainders <= {factor}:
+            continue
+        if not (remainders or ("", 1) in reads) or not (1 < factor < extent and extent % factor == 0):
+            continue
+        if not _straddles_a_contraction(body, name, factor):
+            continue
+        quotient = name + "_quotient"
+        while quotient in body.axis_names:
+            quotient += "_"
+        sigma = Sigma({name: Var(quotient) * Literal(factor, "int") + Var(name)})
+        inner = loop.replace(axis=Axis(name, factor), body=Body(stmt.substitute(sigma) for stmt in loop.body))
+        (split,) = simplify_body((Loop(Axis(quotient, extent // factor), Body((inner,)), unroll=loop.unroll, seed=loop.seed),))
+
+        def placed(stmts: Body, loop=loop, split=split) -> Body:
+            return Body(
+                split if stmt is loop else stmt.replace(body=placed(stmt.body)) if isinstance(stmt, Loop) else stmt for stmt in stmts
+            )
+
+        return placed(body)
+    return body
+
+
 def _splice_pieces(fragment: Graph, members: set[str], workspaces: tuple[str, ...], parent: TileOp) -> None:
     """Replace the piece nodes ``members`` with one piece: their bodies spliced by the fusion splicer."""
     live = live_outputs_of(fragment, members)
@@ -873,7 +1064,9 @@ def realize(root: Node, seams, *, joins: tuple = (), kept_seams: tuple = ()) -> 
     stored = [seam for seam in seams if seam.target is not None]
     owning = [seam for seam in seams if seam.outputs]
     workspaces = {seam.target: f"{root.id}__place_{seam_token(tile, seam.spelling)}_0" for seam in stored}
-    orders = workspace_orders(body, tuple(workspaces))
+    held = (*tile.place.serial, *tile.place.free)
+    units = tuple(sum(other.extent != 1 for other in held[:at]) for at, axis in enumerate(held) if axis.extent == 1)
+    orders = workspace_orders(body, tuple(workspaces), units)
     pieces, rest = cut_subroutines(body, workspaces, orders)
     rest = split_loops(rest, {name: divisor for seam in kept_seams for name, divisor in kept_splits(body, seam.target).items()})
     known: dict[Subroutine, object] = {}
@@ -881,7 +1074,7 @@ def realize(root: Node, seams, *, joins: tuple = (), kept_seams: tuple = ()) -> 
     tensors = {
         workspace: Tensor(
             name=workspace,
-            shape=tuple(target.axes[position].extent for position in orders[target]) or (Dim(1),),
+            shape=tuple(Dim(1) if position is None else target.axes[position].extent for position in orders[target]) or (Dim(1),),
             dtype=workspace_dtype(target, tile.inputs, narrowed, known),
         )
         for target, workspace in workspaces.items()
@@ -894,7 +1087,8 @@ def realize(root: Node, seams, *, joins: tuple = (), kept_seams: tuple = ()) -> 
         assert ready, "cut pieces read each other's workspaces in a cycle"
         for workspace, piece in ready.items():
             inputs = [*_reads(piece, tensors), *_reads(piece, root.inputs)]
-            fragment.add_node(op=LoopOp(body=piece), inputs=inputs, outputs=(tensors[workspace],), node_id=workspace)
+            op = LoopOp(body=_split_fused_pair(LoopOp(body=piece).body, workspace))
+            fragment.add_node(op=op, inputs=inputs, outputs=(tensors[workspace],), node_id=workspace)
             del pending[workspace]
 
     renamed = output_map(root)
