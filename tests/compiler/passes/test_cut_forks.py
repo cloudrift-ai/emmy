@@ -1272,15 +1272,45 @@ def _flat_row_mix_graph() -> Graph:
 
 def test_a_flat_row_product_reads_a_nested_cut_at_its_own_coordinate() -> None:
     """The softmax's maximum, its denominator and its output read one product at the flat row: one seam, stored over
-    the 16 rows read. The normed vector cut inside it keeps its workspace over its own 64 elements; the product's
-    piece loads it there, and the cut computes what the fused kernel does."""
+    the 16 rows read. The normed vector cut inside it keeps its workspace over its own 64 elements, in the size-one
+    row the kernel holds; the product, a contraction over its own coordinates, keeps none. The product's piece loads the vector there, and
+    the cut computes what the fused kernel does."""
     lifted, root = _lifted(_flat_row_mix_graph())
     product = _seam(root.op, reads={"x0", "x1"}, reduces=True, extents=(16,))
     normed = _seam(root.op, reads={"x0"}, reduces=False, extents=(64,))
     assert normed.target in {call.target for call in product.target.body.iter_of_type(Call)}
     fragment = realize(root, (product, normed))
-    assert sorted(_shape(node.output) for node in _producers(fragment)) == [(16,), (64,)]
+    assert sorted(_shape(node.output) for node in _producers(fragment)) == [(1, 64), (16,)]
     _assert_cut_computes_the_kernel(lifted, fragment, seed=3, atol=1e-6)
+
+
+_DECODE_NORM = "(x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-6)) * g"
+
+
+def test_a_cut_piece_is_the_kernel_its_value_lifts_to_as_a_program_of_its_own(monkeypatch) -> None:
+    """A one-row decode norm feeding a projection, cut at the normed vector: the piece stores the vector in the
+    size-one row the kernel holds, as the program that computes the norm alone stores it, so the piece is that
+    program's kernel, whatever its workspace is called. Stored without the row, it is another kernel."""
+    _, root = _lifted(_traced(f"(lambda x,g,w: ({_DECODE_NORM}) @ w.t())(torch.randn(1,64), torch.randn(64), torch.randn(32,64))"))
+    _, alone = _lifted(_traced(f"(lambda x,g: {_DECODE_NORM})(torch.randn(1,64), torch.randn(64))"))
+    normed = next(seam for seam in cuttable_seams(root.op) if seam.target is not None and not _reduces(seam) and _extents(seam) == (64,))
+    want = alone.op.identity_key(structural=False, with_io=True)
+
+    def piece() -> TileOp:
+        fragment = realize(root, (normed,))
+        (producer,) = _producers(fragment)
+        assert producer.outputs[0].name not in alone.op.outputs, "the workspace is not named as the program's output"
+        return producer.op.with_io(fragment, producer)
+
+    kept = piece()
+    assert _shape(next(iter(kept.outputs.values()))) == (1, 64)
+    assert kept.identity_key(structural=False, with_io=True) == want
+    module = import_module(realize.__module__)
+    orders = module.workspace_orders
+    monkeypatch.setattr(module, "workspace_orders", lambda body, targets, units=(): orders(body, targets))
+    rowless = piece()
+    assert _shape(next(iter(rowless.outputs.values()))) == (64,)
+    assert rowless.identity_key(structural=False, with_io=True) != want
 
 
 def test_re_keyed_pieces_pair_with_the_stored_pieces_that_read_the_same_inputs() -> None:

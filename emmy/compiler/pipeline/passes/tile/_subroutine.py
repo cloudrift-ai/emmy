@@ -84,19 +84,20 @@ class Seam:
     outputs: tuple[str, ...] = ()
 
 
-def cut_subroutines(body: Body, cuts: dict[Subroutine, str], orders: dict[Subroutine, tuple[int, ...]] | None = None):
+def cut_subroutines(body: Body, cuts: dict[Subroutine, str], orders: dict[Subroutine, tuple[int | None, ...]] | None = None):
     """``body`` cut at every subroutine of ``cuts``, each named with the workspace that holds its value: the piece
     that writes each workspace, and the rest of ``body`` reading them. ``orders`` gives, per subroutine, the order its
-    parameters index the workspace in, where that is not their own. A subroutine with no parameter is stored in one
-    cell."""
+    parameters index the workspace in, where that is not their own; a ``None`` there is a size-one dimension, indexed
+    at 0. A subroutine with no parameter is stored in one cell."""
     rewritten: dict[Subroutine, Subroutine] = {}
     orders = orders or {}
 
     def ordered(target: Subroutine, at: tuple) -> tuple:
-        return tuple(at[position] for position in orders.get(target, range(len(at))))
+        return tuple(at[position] for position in orders.get(target, range(len(at))) if position is not None)
 
     def stored_at(target: Subroutine, at: tuple) -> tuple:
-        return ordered(target, at) or (Literal(0, "int"),)
+        layout = orders.get(target, range(len(at)))
+        return tuple(Literal(0, "int") if position is None else at[position] for position in layout) or (Literal(0, "int"),)
 
     def reads_workspaces(stmts: Body) -> Body:
         return stmts.map(read)
@@ -129,11 +130,19 @@ def cut_subroutines(body: Body, cuts: dict[Subroutine, str], orders: dict[Subrou
     return {workspace: piece(target, workspace) for target, workspace in cuts.items()}, reads_workspaces(body)
 
 
-def workspace_orders(body: Body, targets) -> dict[Subroutine, tuple[int, ...]]:
+def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[Subroutine, tuple[int | None, ...]]:
     """For each of ``targets``, the order its parameters index its workspace in: the order the parameters and loops
     around its first call bind the coordinates the call names, so a workspace is laid out as the kernel that reads it
-    walks it. A call that names something else than one coordinate per parameter keeps the parameters' own order."""
-    out: dict[Subroutine, tuple[int, ...]] = {}
+    walks it. A call that names something else than one coordinate per parameter keeps the parameters' own order.
+
+    ``units`` are the size-one axes the kernel's placement holds, each as the number of the placement's other axes
+    ahead of it: the row the lift binds back, a matvec's unit row. A workspace keeps them, as the value has them in
+    the kernel (``None``, a size-one dimension), ahead of its first parameter that is not bound by one of the
+    placement's axes ahead of the unit, which are the loops around every store of ``body``, outermost first. A piece
+    that computes what a program's kernel computes then stores it in the shape that kernel does, and is that kernel.
+    A sum of products whose parameters only index its loads keeps none: its workspace is laid out in the
+    contraction's own coordinates."""
+    out: dict[Subroutine, tuple[int | None, ...]] = {}
     for stmts, bound in ((body, ()), *((target.body, target.axes) for target in definitions(body))):
         scopes = BodyAnalysis.from_body(stmts, bound).scopes
         for call in stmts.iter_of_type(Call):
@@ -145,6 +154,56 @@ def workspace_orders(body: Body, targets) -> dict[Subroutine, tuple[int, ...]]:
                 out[call.target] = tuple(range(len(named)))
             else:
                 out[call.target] = tuple(sorted(range(len(named)), key=lambda position: depth[named[position]]))
+    if not units:
+        return out
+    held = _held_coordinates(body)
+    for target, layout in out.items():
+        if _sums_products(target) and _indexes_only(target):
+            continue
+        pending, laid = sorted(units), []
+        for position in layout:
+            at = held.get(target, {}).get(position)
+            while pending and (at is None or at >= pending[0]):
+                pending.pop(0)
+                laid.append(None)
+            laid.append(position)
+        out[target] = (*laid, *(None for _ in pending))
+    return out
+
+
+def _indexes_only(target: Subroutine) -> bool:
+    """Whether ``target``'s parameters, its calls expanded, are read only by load indices, each index reading them
+    alone: the free operand indices of a contraction, which its own coordinates are."""
+    names = {axis.name for axis in target.axes}
+    for stmt in expand_calls(target.body).iter():
+        load = isinstance(stmt, Load)
+        if any(expression.free_vars() & names and not (load and expression.free_vars() <= names) for expression in stmt.expressions()):
+            return False
+    return True
+
+
+def _held_coordinates(body: Body) -> dict[Subroutine, dict[int, int]]:
+    """Per subroutine, the parameters its first call binds to one of the loops around every store of ``body``, and
+    that loop's place among them, outermost first: through the calls of the subroutines that pass one on."""
+    loops: list[str] = []
+    stmts = body
+    while len(holders := [stmt for stmt in stmts if any(isinstance(inner, Write) for inner in Body((stmt,)).iter())]) == 1:
+        if not isinstance(holders[0], Loop) or holders[0].is_reduce:
+            break
+        loops.append(holders[0].axis.name)
+        stmts = holders[0].body
+    out: dict[Subroutine, dict[int, int]] = {}
+    for stmts, bound in ((body, None), *((target, target.axes) for target in reversed(definitions(body)))):
+        if bound is None:
+            names = {name: at for at, name in enumerate(loops)}
+        else:
+            names = {bound[position].name: at for position, at in out.get(stmts, {}).items()}
+            stmts = stmts.body
+        for call in stmts.iter_of_type(Call):
+            if call.target not in out:
+                out[call.target] = {
+                    position: names[arg.name] for position, arg in enumerate(call.args) if isinstance(arg, Var) and arg.name in names
+                }
     return out
 
 
@@ -926,14 +985,16 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     stored = [seam for seam in seams if seam.target is not None]
     owning = [seam for seam in seams if seam.outputs]
     workspaces = {seam.target: f"{root.id}__place_{seam_token(tile, seam.spelling)}_0" for seam in stored}
-    orders = workspace_orders(body, tuple(workspaces))
+    held = (*tile.place.serial, *tile.place.free)
+    units = tuple(sum(other.extent != 1 for other in held[:at]) for at, axis in enumerate(held) if axis.extent == 1)
+    orders = workspace_orders(body, tuple(workspaces), units)
     pieces, rest = cut_subroutines(body, workspaces, orders)
     known: dict[Subroutine, object] = {}
     narrowed = _narrowed(body)
     tensors = {
         workspace: Tensor(
             name=workspace,
-            shape=tuple(target.axes[position].extent for position in orders[target]) or (Dim(1),),
+            shape=tuple(Dim(1) if position is None else target.axes[position].extent for position in orders[target]) or (Dim(1),),
             dtype=workspace_dtype(target, tile.inputs, narrowed, known),
         )
         for target, workspace in workspaces.items()
