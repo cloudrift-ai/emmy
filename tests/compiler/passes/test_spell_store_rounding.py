@@ -139,7 +139,8 @@ def _run(kernel: LoopOp, out: Tensor, *, input_shape: tuple = (4, 16), consumed:
 
 
 def _conversions(op: LoopOp) -> list[DataType]:
-    return [s.dtype for s in op.body.iter() if _is_copy(s) and s.dtype is not None]
+    """The dtype of every conversion the kernel holds, the ones inside the subroutines it calls included."""
+    return [s.dtype for s in op.expanded.body.iter() if _is_copy(s) and s.dtype is not None]
 
 
 def test_narrowing_store_to_a_real_buffer_spells_its_rounding() -> None:
