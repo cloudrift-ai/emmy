@@ -337,11 +337,14 @@ def _over_quotients(target: Subroutine) -> tuple[Subroutine, tuple] | None:
             return None
         return int(term.right.value) if int(term.right.value) > 0 else None
 
+    def elsewhere(expression: Expression, name: str) -> bool:
+        """Whether ``expression`` reads ``name`` other than as the left of a division by a constant."""
+        return name in expression.rebuild(lambda term: Var("_") if divisor(term, name) else term).free_vars()
+
     for axis in target.axes:
         name = axis.name
         found = {d for expression in expressions for term in expression.subterms() if (d := divisor(term, name)) is not None}
-        quotient = Var("_quotient")
-        if not found or any(name in expression.rebuild(lambda term: quotient if divisor(term, name) else term).free_vars() for expression in expressions):
+        if not found or any(elsewhere(expression, name) for expression in expressions):
             continue
         common = math.gcd(*found)
         if common == 1 or not axis.extent.is_static:
@@ -352,7 +355,7 @@ def _over_quotients(target: Subroutine) -> tuple[Subroutine, tuple] | None:
                 return term
             return Var(name) if d == common else Var(name) / Literal(d // common, "int")
 
-        stmts = target.body.map(lambda stmt: stmt.map_expressions(lambda expression: expression.rebuild(coarse)))
+        stmts = target.body.map(lambda stmt, coarse=coarse: stmt.map_expressions(lambda read: read.rebuild(coarse)))
         axes = tuple(Axis(name, -(-axis.extent.as_static() // common)) if other is axis else other for other in target.axes)
         args = tuple(Var(name) / Literal(common, "int") if other is axis else Var(other.name) for other in target.axes)
         return Subroutine(target.name, axes, stmts, target.result), args
