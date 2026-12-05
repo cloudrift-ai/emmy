@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from emmy.compiler.ir.address import flat_accesses
-from emmy.compiler.ir.loop.assembly import expand_calls
 from emmy.compiler.ir.loop.render import RenderCtx, render_body
 from emmy.compiler.ir.types import explicit_conversions
 
@@ -100,7 +99,7 @@ def render_loopop_cpp(
     params_text = ", ".join(sig_parts)
 
     # The reference computes every float in f32, so no operation is native at f16; every buffer is a float array.
-    body_text = "\n".join(render_body(flat_accesses(explicit_conversions(expand_calls(loop.body), {}, frozenset()), shapes), ctx))
+    body_text = "\n".join(render_body(flat_accesses(explicit_conversions(loop.body, {}, frozenset()), shapes), ctx))
     return f'extern "C" void {fn_name}({params_text}) {{\n{body_text}\n}}\n'
 
 

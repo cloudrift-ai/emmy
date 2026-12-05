@@ -496,16 +496,15 @@ class Featurizer:
 
 def stamps(op: Op) -> dict[str, float]:
     """The ``S_*`` row of the kernel ``op`` realizes: :func:`structure_features` of the body its identity digests —
-    its tile's derived body (``wire.kernel_tile``), or a loop op's body with every call expanded where no tile
-    stands behind it — with the operand dtypes read off the kernel's own io. A function of the kernel alone, so it is
-    computed wherever it is read and never stored; memoized on the kernel, which is immutable. Empty for an op that is
-    no kernel."""
+    its tile's derived body (``wire.kernel_tile``), or a loop op's own body where no tile stands behind it — with
+    the operand dtypes read off the kernel's own io. A function of the kernel alone, so it is computed wherever it
+    is read and never stored; memoized on the kernel, which is immutable. Empty for an op that is no kernel."""
     from emmy.compiler.ir.loop import LoopOp  # noqa: PLC0415
 
     kernel = kernel_tile(op) or op
     cached = kernel.__dict__.get("_stamps")
     if cached is None:
-        body = kernel.expanded.body if isinstance(kernel, LoopOp) else getattr(kernel, "loop_body", None)
+        body = kernel.body if isinstance(kernel, LoopOp) else getattr(kernel, "loop_body", None)
         cached = structure_features(body, {**kernel.outputs, **kernel.inputs}) if body is not None else {}
         kernel.__dict__["_stamps"] = cached
     return cached

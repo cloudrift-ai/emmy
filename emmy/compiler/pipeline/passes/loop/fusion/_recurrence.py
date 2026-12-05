@@ -188,8 +188,7 @@ def _spliced(graph: Graph, region: set[str], state: str, stored: str) -> tuple[B
         *(name for name in live_outputs_of(graph, region) if name != stored and (name in seeds or graph.producer(name).id in stateful)),
     )
     try:
-        # Two steps are one step where every operation of theirs is, so a step is spliced with its calls expanded.
-        merged = build_merged_region(graph, region, live, whole=True)
+        merged = build_merged_region(graph, region, live)
     except UnfusableStmt as doom:
         raise RuleSkipped(f"a step does not splice: {doom}") from doom
     if merged is None:

@@ -188,8 +188,8 @@ def test_pointwise_chain_only_kernel_input_constant():
 def test_pointwise_chain_body_ops():
     result = _fuse(_make_pointwise_chain())
     kernel = _kernel_nodes(result)[0]
-    assert "exp" in _assign_fns(kernel.op.expanded.body)
-    assert _affine_shapes(kernel.op.expanded.body) == [((-1.0,), 0.0)]
+    assert "exp" in _assign_fns(kernel.op.body)
+    assert _affine_shapes(kernel.op.body) == [((-1.0,), 0.0)]
 
 
 def test_pointwise_chain_inputs_are_loads():
@@ -197,7 +197,7 @@ def test_pointwise_chain_inputs_are_loads():
 
     result = _fuse(_make_pointwise_chain())
     kernel = _kernel_nodes(result)[0]
-    loads = kernel.op.expanded.body.loads
+    loads = kernel.op.body.loads
     assert len(loads) >= 1
     assert all(isinstance(ld, Load) for ld in loads)
 
@@ -205,14 +205,14 @@ def test_pointwise_chain_inputs_are_loads():
 def test_pointwise_chain_has_write():
     result = _fuse(_make_pointwise_chain())
     kernel = _kernel_nodes(result)[0]
-    assert any(isinstance(s, Write) for s in kernel.op.expanded)
+    assert any(isinstance(s, Write) for s in kernel.op)
 
 
 def test_pointwise_chain_no_residual_copies():
     """After fusion + copy-elimination, no identity ``copy`` Assigns remain."""
     result = _fuse(_make_pointwise_chain())
     kernel = _kernel_nodes(result)[0]
-    assert _count_copies(kernel.op.expanded.body) == 0
+    assert _count_copies(kernel.op.body) == 0
 
 
 # ===================================================================
@@ -237,9 +237,9 @@ def test_reconvergent_dag_fuses_as_one_ssa_region():
     result = _fuse(_make_pointwise_diamond())
     kernels = _kernel_nodes(result)
     assert len(kernels) == 1
-    assert _assign_fns(kernels[0].op.expanded.body).count("multiply") == 1
+    assert _assign_fns(kernels[0].op.body).count("multiply") == 1
     # The shared negation is read twice and stays; ``(shared + a) + right`` folds into one sum.
-    assert _affine_shapes(kernels[0].op.expanded.body) == [((-1.0,), 0.0), ((1.0, 1.0, 1.0), 0.0)]
+    assert _affine_shapes(kernels[0].op.body) == [((-1.0,), 0.0), ((1.0, 1.0, 1.0), 0.0)]
 
 
 def test_reconvergent_dag_fusion_is_numerically_exact():
@@ -256,7 +256,7 @@ def test_non_reconvergent_fanout_becomes_one_mimo_kernel():
     result = _fuse(graph)
     (kernel,) = _kernel_nodes(result)
     assert len(kernel.outputs) == 2
-    assert _affine_shapes(kernel.op.expanded.body).count(((-1.0,), 0.0)) == 1
+    assert _affine_shapes(kernel.op.body).count(((-1.0,), 0.0)) == 1
     assert len(result.outputs) == 2
 
 
@@ -285,7 +285,7 @@ def test_reconvergent_indexmap_is_owned_by_shared_region_merge():
     # FP16 retains a device buffer, so this still checks shared-load ownership.
     result = _fuse(_make_indexmap_diamond(scalar_dtype="f16"))
     (kernel,) = _kernel_nodes(result)
-    assert sum(isinstance(stmt, Load) and stmt.input == "one" for stmt in kernel.op.expanded.body.iter()) == 1
+    assert sum(isinstance(stmt, Load) and stmt.input == "one" for stmt in kernel.op.body.iter()) == 1
 
 
 def test_typed_copy_fanout_fuses_after_contraction_halves_join():
@@ -300,8 +300,8 @@ def test_typed_copy_fanout_fuses_after_contraction_halves_join():
 
     result = _fuse(g)
     (kernel,) = _kernel_nodes(result)
-    assert any(_is_copy(s) for s in kernel.op.expanded.body.iter())
-    assert any(isinstance(stmt, Accum) for stmt in kernel.op.expanded.body.iter())
+    assert any(_is_copy(s) for s in kernel.op.body.iter())
+    assert any(isinstance(stmt, Accum) for stmt in kernel.op.body.iter())
 
 
 # ===================================================================
@@ -440,7 +440,7 @@ def _make_rms_norm_like():
 def test_rms_norm_like_no_residual_copies():
     result = _fuse(_make_rms_norm_like())
     kernel = _kernel_nodes(result)[0]
-    assert _count_copies(kernel.op.expanded.body) == 0, "copy-elimination must clear all bridge copies"
+    assert _count_copies(kernel.op.body) == 0, "copy-elimination must clear all bridge copies"
 
 
 def test_rms_norm_like_correctness():
@@ -483,9 +483,9 @@ def test_contraction_fuses_to_one_kernel():
 def test_contraction_body_has_mul_and_sum():
     result = _fuse(_make_contraction())
     kernel = _kernel_nodes(result)[0]
-    assert "multiply" in _assign_fns(kernel.op.expanded.body)
-    assert _has_update(kernel.op.expanded.body)
-    assert "add" in _local_combine_fns(kernel.op.expanded.body.accums)
+    assert "multiply" in _assign_fns(kernel.op.body)
+    assert _has_update(kernel.op.body)
+    assert "add" in _local_combine_fns(kernel.op.body.accums)
 
 
 # ===================================================================
@@ -516,7 +516,7 @@ def test_contraction_epilogue_fuses_to_one_kernel():
 def test_contraction_epilogue_body_has_add():
     result = _fuse(_make_contraction_with_epilogue())
     kernel = _kernel_nodes(result)[0]
-    assert _affine_shapes(kernel.op.expanded.body) == [((1.0, 1.0), 0.0)]
+    assert _affine_shapes(kernel.op.body) == [((1.0, 1.0), 0.0)]
 
 
 # ===================================================================
@@ -543,8 +543,8 @@ def test_scan_leaves_the_region_it_cannot_join():
     into its own kernel — a contraction then materializes its broadcast operands to memory."""
     kernels = _kernel_nodes(_fuse(_make_contraction_then_scan()))
     assert len(kernels) == 2, [n.id for n in kernels]
-    contraction = next(k for k in kernels if _has_update(k.op.expanded.body) and "multiply" in _assign_fns(k.op.expanded.body))
-    assert "exp" in _assign_fns(contraction.op.expanded.body)
+    contraction = next(k for k in kernels if _has_update(k.op.body) and "multiply" in _assign_fns(k.op.body))
+    assert "exp" in _assign_fns(contraction.op.body)
 
 
 def test_contraction_then_scan_correctness():
@@ -582,9 +582,9 @@ def test_softmax_body_covers_all_ops():
     all_fns = set()
     shapes = []
     for k in _kernel_nodes(result):
-        all_fns |= set(_assign_fns(k.op.expanded.body))
-        all_fns |= _local_combine_fns(k.op.expanded.body.accums)
-        shapes += _affine_shapes(k.op.expanded.body)
+        all_fns |= set(_assign_fns(k.op.body))
+        all_fns |= _local_combine_fns(k.op.body.accums)
+        shapes += _affine_shapes(k.op.body)
     assert {"exp", "divide"} <= all_fns
     assert ((-1.0, 1.0), 0.0) in shapes, shapes  # the shift ``x - max``
     assert {"add", "maximum"} <= all_fns
@@ -616,11 +616,11 @@ def test_ssa_invariants_hold():
     for k in _kernel_nodes(result):
         # Re-validate explicitly
         defined = set()
-        for decl in k.op.expanded.body.accums:
+        for decl in k.op.body.accums:
             defined.add(decl.name)
         from emmy.compiler.ir.loop import Accum, Load
 
-        for s in k.op.expanded:
+        for s in k.op:
             if isinstance(s, Assign):
                 for arg in s.deps():
                     assert arg in defined, f"arg {arg!r} not defined before use in {s.name}"
@@ -698,14 +698,14 @@ def test_sibling_reductions_fuse_to_one_kernel():
 def test_sibling_reductions_share_reduce_axis():
     result = _fuse(_make_sibling_reductions())
     kernel = _kernel_nodes(result)[0]
-    reduce_axes = [a for a in kernel.op.expanded.axes if a.name in kernel.op.expanded.reduce_axis_names]
+    reduce_axes = [a for a in kernel.op.axes if a.name in kernel.op.reduce_axis_names]
     assert len(reduce_axes) == 1, f"expected 1 reduce axis, got {[a.name for a in reduce_axes]}"
 
 
 def test_sibling_reductions_have_both_accumulators():
     result = _fuse(_make_sibling_reductions())
     kernel = _kernel_nodes(result)[0]
-    combine_fns = _local_combine_fns(kernel.op.expanded.body.accums)
+    combine_fns = _local_combine_fns(kernel.op.body.accums)
     assert {"add", "maximum"} <= combine_fns
 
 
@@ -730,14 +730,14 @@ def test_softmax_fuses_to_one_kernel():
 def test_softmax_single_reduce_axis():
     result = _fuse(_make_softmax())
     kernel = _kernel_nodes(result)[0]
-    reduce_axes = [a for a in kernel.op.expanded.axes if a.name in kernel.op.expanded.reduce_axis_names]
+    reduce_axes = [a for a in kernel.op.axes if a.name in kernel.op.reduce_axis_names]
     assert len(reduce_axes) == 1
 
 
 def test_softmax_has_both_accumulators():
     result = _fuse(_make_softmax())
     kernel = _kernel_nodes(result)[0]
-    combine_fns = _local_combine_fns(kernel.op.expanded.body.accums)
+    combine_fns = _local_combine_fns(kernel.op.body.accums)
     assert {"add", "maximum"} <= combine_fns, f"missing accumulators: {combine_fns}"
 
 
@@ -750,7 +750,7 @@ def test_softmax_has_both_accumulators():
 
 
 def _is_pure_indexmap(op: LoopOp) -> bool:
-    return not any(isinstance(s, (Assign, Accum)) for s in op.expanded.body.iter())
+    return not any(isinstance(s, (Assign, Accum)) for s in op.body.iter())
 
 
 def _pure_indexmap_kernels(graph: Graph) -> list:
@@ -758,7 +758,7 @@ def _pure_indexmap_kernels(graph: Graph) -> list:
 
 
 def _loads_from(op: LoopOp) -> set[str]:
-    return {ld.input for ld in op.expanded.body.loads}
+    return {ld.input for ld in op.body.loads}
 
 
 def _make_shared_const_broadcast(*, scalar_dtype="f32"):
@@ -908,7 +908,7 @@ def test_equal_coordinate_projection_reads_share_one_reduction():
     result = _decompose_and_fuse(_make_repeated_projection_read())
     kernels = _kernel_nodes(result)
     assert len(kernels) == 1
-    assert sum(isinstance(stmt, Accum) for stmt in kernels[0].op.expanded.body.iter()) == 1
+    assert sum(isinstance(stmt, Accum) for stmt in kernels[0].op.body.iter()) == 1
 
 
 def test_repeated_projection_read_fusion_is_correct():
@@ -1052,14 +1052,14 @@ def test_output_reshape_folds_into_reduce_producer(rows):
     fused = Pipeline.build(["loop/fusion"]).run(make_graph())
     kernels = _kernel_nodes(fused)
     assert len(kernels) == 1, f"the flatten copy must fold into its producer: {[n.id for n in kernels]}"
-    writes = [s for s in kernels[0].op.expanded.body.iter() if isinstance(s, Write)]
+    writes = [s for s in kernels[0].op.body.iter() if isinstance(s, Write)]
     assert len(writes) == 1 and writes[0].output == "out"
     idx = writes[0].index
     assert len(idx) == 2, "the retargeted Write indexes the flat output shape"
     assert "/" not in str(idx[1]) and "%" not in str(idx[1]), f"clean affine index expected: {idx[1]}"
     # The producer's loops carry the kernel: no loop over the flat width, under which the reduce
     # would run once per output column.
-    assert not any(loop.axis.extent == Dim(H * D) for loop in kernels[0].op.expanded.body.loops), "the reduce runs per column"
+    assert not any(loop.axis.extent == Dim(H * D) for loop in kernels[0].op.body.loops), "the reduce runs per column"
 
     if rows == "num_tokens":
         return  # the loop runner binds no symbolic extent; the static row exercises the values
@@ -1153,7 +1153,7 @@ def _make_pending_product_into_exp_residual_add():
 
 def test_pending_product_reunites_past_exp_residual():
     fused = Pipeline.build(["loop/fusion"]).run(_make_pending_product_into_exp_residual_add())
-    bare = [n.id for n in _kernel_nodes(fused) if not _has_update(n.op.expanded.body) and len(n.output.shape) > 2]
+    bare = [n.id for n in _kernel_nodes(fused) if not _has_update(n.op.body) and len(n.output.shape) > 2]
     assert bare == [], f"bare product left materialized: {bare}"
 
 
@@ -1184,7 +1184,7 @@ def test_product_reduction_fuses_before_upstream_activation():
 
     before = graph.copy()
     fused = Pipeline.build(["loop/fusion"]).run(graph)
-    bare = [node.id for node in _kernel_nodes(fused) if not _has_update(node.op.expanded.body) and len(node.output.shape) > 2]
+    bare = [node.id for node in _kernel_nodes(fused) if not _has_update(node.op.body) and len(node.output.shape) > 2]
     assert bare == [], f"activation fusion stranded a product workspace: {bare}"
 
     inputs = {

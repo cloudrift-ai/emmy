@@ -1,6 +1,6 @@
 //! `Body`: a shared, immutable sequence of statements with the def-use readings, walks and orders every analysis
-//! phrases itself over, each computed once on first use and kept with the body. And `Subroutine`, the shared
-//! reduction body fusion builds a region with.
+//! phrases itself over, each computed once on first use and kept with the body. And `Subroutine`, the shared value
+//! fusion builds a region with and a cut stores.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -954,7 +954,7 @@ pub fn free_names(stmt: &Statement) -> Vec<Name> {
     unique(reads.into_iter().filter(|name| !defined.contains(name)))
 }
 
-/// One shared, read-only value with explicit coordinate parameters: a reduction, or a buffer fusion removed.
+/// One shared, read-only value with explicit coordinate parameters: a reduction, or a value a cut can store.
 /// Compared by object, and a normal form's subroutines are one object per content
 /// ([`canonical_subroutine`](crate::normalize::canonical_subroutine)).
 pub struct Subroutine {

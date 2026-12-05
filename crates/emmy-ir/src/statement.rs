@@ -323,9 +323,9 @@ macro_rules! with_statement_types {
                 }
                 /// A scalar call of a subroutine; its definition stays outside generic statement-tree walks.
                 ///
-                /// A Loop IR body holds the calls fusion kept, and its normal form names each subroutine by its content
-                /// (`normalize::subroutines`). They are not members of Tile IR lambdas: the lift takes the body with
-                /// every call expanded.
+                /// A body with calls is the one fusion builds a region with and the one a cut rewrites; a stored
+                /// Loop kernel holds none. Its normal form names each subroutine by its content
+                /// (`normalize::subroutines`). They are not members of Tile IR lambdas: the lift takes a kernel.
                 shared Call {DEPS_DEEP | CHECKED} {
                     name: Name [DEFINES],
                     target: SubroutineRef [],

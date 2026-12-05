@@ -50,16 +50,12 @@ def test_a_key_is_departures_then_the_arrival() -> None:
     assert parse_key("TILE").bare and parse_key("REDUCE@reduce").hops == () and parse_key("REDUCE@reduce").target == "reduce"
 
 
-@pytest.mark.parametrize("key", ["TILE@in.a", "TILE@in.b.fold.k", "TILE@=x17"])
-def test_reserved_forms_rejected(key: str) -> None:
-    with pytest.raises(ValueError, match="reserved"):
-        parse_key(key)
-
-
 @pytest.mark.parametrize(
     ("key", "reason"),
     [
         ("TILE@cone", "names the node arrived at by kind"),
+        ("TILE@in.a", "names the node arrived at by kind"),
+        ("TILE@=x17", "names the node arrived at by kind"),
         ("TILE@map.1/fold", "names the node arrived at by kind"),
         ("TILE@map/inner", "needs a 1-based operand index"),
         ("TILE@map.0/inner", "needs a 1-based operand index"),

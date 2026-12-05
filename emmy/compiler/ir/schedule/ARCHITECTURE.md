@@ -368,7 +368,7 @@ Both layouts use the same reduction choice, codec and materializer. The worker c
 count.
 
 The structural cut phase runs before any schedule is composed. The single `030_cut` pass reaches a fixpoint over two
-ordered domains: stored-Fold-edge placement first, then cross-CTA reduction splitting. Every successful choice and
+ordered domains: seam placement first, then cross-CTA reduction splitting. Every successful choice and
 fresh piece re-enters the same rule. `030_cut` presents its restricted structural frontier through a schedule context;
 `040_schedule` supplies a `ClassicScheduleContext`. Both passes use the same generic `schedule` traversal.
 

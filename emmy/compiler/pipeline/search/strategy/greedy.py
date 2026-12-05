@@ -42,8 +42,8 @@ _MAX_GREEDY_RETRIES = 8
 
 def piece_seams(graph: Graph, key: str) -> str:
     """For an unmatched pin addressed to one kernel (``PLACE@<name>/…``), the seams that kernel offers in ``graph`` —
-    the spellings a pin on it can name, bare when it has one — so a guessed site path says what would have resolved;
-    ``""`` for any other key."""
+    the keys a pin on it can name — so a pin that names none of them says what would have resolved; ``""`` for any
+    other key."""
     from emmy.compiler.pipeline.knob import pinned_kernel  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
     from emmy.compiler.wire import kernel_tile  # noqa: PLC0415

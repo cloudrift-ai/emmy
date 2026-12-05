@@ -111,7 +111,7 @@ def _run(graph, arrays: dict[str, np.ndarray]) -> np.ndarray:
         node = graph.nodes[node_id]
         if isinstance(node.op, LoopOp):
             shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
-            result = execute_loop_op_cpp(node.op.expanded, arrays, shapes)
+            result = execute_loop_op_cpp(node.op, arrays, shapes)
             arrays.update(zip(node.op.outputs, result if isinstance(result, tuple) else (result,), strict=True))
     return arrays["out"]
 
@@ -208,7 +208,7 @@ def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: in
         node = composed.nodes[node_id]
         if isinstance(node.op, LoopOp):
             shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
-            result = execute_loop_op_cpp(node.op.expanded, got, shapes)
+            result = execute_loop_op_cpp(node.op, got, shapes)
             got.update(zip(node.op.outputs, result if isinstance(result, tuple) else (result,), strict=True))
     np.testing.assert_allclose(got[out].reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
