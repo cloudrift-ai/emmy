@@ -27,12 +27,11 @@ CASES = (
     "reduce/sinkhorn-nested-cut-derived-read-sm70.json",
     "matmul/f16-cut-splitk-unit-row.json",
     "attention/sdpa-hd128-softmax-v-mma.json",
-)
-#: Pieces carved from a twisted attention tree: the decode split-KV pair and an attention cut piece.
-UNFORMED_CASES = (
-    "attention/sdpa-gqa-decode-split-kv.json",
     "attention/rmsnorm-qk-sdpa-stat-cut.json",
 )
+#: Pieces carved from a twisted attention tree: the decode split-KV pair. A cut piece is formed from the Loop
+#: kernel the cut rewrote, so no cut mints one.
+UNFORMED_CASES = ("attention/sdpa-gqa-decode-split-kv.json",)
 
 
 def _relowered(wire: dict, ctx):
