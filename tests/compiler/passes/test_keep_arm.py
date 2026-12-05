@@ -223,5 +223,5 @@ def test_a_value_held_in_shared_memory_computes_the_fused_kernels_value_on_the_c
     want = (q / np.sqrt((q * q).sum(-1, keepdims=True))).reshape(8, 32)
     for storage in ("d1/smem", ""):
         _, _, compiled = _qk_kernel(storage, Context.probe())
-        got = CudaBackend().run(compiled, input_data={"x": x, "w": w})[0]
+        got = CudaBackend().run(compiled, input_data={"x": x, "w": w})[0].outputs["y"]
         np.testing.assert_allclose(np.asarray(got), want, rtol=1e-4, atol=1e-4, err_msg=storage or "direct")
