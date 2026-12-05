@@ -109,3 +109,28 @@ def test_a_keep_pin_decides_the_fork_and_a_row_spells_the_keep_arm():
     assert arm is not None and arm[1] == {statistic.spelling: "keep"}
     cut = spelled_arm(options, {statistic.spelling: "cut"})
     assert cut is not None and cut[1] == {statistic.spelling: "cut"}
+
+
+class _Prior:
+    """A placement prior that ranks the last arm it is asked about first."""
+
+    def mean_scores_features(self, rows):
+        return [-float(at) for at in range(len(rows))]
+
+
+def test_a_compile_with_no_evidence_ranks_a_keep_after_the_arms_the_prior_scores():
+    """The placement prior was fit on fuse and cut arms: a keep arm has no score of its own, so a compile with no
+    measured arm never picks it over them."""
+    from emmy.compiler.pipeline.pipeline import Run
+    from emmy.compiler.pipeline.search.policy.greedy import kernel_set_ranking
+
+    graph, _ = _lifted(_FLAT)
+    ranked = []
+
+    def decide(fp):
+        ranked.append([option.knobs for option in kernel_set_ranking(fp, _Prior(), set())])
+        return fp.flat()[0]
+
+    Run(Pipeline.build(["tile/cut"]), _CTX).resolve(graph, decide)
+    (first, *_) = ranked
+    assert [set(arm.values()) for arm in first] == [{"cut"}, {"fuse"}, {"keep"}]
