@@ -321,12 +321,13 @@ def _sum_exp_shifted() -> str:
     )
 
 
-def _sum_x() -> str:
+def _sum_x(extent: int = 128) -> str:
     return _reduce_loop(
         """
         in0 = load x[a0, a1]
         acc0 <- add(acc0, in0)
-        """
+        """,
+        extent=extent,
     )
 
 
@@ -334,22 +335,28 @@ def _mean_of_sum() -> str:
     return listing("mean = multiply(acc0, 0.0078125)")  # the literal ``1/128``, as a traced f32 mean spells it
 
 
-def _sum_sq_dev() -> str:
+def _sum_sq_dev(extent: int = 128) -> str:
     return _reduce_loop(
         """
         in1 = load x[a0, a1]
         v0 = subtract(in1, mean)
         v1 = multiply(v0, v0)
         acc1 <- add(acc1, v1)
-        """
+        """,
+        extent=extent,
     )
+
+
+def _variance(extent: int, mean: str) -> LoopOp:
+    """The two-pass variance of a row of ``extent`` elements, its mean spelled by the statements ``mean``."""
+    return _row(_sum_x(extent), listing(mean), _sum_sq_dev(extent))
 
 
 def test_welford_variance_pair_fuses_into_one_carrier() -> None:
     """The two-pass variance — a sum, its mean, then the sum of squared deviations from it — fuses
     by the Welford recipe into ONE fold carrying ``(sum, count, mean, M2)``: the pivot sits behind
-    the mean's projection, the factor inside the deviation is the literal ``1/N`` of the extent, and
-    the count and running mean are states the two-pass form never had."""
+    the mean's projection, the mean is the sum over the literal extent, and the count and running
+    mean are states the two-pass form never had."""
     root, axes = _rewrite(_sum_x(), _mean_of_sum(), _sum_sq_dev())
     (fold,) = _twisted_folds(root)
     view = fold.as_reduction()
@@ -373,21 +380,49 @@ def test_welford_variance_pair_fuses_into_one_carrier() -> None:
 
 
 @pytest.mark.parametrize(
-    "mean",
-    [
-        "w = load w[a0]\nmean = multiply(acc0, w)",
-        "w = load w[]\nmean = multiply(acc0, w)",
-        "mean = multiply(acc0, 0.5)",
-        "mean = multiply(acc0, 0.015625)",
-    ],
-    ids=["row_load", "scalar_load", "half", "half_the_extent"],
+    ("extent", "mean"),
+    [(128, "mean = divide(acc0, 128.0)"), (100, "mean = divide(acc0, 100.0)"), (1152, "mean = divide(acc0, 1152.0)")],
+    ids=["exact_reciprocal", "100", "1152"],
 )
-def test_welford_declines_a_factor_not_known_to_be_the_mean(mean: str) -> None:
-    """``Σ_k (x_k − g·c)²`` is the variance only where ``c`` is ``1/N``: the carrier deviates from the
-    mean it counts itself and reads no ``c``, so any other factor is a wrong value. A load's value is
-    not known at the term, whatever the buffer is called."""
-    root, _ = _rewrite(_sum_x(), listing(mean), _sum_sq_dev())
-    assert not _twisted_folds(root)
+def test_welford_fuses_a_division_by_the_extent(extent: int, mean: str) -> None:
+    """A traced mean divides the sum by the literal extent. Normalization spells that as the product by the reciprocal
+    only where the reciprocal is exact, a power of two; any other extent stays a division, and both fuse."""
+    tile = lift_loop_op(_variance(extent, mean))
+    (fold,) = _twisted_folds(rewrite_twisted(tile.op, tile.axes))
+    assert fold.twist.recipe == WELFORD
+
+
+@pytest.mark.parametrize(
+    ("extent", "mean"),
+    [
+        (128, "w = load w[a0]\nmean = multiply(acc0, w)"),
+        (128, "w = load w[]\nmean = multiply(acc0, w)"),
+        (128, "mean = multiply(acc0, 0.5)"),
+        (128, "mean = multiply(acc0, 0.015625)"),
+        (100, "w = load w[a0]\nmean = divide(acc0, w)"),
+        (100, "w = load w[]\nmean = divide(acc0, w)"),
+        (100, "mean = divide(acc0, 50.0)"),
+        (100, "mean = divide(acc0, 128.0)"),
+        (100, "mean = multiply(acc0, 0.01)"),
+    ],
+    ids=[
+        "row_load_factor",
+        "scalar_load_factor",
+        "half",
+        "half_the_extent_factor",
+        "row_load_divisor",
+        "scalar_load_divisor",
+        "half_the_extent_divisor",
+        "another_extent",
+        "inexact_reciprocal",
+    ],
+)
+def test_welford_declines_a_mean_not_known_to_be_the_sum_over_the_extent(extent: int, mean: str) -> None:
+    """``Σ_k (x_k − g/d)²`` is the variance only where ``d`` is the number of elements: the carrier deviates from the
+    mean it counts itself and reads no ``d``, so any other divisor or factor is a wrong value. A load's value is not
+    known at the term, whatever the buffer is called. A product by a rounded reciprocal is no division by the extent."""
+    tile = lift_loop_op(_variance(extent, mean))
+    assert not _twisted_folds(rewrite_twisted(tile.op, tile.axes))
 
 
 def test_welford_declines_a_deviation_that_is_not_squared() -> None:
@@ -472,10 +507,16 @@ def test_the_two_pass_form_lifts_back_to_the_same_twisted_kernel(code: str) -> N
     assert again.identity_key(structural=False) == fused.identity_key(structural=False)
 
 
-def test_the_two_pass_form_of_welford_lifts_back_to_the_same_carrier() -> None:
+@pytest.mark.parametrize(
+    ("extent", "mean"),
+    [(128, "mean = multiply(acc0, 0.0078125)"), (1152, "mean = divide(acc0, 1152.0)")],
+    ids=["product", "division"],
+)
+def test_the_two_pass_form_of_welford_lifts_back_to_the_same_carrier(extent: int, mean: str) -> None:
     """The two-pass variance has neither a count nor a running mean: the two-pass form folds the count and takes the
-    mean from it. No injection of Welford's holds the ``1/N`` its pattern reads: it is the literal of the extent."""
-    fused = lift_loop_op(_row(_sum_x(), _mean_of_sum(), _sum_sq_dev()))
+    mean from it. No injection of Welford's holds the ``N`` its pattern reads: it is the literal extent, which
+    normalization spells as the traced mean had it, a product or a division."""
+    fused = lift_loop_op(_variance(extent, mean))
     fused = replace(fused, op=rewrite_twisted(fused.op, fused.axes))
     apart = replace(fused, op=two_pass(fused.op, fused.axes))
     assert not _twisted_folds(apart.op)
@@ -483,6 +524,18 @@ def test_the_two_pass_form_of_welford_lifts_back_to_the_same_carrier() -> None:
     again = replace(again, op=rewrite_twisted(again.op, again.axes))
     (carrier,) = _twisted_folds(again.op)
     assert carrier.twist.recipe == WELFORD
+    assert again.identity_key(structural=False) == fused.identity_key(structural=False)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_a_traced_layer_norm_of_a_width_that_is_no_power_of_two_fuses(dtype: str) -> None:
+    """``LayerNorm(1152)`` divides its sums by ``1152.0``: the variance pair is one Welford carrier, and its two-pass
+    form lifts back to the same kernel."""
+    fused = _tile(f"torch.nn.LayerNorm(1152, dtype=torch.{dtype})(torch.randn(3, 1152, dtype=torch.{dtype}))")
+    (carrier,) = _twisted_folds(fused.op)
+    assert carrier.twist.recipe == WELFORD
+    again = lift_loop_op(LoopOp(body=replace(fused, op=two_pass(fused.op, fused.axes)).loop_body))
+    again = replace(again, op=rewrite_twisted(again.op, again.axes))
     assert again.identity_key(structural=False) == fused.identity_key(structural=False)
 
 

@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import logging
 
-import numpy as np
-
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Expression, Literal, Var, affine_node, affine_sum, affine_terms, apply
 from emmy.compiler.ir.pure import Fold, Lambda
@@ -310,9 +308,8 @@ def _two_pass(fold: Fold, axes: dict) -> Fold:
     """The two-pass form of one twisted ``fold``, exposing its states under their own names: a reduce per state, each
     channel folding its recipe's ``pattern`` against the pivot's finished value. A state the two-pass form never had
     (Welford's count and running mean) is its base form's reduce taken through ``psi``, and the one value a pattern reads
-    that no injection holds (the ``1/N`` of the mean) is the literal the fusion matched: the f32 reciprocal of the
-    extent ``axes`` holds for the fold's axis. Raises for a split's finalize, which merges finished states and names no
-    channels."""
+    that no injection holds (the ``N`` of the mean) is the literal the fusion matched: the extent ``axes`` holds for
+    the fold's axis. Raises for a split's finalize, which merges finished states and names no channels."""
     recipe, channels = fold.twist.recipe, fold.twist.channels
     names, results = fold.exposes, fold.lift.results
     if len(channels) != len(names) - 1:
@@ -356,8 +353,7 @@ def _two_pass(fold: Fold, axes: dict) -> Fold:
         literals = []
         for extra in extras:
             if extra not in stored:
-                reciprocal = float(np.float32(1.0) / np.float32(axes[fold.axis].extent.as_static()))
-                literals.append(Let(name=f"{name}__{extra}", value=reciprocal))
+                literals.append(Let(name=f"{name}__{extra}", value=float(axes[fold.axis].extent.as_static())))
             roles[extra] = stored.get(extra, f"{name}__{extra}")
         spelled = channel.pattern.rename(lambda n, roles=roles, name=name: roles.get(n, f"{name}__{n}"))
         edges.append(reduce(1 + index, name, init, spelled.results[0], (*literals, *spelled.body), ((names[0], pivot),)))
