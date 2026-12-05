@@ -446,7 +446,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: a piece is gone")
             continue
         route = replace(route, parent=stored_as[route.parent], children=tuple(stored_as[child] for child in route.children))
-        if any(other.parent == route.parent and other.arm == route.arm for other in kept):
+        if route.parent in scope and any(other.parent == route.parent and other.arm == route.arm for other in kept):
             # Two stored decisions the fresh lowering spells as one (two old seams that are one subroutine now).
             report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: the file holds this decision already")
             continue
