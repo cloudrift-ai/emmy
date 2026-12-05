@@ -896,46 +896,46 @@
     "    mul_1[a0, a2] = v11"
    ]},"inputs":["add__place_ce0e6c4d3f_0","residual","p_post_attention_layernorm_weight"],"outputs":[["add","f16",[16,2048]],["mul_1","f16",[16,2048]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["w_gate_up","x"],"outputs":["mul_1__place_b300f71305_0"],"nodes":[
+  {"loop_ir":{"inputs":["w_gate_up","x"],"outputs":["mul_1__place_5e194b64c3_0"],"nodes":[
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[2048,2048]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[1,2048]]]},
-   {"id":"mul_1__place_b300f71305_0","op":"loop","attrs":{"body":[
-    "for a0 in 0..1024:",
+   {"id":"mul_1__place_5e194b64c3_0","op":"loop","attrs":{"body":[
+    "sub s_e38dea795e05(p0 in 0..2048) -> acc0:",
     "  for a1 in 0..2048:",
     "    in0 = load x[0, a1]",
-    "    in1 = load w_gate_up[a0 + 1024, a1]",
+    "    in1 = load w_gate_up[p0, a1]",
     "    f32 v0 = in1 * in0",
     "    acc0 <- add(acc0, v0) over a1",
-    "    in2 = load w_gate_up[a0, a1]",
-    "    f32 v1 = in2 * in0",
-    "    acc1 <- add(acc1, v1) over a1",
-    "  f16 v2 = acc0",
-    "  f16 v3 = acc1",
+    "for a0 in 0..1024:",
+    "  v0 = call s_e38dea795e05[x, w_gate_up](a0 + 1024)",
+    "  f16 v1 = v0",
+    "  v2 = call s_e38dea795e05[x, w_gate_up](a0)",
+    "  f16 v3 = v2",
     "  f32 v4 = v3",
     "  v5 = -v4",
     "  v6 = exp(v5)",
     "  v7 = v6 + 1.0",
     "  f16 v8 = v4 / v7",
-    "  v9 = v8 * v2",
-    "  mul_1__place_b300f71305_0[0, a0] = v9"
-   ]},"inputs":["w_gate_up","x"],"outputs":[["mul_1__place_b300f71305_0","f16",[1,1024]]]}
+    "  v9 = v8 * v1",
+    "  mul_1__place_5e194b64c3_0[a0] = v9"
+   ]},"inputs":["w_gate_up","x"],"outputs":[["mul_1__place_5e194b64c3_0","f16",[1024]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["mul_1__place_327c818f82_0","mul_1_c1","w_down"],"outputs":["mul_1"],"nodes":[
-   {"id":"mul_1__place_327c818f82_0","op":"input","outputs":[["mul_1__place_327c818f82_0","f16",[1,1024]]]},
+  {"loop_ir":{"inputs":["mul_1__place_5e194b64c3_0","mul_1_c1","w_down"],"outputs":["mul_1"],"nodes":[
+   {"id":"mul_1__place_5e194b64c3_0","op":"input","outputs":[["mul_1__place_5e194b64c3_0","f16",[1024]]]},
    {"id":"mul_1_c1","op":"input","outputs":[["mul_1_c1","f16",[1]]]},
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[2048,1024]]]},
    {"id":"mul_1","op":"loop","attrs":{"body":[
     "in0 = load mul_1_c1[0]",
     "for a0 in 0..2048:",
     "  for a1 in 0..1024:",
-    "    in1 = load mul_1__place_327c818f82_0[0, a1]",
-    "    in2 = load w_down[a0, a1]",
+    "    in1 = load w_down[a0, a1]",
+    "    in2 = load mul_1__place_5e194b64c3_0[a1]",
     "    f32 v0 = in2 * in1",
     "    acc0 <- add(acc0, v0) over a1",
-    "  f16 v1 = copy(acc0)",
+    "  f16 v1 = acc0",
     "  v2 = in0 * v1",
     "  mul_1[0, a0] = v2"
-   ]},"inputs":["mul_1__place_327c818f82_0","mul_1_c1","w_down"],"outputs":[["mul_1","f16",[1,2048]]]}
+   ]},"inputs":["mul_1__place_5e194b64c3_0","mul_1_c1","w_down"],"outputs":[["mul_1","f16",[1,2048]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["w_gate_up","x"],"outputs":["mul_1__place_4fb2841453_0"],"nodes":[
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[2048,2048]]]},
@@ -1359,35 +1359,35 @@
     "    mul_1[a0, a1] = v12"
    ]},"inputs":["mul_1_c1","sel","w_gate_up","x","w_down"],"outputs":[["mul_1","f16",[8,2048]]]}
   ]},"formed":true,"traced":8,"origins":["index_select","index_select_1","matmul","matmul_1","mul","mul_1","mul_1_c1_bc","silu","split_0","split_1","squeeze","squeeze_1","unsqueeze","view"]},
-  {"loop_ir":{"inputs":["sel","w_gate_up","x"],"outputs":["mul_1__place_bd2ef3dbf8_0"],"nodes":[
+  {"loop_ir":{"inputs":["sel","w_gate_up","x"],"outputs":["mul_1__place_176341d5e2_0"],"nodes":[
    {"id":"sel","op":"input","outputs":[["sel","i64",[8]]]},
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[64,2048,2048]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[1,2048]]]},
-   {"id":"mul_1__place_bd2ef3dbf8_0","op":"loop","attrs":{"body":[
+   {"id":"mul_1__place_176341d5e2_0","op":"loop","attrs":{"body":[
+    "sub s_fe6d0d777906(p0 in 0..8, p1 in 0..2048) -> acc0:",
+    "  in0 = load sel[p0]",
+    "  for a2 in 0..2048:",
+    "    in1 = load w_gate_up[(int)in0 < 0 ? (int)in0 + 64 : (int)in0, p1, a2]",
+    "    in2 = load x[0, a2]",
+    "    f32 v0 = in1 * in2",
+    "    acc0 <- add(acc0, v0) over a2",
     "for a0 in 0..8:",
-    "  in0 = load sel[a0]",
     "  for a1 in 0..1024:",
-    "    for a2 in 0..2048:",
-    "      in1 = load w_gate_up[(int)in0 < 0 ? (int)in0 + 64 : (int)in0, a1 + 1024, a2]",
-    "      in2 = load w_gate_up[(int)in0 < 0 ? (int)in0 + 64 : (int)in0, a1, a2]",
-    "      in3 = load x[0, a2]",
-    "      f32 v0 = in1 * in3",
-    "      acc0 <- add(acc0, v0) over a2",
-    "      f32 v1 = in2 * in3",
-    "      acc1 <- add(acc1, v1) over a2",
-    "    f16 v2 = acc0",
-    "    f16 v3 = acc1",
+    "    v0 = call s_fe6d0d777906[sel, w_gate_up, x](a0, a1 + 1024)",
+    "    f16 v1 = v0",
+    "    v2 = call s_fe6d0d777906[sel, w_gate_up, x](a0, a1)",
+    "    f16 v3 = v2",
     "    f32 v4 = v3",
     "    v5 = -v4",
     "    v6 = exp(v5)",
     "    v7 = v6 + 1.0",
     "    f16 v8 = v4 / v7",
-    "    v9 = v8 * v2",
-    "    mul_1__place_bd2ef3dbf8_0[a0, 0, a1] = v9"
-   ]},"inputs":["sel","w_gate_up","x"],"outputs":[["mul_1__place_bd2ef3dbf8_0","f16",[8,1,1024]]]}
+    "    v9 = v8 * v1",
+    "    mul_1__place_176341d5e2_0[a0, a1] = v9"
+   ]},"inputs":["sel","w_gate_up","x"],"outputs":[["mul_1__place_176341d5e2_0","f16",[8,1024]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["mul_1__place_a5aebfa8a9_0","mul_1_c1","sel","w_down"],"outputs":["mul_1"],"nodes":[
-   {"id":"mul_1__place_a5aebfa8a9_0","op":"input","outputs":[["mul_1__place_a5aebfa8a9_0","f16",[8,1,1024]]]},
+  {"loop_ir":{"inputs":["mul_1__place_176341d5e2_0","mul_1_c1","sel","w_down"],"outputs":["mul_1"],"nodes":[
+   {"id":"mul_1__place_176341d5e2_0","op":"input","outputs":[["mul_1__place_176341d5e2_0","f16",[8,1024]]]},
    {"id":"mul_1_c1","op":"input","outputs":[["mul_1_c1","f16",[1]]]},
    {"id":"sel","op":"input","outputs":[["sel","i64",[8]]]},
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[64,2048,1024]]]},
@@ -1398,30 +1398,30 @@
     "  for a1 in 0..2048:",
     "    for a2 in 0..1024:",
     "      in2 = load w_down[(int)in1 < 0 ? (int)in1 + 64 : (int)in1, a1, a2]",
-    "      in3 = load mul_1__place_a5aebfa8a9_0[a0, 0, a2]",
-    "      f32 v0 = in3 * in2",
+    "      in3 = load mul_1__place_176341d5e2_0[a0, a2]",
+    "      f32 v0 = in2 * in3",
     "      acc0 <- add(acc0, v0) over a2",
-    "    f16 v1 = copy(acc0)",
+    "    f16 v1 = acc0",
     "    v2 = in0 * v1",
     "    mul_1[a0, a1] = v2"
-   ]},"inputs":["mul_1__place_a5aebfa8a9_0","mul_1_c1","sel","w_down"],"outputs":[["mul_1","f16",[8,2048]]]}
+   ]},"inputs":["mul_1__place_176341d5e2_0","mul_1_c1","sel","w_down"],"outputs":[["mul_1","f16",[8,2048]]]}
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":7,"arm":{"PLACE@map.1/inner":"cut"},"children":[8,9]},
-  {"parent":8,"arm":{"PLACE@map.1/map.1/reduce.1/inner":"cut"},"children":[10,11]},
-  {"parent":10,"arm":{"PLACE@inner.1/map.3/map":"cut"},"children":[12,13]},
-  {"parent":9,"arm":{"PLACE@inner.1/map":"cut"},"children":[14,15]},
-  {"parent":5,"arm":{"PLACE@map.1/map.1/reduce.1/inner":"cut"},"children":[15,16]},
-  {"parent":1,"arm":{"PLACE@map.1/inner.2/map":"cut"},"children":[17,18]},
-  {"parent":2,"arm":{"PLACE@map.1/inner.1/map":"cut"},"children":[19,20]},
-  {"parent":3,"arm":{"PLACE@map.1/inner.1/map":"cut"},"children":[21,22]},
-  {"parent":0,"arm":{"PLACE@map.1/inner.1/map":"cut"},"children":[23,24]},
-  {"parent":4,"arm":{"PLACE@map.1/map.1/reduce.1/inner":"cut"},"children":[25,26]},
-  {"parent":6,"arm":{"PLACE@map.1/inner":"cut"},"children":[27,28]},
-  {"parent":27,"arm":{"PLACE@map.1/map.1/reduce.1/inner":"cut"},"children":[29,30]},
-  {"parent":29,"arm":{"PLACE@inner.1/map.3/map.1/reduce":"cut"},"children":[31,32]},
-  {"parent":33,"arm":{"PLACE@map.1/inner.2/map":"cut"},"children":[34,35]}
+  {"parent":7,"arm":{"PLACE@store.1":"cut"},"children":[8,9]},
+  {"parent":8,"arm":{"PLACE@s_0b211743542b.1":"cut","PLACE@s_0b211743542b.2":"cut"},"children":[10,11]},
+  {"parent":10,"arm":{"PLACE@s_5ce836a6428a":"cut"},"children":[12,13]},
+  {"parent":9,"arm":{"PLACE@s_8ff3c8207301":"cut"},"children":[14,15]},
+  {"parent":5,"arm":{"PLACE@s_13e84bc1c09f":"cut"},"children":[15,16]},
+  {"parent":1,"arm":{"PLACE@s_f8e9efa96c5a":"cut"},"children":[17,18]},
+  {"parent":2,"arm":{"PLACE@s_31e658db7a4a":"cut"},"children":[19,20]},
+  {"parent":3,"arm":{"PLACE@s_7e7496637986":"cut"},"children":[21,22]},
+  {"parent":0,"arm":{"PLACE@s_4b1aecc6024d":"cut"},"children":[23,24]},
+  {"parent":4,"arm":{"PLACE@s_bb274de75f3d":"cut"},"children":[25,26]},
+  {"parent":6,"arm":{"PLACE@store.1":"cut"},"children":[27,28]},
+  {"parent":27,"arm":{"PLACE@s_4a8b66359fa5.1":"cut","PLACE@s_4a8b66359fa5.2":"cut"},"children":[29,30]},
+  {"parent":29,"arm":{"PLACE@s_09bdd45324cb":"cut"},"children":[31,32]},
+  {"parent":33,"arm":{"PLACE@s_1003ddc6c456":"cut"},"children":[34,35]}
  ],
  "rows": [
   {"name":"expert-sym.k_linear_reduce_4b14dd.dynamic",
@@ -1500,8 +1500,7 @@
   {"name":"expert1.k_linear_reduce_b52abf.m1.438bec55285f",
    "kernel":18,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false},
-   "knobs":{"WORK":"t128","TILE":"","REDUCE":"coop","STAGE":"","RASTER":""},
-   "measurements":{"emmy_us":2.2651914041489363,"reference_us":2.297600032761693,"reference_backend":"same-input-greedy","tried":40}},
+   "knobs":{"WORK":"t128","TILE":"","REDUCE":"coop","STAGE":"","RASTER":""}},
   {"name":"expert16.k_linear_reduce_1bffe3.m16.cbfb96c98327",
    "kernel":19,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false},
@@ -1578,6 +1577,5 @@
   {"name":"expert-slots.k_matmul_reduce_e8a610.dynamic.e7a40c3b5a15",
    "kernel":35,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false},
-   "knobs":{"WORK":"t64","TILE":"","REDUCE":"coop","STAGE":"","RASTER":""},
-   "measurements":{"emmy_us":9.256170131266117,"reference_us":9.480135515332222,"reference_backend":"same-input-greedy","tried":61}}
+   "knobs":{"WORK":"t64","TILE":"","REDUCE":"coop","STAGE":"","RASTER":""}}
  ]}
