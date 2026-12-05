@@ -27,7 +27,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
 from emmy.compiler.ir.kernel import KernelOp
-from emmy.compiler.ir.kernel.ir import ELEM_COL, ELEM_ROW, FRAG_COL, FRAG_ROW, THREAD_COORDS
+from emmy.compiler.ir.kernel.ir import ELEM_COL, ELEM_ROW, FRAG_COL, FRAG_ROW, THREAD_COORDS, Smem
 from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import Body, Load, Write, exposed_defines, free_names
@@ -35,6 +35,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, reduce_plan, sched_of
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
+from emmy.compiler.pipeline.passes.lowering.kernel._stage import HELD
 
 PATTERN = [Pattern("root", TileOp)]
 
@@ -62,6 +63,12 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
         unbound = _unbound_names(tile, root, body)
         assert not unbound, f"materialize: kernel {tile.name!r} reads names it never binds: {sorted(unbound)}"
         kernel = KernelOp(body=body, serial=tuple(tile.place.serial))
+        if tile.kept_routes and tile.schedule is not None and tile.schedule.kernel.state.transport == "smem":
+            # A tier that holds no kept value computes it at every read: the row's storage is not what it built.
+            if not any(isinstance(stmt, Smem) and stmt.name.startswith(HELD) for stmt in body.iter()):
+                raise RuleSkipped(f"kernel {tile.name!r}: this row's tier holds no kept value in shared memory", reject=True)
+            if kernel.smem_bytes() > ctx.max_dynamic_smem:
+                raise RuleSkipped(f"kernel {tile.name!r}: the kept values and the row's scratch exceed shared memory", reject=True)
         # An output no statement writes is a store the emission lost: the kernel would compile and
         # leave the buffer unwritten. Decline the row, so the retry moves on or the compile fails loudly.
         written = {name for stmt in body.iter() for name in stmt.external_writes()}

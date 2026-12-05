@@ -1879,6 +1879,10 @@ def _held_span(at: list[Expression], block: frozenset[str], extents: dict, whole
     return (origin, span) if span < whole else None
 
 
+#: The prefix of the block buffer that holds a kept value (:func:`kept_fill`).
+HELD = "_held"
+
+
 def kept_fill(op, axes: tuple[Axis, ...], block: frozenset[str], tid: Expression, threads: int) -> tuple[object, list[Statement]]:
     """``op`` with every kept value the block holds, and the fill that holds it: each value a block buffer over the
     cells the block's reads reach, filled once by the CTA's ``threads`` striping it, then one barrier; each read a
@@ -1914,7 +1918,7 @@ def kept_fill(op, axes: tuple[Axis, ...], block: frozenset[str], tid: Expression
         names = [name for name, _ in readers[0].at]
         cells = [name for name, span in zip(names, shape, strict=True) if span > 1]
         shape = tuple(span for span in shape if span > 1) or (1,)
-        buffer = f"_held{position}"
+        buffer = f"{HELD}{position}"
         index = tuple(Var(name) for name in cells) or (_lit(0),)
         for read, where in zip(readers, at, strict=True):
             (name,) = read.exposes
