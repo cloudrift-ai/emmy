@@ -145,7 +145,7 @@ def _lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, kept: frozenset
         from emmy.compiler.ir.loop.assembly import definitions, expand_calls  # noqa: PLC0415
         from emmy.compiler.pipeline.passes.tile._subroutine import _outlined  # noqa: PLC0415 — the cut's module reads this one
 
-        body = _outlined(loop.body)
+        body = _outlined(loop.body.exact_hash, loop.body)
         # The calls the expansion keeps are placed where the expansion leaves them; the normal form orders the body
         # (and names the kept subroutines anew: the ones it still defines are the kept ones).
         body = normalize_body(expand_calls(body, keep=tuple(target for target in definitions(body) if target.name in kept)))

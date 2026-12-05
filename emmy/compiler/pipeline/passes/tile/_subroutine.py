@@ -883,7 +883,7 @@ def realize(root: Node, seams, *, joins: tuple = (), kept_seams: tuple = ()) -> 
             loop = node.op.with_io(fragment, node)
             # The keep is the decision the piece holding the value was minted under, or one its parent was: a knob of
             # the piece, which holds the value whatever later cut mints it.
-            defined = {target.name for target in definitions(_outlined(loop.body))} if keeps else set()
+            defined = {target.name for target in definitions(_outlined(loop.body.exact_hash, loop.body))} if keeps else set()
             held_here = {key: "keep" for name, key in keeps.items() if name in defined}
             lifted = lift_kernel(loop, kept=frozenset(name for name in keeps if name in defined))
             node.op = replace(

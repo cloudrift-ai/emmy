@@ -25,7 +25,7 @@ from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
 from emmy.compiler.pipeline.fork import Fork
-from emmy.compiler.pipeline.passes.tile._subroutine import Seam, _fuse_sibling_producers, cuttable_seams, realize, stored_as
+from emmy.compiler.pipeline.passes.tile._subroutine import Seam, _fuse_sibling_producers, cuttable_seams, keepable, realize, stored_as
 from emmy.compiler.pipeline.pipeline import Run, _is_structural_option
 from emmy.compiler.pipeline.search.db import RoutingRow, SearchDB
 from emmy.compiler.pipeline.search.golden import Measurements, Row, evidence_scope, import_rows, mint, restamp
@@ -410,9 +410,11 @@ def test_computed_operand_offers_fused_and_cut_and_pinned_cut_lowers(side: str) 
     cuda = _kernels(_lower_cut(_computed_operand_graph(side), seam.spelling))
     assert len(cuda) == 2
     assert len(cuda[1].inputs) == 2 and any("__place_" in name for name in cuda[1].inputs)
+    # The operand is computed again for every column of the product, so a keep is offered beside the cut.
     assert {frozenset(row.items()) for row in _offered(_computed_operand_graph(side))} == {
         frozenset({("PLACE", "fuse")}),
         frozenset({(seam.spelling, "cut")}),
+        frozenset({(seam.spelling, "keep")}),
     }
 
 
@@ -799,8 +801,9 @@ def test_a_composed_route_skips_a_bare_key() -> None:
     with composed_routes([(None, ("PLACE", seams[0].spelling))]):
         options = _CUT.rewrite(_match(lifted, root), root, _CTX)
 
-    assert [dict(option.knobs) for option in options] == [{"PLACE": "fuse"}, *({seam.spelling: "cut"} for seam in seams)], (
-        "the ordinary fuse and single-seam arms stand, and no arm cuts under the unattributable bare key"
+    expected = [{"PLACE": "fuse"}, *({seam.spelling: "cut"} for seam in seams), *({seam.spelling: "keep"} for seam in keepable(root.op, seams))]
+    assert [dict(option.knobs) for option in options] == expected, (
+        "the ordinary fuse, single-seam and keep arms stand, and no arm cuts under the unattributable bare key"
     )
 
 
