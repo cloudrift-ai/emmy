@@ -1202,7 +1202,11 @@ def _tile_reduce_axis(
     state: list[Statement] = []
     fold: list[Statement] = []
     tail = list(tail)
-    for stmt in op.lower(stores=output_specs, axes=ctx.sched.tile.axes):
+    term = op
+    if lane is not None and _holds_kept(ctx):
+        # The kept values are filled once by the lanes, ahead of every fold that reads them.
+        term, state = kept_fill(op, ctx.sched.tile.axes, frozenset(axis.name for axis in ctx.grid), Var(lane.name), coop)
+    for stmt in term.lower(stores=output_specs, axes=ctx.sched.tile.axes):
         member = None
         if isinstance(stmt, Loop) and stmt.is_reduce:
             carried = {accum.name for accum in stmt.body if isinstance(accum, Accum)}
@@ -1215,7 +1219,7 @@ def _tile_reduce_axis(
             (staged,) = stage.smem
             grid_vars = tuple(Var(a.name) for a in ctx.grid)
             slab = f"{staged}_smem"
-            state = sync_row_fill(
+            state += sync_row_fill(
                 slab=slab,
                 src=staged,
                 extent=stmt.axis.extent.as_static(),

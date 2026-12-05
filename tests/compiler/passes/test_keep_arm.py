@@ -15,6 +15,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Match, Pipeline, Rule
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, keepable, realize
 from emmy.compiler.pipeline.search.pins import pinned_knobs, spelled_arm
+from tests.compiler.helpers import requires_cuda
 
 _CTX = Context.from_target((12, 0))
 _CUT = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut")
@@ -161,9 +162,9 @@ for a0 in 0..2:
 """
 
 
-def _qk_kernel(storage: str):
-    """The q norm compiled for sm_120 with the projection kept and every other placement fused, the kept value's
-    storage pinned: its one Kernel IR body and its PTX."""
+def _qk_kernel(storage: str, ctx: Context = _CTX):
+    """The q norm compiled for ``ctx`` (sm_120 by default) with the projection kept and every other placement fused,
+    the kept value's storage pinned: its one Kernel IR body, its PTX and the compiled graph."""
     from emmy.compiler.ir.cuda import CudaOp
     from emmy.compiler.pipeline.search.db import SearchDB
     from emmy.compiler.pipeline.search.policy.greedy import greedy_decide
@@ -183,10 +184,10 @@ def _qk_kernel(storage: str):
         return greedy(fork)
 
     with pinned_knobs({"WORK": "t32", "STAGE@map.1/map.1/reduce.1/map": storage}):
-        compiled, kernels = compile_with_kernels(graph, ctx=_CTX, decide=decide)
+        compiled, kernels = compile_with_kernels(graph, ctx=ctx, decide=decide)
     ((kernel,),) = (tuple(kernels.values()),)
     (code,) = (node.op.kernel_source for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
-    return kernel, code
+    return kernel, code, compiled
 
 
 def test_a_value_held_in_shared_memory_is_filled_once_and_read():
@@ -196,7 +197,7 @@ def test_a_value_held_in_shared_memory_is_filled_once_and_read():
     from emmy.compiler.ir.stmt import Load, Loop
     from tests.compiler.helpers import statements
 
-    kernel, code = _qk_kernel("d1/smem")
+    kernel, code, _ = _qk_kernel("d1/smem")
     (held,) = [stmt for stmt in statements(kernel, Smem) if stmt.name.startswith("_held")]
     assert held.extents == (16,), "the block holds its head's 16 columns, not every column"
     (fill,) = [stmt for stmt in statements(kernel, Loop) if stmt.axis.name == f"{held.name}_cell"]
@@ -207,6 +208,20 @@ def test_a_value_held_in_shared_memory_is_filled_once_and_read():
     assert len(readers) == 17, "the statistic reads the head's 16 cells, the output its own"
     assert ".shared" in code
 
-    direct, _ = _qk_kernel("")
+    direct, _, _ = _qk_kernel("")
     assert not [stmt for stmt in statements(direct, Smem) if stmt.name.startswith("_held")]
     assert len([stmt for stmt in statements(direct, Load) if stmt.input == "w"]) > len(weights), "direct reads recompute it"
+
+
+@requires_cuda
+def test_a_value_held_in_shared_memory_computes_the_fused_kernels_value_on_the_card():
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+
+    rng = np.random.default_rng(0)
+    x, w = rng.standard_normal((8, 64)).astype(np.float32), rng.standard_normal((64, 32)).astype(np.float32)
+    q = (x @ w).reshape(8, 2, 16)
+    want = (q / np.sqrt((q * q).sum(-1, keepdims=True))).reshape(8, 32)
+    for storage in ("d1/smem", ""):
+        _, _, compiled = _qk_kernel(storage, Context.probe())
+        got = CudaBackend().run(compiled, input_data={"x": x, "w": w})[0]
+        np.testing.assert_allclose(np.asarray(got), want, rtol=1e-4, atol=1e-4, err_msg=storage or "direct")
