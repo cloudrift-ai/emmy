@@ -259,7 +259,7 @@ impl Body {
     }
 
     /// The hash of the exact form: the content hash with the exact material, computed once.
-    fn exact_hash(&self) -> u64 {
+    pub fn exact_hash(&self) -> u64 {
         *self.0.exact.get_or_init(|| {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             self.0.hash.hash(&mut hasher);
