@@ -53,7 +53,7 @@ tests/compiler/passes/
 ├── test_warp_specialize_deadlock.py # WS=1 stranded-TMA deadlock (Qwen3 k_linear_mean_reduce) regressions
 ├── test_tile_naming.py             # provenance-driven k_<op>_<suffix> kernel naming
 ├── test_shared_constant_cone.py    # one broadcast constant, two sibling cones — one declaration per scope
-├── test_cut_workspace_boundary_store.py # a cut re-spells the consumer's boundary stores, not only its term
+├── test_cut_workspace_boundary_store.py # every store of a cut's pieces reads a value its piece defines
 └── test_pipeline_semantics.py      # full pass chain (decompose → opt → fuse) vs numpy
 ```
 
@@ -186,7 +186,8 @@ workspace holds, that the pieces of a cut compute what the fused kernel computes
 representative cut pinned through CUDA lowering. `test_cut_pieces.py` covers what a cut leaves: the output regions and
 the full-projection cut, a named piece consuming successive placement pins while an unknown pin stays unmatched,
 recorded routes and their restamp onto fresh pieces, and the cross-CTA splits of a cut kernel set.
-`test_subroutine_seams.py` covers the outline a kernel's seams are read from and their spelling.
+`test_subroutine_seams.py` covers a stored kernel holding no call, the outlined body its seams are read from, and
+their spelling.
 The recipe program's monoid laws are covered
 independently by `tests/compiler/ir/pure/test_twist.py`; end-to-end softmax and attention accuracy remain covered by
 the e2e suites.

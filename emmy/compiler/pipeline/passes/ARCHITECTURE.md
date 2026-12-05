@@ -121,20 +121,20 @@ transposed weight, and the cross-CTA reduce split. A selected cut or split repla
 pieces, and every piece re-enters the three domains.
 
 **A subroutine is a seam.** The lifted tile keeps the Loop kernel it was lifted from (`TileOp.loop`), and the cut is a
-rewrite of that kernel's body, before the lift (`tile/_subroutine.py`). The body is read with every call expanded and
-then outlined again by the fusion splicer over the one kernel (`outlined`), so a kernel offers the same seams however
-fusion wrote it: every reduction is a call of its subroutine, and so is every value that is read at more coordinates
-than it is computed over, or that is both stored and read. A value read at several coordinates is one subroutine, over
-the coordinates it differs at. A subroutine that is another one read at other coordinates — every second column, a row
-of a reshaped buffer, a shifted or clamped window, a transposed pair — becomes a call of that one at those
-coordinates; parameters every read names through one expression (a key head at half the query head's index, a block
-and an element read as one feature) become that expression's value. Two subroutines are one value only where the two
-kernels that would store them have the same normal form and the arguments stay inside the stored extent. One
-coordinate may run past that extent, where the other value is the first one read right behind its last cell (the
-second half of a row beside the first): the two are then one subroutine over both halves. A value the kernel decodes
-from codes it computed itself (a quantized FP8 activation) is a call of the subroutine of the codes, so the codes are
-the seam and every reader decodes them. A kernel whose ordered loop the splicer does not take is left whole and offers
-no subroutine.
+rewrite of that kernel's body, before the lift (`tile/_subroutine.py`). A stored kernel holds every operation and no
+call; the body the cut rewrites is computed from it where the cut reads it, by the fusion splicer over the one kernel
+(`outlined`), so a kernel offers the same seams however fusion built it and its identity does not move when the rule for
+a seam does. In that outlined body every reduction is a call of its subroutine, and so is every value that is read at
+more coordinates than it is computed over, or that is both stored and read. A value read at several coordinates is one
+subroutine, over the coordinates it differs at. A subroutine that is another one read at other coordinates — every
+second column, a row of a reshaped buffer, a shifted or clamped window, a transposed pair — becomes a call of that one
+at those coordinates; parameters every read names through one expression (a key head at half the query head's index, a
+block and an element read as one feature) become that expression's value. Two subroutines are one value only where the
+two kernels that would store them have the same normal form and the arguments stay inside the stored extent. One
+coordinate may run past that extent, where the other value is the first one read right behind its last cell (the second
+half of a row beside the first): the two are then one subroutine over both halves. A value the kernel decodes from codes
+it computed itself (a quantized FP8 activation) is a call of the subroutine of the codes, so the codes are the seam and
+every reader decodes them. A kernel whose ordered loop the splicer does not take is left whole and offers no subroutine.
 
 Every subroutine is a seam (`cuttable_seams`) but five kinds: one with no parameter that folds nothing is a scalar the
 kernel computes in passing (a one-row kernel's statistic has no parameter either, and is a seam stored in one cell); one
@@ -158,8 +158,9 @@ it is laid out as the kernel that reads it walks it. A reduction's workspace hol
 dtype every reader converts it to: that conversion is then performed once by the piece, and a 16-bit workspace is one
 a warp atom's copy transports can stage. Any other value is stored at the dtype it is computed at, the way the lift
 types a term's results, so a later output encode cannot choose an earlier value's type. Each piece is a Loop kernel
-like any other. It keeps the calls nothing cut, so a further cut is the same rewrite again; it is lifted once, from its
-own body, through the same entry as `010_lift`, and its sites are the ones that body earns.
+like any other, formed with the calls nothing cut expanded, so a further cut is the same rewrite of its own outlined
+body; it is lifted once, from its own body, through the same entry as `010_lift`, and its sites are the ones that body
+earns.
 
 A structural arm carries the redirect of the kernel's buffers onto its fragment's outputs as data
 (`DeferredFork.output`), set where the arm is enumerated and applied to the match by the engine when the arm is

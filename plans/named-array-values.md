@@ -23,8 +23,9 @@ The 5090 goldens show both costs (survey of 2026-12-04, recorded rows only):
 ## The design
 
 **The statement exists.** A `Subroutine` is a pure function of coordinates over captured buffers, and a `Call` reads
-it at any coordinates. Since phase 0 a fused kernel holds its reusable values that way, and the lift expands every
-call the cut left. Expanding is where the recompute comes from.
+it at any coordinates. Since phase 0 a kernel's outlined body, computed from the stored kernel where the cut reads it,
+holds its reusable values that way; the stored kernel holds every call expanded, and so does every piece the cut
+leaves. Expanding is where the recompute comes from.
 
 **Keep the calls.** The normal form holds the subroutines and the calls. Normalization takes no decision here: every
 value fusion shares is a subroutine, with no size or cost test. Expansion is one arm of a decision.
@@ -183,11 +184,12 @@ At one token (Qwen3.6 `gdn1`, 22 kernels) every such value is under 33 KB and ea
 
 ### Phase 0. Subroutines are the seams (built)
 
-Fusion keeps every reusable value of a fused kernel as a subroutine and its readers as calls; the kernel with every
-call expanded is what the lift, the host runner and the structural features read. A seam is a subroutine, spelled by
-its content, and the cut is a rewrite of the Loop body before the lift: one piece per subroutine storing a workspace,
-every call a load. The passes `ARCHITECTURE.md` holds the rules. What phase 0 did not carry over, and a later phase
-may want back:
+A stored Loop kernel holds no call: fusion expands every call before the kernel leaves it, and a body with calls forms
+the kernel with each call expanded. The body with every seam a call is computed from the stored kernel where the cut
+reads it (`outlined`), so a seam has one definition, the cut's, and a kernel's identity does not move when that rule
+does. A seam is a subroutine, spelled by its content, and the cut is a rewrite of the outlined body before the lift:
+one piece per subroutine storing a workspace, every call a load. The passes `ARCHITECTURE.md` holds the rules. What
+phase 0 did not carry over, and a later phase may want back:
 
 - One piece that writes several workspaces. A subroutine returns one value, so a recorded cut whose piece held two
   values is now two pieces, or is not re-spelled by a restamp.

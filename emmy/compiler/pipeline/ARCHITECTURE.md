@@ -1177,7 +1177,7 @@ names the kernel set it timed, by position in the file: `--record-greedy` the se
 decisions name and every kernel that ran; `--record` the row's target and every piece the file's decisions reach from
 it. That set is what a restamp holds the timing to, and what `--pin-route` pins for a timed row that benches as no
 pinned row. A route replays as pins on names: each recorded decision becomes a pin on its parent's name, computed
-from the parent's stored body — `PLACE@<parent>/<seam>` for a cut (`PLACE@<parent>` for a seam spelled bare),
+from the parent's stored body — `PLACE@<parent>/<seam>` for a cut (a bare `PLACE` as `PLACE@<parent>`),
 `REDUCE@<parent>` for a split. A file stores
 one kernel per identity, so a re-record that reaches a stored kernel by another route leaves it the child of two
 decisions; the pin takes the route whose parent and children all lie in the timed set, never another route that
@@ -1211,10 +1211,11 @@ fresh identity (a stored one, or the fresh piece stored anew) while the decision
 keep it and its rows, whatever order the file lists them in (when none does, the decision replayed first keeps it,
 re-keyed), and a piece that only
 a decision outside the restamp's scope still reaches is carried through unchanged; a target no fresh kernel writes is
-dropped with its decisions and rows; a decision whose seams the fresh parent no longer offers is re-spelled when the
-nearest offered seams of the same kind, or a swap of two operands on its route, mint exactly its stored pieces (a seam
-address is an operand position, so a change of canonical operand order moves it while the computation stays; the
-pieces' identities, computed now from their stored bodies, are what the decision cut) — or, where the change
+dropped with its decisions and rows; a decision whose seams the fresh parent no longer offers is re-spelled when
+another cut of the fresh parent — subroutines that store the stored workspaces' dtypes and sizes, output regions that
+store the stored outputs — mints exactly its stored pieces (a seam key is its subroutine's content, so a change to how
+a value is written moves it while the computation stays; the pieces' identities, computed now from their stored
+bodies, are what the decision cut) — or, where the change
 re-keyed a piece too, pieces that read the same target inputs and write outputs of the same dtypes and sizes, one to
 one, at the seam that mints the most stored pieces again and at none on a tie between kernel sets (seams that mint
 one kernel set are one re-spelling, the first taken); a seam a re-keyed parent still offers but whose pieces are
@@ -1487,13 +1488,13 @@ projection is a zero-axis term evaluated over its sweep axis, while its writes l
 boundary.
 
 `020_twisted` rewrites the exp-family composition over that canonical tree. The single `030_cut` pass reaches a fixpoint
-over three ordered domains: it offers the maximal kernel and every seam of its Loop body through `PLACE`, then folded
-and source storage for eligible transposed constants through `LAYOUT`, then the unsplit tree beside every cross-CTA
-reduce split the head Fold admits. A selected cut stores a subroutine's value in a workspace and loads it where the
-kernel called it; a selected split slices the same Fold and folds partial state tuples with its stored combine. Those
-pieces and a selected source-layout variant return fresh unmapped TileOps. `040_schedule` then enumerates schedules over
-each stored Fold tree only. Independent roots stay fused and combine only schedules with matching physical output-axis
-tile widths and unit counts.
+over three ordered domains: it offers the maximal kernel and every seam of its outlined body through `PLACE`, then
+folded and source storage for eligible transposed constants through `LAYOUT`, then the unsplit tree beside every
+cross-CTA reduce split the head Fold admits. A selected cut stores a subroutine's value in a workspace and loads it
+where the kernel called it; a selected split slices the same Fold and folds partial state tuples with its stored
+combine. Those pieces and a selected source-layout variant return fresh unmapped TileOps. `040_schedule` then enumerates
+schedules over each stored Fold tree only. Independent roots stay fused and combine only schedules with matching
+physical output-axis tile widths and unit counts.
 
 The complete structural invariant is documented in
 [`ir/tile/ARCHITECTURE.md`](../ir/tile/ARCHITECTURE.md), and pass behavior in
@@ -1544,7 +1545,7 @@ The "owning rule" for the schedule codecs is the tile scheduler (the `040_schedu
 enumerator spells each family exactly once, site-local, where a row becomes stored state.
 
 **`PLACE`** (STR structural fork, `fuse` or `cut`) — the kernel placement of a seam: a subroutine of the kernel's
-Loop body, addressed by its content (`PLACE@s_<12 hex>`), or an output region (`PLACE@store.<n>`), decided before
+outlined body, addressed by its content (`PLACE@s_<12 hex>`), or an output region (`PLACE@store.<n>`), decided before
 classic sites exist. The maximal fused kernel and every cut are siblings (`passes/ARCHITECTURE.md`). A cut is
 consumed by the graph splice and therefore is not stamped on either fresh kernel; exact routing replay reads it from
 the structural decision trace. A pinned cut decides the one fork its pins name; the pieces it leaves are kernels of

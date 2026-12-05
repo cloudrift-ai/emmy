@@ -488,7 +488,7 @@ choice. Construction rejects missing, extra, mismatched, or partly attached fact
   each departure as `kind.index`, the arrival's kind last — so it is unique by construction, with no ordinal, no
   shortest-unique search and no axis name; a stale key fails at the first segment whose kind is not what stands
   there. The codec owns spelling, resolution and ambiguity — not traversal. A placement key names no route: a seam
-  is a subroutine of the kernel's Loop body, spelled by its content (`PLACE@s_<12 hex>`).
+  is a subroutine of the kernel's outlined body, spelled by its content (`PLACE@s_<12 hex>`).
 - `KernelSchedule`, `ProjectionSchedule` / `ReductionSchedule`, and `EdgeSchedule` contain choices only. They do not
   cache paths, classifications, shapes, placed geometry, resolved shared-memory sizes, or codec spellings.
 - `ClassicScheduleContext` derives local support after selecting a node and its incident edges. `extend` composes it
@@ -513,10 +513,11 @@ kernel then constructs a fresh problem and fresh sites. Search ranks encoded acc
 consumes the typed schedule, so neither layer defines schedule membership.
 
 The single `tile/cut/030_cut` pass reaches a fixpoint over kernel-set alternatives before scheduling: placement,
-transposed-constant layout, then cross-CTA reduction splitting. `PLACE` names a subroutine of the kernel's Loop body,
-or one of its output regions. The fused sibling keeps the kernel whole; a cut sibling rewrites the body before the
-lift: one piece computes the subroutine and writes it to a workspace over its parameters, and every call of it becomes
-an ordinary `Load`. Producer and consumer are fresh unmapped `TileOp`s, each lifted from its own body. Unpinned cuts
+transposed-constant layout, then cross-CTA reduction splitting. `PLACE` names a subroutine of the kernel's outlined
+body — the body the cut computes from the stored kernel, which holds no call, with every seam a call — or one of its
+output regions. The fused sibling keeps the kernel whole; a cut sibling rewrites the outlined body before the lift:
+one piece computes the subroutine and writes it to a workspace over its parameters, and every call of it becomes an
+ordinary `Load`. Producer and consumer are fresh unmapped `TileOp`s, each lifted from its own body. Unpinned cuts
 re-enter placement before scheduling; any pinned cut carries the consumed placement decision on both pieces and
 proceeds to reduction splitting. The rule neither recognizes operation families nor filters legal cuts by
 profitability.

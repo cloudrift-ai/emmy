@@ -125,7 +125,7 @@ output-warp-tiled contraction (an mma `Tile`) emits through the register-tile pi
 fragment recast there, where the rebuild extends `Handle` with the mma fragment descriptor `(mma_role, shape, dtype)`
 and `Ctx` grows the warp binding + the inbound `wires`.
 
-A materialized Fold-edge cut reaches the term as a slab operand and lowers like any other, so cut and fused trees use
+A cut's workspace reaches the reading term as a slab operand and lowers like any other, so cut and fused trees use
 the same parent emission path.
 
 The output-tiled arm travels as **`(node, tile)`** — the stored `Fold` (bilinear reading) and its PLACED `Tile`
