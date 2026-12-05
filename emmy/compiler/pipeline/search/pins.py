@@ -71,7 +71,7 @@ def spelled_arm(options, row) -> tuple[object, dict[str, str]] | None:
     At a placement fork the row spells the composed arm that cuts exactly the seams it marks when
     it marks several of this kernel's offered seams — the one decision a pinned compile consumed
     them as, and the one ``run --record-greedy`` wrote — else the first offered seam it marks
-    ``cut`` (a bare ``PLACE=cut`` takes the root-most offered seam), the fuse arm when it marks no
+    ``cut`` or ``keep`` (a bare ``PLACE=cut`` takes the root-most offered seam), the fuse arm when it marks no
     seam ``cut`` — a schedule row with no ``PLACE`` key says the kernel it decorates ran fused — and
     nothing when the seams it marks are not on this kernel's ballot. At a split fork it spells the offered plan
     whose cross-CTA half equals its ``REDUCE`` value's, and the unsplit arm when that value carries
@@ -93,19 +93,20 @@ def spelled_arm(options, row) -> tuple[object, dict[str, str]] | None:
         return next(((option, knobs) for option, knobs in arms if all(value == "folded" for value in knobs.values())), None)
     if any(family_of(key) == "PLACE" for key in keys):
         route = {str(key): str(value) for key, value in row.items() if family_of(str(key)) == "PLACE"}
-        cuts = {key for key, value in route.items() if value == "cut"}
-        seams = [(option, knobs, {key for key, value in knobs.items() if value == "cut"}) for option, knobs in arms]
-        ballot = cuts & {key for _, _, cut in seams for key in cut}
+        # A decision is a seam's key with its value, ``cut`` or ``keep``: an arm decides the seams it does not fuse.
+        cuts = {(key, value) for key, value in route.items() if value != "fuse"}
+        seams = [(option, knobs, {(key, value) for key, value in knobs.items() if value != "fuse"}) for option, knobs in arms]
+        ballot = cuts & {pair for _, _, cut in seams for pair in cut}
         for option, knobs, cut in seams:
             if ballot and cut == ballot:
                 return option, knobs
-        wanted = {key for _, _, cut in seams for key in cut if key in cuts}
+        wanted = {pair for _, _, cut in seams for pair in cut if pair in cuts}
         if len(wanted) > 1:
             for option, knobs, cut in seams:
                 if cut == wanted:
                     return option, knobs
         for option, knobs, cut in seams:
-            if any(key in cuts or "PLACE" in cuts for key in cut):
+            if any(pair in cuts or ("PLACE", "cut") in cuts for pair in cut if pair[1] == "cut"):
                 return option, knobs
         if cuts:
             return None  # a cut this kernel does not offer: a stale spelling, or another kernel's seam

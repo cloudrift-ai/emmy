@@ -137,6 +137,18 @@ finished evaluating its outputs. The domain and choices are described in
 There is no SDPA matching, byte-identity recognition gate, softmax pairing, fused view, or raw-loop fallback at this
 boundary. Unsupported non-canonical Loop IR fails loudly. Kernel placement is a later fork over this complete tree.
 
+## Kept values
+
+A kernel the cut pass's keep arm left holds one subroutine as a term read at several coordinates. The lift reads each
+kept call as a **read**: a zero-axis term with one operand, the kept term over its own coordinates, and `at`, which
+says the expression of the reader's coordinates each of the kept term's free coordinates is read at. The kept term is
+lifted once, its names apart from the kernel's, so every read is the same edge and the term is one site: sharing is
+the edge reuse the tree already has, not a second notion. A read's free axes are what its `at` reads, its exposed
+name is the call's, and its canonical form keeps the kept term as it is, so the reads of one value stay one edge
+through normalization. `Fold.lower` writes the kept term in place at every read, so the Loop IR, the identity and the
+host runner of a kept kernel are the fused kernel's; holding the value once is the schedule's storage choice, which
+the kernel lowering realizes by replacing each read with a load of the block buffer the fill writes.
+
 ## Canonicalization
 
 `Lambda.__post_init__` owns context-independent construction normalization: every

@@ -162,6 +162,19 @@ like any other, formed with the calls nothing cut expanded, so a further cut is 
 body; it is lifted once, from its own body, through the same entry as `010_lift`, and its sites are the ones that body
 earns.
 
+**The keep** (`PLACE@s_<12 hex>=keep`, `realize(..., kept_seams=...)`) is the third arm of a subroutine's
+placement: the value stays in the kernel that reads it and is computed once for the cells the block reads. It is
+offered for a value read by more than one call (a projection read by a norm's statistic and by its output), and for
+one some call reads at a quotient `i / d` of a root loop (`kept_splits`), where the keep splits that loop into
+`d * i_q + i_r` so the grid owns whole quotients. The piece that reads the value is lifted with that subroutine's
+calls held (`lift_kernel(kept=...)`): the subroutine is lifted once, as a term over its own coordinates, and each call
+is a read of that one edge at the call's arguments (Tile IR, "Kept values"). Its Loop IR is the fused kernel's, so
+the host runner and the kernel identity see the calls expanded. The keep is a `PLACE` knob of that piece; the piece
+offers no seam of the kept value again. Where the value is held is the schedule's `STAGE` choice at its first read
+(schedule `ARCHITECTURE.md`, "Storage of a kept value"). Keeping ties the grid to the cells a block reads, so it loses
+where those are few and the work under each is large: evidence decides, beside the fused kernel and the cut. A scoped
+`keep` pin composes with `cut` pins in one decision.
+
 A structural arm carries the redirect of the kernel's buffers onto its fragment's outputs as data
 (`DeferredFork.output`), set where the arm is enumerated and applied to the match by the engine when the arm is
 spliced: an arm built on a forked worker returns only its fragment, so nothing its builder did to a local match

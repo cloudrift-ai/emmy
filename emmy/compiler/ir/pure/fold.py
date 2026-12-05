@@ -74,6 +74,7 @@ declare(
         ("twist", Twist | None, None),
         ("observe", Lambda | None, None),
         ("range", tuple[Expression, Expression] | None, None),
+        ("at", tuple[tuple[str, Expression], ...] | None, None),
     ),
 )
 

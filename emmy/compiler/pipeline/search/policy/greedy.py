@@ -210,11 +210,15 @@ def kernel_set_ranking(fp: ForkPoint, prior, failed: set[str]) -> list:
         if any(key in failed for kept in left for key in kept):
             live = [i for i in live if _is_structural_option(leaves[i])] or live
         live = [i for i in live if not any(key in failed for key in left[i])] or live
-    if prior is None:
-        return [leaves[i] for i in live]
+    # The prior was fit on fuse and cut arms alone: an arm that keeps a value has no score of its own, and stands after
+    # the arms the prior ranks, in the order offered, as every arm does where there is no prior.
+    unscored = [i for i in live if "keep" in leaf_knobs(leaves[i]).values()]
+    scored = [i for i in live if i not in unscored]
+    if prior is None or not scored:
+        return [leaves[i] for i in (*scored, *unscored)]
     featurizer = Featurizer.of(fp.ctx)
-    scores = prior.mean_scores_features([featurizer.features(root, leaf_knobs(leaves[i]), pieces=pieces[i]) for i in live])
-    return [leaves[live[j]] for j in sorted(range(len(live)), key=scores.__getitem__)]
+    scores = prior.mean_scores_features([featurizer.features(root, leaf_knobs(leaves[i]), pieces=pieces[i]) for i in scored])
+    return [leaves[scored[j]] for j in sorted(range(len(scored)), key=scores.__getitem__)] + [leaves[i] for i in unscored]
 
 
 def _find_decided_leaf(fp, want: dict) -> object | None:

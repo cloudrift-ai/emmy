@@ -11,7 +11,6 @@ from math import prod
 from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as dtype_get
 from emmy.compiler.graph import Node
-from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import (
     BinaryExpression,
     Builtin,
@@ -38,6 +37,7 @@ from emmy.compiler.ir.stmt import (
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.types import value_dtypes
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
+from emmy.compiler.pipeline.passes.lowering.kernel._stage import striped
 from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, seed_index, shared_state
 
 PATTERN = [Pattern("root", KernelOp)]
@@ -163,37 +163,35 @@ def _resident(op, program, retained=frozenset()):
                 start = TernaryExpression(start.lt(low), low, start)
         step = Body((Loop.strided(axis, start, Literal(1, "int"), step, end=end),))
     step = Body((Loop(loop.axis, (*copying, *step, Sync())),))
-    suffix = _cells(Var("_carry_cell"), shape)
-    initial = (*(Var(name) for name in batch), *suffix)
-    if isinstance(carry.seed, str):
-        seed = Load(("_carry_seed",), carry.seed, seed_index(initial, op.inputs[carry.seed].shape), dtype=op.inputs[carry.seed].dtype)
-    else:
-        seed = Let("_carry_seed", Literal(float(carry.seed)))
-    # A copy that follows the changed cells finds the unchanged ones in both buffers.
-    seeded = tuple(Write(shared, (Literal(slot, "int"), *suffix), ("_carry_seed",), value_dtype=seed.dtype) for slot in range(1 + lagging))
-    threads = Literal(tile.block_threads, "int")
-    initialize = Loop.strided(Axis("_carry_cell", prod(shape)), Builtin("thread_idx.x"), threads, (seed, *seeded))
-    closing = ()
-    if final:
-        cells = _cells(Var("_carry_last"), shape)
-        ended = Load(("_carry_end",), shared, (Literal(loop.axis.extent.as_static() % 2, "int"), *cells), dtype=tensor.dtype)
-        coordinates = (*(Var(name) for name in batch), *cells)
-        stores = tuple(
-            Write(s.output, seed_index(coordinates, op.outputs[s.output].shape), ("_carry_end",), value_dtype=tensor.dtype) for s in final
+    tid = Builtin("thread_idx.x")
+
+    def seeded(suffix):
+        initial = (*(Var(name) for name in batch), *suffix)
+        if isinstance(carry.seed, str):
+            seed = Load(("_carry_seed",), carry.seed, seed_index(initial, op.inputs[carry.seed].shape), dtype=op.inputs[carry.seed].dtype)
+        else:
+            seed = Let("_carry_seed", Literal(float(carry.seed)))
+        # A copy that follows the changed cells finds the unchanged ones in both buffers.
+        return (
+            seed,
+            *(Write(shared, (Literal(slot, "int"), *suffix), ("_carry_seed",), value_dtype=seed.dtype) for slot in range(1 + lagging)),
         )
-        closing = (Loop.strided(Axis("_carry_last", prod(shape)), Builtin("thread_idx.x"), threads, (ended, *stores)),)
+
+    def ended(cells):
+        coordinates = (*(Var(name) for name in batch), *cells)
+        return (
+            Load(("_carry_end",), shared, (Literal(loop.axis.extent.as_static() % 2, "int"), *cells), dtype=tensor.dtype),
+            *(
+                Write(s.output, seed_index(coordinates, op.outputs[s.output].shape), ("_carry_end",), value_dtype=tensor.dtype)
+                for s in final
+            ),
+        )
+
+    initialize = striped("_carry_cell", shape, tid, tile.block_threads, seeded)
+    closing = (striped("_carry_last", shape, tid, tile.block_threads, ended),) if final else ()
     # One padding column per row keeps column-strided reads of the state off one bank.
     body = (Smem(shared, (2, *shape[:-1], shape[-1] + 1), tensor.dtype), initialize, Sync(), *step, *closing)
     return replace(op, serial=(), body=Body((tile.replace(axes=(*tile.axes[:lead], *tile.axes[split:]), body=Body(body)),)))
-
-
-def _cells(cell, shape):
-    """The coordinates of flat ``cell`` in a state of ``shape``."""
-    out, stride = [], prod(shape)
-    for extent in shape:
-        stride //= extent
-        out.append(BinaryExpression("/", cell, Literal(stride, "int")) % Literal(extent, "int"))
-    return out
 
 
 def _stores_state(op, loop, carry, store, dtype) -> bool:
@@ -351,13 +349,23 @@ def _parallel_copy(op, program, step, shared, parity, shape, batch, threads, dty
     changed = omit(_guard_stores(step))
     if not removed:
         return None
-    indices = _cells(Var("_carry_copy"), shape)
-    load = Load(("_carry_old",), shared, (parity, *indices), dtype=dtype)
-    stores = [Write(shared, (Literal(1, "int") - parity, *indices), ("_carry_old",), value_dtype=dtype)]
-    coordinates = (*(Var(name) for name in batch), *indices)
-    for store in outputs:
-        index = (Var(loop.axis.name), *seed_index(coordinates, op.outputs[store.output].shape[1:]))
-        stores.append(Write(store.output, index, ("_carry_old",), value_dtype=dtype))
+
+    def copied(indices):
+        coordinates = (*(Var(name) for name in batch), *indices)
+        return (
+            Load(("_carry_old",), shared, (parity, *indices), dtype=dtype),
+            Write(shared, (Literal(1, "int") - parity, *indices), ("_carry_old",), value_dtype=dtype),
+            *(
+                Write(
+                    store.output,
+                    (Var(loop.axis.name), *seed_index(coordinates, op.outputs[store.output].shape[1:])),
+                    ("_carry_old",),
+                    value_dtype=dtype,
+                )
+                for store in outputs
+            ),
+        )
+
     predicate = selected.branches[0].select
     start, end = Builtin("thread_idx.x"), None
     # With no snapshot to store, the buffer a step writes differs from the state it reads only in the cells the
@@ -370,7 +378,7 @@ def _parallel_copy(op, program, step, shared, parity, shape, batch, threads, dty
         zero, extent, width = Literal(0, "int"), Literal(shape[0], "int"), Literal(prod(shape[1:]), "int")
         start = start + TernaryExpression(zero.lt(low), low, zero) * width
         end = TernaryExpression(high.lt(extent), high, extent) * width
-    copying = Loop.strided(Axis("_carry_copy", prod(shape)), start, Literal(threads, "int"), (load, *stores), end=end)
+    copying = striped("_carry_copy", shape, start, threads, copied, end=end)
     return (copying, Sync()), changed, predicate, lagging
 
 

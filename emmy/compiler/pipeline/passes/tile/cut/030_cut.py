@@ -24,6 +24,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     join_pairs,
     joined_halves,
     joined_spelling,
+    keepable,
     output_map,
     realize,
     region_seams,
@@ -58,12 +59,13 @@ class _CutContext(ScheduleContext[DeferredFork, object, object]):
         return replace(self, _schedule=pick)
 
 
-def _cut_arm(root: Node, materialize, seams, joins=()) -> DeferredFork:
-    """The arm that cuts ``seams`` of ``root``'s kernel: it spells each by its key and carries the redirect of the
-    kernel's buffers onto its pieces' outputs. A joined pair is spelled by its one joined key."""
+def _cut_arm(root: Node, materialize, seams, joins=(), kept=()) -> DeferredFork:
+    """The arm that cuts ``seams`` of ``root``'s kernel and keeps ``kept``: it spells each by its key and carries the
+    redirect of the kernel's buffers onto its pieces' outputs. A joined pair is spelled by its one joined key."""
     joined = {id(seam) for pair in joins for seam in pair}
     knobs = {seam.spelling: "cut" for seam in seams if id(seam) not in joined}
     knobs.update((joined_spelling(producer, region), "cut") for producer, region in joins)
+    knobs.update((seam.spelling, "keep") for seam in kept)
     return DeferredFork(materialize, knobs, structural=True, output=output_map(root))
 
 
@@ -95,7 +97,7 @@ def _placement_pins(tile: TileOp, piece: bool) -> tuple[tuple[tuple[str, str], .
     return (() if piece else family_pins("PLACE")), {}
 
 
-def _placement_restriction(tile: TileOp, seams, piece: bool) -> tuple[tuple, str, tuple] | None:
+def _placement_restriction(tile: TileOp, seams, piece: bool) -> tuple[tuple, str, tuple, tuple] | None:
     """The authoritative placement spelled by live PLACE pins, or ``None``.
 
     This restriction is consumed entirely by the cut pass before classic schedule enumeration.
@@ -106,16 +108,19 @@ def _placement_restriction(tile: TileOp, seams, piece: bool) -> tuple[tuple, str
     ``PLACE@seam=fuse`` excludes that seam from the composed cut (alone, it decides fuse under that spelling). A bare
     cut supplies the root-most seam and composes with scoped cuts; a bare fuse applies only when no scoped pin
     addressed this kernel. A JOINED key (``PLACE@<subroutine>+<output region>=cut``) cuts both seams and splices
-    their pieces into one; the last element of the result lists those pairs. A pin decides the forks it names: every
-    piece a pinned cut mints takes its own fork, which a pin naming the piece decides, else evidence or the prior."""
+    their pieces into one; the third element of the result lists those pairs. A scoped ``PLACE@seam=keep`` keeps
+    that subroutine in the kernel that reads it and composes with the cuts; the last element lists the kept seams. A
+    pin decides the forks it names: every piece a pinned cut mints takes its own fork, which a pin naming the piece
+    decides, else evidence or the prior."""
     scoped_pins, source_keys = _placement_pins(tile, piece)
     pins = [(name, value) for name, value in scoped_pins if family_of(name) == "PLACE"]
     if not pins:
         return None
     for _, value in pins:
-        if value not in {"fuse", "cut"}:
-            raise ValueError(f"bad PLACE value {value!r}; expected 'fuse' or 'cut'")
+        if value not in {"fuse", "cut", "keep"}:
+            raise ValueError(f"bad PLACE value {value!r}; expected 'fuse', 'cut' or 'keep'")
     cut: list = []
+    kept: list = []
     joins: list = []
     fused: list[str] = []
     addressed: list[tuple[str, str, tuple]] = []
@@ -134,6 +139,14 @@ def _placement_restriction(tile: TileOp, seams, piece: bool) -> tuple[tuple, str
         if value == "fuse":
             fused.extend(seam.spelling for seam in found if len(found) == 1)
             continue
+        if value == "keep":
+            if len(found) != 1:
+                raise ValueError(f"PLACE pin {name!r} keeps a joined cut")
+            if found[0] in keepable(tile, found):
+                kept.append(found[0])
+            else:
+                missing = True
+            continue  # a keep holds no value this kernel already computes once per coordinate it is read at
         if len(found) == 2 and (found[0].spelling, found[1].spelling) not in offered_joins:
             raise ValueError(f"PLACE pin {name!r} joins two seams no joined cut offers: a subroutine, then an output region")
         cut.extend(seam for seam in found if not any(chosen is seam for chosen in cut))
@@ -147,26 +160,30 @@ def _placement_restriction(tile: TileOp, seams, piece: bool) -> tuple[tuple, str
         seam = rootmost(tile, tuple(seam for seam in seams if seam.spelling not in refused))
         if seam is not None and not any(chosen is seam for chosen in cut):
             cut.append(seam)
-    if cut:
+    if any(chosen is seam for seam in kept for chosen in cut):
+        raise ValueError("PLACE pins both cut and keep one seam")
+    if cut or kept:
         for original, value, found in addressed:
-            if (value == "cut" and all(any(chosen is seam for chosen in cut) for seam in found)) or (
-                value == "fuse" and all(seam.spelling in refused for seam in found)
+            if (
+                (value == "cut" and all(any(chosen is seam for chosen in cut) for seam in found))
+                or (value == "fuse" and all(seam.spelling in refused for seam in found))
+                or (value == "keep" and any(chosen is found[0] for chosen in kept))
             ):
                 note_place_key(original)
         if bare is not None and bare[1] == "cut":
             note_place_key(source_keys.get("PLACE", "PLACE"))
-        return tuple(cut), "cut", tuple(joins)
+        return tuple(cut), "cut", tuple(joins), tuple(kept)
     if fused:
         for original, value, found in addressed:
             if value == "fuse" and all(seam.spelling in refused for seam in found):
                 note_place_key(original)
-        return (fused[0],), "fuse", ()
+        return (fused[0],), "fuse", (), ()
     if bare is not None:
         if bare[1] == "fuse":
             note_place_key(source_keys.get("PLACE", "PLACE"))
-        return ("PLACE",), "fuse", ()
+        return ("PLACE",), "fuse", (), ()
     if missing:
-        return ("PLACE",), "fuse", ()
+        return ("PLACE",), "fuse", (), ()
     return None
 
 
@@ -206,16 +223,16 @@ def _placement_forks(root: Node, tile: TileOp, ctx=None):
     if not seams:
         return None
 
-    def mint(chosen, joins: tuple = ()) -> Graph:
-        return realize(root, chosen, joins=joins)
+    def mint(chosen, joins: tuple = (), kept: tuple = ()) -> Graph:
+        return realize(root, chosen, joins=joins, kept_seams=kept)
 
     pinned = _placement_restriction(tile, seams, root.hints.has(PIECE))
     if pinned is not None:
-        chosen, value, joins = pinned
+        chosen, value, joins, kept = pinned
         if value == "fuse":
             (spelling,) = chosen
             return DeferredFork(lambda: replace(tile, placement_decided=True), {spelling: "fuse"})
-        return _cut_arm(root, lambda: mint(chosen, joins), chosen, joins)
+        return _cut_arm(root, lambda: mint(chosen, joins, kept), chosen, joins, kept)
 
     options = [DeferredFork(lambda: replace(tile, placement_decided=True), {"PLACE": "fuse"})]
     # Of two output regions, cutting either leaves the same two pieces: one arm, the first region's.
@@ -229,6 +246,8 @@ def _placement_forks(root: Node, tile: TileOp, ctx=None):
     if whole:
         options.append(_cut_arm(root, lambda: mint(whole), whole))
     options.extend(_cut_arm(root, lambda pair=pair: mint(pair, (pair,)), pair, (pair,)) for pair in join_pairs(tile, seams))
+    # A value read at a quotient of a loop can stay in its reader's kernel, computed once per quotient.
+    options.extend(_cut_arm(root, lambda seam=seam: mint((), (), (seam,)), (), (), (seam,)) for seam in keepable(tile, seams))
     options.extend(_composed_forks(root, tile, seams, ctx, mint))
     return options
 

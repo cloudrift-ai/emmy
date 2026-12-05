@@ -597,7 +597,7 @@ impl Fold {
                     found
                 }
             };
-            let narrowed = if under {
+            let narrowed = if under || term.is_read() {
                 Some(term.clone())
             } else if !names.is_empty() {
                 Some(term.exposing(&names)?)
@@ -621,12 +621,20 @@ impl Fold {
                 None => HashSet::new(),
             };
             for edge in term.operands() {
-                let keep: Vec<Name> = edge
-                    .exposes()
-                    .iter()
-                    .filter(|n| read.contains(n) || stored.contains(n))
-                    .copied()
-                    .collect();
+                let keep: Vec<Name> = if term.is_read() {
+                    // A read names the values it takes apart from the operand's: take what its params bind.
+                    term.bindings()
+                        .iter()
+                        .filter(|b| read.contains(&b.param) || stored.contains(&b.param))
+                        .map(|b| edge.exposes()[b.component])
+                        .collect()
+                } else {
+                    edge.exposes()
+                        .iter()
+                        .filter(|n| read.contains(n) || stored.contains(n))
+                        .copied()
+                        .collect()
+                };
                 pending.push((edge.clone(), keep));
             }
         }
@@ -661,7 +669,11 @@ impl Fold {
         {
             return Ok(body.clone());
         }
-        let body = self.lower_fresh(bound, stores, axes, extents)?;
+        let body = if self.holds_reads() {
+            self.inlined()?.lower_fresh(bound, stores, axes, extents)?
+        } else {
+            self.lower_fresh(bound, stores, axes, extents)?
+        };
         emmy_ir::locked(self.lowered()).push((request, body.clone()));
         Ok(body)
     }

@@ -27,7 +27,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
-from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, definitions
+from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, definitions, read_again
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Accum,
@@ -473,10 +473,12 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     states = {carry.name for carry in body.iter_of_type(Carry)}
     stored = _stored_whole(body)
     narrowed = _narrowed(body)
+    kept = kept_targets(tile)  # the parent decided this value: kept, not cut
     offered = [
         target
         for target in definitions(body)
         if target not in stored
+        and target.name not in kept
         and (target.axes or _folds(target))
         and not states & set(target.buffers)
         and not all(isinstance(stmt, Load) for stmt in target.body.iter())
@@ -544,6 +546,82 @@ def rootmost(tile: TileOp, seams) -> Seam | None:
         frontier, level = [target.body for target in dict.fromkeys(found)], level + 1
     stored = [seam for seam in seams if seam.target is not None]
     return min(stored, key=lambda seam: depth[seam.target], default=None)
+
+
+def _quotients(body: Body, target: Subroutine) -> dict[str, set[int]]:
+    """The divisors each loop of ``body``'s root is read at by ``target``'s value: ``i / d`` in an argument some call
+    evaluates it at, through the calls of the subroutines that call it. A root coordinate is told from a loop of a
+    subroutine's own by a mark the root's names take here."""
+    marked = {loop.axis.name: Var(f"^{loop.axis.name}") for loop in body.iter_of_type(Loop)}
+    found: dict[str, set[int]] = {}
+    seen: set = set()
+
+    def walk(stmts: Body, given: dict) -> None:
+        for call in stmts.iter_of_type(Call):
+            args = tuple(arg.substitute(given) for arg in call.args)
+            if call.target is target:
+                for term in (term for arg in args for term in arg.subterms()):
+                    if getattr(term, "op", None) == "/" and isinstance(term.left, Var) and isinstance(term.right, Literal):
+                        if term.left.name.startswith("^"):
+                            found.setdefault(term.left.name[1:], set()).add(int(term.right.value))
+            elif (call.target, args) not in seen:
+                seen.add((call.target, args))
+                walk(call.target.body, dict(zip(call.target.params, args, strict=True)))
+
+    walk(body, marked)
+    return found
+
+
+def kept_splits(body: Body, target: Subroutine) -> dict[str, int]:
+    """The loops of ``body``'s root a keep of ``target`` splits, each with the divisor it splits at: a loop whose
+    coordinate the value is read at as ``i / d``, one ``d`` for the loop, which divides its extent. Split there, the
+    value's coordinate is a loop of its own, and the normal form computes the value once per trip of that loop, ahead
+    of the loop over the rest. Empty where a keep changes nothing: a kernel that carries a state, or a value read at
+    its loops' own coordinates, which the normal form already computes once ahead of what it does not read."""
+    if any(True for _ in body.iter_of_type(Carry)):
+        return {}
+    extents = {
+        loop.axis.name: loop.axis.extent.as_static()
+        for loop in body.iter_of_type(Loop)
+        if loop.axis.extent.is_static and loop.range is None and loop.step is None
+    }
+    return {
+        name: divisor
+        for name, (divisor, *others) in ((name, sorted(found)) for name, found in _quotients(body, target).items())
+        if not others and name in extents and 1 < divisor < extents[name] and extents[name] % divisor == 0
+    }
+
+
+def split_loops(body: Body, splits: dict[str, int]) -> Body:
+    """``body`` with each loop of ``splits`` split at its divisor: ``i`` becomes ``d * i_q + i_r``, the quotient's loop
+    outside the remainder's."""
+
+    def split(stmt: Statement):
+        if not isinstance(stmt, Loop) or stmt.axis.name not in splits:
+            return stmt
+        divisor, name = splits[stmt.axis.name], stmt.axis.name
+        quotient, remainder = Axis(f"{name}_q", stmt.axis.extent.as_static() // divisor), Axis(f"{name}_r", divisor)
+        at = {name: Literal(divisor, "int") * Var(quotient.name) + Var(remainder.name)}
+        return (Loop(quotient, (Loop(remainder, tuple(inner.substitute(at) for inner in stmt.body)),)),)
+
+    return body.map(split)
+
+
+def kept_targets(tile: TileOp) -> frozenset[str]:
+    """The names of the subroutines ``tile`` keeps: the decision its parent's keep arm took, a knob of this kernel."""
+    return frozenset(key.partition("@")[2].partition(".")[0] for key, value in (tile.knobs or {}).items() if value == "keep")
+
+
+def keepable(tile: TileOp, seams) -> tuple[Seam, ...]:
+    """The subroutine seams among ``seams`` a keep can hold in the kernel that reads them: a value the fused kernel
+    computes for more than one reader of one coordinate. Its calls are several, or one does not name a loop around a
+    loop it does name (:func:`read_again`, the fact that makes it a seam), or it is read at a quotient of a loop
+    (:func:`kept_splits`)."""
+    body = outlined(tile)
+    if any(True for _ in body.iter_of_type(Carry)):
+        return ()
+    again = read_again(body)
+    return tuple(seam for seam in seams if seam.target is not None and (seam.target in again or kept_splits(body, seam.target)))
 
 
 def _ahead_of_a_sweep(body: Body) -> set[Subroutine]:
@@ -735,11 +813,12 @@ def _fuse_sibling_producers(fragment: Graph, workspaces: tuple[str, ...], parent
             _splice_pieces(fragment, members, workspaces, parent)
 
 
-def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
+def realize(root: Node, seams, *, joins: tuple = (), kept_seams: tuple = ()) -> Graph:
     """The fragment that replaces ``root``'s kernel cut at ``seams``: one piece per subroutine, storing its
     workspace, one per output region, storing the kernel's own outputs, and the piece that keeps the rest. Several
     seams are one composed decision. ``joins`` pairs a subroutine with an output region, both among ``seams``: their
-    two pieces are spliced into one.
+    two pieces are spliced into one. The piece that keeps the rest keeps the values of ``kept_seams`` too: its loops
+    are split where those values are read (:func:`kept_splits`), so it computes each once per coordinate it is read at.
 
     Every piece leaves its placement open, so it can decide the seams it still holds. A cut never erases an earlier
     cross-CTA decision: every piece inherits the parent's split receipt. Every kernel the cut leaves is a new kernel
@@ -751,6 +830,7 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     workspaces = {seam.target: f"{root.id}__place_{seam_token(tile, seam.spelling)}_0" for seam in stored}
     orders = workspace_orders(body, tuple(workspaces))
     pieces, rest = cut_subroutines(body, workspaces, orders)
+    rest = split_loops(rest, {name: divisor for seam in kept_seams for name, divisor in kept_splits(body, seam.target).items()})
     known: dict[Subroutine, object] = {}
     narrowed = _narrowed(body)
     tensors = {
@@ -793,16 +873,22 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
             continue  # nothing read the workspace and its piece was dropped: the region's piece stands alone
         _splice_pieces(fragment, {node.id, fragment.producer(renamed[region.outputs[0]]).id}, tuple(tensors), tile)
 
+    keeps = {key.partition("@")[2].partition(".")[0]: key for key, value in (tile.knobs or {}).items() if value == "keep"}
+    keeps.update((seam.target.name, seam.spelling) for seam in kept_seams)
     for node in fragment.nodes.values():
         if isinstance(node.op, LoopOp):
             loop = node.op.with_io(fragment, node)
-            lifted = lift_kernel(loop)
+            # The keep is the decision the piece holding the value was minted under, or one its parent was: a knob of
+            # the piece, which holds the value whatever later cut mints it.
+            defined = {target.name for target in definitions(_outlined(loop.body))} if keeps else set()
+            held_here = {key: "keep" for name, key in keeps.items() if name in defined}
+            lifted = lift_kernel(loop, kept=frozenset(name for name in keeps if name in defined))
             node.op = replace(
                 lifted,
                 op=rewrite_twisted(lifted.op, lifted.axes),
                 loop=loop,
                 split_consumed=tile.split_taken,
-                knobs=consume_kernel_row(lifted.knobs),
+                knobs={**consume_kernel_row(lifted.knobs), **held_here},
             )
             node.hints.set(PIECE, True)
     return fragment

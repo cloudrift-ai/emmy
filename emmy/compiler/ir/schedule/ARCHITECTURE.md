@@ -382,6 +382,18 @@ memory and runs the steps inside one launch; the schedule offers it where the st
 buffers fit the card's shared memory, and the row runs a one-dimensional cooperative thread tile (`holds_state`).
 `d1/reg` keeps it in registers, one slot without prefetch.
 
+## Storage of a kept value
+
+A kernel that keeps a subroutine's value (the cut pass's keep arm) reads one term at several coordinates, and has a
+`STAGE` site for it at the route of its first read (`TileOp.kept_routes`; the value's own route already names how its
+operands are staged). It takes the values a carried state's storage takes, by the same key rule
+(`classic_state_keys` over `TileOp.storage_routes`) and the same ownership check (`holds_state`). Empty is direct:
+every read computes the value where it reads it, as the fused kernel does. `d1/smem` holds it in a block buffer over
+the cells the block's reads reach (`kept_fill`): the CTA's threads stripe one fill of those cells, a barrier follows,
+and every read loads the buffer. The carried state's `d1/smem` is the same mechanism with a fill that is a step. A
+row the lowering cannot hold that way declines there. The scalar reduce tier's shared-row fill of a norm's input
+row is the staged form of the same idea for a value that is a load.
+
 The `reg` transport names stored register intermediates. Reuse can span consumers or loop iterations; recurrence
 is not part of the transport's meaning. The current implementation supports this transport through the ordered
 matrix-loop schedule below; other schedules do not yet offer it.

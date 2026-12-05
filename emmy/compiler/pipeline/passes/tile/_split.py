@@ -61,7 +61,7 @@ from emmy.compiler.pipeline import Match
 from emmy.compiler.pipeline.fork import DeferredFork
 from emmy.compiler.pipeline.knob import axis_of, consume_kernel_row, kernel_pin
 from emmy.compiler.pipeline.passes.tile._compose_walk import composition, walk_of
-from emmy.compiler.pipeline.passes.tile._fromloop import carrying_loops, seed_index, stored_states
+from emmy.compiler.pipeline.passes.tile._fromloop import carrying_loops, reads, seed_index, stored_states
 from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_nest, reformed
 from emmy.compiler.pipeline.search.space import REDUCE, WORK
 
@@ -199,6 +199,17 @@ def _projection_refusal(tile: TileOp, node) -> str | None:
     return None
 
 
+def _kept_refusal(tile: TileOp, node: Fold) -> str | None:
+    """Why ``node`` cannot be split because it is (or lies inside) a kept value: a kept value is read at
+    each reader's coordinates, and a split's workspace is laid out over the kernel's own free axes."""
+    def inside(term) -> bool:
+        return term is node or any(map(inside, term.operands))
+
+    if isinstance(tile.op, Fold) and any(inside(read.operands[0]) for read in reads(tile.op)):
+        return "the head fold is a kept value, read at each reader's coordinates"
+    return None
+
+
 def _statistic_refusal(node: Fold) -> str | None:
     """Why the generic slicer cannot split ``node`` (``None`` when it can): an operand that reduces the
     fold's own axis is a statistic of the WHOLE row — the max under a softmax's sum, the mean square
@@ -268,11 +279,11 @@ def split_forks(match: Match | None, root: Node, *, unsplit_tile: TileOp | None 
         if plan.pairs:
             raise ValueError(f"REDUCE={pin}: only the parts of a carried state compose pairwise; a reduction's split is g<n>k")
         _enforce(_stream_refusal(node, k_axis, plan.cta))
-        _enforce(_projection_refusal(tile, node) or _statistic_refusal(node))
+        _enforce(_kept_refusal(tile, node) or _projection_refusal(tile, node) or _statistic_refusal(node))
         if plan.finalize == "atomic":
             _enforce(atomic_finalize(node, tail, tile.outputs))
         return [_split_fork(match, root, key, plan.cta, plan.finalize)]
-    if (why := _projection_refusal(tile, node) or _statistic_refusal(node)) is not None:
+    if (why := _kept_refusal(tile, node) or _projection_refusal(tile, node) or _statistic_refusal(node)) is not None:
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("no split offered: %s", why)
         return [unsplit]

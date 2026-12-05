@@ -477,6 +477,10 @@ class ClassicNodeSite(Site[ClassicSchedule]):
                 return None
 
         key = classic_node_key(self.problem.tile, "TILE", self.id)
+        if self.problem.tile.kept_routes:
+            # A fragment tier lowers each operand apart, at its own coordinates; a kept value's reads are at the
+            # reader's, so a kernel that keeps a value runs on the scalar tiers.
+            catalog = tuple(plan for plan in catalog if not plan.is_tiled)
         return _select(
             named,
             catalog,
