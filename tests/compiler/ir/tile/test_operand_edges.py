@@ -163,26 +163,6 @@ def test_every_buffer_the_term_touches_reaches_the_lowered_body() -> None:
     assert set(buffers(node.lower(axes=SCOPE))) == {"x", "w", "Wg"}
 
 
-# --- closure: the predicate a placement cut asks -------------------------------------------------- #
-
-
-def test_iteration_variables_are_not_captures() -> None:
-    """The dominant names in any cone are induction variables, bound by the enclosing nest."""
-    from emmy.compiler.pipeline.passes.tile._cut import _closed_at
-
-    cone = projection((slab("e", "x", "m", "k"), slab("s", "w", "k")), parse_body("xhat = multiply(e, s)"), ("xhat",))
-    assert _closed_at(cone, ("m", "k")), "an ordinary cone over its own axes is closed"
-    assert not _closed_at(cone, ()), "unfiltered, the axes themselves read as captures"
-
-
-def test_the_closure_predicate_reads_the_declaration() -> None:
-    """``_external_reads`` is :attr:`Fold.free_axes` — asked of the term, not derived by lowering
-    it and scanning the result."""
-    from emmy.compiler.pipeline.passes.tile._cut import _external_reads
-
-    assert _external_reads(_matmul()) == {"m", "n"}  # ``k`` is bound by the fold — not free above it
-
-
 def test_a_sweep_drops_pure_members_not_read_by_its_stores() -> None:
     from emmy.compiler.ir.loop import LoopOp
     from emmy.compiler.ir.tile.ir import loaded_buffers

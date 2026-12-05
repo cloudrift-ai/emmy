@@ -229,7 +229,7 @@ def test_a_shared_activation_reaches_its_matmuls_as_packed_codes(tmp_path):
     readers = [
         nid
         for nid, node in lowered.nodes.items()
-        if isinstance(node.op, LoopOp) and any(isinstance(s, Load) and s.input == codes[0] for s in node.op.body.iter())
+        if isinstance(node.op, LoopOp) and any(isinstance(s, Load) and s.input == codes[0] for s in node.op.expanded.body.iter())
     ]
     assert len(readers) == 3, f"each marked linear must read the shared codes, got {readers}"
 
@@ -602,7 +602,7 @@ def _seams_of(g):
     from emmy.compiler.context import Context
     from emmy.compiler.ir.tile import TileOp
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-    from emmy.compiler.pipeline.passes.tile._cut import cuttable_seams
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
 
     looped = Pipeline.build(LOOP_PASSES).run(g)
     tiled = Pipeline.build(["tile/lift"], select={"lift"}).run(looped, ctx=Context.from_target((12, 0)))
@@ -610,53 +610,29 @@ def _seams_of(g):
     return [(tile, cuttable_seams(tile)) for tile in tiles]
 
 
-def test_a_block_scaled_operand_cone_is_not_a_placement_seam(tmp_path):
-    """A contraction whose operands read as a block-scaled packed pair is covered by a seam,
-    and none of its operand cones is offered.
+def _buffers_read(term) -> frozenset:
+    """The buffers a term's whole tree loads."""
+    from emmy.compiler.ir.stmt import Load
 
-    Cutting a contraction lifts it into a kernel whose grid supplies the output-axis pair a
-    fragment needs, which is how the cell reaches this shape at all. Cutting one of its operand
-    CONES is the opposite: the cone's codes and block scale are already loads, so materializing it
-    stores the decoded values and the consumer keeps neither — the reading is gone, and with it
-    every atom, for each of the (possibly clustered) occurrences the seam stands for."""
+    return frozenset(stmt.input for fold in _folds(term) for stmt in fold.lift.body if isinstance(stmt, Load))
+
+
+def test_every_block_scaled_contraction_is_a_placement_seam(tmp_path):
+    """A contraction whose operands read as a block-scaled packed pair is a seam of its kernel.
+
+    Cutting it gives it a kernel whose grid supplies the output-axis pair a fragment needs, which is how the cell
+    reaches this shape at all. Its decoded operands are seams too, as every value read at more coordinates than it is
+    computed over is: cutting one stores the decoded values and the contraction then reads a plain operand, and
+    evidence decides whether that pays. A subroutine is told from the others of its kernel by the buffers it reads."""
     seen = 0
     for tile, seams in _seams_of(_w4a4_gate_up_down(tmp_path, m=16, k=128)):
         pairs = [t for t in _folds(tile.op) if t.as_contraction() is not None and _edge_readings(tile, t)[0] is not None]
-        offered = {id(seam.node) for seam in seams}
-        covered = offered | {
-            id(sibling)
-            for seam in seams
-            for sibling in (
-                *(entry[0] for entry in seam.siblings),
-                *(entry[0] for entry in seam.indexed_siblings),
-                *(member for group in seam.contraction for member, *_ in group.members),
-            )
-        }
+        offered = {frozenset(seam.target.buffers) for seam in seams if seam.target is not None}
         for con in pairs:
             seen += 1
-            assert not [edge for edge in con.operands if id(edge) in offered], "a block-scaled operand cone was offered as a seam"
-            # A kernel's ROOT term is not a seam of its own kernel — there is no consumer left to
-            # read the workspace — so only a nested contraction is asked for its own seam.
-            assert con is tile.op or id(con) in covered, "a block-scaled contraction lost its cuttable seam"
+            # A kernel's ROOT term is the kernel: only a nested contraction is asked for its own seam.
+            assert con is tile.op or _buffers_read(con) in offered, "a block-scaled contraction lost its cuttable seam"
     assert seen, "the fixture offered no block-scaled contraction to ask about"
-
-
-def test_a_block_scaled_operand_workspace_keeps_its_producers_value_type(tmp_path):
-    """A later packed-code or FP8 scale store cannot retype the decoded operand value."""
-    from emmy.compiler.pipeline.passes.tile._cut import _dtype_table, _workspace_dtypes
-
-    asked = 0
-    for tile, _ in _seams_of(_w4a4_gate_up_down(tmp_path, m=16, k=128)):
-        if all(tensor.dtype.nbytes > 1 for tensor in tile.outputs.values()):
-            continue  # not a re-encoding kernel: its store is the values themselves
-        table = _dtype_table(tile)
-        for con in (t for t in _folds(tile.op) if t.as_contraction() is not None and _edge_readings(tile, t)[0] is not None):
-            for edge in con.operands:
-                dtypes = _workspace_dtypes(edge, table)
-                asked += 1
-                assert dtypes == table[id(edge)]
-                assert all(dtype.nbytes > 1 for dtype in dtypes), "a decoded value was typed as the consumer's encoded bytes"
-    assert asked, "the fixture never reached a decoded operand of a re-encoding kernel"
 
 
 def _pair_terms(tmp_path):

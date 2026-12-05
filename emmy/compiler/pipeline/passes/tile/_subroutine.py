@@ -338,16 +338,36 @@ def _stored_whole(body: Body) -> set[Subroutine]:
     return {target for target in written - read if not isinstance(target.body.definitions[target.result], Accum)}
 
 
+def _only_copied(body: Body, target: Subroutine, narrow) -> bool:
+    """Whether cutting ``target`` alone leaves a kernel that only copies its workspace out: ``target`` is every value
+    ``body`` stores, each store at the coordinates it is computed at, converted at most to the dtype the workspace
+    already holds (``narrow``). The piece is then the kernel itself, so the cut is no decision: its price is the
+    kernel's own plus a copy, and a stored decision whose piece is its parent prices itself without end."""
+    _, rest = cut_subroutines(body, {target: "_"})
+    read: tuple | None = None
+    for stmt in rest.iter():
+        if isinstance(stmt, Load) and stmt.input == "_" and read in (None, stmt.index):
+            read = stmt.index
+        elif isinstance(stmt, Write):
+            if tuple(at for at in stmt.index if not isinstance(at, Literal)) != read:
+                return False
+        elif not (isinstance(stmt, Loop) or (isinstance(stmt, Assign) and isinstance(stmt.value, Var) and stmt.dtype == narrow)):
+            return False
+    return read is not None
+
+
 def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     """Every seam of ``tile``'s kernel: the reductions of its body and the values it reads again, at any depth, and
     its output regions where it has several. A subroutine with no parameter is a scalar, and one that only loads
     copies global memory: storing either removes no work. One that reads a carried state runs inside the step, after
-    the step before it, so its own kernel would run every step ahead of the first."""
+    the step before it, so its own kernel would run every step ahead of the first. One the kernel only copies to its
+    outputs is the kernel itself (:func:`_only_copied`)."""
     if tile.loop is None:
         return ()
     body = outlined(tile)
     states = {carry.name for carry in body.iter_of_type(Carry)}
     stored = _stored_whole(body)
+    narrowed = _narrowed(body)
     offered = [
         target
         for target in definitions(body)
@@ -355,6 +375,7 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         and target.axes
         and not states & set(target.buffers)
         and not all(isinstance(stmt, Load) for stmt in target.body.iter())
+        and not _only_copied(body, target, narrowed.get(target))
     ]
     # Two subroutines of one content differ by the buffers they read, and two output regions by the buffers they
     # store: each is numbered by where the body the kernel's identity is computed from first names those buffers,
@@ -629,16 +650,3 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
             )
             node.hints.set(PIECE, True)
     return fragment
-
-
-def hands_the_kernel_back(root: Node, seam: Seam) -> bool:
-    """Whether cutting ``seam`` alone leaves one piece the kernel itself: the subroutine is every value the kernel
-    stores, so what is left only copies the workspace out. Such a cut is no decision: its price is the kernel's own
-    plus a copy, and a stored decision whose piece is its parent prices itself without end."""
-    if seam.target is None:
-        return False
-    tile: TileOp = root.op
-    whole = tile.identity_key(structural=False, with_io=True)
-    fragment = realize(root, (seam,))
-    pieces = [node.op.with_io(fragment, node) for node in fragment.nodes.values() if isinstance(node.op, TileOp)]
-    return any(piece.identity_key(structural=False, with_io=True) == whole for piece in pieces)

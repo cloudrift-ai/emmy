@@ -81,7 +81,7 @@ CASES = [
     (_row_max, ["row reduction"]),
     (_matmul, ["contraction"]),
     (_matvec, ["contraction, split-K"]),
-    (_softmax, ["pointwise", "serial"]),
+    (_softmax, ["pointwise", "row reduction", "row reduction"]),  # the row maximum and the sum are seams of their own
     (_rmsnorm, ["pointwise", "pointwise", "row reduction"]),
 ]
 

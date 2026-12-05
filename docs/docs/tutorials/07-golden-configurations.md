@@ -51,7 +51,7 @@ fields each take a line of their own, so a diff shows the one that changed:
   ]},"formed":true,"traced":0,"origins":["linear_7"],"bindings":{"num_tokens":32}}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@inner.1/map":"cut"},"children":[1,2]}
+  {"parent":0,"arm":{"PLACE@s_5f848d94b6da":"cut"},"children":[1,2]}
  ],
  "rows": [
   {"name":"gemma4_12b.norm_q_proj.m32",

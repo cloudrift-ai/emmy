@@ -21,7 +21,6 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     PIECE,
     cuttable_seams,
     full_projection_seams,
-    hands_the_kernel_back,
     join_pairs,
     joined_halves,
     joined_spelling,
@@ -194,7 +193,7 @@ def _composed_forks(root: Node, tile: TileOp, seams, ctx, mint) -> list[Deferred
 
 def _placement_forks(match: Match, root: Node, tile: TileOp, ctx=None):
     """Return the next placement fork, or ``None`` when that domain is consumed."""
-    seams = tuple(seam for seam in cuttable_seams(tile) if not hands_the_kernel_back(root, seam))
+    seams = cuttable_seams(tile)
     if not seams:
         return None
 

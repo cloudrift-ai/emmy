@@ -984,8 +984,7 @@ tables hold compilable kernels, the decisions that minted them, and measurements
 - **A knob row is a text column** (`db.row_text`: the knobs as strings, since a knob's value is its spelling, keys
   sorted), which is also its key. A `perf` row's `schedule` is the in-kernel choices a leaf kernel was measured
   with, never a placement knob: a `PLACE` key or a cross-CTA `REDUCE` half is refused as a measurement. A
-  `routing` or `taken` row's `arm` is the kernel-set decision a cut arm spells, with one key per seam actually cut
-  (the fork's other spellings of a seam resolved through the splice event's aliases).
+  `routing` or `taken` row's `arm` is the kernel-set decision a cut arm spells, with one key per seam actually cut.
 - **`routing`** — one row per PIECE of one decision on one parent, in the fragment's order: the parent's exact
   identity, the arm, the position and the piece's exact identity, resolved after the splice, when a piece's
   buffers are bound and its identity is the one the assembled route runs (`inventory.record_routing`, from the
@@ -1159,7 +1158,7 @@ compare by their effective regime, so recording fills an existing proposal while
 pin spelling. Recorded this way, a strict-evidence compile picks the same kernel set again from the file's rows alone
 (no tune DB, no prior). A routing row the unpinned cut pass does not take again is
 refused before anything is written, since the next restamp would drop it. A composed cut leaves its children open,
-so a cut pinned on one of them by its name (`PLACE@k_<hash>/<site>`) records as a later decision on that child. The pin
+so a cut pinned on one of them by its name (`PLACE@k_<hash>/<seam>`) records as a later decision on that child. The pin
 spells the child's own seams after its name, or none for its root-most seam (`PLACE@k_<hash>=cut`); the child's name
 is read off a dump or a first compile. The strict record needs rows for the pieces
 that cut mints — a piece's cross-CTA split fork refuses with none — so the child is benched first under the pin
@@ -1178,7 +1177,7 @@ names the kernel set it timed, by position in the file: `--record-greedy` the se
 decisions name and every kernel that ran; `--record` the row's target and every piece the file's decisions reach from
 it. That set is what a restamp holds the timing to, and what `--pin-route` pins for a timed row that benches as no
 pinned row. A route replays as pins on names: each recorded decision becomes a pin on its parent's name, computed
-from the parent's stored body — `PLACE@<parent>/<site>` for a cut (`PLACE@<parent>` for a seam spelled bare),
+from the parent's stored body — `PLACE@<parent>/<seam>` for a cut (`PLACE@<parent>` for a seam spelled bare),
 `REDUCE@<parent>` for a split. A file stores
 one kernel per identity, so a re-record that reaches a stored kernel by another route leaves it the child of two
 decisions; the pin takes the route whose parent and children all lie in the timed set, never another route that
@@ -1544,14 +1543,13 @@ All declared in `search/space.py`; see [`passes/ARCHITECTURE.md`](passes/ARCHITE
 The "owning rule" for the schedule codecs is the tile scheduler (the `040_schedule` rule), whose recursive row
 enumerator spells each family exactly once, site-local, where a row becomes stored state.
 
-**`PLACE`** (STR structural fork, `fuse` or `cut`) — a stored Fold edge's kernel placement, addressed by the
-structural tree-path codec before classic sites exist. The maximal fused kernel and every semantically closed cut are
-siblings — closure counting the offer-time provider closure and dependent-seam composition `passes/ARCHITECTURE.md`
-describes. A cut is
+**`PLACE`** (STR structural fork, `fuse` or `cut`) — the kernel placement of a seam: a subroutine of the kernel's
+Loop body, addressed by its content (`PLACE@s_<12 hex>`), or an output region (`PLACE@store.<n>`), decided before
+classic sites exist. The maximal fused kernel and every cut are siblings (`passes/ARCHITECTURE.md`). A cut is
 consumed by the graph splice and therefore is not stamped on either fresh kernel; exact routing replay reads it from
 the structural decision trace. A pinned cut decides the one fork its pins name; the pieces it leaves are kernels of
 their own names, re-enter placement and take their own fork, which a kernel pin naming them
-(`PLACE@k_<hash>[/<site>]`), evidence or the prior decides. Bare `PLACE=cut` cuts the root-most seam of each kernel
+(`PLACE@k_<hash>[/<seam>]`), evidence or the prior decides. Bare `PLACE=cut` cuts the root-most seam of each kernel
 no cut minted, once, and never reaches a piece.
 
 **`WORK`** (STR codec) — the kernel-global **worker inventory**, spelled exactly once per row (step 7):
@@ -1705,7 +1703,7 @@ one preorder integer id; every consumer operand position gets a distinct `(consu
 when two edges reach the same producer. The strict codec spells kernel choices as bare `WORK` / `RASTER`. `TILE`,
 `REDUCE`, and `STAGE` are also
 bare when their family has one applicable consumer node; only an ambiguous family carries the site's route
-(`TILE@map.1/twist.1/inner`, the placement grammar). `STAGE` is one
+(`TILE@map.1/twist.1/inner`). `STAGE` is one
 transport decision shared by the applicable operand edges at that consumer. Empty direct values remain explicit, so
 every leaf has the same key vocabulary.
 
