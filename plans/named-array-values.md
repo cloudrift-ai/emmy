@@ -194,7 +194,7 @@ phase 0 did not carry over, and a later phase may want back:
 - One piece that writes several workspaces. A subroutine returns one value, so a recorded cut whose piece held two
   values is now two pieces, or is not re-spelled by a restamp.
 - A cut inside the carrier of a fused softmax or variance: the carrier is one value.
-- A workspace over the unpadded part of a clamped read, and one value per quotient of a divided coordinate.
+- A workspace over the unpadded part of a clamped read.
 
 ### Phase 1. The keep arm
 

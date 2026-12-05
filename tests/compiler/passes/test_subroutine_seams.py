@@ -183,3 +183,34 @@ def test_a_size_hint_changes_no_seam_name_and_each_outlined_body_keeps_its_own()
     first, second = outlined(_tile(plain)), outlined(_tile(hinted))
     assert [target.name for target in definitions(first)] == [target.name for target in definitions(second)]
     assert "~4096" not in str(first) and "~4096" in str(second)
+
+
+# A statistic of one head read at every cell of the head: the sum reads the cell's coordinate only as its head.
+_HEAD_NORM = """
+for t in 0..3:
+    for c in 0..8:
+        for k in 0..4:
+            xk = load x[t, c / 4, k]
+            sq = multiply(xk, xk)
+            m <- add(m, sq) over k
+        xc = load x[t, c / 4, c % 4]
+        o = divide(xc, m)
+        y[t, c] = o
+"""
+
+
+def test_a_value_read_only_at_a_quotient_is_a_subroutine_over_the_quotient():
+    """The head's statistic reads the cell only as ``c / 4``: its subroutine is over the head, every cell of the head
+    calls it at ``c / 4``, and a cut stores one value per head; the pieces compute the fused kernel's value."""
+    kernel = LoopOp(body=parse_body(_HEAD_NORM))
+    body = outlined(_tile(kernel))
+    (statistic,) = [target for target in definitions(body) if target.body.accums]
+    assert [axis.extent.as_static() for axis in statistic.axes] == [3, 2]
+    assert all(str(call.args[1]).endswith("/ 4") for call in body.iter_of_type(Call) if call.target == statistic)
+    pieces, rest = cut_subroutines(body, {statistic: "ws"})
+    arrays = {"x": np.random.default_rng(0).standard_normal((3, 2, 4)).astype(np.float32)}
+    want = LoopOp(body=kernel.body).forward(arrays["x"])
+    arrays["ws"] = _run(pieces["ws"], arrays)
+    assert arrays["ws"].size == 6
+    arrays["ws"] = arrays["ws"].reshape(3, 2)
+    np.testing.assert_allclose(_run(rest, arrays), want, rtol=1e-6, atol=1e-6)

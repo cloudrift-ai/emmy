@@ -129,9 +129,13 @@ more coordinates than it is computed over, or that is both stored and read. A va
 subroutine, over the coordinates it differs at. A subroutine that is another one read at other coordinates — every
 second column, a row of a reshaped buffer, a shifted or clamped window, a transposed pair — becomes a call of that one
 at those coordinates; parameters every read names through one expression (a key head at half the query head's index, a
-block and an element read as one feature) become that expression's value. Two subroutines are one value only where the
-two kernels that would store them have the same normal form and the arguments stay inside the stored extent. One
-coordinate may run past that extent, where the other value is the first one read right behind its last cell (the second
+block and an element read as one feature) become that expression's value. A parameter the body reads, itself and
+through the calls it makes, only inside floor divisions by constants becomes its quotient by their greatest common
+divisor, and every call passes that quotient: a head's statistic read at each of the head's 128 cells is a subroutine
+over the head, stored once per head. Coordinates are never negative, so `(p / d) / (k / d)` is `p / k` and the value
+does not move. It applies bottom-up: a caller whose only use of a coordinate is such a call takes the quotient too. Two
+subroutines are one value only where the two kernels that would store them have the same normal form and the arguments
+stay inside the stored extent. One coordinate may run past that extent, where the other value is the first one read right behind its last cell (the second
 half of a row beside the first): the two are then one subroutine over both halves. A value the kernel decodes from codes
 it computed itself (a quantized FP8 activation) is a call of the subroutine of the codes, so the codes are the seam and
 every reader decodes them. A kernel whose ordered loop the splicer does not take is left whole and offers no subroutine.

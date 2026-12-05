@@ -315,7 +315,8 @@ def test_a_pipeline_that_stops_at_the_cut_pass_decides_the_kernel_set_and_schedu
 @pytest.mark.parametrize("second_divisor", [8, 2, 1])
 def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_divisor):
     """An operand that reads its row only as ``m / 4`` and ``m / second_divisor``, the last group partial, is a seam
-    stored over the rows its reader sweeps, and the pieces compute the fused kernel's outputs."""
+    stored once per quotient of the row by the divisors' greatest common divisor (over the rows its reader sweeps
+    where one read names the row itself), and the pieces compute the fused kernel's outputs."""
     y = f"y.repeat_interleave({second_divisor}, 0)[:10]" if second_divisor > 1 else "y"
     lifted, root = _lifted(
         _traced(
@@ -326,7 +327,8 @@ def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_di
     fragment = realize(root, (_computed_operand(root.op),))
     _assert_cut_computes_the_kernel(lifted, fragment, seed=1, rtol=1e-6, atol=1e-6)
     (producer,) = _producers(fragment)
-    assert _shape(producer.output) == (10, 7)
+    common = math.gcd(4, second_divisor) if second_divisor > 1 else 1
+    assert _shape(producer.output) == (-(-10 // common), 7)
 
 
 @pytest.mark.parametrize("live_dependents", [0, 1, 2])
