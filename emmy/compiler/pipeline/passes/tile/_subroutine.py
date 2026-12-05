@@ -12,7 +12,6 @@ kernel like any other: it is lifted once, from its own body.
 from __future__ import annotations
 
 import math
-from collections import Counter
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
@@ -26,7 +25,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
-from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, definitions, expand_calls, seams
+from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, definitions, expand_calls, read_again, seams
 from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
@@ -613,13 +612,15 @@ def kept_targets(tile: TileOp) -> frozenset[str]:
 
 
 def keepable(tile: TileOp, seams) -> tuple[Seam, ...]:
-    """The subroutine seams among ``seams`` a keep can hold in the kernel that reads them: a value read at a quotient
-    of a loop (:func:`kept_splits`), or one read by more than one call, which the fused kernel computes at each."""
+    """The subroutine seams among ``seams`` a keep can hold in the kernel that reads them: a value the fused kernel
+    computes for more than one reader of one coordinate. Its calls are several, or one does not name a loop around a
+    loop it does name (:func:`read_again`, the fact that makes it a seam), or it is read at a quotient of a loop
+    (:func:`kept_splits`)."""
     body = outlined(tile)
     if any(True for _ in body.iter_of_type(Carry)):
         return ()
-    calls = Counter(call.target for stmts in (body, *(target.body for target in definitions(body))) for call in stmts.iter_of_type(Call))
-    return tuple(seam for seam in seams if seam.target is not None and (calls[seam.target] > 1 or kept_splits(body, seam.target)))
+    again = read_again(body, hoisted=False)
+    return tuple(seam for seam in seams if seam.target is not None and (seam.target in again or kept_splits(body, seam.target)))
 
 
 def _called(body: Body) -> set[Subroutine]:

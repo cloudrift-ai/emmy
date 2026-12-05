@@ -966,6 +966,16 @@ def _tile_reduce_axis_transposed(
     assert not (stage is not None and stage.smem), "transposed coop cannot ride shared-row staging"
     *hoisted, rloop = op.lower(axes=ctx.sched.tile.axes)
     out_ax = _coalescing_axis(rloop, grid, ctx.inputs)
+    held: list[Statement] = []
+    if _holds_kept(ctx):
+        # The block's output lanes read one fill: the kept values over what the block owns, the output axis aside.
+        lanes_n = plan.coop_output_lanes
+        block = frozenset(axis.name for axis in grid if axis.name != out_ax.name)
+        tid = BinaryExpression("+", BinaryExpression("*", Var(f"{rloop.axis.name}_co"), Literal(lanes_n, "int")), Var(f"{out_ax.name}_ln"))
+        if plan.coop == lanes_n:
+            tid = Var(f"{out_ax.name}_ln")
+        op, held = kept_fill(op, ctx.sched.tile.axes, block, tid, plan.coop)
+        *hoisted, rloop = op.lower(axes=ctx.sched.tile.axes)
     guarded = _guard_reductions._guard(Body((*hoisted, rloop, *tail)), frozenset(ax.name for ax in (*grid, *ctx.serial)))
     stops = guarded[len(hoisted)].walk()[1]
     predicate = stops.cond if isinstance(stops, TernaryExpression) else None
@@ -1043,8 +1053,8 @@ def _tile_reduce_axis_transposed(
         accums = {stmt.name: stmt for stmt in strided.body if isinstance(stmt, Accum)}
         seeds = [Init(name=stmt.name, identity=stmt.op.identity, dtype=stmt.dtype or F32) for stmt in accums.values()]
         strided = strided.replace(seed=False)
-        return seeds, [*sweep, Cond(cond=condition, body=(strided, *merge))], stores, lanes_axes, out_ax
-    return [], [*sweep, strided, *merge], stores, lanes_axes, out_ax
+        return [*held, *seeds], [*sweep, Cond(cond=condition, body=(strided, *merge))], stores, lanes_axes, out_ax
+    return held, [*sweep, strided, *merge], stores, lanes_axes, out_ax
 
 
 @dataclass(frozen=True)

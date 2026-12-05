@@ -124,22 +124,31 @@ def reduction_depths(body: Body, inputs: dict[str, int], calls: dict[Subroutine,
     return {name: memo[id(stmt)] for name, stmt in body.definitions.items()}
 
 
-def seams(body: Body) -> tuple[Subroutine, ...]:
-    """The subroutines of ``body`` a cut can store with something to gain, in dependency order: one with several
-    calls, or one whose call does not name every loop around it, so a stored value is read where the fused kernel
-    would compute it again; and every reduction such a subroutine computes on the way, which is computed again as
-    often. A subroutine called once, at every coordinate of its scope, would be stored and copied."""
-    targets = definitions(body)
+def read_again(body: Body, *, hoisted: bool = True) -> set[Subroutine]:
+    """The subroutines of ``body`` whose value the fused kernel computes more than once for one coordinate: one with
+    several calls, or one whose call does not name every loop around it. With ``hoisted`` false, only a loop it does
+    not name around one it does counts: the normal form computes a value once ahead of the innermost loops it does not
+    read, and holds no value over a loop it reads."""
     calls: dict[Subroutine, int] = {}
     reused: set[Subroutine] = set()
-    for stmts, bound in ((body, ()), *((target.body, target.axes) for target in targets)):
+    for stmts, bound in ((body, ()), *((target.body, target.axes) for target in definitions(body))):
         scopes = BodyAnalysis.from_body(stmts, bound).scopes
         for call in stmts.iter_of_type(Call):
             calls[call.target] = calls.get(call.target, 0) + 1
-            named = {name for arg in call.args for name in arg.free_vars()}
-            if any(axis.name not in named for axis in scopes[call.name].enclosing):
+            named = [axis.name in {name for arg in call.args for name in arg.free_vars()} for axis in scopes[call.name].enclosing]
+            unnamed = [index for index, reads in enumerate(named) if not reads]
+            if unnamed and (hoisted or any(named[unnamed[0] + 1 :])):
                 reused.add(call.target)
-    reused |= {target for target in targets if calls[target] > 1}
+    return reused | {target for target, count in calls.items() if count > 1}
+
+
+def seams(body: Body) -> tuple[Subroutine, ...]:
+    """The subroutines of ``body`` a cut can store with something to gain, in dependency order: one read again
+    (:func:`read_again`), so a stored value is read where the fused kernel would compute it again; and every reduction
+    such a subroutine computes on the way, which is computed again as often. A subroutine called once, at every
+    coordinate of its scope, would be stored and copied."""
+    targets = definitions(body)
+    reused = read_again(body)
     under = set(reused)
     for target in reversed(targets):
         if target in under:
