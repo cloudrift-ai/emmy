@@ -874,13 +874,16 @@ def realize(root: Node, seams, *, joins: tuple = (), kept_seams: tuple = ()) -> 
             continue  # nothing read the workspace and its piece was dropped: the region's piece stands alone
         _splice_pieces(fragment, {node.id, fragment.producer(renamed[region.outputs[0]]).id}, tuple(tensors), tile)
 
+    keeps = {key.partition("@")[2].partition(".")[0]: key for key, value in (tile.knobs or {}).items() if value == "keep"}
+    keeps.update((seam.target.name, seam.spelling) for seam in kept_seams)
     for node in fragment.nodes.values():
         if isinstance(node.op, LoopOp):
             loop = node.op.with_io(fragment, node)
-            lifted = lift_kernel(loop, kept=frozenset(seam.target.name for seam in kept_seams))
-            # The keep is the decision the piece holding the value was minted under: a knob of that piece.
-            defined = {target.name for target in definitions(_outlined(loop.expanded.body))} if kept_seams else set()
-            held_here = {seam.spelling: "keep" for seam in kept_seams if seam.target.name in defined}
+            # The keep is the decision the piece holding the value was minted under, or one its parent was: a knob of
+            # the piece, which holds the value whatever later cut mints it.
+            defined = {target.name for target in definitions(_outlined(loop.expanded.body))} if keeps else set()
+            held_here = {key: "keep" for name, key in keeps.items() if name in defined}
+            lifted = lift_kernel(loop, kept=frozenset(name for name in keeps if name in defined))
             node.op = replace(
                 lifted,
                 op=rewrite_twisted(lifted.op, lifted.axes),
