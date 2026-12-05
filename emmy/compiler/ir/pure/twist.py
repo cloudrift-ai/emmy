@@ -164,13 +164,14 @@ WELFORD = Recipe(
         # one and averaging to itself.
         Channel(injection=_const("one", 1.0), name="n"),
         Channel(injection=_lam(("s",), (), "s"), name="mean"),
-        # The squared deviation from the mean, the mean being the pivot scaled by ``1/N``: ``c`` is no
-        # role of the lift, so it matches only the literal reciprocal of the fold's extent
-        # (``Fold::spelled``). Any other factor is no mean. A single element deviates from its own mean by nothing.
+        # The squared deviation from the mean, the mean being the pivot over ``N``: ``N`` is no role of
+        # the lift, so it matches only the literal extent of the fold (``Fold::spelled``), in the one
+        # spelling normalization gives a division by a literal. Any other divisor or factor is no
+        # mean. A single element deviates from its own mean by nothing.
         Channel(
             pattern=_lam(
-                ("s", "g", "c"),
-                (Assign("d", apply("subtract", "s", apply("multiply", "g", "c"))), Assign("sq", apply("multiply", "d", "d"))),
+                ("s", "g", "N"),
+                (Assign("d", apply("subtract", "s", apply("divide", "g", "N"))), Assign("sq", apply("multiply", "d", "d"))),
                 "sq",
             ),
             injection=_const("zero", 0.0),

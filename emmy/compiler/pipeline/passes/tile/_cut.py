@@ -2522,8 +2522,10 @@ def _contraction_producer(tile: TileOp, seam: CutSite, batch: list, others: dict
             nest = (Loop(axis=Axis(f"{_PLACEHOLDER}{slot}", space[slot][1]), body=Body(nest)),)
         nests.extend(nest)
     nest = tuple(nests)
-    # The nest is stored as the piece's ``source``, as a re-formed piece's is: it is the body a kernel row stores.
-    return replace(lift_nest(Body(nest), shapes), source=LoopOp(body=Body(nest)))
+    # The nest is stored as the piece's ``source``, as a re-formed piece's is: it is the body a kernel row stores, so
+    # the piece takes the twist the lift of that body takes (a two-pass variance becomes Welford's carrier).
+    formed = lift_nest(Body(nest), shapes)
+    return replace(formed, op=rewrite_twisted(formed.op, formed.axes), source=LoopOp(body=Body(nest)))
 
 
 def _digits(expression: Expression, placeholder: Var, by_name: dict) -> dict[str, Expression]:
