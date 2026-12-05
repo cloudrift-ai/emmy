@@ -6,12 +6,16 @@ from dataclasses import replace
 
 import numpy as np
 
+from emmy.compiler.dtype import F32
+from emmy.compiler.graph import Graph, Tensor
+from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp, splice_loops
 from emmy.compiler.ir.loop.assembly import definitions, expand_calls
-from emmy.compiler.ir.stmt import Body, Call, normalize_body, parse_body
+from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, normalize_body, parse_body
 from emmy.compiler.ir.tile import TileOp
+from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
-from emmy.compiler.pipeline.passes.tile._subroutine import cut_subroutines, cuttable_seams, outlined
+from emmy.compiler.pipeline.passes.tile._subroutine import cut_subroutines, cuttable_seams, outlined, realize
 
 _PRODUCT = """
 for i in 0..4:
@@ -270,3 +274,49 @@ def test_a_value_read_at_flattened_coordinates_is_a_call_so_a_cut_replaces_every
     arrays["ws"] = _run(pieces["ws"], arrays).reshape(3, 2, 4)
     for name, got in zip(LoopOp(body=expand_calls(rest)).outputs, _run(rest, arrays), strict=True):
         np.testing.assert_allclose(got, want[name], rtol=1e-5, atol=1e-5)
+
+
+# A contraction over ``d`` whose state operand is one per chunk of 4 tokens, read at ``t / 4``, and whose query
+# operand is read at the token itself: the chunk and the position in it wear one name.
+_CHUNK_STATE_TIMES_QUERY = """
+for t in 0..8:
+    for h in 0..2:
+        for j in 0..3:
+            for d in 0..4:
+                sv = load s[t / 4, h, j, d]
+                qv = load q[t, h, d]
+                p = multiply(sv, qv)
+                acc <- add(acc, p) over d
+            e = exp(acc)
+            y[t, h, j] = e
+"""
+
+
+def test_a_piece_whose_contraction_reads_a_coordinate_at_a_quotient_and_whole_loops_over_both_halves():
+    """Cut at the contraction, the piece that stores it loops over the chunk and the position in it, so neither
+    operand depends on the coordinate the other is read at; the workspace keeps the token, so the piece that reads it
+    is unchanged, and the pieces compute the fused kernel's values."""
+    shapes = {"s": (2, 2, 3, 4), "q": (8, 2, 4)}
+    graph = Graph()
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, dtype=F32), node_id=name)
+    kernel = LoopOp(body=parse_body(_CHUNK_STATE_TIMES_QUERY))
+    graph.add_node(kernel, list(shapes), outputs=[Tensor("y", (8, 2, 3), dtype=F32)], node_id="y")
+    graph.inputs, graph.outputs = list(shapes), ["y"]
+    graph = Pipeline.build(["tile/lift"]).run(graph)
+    node = graph.nodes["y"]
+    node.op = node.op.with_io(graph, node)
+    (seam,) = [seam for seam in cuttable_seams(node.op) if isinstance(seam.target.body.definitions[seam.target.result], Accum)]
+    fragment = realize(node, (seam,))
+    producer, reader = (fragment.nodes[name] for name in fragment.topological_order() if isinstance(fragment.nodes[name].op, TileOp))
+    assert [axis.extent.as_static() for axis in producer.op.axes][:2] == [2, 4]
+    assert [loop.axis.extent.as_static() for loop in producer.op.loop.body.iter_of_type(Loop)][:2] == [2, 4]
+    assert producer.outputs[0].shape == (8, 2, 3)
+    assert reader.op.loop.body[0].axis.extent.as_static() == 8
+    rng = np.random.default_rng(0)
+    arrays = {name: rng.standard_normal(shape).astype(np.float32) for name, shape in shapes.items()}
+    want = kernel.forward(*(arrays[name] for name in kernel.inputs))
+    loop = producer.op.loop
+    arrays[producer.outputs[0].name] = loop.forward(*(arrays[name] for name in loop.inputs))
+    loop = reader.op.loop
+    np.testing.assert_allclose(loop.forward(*(arrays[name] for name in loop.inputs)), want, rtol=1e-5, atol=1e-5)
