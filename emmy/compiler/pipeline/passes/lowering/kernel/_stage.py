@@ -1901,6 +1901,17 @@ def kept_fill(op, axes: tuple[Axis, ...], block: frozenset[str], tid: Expression
     kept: dict[int, list] = {}
     for read in found:
         kept.setdefault(id(read.operands[0]), []).append(read)
+    # A fill pays only where the block holds more than one reader of a cell: two reads of the value, or one whose
+    # coordinates leave out an axis the block sweeps. A value each cell of the block reads at its own coordinates
+    # alone is computed where it is read; with no value held, the row's storage is refused (``010_materialize``).
+    local = set(op.free_axes) - block
+    kept = {
+        key: readers
+        for key, readers in kept.items()
+        if len(readers) > 1 or local - {name for _, at in readers[0].at for name in at.free_vars()}
+    }
+    if not kept:
+        return op, []
     replaced: dict[int, Fold] = {}
     fill: list[Statement] = []
     zero = SimplifyCtx.empty()

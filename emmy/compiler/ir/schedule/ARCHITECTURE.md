@@ -391,8 +391,12 @@ operands are staged). It takes the values a carried state's storage takes, by th
 every read computes the value where it reads it, as the fused kernel does. `d1/smem` holds it in a block buffer over
 the cells the block's reads reach (`kept_fill`): the CTA's threads stripe one fill of those cells, a barrier follows,
 and every read loads the buffer. The carried state's `d1/smem` is the same mechanism with a fill that is a step. A
-row the lowering cannot hold that way declines there. The scalar reduce tier's shared-row fill of a norm's input
-row is the staged form of the same idea for a value that is a load.
+fill is built only where the block holds more than one reader of a cell: two reads of the value, or one whose
+coordinates leave out an axis the block sweeps. A block whose every coordinate the grid binds reads each cell once, so
+it holds nothing, and its `d1/smem` row is refused, like a row the lowering cannot hold that way. The sweep tier, the
+cooperative reduce tier and its transposed form (`coop-t`, whose output lanes read one fill) each build the fill. The
+scalar reduce tier's shared-row fill of a norm's input row is the staged form of the same idea for a value that is a
+load.
 
 The `reg` transport names stored register intermediates. Reuse can span consumers or loop iterations; recurrence
 is not part of the transport's meaning. The current implementation supports this transport through the ordered

@@ -98,6 +98,40 @@ def test_a_kept_value_is_one_kernel_computing_it_once_per_quotient():
     np.testing.assert_allclose(kernel.loop.forward(x), fused.loop.forward(x), rtol=1e-6, atol=1e-6)
 
 
+# A computed operand of a product: every output column reads the operand's row again.
+_OPERAND = """
+for a0 in 0..64:
+  for a1 in 0..256:
+    for a2 in 0..32:
+      in0 = load x[a0, a2]
+      v0 = exp(in0)
+      in1 = load x[a1 % 64, a2]
+      v1 = v0 * in1
+      acc0 <- add(acc0, v1) over a2
+    y[a0, a1] = acc0
+"""
+
+
+def test_a_block_with_one_reader_of_each_cell_holds_nothing():
+    """A fill pays only where the block holds several readers of a cell. A block that sweeps the output columns reads
+    the operand's row from each: it holds the row. A block that owns one output cell, every coordinate of the kernel
+    bound by the grid, reads each cell once: nothing is held, and the shared-memory row is refused."""
+    from emmy.compiler.ir.expression import Var
+    from emmy.compiler.pipeline.passes.lowering.kernel._stage import kept_fill
+
+    _, node = _lifted(_OPERAND)
+    fused = node.op
+    (operand,) = [seam for seam in keepable(fused, cuttable_seams(fused)) if not seam.target.body.accums]
+    kernel = _kept_kernel(realize(node, (), kept_seams=(operand,)))
+    assert kernel.kept_routes
+    extents = {axis.name: axis.extent.as_static() for axis in kernel.axes}
+    rows = frozenset(name for name in kernel.op.free_axes if extents[name] == 64)
+    _, fill = kept_fill(kernel.op, kernel.axes, rows, Var("tid"), 32)
+    assert fill, "a block over a row's columns holds the operand's row"
+    held, fill = kept_fill(kernel.op, kernel.axes, frozenset(kernel.op.free_axes), Var("tid"), 32)
+    assert held is kernel.op and not fill
+
+
 def test_a_keep_pin_decides_the_fork_and_a_row_spells_the_keep_arm():
     graph, node = _lifted(_FLAT)
     (statistic,) = cuttable_seams(node.op)
@@ -162,19 +196,19 @@ for a0 in 0..2:
 """
 
 
-def _qk_kernel(storage: str, ctx: Context = _CTX):
-    """The q norm compiled for ``ctx`` (sm_120 by default) with the projection kept and every other placement fused,
-    the kept value's storage pinned: its one Kernel IR body, its PTX and the compiled graph."""
+def _kept_compile(body: str, inputs: dict, out: tuple, pins: dict, ctx: Context):
+    """``body`` compiled for ``ctx`` with every keep the cut offers taken, every other placement fused, under
+    ``pins``: its one Kernel IR body, its PTX and the compiled graph."""
     from emmy.compiler.ir.cuda import CudaOp
     from emmy.compiler.pipeline.search.db import SearchDB
     from emmy.compiler.pipeline.search.policy.greedy import greedy_decide
     from tests.compiler.helpers import compile_with_kernels
 
     graph = Graph()
-    graph.add_node(InputOp(), [], Tensor("x", (8, 64), "f32"), node_id="x")
-    graph.add_node(InputOp(), [], Tensor("w", (64, 32), "f32"), node_id="w")
-    graph.add_node(LoopOp(body=parse_body(_QK)), ["x", "w"], outputs=(Tensor("y", (8, 32), "f32"),), node_id="y")
-    graph.inputs, graph.outputs = ["x", "w"], ["y"]
+    for name, shape in inputs.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(body)), list(inputs), outputs=(Tensor("y", out, "f32"),), node_id="y")
+    graph.inputs, graph.outputs = list(inputs), ["y"]
     greedy = greedy_decide(db=SearchDB())
 
     def decide(fork):
@@ -183,11 +217,34 @@ def _qk_kernel(storage: str, ctx: Context = _CTX):
             return next((arm for arm, values in arms if "keep" in values), None) or next(arm for arm, values in arms if values == {"fuse"})
         return greedy(fork)
 
-    with pinned_knobs({"WORK": "t32", "STAGE@map.1/map.1/reduce.1/map": storage}):
+    with pinned_knobs(pins):
         compiled, kernels = compile_with_kernels(graph, ctx=ctx, decide=decide)
     ((kernel,),) = (tuple(kernels.values()),)
     (code,) = (node.op.kernel_source for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     return kernel, code, compiled
+
+
+def _qk_kernel(storage: str, ctx: Context = _CTX):
+    """The q norm with the projection kept, the kept value's storage pinned (:func:`_kept_compile`)."""
+    pins = {"WORK": "t32", "STAGE@map.1/map.1/reduce.1/map": storage}
+    return _kept_compile(_QK, {"x": (8, 64), "w": (64, 32)}, (8, 32), pins, ctx)
+
+
+def _operand_kernel(ctx: Context = _CTX):
+    """The computed operand kept and held in shared memory on the transposed cooperative tier: the block's output
+    lanes read one fill of the row (:func:`_kept_compile`)."""
+    pins = {"WORK": "t32", "REDUCE": "coop-t", "STAGE@inner.1/map": "d1/smem"}
+    return _kept_compile(_OPERAND, {"x": (64, 256)}, (64, 256), pins, ctx)
+
+
+def test_the_transposed_cooperative_tier_fills_a_kept_value_once_for_its_lanes():
+    from emmy.compiler.ir.kernel import Smem
+    from emmy.compiler.ir.stmt import Loop
+    from tests.compiler.helpers import statements
+
+    kernel, _, _ = _operand_kernel()
+    (held,) = [stmt for stmt in statements(kernel, Smem) if stmt.name.startswith("_held")]
+    assert [stmt for stmt in statements(kernel, Loop) if stmt.axis.name == f"{held.name}_cell"]
 
 
 def test_a_value_held_in_shared_memory_is_filled_once_and_read():
@@ -225,3 +282,8 @@ def test_a_value_held_in_shared_memory_computes_the_fused_kernels_value_on_the_c
         _, _, compiled = _qk_kernel(storage, Context.probe())
         got = CudaBackend().run(compiled, input_data={"x": x, "w": w})[0].outputs["y"]
         np.testing.assert_allclose(np.asarray(got), want, rtol=1e-4, atol=1e-4, err_msg=storage or "direct")
+    x = rng.standard_normal((64, 256)).astype(np.float32) * 0.1
+    want = np.exp(x[:, :32]) @ x[np.arange(256) % 64, :32].T
+    _, _, compiled = _operand_kernel(Context.probe())
+    got = CudaBackend().run(compiled, input_data={"x": x})[0].outputs["y"]
+    np.testing.assert_allclose(np.asarray(got), want, rtol=1e-4, atol=1e-4, err_msg="coop-t")
