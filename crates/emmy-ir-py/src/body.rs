@@ -294,6 +294,13 @@ impl PyBody {
         self.body.content_hash()
     }
 
+    /// The hash of the body's exact form, size hints and windows included: what a memo keys on beside the body,
+    /// since equality leaves both out.
+    #[getter]
+    fn exact_hash(&self) -> u64 {
+        self.body.exact_hash()
+    }
+
     /// The body's text, which `parse_body` reads back to an equal body.
     fn __str__(&self) -> PyResult<String> {
         body_text(&self.body).py()

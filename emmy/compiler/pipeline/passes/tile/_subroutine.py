@@ -189,11 +189,14 @@ def _regions(body: Body) -> tuple[tuple[str, ...], ...]:
 def outlined(tile: TileOp) -> Body:
     """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. It is computed from the
     kernel the lift took, which holds every operation, so one kernel offers the same seams however fusion built it."""
-    return _outlined(tile.loop.body)
+    body = tile.loop.body
+    return _outlined(body.exact_hash, body)
 
 
 @lru_cache(maxsize=256)
-def _outlined(body: Body) -> Body:
+def _outlined(exact: int, body: Body) -> Body:
+    # ``exact`` keys the memo beside the body: two bodies that differ in a size hint alone are equal, and each
+    # keeps its own hint in the body outlined from it.
     analysis = BodyAnalysis.from_body(body)
     states = {("kernel", carry.name): carry.name for carry, _ in analysis.carries}
     roots = tuple(("kernel", write.output) for write, _ in analysis.writes)

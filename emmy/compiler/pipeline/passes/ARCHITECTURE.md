@@ -146,7 +146,7 @@ end, which the tune DB refuses to store. Where the kernel does more with the val
 and another reads) the piece is another kernel and the seam stays offered.
 
 A seam is spelled by its subroutine's name, `PLACE@s_<12 hex>`: the digest of the subroutine's content, its buffers
-placeholders. Subroutines of one content that read different buffers take `.<n>`, numbered by where the body the
+placeholders and its size hints left out, as a kernel's identity leaves them out. Subroutines of one content that read different buffers take `.<n>`, numbered by where the body the
 kernel's identity is computed from first names those buffers, which neither a buffer's name nor the graph around the
 kernel moves. A key therefore stays put when another part of the kernel changes, and one value has one key.
 

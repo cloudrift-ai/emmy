@@ -167,3 +167,19 @@ def test_the_outlined_body_expands_to_the_stored_kernel():
     assert not pieces
     assert LoopOp(body=expand_calls(rest)).body.structural_key() == kernel.body.structural_key()
     np.testing.assert_allclose(kernel.forward(*(arrays[name] for name in kernel.inputs)), _run(body, arrays), rtol=1e-6)
+
+
+def test_a_size_hint_changes_no_seam_name_and_each_outlined_body_keeps_its_own():
+    """A size hint guides tuning and is no part of a kernel's identity, so a kernel offers the same seams whatever
+    size its program was hinted at. Two such kernels are equal bodies, and each is outlined with its own hint."""
+
+    def kernel(extent: str) -> LoopOp:
+        text = {"h": _PRODUCT.replace("0..4", f"0..{extent}"), "y": _NORM.replace("0..4", f"0..{extent}")}
+        loops = {name: LoopOp(body=parse_body(body)) for name, body in text.items()}
+        return splice_loops(loops, {("y", "h"): ("h", "h")}, roots=(("y", "y"),))
+
+    plain, hinted = kernel("rows"), kernel("rows~4096")
+    assert plain.body == hinted.body and plain.body.exact_hash != hinted.body.exact_hash
+    first, second = outlined(_tile(plain)), outlined(_tile(hinted))
+    assert [target.name for target in definitions(first)] == [target.name for target in definitions(second)]
+    assert "~4096" not in str(first) and "~4096" in str(second)

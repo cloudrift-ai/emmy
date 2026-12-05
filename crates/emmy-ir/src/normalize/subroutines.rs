@@ -131,14 +131,13 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         .map(|position| Name::from(format!("_b{position}").as_str()))
         .collect();
     let text = definition_text(&unnamed.with_buffers(placeholders))?.join("\n");
-    let key: String = sha2::Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    // A size hint guides tuning and is no part of a kernel's identity, so it is no part of a seam's name: one
+    // kernel offers the same seams whatever size its program was hinted at. The table still tells two hints apart.
+    let key = digest(&without_hints(&text));
     let name = Name::from(format!("s_{}", &key[..NAME_DIGITS]).as_str());
     let canonical = Subroutine::canonical(name, axes, body, store.values[0])?;
     let mut table = table().lock().unwrap();
-    let slot = (key, canonical.buffers.clone());
+    let slot = (digest(&text), canonical.buffers.clone());
     if let Some(known) = table.get(&slot).and_then(Weak::upgrade) {
         return Ok(known);
     }
@@ -147,6 +146,29 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     }
     table.insert(slot, Arc::downgrade(&canonical));
     Ok(canonical)
+}
+
+fn digest(text: &str) -> String {
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// `text` with every size hint (`~N` after an extent, the one place the text spells `~`) taken off.
+fn without_hints(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '~' {
+            while chars.peek().is_some_and(char::is_ascii_digit) {
+                chars.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The statements of the storing kernel with the loops around its store taken off, the loops in `around` and the
