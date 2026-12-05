@@ -18,7 +18,7 @@ from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Accum, Statement, parse_body
+from emmy.compiler.ir.stmt import Accum, Select, Statement, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
@@ -1196,6 +1196,58 @@ for m in 0..{rows}:
     for node in lowered.nodes.values():
         if isinstance(node.op, CudaOp):
             assert compile_to_cubin(node.op.kernel_source, node.op.kernel_name, arch="sm_120a").exists()
+
+
+def test_a_zero_padded_read_is_stored_at_the_promotion_of_its_branches() -> None:
+    """A zero-padded read selects between a bf16 load and an f32 zero, as an addition's operands promote: the value is
+    f32, and so is the workspace a cut at it stores. The pieces compute what the fused kernel does."""
+    padded = """
+      xv{s} = load x[m, {k} < 4 ? {k} : 0]
+      let f32 zero{s} = 0.0
+      padded{s} = select:
+        xv{s} when {k} < 4
+        zero{s} when true
+      yv{s} = load y[m, {k}]
+      v{s} = multiply(yv{s}, padded{s})"""
+    body = f"""
+for m in 0..8:
+  for n in 0..8:
+    for k in 0..8:{padded.format(s="", k="k")}
+      wv = load w[k, n]
+      p = multiply(v, wv)
+      acc <- add(acc, p) over k
+    out[m, n] = acc
+  for k2 in 0..8:{padded.format(s="2", k="k2").replace("\n  ", "\n")}
+    side[m, k2] = v2
+"""
+    shapes = {"x": (8, 4), "y": (8, 8), "w": (8, 8)}
+    graph = Graph()
+    for name, dtype in (("x", "bf16"), ("y", "f32"), ("w", "f32")):
+        _input(graph, name, shapes[name], dtype)
+    ports = (Tensor("out", (8, 8), "f32"), Tensor("side", (8, 8), "f32"))
+    graph.add_node(LoopOp(body=parse_body(body)), ["x", "y", "w"], outputs=ports, node_id="out")
+    graph.inputs, graph.outputs = ["x", "y", "w"], ["out", "side"]
+    lifted = Pipeline.build(["tile/lift"]).run(graph, ctx=_CTX)
+    (root,) = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    root.op = root.op.with_io(lifted, root)
+    (seam,) = [
+        seam
+        for seam in cuttable_seams(root.op)
+        if seam.target is not None and any(isinstance(stmt, Select) for stmt in seam.target.body.definitions.values())
+    ]
+    assert stored_as(root.op, (seam,))[seam][0] == "f32"
+
+    fragment = realize(root, (seam,))
+    rng = np.random.default_rng(0)
+    values = {name: rng.standard_normal(shape).astype(np.float32) for name, shape in shapes.items()}
+    fused = dict(zip(root.op.loop.outputs, root.op.loop.forward(*(values[name] for name in root.op.loop.inputs)), strict=True))
+    pieces = [fragment.nodes[name].op.loop for name in fragment.topological_order() if isinstance(fragment.nodes[name].op, TileOp)]
+    assert len(pieces) == 2
+    for piece in pieces:
+        got = piece.forward(*(values[name] for name in piece.inputs))
+        values.update(zip(piece.outputs, got if isinstance(got, tuple) else (got,), strict=True))
+    for name, expected in fused.items():
+        np.testing.assert_allclose(values[f"{name}__placed"], expected, rtol=1e-6)
 
 
 def test_a_worker_built_arm_brings_its_pieces_facts_back() -> None:
