@@ -1600,6 +1600,7 @@ def _rename_buf_in_op(op, old: str, new: str):
         op,
         op=rename_term(op.op),
         output_specs=tuple(replace(store, write=fn(store.write)) for store in op.output_specs),
+        loop=None if op.loop is None else op.loop.rename_buffers({old: new}),
         inputs=renamed_io(op.inputs),
         outputs=renamed_io(op.outputs),
     )

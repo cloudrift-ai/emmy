@@ -200,6 +200,23 @@ class Program:
     #: kernel's own, and two loops of a region may each call theirs by one name. Empty where one body is spliced
     #: alone (the expansion of its calls), which keeps its names.
     states: dict[tuple[str, str], str] = field(default_factory=dict)
+    #: Whether a value read at more coordinates than it is computed over is a subroutine too, beside every
+    #: reduction: the body a cut rewrites, where each such value is one it can store.
+    values: bool = False
+
+    @cached_method
+    def shared_values(self, tag: str) -> frozenset[str]:
+        """The values of loop ``tag`` that are subroutines beside its reductions: one an operation reads at more
+        coordinates than it is computed over (a row statistic with its scalar tail, a computed operand of a product),
+        and one the loop both stores and reads, which its store and its readers then call as one."""
+        meta = self.loops[tag]
+        if not self.values:
+            return frozenset()
+        pointwise = {name for name, stmt in meta.defs.items() if isinstance(stmt, (Assign, Select))}
+        read = {name: reader.name for reader in meta.defs.values() for name in reader.deps() if name in pointwise}
+        wider = {name for name, reader in read.items() if meta.live_axes[name] < meta.live_axes[reader]}
+        stored = {value for write, _ in meta.writes for value in write.values}
+        return frozenset(wider | (stored & read.keys()))
 
     @cached_property
     def used_names(self) -> set[str]:
@@ -478,13 +495,16 @@ class Splicer(BodyBuilder):
                 self._resolve_splice_load(stmt, d, target_tag, target_output_buf)
             else:
                 self._resolve_plain(stmt, d)
+        elif (
+            self.expand is None
+            and (d.origin, d.name) != self.outline
+            and (isinstance(stmt, Accum) or d.name in self.program.shared_values(d.origin))
+        ):
+            target = self.program.subroutine(d.origin, d.name)
+            args = tuple(d.sigma.apply(Var(name)) for name in target.params)
+            self.insert(Call(d.bound_as, target, args), d.demand_scope)
         elif isinstance(stmt, Accum):
-            if self.expand is not None or (d.origin, d.name) == self.outline:
-                self._resolve_accum(stmt, d)
-            else:
-                target = self.program.subroutine(d.origin, d.name)
-                args = tuple(d.sigma.apply(Var(name)) for name in target.params)
-                self.insert(Call(d.bound_as, target, args), d.demand_scope)
+            self._resolve_accum(stmt, d)
         elif isinstance(stmt, Call):
             rename = {
                 arg: Var(self._ensure_dep(arg, d.origin, d.sigma, d.demand_scope))
@@ -492,8 +512,9 @@ class Splicer(BodyBuilder):
                 if arg in self.loops[d.origin].defs
             }
             args = tuple(d.sigma.apply(arg).substitute(rename) for arg in stmt.args)
-            if stmt.target in self.kept:
-                self.insert(Call(d.bound_as, self.kept[stmt.target], args), d.demand_scope)
+            if self.expand is None or stmt.target in self.kept:
+                # A call stays where nothing is expanded: the splice of a kernel that holds calls keeps them.
+                self.insert(Call(d.bound_as, self.kept.get(stmt.target, stmt.target), args), d.demand_scope)
                 return
             sigma = _canonical(Sigma(dict(zip(stmt.target.params, args, strict=True))), d.demand_scope)
             value = self._ensure_dep(stmt.target.result, self.expand[stmt.target], sigma, d.demand_scope)

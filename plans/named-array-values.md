@@ -250,19 +250,22 @@ stands on its own and is worth landing if nothing after it is built.
      and the term is lifted from the expanded kernel. So the decision above is wrong on one point: a root that holds a
      call is the same kernel to the tune DB. A golden's stored body is the one with calls, and a restamp writes it
      without moving a row.
-   - **The expanded kernel is not always spelled as before.** The normal form breaks a tie between equal siblings,
-     and picks a loop order where the stores do not, by the spelling it is given. A body that was normalized with
-     its calls and then expanded gives another spelling than one expanded first. Same kernel, other positions.
-     Corpus: 257 of 260 cases keep their kernels. Qwen3.6 on the 5090: 14 of 784 kernels re-keyed, none of them
-     measured, no decision dropped. Two small 5090 goldens: no change.
-   - **Three corpus cases are open.** `gdn-recurrence-join`, `gdn-recurrence-join-shared-key` and
-     `gdn-conv-cut-inside-contraction` fuse to another root, and the restamp cannot take their recorded cut on it,
-     so it refuses them. In the two join cases the cause is the loop order: the root stores two buffers of different
-     rank, the stores do not order its two free loops, and the normal form then picks the order by spelling. With
-     calls it picks the other one, and the row statistic lands under a loop it does not read. The third case has had
-     a smaller root since the prototype (three statistics shared). Two ways out: let stores of different rank order
-     the loops where they agree (a change of the normal form, so a restamp decision for every golden), or take these
-     cases up in step 3, where a cut names a subroutine and the pieces are the subroutines' own kernels.
+   - **The expanded kernel is not always spelled as before.** The normal form breaks a tie between equal siblings
+     by the spelling it is given. A body that was normalized with its calls and then expanded gives another spelling
+     than one expanded first. Same kernel, other positions. Qwen3.6 on the 5090: 20 of 784 kernels re-keyed, 5 measured rows lose their numbers, 6 of the 20 and all 5 rows from
+the loop-order rule; OLMoE and Ministral current
+   - **A value the region stores and reads was held twice.** The store computed it in the root and the readers
+     called its subroutine, so it was no seam, and the expanded kernel spelled it twice: four kernels of the OLMoE
+     golden re-keyed. The store now calls the subroutine its readers call.
+   - **The loop order no longer follows the spelling where the stores agree.** Where stores of different rank carry
+     the free loops at different depths, the normal form takes the order the stores agree on, pair by pair. Before,
+     it picked by spelling, and with calls it picked the other order: in `gdn-recurrence-join` and
+     `gdn-recurrence-join-shared-key` the row statistic landed under a loop it does not read. Both roots are the
+     recorded kernels again.
+   - **One recorded cut was re-spelled.** `gdn-conv-cut-inside-contraction` has had a smaller root since the
+     prototype: a value read at several places is one subroutine, and bounds every reader already holds fold away.
+     The recorded join named its seam by position, and the position moved. The same join on the fresh root keeps two
+     of the three pieces; the third is re-keyed. Step 3 ends this kind of break: a cut names a subroutine.
    - **A chain the roller does not roll now fails at the lift.** Fusion builds the region, every stage a call. The
      construction bound is hit when the kernel is expanded.
 3. **The cut is a rewrite of the body.** A seam is a subroutine, so a cut happens before the lift: the piece is the

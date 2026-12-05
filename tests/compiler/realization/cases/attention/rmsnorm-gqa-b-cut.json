@@ -184,7 +184,7 @@
   ]},"formed":false}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@map.1/twist.1/inner.2/map":"cut"},"children":[1,2]}
+  {"parent":0,"arm":{"PLACE@s_31effd3c37ee":"cut"},"children":[1,2]}
  ],
  "rows": [
   {"name":"k_sdpa_rms_norm_reduce_2faf1c.b7a535408e27",
