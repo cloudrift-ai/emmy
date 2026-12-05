@@ -322,6 +322,46 @@ def _over_what_it_reads(target: Subroutine) -> tuple[Subroutine, tuple] | None:
     return Subroutine(target.name, axes, stmts, target.result), tuple(read if axis.name == over[0] else Var(axis.name) for axis in axes)
 
 
+def _over_quotients(target: Subroutine) -> tuple[Subroutine, tuple] | None:
+    """``target`` over the quotient of a parameter its body reads only inside floor divisions by constants, and the
+    arguments that give its value at its own; ``None`` where it reads none that way. The parameter becomes its
+    quotient by the greatest common divisor ``d`` of those constants, over ``ceil(extent / d)``, and the body reads it
+    divided by what is left of each (``p / 256`` becomes ``p / 2``). That is exact because a coordinate is never
+    negative: ``(p / d) / (k / d) == p / k`` for floor division when ``d`` divides ``k``. A value of one head read at
+    every column of it is then a value over the head, stored once per head. A call passes the quotient, so a caller
+    whose only use of a coordinate is such a call takes the quotient in the next round (:func:`_one_per_value`)."""
+    expressions = [expression for stmt in target.body.iter() for expression in stmt.expressions()]
+
+    def divisor(term, name: str) -> int | None:
+        if getattr(term, "op", None) != "/" or term.left != Var(name) or not isinstance(term.right, Literal):
+            return None
+        return int(term.right.value) if int(term.right.value) > 0 else None
+
+    def elsewhere(expression: Expression, name: str) -> bool:
+        """Whether ``expression`` reads ``name`` other than as the left of a division by a constant."""
+        return name in expression.rebuild(lambda term: Var("_") if divisor(term, name) else term).free_vars()
+
+    for axis in target.axes:
+        name = axis.name
+        found = {d for expression in expressions for term in expression.subterms() if (d := divisor(term, name)) is not None}
+        if not found or any(elsewhere(expression, name) for expression in expressions):
+            continue
+        common = math.gcd(*found)
+        if common == 1 or not axis.extent.is_static:
+            continue
+
+        def coarse(term, name=name, common=common):
+            if (d := divisor(term, name)) is None:
+                return term
+            return Var(name) if d == common else Var(name) / Literal(d // common, "int")
+
+        stmts = target.body.map(lambda stmt, coarse=coarse: stmt.map_expressions(lambda read: read.rebuild(coarse)))
+        axes = tuple(Axis(name, -(-axis.extent.as_static() // common)) if other is axis else other for other in target.axes)
+        args = tuple(Var(name) / Literal(common, "int") if other is axis else Var(other.name) for other in target.axes)
+        return Subroutine(target.name, axes, stmts, target.result), args
+    return None
+
+
 def _one_per_value(body: Body) -> Body:
     """``body`` with a value read at several coordinates one subroutine, over the coordinates it differs at: each
     subroutine that is another read at other coordinates becomes a call of that one at them, so a cut stores the value
@@ -341,7 +381,7 @@ def _merged_once(body: Body) -> Body:
     )
     into: dict[Subroutine, tuple[Subroutine, tuple]] = {}
     for other in reversed(targets):
-        if (narrowed := _over_what_it_reads(other)) is not None:
+        if (narrowed := _over_what_it_reads(other) or _over_quotients(other)) is not None:
             into[other] = narrowed
             continue
         for wide in targets:
