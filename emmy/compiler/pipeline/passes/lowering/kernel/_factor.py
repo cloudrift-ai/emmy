@@ -227,7 +227,7 @@ def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs
     everything else is a leaf, bound by :func:`_bind` — the single pipeline, whose form is read off
     the node's SCHEDULE (which axes are tiled), never a kernel kind. Nested scheduled contractions
     and their enclosing carrier factorize through this same walk."""
-    if (isinstance(op, Fold) and op.axis is None) and op.operands:
+    if (isinstance(op, Fold) and op.axis is None and op.at is None) and op.operands:
         # A scheduled root may sit under its sweep's epilogue projection (``projection_root``).
         # TILE and REDUCE both select the root the binder builds around; ignoring the latter stamps
         # a cooperative row while lowering that root serially in a sibling projection tail.
@@ -320,7 +320,7 @@ def _peeled_root(edge, ctx: Ctx):
     the contraction root of a scheduled edge, else its first non-slab operand — or ``None`` when the
     peel reaches a slab alone."""
     node = edge
-    while isinstance(node, Fold) and node.axis is None and node.operands:
+    while isinstance(node, Fold) and node.axis is None and node.at is None and node.operands:
         scheduled = tiled_edges(node.operands, lambda root: _root_is_scheduled(root, ctx))
         node = scheduled[0] if scheduled else next((e for e in node.operands if e.as_slab() is None), None)
     return node

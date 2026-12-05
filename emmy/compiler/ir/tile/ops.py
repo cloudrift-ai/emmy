@@ -475,6 +475,8 @@ def projection_root(edge: Fold) -> Fold | None:
     over the sweep coordinate. ``None`` when the projection reads several reduces or none."""
     if edge.axis is not None:
         return edge
+    if edge.at is not None:
+        return None
     reducing = [operand for operand in edge.operands if operand.axis is not None]
     return reducing[0] if len(reducing) == 1 else None
 
@@ -591,7 +593,8 @@ def head(op):
     reduce ``Axis``, the operand edges — is a STORED param on what this returns."""
     node = op
     # Skip slab providers just as the kernel binder does: a captured scalar can precede the reduce.
-    while isinstance(node, Fold) and node.axis is None and node.operands:
+    # A read of a kept value is a leaf: the value is computed where it is kept, not where it is read.
+    while isinstance(node, Fold) and node.axis is None and node.at is None and node.operands:
         node = next((edge for edge in node.operands if edge.as_slab() is None), None)
     return node if isinstance(node, Fold) and node.axis is not None else None
 
@@ -604,7 +607,7 @@ def kernel_roots(op) -> tuple[Fold, ...]:
     offered on it would price a kernel the binder never builds. This is that peel, read off the
     term alone, so the schedule projection offers the partition catalog only where it is realized."""
     node = op
-    while isinstance(node, Fold) and node.axis is None and node.operands:
+    while isinstance(node, Fold) and node.axis is None and node.at is None and node.operands:
         tiled = tuple(projection_root(edge) for edge in tiled_edges(node.operands))
         if len(tiled) > 1:
             return tiled
