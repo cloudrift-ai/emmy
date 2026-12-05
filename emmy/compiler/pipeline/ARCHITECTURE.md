@@ -1217,7 +1217,8 @@ store the stored outputs — mints exactly its stored pieces (a seam key is its 
 a value is written moves it while the computation stays; the pieces' identities, computed now from their stored
 bodies, are what the decision cut) — or, where the change
 re-keyed a piece too, pieces that read the same target inputs and write outputs of the same dtypes and sizes, one to
-one, at the seam that mints the most stored pieces again and at none on a tie between kernel sets (seams that mint
+one (a stored kernel the file holds for several places, the pieces of two projections of one shape or another
+program's target, has the buffer names of one of them, so it counts by what it writes), at the seam that mints the most stored pieces again and at none on a tie between kernel sets (seams that mint
 one kernel set are one re-spelling, the first taken); a seam a re-keyed parent still offers but whose pieces are
 neither the stored ones nor read and write as they do (a chain of single cuts peeling the projections off one kernel,
 in another order) is re-spelled the same way — and is otherwise dropped with its pieces' rows, as is a decision the

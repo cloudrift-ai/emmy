@@ -337,6 +337,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     # A stored piece's ref -> (decision index, position, fresh body) for each decision that mints it.
     minted: dict[int, list[tuple[int, int, Kernel]]] = {}
     depth = _depths(document.routing, scope)
+    shared = _shared(document)
 
     def settle(child: int) -> None:
         """Give the stored piece ``child`` its fresh kernel once every decision in scope that mints it was taken again.
@@ -392,7 +393,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             # A seam a re-keyed parent still offers can name another sibling now (a chain of single cuts peeling the
             # projections off one kernel, in another order), so a spelling whose pieces are neither the stored ones
             # nor read and write as they do is re-spelled like a lost one.
-            misnamed = same and not _stands_for([document.kernel(ref) for ref in route.children], kernels, root)
+            stored = [document.kernel(ref) for ref in route.children]
+            misnamed = same and not _stands_for(stored, kernels, frozenset(root.loop_ir["inputs"]), shared)
             if (not same or misnamed) and (found := _respelled(document, root, path, fresh[route.parent], tiles, ctx)):
                 respelled, kernels = found
                 report.respelled.append(f"{_label(document.kernel(route.parent))} {dict(route.arm)} -> {dict(respelled.arm)}")
@@ -620,17 +622,16 @@ def _respelled(
     The stored pieces say which cuts can be theirs. Each workspace they write is one subroutine cut, of that dtype and
     size; each piece that stores outputs of the parent beside another is an output region, of those outputs; a piece
     that stores both is the two joined. Every such cut is realized, :data:`RESPELL_TRIES` at most, and the one whose
-    pieces have the stored identities is the route. Where the change also re-keyed a piece, a cut whose pieces read
-    the same target inputs and write outputs of the same dtypes and sizes as the stored ones, one to one, stands for
-    the decision; a workspace no subroutine stores at the stored dtype any more counts by its size."""
+    pieces have the stored identities is the route. Where the change also re-keyed a piece, a cut whose pieces
+    :func:`_stands_for` the stored ones stands for the decision; a workspace no subroutine stores at the stored dtype
+    any more counts by its size."""
     route = path[-1]
     tile = tiles.get(parent.exact_identity)
     if tile is None or tile.loop is None:
         return None
     stored = [document.kernel(ref) for ref in route.children]
     want = Counter(_identity(kernel) or "" for kernel in stored)
-    inputs = frozenset(root.loop_ir["inputs"])
-    signed = _io(stored, inputs)
+    inputs, shared = frozenset(root.loop_ir["inputs"]), _shared(document)
     kept = set(document.kernel(route.parent).loop_ir["outputs"])
     node = Node(id=next(iter(tile.outputs)), op=tile, inputs=list(tile.inputs), outputs=tuple(tile.outputs.values()))
     seams = cuttable_seams(tile)
@@ -669,8 +670,7 @@ def _respelled(
         except (ValueError, AssertionError):
             return -1, False, False  # a combination the cut cannot build is not the route
         same = sum((want & Counter(kernel.exact_identity for kernel in fresh)).values())
-        alike = len(fresh) == len(stored)
-        return same, alike and _io(fresh, inputs) == signed, alike and _io(fresh, inputs, sized) == _io(stored, inputs, sized)
+        return same, _stands_for(stored, fresh, inputs, shared), _stands_for(stored, fresh, inputs, shared, sized)
 
     def tries():
         """Every cut the stored pieces can be: the subroutines of their workspaces, the output regions those cuts
@@ -880,12 +880,30 @@ def _writes(kernel: Kernel) -> tuple:
     return tuple(sorted(_written(kernel).values()))
 
 
-def _stands_for(stored: list[Kernel], fresh: list[Kernel], root: Kernel) -> bool:
-    """Whether the pieces ``fresh`` are the ``stored`` ones: one keeps a stored identity, or they read the target's
-    inputs and write outputs as the stored pieces do."""
-    inputs = frozenset(root.loop_ir["inputs"])
-    kept = {_identity(kernel) for kernel in stored} & {kernel.exact_identity for kernel in fresh}
-    return bool(kept) or _io(stored, inputs) == _io(fresh, inputs)
+def _stands_for(stored: list[Kernel], fresh: list[Kernel], inputs: frozenset[str], shared: frozenset[int], moved=frozenset()) -> bool:
+    """Whether the pieces ``fresh`` are the ``stored`` ones, one to one. A fresh piece of a stored piece's exact identity
+    is that piece; the others read the target's ``inputs`` and write outputs as a stored piece does (:func:`_io`). A
+    stored kernel the file holds for several places (``shared``, by ref) has the buffer names of one of them, which say
+    nothing of this decision, so it counts by what it writes."""
+    io = {id(kernel): _io([kernel], inputs, moved)[0] for kernel in (*stored, *fresh)}
+    tests = (
+        lambda kernel, piece: piece.exact_identity == _identity(kernel),
+        lambda kernel, piece: io[id(piece)] == io[id(kernel)],
+        lambda kernel, piece: kernel.ref in shared and io[id(piece)][1] == io[id(kernel)][1],
+    )
+    left, unmatched = list(fresh), list(stored)
+    for test in tests:
+        for kernel in list(unmatched):
+            if (at := next((at for at, piece in enumerate(left) if test(kernel, piece)), None)) is not None:
+                del left[at]
+                unmatched.remove(kernel)
+    return not left and not unmatched
+
+
+def _shared(document: GoldenFile) -> frozenset[int]:
+    """The kernels the file holds once for several places (pieces of one shape, a program's own target), by ref."""
+    places = Counter([*(child for route in document.routing for child in route.children), *(kernel.ref for kernel in document.targets())])
+    return frozenset(ref for ref, count in places.items() if count > 1)
 
 
 def _io(kernels: list[Kernel], inputs: frozenset[str], moved: frozenset[str] = frozenset()) -> list[tuple]:

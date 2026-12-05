@@ -638,6 +638,37 @@ def test_a_seam_the_re_keyed_parent_still_offers_but_that_cuts_other_pieces_is_r
     assert {fresh.kernel(ref).exact_identity for ref in route.children} == {document.kernel(ref).exact_identity for ref in route.children}
 
 
+def test_a_piece_stored_for_two_cuts_is_re_spelled_by_what_it_writes() -> None:
+    """Two projections of one shape cut into pieces of one identity, which the file stores once, under the buffer
+    names of the cut recorded first. Those names say nothing of the other cut, so when a change re-keys its pieces
+    and moves its key, the restamp re-spells it at the cut whose other piece reads and writes as the stored one."""
+    import json
+
+    code = (
+        "(lambda x, wq, wk, gq, gk: (lambda h: ((h @ wq) * gq, (h @ wk) + gk))(x * torch.rsqrt((x * x).mean(-1, keepdim=True))))"
+        "(torch.randn(4, 64, dtype=torch.float16), torch.randn(64, 32, dtype=torch.float16),"
+        " torch.randn(64, 32, dtype=torch.float16), torch.randn(32, dtype=torch.float16), torch.randn(32, dtype=torch.float16))"
+    )
+    document = inventory_document(_traced(code), (12, 0))
+    first, recorded = sorted(seam.spelling for seam in _target_seams(document) if _reduces(seam) and len(seam.target.params) == 2)
+    document, _ = _routed(document, {first: "cut"})
+    document, route = _routed(document, {recorded: "cut"})
+    held = [ref for ref in route.children if sum(ref in other.children for other in document.routing) == 2]
+    assert len(held) == 1, "the two projections' pieces are one stored kernel"
+    stale = {
+        ref: replace(document.kernel(ref), loop_ir=json.loads(json.dumps(document.kernel(ref).loop_ir).replace(" * ", " + ")))
+        for ref in route.children
+    }
+    moved = replace(
+        document,
+        kernels=[stale.get(kernel.ref, kernel) for kernel in document.kernels],
+        routing=[*document.routing[:-1], replace(route, arm={_STALE: "cut"})],
+    )
+    fresh, report = restamp(moved)
+    assert report.respelled == [f"{document.kernel(route.parent).name} { {_STALE: 'cut'} } -> { {recorded: 'cut'} }"]
+    assert not report.dropped_routes and fresh.routing[-1] == route
+
+
 def _pieces_minted(target, arm: dict) -> set[str]:
     """The identities of the pieces cutting ``target`` at ``arm`` mints."""
     probe = RoutingRow(target.ref, arm, ("a piece",))
