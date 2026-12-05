@@ -70,7 +70,7 @@ from emmy.compiler.pipeline.passes.lowering.kernel._atom import (
     store_sink,
     unroll_ok_n,
 )
-from emmy.compiler.pipeline.passes.lowering.kernel._stage import sync_row_fill
+from emmy.compiler.pipeline.passes.lowering.kernel._stage import kept_fill, sync_row_fill
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
 
 _guard_reductions = import_module("emmy.compiler.pipeline.passes.lowering.kernel.090_guard_reductions")
@@ -148,6 +148,13 @@ def _wire(op: Fold) -> Handle:
     return _wire(op.operands[0]) if op.operands else Handle("")
 
 
+def _holds_kept(ctx: Ctx) -> bool:
+    """Whether the schedule holds the kernel's kept values in shared memory (``STAGE=d1/smem`` at their route): a
+    direct read computes the value where it reads it, as the lowering of the term does by itself."""
+    kernel = getattr(getattr(ctx.sched, "schedule", None), "kernel", None)
+    return bool(ctx.sched.tile.kept_routes) and kernel is not None and kernel.state.transport == "smem"
+
+
 def _sweep_workers(tile) -> int:
     """The ``WORK`` thread width available to a free output sweep, or 1.
 
@@ -220,7 +227,7 @@ def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs
     everything else is a leaf, bound by :func:`_bind` — the single pipeline, whose form is read off
     the node's SCHEDULE (which axes are tiled), never a kernel kind. Nested scheduled contractions
     and their enclosing carrier factorize through this same walk."""
-    if (isinstance(op, Fold) and op.axis is None) and op.operands:
+    if (isinstance(op, Fold) and op.axis is None and op.at is None) and op.operands:
         # A scheduled root may sit under its sweep's epilogue projection (``projection_root``).
         # TILE and REDUCE both select the root the binder builds around; ignoring the latter stamps
         # a cooperative row while lowering that root serially in a sibling projection tail.
@@ -313,7 +320,7 @@ def _peeled_root(edge, ctx: Ctx):
     the contraction root of a scheduled edge, else its first non-slab operand — or ``None`` when the
     peel reaches a slab alone."""
     node = edge
-    while isinstance(node, Fold) and node.axis is None and node.operands:
+    while isinstance(node, Fold) and node.axis is None and node.at is None and node.operands:
         scheduled = tiled_edges(node.operands, lambda root: _root_is_scheduled(root, ctx))
         node = scheduled[0] if scheduled else next((e for e in node.operands if e.as_slab() is None), None)
     return node
@@ -639,19 +646,23 @@ def _bind(op, ctx: Ctx, tail: tuple, out_val: str, store=None, *, output_specs: 
             # kernel's identity (``TileOp.loop_body``) already reads.
             axes = ctx.sched.tile.axes
             bound = frozenset(axis.name for axis in (*ctx.grid, *ctx.sched.tile.place.serial))
-            placed = op.lower(bound, output_specs, axes) if output_specs else op.lower(axes=axes)
-            body = _one_value_per_name(dict.fromkeys([*placed, *tail]))
             # A kernel whose only work is a FREE output sweep — the elementwise half a placement
             # cut leaves behind a reduction — distributes that sweep across threads exactly as a
             # cooperating reduce distributes its projection (:func:`_lane_close`). Each lane owns a
             # strided slice of the sweep and writes its own cells, so there is nothing to combine
             # and no store to guard. Without a width the arm stays the one-thread-per-cell fold.
             width = ctx.sweep_workers
+            lane = Axis(name="sweep_co", extent=width)
+            held: list[Statement] = []
+            if width > 1 and _holds_kept(ctx):
+                op, held = kept_fill(op, axes, bound, Var(lane.name), width)
+            placed = op.lower(bound, output_specs, axes) if output_specs else op.lower(axes=axes)
+            body = _one_value_per_name(dict.fromkeys([*placed, *tail]))
             if width > 1 and any(isinstance(s, Loop) and not s.is_reduce for s in body):
-                lane = Axis(name="sweep_co", extent=width)
-                state, fold, close, bt = [], _lane_close(body, lane, width, ctx, out_val), [], width
+                state, fold, close, bt = held, _lane_close(body, lane, width, ctx, out_val), [], width
                 t = replace(t, axes=(lane,))
             else:
+                assert not held, "a kept value's fill needs the lanes of an output sweep"
                 state, fold, close, bt = [], with_store(body, ctx.output, grid, out_val), [], None
         else:
             # The ``coop-t`` k-major matvec partition: the output axis splits into a shrunk
@@ -955,6 +966,16 @@ def _tile_reduce_axis_transposed(
     assert not (stage is not None and stage.smem), "transposed coop cannot ride shared-row staging"
     *hoisted, rloop = op.lower(axes=ctx.sched.tile.axes)
     out_ax = _coalescing_axis(rloop, grid, ctx.inputs)
+    held: list[Statement] = []
+    if _holds_kept(ctx):
+        # The block's output lanes read one fill: the kept values over what the block owns, the output axis aside.
+        lanes_n = plan.coop_output_lanes
+        block = frozenset(axis.name for axis in grid if axis.name != out_ax.name)
+        tid = BinaryExpression("+", BinaryExpression("*", Var(f"{rloop.axis.name}_co"), Literal(lanes_n, "int")), Var(f"{out_ax.name}_ln"))
+        if plan.coop == lanes_n:
+            tid = Var(f"{out_ax.name}_ln")
+        op, held = kept_fill(op, ctx.sched.tile.axes, block, tid, plan.coop)
+        *hoisted, rloop = op.lower(axes=ctx.sched.tile.axes)
     guarded = _guard_reductions._guard(Body((*hoisted, rloop, *tail)), frozenset(ax.name for ax in (*grid, *ctx.serial)))
     stops = guarded[len(hoisted)].walk()[1]
     predicate = stops.cond if isinstance(stops, TernaryExpression) else None
@@ -1032,8 +1053,8 @@ def _tile_reduce_axis_transposed(
         accums = {stmt.name: stmt for stmt in strided.body if isinstance(stmt, Accum)}
         seeds = [Init(name=stmt.name, identity=stmt.op.identity, dtype=stmt.dtype or F32) for stmt in accums.values()]
         strided = strided.replace(seed=False)
-        return seeds, [*sweep, Cond(cond=condition, body=(strided, *merge))], stores, lanes_axes, out_ax
-    return [], [*sweep, strided, *merge], stores, lanes_axes, out_ax
+        return [*held, *seeds], [*sweep, Cond(cond=condition, body=(strided, *merge))], stores, lanes_axes, out_ax
+    return held, [*sweep, strided, *merge], stores, lanes_axes, out_ax
 
 
 @dataclass(frozen=True)
@@ -1191,7 +1212,11 @@ def _tile_reduce_axis(
     state: list[Statement] = []
     fold: list[Statement] = []
     tail = list(tail)
-    for stmt in op.lower(stores=output_specs, axes=ctx.sched.tile.axes):
+    term = op
+    if lane is not None and _holds_kept(ctx):
+        # The kept values are filled once by the lanes, ahead of every fold that reads them.
+        term, state = kept_fill(op, ctx.sched.tile.axes, frozenset(axis.name for axis in ctx.grid), Var(lane.name), coop)
+    for stmt in term.lower(stores=output_specs, axes=ctx.sched.tile.axes):
         member = None
         if isinstance(stmt, Loop) and stmt.is_reduce:
             carried = {accum.name for accum in stmt.body if isinstance(accum, Accum)}
@@ -1204,7 +1229,7 @@ def _tile_reduce_axis(
             (staged,) = stage.smem
             grid_vars = tuple(Var(a.name) for a in ctx.grid)
             slab = f"{staged}_smem"
-            state = sync_row_fill(
+            state += sync_row_fill(
                 slab=slab,
                 src=staged,
                 extent=stmt.axis.extent.as_static(),

@@ -77,6 +77,18 @@ fn optional_range(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<(Expressi
     )))
 }
 
+fn optional_at(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Vec<(Name, Expression)>>> {
+    let Some(value) = value.filter(|value| !value.is_none()) else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    for item in value.try_iter()? {
+        let (key, at): (String, Bound<'_, PyAny>) = item?.extract()?;
+        out.push((Name::new(&key), crate::convert::expression_from_py(&at)?));
+    }
+    Ok(Some(out))
+}
+
 fn seed_from_py(value: &Bound<'_, PyAny>) -> PyResult<Seed> {
     if value.is_instance_of::<PyInt>() || value.is_instance_of::<PyBool>() {
         return Ok(Seed::Int(value.extract()?));
@@ -787,6 +799,7 @@ impl PyFold {
         twist: Option<&Bound<'_, PyAny>>,
         observe: Option<&Bound<'_, PyAny>>,
         range: Option<&Bound<'_, PyAny>>,
+        at: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Parts> {
         Ok(Parts {
             operands: PyFold::terms(operands)?,
@@ -796,6 +809,7 @@ impl PyFold {
             twist: optional_twist(twist)?,
             observe: optional_lambda(observe)?,
             range: optional_range(range)?,
+            at: optional_at(at)?,
         })
     }
 
@@ -818,7 +832,7 @@ impl PyFold {
 #[pymethods]
 impl PyFold {
     #[new]
-    #[pyo3(signature = (operands = None, init = None, *, lift, base = None, twist = None, observe = None, range = None))]
+    #[pyo3(signature = (operands = None, init = None, *, lift, base = None, twist = None, observe = None, range = None, at = None))]
     #[allow(clippy::too_many_arguments)]
     fn py_new<'py>(
         py: Python<'py>,
@@ -829,8 +843,9 @@ impl PyFold {
         twist: Option<&Bound<'py, PyAny>>,
         observe: Option<&Bound<'py, PyAny>>,
         range: Option<&Bound<'py, PyAny>>,
+        at: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Py<PyFold>> {
-        let parts = PyFold::parts(operands, lift, init, base, twist, observe, range)?;
+        let parts = PyFold::parts(operands, lift, init, base, twist, observe, range, at)?;
         Ok(PyFold::built(py, &Fold::new(parts).py()?)?.unbind())
     }
 
@@ -846,6 +861,7 @@ impl PyFold {
         twist: &Bound<'py, PyAny>,
         observe: &Bound<'py, PyAny>,
         range: &Bound<'py, PyAny>,
+        at: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyFold>> {
         let parts = PyFold::parts(
             Some(operands),
@@ -855,6 +871,7 @@ impl PyFold {
             Some(twist),
             Some(observe),
             Some(range),
+            Some(at),
         )?;
         PyFold::built(py, &Fold::formed(parts))
     }
@@ -934,6 +951,22 @@ impl PyFold {
                     py,
                     [PyExpression::wrap(py, start)?, PyExpression::wrap(py, end)?],
                 )
+            })
+            .transpose()
+    }
+
+    /// Where this term reads its one operand, when it is a read of it at other coordinates: ``(coordinate,
+    /// expression)`` pairs, the operand's free coordinates sorted. ``None`` for every other term.
+    #[getter]
+    fn at<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        self.fold
+            .at()
+            .map(|at| {
+                let items = at
+                    .iter()
+                    .map(|(key, e)| PyTuple::new(py, [key.as_str().into_pyobject(py)?.into_any(), PyExpression::wrap(py, e)?.into_any()]))
+                    .collect::<PyResult<Vec<_>>>()?;
+                PyTuple::new(py, items)
             })
             .transpose()
     }
@@ -1419,6 +1452,7 @@ impl PyFold {
                 "twist" => parts.twist = optional_twist(value)?,
                 "observe" => parts.observe = optional_lambda(value)?,
                 "range" => parts.range = optional_range(value)?,
+                "at" => parts.at = optional_at(value)?,
                 other => return Err(PyTypeError::new_err(format!("Fold has no field {other:?}"))),
             }
         }
@@ -1460,7 +1494,7 @@ impl PyFold {
         slf: &Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let parts = [
-            "operands", "lift", "init", "base", "twist", "observe", "range",
+            "operands", "lift", "init", "base", "twist", "observe", "range", "at",
         ]
         .iter()
         .map(|name| slf.getattr(*name))

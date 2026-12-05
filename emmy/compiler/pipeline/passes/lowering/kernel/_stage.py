@@ -1845,3 +1845,119 @@ def staged_kloop(
         carried=carried,
         in_flight=in_flight,
     )
+
+
+def cell_coordinates(cell: Expression, shape: tuple[int, ...]) -> list[Expression]:
+    """The coordinates of flat ``cell`` in a block buffer of ``shape``, row-major."""
+    out, stride = [], math.prod(shape)
+    for extent in shape:
+        stride //= extent
+        out.append(BinaryExpression("%", BinaryExpression("/", cell, _lit(stride)), _lit(extent)))
+    return out
+
+
+def striped(name: str, shape: tuple[int, ...], tid: Expression, threads: int, body_of: Callable, end=None) -> Loop:
+    """The loop the CTA's ``threads`` stripe over the cells of a block buffer of ``shape``, from ``tid``: ``body_of``
+    gives one cell's statements from its coordinates. Every block buffer is filled, copied and drained this way."""
+    cell = Axis(name=name, extent=math.prod(shape))
+    return Loop.strided(cell, tid, _lit(threads), tuple(body_of(cell_coordinates(Var(cell.name), shape))), end=end)
+
+
+def _held_span(at: list[Expression], block: frozenset[str], extents: dict, whole: int) -> tuple[Expression, int] | None:
+    """``(origin, span)`` where every read of one coordinate is ``origin`` over ``block`` alone plus a part that stays
+    in ``[0, span)``, a span short of the coordinate's ``whole`` extent; else ``None``."""
+    origin, span = None, 0
+    for where in at:
+        free = where.free_vars() - block
+        form = affine_form(where, free)
+        if form is None or (origin is not None and form[0] != origin) or form[0].free_vars() - block:
+            return None
+        origin = form[0]
+        if any(coeff < 0 or name not in extents or not extents[name].is_static for name, coeff in form[1].items()):
+            return None
+        span = max(span, 1 + sum(coeff * (extents[name].as_static() - 1) for name, coeff in form[1].items()))
+    return (origin, span) if span < whole else None
+
+
+#: The prefix of the block buffer that holds a kept value (:func:`kept_fill`).
+HELD = "_held"
+
+
+def kept_fill(op, axes: tuple[Axis, ...], block: frozenset[str], tid: Expression, threads: int) -> tuple[object, list[Statement]]:
+    """``op`` with every kept value the block holds, and the fill that holds it: each value a block buffer over the
+    cells the block's reads reach, filled once by the CTA's ``threads`` striping it, then one barrier; each read a
+    load of the buffer at the read's coordinates. Along a coordinate every read reaches as one origin over ``block``
+    alone plus a bounded part, the buffer holds that part; along any other, the coordinate whole. ``op`` holds no
+    read: it is returned with no fill."""
+    from emmy.compiler.ir.pure.fold import Fold  # noqa: PLC0415
+    from emmy.compiler.ir.stmt import OutputSpec  # noqa: PLC0415
+    from emmy.compiler.ir.types import value_dtypes  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import reads  # noqa: PLC0415
+
+    found = reads(op)
+    if not found:
+        return op, []
+    extents = {axis.name: axis.extent for axis in axes}
+    kept: dict[int, list] = {}
+    for read in found:
+        kept.setdefault(id(read.operands[0]), []).append(read)
+    # A fill pays only where the block holds more than one reader of a cell: two reads of the value, or one whose
+    # coordinates leave out an axis the block sweeps. A value each cell of the block reads at its own coordinates
+    # alone is computed where it is read; with no value held, the row's storage is refused (``010_materialize``).
+    local = set(op.free_axes) - block
+    kept = {
+        key: readers
+        for key, readers in kept.items()
+        if len(readers) > 1 or local - {name for _, at in readers[0].at for name in at.free_vars()}
+    }
+    if not kept:
+        return op, []
+    replaced: dict[int, Fold] = {}
+    fill: list[Statement] = []
+    zero = SimplifyCtx.empty()
+    for position, readers in enumerate(kept.values()):
+        value_term = readers[0].operands[0]
+        (value,) = value_term.exposes
+        at = [dict(read.at) for read in readers]
+        origins, shape = {}, []
+        for name, _ in readers[0].at:
+            whole = extents[name].as_static()
+            found_span = _held_span([where[name] for where in at], block, extents, whole)
+            origin, span = found_span if found_span is not None else (_lit(0), whole)
+            origins[name] = origin
+            shape.append(span)
+        names = [name for name, _ in readers[0].at]
+        cells = [name for name, span in zip(names, shape, strict=True) if span > 1]
+        shape = tuple(span for span in shape if span > 1) or (1,)
+        buffer = f"{HELD}{position}"
+        index = tuple(Var(name) for name in cells) or (_lit(0),)
+        for read, where in zip(readers, at, strict=True):
+            (name,) = read.exposes
+            at_cells = tuple(BinaryExpression("-", where[c], origins[c]).simplify(zero) for c in cells) or (_lit(0),)
+            replaced[id(read)] = Fold.slab(Load(names=(name,), input=buffer, index=at_cells))
+        body = value_term.lower(None, (OutputSpec(Write(output=buffer, index=index, values=(value,))),), axes)
+        dtype = value_dtypes(body).get(value, F32)
+
+        def one_cell(here, cells=cells, origins=origins, body=body, value=value, buffer=buffer):
+            at_cell = dict(zip(cells, here, strict=True))
+            coordinates = {name: BinaryExpression("+", origin, at_cell.get(name, _lit(0))) for name, origin in origins.items()}
+            return [
+                stmt.substitute(coordinates).replace(index=tuple(here) or (_lit(0),))
+                if isinstance(stmt, Write) and stmt.output == buffer
+                else stmt.substitute(coordinates)
+                for stmt in body
+            ]
+
+        fill += [Smem(name=buffer, extents=shape, dtype=dtype), striped(f"{buffer}_cell", shape, tid, threads, one_cell)]
+    done: dict[int, Fold] = {}
+
+    def swapped(node):
+        if id(node) in replaced:
+            return replaced[id(node)]
+        if id(node) not in done:
+            operands = tuple(swapped(edge) for edge in node.operands)
+            changed = any(new is not old for new, old in zip(operands, node.operands, strict=True))
+            done[id(node)] = node.replace(operands=operands) if changed else node
+        return done[id(node)]
+
+    return swapped(op), [*fill, Sync()]

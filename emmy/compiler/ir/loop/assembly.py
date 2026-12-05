@@ -123,19 +123,49 @@ def reduction_depths(body: Body, inputs: dict[str, int], calls: dict[Subroutine,
     return {name: memo[id(stmt)] for name, stmt in body.definitions.items()}
 
 
-def expand_calls(body: Body) -> Body:
-    """``body`` with every subroutine call expanded, through shared demands and reduction-axis unification.
-    The calls are simplified and placed first, so equal calls are one demand."""
+def read_again(body: Body) -> set[Subroutine]:
+    """The subroutines of ``body`` whose value the fused kernel computes for more than one reader of one coordinate:
+    one with several calls, or one whose call does not name a loop around a loop it does name. A value under the
+    innermost loops it does not read is computed once ahead of them by the normal form, which holds no value over a
+    loop it reads."""
+    calls: dict[Subroutine, int] = {}
+    reused: set[Subroutine] = set()
+    for stmts, bound in ((body, ()), *((target.body, target.axes) for target in definitions(body))):
+        scopes = BodyAnalysis.from_body(stmts, bound).scopes
+        for call in stmts.iter_of_type(Call):
+            calls[call.target] = calls.get(call.target, 0) + 1
+            named = [axis.name in {name for arg in call.args for name in arg.free_vars()} for axis in scopes[call.name].enclosing]
+            unnamed = [index for index, reads in enumerate(named) if not reads]
+            if unnamed and any(named[unnamed[0] + 1 :]):
+                reused.add(call.target)
+    return reused | {target for target, count in calls.items() if count > 1}
+
+
+def expand_calls(body: Body, keep: tuple[Subroutine, ...] = ()) -> Body:
+    """``body`` with every subroutine call expanded, through shared demands and reduction-axis unification, but the
+    calls of ``keep`` (a keep's values): those stay, each of a subroutine that holds its own calls expanded alike. The
+    calls are simplified and placed first, so equal calls are one demand."""
     if not definitions(body):
         return body
     body = prepare_body(body)
     targets = definitions(body)
-    if not targets:
+    if all(target in keep for target in targets):
         return body
     tags = {target: f"sub{index}" for index, target in enumerate(targets)}
     loops = {tags[target]: BodyAnalysis.from_body(target.body, target.axes) for target in targets}
     loops["root"] = BodyAnalysis.from_body(body)
-    builder = Splicer(Program(loops, {}), roots=tuple(("root", w.output) for w, _ in loops["root"].writes), expand=tags)
+    program = Program(loops, {})
+    expand = {target: tag for target, tag in tags.items() if target not in keep}
+    kept: dict[Subroutine, Subroutine] = {}
+    for target in targets:  # in dependency order: a kept subroutine calls the kept ones rebuilt before it
+        if target in keep:
+            builder = Splicer(program, roots=(), outline=(tags[target], target.result), expand=expand, kept=kept)
+            result = builder._ensure_dep(target.result, tags[target], Sigma.IDENTITY, loops[tags[target]].scopes[target.result])
+            builder.resolve()
+            stmts = prepare_body(Body((*builder.finish(), Write(output="_return", index=(), values=(result,)))))
+            returned = next(stmt for stmt in stmts if isinstance(stmt, Write))
+            kept[target] = Subroutine(target.name, target.axes, Body(stmt for stmt in stmts if stmt is not returned), returned.value)
+    builder = Splicer(program, roots=tuple(("root", w.output) for w, _ in loops["root"].writes), expand=expand, kept=kept)
     builder._sinks()
     # A statement body may end in values rather than writes. Keep every terminal definition
     # live, including unused values beside output writes; normalization is not dead-code removal.
@@ -238,6 +268,7 @@ class Splicer(BodyBuilder):
         roots: tuple[tuple[str, str], ...],
         outline: tuple[str, str] | None = None,
         expand: dict[Subroutine, str] | None = None,
+        kept: dict[Subroutine, Subroutine] | None = None,
     ) -> None:
         super().__init__(used_names=program.used_names)
         self.program = program
@@ -246,6 +277,7 @@ class Splicer(BodyBuilder):
         self.roots = roots
         self.outline = outline
         self.expand = expand
+        self.kept = kept or {}
         self.bound = frozenset(axis.name for axis in self.loops[outline[0]].scopes[outline[1]].enclosing) if outline else frozenset()
         self._pending: deque[_Demand] = deque()
         self._binding: dict[_BindKey, str] = {}
@@ -468,6 +500,9 @@ class Splicer(BodyBuilder):
                 if arg in self.loops[d.origin].defs
             }
             args = tuple(d.sigma.apply(arg).substitute(rename) for arg in stmt.args)
+            if stmt.target in self.kept:  # a kept value's call stays, of its subroutine rebuilt
+                self.insert(Call(d.bound_as, self.kept[stmt.target], args), d.demand_scope)
+                return
             sigma = _canonical(Sigma(dict(zip(stmt.target.params, args, strict=True))), d.demand_scope)
             value = self._ensure_dep(stmt.target.result, self.expand[stmt.target], sigma, d.demand_scope)
             self.insert(Assign(name=d.bound_as, value=Var(value)), d.demand_scope)

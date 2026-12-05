@@ -10,6 +10,8 @@ epilogue — so the bilinear reading is canonical by construction. There is no r
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from itertools import count
@@ -26,6 +28,7 @@ from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
     Body,
+    Call,
     Carry,
     Init,
     Let,
@@ -65,6 +68,75 @@ class _Level:
     exposed: dict = field(default_factory=dict)
     consumed: set = field(default_factory=set)
     drained: set = field(default_factory=set)
+
+
+#: The subroutines whose calls the lift under way keeps, by name, each with the term its calls read and the axes that
+#: term binds once it is lifted (:func:`keeping`).
+_KEPT: ContextVar[dict | None] = ContextVar("_KEPT", default=None)
+
+
+@contextmanager
+def keeping(names):
+    """Lift with the calls of the subroutines ``names`` kept: each subroutine is lifted once, as a term over its own
+    coordinates, and each call of it is a read of that one term at the call's arguments (``Fold.at``)."""
+    token = _KEPT.set({name: None for name in names} if names else None)
+    try:
+        yield
+    finally:
+        _KEPT.reset(token)
+
+
+def reads(fold: Fold) -> tuple[Fold, ...]:
+    """Every read of a kept value in ``fold``'s tree (a term with ``at``), each once, in walk order."""
+    found: dict[int, Fold] = {}
+    pending, seen = [fold], set()
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if node.at is not None:
+            found.setdefault(id(node), node)
+        pending.extend(node.operands)
+    return tuple(found.values())
+
+
+def kept_axes() -> tuple[Axis, ...]:
+    """The axes the kept subroutines lifted so far bind: their coordinates and their loops, for the kernel's table."""
+    return tuple(axis for entry in (_KEPT.get() or {}).values() if entry is not None for axis in entry[1])
+
+
+def _kept_term(target) -> tuple[Fold, tuple[Axis, ...]]:
+    """``target`` lifted once, as a term over its own coordinates, every name of it apart from the kernel's."""
+    tag = f"__{target.name}"
+    axes = {axis.name: replace(axis, name=f"{axis.name}{tag}") for axis in (*target.axes, *(loop.axis for loop in target.body.loops))}
+    coordinates = Sigma({name: Var(axis.name) for name, axis in axes.items()})
+    body = Body(stmt.rewrite(lambda name: f"{name}{tag}", coordinates, lambda axis: axes.get(axis.name, axis)) for stmt in target.body)
+    params = tuple(axes[axis.name] for axis in target.axes)
+    result = f"{target.result}{tag}"
+    edges, cell = lift_body(body, params)
+    exposing = [edge for edge in edges if result in edge.exposes]
+    if not tuple(cell) and len(exposing) == 1 and exposing[0].exposes == (result,):
+        return exposing[0], tuple(axes.values())
+    operands, lift = _close((), edges, cell, (result,), params, ())
+    return Fold(operands=operands, lift=lift), tuple(axes.values())
+
+
+def _read(call: Call) -> Fold | None:
+    """The read of a kept subroutine's term at ``call``'s arguments, or ``None`` where the call is not kept."""
+    kept = _KEPT.get()
+    if kept is None or call.target.name not in kept:
+        return None
+    if kept[call.target.name] is None:
+        kept[call.target.name] = _kept_term(call.target)
+    term, axes = kept[call.target.name]
+    tag = f"__{call.target.name}"
+    at = {f"{axis.name}{tag}": arg for axis, arg in zip(call.target.axes, call.args, strict=True)}
+    return Fold(
+        operands=(term,),
+        lift=Lambda.closing((call.name,), Body(()), (call.name,)),
+        at=tuple(sorted((name, at[name]) for name in term.free_axes)),
+    )
 
 
 def _supply(names: set[str], levels: tuple[_Level, ...]) -> tuple[Fold, ...]:
@@ -443,6 +515,10 @@ def lift_body(body, axes: tuple = (), levels: tuple = ()) -> tuple[tuple, Body]:
     edges: list = []
     bound = {axis.name for axis in axes}  # one coordinate per name: a sibling sweep reusing one is renamed apart
     for stmt in _accums_sum_names(Body.coerce(body)):
+        if isinstance(stmt, Call) and (read := _read(stmt)) is not None:
+            edges.append(read)
+            level.exposed[stmt.name] = read
+            continue
         if isinstance(stmt, Loop) and not stmt.is_reduce:
             if stmt.axis.name in bound:
                 stmt = _renamed_sweep(stmt, bound)
@@ -788,7 +864,7 @@ def _lift_loop_op(op: LoopOp, body) -> TileOp:
     edges, lift = _close((), edges, Body(body), results, tuple(free), ())
     # The kernel's axis table: the free axes and every loop the nest bound (reduce, sweep), by
     # name — the term names them, the kernel holds their extents.
-    axes = {axis.name: axis for axis in (*free, *(loop.axis for loop in Body.coerce(cell).loops))}
+    axes = {axis.name: axis for axis in (*free, *(loop.axis for loop in Body.coerce(cell).loops), *kept_axes())}
     axes.update((axis.name, axis) for spec in output_specs for axis in spec.sweep)  # a renamed sibling sweep
     return TileOp(
         op=Fold(operands=edges, lift=lift),

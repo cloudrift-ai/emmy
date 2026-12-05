@@ -88,7 +88,10 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   from it the body with each seam a call of a subroutine. A subroutine is one: a reduction, a value read at more
   coordinates than it is computed over, or a value the kernel both stores and reads. A piece stores its value in a
   workspace that every call then loads. It is spelled by the subroutine's content, `PLACE@s_<12 hex>`, so a key does
-  not move when the rest of the kernel changes. An output region is the other kind (see Output-owning cut).
+  not move when the rest of the kernel changes. An output region is the other kind (see Output-owning cut). A subroutine seam takes three
+  arms: `fuse` (every reader computes it), `cut` (a piece stores it), and `keep` (it stays in its reader's kernel as
+  one term each read reads, held where the schedule's `STAGE` at the value says: computed at every read, or filled
+  once into a block buffer the reads load).
 - **Output-owning cut** — A placement cut whose piece writes some of the kernel's OWN output buffers rather than a
   workspace: the cut of an output region, spelled `PLACE@store.<n>`. Outputs whose stores share a statement or a
   pointwise value are one region. Offered including when the pieces use the same grid.
