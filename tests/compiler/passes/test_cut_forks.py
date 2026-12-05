@@ -509,6 +509,17 @@ def test_a_moved_seam_is_re_spelled_by_the_pieces_it_minted() -> None:
     assert not report.dropped_routes and not report.rekeyed and not report.demoted
 
 
+def test_two_stored_decisions_the_fresh_parent_spells_as_one_are_stored_once() -> None:
+    """Two routes that once named two seams can be re-spelled to the one seam that holds both now. The restamp keeps
+    the decision once: an import files one route per parent and arm, so a second copy would be a row that never lands."""
+    score = _sdpa_score()
+    document, route = _routed(_sdpa_document(), {score: "cut"})
+    twice = replace(document, routing=[route, replace(route, arm={_STALE: "cut"})])
+    fresh, report = restamp(twice)
+    assert fresh.routing == [route] and fresh.kernels == document.kernels and fresh.rows == document.rows
+    assert len(report.dropped_routes) == 1 and "already" in report.dropped_routes[0]
+
+
 def test_a_joined_key_that_moved_is_re_spelled_as_a_joined_key() -> None:
     """A joined cut's key names a subroutine and an output region, and a change to how the subroutine's value is
     written moves it. The stored piece that writes a workspace beside the parent's output says the two were joined:
