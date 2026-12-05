@@ -30,27 +30,26 @@ class _EmptyBranch(Fork):
         return []
 
 
-def _ballot(monkeypatch, pieces: dict[int, tuple[tuple[str, str], ...]], rows: list[dict], aliases=None):
+def _ballot(monkeypatch, pieces: dict[int, tuple[tuple[str, str], ...]], rows: list[dict]):
     """Fake leaves whose expansion is the ``(piece, identity)`` kernels each arm leaves, read through
     ``kernel_pieces``."""
     monkeypatch.setattr(
         features, "kernel_pieces", lambda left: [(SimpleNamespace(identity_key=lambda key=key, **_: key), False) for _, key in left]
     )
-    return [DeferredFork(lambda i=i: pieces.get(i, ()), knobs=row, aliases=aliases or {}) for i, row in enumerate(rows)]
+    return [DeferredFork(lambda i=i: pieces.get(i, ()), knobs=row) for i, row in enumerate(rows)]
 
 
 @pytest.mark.parametrize("complete_offered", [False, True])
-@pytest.mark.parametrize("alias", ["PLACE@left", "PLACE@left_alias"])
-def test_placement_labels_prefer_the_complete_natural_arm(monkeypatch, complete_offered, alias):
+def test_placement_labels_prefer_the_complete_natural_arm(monkeypatch, complete_offered):
     """A golden that left ``left``, ``right`` and the piece ``rest``: each single seam carving one of them is
-    positive, and a natural arm leaving exactly that kernel set is positive instead of them. An alias spells the
-    same seam, and the label reads the seam."""
-    rows = [{"PLACE": "fuse"}, {alias: "cut"}, {"PLACE@right": "cut"}]
+    positive, and a natural arm leaving exactly that kernel set is positive instead of them. An arm's label is the
+    seams it cuts."""
+    rows = [{"PLACE": "fuse"}, {"PLACE@left": "cut"}, {"PLACE@right": "cut"}]
     pieces = {1: (("k__place_l", "left"), ("k", "k_left")), 2: (("k__place_r", "right"), ("k", "k_right"))}
     if complete_offered:
         rows.append({"PLACE@left": "cut", "PLACE@right": "cut"})
         pieces[3] = (("k__place_l", "left"), ("k__place_r", "right"), ("k", "rest"))
-    leaves = _ballot(monkeypatch, pieces, rows, aliases={"PLACE@left_alias": "PLACE@left"})
+    leaves = _ballot(monkeypatch, pieces, rows)
     pending = Counter({"left": 1, "right": 1, "rest": 1})
 
     positives, labels, carved = _place_ballot(leaves, rows, "k", pending, frozenset())

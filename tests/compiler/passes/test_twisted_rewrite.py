@@ -270,7 +270,7 @@ def test_sdpa_score_contraction_reaches_the_mma_tier(monkeypatch) -> None:
     The fused placement, unsplit reduction and carrier tier are pinned on this kernel alone: whether
     the tensor cores are OFFERED is the compiler's contract; the unmeasured greedy schedule is the
     prior's choice, and it moves with the program and with the live card's SM count."""
-    monkeypatch.setenv(config.knob_var("PLACE@map.1/twist"), "fuse")
+    monkeypatch.setenv(config.knob_var("PLACE"), "fuse")
     monkeypatch.setenv(config.knob_var("REDUCE@node_scaled_dot_product_attention"), "")  # no cross-CTA split
     monkeypatch.setenv(config.knob_var("TILE@map.1/twist"), "mma_m16n8k16_f16_f32/f1x2")
     graph, _, _ = graph_from_code(

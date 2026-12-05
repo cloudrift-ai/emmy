@@ -1,5 +1,5 @@
 {"compute_cap": [8, 0],
- "note": "Reduced Qwen3 decoder attention: fp16 RMSNorm feeding causal grouped-query attention.\n\nevidence: repeated strict O3 A100 measurements materialize the clustered normalized-K value through PLACE@map.1/twist.1/inner.2/map in one cooperative producer plus one consumer, reaching 6.91-7.01 us against torch.compile's 10.09 us for this exact target.",
+ "note": "Reduced Qwen3 decoder attention: fp16 RMSNorm feeding causal grouped-query attention.\n\nevidence: repeated strict O3 A100 measurements materialize the normalized K value, cut at its seam, in one cooperative producer plus one consumer, reaching 6.91-7.01 us against torch.compile's 10.09 us for this exact target.",
  "programs": [
   {"inputs":["x0","x1","x2","x3","x4"],"outputs":["scaled_dot_product_attention"],"nodes":[
    {"id":"scaled_dot_product_attention_c3","op":"constant","attrs":{"name":"scaled_dot_product_attention_c3","value":0.0},"outputs":[["scaled_dot_product_attention_c3","f16",[1]]]},

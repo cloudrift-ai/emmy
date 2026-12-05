@@ -1,5 +1,5 @@
 {"compute_cap": [12, 0],
- "note": "evidence: the reduced q/k RMSNorm -> causal SDPA tree offers PLACE@map.1/twist.1/inner.2/map (the score contraction's normalized-K operand cone, corpus case rmsnorm-gqa-b-cut) and cuts it correctly. On the fused single-pass tree the score is contracted once, under the flash carrier, so the K cone that two score arms once shared is that one seam.",
+ "note": "evidence: the reduced q/k RMSNorm -> causal SDPA tree offers the score contraction's normalized K value as a seam (corpus case rmsnorm-gqa-b-cut) and cuts it correctly. On the fused single-pass tree the score is contracted once, under the flash carrier, so the K value that two score arms once shared is that one seam.",
  "programs": [
   {"inputs":["q","k","v","qw","kw"],"outputs":["out"],"nodes":[
    {"id":"k","op":"input","outputs":[["k","f16",[1,2,8,16]]]},
