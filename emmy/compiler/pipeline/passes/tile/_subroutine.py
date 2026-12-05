@@ -47,7 +47,6 @@ from emmy.compiler.ir.tile.ops import _promoted as promoted
 from emmy.compiler.ir.tile.ops import owns_outputs_it_cannot_bind
 from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, live_outputs_of, wrap_multi_output_fragment
-from emmy.compiler.pipeline.passes.tile._fromloop import kept_targets
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 from emmy.compiler.pipeline.passes.tile._split import input_fragment
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
@@ -606,6 +605,11 @@ def split_loops(body: Body, splits: dict[str, int]) -> Body:
     return body.map(split)
 
 
+def kept_targets(tile: TileOp) -> frozenset[str]:
+    """The names of the subroutines ``tile`` keeps: the decision its parent's keep arm took, a knob of this kernel."""
+    return frozenset(key.partition("@")[2].partition(".")[0] for key, value in (tile.knobs or {}).items() if value == "keep")
+
+
 def keepable(tile: TileOp, seams) -> tuple[Seam, ...]:
     """The subroutine seams among ``seams`` a keep can hold in the kernel that reads them: a value read at a quotient
     of a loop (:func:`kept_splits`), or one read by more than one call, which the fused kernel computes at each."""
@@ -875,7 +879,8 @@ def realize(root: Node, seams, *, joins: tuple = (), kept_seams: tuple = ()) -> 
             loop = node.op.with_io(fragment, node)
             lifted = lift_kernel(loop, kept=frozenset(seam.target.name for seam in kept_seams))
             # The keep is the decision the piece holding the value was minted under: a knob of that piece.
-            held_here = {seam.spelling: "keep" for seam in kept_seams if kept_targets(lifted) & {seam.target.name}}
+            defined = {target.name for target in definitions(_outlined(loop.expanded.body))} if kept_seams else set()
+            held_here = {seam.spelling: "keep" for seam in kept_seams if seam.target.name in defined}
             node.op = replace(
                 lifted,
                 op=rewrite_twisted(lifted.op, lifted.axes),

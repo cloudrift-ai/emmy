@@ -101,11 +101,6 @@ def reads(fold: Fold) -> tuple[Fold, ...]:
     return tuple(found.values())
 
 
-def kept_targets(tile) -> frozenset[str]:
-    """The names of the subroutines ``tile`` holds as kept values: each kept term's names carry its subroutine's."""
-    return frozenset(read.operands[0].exposes[0].rpartition("__")[2] for read in reads(tile.op))
-
-
 def kept_axes() -> tuple[Axis, ...]:
     """The axes the kept subroutines lifted so far bind: their coordinates and their loops, for the kernel's table."""
     return tuple(axis for entry in (_KEPT.get() or {}).values() if entry is not None for axis in entry[1])

@@ -26,7 +26,7 @@ from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.pure.lam import Lambda
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write
+from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write, normalize_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, output_regions
 from emmy.compiler.ir.tile.path import sites
@@ -129,15 +129,10 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, kept: frozenset[
     of the kernel, read at every call's arguments, where every other call is expanded into its reader."""
     if not kept:
         return _lift_kernel(loop, shapes=shapes)
-    from emmy.compiler.ir.loop.assembly import definitions, expand_calls  # noqa: PLC0415
-
-    with keeping(kept):
-        return _lift_kernel(
-            loop, shapes=shapes, held=lambda body: expand_calls(body, keep=tuple(t for t in definitions(body) if t.name in kept))
-        )
+    return _lift_kernel(loop, shapes=shapes, kept=kept)
 
 
-def _lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, held=None) -> TileOp:
+def _lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, kept: frozenset[str] = frozenset()) -> TileOp:
     """One kernel formed from its program, a fused region and a piece alike: its free coordinates canonical over the
     buffer ``shapes`` (``loop``'s own io by default), the complete nest as one Fold tree, then, for a contraction
     that owns no free axis, its size-one row bound back so a tier has a row to tile. Every question reads ``shapes``,
@@ -147,10 +142,16 @@ def _lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, held=None) -> T
     loop = loop.expanded  # a term holds every operation: a call of the kernel's is the subroutine at its arguments
     if (body := canonical_free_axes(loop.body, shapes)) is not None:
         loop = replace(loop, body=body)
-    if held is not None:  # a kept call stays: the lift reads it as an edge, and the kernel's program is the expanded one
+    if kept:  # a kept call stays: the lift reads it as an edge, and the kernel's program is the expanded one
+        from emmy.compiler.ir.loop.assembly import definitions, expand_calls  # noqa: PLC0415
         from emmy.compiler.pipeline.passes.tile._subroutine import _outlined  # noqa: PLC0415 — the cut's module reads this one
 
-        return _store_ordered(replace(lift_loop_op(loop, body=held(_outlined(loop.body))), loop=loop))
+        body = _outlined(loop.body)
+        # The calls the expansion keeps are placed where the expansion leaves them; the normal form orders the body
+        # (and names the kept subroutines anew: the ones it still defines are the kept ones).
+        body = normalize_body(expand_calls(body, keep=tuple(target for target in definitions(body) if target.name in kept)))
+        with keeping(frozenset(target.name for target in definitions(body))):
+            return _store_ordered(replace(lift_loop_op(loop, body=body), loop=loop))
     tile = lift_loop_op(loop)
     # Independent output regions whose loops fusion paired by position re-form with the coordinates their shared
     # reads agree on; the swapped term is lowered and lifted again, so the grid comes out of the same lift.
