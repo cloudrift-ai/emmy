@@ -291,7 +291,7 @@ def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_match
         node = graph.nodes[node_id]
         if isinstance(node.op, LoopOp):
             shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
-            result = execute_loop_op_cpp(node.op, arrays, shapes)
+            result = execute_loop_op_cpp(node.op.expanded, arrays, shapes)
             arrays.update(zip(node.op.outputs, result if isinstance(result, tuple) else (result,), strict=True))
 
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
@@ -412,7 +412,7 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
             fill = rng.random(shape) if isinstance(node.op, InputOp) else np.full(shape, node.op.value)
             arrays[node.outputs[0].name] = fill.astype(np.float32)
         elif isinstance(node.op, LoopOp):
-            result = execute_loop_op_cpp(node.op, arrays, shapes)
+            result = execute_loop_op_cpp(node.op.expanded, arrays, shapes)
             arrays.update(zip(node.op.outputs, result if isinstance(result, tuple) else (result,), strict=True))
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "beta"))).numpy()
     (out,) = graph.outputs

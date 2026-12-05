@@ -129,6 +129,30 @@ def test_source_layout_golden_body_reads_source_storage() -> None:
     assert all(load.input != "w" for load in reads)
 
 
+def test_a_source_layout_piece_of_a_loop_kernel_stores_the_body_it_reads() -> None:
+    """A kernel the lift took from a Loop kernel holds that kernel, the body a cut rewrites and a kernel row stores.
+    Its source-layout piece reads another buffer, so it holds the body it was formed from: its row reads the source
+    storage and lifts again to the piece's own identity."""
+    from dataclasses import replace
+
+    from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
+
+    graph = _graph()
+    node = graph.nodes["y"]
+    node.op = replace(node.op, loop=LoopOp(body=node.op.op.lower(bound=frozenset(), stores=node.op.output_specs, axes=node.op.axes)))
+
+    def decide(point):
+        source = [option for option in point.options if set(option.knobs.values()) == {"source"}]
+        return source[0] if source else next(option for option in point.options if not _is_structural_option(option))
+
+    graph, _ = Run(Pipeline.build(["tile/cut"]), Context.from_target((7, 0))).resolve(graph, decide)
+    node = next(node for node in graph.nodes.values() if isinstance(node.op, TileOp))
+    piece = node.op.with_io(graph, node)
+    assert [load.input for load in piece.loop.body.loads if load.input.startswith("w")] == ["w__source"]
+    row = KernelDef(loop_ir=kernel_wire(piece), formed=True)
+    assert row.exact_identity == piece.identity_key(structural=False, with_io=True)
+
+
 def _two_readers() -> Graph:
     """Two kernels of one program reading the same transposed weight."""
     from dataclasses import replace

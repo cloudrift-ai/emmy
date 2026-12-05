@@ -445,7 +445,12 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         if any(ref not in stored_as for ref in (route.parent, *route.children)):
             report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: a piece is gone")
             continue
-        kept.append(replace(route, parent=stored_as[route.parent], children=tuple(stored_as[child] for child in route.children)))
+        route = replace(route, parent=stored_as[route.parent], children=tuple(stored_as[child] for child in route.children))
+        if route.parent in scope and any(other.parent == route.parent and other.arm == route.arm for other in kept):
+            # Two stored decisions the fresh lowering spells as one (two old seams that are one subroutine now).
+            report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: the file holds this decision already")
+            continue
+        kept.append(route)
 
     def stale(ref: int) -> str | None:
         """Why the stored kernel ``ref`` is no longer what a compile builds: gone, or re-keyed; ``None`` when it is."""

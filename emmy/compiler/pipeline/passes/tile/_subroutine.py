@@ -20,6 +20,7 @@ import numpy as np
 
 from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F32
+from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
@@ -40,6 +41,7 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Subroutine,
     Write,
+    dtype_promote,
     normalize_body,
 )
 from emmy.compiler.ir.tile import TileOp
@@ -718,8 +720,9 @@ def _narrowed(body: Body) -> dict[Subroutine, object]:
 
 def value_dtype(target: Subroutine, inputs, known: dict[Subroutine, object]):
     """The dtype of the value ``target`` returns, the way the lift types a term's results: a load at its buffer's
-    element type, an operation at the promotion of its operands, a reduction at the type of what it folds. ``None``
-    where a value it reads is untyped."""
+    element type, an operation at the promotion of its operands, a select at the promotion of its branches (as an
+    addition's operands, :func:`~emmy.compiler.ir.expression.promoted_dtype`), a reduction at the type of what it
+    folds. ``None`` where a value it reads is untyped."""
     if target in known:
         return known[target]
     env: dict[str, object] = {}
@@ -740,7 +743,7 @@ def value_dtype(target: Subroutine, inputs, known: dict[Subroutine, object]):
                 env[stmt.name] = stmt.dtype
             elif isinstance(stmt, Select):
                 found = [env.get(branch.value) for branch in stmt.branches]
-                env[stmt.name] = found[0] if found and all(dtype == found[0] for dtype in found) else None
+                env[stmt.name] = get_dtype(dtype_promote("add", [dtype.name for dtype in found])) if found and None not in found else None
             for nested in stmt.nested():
                 walk(nested)
 

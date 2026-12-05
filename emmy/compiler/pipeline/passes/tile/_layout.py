@@ -85,7 +85,11 @@ def _source_fragment(graph: Graph, root: Node, names: tuple[str, ...]) -> Graph:
             fragment.add_node(InputOp(), [], existing, node_id=raw)
         else:
             fragment.add_node(op, [], Tensor(raw, shape, folded.output.dtype), node_id=raw)
-    piece = reformed(replace(tile, op=_edit(tile.op, source), source=None, layout_decided=(*tile.layout_decided, *names)), shapes)
+    piece = reformed(
+        replace(tile, op=_edit(tile.op, source), source=None, loop=None, layout_decided=(*tile.layout_decided, *names)), shapes
+    )
+    # The parent's Loop kernel reads the folded layout: the piece's is the one it was formed from, or none.
+    piece = replace(piece, loop=piece.source)
     inputs = [source.get(name, name) for name in root.inputs]
     return add_output_piece(fragment, root, piece, inputs, suffix=_LAYOUT)
 

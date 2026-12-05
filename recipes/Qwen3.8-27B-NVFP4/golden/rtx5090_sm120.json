@@ -17455,13 +17455,6 @@
   {"parent":11,"arm":{"PLACE@s_8c0ba72ca154.1":"cut","PLACE@s_8c0ba72ca154.2":"cut","PLACE@store.1":"cut"},"children":[68,69,70]},
   {"parent":31,"arm":{"PLACE@s_e925bf9202ed":"cut"},"children":[109,107]},
   {"parent":109,"arm":{"REDUCE@reduce":"g16a"},"children":[108]},
-  {"parent":18,"arm":{"PLACE@s_74602eea069b.2":"cut","PLACE@s_74602eea069b.1":"cut","PLACE@store.1":"cut"},"children":[46,47,48]},
-  {"parent":22,"arm":{"PLACE@s_e9d0bb642eb2.2":"cut","PLACE@s_e9d0bb642eb2.1":"cut","PLACE@store.1":"cut"},"children":[76,77,78]},
-  {"parent":7,"arm":{"PLACE@s_f279a8f94539.1":"cut","PLACE@s_f279a8f94539.2":"cut","PLACE@store.1":"cut"},"children":[60,61,62]},
-  {"parent":11,"arm":{"PLACE@s_8c0ba72ca154.1":"cut","PLACE@s_8c0ba72ca154.2":"cut","PLACE@store.1":"cut"},"children":[68,69,70]},
-  {"parent":14,"arm":{"PLACE@s_1e8d6becea57.2":"cut","PLACE@s_1e8d6becea57.1":"cut","PLACE@store.1":"cut"},"children":[103,104,105]},
-  {"parent":10,"arm":{"PLACE@s_ae5ba31795ba":"cut","PLACE@s_195b4b9d033b":"cut","PLACE@store.1":"cut","PLACE@store.2":"cut"},"children":[63,64,65,66,67]},
-  {"parent":6,"arm":{"PLACE@s_24f2bf9c8e23":"cut","PLACE@s_82f0dc78c07a":"cut","PLACE@store.1":"cut","PLACE@store.2":"cut"},"children":[55,56,57,58,59]},
   {"parent":112,"arm":{"REDUCE@map.1/scan":"g61k6"},"children":[142,143,144,145,146,147,148]}
  ],
  "rows": [
