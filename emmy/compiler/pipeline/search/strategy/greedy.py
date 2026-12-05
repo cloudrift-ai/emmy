@@ -45,7 +45,7 @@ def piece_seams(graph: Graph, key: str) -> str:
     the spellings a pin on it can name, bare when it has one — so a guessed site path says what would have resolved;
     ``""`` for any other key."""
     from emmy.compiler.pipeline.knob import pinned_kernel  # noqa: PLC0415
-    from emmy.compiler.pipeline.passes.tile._cut import cuttable_seams  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
     from emmy.compiler.wire import kernel_tile  # noqa: PLC0415
 
     name = pinned_kernel(key)

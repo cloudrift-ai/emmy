@@ -145,7 +145,7 @@ def promoted_sweep(op, output_specs: tuple[OutputSpec, ...], *, free: tuple[Axis
     candidate piece, to decide whether peeling an output off a multi-output kernel would give that
     piece a grid pair the fused kernel cannot have. And the full-projection cut reads its refusal
     from the other side: a reduce this will not bind past is one that cut hands its own kernel
-    (both in ``tile/_cut.py``).
+    (both in ``tile/_subroutine.py``).
     """
     if not output_specs:
         return set()

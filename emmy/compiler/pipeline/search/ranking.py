@@ -409,9 +409,7 @@ def _place_ballot(
     No positive: the golden's kernel set is not reached one seam at a time from here. Equivalent cuts may spell
     different seams, which is why a piece counts by identity and never by spelling."""
     fused = next(i for i, row in enumerate(rows) if "fuse" in row.values())
-    # An arm spells every occurrence of each seam; the seams themselves are the keys its aliases map onto.
-    aliases = {alias: key for leaf in leaves for alias, key in (getattr(leaf, "aliases", None) or {}).items()}
-    seams = [{aliases.get(k, k) for k in row} for row in rows]
+    seams = [set(row) for row in rows]
     labels = ["fuse" if i == fused else " ".join(sorted(k.removeprefix("PLACE@") for k in seams[i])) for i in range(len(rows))]
     carved: list = [None] * len(rows)
     if pending is None or identity in pending:

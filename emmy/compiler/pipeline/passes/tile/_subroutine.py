@@ -20,7 +20,6 @@ import numpy as np
 from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
@@ -47,6 +46,7 @@ from emmy.compiler.ir.tile.ops import owns_outputs_it_cannot_bind
 from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, live_outputs_of, wrap_multi_output_fragment
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
+from emmy.compiler.pipeline.passes.tile._split import input_fragment
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
 from emmy.compiler.structural import digest
 from emmy.compiler.tensor import Tensor
@@ -514,14 +514,6 @@ def stored_as(tile: TileOp, seams) -> dict[Seam, tuple[str, tuple]]:
     }
 
 
-def _input_fragment(root: Node) -> Graph:
-    """A fragment that holds the inputs of ``root``'s kernel, for its pieces to read."""
-    fragment = Graph()
-    for name in root.inputs:
-        fragment.add_node(op=InputOp(), inputs=[], output=root.op.inputs[name], node_id=name)
-    return fragment
-
-
 def output_map(root: Node) -> dict[str, str]:
     """Stable temporary output names used by every cut sibling of ``root``."""
     return {name: f"{name}{_PLACED}" for name in root.buffer_names()}
@@ -591,7 +583,7 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
         for target, workspace in workspaces.items()
     }
 
-    fragment = _input_fragment(root)
+    fragment = input_fragment(root, tile.inputs.__getitem__)
     pending = dict(pieces)
     while pending:  # a piece that reads another's workspace follows the node that writes it
         ready = {workspace: piece for workspace, piece in pending.items() if not set(_reads(piece, pending)) - {workspace}}

@@ -793,10 +793,9 @@ def _is_structural_option(option: object) -> bool:
 
 
 def _fork_carry(choice: object) -> dict:
-    """What a chosen leaf fork hands the apply besides its option: the other spellings of its keys
-    (``aliases``) and the redirect map its splice runs under (``output``). A concrete option carries
-    neither."""
-    return {"aliases": getattr(choice, "aliases", None), "output": getattr(choice, "output", None)}
+    """What a chosen leaf fork hands the apply besides its option: the redirect map its splice runs under
+    (``output``). A concrete option carries none."""
+    return {"output": getattr(choice, "output", None)}
 
 
 def _concrete_option(option: object) -> object | None:
