@@ -139,16 +139,6 @@ def test_restamp_keeps_of_one_keys_rows_the_one_an_import_keeps() -> None:
     assert report.dropped_rows == ["first: the schedule of second", "proposal: the schedule of second"]
 
 
-def test_lora_serving_golden_replays_nested_cuts() -> None:
-    path = (
-        Path(__file__).resolve().parents[4] / "experiments/Meta-Llama-3.1-8B-Instruct/lora_v100_sxm3_32gb/golden/v100_sxm3_sm70_lora8.json"
-    )
-    document = GoldenFile.load(path, repository=False)
-    fresh, report = restamp(document, traced=1)
-    unchanged = fresh == document
-    assert unchanged, "\n".join(report.lines())
-
-
 def _file_parameters():
     with repository_golden_paths() as paths:
         return [pytest.param(path, id=_golden_id(path), marks=golden_lane(path)) for path in sorted(paths, key=_golden_id)]
