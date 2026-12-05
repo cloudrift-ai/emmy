@@ -394,6 +394,8 @@ def formed_from(tile):
     a piece carved from a twisted tree, whose derived body the lift does not take back."""
     from emmy.compiler.ir.loop import LoopOp  # noqa: PLC0415
 
+    if getattr(tile, "loop", None) is not None:
+        return tile.loop  # the kernel the lift took
     return next((op for op in tile.source_chain() if isinstance(op, LoopOp)), None)
 
 

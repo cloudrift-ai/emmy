@@ -96,11 +96,11 @@ def _drop_private_ports(match: Match, root: Node, kernel: KernelOp, suffix: str)
     ports = {name for name in ports if not match.graph.buffer_users(name)}
     if not ports:
         return kernel
-    from emmy.compiler.pipeline.passes.tile._cut import _input_fragment  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._split import input_fragment  # noqa: PLC0415
 
     outputs = tuple(t for t in root.outputs if t.name not in ports)
     names = {t.name: t.name + "__" + suffix for t in outputs}
-    fragment = _input_fragment(match, root)
+    fragment = input_fragment(root, match.graph.buffer)
     fragment.add_node(
         replace(kernel, body=kernel.body.rename_buffers(names), outputs={}),
         list(root.inputs),

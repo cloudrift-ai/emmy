@@ -536,7 +536,7 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
     (stored,) = (spec.write.output for spec in tile.output_specs if spec not in tile.states)
     shapes = io_shapes(tile)
     shapes |= {name: shapes[stored] for _, stores in made for name in stores}
-    frag = _frag(match, root)
+    frag = input_fragment(root, match.graph.buffer)
     fresh: list[str] = []  # the buffers the kernels before this one stored
 
     def piece(body: Body) -> tuple[TileOp, list[str]]:
@@ -759,7 +759,7 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
         ports = state_ports(made, name) if made.carries else ()
         frag.add_node(op=made, inputs=inputs, outputs=(Tensor(name, shapes[name], F32), *ports), node_id=name)
 
-    frag = _frag(match, root)
+    frag = input_fragment(root, match.graph.buffer)
     if direct is not None:
         for name, body, first in ((offsets[0], direct[1], ()), (maps[0], direct[0], (offsets[0],)))[linear:]:
             first = () if linear else first
@@ -905,12 +905,13 @@ def _cell_index(stores: tuple, free) -> tuple:
     return stores[0].write.index if stores else tuple(Var(ax.name) for ax in free)
 
 
-def _frag(match: Match, root: Node) -> Graph:
-    """A fragment seeded with the split node's inputs — the graph a piece is stamped against (its
-    structural features fold in its operands' dtypes, which need the buffers)."""
+def input_fragment(root: Node, buffer) -> Graph:
+    """A fragment seeded with ``root``'s inputs, each the tensor ``buffer`` gives for its name: the graph the pieces
+    that replace ``root`` are stamped against (their structural features fold in their operands' dtypes, which need
+    the buffers)."""
     frag = Graph()
     for inp in root.inputs:
-        frag.add_node(op=InputOp(), inputs=[], output=match.graph.buffer(inp), node_id=inp)
+        frag.add_node(op=InputOp(), inputs=[], output=buffer(inp), node_id=inp)
     return frag
 
 
@@ -1084,7 +1085,7 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
     cell = _cell_index(stores, free)
     # The epilogue the atomic arm would apply per partition: the region's projection and its stores.
     projection = (*(region.step() if region.axis is None else ()), *body, *(store.write for store in stores))
-    frag = _frag(match, root)
+    frag = input_fragment(root, match.graph.buffer)
     shapes = io_shapes(tile)
 
     if finalize == "atomic":

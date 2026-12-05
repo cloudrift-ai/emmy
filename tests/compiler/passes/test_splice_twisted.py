@@ -1,118 +1,157 @@
-"""Cut pieces holding a twisted fold are spliced like any other: no carrier is refused or left apart. Welford's is the
-hard one — its count and running mean are states the two-pass form never had."""
+"""Cut pieces that compute a twisted fold's two passes are spliced like any other, and the piece they make holds the
+fold: no carrier is refused or left apart. Welford's is the hard one — its count and running mean are states the
+two-pass form never had."""
 
 from __future__ import annotations
 
-from dataclasses import replace
+from textwrap import indent
 
+import numpy as np
 import pytest
 
-from emmy.compiler.graph import Graph, Tensor
-from emmy.compiler.ir.axis import Axis
+from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import Literal, Var, apply
-from emmy.compiler.ir.pure import Lambda
-from emmy.compiler.ir.schedule import Placement
-from emmy.compiler.ir.stmt import OutputSpec, parse_body
+from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.stmt import Accum, Body, Call, Cond, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.pipeline import Match, Rule
-from emmy.compiler.pipeline.passes.tile._cut import _fuse_sibling_producers, cuttable_seams, join_pairs, realize
+from emmy.compiler.pipeline import Pipeline
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, join_pairs, realize
 from tests.compiler.helpers import case_target_tile
-from tests.compiler.passes.test_twisted_rewrite import _mean_of_sum, _rewrite, _sum_sq_dev, _sum_x, _twisted_folds
-from tests.compiler.terms import projection, reduction, slab
-
-_INPUTS = {"x": Tensor("x", (4, 128), "f32")}
+from tests.compiler.ir.stmt import listing
+from tests.compiler.passes.test_twisted_rewrite import _twisted_folds
 
 
-def _variance() -> tuple:
-    """The Welford fold of one row and its kernel's axis table."""
-    return _rewrite(_sum_x(), _mean_of_sum(), _sum_sq_dev())
+def _variance(x: str = "x", tag: str = "", width: int = 128, row: str = "a0") -> str:
+    """The two passes of the variance of row ``row`` of ``x``: a sum, its mean, then the sum of squared deviations
+    from it, named ``{tag}acc1``. The lift fuses them into one Welford fold."""
+    return listing(
+        f"""
+        for {tag}a1 in 0..{width}:
+            {tag}in0 = load {x}[{row}, {tag}a1]
+            {tag}acc0 <- add({tag}acc0, {tag}in0)
+        {tag}mean = multiply({tag}acc0, {1 / width!r})
+        for {tag}a2 in 0..{width}:
+            {tag}in1 = load {x}[{row}, {tag}a2]
+            {tag}v0 = subtract({tag}in1, {tag}mean)
+            {tag}v1 = multiply({tag}v0, {tag}v0)
+            {tag}acc1 <- add({tag}acc1, {tag}v1)
+        """
+    )
 
 
-def _graph(tile: TileOp, inputs: dict, outputs: list[Tensor]) -> tuple[Graph, object]:
+def _rows(*parts: str) -> Body:
+    """The statements ``parts`` spell under one row ``a0``."""
+    return parse_body("for a0 in 0..4:\n" + indent("\n".join(listing(part) for part in parts), "    "))
+
+
+def _lifted(body: Body, inputs: dict[str, Tensor], outputs: list[Tensor]) -> Node:
+    """The kernel ``body`` spells, lifted, on its node."""
     graph = Graph()
     for name, tensor in inputs.items():
         graph.add_node(InputOp(), [], tensor, node_id=name)
-    graph.add_node(tile, list(inputs), outputs=outputs, node_id=outputs[0].name)
+    graph.add_node(LoopOp(body=body), list(inputs), outputs=outputs, node_id=outputs[0].name)
     graph.inputs, graph.outputs = list(inputs), [tensor.name for tensor in outputs]
+    graph = Pipeline.build(["tile/lift"]).run(graph)
     node = graph.nodes[outputs[0].name]
-    node.op = tile.with_io(graph, node)
-    return graph, node
+    node.op = node.op.with_io(graph, node)
+    return node
 
 
-def _kernels(graph: Graph) -> list[TileOp]:
-    return [node.op for node in graph.nodes.values() if isinstance(node.op, TileOp)]
-
-
-def _realized(graph: Graph, node, seams, joins) -> list[TileOp]:
-    match = Match(graph=graph, root_node_id=node.id, rule=Rule(name="test", pattern=[]))
-    return _kernels(realize(match, node, seams, joins=joins))
+def _kernels(graph: Graph) -> list[Node]:
+    return [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
 
 
 def _recipes(tile: TileOp) -> list[str]:
     return sorted(fold.twist.recipe.name for fold in _twisted_folds(tile.op))
 
 
-def _two_readers() -> tuple[Graph, object]:
-    """A variance two contractions read, the first squared into an output of its own."""
-    variance, axes = _variance()
-    p = reduction("j", (variance, slab("uval", "u", "a0", "j")), "p__v = multiply(uval, acc1)", ("p",))
-    q = reduction("l", (variance, slab("vval", "v", "a0", "l")), "q__v = multiply(vval, acc1)", ("q",))
-    root = projection((projection((p,), "squared = multiply(p, p)"), q), (), ("squared", "q"))
-    tile = TileOp(
-        op=root,
-        axes=(*axes, Axis("j", 8), Axis("l", 16)),
-        place=Placement(free=(axes[0],)),
-        output_specs=(OutputSpec(*parse_body("out1[a0] = squared")), OutputSpec(*parse_body("out2[a0] = q"))),
+def _variances(seams) -> list:
+    """The seams that store a variance: the reductions that call the mean they deviate from."""
+    reduces = [seam for seam in seams if seam.target is not None and isinstance(seam.target.body.definitions[seam.target.result], Accum)]
+    return [seam for seam in reduces if seam.target.body.iter_of_type(Call)]
+
+
+def _two_readers() -> Node:
+    """A variance two reductions read, the first squared into an output of its own."""
+    body = _rows(
+        _variance(),
+        """
+        for j in 0..8:
+            uval = load u[a0, j]
+            pv = multiply(uval, acc1)
+            p <- add(p, pv)
+        for l in 0..16:
+            vval = load v[a0, l]
+            qv = multiply(vval, acc1)
+            q <- add(q, qv)
+        squared = multiply(p, p)
+        out1[a0] = squared
+        out2[a0] = q
+        """,
     )
-    inputs = {**_INPUTS, "u": Tensor("u", (4, 8), "f32"), "v": Tensor("v", (4, 16), "f32")}
-    return _graph(tile, inputs, [Tensor("out1", (4,), "f32"), Tensor("out2", (4,), "f32")])
+    inputs = {"x": Tensor("x", (4, 128), "f32"), "u": Tensor("u", (4, 8), "f32"), "v": Tensor("v", (4, 16), "f32")}
+    return _lifted(body, inputs, [Tensor("out1", (4,), "f32"), Tensor("out2", (4,), "f32")])
 
 
 @pytest.mark.parametrize("cut_variance", [False, True], ids=["inside", "cut"])
 def test_readers_of_a_variance_join(cut_variance: bool) -> None:
     """Joined, one piece computes both readers and the variance they share; with the variance cut too, it is a piece
     of its own and the joined one reads it."""
-    graph, node = _two_readers()
+    node = _two_readers()
     seams = cuttable_seams(node.op)
-    (pair,) = join_pairs(seams)
-    variance = [seam for seam in seams if seam.node.twist is not None] if cut_variance else []
-    pieces = _realized(graph, node, (*variance, *pair), (pair,))
-    assert len(pieces) == 2 + cut_variance
-    assert [recipe for piece in pieces for recipe in _recipes(piece)] == ["welford"], "the variance is computed once"
+    (pair,) = (pair for pair in join_pairs(node.op, seams) if "u" in pair[0].target.buffers)
+    assert pair[1].outputs == ("out2",), "the squared reader's reduction joins the other reader's output"
+    variance = [seam for seam in _variances(seams) if set(seam.target.buffers) == {"x"}] if cut_variance else []
+    pieces = _kernels(realize(node, (*variance, *pair), joins=(pair,)))
+    assert len(variance) == cut_variance and len(pieces) == 2 + cut_variance
+    assert [recipe for piece in pieces for recipe in _recipes(piece.op)] == ["welford"], "the variance is computed once"
 
 
 def test_a_joined_output_may_be_guarded_by_a_variance() -> None:
     """The guard's reduction joins the output's piece without being part of the seam that was cut."""
     tile = case_target_tile("fused/softmax-pair-join-sm70.json")
-    variance, _ = _variance()
-    variance = variance.rewrite(lambda name: name if name == "a0" else f"w_{name}")
-    lift, bound = tile.op.lift, len(tile.op.bindings)
-    params = (*lift.params[:bound], *variance.exposes, *lift.params[bound:])
-    guard = apply("greater", Var(variance.exposes[-1]), Literal(0.0))
-    tile = replace(
-        tile,
-        op=tile.op.replace(operands=(*tile.op.operands, variance), lift=Lambda(params, lift.body, (*lift.results, *variance.exposes))),
-        axes=(*tile.axes, Axis("w_a1", 128)),
-        output_specs=tuple(replace(spec, when=guard) if spec.write.output == "softmax_1" else spec for spec in tile.output_specs),
+    (row,) = tile.loop.body
+    guard = apply("greater", Var("w_acc1"), Literal(0.0))
+    guarded = Body(row.body).map(lambda stmt: Cond(guard, (stmt,)) if isinstance(stmt, Write) and stmt.output == "softmax_1" else stmt)
+    body = Body((Loop(row.axis, (*parse_body(_variance("w_x", "w_", row=row.axis.name)), *guarded)),))
+    node = _lifted(body, {**tile.inputs, "w_x": Tensor("w_x", (32, 128), "f32")}, list(tile.outputs.values()))
+    assert [spec.when is not None for spec in node.op.output_specs if spec.write.output == "softmax_1"] == [True]
+    pair = next(pair for pair in join_pairs(node.op, cuttable_seams(node.op)) if pair[1].outputs == ("softmax_1",))
+    assert "w_x" not in pair[0].target.buffers
+    assert any("welford" in _recipes(piece.op) for piece in _kernels(realize(node, pair, joins=(pair,))))
+
+
+@pytest.mark.parametrize(("width", "welford"), [(64, True), (128, False)], ids=["narrower", "same-width"])
+def test_sibling_variances_are_one_piece(width: int, welford: bool) -> None:
+    """Two variances cut together read no workspace, so their producers are fused into one kernel, which stores both
+    workspaces. Variances of different widths are Welford folds in it again. Two of the same width share their loops
+    once spliced, and that fused pair is not recognized as Welford folds: the kernel computes them in two passes."""
+    body = _rows(
+        _variance(),
+        _variance("y", "w_", width),
+        """
+        for j in 0..8:
+            uval = load u[a0, j]
+            scaled = multiply(uval, acc1)
+            shifted = add(scaled, w_acc1)
+            out[a0, j] = shifted
+        """,
     )
-    inputs = {**tile.inputs, "w_x": Tensor("w_x", (32, 128), "f32")}
-    graph, node = _graph(tile, inputs, list(tile.outputs.values()))
-    pair = next(pair for pair in join_pairs(cuttable_seams(node.op)) if any(spec.write.output == "softmax_1" for spec in pair[1].owned[1]))
-    assert any("welford" in _recipes(piece) for piece in _realized(graph, node, pair, (pair,)))
+    inputs = {"x": Tensor("x", (4, 128), "f32"), "y": Tensor("y", (4, width), "f32"), "u": Tensor("u", (4, 8), "f32")}
+    node = _lifted(body, inputs, [Tensor("out", (4, 8), "f32")])
+    variances = _variances(cuttable_seams(node.op))
+    assert len(variances) == 2
+    fragment = realize(node, tuple(variances))
+    (producer,) = (piece for piece in _kernels(fragment) if len(piece.outputs) == 2)
+    assert len(_kernels(fragment)) == 2, "the producer of both workspaces, and the kernel that reads them"
+    if welford:
+        assert _recipes(producer.op) == ["welford", "welford"]
 
-
-def test_sibling_variances_are_one_piece() -> None:
-    variance, axes = _variance()
-    graph = Graph()
-    for name, tensor in _INPUTS.items():
-        graph.add_node(InputOp(), [], tensor, node_id=name)
-    for name in ("a", "b"):
-        stores = (OutputSpec(*parse_body(f"{name}[a0] = acc1")),)
-        piece = TileOp(op=variance, axes=axes, place=Placement(free=(axes[0],)), output_specs=stores)
-        graph.add_node(piece, list(_INPUTS), Tensor(name, (4,), "f32"), node_id=name)
-    graph.inputs, graph.outputs = list(_INPUTS), ["a", "b"]
-    node = graph.nodes["a"]
-    _fuse_sibling_producers(graph, {"a": "PLACE@a", "b": "PLACE@b"}, node.op.with_io(graph, node))
-    (piece,) = _kernels(graph)
-    assert _recipes(piece) == ["welford"]
+    tile = producer.op.with_io(fragment, producer)
+    rng = np.random.default_rng(0)
+    data = {name: rng.standard_normal(tuple(dim.as_static() for dim in inputs[name].shape)).astype(np.float32) for name in tile.inputs}
+    got = LoopOp(body=tile.loop_body, inputs=tile.inputs, outputs=tile.outputs).forward(*data.values())
+    want = [((rows - rows.mean(axis=1, keepdims=True)) ** 2).sum(axis=1) for rows in data.values()]
+    for stored, deviations in zip(sorted(got, key=np.sum), sorted(want, key=np.sum), strict=True):
+        np.testing.assert_allclose(stored.reshape(4), deviations, rtol=1e-4)

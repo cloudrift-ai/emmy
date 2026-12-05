@@ -77,7 +77,7 @@ _EXAMPLES = [
         (Var("i"),),
     ),
 ]
-# A call's definition is compared by object, and fusion expands the call before a body is stored or sent anywhere.
+# A call's definition is compared by object: a stored body names the canonical one, which its normal form makes.
 _STORED = [example for example in _EXAMPLES if not isinstance(example, Call)]
 
 

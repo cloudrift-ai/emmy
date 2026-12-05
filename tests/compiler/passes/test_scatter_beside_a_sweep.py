@@ -65,11 +65,13 @@ def test_the_native_router_keeps_both_scatter_stores_at_a_chunks_rows():
 
 def test_the_native_rotary_cache_store_spreads_over_the_rows_and_heads_it_writes():
     """Native generation's rotary program stores a chunk's keys and values into the cache at its rows' positions,
-    beside the rotated queries over another sweep, so the fused kernel binds no grid. The store's row is computed once
-    per row, above the cell it stores, and rides with the keys' and values' region: each output then owns a kernel of
-    its own, and every kernel spreads over more blocks than one, where the store used to sweep the whole chunk in
-    one."""
+    beside the rotated queries over another sweep, so the fused kernel binds no grid. The row's position is a
+    subroutine every store calls, which keeps the three outputs in one region; the cut stores it in a workspace, and
+    each output then owns a kernel of its own that reads it. Every one of those spreads over more blocks than one,
+    where the store used to sweep the whole chunk in one; the positions, one cell a row, fit one block. The cut is
+    pinned: with no evidence the placement prior decides whether to take it."""
     from emmy.compiler.ir.cuda.ir import CudaOp
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
     from emmy.serving.native.prepare import rope_module
 
     rows, heads, kv, head_dim, rotary, context = 16, 8, 4, 128, 64, 256
@@ -84,8 +86,14 @@ def test_the_native_rotary_cache_store_spreads_over_the_rows_and_heads_it_writes
         cache.clone(),
     )
     graph = trace_module(rope_module(heads, kv, head_dim, rotary, rows, cache.dtype), examples)
-    lowered = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.from_target((12, 0)), db=None)
-    launches = {tuple(t.name for t in node.outputs): node.op.grid[0][0] for node in lowered.nodes.values() if isinstance(node.op, CudaOp)}
+    with pinned_knobs({"PLACE": "cut"}):
+        lowered = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.from_target((12, 0)), db=None)
+    kernels = {tuple(t.name for t in node.outputs): node for node in lowered.nodes.values() if isinstance(node.op, CudaOp)}
+    outputs = {("view_1",), ("scatter",), ("scatter_1",)}
 
-    assert set(launches) == {("view_1",), ("scatter", "scatter_1")}
+    ((positions,),) = set(kernels) - outputs
+    assert set(kernels) == outputs | {(positions,)}
+    assert set(kernels[(positions,)].inputs) == {"position", "arange"} and kernels[(positions,)].output.shape == (rows,)
+    assert all(positions in kernels[names].inputs for names in outputs)
+    launches = {names: kernels[names].op.grid[0][0] for names in outputs}
     assert all(blocks > 1 for blocks in launches.values()), launches

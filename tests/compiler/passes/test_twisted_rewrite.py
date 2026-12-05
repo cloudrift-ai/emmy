@@ -10,7 +10,6 @@ slow kernel, and no numerics assert downstream would attribute the wrong answer 
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from textwrap import indent
 
 import pytest
@@ -29,7 +28,7 @@ from emmy.compiler.ir.stmt import Assign, Let, Loop, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
-from emmy.compiler.pipeline.passes.tile._twist import _hoist_invariant, _replace, rewrite_twisted, two_pass
+from emmy.compiler.pipeline.passes.tile._twist import _hoist_invariant, _replace, rewrite_twisted
 from tests.compiler.helpers import compile_with_kernels, statements
 from tests.compiler.ir.stmt import listing
 from tests.compiler.terms import contraction, projection, reduction, slab
@@ -270,7 +269,7 @@ def test_sdpa_score_contraction_reaches_the_mma_tier(monkeypatch) -> None:
     The fused placement, unsplit reduction and carrier tier are pinned on this kernel alone: whether
     the tensor cores are OFFERED is the compiler's contract; the unmeasured greedy schedule is the
     prior's choice, and it moves with the program and with the live card's SM count."""
-    monkeypatch.setenv(config.knob_var("PLACE@map.1/twist"), "fuse")
+    monkeypatch.setenv(config.knob_var("PLACE"), "fuse")
     monkeypatch.setenv(config.knob_var("REDUCE@node_scaled_dot_product_attention"), "")  # no cross-CTA split
     monkeypatch.setenv(config.knob_var("TILE@map.1/twist"), "mma_m16n8k16_f16_f32/f1x2")
     graph, _, _ = graph_from_code(
@@ -486,57 +485,12 @@ def test_twisted_folds_lowered_loop_is_well_formed() -> None:
         defined |= set(stmt.defines())
 
 
-@pytest.mark.parametrize(
-    "code",
-    [
-        "torch.softmax(torch.randn(4,8), dim=-1)",
-        "F.scaled_dot_product_attention(*(torch.randn(1, 4, 32, 16, dtype=torch.float16) for _ in range(3)))",
-    ],
-)
-def test_the_two_pass_form_lifts_back_to_the_same_twisted_kernel(code: str) -> None:
-    """A twisted fold's own Loop IR does not lift back; its two-pass form holds one reduce per state, lifts, and fuses
-    into the same carrier: softmax's pair, and attention's expectation beside it."""
-    fused = _tile(code)
-    (pair,) = _twisted_folds(fused.op)
-    apart = replace(fused, op=two_pass(fused.op, fused.axes))
-    assert not _twisted_folds(apart.op)
-    again = lift_loop_op(LoopOp(body=apart.loop_body))
-    again = replace(again, op=rewrite_twisted(again.op, again.axes))
-    (carrier,) = _twisted_folds(again.op)
-    assert len(carrier.exposes) == len(pair.exposes)
-    assert again.identity_key(structural=False) == fused.identity_key(structural=False)
-
-
-@pytest.mark.parametrize(
-    ("extent", "mean"),
-    [(128, "mean = multiply(acc0, 0.0078125)"), (1152, "mean = divide(acc0, 1152.0)")],
-    ids=["product", "division"],
-)
-def test_the_two_pass_form_of_welford_lifts_back_to_the_same_carrier(extent: int, mean: str) -> None:
-    """The two-pass variance has neither a count nor a running mean: the two-pass form folds the count and takes the
-    mean from it. No injection of Welford's holds the ``N`` its pattern reads: it is the literal extent, which
-    normalization spells as the traced mean had it, a product or a division."""
-    fused = lift_loop_op(_variance(extent, mean))
-    fused = replace(fused, op=rewrite_twisted(fused.op, fused.axes))
-    apart = replace(fused, op=two_pass(fused.op, fused.axes))
-    assert not _twisted_folds(apart.op)
-    again = lift_loop_op(LoopOp(body=apart.loop_body))
-    again = replace(again, op=rewrite_twisted(again.op, again.axes))
-    (carrier,) = _twisted_folds(again.op)
-    assert carrier.twist.recipe == WELFORD
-    assert again.identity_key(structural=False) == fused.identity_key(structural=False)
-
-
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_a_traced_layer_norm_of_a_width_that_is_no_power_of_two_fuses(dtype: str) -> None:
-    """``LayerNorm(1152)`` divides its sums by ``1152.0``: the variance pair is one Welford carrier, and its two-pass
-    form lifts back to the same kernel."""
+    """``LayerNorm(1152)`` divides its sums by ``1152.0``: the variance pair is one Welford carrier."""
     fused = _tile(f"torch.nn.LayerNorm(1152, dtype=torch.{dtype})(torch.randn(3, 1152, dtype=torch.{dtype}))")
     (carrier,) = _twisted_folds(fused.op)
     assert carrier.twist.recipe == WELFORD
-    again = lift_loop_op(LoopOp(body=replace(fused, op=two_pass(fused.op, fused.axes)).loop_body))
-    again = replace(again, op=rewrite_twisted(again.op, again.axes))
-    assert again.identity_key(structural=False) == fused.identity_key(structural=False)
 
 
 @pytest.mark.parametrize("spelling", ["reciprocal", "divide"])

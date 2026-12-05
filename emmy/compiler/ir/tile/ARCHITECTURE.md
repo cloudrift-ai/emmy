@@ -186,9 +186,9 @@ carriers that declare the same accumulator twice. Operands that no retained resu
 as well.
 
 An identity projection dissolves into its operand, or flattens its operand list into a consuming projection. A
-pass-through can make two occurrences of the same computation compare unequal, and the placement fork's value
-clustering (`tile/_cut.py`) relies on alpha-equivalent cones converging to one canonical shape. Independent
-states over different free coordinates separate; statistics sharing the same coordinates remain together.
+pass-through can make two occurrences of the same computation compare unequal, and the object sharing below relies
+on alpha-equivalent cones converging to one canonical shape. Independent states over different free coordinates
+separate; statistics sharing the same coordinates remain together.
 
 Normalization ends by restoring OBJECT SHARING: same-value cones — alpha-equal with identical captures and exposed
 result names, so a copy differing only in internal binder spelling still qualifies — collapse onto one Fold object
@@ -235,13 +235,12 @@ one drops an elided matrix row and with it the fragment tier.
 That rule is `promoted_sweep`, and it has four readers. Construction applies it. The placement fork asks it of a
 CANDIDATE piece: where a kernel's stores ride axes with no axis in common, nothing promotes and the whole kernel keeps
 its one-axis grid, yet each store taken alone may promote its own — the NVFP4 encode, whose packed codes ride the
-feature axis and whose block scales ride one sixteenth of it. That is the question the output-owning cut is offered on
-(`tile/_cut.py`). The full-projection cut reads the refusal from the other side: a reduce this rule will
+feature axis and whose block scales ride one sixteenth of it. That is what cutting an output region gains
+(`tile/_subroutine.py`). The full-projection cut reads the refusal from the other side: a reduce this rule will
 not bind past is one that cut hands its own kernel, after which the piece reads a single stored value and its sweep
-binds. And a cut's PRODUCER piece is minted through it — its workspace axes are the store's sweep and an empty
-placement, so the rule decides the piece's grid rather than the cut handing it one free axis per workspace dimension,
-which used to bind the sweep a row statistic is invariant in and re-fold that statistic once per output cell. Stating
-the rule once keeps all four answers one rule rather than copies of it.
+binds. And a cut's PRODUCER piece is lifted from its own body like any kernel, so the rule decides its grid: a free
+axis per workspace dimension would bind the sweep a row statistic is invariant in and re-fold that statistic once per
+output cell. Stating the rule once keeps all four answers one rule rather than copies of it.
 
 Root ownership is asked twice, in two shapes, and the answers differ. `refused_roots` names the contraction roots the
 binder will not bind together, and the schedule projection refuses a prefix that schedules a second of them (an
@@ -485,10 +484,11 @@ choice. Construction rejects missing, extra, mismatched, or partly attached fact
   positions; it does not mint alternate nodes or edge identities. The derivations memoize on the Fold ROOT, so every
   `TileOp` over one term shares them; the `TileOp` properties are accessors, not a second cache.
 - `path.sites` is a reading of that same walk, adding only what the codec needs: the ROUTE that reaches each site,
-  `(kind departed, operand taken)` per hop. A placement key spells that route — `PLACE@map.1/twist.1/inner.2/map`,
+  `(kind departed, operand taken)` per hop. A scoped schedule key spells that route — `TILE@map.1/twist.1/inner`,
   each departure as `kind.index`, the arrival's kind last — so it is unique by construction, with no ordinal, no
   shortest-unique search and no axis name; a stale key fails at the first segment whose kind is not what stands
-  there. The codec owns spelling, resolution and ambiguity — not traversal.
+  there. The codec owns spelling, resolution and ambiguity — not traversal. A placement key names no route: a seam
+  is a subroutine of the kernel's outlined body, spelled by its content (`PLACE@s_<12 hex>`).
 - `KernelSchedule`, `ProjectionSchedule` / `ReductionSchedule`, and `EdgeSchedule` contain choices only. They do not
   cache paths, classifications, shapes, placed geometry, resolved shared-memory sizes, or codec spellings.
 - `ClassicScheduleContext` derives local support after selecting a node and its incident edges. `extend` composes it
@@ -502,26 +502,25 @@ choice. Construction rejects missing, extra, mismatched, or partly attached fact
   are the kernel binder's own facts read at the offer — worker inventory, physical-axis geometry, fragment seams, and
   root ownership (a projection whose outputs do not partition by root carries at most one scheduled root) — so a
   row the binder would refuse is never enumerated.
-- `ClassicScheduleCodec` is the sole wire boundary. Kernel keys are bare `WORK` / `RASTER`. A node family is bare
-  when it has one applicable site and carries the site's route (`TILE@map.1/twist.1/inner`, the same grammar as
-  `PLACE`) only when ambiguous. `STAGE` is one value per consumer node, and one more at the state's route
-  (`map.1/scan`) for
-  the storage of a carried state, and follows the same rule; register storage spells its geometry as the `TILE` of
-  that route. Decode requires the full key set and rejects aliases, missing direct values, unknown keys,
-  and semantically refused schedules.
+- `ClassicScheduleCodec` is the sole wire boundary. Kernel keys are bare `WORK` / `RASTER`. A node family is bare when
+  it has one applicable site and carries the site's route (`TILE@map.1/twist.1/inner`) only when ambiguous. `STAGE` is
+  one value per consumer node, and one more at the state's route (`map.1/scan`) for the storage of a carried state, and
+  follows the same rule; register storage spells its geometry as the `TILE` of that route. Decode requires the full key
+  set and rejects aliases, missing direct values, unknown keys, and semantically refused schedules.
 
 Structural choices are deliberately outside this algebra. A cut or split changes the kernel set first; every fresh
 kernel then constructs a fresh problem and fresh sites. Search ranks encoded accepted leaves and materialization
 consumes the typed schedule, so neither layer defines schedule membership.
 
 The single `tile/cut/030_cut` pass reaches a fixpoint over kernel-set alternatives before scheduling: placement,
-transposed-constant layout, then cross-CTA reduction splitting. `PLACE` uses the same tree-path codec to address a
-stored non-root Fold edge. The fused sibling preserves the maximal Fold tree; each semantically closed cut sibling
-writes the child Fold's complete state tuple to workspaces and replaces every canonically shared occurrence with
-ordinary `Load` edges. Both producer and consumer are fresh unmapped `TileOp`s. Unpinned cuts re-enter placement
-before scheduling; any pinned cut carries the consumed placement decision on both pieces and proceeds to reduction
-splitting. Synthesized evaluation nodes are not cut sites, and the rule neither recognizes operation families nor
-filters legal cuts by profitability.
+transposed-constant layout, then cross-CTA reduction splitting. `PLACE` names a subroutine of the kernel's outlined
+body — the body the cut computes from the stored kernel, which holds no call, with every seam a call — or one of its
+output regions. The fused sibling keeps the kernel whole; a cut sibling rewrites the outlined body before the lift:
+one piece computes the subroutine and writes it to a workspace over its parameters, and every call of it becomes an
+ordinary `Load`. Producer and consumer are fresh unmapped `TileOp`s, each lifted from its own body. Unpinned cuts
+re-enter placement before scheduling; any pinned cut carries the consumed placement decision on both pieces and
+proceeds to reduction splitting. The rule neither recognizes operation families nor filters legal cuts by
+profitability.
 
 `LAYOUT@weight` offers the folded transpose and the constant's source storage when every read of that weight has two
 indices. The source arm replaces the constant input and reverses those load indices, then forms a fresh kernel; a

@@ -16,10 +16,10 @@ from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Fold, Lambda
 from emmy.compiler.ir.stmt import Assign, Body, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp, normalize_fold_tree
-from emmy.compiler.ir.tile.path import family_sites, sites
+from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline import Pipeline
-from emmy.compiler.pipeline.passes.tile._cut import cuttable_seams
 from emmy.compiler.pipeline.passes.tile._fromloop import fold_from_loop
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
 from tests.compiler.helpers import case_target_tile
 from tests.compiler.terms import contraction, projection, reduction, slab
 
@@ -419,8 +419,9 @@ def test_promoted_attention_output_sweep_closes_the_a100_b_seam_idempotently() -
     assert tuple(axis.extent for axis in tile.place.free) == (Dim(4), Dim(4), Dim(16))
     assert all(spec.sweep == () for spec in tile.output_specs)
     assert reconstructed.op is tile.op
-    # The authored seam — the score's K cone — is offered on the promoted tree.
-    assert "PLACE@map.1/twist.1/inner.2/map" in {seam.spelling for seam in cuttable_seams(tile)}
+    # The authored seam — the normalized K the score reads, per KV head, key and value-width element — is offered.
+    stored_over = [tuple(axis.extent for axis in seam.target.axes) for seam in cuttable_seams(tile) if seam.target is not None]
+    assert (Dim(2), Dim(4), Dim(16)) in stored_over
 
 
 # ---- closure at formation ---------------------------------------------------------------------- #
@@ -470,9 +471,9 @@ def test_key_swept_statistic_closes_the_computed_b_operand() -> None:
     assert {tile.axis_of(name).extent for name in b.free_axes} <= {Dim(4), Dim(8), Dim(16)}, b.free_axes  # m, t, d
     assert any(site.node.axis is not None for site in sites(b))
     assert TileOp(op=tile.op, place=tile.place, axes=tile.axes, output_specs=tile.output_specs).op is tile.op
-    # A synthetic TileOp carries no graph output tensors, so the workspace dtype rule cannot
-    # resolve a cuttable seam here; the reduced-target test below asserts the offered seam.
-    assert id(b) in {id(site.node) for site in family_sites("PLACE", sites(tile.op))}
+    # The cut offers that operand as a seam: the normalized key, stored per key and element.
+    (normalized,) = (seam.target for seam in cuttable_seams(tile) if len(seam.target.axes) == 2 and set(seam.target.buffers) == {"k"})
+    assert [axis.extent for axis in normalized.axes] == [Dim(8), Dim(16)]
 
 
 def test_key_swept_statistic_stays_when_a_sibling_reads_it() -> None:

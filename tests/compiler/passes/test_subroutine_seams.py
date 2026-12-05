@@ -1,0 +1,169 @@
+"""A cut is a rewrite of a kernel's outlined body: the body computed from the stored kernel with every seam a call.
+The subroutine is the seam, its piece stores the value over the subroutine's parameters, and every call of it reads
+that store. The stored kernel itself holds no call."""
+
+from dataclasses import replace
+
+import numpy as np
+
+from emmy.compiler.ir.loop import LoopOp, splice_loops
+from emmy.compiler.ir.loop.assembly import definitions, expand_calls
+from emmy.compiler.ir.stmt import Body, Call, normalize_body, parse_body
+from emmy.compiler.ir.tile import TileOp
+from emmy.compiler.pipeline.passes.tile._row import lift_kernel
+from emmy.compiler.pipeline.passes.tile._subroutine import cut_subroutines, cuttable_seams, outlined
+
+_PRODUCT = """
+for i in 0..4:
+    for j in 0..6:
+        for k in 0..5:
+            xv = load x[i, k]
+            wv = load w[j, k]
+            p = multiply(xv, wv)
+            s <- add(s, p) over k
+        h[i, j] = s
+"""
+
+# A row statistic of the product, and the product over it: the product is read by the output and by the statistic.
+_NORM = """
+for i in 0..4:
+    for j in 0..6:
+        hv = load h[i, j]
+        sq = multiply(hv, hv)
+        m <- add(m, sq) over j
+    for c in 0..6:
+        hc = load h[i, c]
+        o = divide(hc, m)
+        y[i, c] = o
+"""
+
+
+def _kernel() -> LoopOp:
+    loops = {"h": LoopOp(body=parse_body(_PRODUCT)), "y": LoopOp(body=parse_body(_NORM))}
+    return splice_loops(loops, {("y", "h"): ("h", "h")}, roots=(("y", "y"),))
+
+
+def _tile(kernel: LoopOp) -> TileOp:
+    return replace(lift_kernel(kernel), loop=kernel)
+
+
+def _outlined() -> Body:
+    return outlined(_tile(_kernel()))
+
+
+def _run(body: Body, arrays: dict[str, np.ndarray]) -> np.ndarray:
+    op = LoopOp(body=expand_calls(body))
+    return op.forward(*(arrays[name] for name in op.inputs))
+
+
+def _inputs() -> dict[str, np.ndarray]:
+    rng = np.random.default_rng(0)
+    return {"x": rng.standard_normal((4, 5)).astype(np.float32), "w": rng.standard_normal((6, 5)).astype(np.float32)}
+
+
+def test_a_kernel_holds_no_call():
+    """Fusion expands every call before the kernel leaves it, and a body with calls forms the kernel with each call
+    expanded: the outlined body is the kernel it was computed from."""
+    kernel = _kernel()
+    assert not definitions(kernel.body) and set(kernel.inputs) == {"x", "w"}
+    assert LoopOp(body=_outlined()).body.structural_key() == kernel.body.structural_key()
+
+
+def test_the_outlined_body_calls_every_seam_named_by_its_content():
+    """The outlined body calls the product, which its output and its row statistic both read, the statistic, which
+    every element of a row reads, and the value the kernel stores. A subroutine is named by its content, with the
+    parameters a call binds."""
+    product, statistic, output = definitions(_outlined())
+    assert product.name.startswith("s_") and [axis.name for axis in product.axes] == ["p0", "p1"]
+    assert statistic.name.startswith("s_") and [axis.name for axis in statistic.axes] == ["p0"]
+    assert [axis.name for axis in output.axes] == ["p0", "p1"]
+
+
+def test_one_subroutine_is_one_key_for_every_call():
+    """The output and the statistic call the same product, whichever Python object each call hands out. The value
+    the kernel stores is a subroutine like the ones it reads."""
+    body = _outlined()
+    product, statistic, output = definitions(body)
+    called = [call.target for stmts in (body, output.body, statistic.body) for call in stmts.iter_of_type(Call)]
+    assert called.count(product) == 2 and set(called) == {product, statistic, output}
+
+
+def test_a_seam_is_a_subroutine_a_stored_value_saves_work_for():
+    """The product is read by the statistic and by the output, and the statistic by every element of its row. The
+    output's value is only stored: a cut of it would store it and copy it."""
+    product, statistic, _ = definitions(_outlined())
+    assert [seam.target for seam in cuttable_seams(_tile(_kernel()))] == [product, statistic]
+
+
+def test_the_outlined_body_reads_back_as_itself():
+    """The text of an outlined body is its body with its subroutines ahead of it: read back and normalized, it is the
+    same body, and its calls name the same subroutines."""
+    body = _outlined()
+    again = normalize_body(parse_body(str(body)))
+    assert again == body and set(definitions(again)) == set(definitions(body))
+
+
+_SUM = """
+for i in 0..4:
+    for j in 0..6:
+        xv = load x[i, j]
+        wv = load w[i, j]
+        s = add(xv, wv)
+        h[i, j] = s
+"""
+
+_SQUARE = """
+for i in 0..4:
+    for j in 0..6:
+        hv = load h[i, j]
+        o = multiply(hv, hv)
+        y[i, j] = o
+"""
+
+
+def test_a_value_the_kernel_stores_and_reads_is_one_seam():
+    """The kernel stores the sum and reads it: it computes the sum once, and its store and its reader call one
+    subroutine, the kernel's one seam."""
+    loops = {"h": LoopOp(body=parse_body(_SUM)), "y": LoopOp(body=parse_body(_SQUARE))}
+    kernel = splice_loops(loops, {("y", "h"): ("h", "h")}, roots=(("h", "h"), ("y", "y")))
+    assert str(kernel.body).count(" + ") == 1
+    total, _ = definitions(outlined(_tile(kernel)))
+    assert [seam.target for seam in cuttable_seams(_tile(kernel))] == [total]
+
+
+def test_a_cut_stores_the_subroutine_and_every_call_reads_the_store():
+    body = _outlined()
+    product, *_ = definitions(body)
+    pieces, rest = cut_subroutines(body, {product: "ws"})
+    piece = LoopOp(body=expand_calls(pieces["ws"]))
+    reader = LoopOp(body=expand_calls(rest))
+    assert set(piece.inputs) == {"x", "w"} and set(piece.outputs) == {"ws"}
+    # The statistic and the output both read the store: no product is left in the reader.
+    assert set(reader.inputs) == {"ws"}
+    arrays = _inputs()
+    want = _run(body, arrays)
+    arrays["ws"] = _run(pieces["ws"], arrays).reshape(4, 6)
+    np.testing.assert_allclose(_run(rest, arrays), want, rtol=1e-6, atol=1e-6)
+
+
+def test_cuts_compose_and_a_piece_reads_another_pieces_store():
+    body = _outlined()
+    product, statistic, _ = definitions(body)
+    pieces, rest = cut_subroutines(body, {product: "ws_h", statistic: "ws_m"})
+    assert set(LoopOp(body=expand_calls(pieces["ws_m"])).inputs) == {"ws_h"}
+    assert set(LoopOp(body=expand_calls(rest)).inputs) == {"ws_h", "ws_m"}
+    arrays = _inputs()
+    want = _run(body, arrays)
+    arrays["ws_h"] = _run(pieces["ws_h"], arrays).reshape(4, 6)
+    arrays["ws_m"] = _run(pieces["ws_m"], arrays).reshape(4)
+    np.testing.assert_allclose(_run(rest, arrays), want, rtol=1e-6, atol=1e-6)
+
+
+def test_the_outlined_body_expands_to_the_stored_kernel():
+    """Nothing cut is the kernel itself: the outlined body with every call expanded is the stored body, and computes
+    what it computes."""
+    kernel, body, arrays = _kernel(), _outlined(), _inputs()
+    pieces, rest = cut_subroutines(body, {})
+    assert not pieces
+    assert LoopOp(body=expand_calls(rest)).body.structural_key() == kernel.body.structural_key()
+    np.testing.assert_allclose(kernel.forward(*(arrays[name] for name in kernel.inputs)), _run(body, arrays), rtol=1e-6)

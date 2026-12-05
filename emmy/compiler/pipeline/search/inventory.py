@@ -17,8 +17,7 @@ class KernelInventory(PipelineStrategy):
     notifies — the event protocol is how a search shape hears about splices.
 
     Each kernel-set decision is reported once per run, to ``on_routing(parent, arm, pieces,
-    ids)``: the tile kernel the fork was offered on, the arm's knobs with one key per seam cut (the
-    fork's other spellings of a seam resolved through the event's ``aliases``), the pieces as they
+    ids)``: the tile kernel the fork was offered on, the arm's knobs with one key per seam cut, the pieces as they
     stand in the graph after the splice — a piece's buffers are bound only then, and its identity
     reads them — and the graph ids the splice consumed and minted, ``(root id, minted ids)``,
     which is how a recorded pick attributes its per-kernel launches to the decision that produced
@@ -36,11 +35,7 @@ class KernelInventory(PipelineStrategy):
         self._open = None
 
     def on_splice(self, e: SpliceEvent) -> None:
-        self._open = (
-            (e.root_op, {e.aliases.get(k, k): v for k, v in e.knobs.items()}, e.match.root_node_id)
-            if isinstance(e.root_op, TileOp) and e.knobs
-            else None
-        )
+        self._open = (e.root_op, dict(e.knobs), e.match.root_node_id) if isinstance(e.root_op, TileOp) and e.knobs else None
 
     def on_spliced(self, e: SplicedEvent) -> None:
         if self._open is None:

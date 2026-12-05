@@ -441,7 +441,7 @@ def selected_decisions(args, selection: GoldenSelection | None) -> dict:
 
 def _route_pins(document, ref: int, preferred=()) -> dict[str, str]:
     """The recorded decisions that mint the kernel ``ref`` points at, each as a pin on the kernel it was taken on: a
-    cut as ``PLACE@<parent>/<site>`` (``PLACE@<parent>`` for a seam spelled bare), a split as ``REDUCE@<parent>``. A
+    cut as ``PLACE@<parent>/<seam>`` (a bare ``PLACE`` as ``PLACE@<parent>``), a split as ``REDUCE@<parent>``. A
     parent's name is computed from its stored body, the body a fresh lowering gives it, so each pin names the kernel
     the compile meets. A kernel two recorded routes mint takes its path through the ``preferred`` routes first."""
     route = {}

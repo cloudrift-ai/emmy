@@ -130,13 +130,9 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
 
 /// The normal form, computed afresh.
 pub fn normalize_uncached(body: &Body) -> Result<Body> {
-    // The normal form holds every operation: a call is storage sharing inside fusion, which expands it.
-    if !body.of_types(&[StatementType::Call]).is_empty() {
-        return Err(Error::Value(
-            "a body that holds a subroutine call has no normal form; fusion expands its calls"
-                .into(),
-        ));
-    }
+    // A call is one value of the body, and what it calls is canonical before the body is ordered: the order and the
+    // digests read a subroutine by its name, which is its content.
+    let body = &canonical_calls(body)?;
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
     let mut stmts = rename_ssa_sequential(&topological_sort(body)?);
@@ -265,6 +261,7 @@ pub mod seeds;
 pub mod selects;
 pub mod siblings;
 pub mod simplify;
+pub mod subroutines;
 pub mod ties;
 
 pub use axes::*;
@@ -279,6 +276,8 @@ pub use seeds::*;
 pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;
+pub(crate) use subroutines::canonical_calls;
+pub use subroutines::canonical_subroutine;
 
 #[cfg(test)]
 mod tests {
@@ -289,24 +288,63 @@ mod tests {
     use crate::text::{body_text, parse_body};
 
     #[test]
-    fn a_body_that_holds_a_call_has_no_normal_form() {
-        let given = parse_body(
-            "sub project(row in 0..3, col in 0..8) -> sum:
+    fn a_normal_form_holds_its_calls_and_names_each_subroutine_by_content() {
+        let text = |name: &str, row: &str| {
+            format!(
+                "sub {name}({row} in 0..3, col in 0..8) -> sum:
   for k in 0..16:
-    xv = load x[row, k]
+    xv = load x[{row}, k]
     wv = load weight[col, k]
     product = multiply(xv, wv)
     sum <- add(sum, product) over k
 for k in 0..3:
   for c in 0..8:
-    left = call project[x, weight](k, c)
-    right = call project[x, weight](k, (c + 4) % 8)
+    left = call {name}[x, weight](k, c)
+    right = call {name}[x, weight](k, (c + 4) % 8)
     value = add(left, right)
-    out[k, c] = value",
-        )
-        .unwrap();
-        let error = normalize_body(&given).unwrap_err().to_string();
-        assert!(error.contains("no normal form"), "{error}");
+    out[k, c] = value"
+            )
+        };
+        let normal = normalize_body(&parse_body(&text("project", "row")).unwrap()).unwrap();
+        let spelled = body_text(&normal).unwrap();
+        assert!(spelled.starts_with("sub s_"), "{spelled}");
+        assert!(spelled.contains("(p0 in 0..3, p1 in 0..8)"), "{spelled}");
+        // The spelling of the subroutine and of its parameters decides nothing, and the form reads back as itself.
+        let other = normalize_body(&parse_body(&text("dot", "r")).unwrap()).unwrap();
+        assert_eq!(spelled, body_text(&other).unwrap());
+        let again = normalize_body(&parse_body(&spelled).unwrap()).unwrap();
+        assert_eq!(spelled, body_text(&again).unwrap());
+        // One object per content: the calls of two bodies agree by object.
+        assert_eq!(normal, other);
+        assert_eq!(normal, again);
+    }
+
+    #[test]
+    fn stores_of_different_rank_order_the_free_loops_they_agree_on() {
+        // Both stores carry `i` ahead of `j`, at different depths from the right: the loop over `i` is outermost
+        // however the body was spelled, and whatever it computes.
+        let spelled = |outer: &str, inner: &str, extents: (i64, i64)| {
+            format!(
+                "for {outer} in 0..{}:
+  for {inner} in 0..{}:
+    x = load a[i, j]
+    y = exp(x)
+    row[i, j] = y
+    for k in 0..3:
+      z = load b[i, j, k]
+      cube[i, j, k] = z",
+                extents.0, extents.1
+            )
+        };
+        let rows_first = normalize_body(&parse_body(&spelled("i", "j", (4, 32))).unwrap()).unwrap();
+        let columns_first =
+            normalize_body(&parse_body(&spelled("j", "i", (32, 4))).unwrap()).unwrap();
+        let text = body_text(&rows_first).unwrap();
+        assert!(
+            text.starts_with("for a0 in 0..4:\n  for a1 in 0..32:"),
+            "{text}"
+        );
+        assert_eq!(text, body_text(&columns_first).unwrap());
     }
 
     #[test]

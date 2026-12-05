@@ -964,10 +964,10 @@ def test_the_packed_drain_addresses_its_own_split_k_slice(tmp_path, stage):
 # ===================================================================
 
 # Two projections of different widths over one computed activation fuse into one kernel whose grid
-# is the token axis alone. The placement cut gives each projection its own kernel, a single-product
+# is the token axis alone. The two outputs share nothing computed outside a reduction, so each is an
+# output region, and the placement cut of one gives each projection its own kernel, a single-product
 # contraction of ``x + 1`` against one packed weight.
 _CUT_WIDTHS = {"b": 192, "c": 64}
-_CUT_PINS = {"PLACE@map.1/inner": "cut", "REDUCE": ""}
 
 
 def _nvfp4_cut_siblings_graph(tmp_path, *, m, k):
@@ -1019,6 +1019,20 @@ def _nvfp4_cut_siblings_graph(tmp_path, *, m, k):
     return g, weights
 
 
+def _cut_pins(g, place: str = "cut") -> dict[str, str]:
+    """The pins that decide the sibling kernel's placement: ``place`` on the output region that takes the first
+    projection, the seam whose cut leaves each projection in its own kernel."""
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
+
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(g.copy(), ctx=Context.from_target((12, 0)), db=None)
+    (root,) = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    (region,) = [seam for seam in cuttable_seams(root.op.with_io(lifted, root)) if seam.outputs == ("y_b",)]
+    return {region.spelling: place, "REDUCE": ""}
+
+
 def _reads(term: Fold) -> set[str]:
     """Every buffer ``term`` reads, through its operands and its own lift."""
     slab = term.as_slab()
@@ -1039,7 +1053,7 @@ def test_packed_cut_pieces_orient_the_activation_as_a(tmp_path):
 
     g, _ = _nvfp4_cut_siblings_graph(tmp_path, m=48, k=256)
     # The compute fill is offered in either orientation, so the pin leaves the orientation free.
-    with pinned_knobs({**_CUT_PINS, "TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": "d1/smem"}):
+    with pinned_knobs({**_cut_pins(g), "TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": "d1/smem"}):
         lowered = Pipeline.build(TILE_PASSES).run(g, ctx=Context.from_target((12, 0)))
     pieces = [node.op for node in lowered.nodes.values() if isinstance(node.op, TileOp)]
     assert len(pieces) == 2, "the cut must give each projection its own kernel"
@@ -1062,7 +1076,7 @@ def test_packed_cut_pieces_stage_the_packed_weight_bytes(tmp_path, stage):
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     g, _ = _nvfp4_cut_siblings_graph(tmp_path, m=48, k=256)
-    with pinned_knobs({**_CUT_PINS, "TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": stage}):
+    with pinned_knobs({**_cut_pins(g), "TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": stage}):
         _, kernels = compile_with_kernels(g, ctx=Context.from_target((12, 0)))
     assert len(kernels) == 2
     for kernel in kernels.values():
@@ -1076,7 +1090,9 @@ def test_packed_cut_pieces_stage_the_packed_weight_bytes(tmp_path, stage):
             assert not statements(kernel, CpAsyncCopy)
 
 
-def _run_cut_siblings(tmp_path, pins, x):
+def _run_cut_siblings(tmp_path, place, pins, x):
+    """The sibling projections of ``x`` on the device, the kernel's placement decided ``place`` and scheduled under
+    ``pins``: each weight's output, the stored weights, and the kernels."""
     from emmy.compiler.backend.cuda.backend import CudaBackend
     from emmy.compiler.loader.binder import bind_constants
     from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -1084,7 +1100,7 @@ def _run_cut_siblings(tmp_path, pins, x):
     tmp_path.mkdir()
     g, weights = _nvfp4_cut_siblings_graph(tmp_path, m=x.shape[0], k=x.shape[1])
     backend = CudaBackend()
-    with pinned_knobs(pins):
+    with pinned_knobs({**_cut_pins(g, place), **pins}):
         compiled, kernels = compile_with_kernels(g)
     constants = {}
     for name, (packed, scale_bits, s2) in weights.items():
@@ -1113,12 +1129,10 @@ def test_packed_cut_pieces_match_the_decoded_oracle_and_the_fused_kernel(tmp_pat
 
     rng = np.random.default_rng(13)
     x = rng.standard_normal((48, 256)).astype(np.float16)
-    staged, weights, kernels = _run_cut_siblings(
-        tmp_path / "cut", {**_CUT_PINS, "TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": stage}, x
-    )
+    staged, weights, kernels = _run_cut_siblings(tmp_path / "cut", "cut", {"TILE": f"{K16}/f1x2/k2", "WORK": "w1x2", "STAGE": stage}, x)
     bytes_staged = all(_slabs(kernel)["_b_smem"][0] == "f4e2m1x2" for kernel in kernels.values())
     assert len(kernels) == 2 and bytes_staged, "the pins did not reach the byte slab"
-    fused, _, kernels = _run_cut_siblings(tmp_path / "fused", {"PLACE@map.1/inner": "fuse", "REDUCE": ""}, x)
+    fused, _, kernels = _run_cut_siblings(tmp_path / "fused", "fuse", {}, x)
     assert len(kernels) == 1
 
     a = x.astype(np.float32) + 1

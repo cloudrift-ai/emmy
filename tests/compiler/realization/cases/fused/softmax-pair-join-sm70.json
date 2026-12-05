@@ -193,7 +193,7 @@
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@map.1/map.1/twist+map.2/map":"cut"},"children":[1,2]}
+  {"parent":0,"arm":{"PLACE@s_7f5e297bec0a+store.2":"cut","PLACE@s_a64cfcd9f2a2+store.2":"cut"},"children":[1,2]}
  ],
  "rows": [
   {"name":"k_bda66ecbd2b7.k_afb9fa022269",

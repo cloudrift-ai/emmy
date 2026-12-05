@@ -329,13 +329,14 @@ def test_transcendental_is_not_duplicated_across_contraction_columns():
     """The exp-once-per-(M,K) decomposition lives at the CUT fork, not in fusion.
 
     Loop fusion is maximal and schedule-blind, so it inlines exp N-wide into the contraction —
-    one kernel, by design. The materialization decision belongs to ``030_cut``: the contraction's
-    A-operand cone is a cuttable seam, and choosing it materializes exp once per (M,K) into its
-    own kernel while the contraction reads the workspace back as an ordinary load."""
+    one kernel, by design. The materialization decision belongs to ``030_cut``: the activated
+    operand is a subroutine of the kernel's body, so a seam, and choosing it materializes exp once
+    per (M,K) into its own kernel while the contraction reads the workspace back as an ordinary load."""
     from emmy.compiler.context import Context
     from emmy.compiler.ir.pure.fold import Fold
     from emmy.compiler.ir.tile import TileOp
-    from emmy.compiler.pipeline import TILE_PASSES
+    from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     fused = _decompose_and_fuse(_make_activation_linear("exp"))
@@ -349,8 +350,13 @@ def test_transcendental_is_not_duplicated_across_contraction_columns():
             acc.extend(sub.operation.name for sub in node.value.subterms() if sub.operation is not None)
         return acc
 
-    with pinned_knobs({"PLACE@inner.1/map": "cut"}):
-        result = Pipeline.build(TILE_PASSES).run(_make_activation_linear("exp"), ctx=Context.from_target((12, 0)))
+    ctx = Context.from_target((12, 0))
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(_make_activation_linear("exp"), ctx=ctx, db=None)
+    (root,) = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    (activated,) = [seam for seam in cuttable_seams(root.op.with_io(lifted, root)) if set(seam.target.buffers) == {"x"}]
+
+    with pinned_knobs({activated.spelling: "cut"}):
+        result = Pipeline.build(TILE_PASSES).run(_make_activation_linear("exp"), ctx=ctx)
     kernels = [node for node in result.nodes.values() if isinstance(node.op, TileOp)]
     assert len(kernels) == 2
     exp_kernels = [node for node in kernels if "exp" in fold_ops(node.op.op, [])]
@@ -795,9 +801,12 @@ def test_shared_const_broadcast_correctness(scalar_dtype):
 
 def test_shared_const_broadcast_lowers_as_one_mimo_cuda_kernel():
     from emmy.compiler.ir.cuda import CudaOp
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
     from tests.compiler.helpers import compile_with_kernels
 
-    result, kernels = compile_with_kernels(_make_shared_const_broadcast())
+    # Kept whole: with no evidence the placement prior decides whether to cut the two outputs apart.
+    with pinned_knobs({"PLACE": "fuse"}):
+        result, kernels = compile_with_kernels(_make_shared_const_broadcast())
     (kernel,) = [node for node in result.nodes.values() if isinstance(node.op, CudaOp)]
     assert kernel.buffer_names() == ("c1", "c2")
     assert sorted(kernel.op.arg_order[-2:]) == ["c1", "c2"]  # the launcher binds by name
