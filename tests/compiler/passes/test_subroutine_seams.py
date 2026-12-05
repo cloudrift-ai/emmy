@@ -214,3 +214,59 @@ def test_a_value_read_only_at_a_quotient_is_a_subroutine_over_the_quotient():
     assert arrays["ws"].size == 6
     arrays["ws"] = arrays["ws"].reshape(3, 2)
     np.testing.assert_allclose(_run(rest, arrays), want, rtol=1e-6, atol=1e-6)
+
+
+# A normalized query read by two reductions: one over each head's value columns, one over the columns flattened. The
+# second reads the first's value at another coordinate only once the normalized query each calls is put back in.
+_QUERY_TIMES_STATE = """
+for t in 0..3:
+    for h in 0..2:
+        for c in 0..4:
+            for k in 0..4:
+                xk = load q[t, h, k]
+                sq = multiply(xk, xk)
+                m <- add(m, sq) over k
+            r = rsqrt(m)
+            for j in 0..4:
+                xq = load q[t, h, j]
+                qn = multiply(xq, r)
+                sv = load s[h, j, c]
+                p = multiply(qn, sv)
+                acc <- add(acc, p) over j
+            y[t, h, c] = acc
+    for f in 0..8:
+        for k2 in 0..4:
+            xk2 = load q[t, f / 4, k2]
+            sq2 = multiply(xk2, xk2)
+            m2 <- add(m2, sq2) over k2
+        r2 = rsqrt(m2)
+        for j2 in 0..4:
+            xq2 = load q[t, f / 4, j2]
+            qn2 = multiply(xq2, r2)
+            sv2 = load s[f / 4, j2, f % 4]
+            p2 = multiply(qn2, sv2)
+            acc2 <- add(acc2, p2) over j2
+        e = exp(acc2)
+        z[t, f] = e
+"""
+
+
+def test_a_value_read_at_flattened_coordinates_is_a_call_so_a_cut_replaces_every_read():
+    """The reduction over the flattened columns is the one over head and column, read at ``(f / 4, f % 4)``: every
+    reader of the normalized query calls one subroutine, a cut of it leaves no read of the query behind, and the
+    pieces compute the fused kernel's values."""
+    kernel = LoopOp(body=parse_body(_QUERY_TIMES_STATE))
+    body = outlined(_tile(kernel))
+    (normalized,) = [
+        target for target in definitions(body) if not target.body.accums and any(load.input == "q" for load in target.body.loads)
+    ]
+    assert [axis.extent.as_static() for axis in normalized.axes] == [3, 2, 4]
+    assert len([target for target in definitions(body) if target.body.accums and "s" in target.buffers]) == 1
+    pieces, rest = cut_subroutines(body, {normalized: "ws"})
+    assert "q" not in LoopOp(body=expand_calls(rest)).inputs
+    rng = np.random.default_rng(0)
+    arrays = {"q": rng.standard_normal((3, 2, 4)).astype(np.float32), "s": rng.standard_normal((2, 4, 4)).astype(np.float32)}
+    want = dict(zip(LoopOp(body=expand_calls(kernel.body)).outputs, _run(kernel.body, arrays), strict=True))
+    arrays["ws"] = _run(pieces["ws"], arrays).reshape(3, 2, 4)
+    for name, got in zip(LoopOp(body=expand_calls(rest)).outputs, _run(rest, arrays), strict=True):
+        np.testing.assert_allclose(got, want[name], rtol=1e-5, atol=1e-5)
