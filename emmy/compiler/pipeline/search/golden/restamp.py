@@ -42,6 +42,7 @@ from emmy.compiler import pipeline
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Node
+from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
@@ -59,7 +60,7 @@ from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, row_text
 from emmy.compiler.pipeline.search.inventory import KernelInventory
 from emmy.compiler.pipeline.search.pins import composed_routes, spelled_arm, unpinned_decisions
 from emmy.compiler.specialize import specialize_program
-from emmy.compiler.wire import declared_outputs, name_of, wire_writes
+from emmy.compiler.wire import declared_outputs, name_of, wire_class, wire_writes
 
 from .format import GoldenFile, Kernel, Row
 
@@ -623,7 +624,7 @@ def _respelled(
     that stores both is the two joined. Every such cut is realized, :data:`RESPELL_TRIES` at most, and the one whose
     pieces have the stored identities is the route. Where the change also re-keyed a piece, a cut whose pieces read
     the same target inputs and write outputs of the same dtypes and sizes as the stored ones, one to one, stands for
-    the decision."""
+    the decision; a workspace no subroutine stores at the stored dtype any more counts by its size."""
     route = path[-1]
     tile = tiles.get(parent.exact_identity)
     if tile is None or tile.loop is None:
@@ -639,24 +640,39 @@ def _respelled(
     sizes = {name: (str(tensor.dtype), _size(tensor.shape)) for name, tensor in tile.outputs.items()}
 
     workspaces: Counter = Counter()  # what the cut subroutines store, by dtype and size
-    owned: list[tuple[tuple, tuple]] = []  # per piece storing the parent's outputs: their dtypes and sizes, the workspaces beside
+    # Per piece storing the parent's outputs: their dtypes and sizes, their names, the workspaces beside.
+    owned: list[tuple[tuple, frozenset[str], tuple]] = []
     for kernel in stored:
-        mine = [(entry, name in kept) for name, entry in _written(kernel).items()]
-        beside = tuple(entry for entry, parents in mine if not parents)
+        mine = [(name, entry, name in kept) for name, entry in _written(kernel).items()]
+        beside = tuple(entry for _, entry, parents in mine if not parents)
         workspaces.update(beside)
-        if any(parents for _, parents in mine):
-            owned.append((tuple(sorted(entry for entry, parents in mine if parents)), beside))
-    offered = {entry: [seam for seam in seams if seam.target is not None and stores[seam] == entry] for entry in workspaces}
-    cuts = product(*(combinations(offered[entry], count) for entry, count in workspaces.items()))
+        if any(parents for _, _, parents in mine):
+            names = frozenset(name for name, _, parents in mine if parents)
+            owned.append((tuple(sorted(entry for _, entry, parents in mine if parents)), names, beside))
+    held = [seam for seam in seams if seam.target is not None]
+    # A workspace no subroutine stores at its dtype is one whose dtype the compiler moved: the subroutines of its size.
+    offered = {
+        entry: [seam for seam in held if stores[seam] == entry] or [seam for seam in held if stores[seam][1] == entry[1]]
+        for entry in workspaces
+    }
 
-    def minted(chosen: tuple, joins: tuple) -> tuple[int, bool]:
+    def some(held: list, count: int):
+        """Every ``count`` of ``held``, or all of it where a stored cut kept one value in more workspaces than the
+        kernel has subroutines of it: a subroutine is stored once, whoever reads it."""
+        return combinations(held, min(count, len(held)))
+
+    cuts = product(*(some(offered[entry], count) for entry, count in workspaces.items()))
+    sized = frozenset(entry[1] for entry in workspaces if not any(stores[seam] == entry for seam in held))
+
+    def minted(chosen: tuple, joins: tuple) -> tuple[int, bool, bool]:
         try:
             fragment = realize(node, chosen, joins=joins)
             fresh = [definition(piece.op.with_io(fragment, piece)) for piece in fragment.nodes.values() if isinstance(piece.op, TileOp)]
         except (ValueError, AssertionError):
-            return -1, False  # a combination the cut cannot build is not the route
+            return -1, False, False  # a combination the cut cannot build is not the route
         same = sum((want & Counter(kernel.exact_identity for kernel in fresh)).values())
-        return same, len(fresh) == len(stored) and _io(fresh, inputs) == signed
+        alike = len(fresh) == len(stored)
+        return same, alike and _io(fresh, inputs) == signed, alike and _io(fresh, inputs, sized) == _io(stored, inputs, sized)
 
     def tries():
         """Every cut the stored pieces can be: the subroutines of their workspaces, the output regions those cuts
@@ -664,35 +680,47 @@ def _respelled(
         for groups in cuts:
             cut = tuple(seam for group in groups for seam in group)
             listed = region_seams(tile, tuple(seam.target for seam in cut))
-            regions = {tuple(sorted(sizes[name] for name in seam.outputs)): seam for seam in reversed(listed)}
-            found = [regions.get(signature) for signature, _ in owned]
-            alone = [
-                seam for seam in listed if any(seam is region and not beside for region, (_, beside) in zip(found, owned, strict=True))
+            # Regions of one dtype and size are told apart by name where the stored piece kept the parent's.
+            alike = [
+                sorted(
+                    (seam for seam in listed if tuple(sorted(sizes[name] for name in seam.outputs)) == signature),
+                    key=lambda seam: frozenset(seam.outputs) != names,
+                )
+                or [None]
+                for signature, names, _ in owned
             ]
-            if len(owned) > 1 and all(region is not None for region in found):
-                alone = alone[:-1]  # the last region is the rest: handing every output away mints the same pieces
-            taken = [
-                [
-                    tuple((seam, region) for picked in choice for seam in picked)
-                    for choice in product(
-                        *(combinations([seam for seam in cut if stores[seam] == entry], count) for entry, count in Counter(beside).items())
-                    )
+            for found in product(*alike):
+                if len({id(region) for region in found if region is not None}) < sum(region is not None for region in found):
+                    continue
+                alone = [
+                    seam
+                    for seam in listed
+                    if any(seam is region and not beside for region, (_, _, beside) in zip(found, owned, strict=True))
                 ]
-                for region, (_, beside) in zip(found, owned, strict=True)
-                if region is not None and beside
-            ]
-            for choice in product(*taken):
-                yield cut, alone, tuple(pair for part in choice for pair in part)
+                if len(owned) > 1 and all(region is not None for region in found):
+                    alone = alone[:-1]  # the last region is the rest: handing every output away mints the same pieces
+                taken = [
+                    [
+                        tuple((seam, region) for picked in choice for seam in picked)
+                        for choice in product(
+                            *(some([seam for seam in cut if stores[seam] == entry], count) for entry, count in Counter(beside).items())
+                        )
+                    ]
+                    for region, (_, _, beside) in zip(found, owned, strict=True)
+                    if region is not None and beside
+                ]
+                for choice in product(*taken):
+                    yield cut, alone, tuple(pair for part in choice for pair in part)
 
-    best: tuple = ((0, False), (), ())
+    best: tuple = ((0, False, False), (), ())
     for stored_seams, alone, joins in islice(tries(), RESPELL_TRIES):
         chosen = tuple(dict.fromkeys((*stored_seams, *alone, *(region for _, region in joins))))
         if chosen and (found := minted(chosen, joins)) > best[0]:
             best = (found, chosen, joins)
         if best[0][0] == len(stored):
             break
-    (same, alike), chosen, joins = best
-    if not chosen or not (same == len(stored) or alike):
+    (same, alike, sized_alike), chosen, joins = best
+    if not chosen or not (same == len(stored) or alike or sized_alike):
         return None
     joined = {id(seam) for pair in joins for seam in pair}
     arm = {key: value for key, value in route.arm.items() if family_of(key) != "PLACE"}
@@ -813,7 +841,7 @@ def _paired(stored: list[Kernel], fresh: list[Kernel], inputs: frozenset[str]) -
     Pieces that agree on a signature pair in their relative order."""
 
     def reads(kernel: Kernel) -> frozenset[str]:
-        return frozenset(kernel.loop_ir["inputs"]) & inputs
+        return _loaded(kernel) & inputs
 
     remaining = dict(enumerate(fresh))
     out: dict[int, Kernel] = {}
@@ -830,9 +858,12 @@ def _paired(stored: list[Kernel], fresh: list[Kernel], inputs: frozenset[str]) -
 
 
 def _size(dims) -> str:
-    """The element count of a shape, or the shape where a dim is symbolic."""
+    """The element count of a shape: the product of its static dims, beside its symbolic ones with no hint (a
+    stored kernel keeps the hint its record ran at)."""
     dims = [dim.to_wire() if isinstance(dim, Dim) else dim for dim in dims]
-    return str(prod(dims)) if all(isinstance(dim, int) for dim in dims) else str(sorted(map(str, dims)))
+    static = prod(dim for dim in dims if isinstance(dim, int))
+    symbolic = sorted(str(dim.get("sym", dim.get("expr"))) for dim in dims if not isinstance(dim, int))
+    return " * ".join((str(static), *symbolic))
 
 
 def _written(kernel: Kernel) -> dict[str, tuple[str, str]]:
@@ -859,9 +890,17 @@ def _stands_for(stored: list[Kernel], fresh: list[Kernel], root: Kernel) -> bool
     return bool(kept) or _io(stored, inputs) == _io(fresh, inputs)
 
 
-def _io(kernels: list[Kernel], inputs: frozenset[str]) -> list[tuple]:
-    """What each of ``kernels`` reads of the target ``inputs`` and writes, as one sortable multiset."""
-    return sorted((sorted(frozenset(kernel.loop_ir["inputs"]) & inputs), _writes(kernel)) for kernel in kernels)
+def _io(kernels: list[Kernel], inputs: frozenset[str], moved: frozenset[str] = frozenset()) -> list[tuple]:
+    """What each of ``kernels`` reads of the target ``inputs`` and writes, as one sortable multiset. A write of a
+    size in ``moved`` counts by its size alone: a workspace whose dtype the compiler moved."""
+    writes = lambda kernel: {(dtype if size not in moved else "", size) for dtype, size in _writes(kernel)}  # noqa: E731
+    return sorted((sorted(_loaded(kernel) & inputs), tuple(sorted(writes(kernel)))) for kernel in kernels)
+
+
+def _loaded(kernel: Kernel) -> frozenset[str]:
+    """The buffers a statement of ``kernel`` loads: a stored piece may declare an input its body no longer reads."""
+    nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
+    return frozenset(name for node in nodes for name in LoopOp.from_wire(node["attrs"], "loop").expanded.body.buffers[0])
 
 
 def _identity(kernel: Kernel) -> str | None:

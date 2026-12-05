@@ -1380,3 +1380,28 @@ def test_a_gqa_value_stored_once_per_kv_head_computes_the_right_answer() -> None
     got = CudaBackend().run(cut, input_data=dict(zip(cut.inputs, (x, w, y), strict=True)))[0].outputs[out_name].astype(np.float32)
     v = np.repeat((x.astype(np.float32) @ w.astype(np.float32)).reshape(1, 2, 8), 2, axis=1).reshape(1, 32)
     np.testing.assert_allclose(got, v @ y.astype(np.float32), rtol=2e-2, atol=5e-1)
+
+
+def test_a_one_row_kernels_statistic_is_a_seam_stored_in_one_cell() -> None:
+    """A norm over one row has a statistic with no parameter. It is a reduction all the same: the cut stores it in
+    one cell and computes what the fused kernel does."""
+    lifted, root = _lifted(
+        _traced("(lambda x,w: (x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-6)) @ w.t())(torch.randn(1,64), torch.randn(16,64))")
+    )
+    statistics = [seam for seam in cuttable_seams(root.op) if seam.target is not None and not seam.target.axes]
+    assert statistics, [seam.spelling for seam in cuttable_seams(root.op)]
+    fragment = realize(root, (statistics[0],))
+    cells = [tuple(dim.as_static() for dim in fragment.buffer(name).shape) for name in fragment.nodes if "__place_" in name]
+    assert cells == [(1,)]
+    _assert_cut_computes_the_kernel(lifted, fragment, seed=3, rtol=2e-3, atol=2e-3)
+
+
+def test_the_two_halves_of_a_row_are_one_subroutine_over_the_row() -> None:
+    """A projection read at its first eight features and at the eight right behind them is one product over the
+    sixteen, not two: each weight row is computed in one kernel, and the cut computes what the fused kernel does."""
+    lifted, root = _lifted(
+        _traced("(lambda x,w: (lambda y: y[..., :8] * torch.sigmoid(y[..., 8:]))(x @ w.t()))(torch.randn(4,64), torch.randn(16,64))")
+    )
+    products = [seam for seam in cuttable_seams(root.op) if _reduces(seam)]
+    assert [_extents(seam) for seam in products] == [(4, 16)], [seam.spelling for seam in products]
+    _assert_cut_computes_the_kernel(lifted, realize(root, tuple(products)), seed=11, rtol=2e-3, atol=2e-3)

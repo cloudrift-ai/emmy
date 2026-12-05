@@ -129,8 +129,12 @@ the coordinates it differs at. A subroutine that is another one read at other co
 of a reshaped buffer, a shifted or clamped window, a transposed pair — becomes a call of that one at those
 coordinates; parameters every read names through one expression (a key head at half the query head's index, a block
 and an element read as one feature) become that expression's value. Two subroutines are one value only where the two
-kernels that would store them have the same normal form and the arguments stay inside the stored extent. A kernel
-whose ordered loop the splicer does not take is left whole and offers no subroutine.
+kernels that would store them have the same normal form and the arguments stay inside the stored extent. One
+coordinate may run past that extent, where the other value is the first one read right behind its last cell (the
+second half of a row beside the first): the two are then one subroutine over both halves. A value the kernel decodes
+from codes it computed itself (a quantized FP8 activation) is a call of the subroutine of the codes, so the codes are
+the seam and every reader decodes them. A kernel whose ordered loop the splicer does not take is left whole and offers
+no subroutine.
 
 Every subroutine is a seam (`cuttable_seams`) but five kinds: one with no parameter that folds nothing is a scalar the
 kernel computes in passing (a one-row kernel's statistic has no parameter either, and is a seam stored in one cell); one
@@ -845,20 +849,21 @@ that canonical input:
   subroutine's parameters, in the order the loops around its first call bind them, and nothing else. A pointwise
   subroutine's workspace keeps the dtype the value is computed at, including any explicit rounding in the producer. A
   downstream output encode cannot choose that earlier operand's precision: a BF16 operand feeding an FP8 output remains
-  BF16 at the cut, and an operand decoded from codes the kernel itself quantized is stored decoded. A reduction's
-  workspace holds the f32 carrier, except where every reader only converts it to one narrower dtype (the spelled store
-  rounding above): the piece then stores the converted dtype and each reader loads it as it is, so the edge stays a slab
-  the copy transports and the chunk tier's streamed value accept. The new producer and consumer are fresh unmapped
-  TileOps, so further legal cuts and schedules use the same ordinary passes. Cross-CTA partial workspaces order their
-  free axes by output storage layout. An unpinned cut may expose more cut choices. A pinned cut decides the one fork its
-  pins name: each piece it mints is a new kernel, marked with the `cut.piece` node hint, that no pin names unless a
-  kernel pin on its name does, so a piece no pin addresses takes the fork an unpinned compile's piece takes — evidence,
-  the prior, or a strict refusal (the recorded GDN routes once compiled every piece whole under their own pins, and no
-  piece's own seam was ever measured; a pinned cut once decided a piece fused with no fork asked, which left the tiny
-  Gated DeltaNet programs' pieces one thread block recomputing their whole cone per cell). If the parent already carries
-  a cross-CTA split receipt, every placement piece inherits it, so a later cut cannot make the same split pending again.
-  A piece minted by a structural apply stays in the ordinary pass sequence; no schedule-specific visitor discovers or
-  realizes another placement decision.
+  BF16 at the cut. An operand decoded from codes the kernel itself quantized is stored as its codes, at the storage
+  dtype, and each reader decodes them; a packed dtype's codes are not (the packed buffer discussion above). A
+  reduction's workspace holds the f32 carrier, except where every reader only converts it to one narrower dtype (the
+  spelled store rounding above): the piece then stores the converted dtype and each reader loads it as it is, so the
+  edge stays a slab the copy transports and the chunk tier's streamed value accept. The new producer and consumer are
+  fresh unmapped TileOps, so further legal cuts and schedules use the same ordinary passes. Cross-CTA partial workspaces
+  order their free axes by output storage layout. An unpinned cut may expose more cut choices. A pinned cut decides the
+  one fork its pins name: each piece it mints is a new kernel, marked with the `cut.piece` node hint, that no pin names
+  unless a kernel pin on its name does, so a piece no pin addresses takes the fork an unpinned compile's piece takes —
+  evidence, the prior, or a strict refusal (the recorded GDN routes once compiled every piece whole under their own
+  pins, and no piece's own seam was ever measured; a pinned cut once decided a piece fused with no fork asked, which
+  left the tiny Gated DeltaNet programs' pieces one thread block recomputing their whole cone per cell). If the parent
+  already carries a cross-CTA split receipt, every placement piece inherits it, so a later cut cannot make the same
+  split pending again. A piece minted by a structural apply stays in the ordinary pass sequence; no schedule-specific
+  visitor discovers or realizes another placement decision.
 
 - **A transposed constant may keep source storage.** The folded transpose and source layout are separate arms after
   placement. The source arm replaces the constant input and reverses each two-dimensional read, then forms a fresh

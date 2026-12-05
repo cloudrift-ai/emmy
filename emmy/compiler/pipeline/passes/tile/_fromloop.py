@@ -759,7 +759,7 @@ def lift_loop_op(op: LoopOp, *, body: Body | None = None) -> TileOp:
 
 
 def _lift_loop_op(op: LoopOp, body) -> TileOp:
-    free, serial, cell = _peel(op.body if body is None else Body.coerce(body))
+    free, serial, cell = _peel(op.expanded.body if body is None else Body.coerce(body))
     if len(serial) > 1:
         raise ValueError(f"one loop carries a kernel's states, not {[axis.name for axis in serial]}")
     if serial:

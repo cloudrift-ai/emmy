@@ -1285,3 +1285,29 @@ for a0 in 0..64:
         cuts = [arm for arm in _CUT.rewrite(_match(graph, root), root) if "cut" in arm.knobs.values()]
         assert cuts and not any(_is_reduction(seam) for seam in cuttable_seams(root.op))
         assert all(whole not in _piece_identities(arm.materialize()) for arm in cuts)
+
+
+def test_an_operand_decoded_from_codes_the_kernel_quantized_is_cut_at_the_codes() -> None:
+    """A contraction that reads the kernel's own quantized activation decoded offers the codes as its seam: the cut
+    stores them at the storage dtype and the reader decodes them."""
+    _, root = _lifted(
+        """
+for m in 0..2:
+  for n in 0..4:
+    for k in 0..8:
+      xv = load x[m, k]
+      squared = multiply(xv, xv)
+      f8e4m3 codes = to_f8e4m3(squared)
+      f16 decoded = from_f8e4m3(codes)
+      wv = load w[k, n]
+      p = multiply(decoded, wv)
+      acc <- add(acc, p) over k
+    out[m, n] = acc
+""",
+        {"x": (2, 8), "w": (8, 4)},
+        {"out": (2, 4)},
+    )
+    (codes,) = [seam for seam in cuttable_seams(root.op) if not _is_reduction(seam)]
+    assert stored_as(root.op, (codes,))[codes][0] == "f8e4m3"
+    pieces = [node.op.loop.body for node in realize(root, (codes,)).nodes.values() if isinstance(node.op, TileOp)]
+    assert sorted("from_f8e4m3" in str(body) for body in pieces) == [False, True]

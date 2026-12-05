@@ -198,7 +198,7 @@ def _outlined(body: Body) -> Body:
         compact = Splicer(Program({"kernel": analysis}, {}, states, values=True), roots=roots).compact()
     except UnfusableStmt:
         return body  # an ordered loop is stored as it runs: no value of it is a subroutine
-    return _one_per_value(normalize_body(compact))
+    return _stored_as_codes(_one_per_value(normalize_body(compact)))
 
 
 def _stores(target: Subroutine, axes: tuple, args: tuple) -> Body:
@@ -209,11 +209,14 @@ def _stores(target: Subroutine, axes: tuple, args: tuple) -> Body:
     return LoopOp(body=expand_calls(Body(stmts))).body
 
 
-def _at_other_coordinates(wide: Subroutine, other: Subroutine) -> tuple | None:
-    """The arguments ``wide`` gives ``other``'s value at, over ``other``'s parameters, or ``None`` where ``other`` is
-    not ``wide`` read at other coordinates: a view of the value at every second column, at a row of a reshaped
-    buffer, at a transposed pair. The arguments are read off the loads and calls the two bodies hold in the same
-    places, and hold only where the two kernels they describe are one."""
+def _at_other_coordinates(wide: Subroutine, other: Subroutine) -> tuple[Subroutine, tuple] | None:
+    """``wide`` and the arguments it gives ``other``'s value at, over ``other``'s parameters, or ``None`` where
+    ``other`` is not ``wide`` read at other coordinates: a view of the value at every second column, at a row of a
+    reshaped buffer, at a transposed pair. The arguments are read off the loads and calls the two bodies hold in the
+    same places, and hold only where the two kernels they describe are one.
+
+    Where ``other`` reads one coordinate right past ``wide``'s extent (the second half of a row whose first half is
+    ``wide``), the subroutine returned is ``wide`` over both: one value, stored once over the whole row."""
     if wide.name == other.name or set(wide.buffers) != set(other.buffers):
         return None
 
@@ -244,16 +247,35 @@ def _at_other_coordinates(wide: Subroutine, other: Subroutine) -> tuple | None:
     if None in args or any(not arg.free_vars() <= set(other.params) for arg in args):
         return None
     ctx = SimplifyCtx.empty()
-    for axis in other.axes:
-        if not axis.extent.is_static:
-            return None
-        ctx = ctx.extend(axis.name, Interval(0, axis.extent.as_static() - 1), Literal(axis.extent.as_static(), "int"))
+    extents = {axis.name: axis.extent.as_static() for axis in other.axes if axis.extent.is_static}
+    for name, extent in extents.items():
+        ctx = ctx.extend(name, Interval(0, extent - 1), Literal(extent, "int"))
+    same = {axis.name: axis.extent for axis in other.axes}
+    over: list[Axis] = []
+    widened = False
     for axis, arg in zip(wide.axes, args, strict=True):
-        span = arg.exact_range(ctx, _POINTS)  # a clamped or shifted window stays inside where an interval does not
-        if span is None or not axis.extent.is_static or span.lo < 0 or span.hi >= axis.extent.as_static():
+        if isinstance(arg, Var) and same.get(arg.name) == axis.extent:
+            over.append(axis)  # the coordinate itself, whatever its extent: a symbolic row count
+            continue
+        if not arg.free_vars() <= extents.keys():
             return None
+        span = arg.exact_range(ctx, _POINTS)  # a clamped or shifted window stays inside where an interval does not
+        if span is None or not axis.extent.is_static or span.lo < 0:
+            return None
+        extent = axis.extent.as_static()
+        if span.hi >= extent:
+            names = sorted(arg.free_vars())
+            past = len(names) == 1 and np.array_equal(
+                np.asarray(arg.eval({names[0]: np.arange(extents[names[0]])})), extent + np.arange(extents[names[0]])
+            )
+            if not past or widened:
+                return None  # only one coordinate, read right past the extent, widens it
+            axis, widened = Axis(axis.name, span.hi + 1), True
+        over.append(axis)
+    if widened:
+        wide = Subroutine(wide.name, tuple(over), wide.body, wide.result)
     at = tuple(Var(axis.name) for axis in other.axes)
-    return args if _stores(wide, other.axes, args) == _stores(other, other.axes, at) else None
+    return (wide, args) if _stores(wide, other.axes, args) == _stores(other, other.axes, at) else None
 
 
 def _swapped(expression: Expression, old: Expression, new: Expression) -> Expression:
@@ -317,8 +339,10 @@ def _merged_once(body: Body) -> Body:
             into[other] = narrowed
             continue
         for wide in targets:
-            if wide is not other and wide not in into and (args := _at_other_coordinates(wide, other)) is not None:
-                into[other] = (wide, args)
+            if wide is not other and wide not in into and (found := _at_other_coordinates(wide, other)) is not None:
+                into[other] = found
+                if found[0] is not wide:  # the value over both: its first readers call that one too
+                    into[wide] = (found[0], tuple(Var(axis.name) for axis in wide.axes))
                 break
     if not into:
         return body
@@ -340,6 +364,59 @@ def _merged_once(body: Body) -> Body:
         return (Call(stmt.name, over(wide), tuple(arg.substitute(given) for arg in args)),)
 
     return normalize_body(body.map(call))
+
+
+def _codes(target: Subroutine) -> Subroutine | None:
+    """``target`` as the value its readers decode: a subroutine that computes codes and decodes them itself (an
+    activation quantized inside the kernel) calls the subroutine of the codes and decodes that. ``None`` where the
+    body holds no single decode of a value it computes, or the codes do not move with every parameter."""
+    body = target.body
+    if any(not isinstance(stmt, (Load, Assign, Let, Call)) for stmt in body):
+        return None
+    computed = {name for stmt in body if isinstance(stmt, Assign) for name in stmt.defines()}
+    decoded = [
+        term.operands[0].name
+        for stmt in body
+        if isinstance(stmt, Assign)
+        for term in stmt.value.subterms()
+        if term.operation is not None and term.operation.decodes is not None and len(term.operands) == 1
+        if isinstance(term.operands[0], Var) and term.operands[0].name in computed
+    ]
+    if len(decoded) != 1 or decoded[0] == target.result:
+        return None
+    (codes,) = decoded
+    prefix = Body(body.backward_cone((codes,)).members)
+    named = {name for stmt in prefix.iter() for expression in stmt.expressions() for name in expression.free_vars()}
+    if not set(target.params) <= named:
+        return None
+    rest = Body(stmt for stmt in body if codes not in stmt.defines()).backward_cone((target.result,)).members
+    stored = Subroutine(f"{target.name}_codes", target.axes, prefix, codes)  # named by its content at normalization
+    read = Call(codes, stored, tuple(Var(axis.name) for axis in target.axes))
+    return Subroutine(target.name, target.axes, Body((read, *rest)), target.result)
+
+
+def _stored_as_codes(body: Body) -> Body:
+    """``body`` with every value decoded from codes the kernel computes read through the subroutine of the codes: a
+    cut stores the codes, the exact element the kernel's own quantize produced at its storage width, and each reader
+    decodes them, so a contraction reads its operand as a stored tensor of that dtype."""
+    decoding = {target: found for target in definitions(body) if (found := _codes(target)) is not None}
+    if not decoding:
+        return body
+    rewritten: dict[Subroutine, Subroutine] = {}
+
+    def over(target: Subroutine) -> Subroutine:
+        found = rewritten.get(target)
+        if found is None:
+            read = decoding.get(target, target)
+            found = rewritten[target] = Subroutine(read.name, read.axes, read.body.map(call), read.result)
+        return found
+
+    def call(stmt: Statement):
+        return (stmt.replace(target=over(stmt.target)),) if isinstance(stmt, Call) else stmt
+
+    body = body.map(call)
+    decoders = {rewritten[target] for target in decoding}
+    return normalize_body(expand_calls(body, tuple(target for target in definitions(body) if target not in decoders)))
 
 
 def held(body: Body) -> Body:
