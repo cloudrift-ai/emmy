@@ -52,7 +52,7 @@ from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._fromloop import scheduled_form
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
-from emmy.compiler.pipeline.passes.tile._subroutine import Seam, cuttable_seams, joined_spelling, realize, stored_as
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
 from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, row_text
@@ -637,19 +637,15 @@ def _respelled(
     seams = cuttable_seams(tile)
     stores = {seam: (dtype, _size(shape)) for seam, (dtype, shape) in stored_as(tile, seams).items()}
     sizes = {name: (str(tensor.dtype), _size(tensor.shape)) for name, tensor in tile.outputs.items()}
-    regions = {tuple(sorted(sizes[name] for name in seam.outputs)): seam for seam in reversed(seams) if seam.outputs}
 
     workspaces: Counter = Counter()  # what the cut subroutines store, by dtype and size
-    owned: list[tuple[Seam | None, tuple]] = []  # per piece storing the parent's outputs: its region, the workspaces beside
+    owned: list[tuple[tuple, tuple]] = []  # per piece storing the parent's outputs: their dtypes and sizes, the workspaces beside
     for kernel in stored:
         mine = [(entry, name in kept) for name, entry in _written(kernel).items()]
         beside = tuple(entry for entry, parents in mine if not parents)
         workspaces.update(beside)
         if any(parents for _, parents in mine):
-            owned.append((regions.get(tuple(sorted(entry for entry, parents in mine if parents))), beside))
-    alone = [seam for seam in seams if any(seam is region and not beside for region, beside in owned)]
-    if len(owned) > 1 and all(region is not None for region, _ in owned):
-        alone = alone[:-1]  # the last region is the rest: handing every output away mints the same pieces
+            owned.append((tuple(sorted(entry for entry, parents in mine if parents)), beside))
     offered = {entry: [seam for seam in seams if seam.target is not None and stores[seam] == entry] for entry in workspaces}
     cuts = product(*(combinations(offered[entry], count) for entry, count in workspaces.items()))
 
@@ -662,23 +658,34 @@ def _respelled(
         same = sum((want & Counter(kernel.exact_identity for kernel in fresh)).values())
         return same, len(fresh) == len(stored) and _io(fresh, inputs) == signed
 
-    def joined(cut: tuple):
-        """Every way the pieces that store outputs beside workspaces take the cut subroutines of those workspaces."""
-        taken = [
-            [
-                tuple((seam, region) for picked in choice for seam in picked)
-                for choice in product(
-                    *(combinations([seam for seam in cut if stores[seam] == entry], count) for entry, count in Counter(beside).items())
-                )
+    def tries():
+        """Every cut the stored pieces can be: the subroutines of their workspaces, the output regions those cuts
+        leave, and every way the pieces that store outputs beside workspaces take the subroutines of those."""
+        for groups in cuts:
+            cut = tuple(seam for group in groups for seam in group)
+            listed = region_seams(tile, tuple(seam.target for seam in cut))
+            regions = {tuple(sorted(sizes[name] for name in seam.outputs)): seam for seam in reversed(listed)}
+            found = [regions.get(signature) for signature, _ in owned]
+            alone = [
+                seam for seam in listed if any(seam is region and not beside for region, (_, beside) in zip(found, owned, strict=True))
             ]
-            for region, beside in owned
-            if region is not None and beside
-        ]
-        return (tuple(pair for part in choice for pair in part) for choice in product(*taken))
+            if len(owned) > 1 and all(region is not None for region in found):
+                alone = alone[:-1]  # the last region is the rest: handing every output away mints the same pieces
+            taken = [
+                [
+                    tuple((seam, region) for picked in choice for seam in picked)
+                    for choice in product(
+                        *(combinations([seam for seam in cut if stores[seam] == entry], count) for entry, count in Counter(beside).items())
+                    )
+                ]
+                for region, (_, beside) in zip(found, owned, strict=True)
+                if region is not None and beside
+            ]
+            for choice in product(*taken):
+                yield cut, alone, tuple(pair for part in choice for pair in part)
 
     best: tuple = ((0, False), (), ())
-    tries = ((cut, joins) for groups in cuts for cut in [tuple(seam for group in groups for seam in group)] for joins in joined(cut))
-    for stored_seams, joins in islice(tries, RESPELL_TRIES):
+    for stored_seams, alone, joins in islice(tries(), RESPELL_TRIES):
         chosen = tuple(dict.fromkeys((*stored_seams, *alone, *(region for _, region in joins))))
         if chosen and (found := minted(chosen, joins)) > best[0]:
             best = (found, chosen, joins)

@@ -26,6 +26,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     joined_spelling,
     output_map,
     realize,
+    region_seams,
     rootmost,
 )
 from emmy.compiler.pipeline.passes.tile.cut import takes_kernel_set_decision
@@ -66,12 +67,15 @@ def _cut_arm(root: Node, materialize, seams, joins=()) -> DeferredFork:
     return DeferredFork(materialize, knobs, structural=True, output=output_map(root))
 
 
-def _resolved_seams(seams, key: str) -> tuple | None:
-    """The seams ``key`` names on this kernel (two for a joined key), or ``None`` when one of them is not a seam of
-    it: a subroutine's key is its content's, so such a key addresses another kernel of the graph."""
-    by_spelling = {seam.spelling: seam for seam in seams}
-    found = tuple(by_spelling.get(half) for half in joined_halves(key))
-    return None if any(seam is None for seam in found) else found
+def _resolved_seams(tile: TileOp, seams, keys) -> dict[str, tuple | None]:
+    """The seams each of ``keys`` names on this kernel (two for a joined key), or ``None`` for a key one of whose
+    seams is none of it: a subroutine's key is its content's, so such a key addresses another kernel of the graph. An
+    output region is read with the subroutines the other keys name already stored, as one decision cuts them."""
+    named = {seam.spelling: seam for seam in seams if seam.target is not None}
+    halves = {key: joined_halves(key) for key in keys}
+    cut = tuple(dict.fromkeys(named[half].target for found in halves.values() for half in found if half in named))
+    named.update((seam.spelling, seam) for seam in region_seams(tile, cut))
+    return {key: tuple(named[half] for half in found) if all(half in named for half in found) else None for key, found in halves.items()}
 
 
 def _placement_pins(tile: TileOp, piece: bool) -> tuple[tuple[tuple[str, str], ...], dict[str, str]]:
@@ -115,10 +119,13 @@ def _placement_restriction(tile: TileOp, seams, piece: bool) -> tuple[tuple, str
     fused: list[str] = []
     addressed: list[tuple[str, str, tuple]] = []
     missing = False
+    resolved = _resolved_seams(tile, seams, [name for name, value in pins if name != "PLACE" and value == "cut"])
+    resolved = {**_resolved_seams(tile, seams, [name for name, _ in pins if name != "PLACE"]), **resolved}
+    offered_joins = {(producer.spelling, region.spelling) for producer, region in join_pairs(tile, seams)}
     for name, value in pins:
         if name == "PLACE":
             continue
-        found = _resolved_seams(seams, name)
+        found = resolved[name]
         if found is None:
             missing = True  # the key names a seam of another kernel in the graph
             continue
@@ -126,7 +133,7 @@ def _placement_restriction(tile: TileOp, seams, piece: bool) -> tuple[tuple, str
         if value == "fuse":
             fused.extend(seam.spelling for seam in found if len(found) == 1)
             continue
-        if len(found) == 2 and not any(pair[0] is found[0] and pair[1] is found[1] for pair in join_pairs(tile, seams)):
+        if len(found) == 2 and (found[0].spelling, found[1].spelling) not in offered_joins:
             raise ValueError(f"PLACE pin {name!r} joins two seams no joined cut offers: a subroutine, then an output region")
         cut.extend(seam for seam in found if not any(chosen is seam for chosen in cut))
         if len(found) == 2:
@@ -177,8 +184,9 @@ def _composed_forks(root: Node, tile: TileOp, seams, ctx, mint) -> list[Deferred
     for keys in routes:
         chosen: list = []
         joins: list = []
+        resolved = _resolved_seams(tile, seams, [name for name in keys if name != "PLACE"])
         for name in keys:
-            found = None if name == "PLACE" else _resolved_seams(seams, name)
+            found = resolved.get(name)
             if found is None:
                 continue
             note_place_key(name)
@@ -212,6 +220,9 @@ def _placement_forks(match: Match, root: Node, tile: TileOp, ctx=None):
     # Of two output regions, cutting either leaves the same two pieces: one arm, the first region's.
     regions = [seam for seam in seams if seam.outputs]
     alone = [seam for seam in seams if len(regions) != 2 or seam is not regions[1]]
+    # A bare recorded ``PLACE=cut`` takes the first cut arm: the root-most subroutine's, the one a bare pin cuts.
+    first = rootmost(tile, seams)
+    alone.sort(key=lambda seam: seam is not first)
     options.extend(_cut_arm(root, lambda seam=seam: mint((seam,)), (seam,)) for seam in alone)
     whole = full_projection_seams(tile, seams)
     if whole:

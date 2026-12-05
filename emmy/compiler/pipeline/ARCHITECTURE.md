@@ -1486,14 +1486,14 @@ operand, same-value cones become one shared object. No Tile IR classifier runs. 
 projection is a zero-axis term evaluated over its sweep axis, while its writes live as `OutputSpec`s at the `TileOp`
 boundary.
 
-`020_twisted` rewrites the exp-family composition over that canonical tree. The single `030_cut` pass reaches a
-fixpoint over three ordered domains: it offers the maximal tree and every semantically closed stored child-Fold seam
-through `PLACE`, then folded and source storage for eligible transposed constants through `LAYOUT`, then the unsplit
-tree beside every cross-CTA reduce split the head Fold admits. A selected cut writes the complete child state to
-workspaces; a selected split slices the same Fold and folds partial state tuples with its stored combine. Those pieces
-and a selected source-layout variant return fresh unmapped TileOps. `040_schedule` then enumerates schedules over each
-stored Fold tree only. Independent roots stay fused and combine only schedules with matching
-physical output-axis tile widths and unit counts.
+`020_twisted` rewrites the exp-family composition over that canonical tree. The single `030_cut` pass reaches a fixpoint
+over three ordered domains: it offers the maximal kernel and every seam of its Loop body through `PLACE`, then folded
+and source storage for eligible transposed constants through `LAYOUT`, then the unsplit tree beside every cross-CTA
+reduce split the head Fold admits. A selected cut stores a subroutine's value in a workspace and loads it where the
+kernel called it; a selected split slices the same Fold and folds partial state tuples with its stored combine. Those
+pieces and a selected source-layout variant return fresh unmapped TileOps. `040_schedule` then enumerates schedules over
+each stored Fold tree only. Independent roots stay fused and combine only schedules with matching physical output-axis
+tile widths and unit counts.
 
 The complete structural invariant is documented in
 [`ir/tile/ARCHITECTURE.md`](../ir/tile/ARCHITECTURE.md), and pass behavior in

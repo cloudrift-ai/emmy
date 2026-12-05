@@ -11,8 +11,8 @@ Fold admits. A structural choice replaces the kernel with fresh unmapped pieces 
 The three are separate passes so a pipeline can stop between them: ``tile/lift`` alone gives the
 canonical tree, ``tile/lift, tile/cut`` the kernel sets the cuts offer, and a greedy compile that never
 reaches ``tile/schedule`` resolves those cuts by pins alone rather than pricing an arm by scheduling it.
-The helpers here (``_fromloop``, ``_twist``, ``_cut``, ``_split``, ``_row``) are shared by the three.
+The helpers here (``_fromloop``, ``_twist``, ``_subroutine``, ``_split``, ``_row``) are shared by the three.
 
-``030_cut`` reads the structural tree through ``ir.tile.path.sites``. ``040_schedule`` adapts the classic
+``030_cut`` reads a kernel's seams off its Loop body (``_subroutine``). ``040_schedule`` adapts the classic
 schedule model's accepted schedules to lazy pipeline forks; schedule membership remains independent of traversal order.
 """

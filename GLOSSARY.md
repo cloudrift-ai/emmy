@@ -89,12 +89,13 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   It is spelled by the subroutine's content, `PLACE@s_<12 hex>`, so a key does not move when the rest of the kernel
   changes. An output region is the other kind (see Output-owning cut).
 - **Output-owning cut** — A placement cut whose piece writes some of the kernel's OWN output buffers rather than a
-  workspace: the cut of an output region, the outputs whose stores compute nothing in common with the other stores
-  outside a call, spelled `PLACE@store.<n>`. Offered including when the pieces use the same grid.
+  workspace: the cut of an output region, spelled `PLACE@store.<n>`. Outputs whose stores share a statement or a
+  pointwise value are one region. Offered including when the pieces use the same grid.
   It can separate fused sibling producers again; each piece may also bind a store's sweep axis that the fused
   kernel could not bind across all its stores.
 - **Full-projection cut** — A composed placement decision selecting each contraction, each reduce evaluated once
-  ahead of an output sweep (the row's statistic), and each output, using seams the placement fork already offers.
+  ahead of an output sweep (the row's statistic), and each output region, using seams the placement fork already
+  offers.
   Its workspace producers can fuse again and separate through output-owning cuts.
   Offered where every output has one producing branch and some
   branch is not about a single reduce: the compiler then builds the kernel around one reduce and runs the rest
@@ -371,7 +372,7 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   use. A plain name PINNED on a kernel that has several such steps asks for one of them: one step carries the value
   and every other declines the choice. That is what a row measured under a plain pin recorded, so it is what the
   enumeration, the restamp and the evidence pick all read it as. (In the code, these names are produced by
-  walking the kernel's stored Fold tree, which is why the source calls the machinery the tree-path codec.)
+  walking the kernel's stored Fold tree.)
 - **Realize** — A recorded configuration *realizes* when the compiler, at the point where it makes that choice, offers
   a candidate matching the recording. A configuration that realizes nowhere cannot be deployed, however good the
   measurement stored with it.

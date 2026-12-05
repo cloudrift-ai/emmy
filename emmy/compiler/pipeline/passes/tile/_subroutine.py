@@ -151,12 +151,26 @@ def _only(body: Body, outputs: tuple[str, ...]) -> Body:
 
 
 def _regions(body: Body) -> tuple[tuple[str, ...], ...]:
-    """The kernel's outputs, grouped by what their stores compute in common outside every call, in store order. Two
-    outputs of one group cannot be stored by two kernels without computing that twice; a value behind a call is a
-    seam of its own."""
-    groups: list[tuple[list[str], set[str]]] = []
+    """The kernel's outputs, grouped by what their stores compute in common past the reductions, in store order: a
+    statement both read, or a pointwise value both call. Two outputs of one group cannot be stored by two kernels
+    without computing that twice. A reduction two stores call does not join them: each piece is a kernel around its
+    own reductions, and a cut of that one is a seam of its own."""
+    groups: list[tuple[list[str], set]] = []
     for output in dict.fromkeys(write.output for write in body.iter_of_type(Write)):
-        computed = {name for stmt in _only(body, (output,)).iter() if isinstance(stmt, (Assign, Accum, Select)) for name in stmt.defines()}
+        only = _only(body, (output,))
+        computed: set = {name for stmt in only.iter() if isinstance(stmt, (Assign, Accum, Select)) for name in stmt.defines()}
+        frontier = [only]
+        while frontier:  # the pointwise values the store calls, through one another; a reduction or a scalar ends the walk
+            found = {
+                call.target
+                for stmts in frontier
+                for call in stmts.iter_of_type(Call)
+                if call.target not in computed
+                and call.target.axes
+                and not isinstance(call.target.body.definitions[call.target.result], Accum)
+            }
+            computed.update(found)
+            frontier = [target.body for target in found]
         shared = [group for group in groups if group[1] & computed]
         merged = ([name for group in shared for name in group[0]] + [output], computed.union(*(group[1] for group in shared)))
         groups = [group for group in groups if not any(group is other for other in shared)] + [merged]
@@ -197,24 +211,29 @@ def _at_other_coordinates(wide: Subroutine, other: Subroutine) -> tuple | None:
     places, and hold only where the two kernels they describe are one."""
     if wide.name == other.name or set(wide.buffers) != set(other.buffers):
         return None
-    ours, theirs = tuple(wide.body.iter()), tuple(other.body.iter())
-    if len(ours) != len(theirs):
+
+    def reads(target: Subroutine) -> dict[object, list[tuple]]:
+        found: dict[object, list[tuple]] = {}
+        for stmt in target.body.iter():
+            if isinstance(stmt, Load):
+                found.setdefault(stmt.input, []).append(stmt.index)
+            elif isinstance(stmt, Call):
+                found.setdefault(stmt.target, []).append(stmt.args)
+        return found
+
+    # The reads of one buffer, and the calls of one subroutine, pair in the order each body holds them: the normal
+    # form orders the reads of different buffers by their spelling, which differs between the two.
+    ours, theirs = reads(wide), reads(other)
+    if ours.keys() != theirs.keys() or any(len(ours[key]) != len(theirs[key]) for key in ours):
         return None
     bound: dict[str, object] = {}
-    for mine, yours in zip(ours, theirs, strict=True):
-        if type(mine) is not type(yours):
-            return None
-        if isinstance(mine, Load) and mine.input == yours.input and len(mine.index) == len(yours.index):
-            pairs = zip(mine.index, yours.index, strict=True)
-        elif isinstance(mine, Call) and mine.target is yours.target:
-            pairs = zip(mine.args, yours.args, strict=True)
-        elif isinstance(mine, (Load, Call)):
-            return None
-        else:
-            continue
-        for here, there in pairs:
-            if isinstance(here, Var) and here.name in wide.params and bound.setdefault(here.name, there) != there:
+    for key, mine in ours.items():
+        for here_at, there_at in zip(mine, theirs[key], strict=True):
+            if len(here_at) != len(there_at):
                 return None
+            for here, there in zip(here_at, there_at, strict=True):
+                if isinstance(here, Var) and here.name in wide.params and bound.setdefault(here.name, there) != there:
+                    return None
     # A parameter no read names alone keeps its own coordinate; the two kernels compared below decide.
     args = tuple(bound.get(name, Var(name) if name in other.params else None) for name in wide.params)
     if None in args or any(not arg.free_vars() <= set(other.params) for arg in args):
@@ -341,8 +360,9 @@ def _stored_whole(body: Body) -> set[Subroutine]:
 def _only_copied(body: Body, target: Subroutine, narrow) -> bool:
     """Whether cutting ``target`` alone leaves a kernel that only copies its workspace out: ``target`` is every value
     ``body`` stores, each store at the coordinates it is computed at, converted at most to the dtype the workspace
-    already holds (``narrow``). The piece is then the kernel itself, so the cut is no decision: its price is the
-    kernel's own plus a copy, and a stored decision whose piece is its parent prices itself without end."""
+    already holds (``narrow``) or by the store itself. The piece is then the kernel itself, so the cut is no decision:
+    its price is the kernel's own plus a copy, and a stored decision whose piece is its parent prices itself without
+    end."""
     _, rest = cut_subroutines(body, {target: "_"})
     read: tuple | None = None
     for stmt in rest.iter():
@@ -377,13 +397,7 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         and not all(isinstance(stmt, Load) for stmt in target.body.iter())
         and not _only_copied(body, target, narrowed.get(target))
     ]
-    # Two subroutines of one content differ by the buffers they read, and two output regions by the buffers they
-    # store: each is numbered by where the body the kernel's identity is computed from first names those buffers,
-    # which neither a buffer's name nor the graph around the kernel moves.
-    listed: dict[str, int] = {}
-    for stmt in tile.loop_body.iter():
-        if isinstance(stmt, (Load, Write)):
-            listed.setdefault(stmt.input if isinstance(stmt, Load) else stmt.output, len(listed))
+    listed = _listed(tile)
     alike: dict[str, list[Subroutine]] = {}
     for target in offered:
         alike.setdefault(target.name, []).append(target)
@@ -393,14 +407,39 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         Seam(f"PLACE@{target.name}" + (f".{alike[target.name].index(target) + 1}" if len(alike[target.name]) > 1 else ""), target)
         for target in offered
     ]
-    regions = () if states else _regions(body)
-    if len(regions) > 1:
-        order = sorted({write.output for write in body.iter_of_type(Write)}, key=lambda name: listed.get(name, len(listed)))
-        found.extend(
-            Seam(f"PLACE@store.{at + 1}", outputs=region)
-            for at, region in sorted((min(map(order.index, region)), region) for region in regions)
-        )
-    return tuple(found)
+    return (*found, *region_seams(tile))
+
+
+def _listed(tile: TileOp) -> dict[str, int]:
+    """Where the body the kernel's identity is computed from first names each buffer. Two subroutines of one content
+    differ by the buffers they read, and two output regions by the buffers they store: each is numbered by this, which
+    neither a buffer's name nor the graph around the kernel moves."""
+    listed: dict[str, int] = {}
+    for stmt in tile.loop_body.iter():
+        if isinstance(stmt, (Load, Write)):
+            listed.setdefault(stmt.input if isinstance(stmt, Load) else stmt.output, len(listed))
+    return listed
+
+
+def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
+    """The output regions of ``tile``'s kernel once the subroutines ``cut`` are stored, or none where it has one: the
+    outputs whose stores compute nothing in common with the other stores, each group a seam. ``store.<n>`` is the
+    region of the kernel's ``n``-th output. A value two stores call keeps them in one region until a cut of the same
+    decision stores it; then each reads the workspace and they part. A kernel that carries a state has no region."""
+    body = outlined(tile)
+    if any(True for _ in body.iter_of_type(Carry)):
+        return ()
+    if cut:
+        _, body = cut_subroutines(body, {target: f"_{at}" for at, target in enumerate(cut)})
+    regions = _regions(body)
+    if len(regions) < 2:
+        return ()
+    listed = _listed(tile)
+    order = sorted({write.output for write in body.iter_of_type(Write)}, key=lambda name: listed.get(name, len(listed)))
+    return tuple(
+        Seam(f"PLACE@store.{at + 1}", outputs=region)
+        for at, region in sorted((min(map(order.index, region)), region) for region in regions)
+    )
 
 
 def rootmost(tile: TileOp, seams) -> Seam | None:
@@ -421,18 +460,49 @@ def _called(body: Body) -> set[Subroutine]:
     return set(definitions(body))
 
 
+def _ahead_of_a_sweep(body: Body) -> set[Subroutine]:
+    """The subroutines of ``body`` some call reads under more loops than it names coordinates: a value computed once
+    ahead of a sweep that does not move it, like a row's statistic."""
+    found: set[Subroutine] = set()
+    for stmts, bound in ((body, ()), *((target.body, target.axes) for target in definitions(body))):
+        scopes = BodyAnalysis.from_body(stmts, bound).scopes
+        for call in stmts.iter_of_type(Call):
+            named = {name for arg in call.args for name in arg.free_vars()}
+            if len({axis.name for axis in (*bound, *scopes[call.name].enclosing)}) > len(named):
+                found.add(call.target)
+    return found
+
+
+def _sums_products(target: Subroutine) -> bool:
+    """Whether ``target`` is a sum of products: the reduction a kernel of its own runs on tensor cores."""
+    folded = target.body.definitions[target.result]
+    if not isinstance(folded, Accum) or folded.op.name != "add" or not isinstance(folded.value, Var):
+        return False
+    product = target.body.definitions.get(folded.value.name)
+    return isinstance(product, Assign) and getattr(product.value, "op", None) == "*"
+
+
 def full_projection_seams(tile: TileOp, seams) -> tuple[Seam, ...]:
-    """The seams of the full-projection cut, or ``()`` where the kernel has none to offer: every reduction that is a
-    seam, beside every output region.
+    """The seams of the full-projection cut, or ``()`` where the kernel has none to offer: every sum of products,
+    every other reduction computed once ahead of a sweep, and every output region those cuts leave.
 
     Offered on a projection that owns more outputs than it can bind
     (:func:`~emmy.compiler.ir.tile.ops.owns_outputs_it_cannot_bind`). Such a kernel builds around one reduce and
-    lowers every other serially inside the projection. Cut whole, each reduction is the root of its own kernel and
-    each output region a kernel over the sweep its stores ride. It is one decision: each seam alone leaves the rest of
-    the shape standing."""
+    lowers every other serially inside the projection. Cut whole, each such reduction is the root of its own kernel
+    and each output region a kernel over the sweep its stores ride; any other reduction each cell of a sweep folds
+    for itself replicates nothing and stays in its region's piece. It is one decision: each seam alone leaves the
+    rest of the shape standing."""
     if not owns_outputs_it_cannot_bind(tile.op, tile.output_specs):
         return ()
-    chosen = tuple(seam for seam in seams if seam.outputs or isinstance(seam.target.body.definitions[seam.target.result], Accum))
+    ahead = _ahead_of_a_sweep(outlined(tile))
+    reductions = tuple(
+        seam
+        for seam in seams
+        if seam.target is not None
+        and isinstance(seam.target.body.definitions[seam.target.result], Accum)
+        and (seam.target in ahead or _sums_products(seam.target))
+    )
+    chosen = (*reductions, *region_seams(tile, tuple(seam.target for seam in reductions)))
     return chosen if len(chosen) > 1 else ()
 
 
@@ -448,17 +518,17 @@ def joined_halves(key: str) -> tuple[str, ...]:
 
 
 def join_pairs(tile: TileOp, seams) -> tuple[tuple[Seam, Seam], ...]:
-    """The ``(subroutine, output region)`` pairs a joined cut may hand one piece: the region does not call the
-    subroutine, and both call a third seam. Joined, one kernel computes that value for both. In the GDN decode
-    recurrence the recurrence output's producer and the new state's region share the correction the state update
-    subtracts."""
+    """The ``(subroutine, output region)`` pairs a joined cut may hand one piece: a region the subroutine's cut
+    leaves, which does not read the subroutine and calls a seam the subroutine calls too. Joined, one kernel computes
+    that value for both. In the GDN decode recurrence the recurrence output's producer and the new state's region
+    share the correction the state update subtracts."""
     body = outlined(tile)
     offered = {seam.target for seam in seams if seam.target is not None}
     pairs = []
-    for region in (seam for seam in seams if seam.outputs):
-        within = _called(_only(body, region.outputs))
-        for producer in (seam for seam in seams if seam.target is not None):
-            inside = _called(producer.target.body)
+    for producer in (seam for seam in seams if seam.target is not None):
+        inside = _called(producer.target.body)
+        for region in region_seams(tile, (producer.target,)):
+            within = _called(_only(body, region.outputs))
             if producer.target not in within and (within & inside & offered):
                 pairs.append((producer, region))
     return tuple(pairs)

@@ -513,13 +513,13 @@ kernel then constructs a fresh problem and fresh sites. Search ranks encoded acc
 consumes the typed schedule, so neither layer defines schedule membership.
 
 The single `tile/cut/030_cut` pass reaches a fixpoint over kernel-set alternatives before scheduling: placement,
-transposed-constant layout, then cross-CTA reduction splitting. `PLACE` uses the same tree-path codec to address a
-stored non-root Fold edge. The fused sibling preserves the maximal Fold tree; each semantically closed cut sibling
-writes the child Fold's complete state tuple to workspaces and replaces every canonically shared occurrence with
-ordinary `Load` edges. Both producer and consumer are fresh unmapped `TileOp`s. Unpinned cuts re-enter placement
-before scheduling; any pinned cut carries the consumed placement decision on both pieces and proceeds to reduction
-splitting. Synthesized evaluation nodes are not cut sites, and the rule neither recognizes operation families nor
-filters legal cuts by profitability.
+transposed-constant layout, then cross-CTA reduction splitting. `PLACE` names a subroutine of the kernel's Loop body,
+or one of its output regions. The fused sibling keeps the kernel whole; a cut sibling rewrites the body before the
+lift: one piece computes the subroutine and writes it to a workspace over its parameters, and every call of it becomes
+an ordinary `Load`. Producer and consumer are fresh unmapped `TileOp`s, each lifted from its own body. Unpinned cuts
+re-enter placement before scheduling; any pinned cut carries the consumed placement decision on both pieces and
+proceeds to reduction splitting. The rule neither recognizes operation families nor filters legal cuts by
+profitability.
 
 `LAYOUT@weight` offers the folded transpose and the constant's source storage when every read of that weight has two
 indices. The source arm replaces the constant input and reverses those load indices, then forms a fresh kernel; a

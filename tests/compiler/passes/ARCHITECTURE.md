@@ -38,7 +38,8 @@ tests/compiler/passes/
 ├── test_partition_planner_forks.py # partition-planner fork generation
 ├── test_launch_geometry_rules.py   # launch-geometry pass
 ├── test_move_catalog.py           # schedule catalogs, site trees, and independent-root compatibility
-├── test_cut_forks.py              # fused/cut Fold-edge offers and pinned CUDA lowering
+├── test_cut_forks.py              # fused/cut offers over a kernel's subroutines and pinned CUDA lowering
+├── test_cut_pieces.py             # output regions, composed cuts, piece pins, recorded routes and their restamp
 ├── test_placement_routing.py       # frontend placement pins, routing rows, and MIMO preservation
 ├── test_layout_forks.py            # transposed constant layout, measured choice, pins, and golden body
 ├── test_split_fresh_kernels.py    # generic cross-CTA Fold splitting and fresh-piece invariants
@@ -179,32 +180,13 @@ sharing, hit equality, read-only payloads, and the keying that holds pin states,
 sample apart. `test_move_catalog.py` checks that independent
 roots with reversed M/N readings combine only when their tile
 widths and unit counts match on the physical output axes, and that f32 computed-A contractions retain scalar
-output-tile rows when no MMA atom applies. `test_cut_forks.py` proves that `040_schedule` does not call the schedule
-enumerator while an undecided cuttable seam remains, and calls it once placement is decided. It also checks fused and
-closed Fold-edge choices for SDPA score
-production, causal SDPA, and multi-output roots, then pins each representative cut through CUDA lowering, and proves
-that a named child can consume successive placement pins, including a site exposed by the first cut, while an unknown
-later pin remains unmatched. It also checks
-child-identity schedule receipts round-trip: under a pinned cut each child's stored identity decodes only its own
-kernel's schedule rows and keys its evidence row by that identity, including when target-boundary drift makes the
-regenerated
-Loop target contain several kernels and the stored identity must select one. Direct
-contraction-operand cuts remain strict xfails until Tile IR represents their materialized workspace dtype.
-The row-address tests check that one block workspace feeds packed-pair readers, that an out-of-bounds pair stays
-separate, and that a CUDA cut matches independent matrix and reshape results.
-The output-owning cut has its own group there: which seams own an output, that realizing one leaves single-output
-pieces whose placements gain a grid axis, that a piece takes the projection statements its own store reads, and that
-independent outputs remain cuttable when their grids agree. Shared epilogue statements prevent output ownership. The
-shared-epilogue shape is spelled in Python rather than taken from a case: both corpus shapes join their branches with
-an empty root body, so the body-splitting half of the ownership rule has no case to exercise it.
-This group is the ONLY coverage the output-owning cut has, and the corpus deliberately carries none. A case's
-`offered` stage materializes the complete row set of the kernel set it pins, and the cut's whole point is to give a
-multi-root kernel a real grid — the NVFP4 encode's packed-code piece then has six contraction roots offering ~1400
-rows each, and their composition is past enumerating. Pinning the contraction seams beside it shrinks every piece to
-at most two roots and does enumerate, and a route spelled on the parent's tree replays from evidence since the cut
-pass offers the composed arm a measured route row names (`attention/rmsnorm-qk-sdpa-composed-cut.json` closed that
-gap). So the numerics of a cut kernel set stay unproven on hardware until the first holds; the tests here prove the
-structure only.
+output-tile rows when no MMA atom applies. `test_cut_forks.py` covers the placement fork over a kernel's subroutines:
+which values are seams, that one producer serves every reader of a value read at several coordinates, the dtype a
+workspace holds, that the pieces of a cut compute what the fused kernel computes when run on the host, and each
+representative cut pinned through CUDA lowering. `test_cut_pieces.py` covers what a cut leaves: the output regions and
+the full-projection cut, a named piece consuming successive placement pins while an unknown pin stays unmatched,
+recorded routes and their restamp onto fresh pieces, and the cross-CTA splits of a cut kernel set.
+`test_subroutine_seams.py` covers the outline a kernel's seams are read from and their spelling.
 The recipe program's monoid laws are covered
 independently by `tests/compiler/ir/pure/test_twist.py`; end-to-end softmax and attention accuracy remain covered by
 the e2e suites.
