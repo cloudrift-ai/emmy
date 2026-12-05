@@ -291,7 +291,10 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
     report = Report()
     targets = [kernel for kernel in document.targets() if traced is None or kernel.traced == traced]
-    scope = set().union(*(document.kernel_set(kernel.ref) for kernel in targets))
+    # A target is its program's kernel, whatever cut of another program stores a piece as the same kernel: it is
+    # lowered from its own program, in scope or not, and a decision on it replays from it.
+    others = {kernel.ref for kernel in document.targets()} - {kernel.ref for kernel in targets}
+    scope = set().union(*(document.kernel_set(kernel.ref) for kernel in targets)) - others
     report.kernels = len(scope)
     # A piece two programs' kernel sets share (one kernel by identity) is reached here through a route of a program
     # in scope, never through the other program's route, whose target this restamp does not lower.
@@ -299,7 +302,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     for route in document.routing:
         if route.parent in scope:
             for child in route.children:
-                reached.setdefault(child, route)
+                if document.kernel(child).traced is None:
+                    reached.setdefault(child, route)
 
     fresh: dict[int, Kernel | None] = {}  # a kernel's ref -> the kernel as the fresh lowering has it, None if dropped
     added: list[Kernel] = []  # pieces the fresh lowering mints that the file holds under no ref
@@ -332,7 +336,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             fresh[kernel.ref] = _rekeyed(kernel, definition(tile), report)
             tiles[tile.identity_key(structural=False, with_io=True)] = tile
 
-    carried = {child for route in document.routing if route.parent not in scope for child in route.children}
+    carried = others | {child for route in document.routing if route.parent not in scope for child in route.children}
     routing: list[RoutingRow | None] = list(document.routing)
     # A stored piece's ref -> (decision index, position, fresh body) for each decision that mints it.
     minted: dict[int, list[tuple[int, int, Kernel]]] = {}
@@ -349,8 +353,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             return
         stored = document.kernel(child)
         identities = {kernel.exact_identity for _, _, kernel in taken_by}
-        keep = _identity(stored)
-        if keep not in identities:
+        keep = _identity(stored) if fresh.get(child) is None else fresh[child].exact_identity  # a target's is its own
+        if keep not in identities and fresh.get(child) is None:
             keep = None if child in carried else taken_by[0][2].exact_identity
         for index, position, kernel in taken_by:
             if kernel.exact_identity == keep:

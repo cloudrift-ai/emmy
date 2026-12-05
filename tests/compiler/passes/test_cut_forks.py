@@ -669,6 +669,33 @@ def test_a_piece_stored_for_two_cuts_is_re_spelled_by_what_it_writes() -> None:
     assert not report.dropped_routes and fresh.routing[-1] == route
 
 
+def test_a_target_stored_as_another_programs_piece_stays_the_target_when_the_cut_mints_another_kernel() -> None:
+    """One stored kernel can be one program's target and the piece of another program's cut. When the fresh cut mints
+    a piece of another identity, the decision points at that piece and the target keeps its own body, so a restamp of
+    the whole file and a restamp of each program agree."""
+    from emmy.compiler.pipeline.search.golden.working import _append
+
+    x = "torch.randn(4, 64, dtype=torch.float16)"
+    fused = f"(lambda x, w: (x * torch.rsqrt((x * x).mean(-1, keepdim=True))) @ w)({x}, torch.randn(64, 32, dtype=torch.float16))"
+    document = inventory_document(_traced(fused), (12, 0))
+    (normed,) = [seam.spelling for seam in _target_seams(document) if not _reduces(seam) and len(seam.target.params) == 2]
+    document, route = _routed(document, {normed: "cut"})
+    [target] = document.targets()
+    _append(_traced(f"(lambda x: x * torch.rsqrt((x * x).mean(-1, keepdim=True) + 1e-6))({x})"), ctx=_CTX, document=document)
+    [other] = [kernel for kernel in document.targets() if kernel.ref != target.ref]
+    [piece] = [ref for ref in route.children if not set(document.kernel(ref).loop_ir["outputs"]) & set(target.loop_ir["outputs"])]
+    held = replace(
+        document,
+        kernels=[kernel for kernel in document.kernels if kernel.ref != piece],
+        rows=[row for row in document.rows if row.kernel != piece],
+        routing=[replace(route, children=tuple(other.ref if ref == piece else ref for ref in route.children))],
+    )
+    fresh, _ = restamp(held)
+    assert fresh.kernel(other.ref) == other and other.ref not in fresh.routing[0].children
+    for kernel in fresh.targets():
+        assert not restamp(fresh, traced=kernel.traced)[1].changed
+
+
 def _pieces_minted(target, arm: dict) -> set[str]:
     """The identities of the pieces cutting ``target`` at ``arm`` mints."""
     probe = RoutingRow(target.ref, arm, ("a piece",))
