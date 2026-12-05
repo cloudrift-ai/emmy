@@ -138,7 +138,7 @@ def _static_or_name(dim) -> int | str:  # noqa: ANN001
 
 
 def _build(graph: Graph, node, schedule) -> CpuKernel:  # noqa: ANN001
-    op: LoopOp = node.op.expanded
+    op: LoopOp = node.op
     buffers = (*op.inputs, *op.outputs)
     if set(op.outputs) != set(node.buffer_names()):
         raise Unsupported(f"outputs {list(op.outputs)} are not the node's buffers {list(node.buffer_names())}")

@@ -12,8 +12,8 @@ moves only when the computation does — so there are no ordinals, no shortest-u
 axis names. The kinds are redundant with the positions; they make a key readable and a stale one
 fail loudly, at the first segment whose kind is not what stands there.
 
-A placement key names no route: a seam is a subroutine of the kernel's Loop body, spelled by its
-content (``pipeline/passes/tile/_subroutine.py``). The classic schedule codec owns which site a
+A placement key names no route: a seam is a subroutine of the kernel's outlined body, spelled by
+its content (``pipeline/passes/tile/_subroutine.py``). The classic schedule codec owns which site a
 schedule key resolves to; this module owns the walk and the grammar.
 """
 
@@ -109,13 +109,11 @@ class _Key:
 
 
 def parse_key(key: str) -> _Key:
-    """Split a knob key into its family, its departures and the arrival's kind, rejecting the
-    reserved forms and any segment off the grammar."""
+    """Split a knob key into its family, its departures and the arrival's kind, rejecting any segment
+    off the grammar."""
     family, at, suffix = key.partition("@")
     if not at:
         return _Key(family=family, hops=(), target=None)
-    if suffix.startswith("=") or suffix == "in" or suffix.startswith("in."):
-        raise ValueError(f"knob key {key!r} is a reserved form")
     if not suffix:
         raise ValueError(f"knob key {key!r} has an empty @-suffix")
     *departures, arrival = suffix.split("/")

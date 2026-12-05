@@ -395,7 +395,7 @@ def formed_from(tile):
     from emmy.compiler.ir.loop import LoopOp  # noqa: PLC0415
 
     if getattr(tile, "loop", None) is not None:
-        return tile.loop  # the kernel the lift took, with its calls: the body a cut rewrites
+        return tile.loop  # the kernel the lift took
     return next((op for op in tile.source_chain() if isinstance(op, LoopOp)), None)
 
 
@@ -495,7 +495,7 @@ def kernel_bindings(op) -> dict[str, int]:
 
     if isinstance(op, TileOp) and op.op is not None:
         formed = formed_from(op)
-        extents = tuple(loop.axis.extent for loop in (formed.expanded.body if formed is not None else op.loop_body).loops)
+        extents = tuple(loop.axis.extent for loop in (formed.body if formed is not None else op.loop_body).loops)
     else:
         extents = tuple(axis.extent for axis in getattr(op, "axes", ()))
     return symbolic_bindings((*op.inputs.values(), *op.outputs.values()), extents)

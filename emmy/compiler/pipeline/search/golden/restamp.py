@@ -10,7 +10,7 @@ leaves unchanged is current, which is what ``emmy golden check`` and the suite a
 What a restamp keeps is decided per row, never guessed: a target no fresh kernel writes (the layer regrouped) is
 dropped with its decisions and rows, since a row is a schedule of one kernel; a decision the fresh parent no longer
 takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
-addresses moved and nearby seams mint exactly its stored pieces (:func:`_respelled`); a row whose kernel kept its
+keys moved and another cut of the fresh parent mints exactly its stored pieces (:func:`_respelled`); a row whose kernel kept its
 identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
 scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
 — a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
@@ -21,8 +21,8 @@ piece (two programs' kernel sets sharing a kernel, say) now mint different kerne
 the stored kernel keep it and its rows, whatever order the file lists them in, and every other decision is
 re-pointed to the kernel it mints; so a restamp of one program and of the whole file agree on whether that
 program's kernel set is current. A row's whole-target latency names the kernel set it timed, and is cleared exactly
-when one of those kernels is re-keyed or dropped. A row's scoped schedule keys address sites as a seam does (a path
-from the root, by operand position), and move with it: a key the kernel's fresh tile no longer offers is re-spelled to
+when one of those kernels is re-keyed or dropped. A row's scoped schedule keys address sites of the kernel's tile (a
+path from the root, by operand position), and move with them: a key the kernel's fresh tile no longer offers is re-spelled to
 the one offered key of its family and kind one segment away (:func:`_respelled_keys`), and a key that rule cannot map
 to exactly one site is dropped from its row and named, never guessed. A row's classic schedule is spelled as the offer
 spells the kernel it builds (:meth:`ClassicScheduleCodec.canonical`) and a key no knob declares is dropped, the
@@ -48,7 +48,6 @@ from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicSched
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
-from emmy.compiler.pipeline.fork import leaf_knobs
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._fromloop import scheduled_form
@@ -95,7 +94,6 @@ def mint(
     ctx: Context,
     *,
     document: GoldenFile | None = None,
-    seams: dict | None = None,
     minted: dict[str, TileOp] | None = None,
 ) -> list[tuple[RoutingRow, bool, list[Kernel]]]:
     """Take the compatible decisions of ``path`` again, from ``root`` down: the kernel's body through the lift and cut pass,
@@ -105,10 +103,9 @@ def mint(
     takes it the same way (``False`` when the fresh parent takes it with another arm — a stale key dropped from a
     route the cut pass still offers — or mints another number of pieces) and the pieces' fresh definitions.
     With ``document``, fresh pieces align to stored children by exact identity first, then by what they read and
-    write, then by order (:func:`_paired`). ``root`` is the kernel ``path[0]`` names as its parent. With ``seams``, each
-    placement fork the path decides records there, under its parent's ``ref``, the seams its parent offers to cut; with
-    ``minted``, each piece's tile is recorded there under its exact identity."""
-    return _replay(root, path, ctx, document=document, seams=seams, minted=minted)[1]
+    write, then by order (:func:`_paired`). ``root`` is the kernel ``path[0]`` names as its parent. With ``minted``,
+    each piece's tile is recorded there under its exact identity."""
+    return _replay(root, path, ctx, document=document, minted=minted)[1]
 
 
 def isolated_program(document: GoldenFile, kernel: Kernel, bindings: Mapping[str, int]) -> Graph:
@@ -155,7 +152,6 @@ def _replay(
     *,
     document: GoldenFile | None,
     bindings: Mapping[str, int] | None = None,
-    seams: dict | None = None,
     minted: dict[str, TileOp] | None = None,
 ) -> tuple[Graph | None, list[tuple[RoutingRow, bool, list[Kernel]]]]:
     """The shared recorded-route replay, keeping both its live graph and the definitions a restamp consumes."""
@@ -171,8 +167,6 @@ def _replay(
         if fp.structural and isinstance(fp.root_op, TileOp):
             route = by_parent.get(ref_of.get(fp.root_op.identity_key(structural=False, with_io=True)))
             if route is not None:
-                if seams is not None:
-                    seams[route.parent] = {key for option in fp.options for key, value in leaf_knobs(option).items() if value == "cut"}
                 arm = spelled_arm(fp.options, route.arm)
                 if arm is not None:
                     return arm[0]
@@ -373,8 +367,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
 
     # Decisions are taken again by depth, so every decision that mints a piece is taken before the piece is settled
     # and before any decision on it.
-    # The outcome of each path a decision was replayed along, with the seams its parents offered.
-    replays: dict[tuple, tuple[bool, list[Kernel], dict[int, set[str]]]] = {}
+    # The outcome of each path a decision was replayed along.
+    replays: dict[tuple, tuple[bool, list[Kernel]]] = {}
     for level in sorted({depth[route.parent] for route in document.routing if route.parent in scope}):
         for index, route in enumerate(document.routing):
             if route.parent not in scope or depth[route.parent] != level:
@@ -389,12 +383,11 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             if (key := _spelled(path)) not in replays:
                 # One replay down the plain decisions below this one takes each of them as its own replay would.
                 extended = [*path, *_plain_descent(document.routing, route, scope)]
-                offered: dict[int, set[str]] = {}
-                for old, taken, pieces in mint(fresh[path[0].parent], extended, ctx, document=document, seams=offered, minted=tiles):
+                for old, taken, pieces in mint(fresh[path[0].parent], extended, ctx, document=document, minted=tiles):
                     at = next(at for at, step in enumerate(extended) if step is old)
-                    replays[_spelled(extended[: at + 1])] = (taken, pieces, offered)
-                replays.setdefault(key, (False, [], offered))
-            same, kernels, offered = replays[key]
+                    replays[_spelled(extended[: at + 1])] = (taken, pieces)
+                replays.setdefault(key, (False, []))
+            same, kernels = replays[key]
             root = fresh[path[0].parent]
             # A seam a re-keyed parent still offers can name another sibling now (a chain of single cuts peeling the
             # projections off one kernel, in another order), so a spelling whose pieces are neither the stored ones
@@ -745,7 +738,7 @@ def _scoped(key: str) -> bool:
 
 def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tuple[dict[str, str], list[str]]:
     """Each key of a row by its spelling on the row's kernel as the fresh lowering built it, and the keys that have
-    none. A scoped schedule key the fresh tile no longer offers moves as a seam does: to the one offered key of its
+    none. A scoped schedule key the fresh tile no longer offers moves to the one offered key of its
     family and kind (last route segment) one segment away, when no other offered key is as near and no key of the row
     lands there already. A site address is an operand position, so a node the lift forms before it moves the address
     while the site stays; a key the rule cannot map to exactly one site is dropped, never guessed."""
@@ -766,7 +759,7 @@ def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tup
 
 
 def _segments(key: str) -> tuple[str, ...]:
-    """A seam key's route, segment by segment."""
+    """A scoped schedule key's route, segment by segment."""
     return tuple(key.partition("@")[2].split("/"))
 
 
@@ -905,7 +898,7 @@ def _io(kernels: list[Kernel], inputs: frozenset[str], moved: frozenset[str] = f
 def _loaded(kernel: Kernel) -> frozenset[str]:
     """The buffers a statement of ``kernel`` loads: a stored piece may declare an input its body no longer reads."""
     nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
-    return frozenset(name for node in nodes for name in LoopOp.from_wire(node["attrs"], "loop").expanded.body.buffers[0])
+    return frozenset(name for node in nodes for name in LoopOp.from_wire(node["attrs"], "loop").body.buffers[0])
 
 
 def _identity(kernel: Kernel) -> str | None:

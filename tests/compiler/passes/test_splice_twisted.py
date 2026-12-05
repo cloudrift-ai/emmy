@@ -111,7 +111,7 @@ def test_readers_of_a_variance_join(cut_variance: bool) -> None:
 def test_a_joined_output_may_be_guarded_by_a_variance() -> None:
     """The guard's reduction joins the output's piece without being part of the seam that was cut."""
     tile = case_target_tile("fused/softmax-pair-join-sm70.json")
-    (row,) = tile.loop.expanded.body
+    (row,) = tile.loop.body
     guard = apply("greater", Var("w_acc1"), Literal(0.0))
     guarded = Body(row.body).map(lambda stmt: Cond(guard, (stmt,)) if isinstance(stmt, Write) and stmt.output == "softmax_1" else stmt)
     body = Body((Loop(row.axis, (*parse_body(_variance("w_x", "w_", row=row.axis.name)), *guarded)),))

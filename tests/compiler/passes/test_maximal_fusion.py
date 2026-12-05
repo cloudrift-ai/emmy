@@ -14,7 +14,6 @@ from tests.compiler.passes.test_roll_recurrence import _SINKHORN, _delta
 
 
 def _nests_reduce(loop_op: LoopOp) -> bool:
-    loop_op = loop_op.expanded
     reduce_names = loop_op.reduce_axis_names
 
     def walk(body, inside_reduce: bool) -> bool:
@@ -205,8 +204,8 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
 
 def test_a_chain_the_roller_does_not_roll_is_an_error_not_a_smaller_region():
     """Every stage of this chain has a shape of its own, so no two are states of one recurrence
-    and nothing rolls. Fusion builds the region, every stage a call, and the kernel that holds every operation of
-    it raises at the splicer's construction bound. Nothing catches it — the kernel set is never a fall-through."""
+    and nothing rolls; the region the chain multiplies in raises at the splicer's construction
+    bound. Nothing catches it — the kernel set is never a fall-through."""
     from emmy.compiler.ir.loop import UnfusableStmt
 
     stages: dict[str, LoopOp] = {}
@@ -224,9 +223,8 @@ def test_a_chain_the_roller_does_not_roll_is_an_error_not_a_smaller_region():
             )
         )
     graph, _ = _chain_beside_a_sibling(stages, widths={f"s{k}": 8 + k for k in range(16)})
-    fused = Pipeline.build(["loop/fusion"]).run(graph)
     with pytest.raises(UnfusableStmt, match="bindings per source statement"):
-        [node.op.expanded for node in fused.nodes.values() if isinstance(node.op, LoopOp)]
+        Pipeline.build(["loop/fusion"]).run(graph)
 
 
 @pytest.mark.parametrize("code", [_delta(1, 6, 4, 2), _SINKHORN.format(iters=3, n=2, r=3, c=3)])

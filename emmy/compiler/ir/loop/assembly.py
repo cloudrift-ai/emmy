@@ -1,9 +1,9 @@
 """Body assembly for fusion: demand reconstruction over statement analyses and splice edges.
 
-It builds a region with every reduction, and every buffer fusion removes, a call to a shared subroutine. The body
-that leaves keeps the calls of its seams (:func:`seams`), the values a cut can store with something to gain, and holds
-every other call expanded by the same reconstruction. It consumes analyses and edges, never graph nodes or LoopOps:
-the splicer chooses graph regions and wraps the resulting Body in a validated LoopOp.
+It keeps each source reduction as a call to a shared subroutine while it builds a region, then expands the calls by
+the same reconstruction, so no body leaves with one. The same reconstruction over one kernel's body, with every value a
+cut can store a call too (``Program.values``), is the body a cut rewrites. It consumes analyses and edges, never graph
+nodes or LoopOps: the splicer chooses graph regions and wraps the resulting Body in a validated LoopOp.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Subroutine,
     Write,
-    optimize_body,
     prepare_body,
 )
 from emmy.utils import cached_method
@@ -124,58 +123,19 @@ def reduction_depths(body: Body, inputs: dict[str, int], calls: dict[Subroutine,
     return {name: memo[id(stmt)] for name, stmt in body.definitions.items()}
 
 
-def seams(body: Body) -> tuple[Subroutine, ...]:
-    """The subroutines of ``body`` a cut can store with something to gain, in dependency order: one with several
-    calls, or one whose call does not name every loop around it, so a stored value is read where the fused kernel
-    would compute it again; and every reduction such a subroutine computes on the way, which is computed again as
-    often. A subroutine called once, at every coordinate of its scope, would be stored and copied."""
-    targets = definitions(body)
-    calls: dict[Subroutine, int] = {}
-    reused: set[Subroutine] = set()
-    for stmts, bound in ((body, ()), *((target.body, target.axes) for target in targets)):
-        scopes = BodyAnalysis.from_body(stmts, bound).scopes
-        for call in stmts.iter_of_type(Call):
-            calls[call.target] = calls.get(call.target, 0) + 1
-            named = {name for arg in call.args for name in arg.free_vars()}
-            if any(axis.name not in named for axis in scopes[call.name].enclosing):
-                reused.add(call.target)
-    reused |= {target for target in targets if calls[target] > 1}
-    under = set(reused)
-    for target in reversed(targets):
-        if target in under:
-            under.update(call.target for call in target.body.iter_of_type(Call))
-    return tuple(
-        target for target in targets if target in reused or (target in under and isinstance(target.body.definitions[target.result], Accum))
-    )
-
-
-def expand_calls(body: Body, keep: tuple[Subroutine, ...] = ()) -> Body:
-    """``body`` with every subroutine call expanded, through shared demands and reduction-axis unification, but the
-    calls of ``keep``: those stay, each of a subroutine that holds its own calls expanded alike. The calls are
-    simplified and placed first, so equal calls are one demand."""
+def expand_calls(body: Body) -> Body:
+    """``body`` with every subroutine call expanded, through shared demands and reduction-axis unification.
+    The calls are simplified and placed first, so equal calls are one demand."""
     if not definitions(body):
         return body
-    # The loops stay as written: an order chosen while the values are behind calls puts a value under a loop it
-    # does not read. The expanded body takes its canonical order when it is whole.
-    body = optimize_body(body)
+    body = prepare_body(body)
     targets = definitions(body)
-    if all(target in keep for target in targets):
+    if not targets:
         return body
     tags = {target: f"sub{index}" for index, target in enumerate(targets)}
     loops = {tags[target]: BodyAnalysis.from_body(target.body, target.axes) for target in targets}
     loops["root"] = BodyAnalysis.from_body(body)
-    program = Program(loops, {})
-    expand = {target: tag for target, tag in tags.items() if target not in keep}
-    kept: dict[Subroutine, Subroutine] = {}
-    for target in targets:  # in dependency order: a kept subroutine calls the kept ones rebuilt before it
-        if target in keep:
-            builder = Splicer(program, roots=(), outline=(tags[target], target.result), expand=expand, kept=kept)
-            result = builder._ensure_dep(target.result, tags[target], Sigma.IDENTITY, loops[tags[target]].scopes[target.result])
-            builder.resolve()
-            stmts = optimize_body(Body((*builder.finish(), Write(output="_return", index=(), values=(result,)))))
-            returned = next(stmt for stmt in stmts if isinstance(stmt, Write))
-            kept[target] = Subroutine(target.name, target.axes, Body(stmt for stmt in stmts if stmt is not returned), returned.value)
-    builder = Splicer(program, roots=tuple(("root", w.output) for w, _ in loops["root"].writes), expand=expand, kept=kept)
+    builder = Splicer(Program(loops, {}), roots=tuple(("root", w.output) for w, _ in loops["root"].writes), expand=tags)
     builder._sinks()
     # A statement body may end in values rather than writes. Keep every terminal definition
     # live, including unused values beside output writes; normalization is not dead-code removal.
@@ -278,7 +238,6 @@ class Splicer(BodyBuilder):
         roots: tuple[tuple[str, str], ...],
         outline: tuple[str, str] | None = None,
         expand: dict[Subroutine, str] | None = None,
-        kept: dict[Subroutine, Subroutine] | None = None,
     ) -> None:
         super().__init__(used_names=program.used_names)
         self.program = program
@@ -287,7 +246,6 @@ class Splicer(BodyBuilder):
         self.roots = roots
         self.outline = outline
         self.expand = expand
-        self.kept = kept or {}
         self.bound = frozenset(axis.name for axis in self.loops[outline[0]].scopes[outline[1]].enclosing) if outline else frozenset()
         self._pending: deque[_Demand] = deque()
         self._binding: dict[_BindKey, str] = {}
@@ -319,8 +277,8 @@ class Splicer(BodyBuilder):
             self._resolve(self._pending.popleft())
 
     def compact(self) -> Body:
-        """The region with every reduction, and every buffer fusion removed, a call of its shared subroutine: the
-        body a cut rewrites."""
+        """The region with every reduction a call of its shared subroutine, and with ``Program.values`` every value
+        a cut can store too: the body a cut rewrites."""
         self._sinks()
         self.resolve()
         # Body normalization restores sibling order when a consumer prepends above
@@ -330,11 +288,9 @@ class Splicer(BodyBuilder):
             logger.debug("Compact fusion:\n%s", body)
         return body
 
-    def run(self, *, whole: bool = False) -> Body:
-        """The region as the body its kernel holds: the calls of its seams kept, every other call expanded. ``whole``
-        expands the seams too, for a reader that compares regions operation by operation."""
-        body = self.compact()
-        return expand_calls(body, () if whole else seams(body))
+    def run(self) -> Body:
+        # Calls are storage sharing while the region is built: the body that leaves holds every operation.
+        return expand_calls(self.compact())
 
     # -- Seed: every selected root Write, with its value queued -------------
 
@@ -366,9 +322,9 @@ class Splicer(BodyBuilder):
             stored = scope
             sigma, scope = self._steps(root_tag, scope, output if apart else None)
             call = None
-            if self.expand is None and scope is stored and isinstance(root.defs[w.value], (Assign, Select)):
-                # The stored value is the subroutine a reader of the buffer calls (``_resolve_splice_load``): a value
-                # the region stores and reads is one value, and a seam.
+            if self.program.values and scope is stored and isinstance(root.defs[w.value], (Assign, Select)):
+                # The stored value is the subroutine its readers call (``Program.shared_values``): a value the body
+                # stores and reads is one value, and a seam.
                 definition = self.program.subroutine(root_tag, w.value)
                 v_bound = self.fresh(w.value)
                 call = Call(v_bound, definition, tuple(Var(name) for name in definition.params))
@@ -512,10 +468,6 @@ class Splicer(BodyBuilder):
                 if arg in self.loops[d.origin].defs
             }
             args = tuple(d.sigma.apply(arg).substitute(rename) for arg in stmt.args)
-            if self.expand is None or stmt.target in self.kept:
-                # A call stays where nothing is expanded: the splice of a kernel that holds calls keeps them.
-                self.insert(Call(d.bound_as, self.kept.get(stmt.target, stmt.target), args), d.demand_scope)
-                return
             sigma = _canonical(Sigma(dict(zip(stmt.target.params, args, strict=True))), d.demand_scope)
             value = self._ensure_dep(stmt.target.result, self.expand[stmt.target], sigma, d.demand_scope)
             self.insert(Assign(name=d.bound_as, value=Var(value)), d.demand_scope)
@@ -568,14 +520,7 @@ class Splicer(BodyBuilder):
         sigma = _solve_sigma(target_write.index, effective_index, target.body.axis_names)
         if sigma is None:
             raise NotSupported(f"σ-solve failed pairing target write index {target_write.index} against reader index {effective_index}")
-        sigma = _canonical(sigma, d.demand_scope)
-        if self.expand is None and isinstance(target.defs[target_write.value], (Assign, Select)):
-            # The buffer fusion removed is a value a cut can store again: a subroutine over the buffer's coordinates,
-            # called where the reader loaded it.
-            definition = self.program.subroutine(target_tag, target_write.value)
-            self.insert(Call(d.bound_as, definition, tuple(sigma.apply(Var(name)) for name in definition.params)), d.demand_scope)
-            return
-        v_bound = self._ensure_dep(target_write.value, target_tag, sigma, d.demand_scope)
+        v_bound = self._ensure_dep(target_write.value, target_tag, _canonical(sigma, d.demand_scope), d.demand_scope)
         self.insert(Assign(d.bound_as, Var(v_bound)), d.demand_scope)
 
     def _resolve_accum(self, stmt: Accum, d: _Demand) -> None:

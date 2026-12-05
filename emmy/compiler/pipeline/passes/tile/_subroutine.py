@@ -1,12 +1,14 @@
-"""The cut as a rewrite of a kernel's body with calls.
+"""The cut as a rewrite of a kernel's outlined body.
 
-A subroutine is a seam. Cutting it leaves a piece that stores the subroutine's value over its parameters into a
-workspace, and turns every call of it into a load of that workspace at the call's arguments: in the root, in the
-other subroutines, and in the other pieces. A kernel that stores outputs with nothing computed in common has a second
-kind of seam: the outputs one piece takes, with what only they read. No buffer is added for that one.
+A stored Loop kernel holds every operation. Its outlined body (:func:`outlined`) is computed from it where a cut reads
+it: every seam a call of a subroutine, named by its content. Cutting a subroutine leaves a piece that stores the
+subroutine's value over its parameters into a workspace, and turns every call of it into a load of that workspace at
+the call's arguments: in the root, in the other subroutines, and in the other pieces. A kernel that stores outputs
+with nothing computed in common has a second kind of seam: the outputs one piece takes, with what only they read. No
+buffer is added for that one.
 
-The bodies that come back still hold the calls nothing cut, so a further cut is the same rewrite again, and each is a
-kernel like any other: it is lifted once, from its own body.
+Each body that comes back forms a kernel like any other, its calls expanded: it is lifted once, from its own body, and
+a further cut of it is the same rewrite of its own outlined body.
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
-from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, definitions, expand_calls, seams
+from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, definitions
+from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
@@ -44,8 +47,7 @@ from emmy.compiler.ir.stmt import (
     normalize_body,
 )
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.ir.tile.ops import _promoted as promoted
-from emmy.compiler.ir.tile.ops import owns_outputs_it_cannot_bind
+from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
 from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, live_outputs_of, wrap_multi_output_fragment
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
@@ -185,10 +187,9 @@ def _regions(body: Body) -> tuple[tuple[str, ...], ...]:
 
 
 def outlined(tile: TileOp) -> Body:
-    """The body of ``tile``'s kernel a cut rewrites: every reduction a call of its subroutine, and every value read at
-    more coordinates than it is computed over. It is formed from the kernel with every call expanded, so one kernel
-    offers the same seams however fusion wrote it."""
-    return _outlined(tile.loop.expanded.body)
+    """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. It is computed from the
+    kernel the lift took, which holds every operation, so one kernel offers the same seams however fusion built it."""
+    return _outlined(tile.loop.body)
 
 
 @lru_cache(maxsize=256)
@@ -204,11 +205,11 @@ def _outlined(body: Body) -> Body:
 
 
 def _stores(target: Subroutine, axes: tuple, args: tuple) -> Body:
-    """The normal form of the kernel that stores ``target`` at ``args`` over ``axes``, every call expanded."""
+    """The kernel that stores ``target`` at ``args`` over ``axes``: its body, every call expanded."""
     stmts: tuple[Statement, ...] = (Call(target.result, target, args), Write("_", tuple(Var(axis.name) for axis in axes), (target.result,)))
     for axis in reversed(axes):
         stmts = (Loop(axis, stmts),)
-    return LoopOp(body=expand_calls(Body(stmts))).body
+    return LoopOp(body=Body(stmts)).body
 
 
 def _at_other_coordinates(wide: Subroutine, other: Subroutine) -> tuple[Subroutine, tuple] | None:
@@ -409,21 +410,21 @@ def _stored_as_codes(body: Body) -> Body:
     def over(target: Subroutine) -> Subroutine:
         found = rewritten.get(target)
         if found is None:
-            read = decoding.get(target, target)
-            found = rewritten[target] = Subroutine(read.name, read.axes, read.body.map(call), read.result)
+            found = rewritten[target] = Subroutine(target.name, target.axes, target.body.map(call), target.result)
         return found
 
     def call(stmt: Statement):
-        return (stmt.replace(target=over(stmt.target)),) if isinstance(stmt, Call) else stmt
+        if not isinstance(stmt, Call):
+            return stmt
+        read = decoding.get(stmt.target)
+        if read is None:
+            return (stmt.replace(target=over(stmt.target)),)
+        # The decode is computed where its value is read, from a call of the codes.
+        rename = {name: f"{stmt.name}_{name}" for name in read.body.definitions}
+        given = Sigma(dict(zip(read.params, stmt.args, strict=True)))
+        return (*(inner.rename(rename).substitute(given) for inner in read.body.map(call)), Assign(stmt.name, Var(rename[read.result])))
 
-    body = body.map(call)
-    decoders = {rewritten[target] for target in decoding}
-    return normalize_body(expand_calls(body, tuple(target for target in definitions(body) if target not in decoders)))
-
-
-def held(body: Body) -> Body:
-    """``body`` as a kernel holds it: the calls of the values it reads again kept, every other call expanded."""
-    return expand_calls(body, seams(body))
+    return normalize_body(body.map(call))
 
 
 def _stored_whole(body: Body) -> set[Subroutine]:
@@ -545,11 +546,6 @@ def rootmost(tile: TileOp, seams) -> Seam | None:
     return min(stored, key=lambda seam: depth[seam.target], default=None)
 
 
-def _called(body: Body) -> set[Subroutine]:
-    """Every subroutine ``body`` calls, at any depth."""
-    return set(definitions(body))
-
-
 def _ahead_of_a_sweep(body: Body) -> set[Subroutine]:
     """The subroutines of ``body`` some call reads under more loops than it names coordinates: a value computed once
     ahead of a sweep that does not move it, like a row's statistic."""
@@ -616,9 +612,9 @@ def join_pairs(tile: TileOp, seams) -> tuple[tuple[Seam, Seam], ...]:
     offered = {seam.target for seam in seams if seam.target is not None}
     pairs = []
     for producer in (seam for seam in seams if seam.target is not None):
-        inside = _called(producer.target.body)
+        inside = set(definitions(producer.target.body))
         for region in region_seams(tile, (producer.target,)):
-            within = _called(_only(body, region.outputs))
+            within = set(definitions(_only(body, region.outputs)))
             if producer.target not in within and (within & inside & offered):
                 pairs.append((producer, region))
     return tuple(pairs)
@@ -642,10 +638,11 @@ def _narrowed(body: Body) -> dict[Subroutine, object]:
 
 
 def value_dtype(target: Subroutine, inputs, known: dict[Subroutine, object]):
-    """The dtype of the value ``target`` returns, the way the lift types a term's results: a load at its buffer's
-    element type, an operation at the promotion of its operands, a select at the promotion of its branches (as an
-    addition's operands, :func:`~emmy.compiler.ir.expression.promoted_dtype`), a reduction at the type of what it
-    folds. ``None`` where a value it reads is untyped."""
+    """The dtype of the value ``target`` returns: a load at its buffer's element type, an operation at the promotion
+    of its operands (:func:`~emmy.compiler.ir.tile.ops.assign_dtype`, as the lift types a term's results), a
+    reduction at the type of what it folds, and a select at the promotion of its branches, as an addition's operands
+    (:func:`~emmy.compiler.ir.expression.promoted_dtype`), where the lift requires them to agree: a zero-padded read
+    selects between a 16-bit load and an f32 zero. ``None`` where a value it reads is untyped."""
     if target in known:
         return known[target]
     env: dict[str, object] = {}
@@ -658,7 +655,7 @@ def value_dtype(target: Subroutine, inputs, known: dict[Subroutine, object]):
             elif isinstance(stmt, Call):
                 env[stmt.name] = value_dtype(stmt.target, inputs, known)
             elif isinstance(stmt, Assign):
-                env[stmt.name] = promoted(stmt, env)
+                env[stmt.name] = assign_dtype(stmt, env)
             elif isinstance(stmt, Accum):
                 folded = [env.get(name) for name in stmt.deps() if name != stmt.name]
                 env[stmt.name] = stmt.dtype or (None if None in folded else max(folded, key=lambda dtype: dtype.nbytes, default=F32))
@@ -772,14 +769,13 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
         assert ready, "cut pieces read each other's workspaces in a cycle"
         for workspace, piece in ready.items():
             inputs = [*_reads(piece, tensors), *_reads(piece, root.inputs)]
-            fragment.add_node(op=LoopOp(body=held(piece)), inputs=inputs, outputs=(tensors[workspace],), node_id=workspace)
+            fragment.add_node(op=LoopOp(body=piece), inputs=inputs, outputs=(tensors[workspace],), node_id=workspace)
             del pending[workspace]
 
     renamed = output_map(root)
     by_name = dict(zip(root.buffer_names(), root.outputs, strict=True))
     taken = [name for seam in owning for name in seam.outputs]
     kept = tuple(name for name in root.buffer_names() if name not in taken)
-    owners: dict[str, str] = {}
     for outputs in (*(seam.outputs for seam in owning), kept):
         if not outputs:
             continue  # a composed decision may hand every output away: no piece keeps the rest
@@ -787,10 +783,9 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
         ordered = tuple(name for name in root.buffer_names() if name in outputs)
         inputs = [*_reads(piece, tensors), *_reads(piece, root.inputs)]
         ports = tuple(replace(by_name[name], name=name if index == 0 else renamed[name]) for index, name in enumerate(ordered))
-        op = LoopOp(body=held(piece)).rename_buffers({name: renamed[name] for name in ordered})
+        op = LoopOp(body=piece).rename_buffers({name: renamed[name] for name in ordered})
         fragment.add_node(op=op, inputs=inputs, outputs=ports, node_id=renamed[ordered[0]])
         fragment.outputs.extend(renamed[name] for name in ordered)
-        owners.update((name, renamed[ordered[0]]) for name in ordered)
 
     _fuse_sibling_producers(fragment, tuple(tensors), tile)
     for producer, region in joins:

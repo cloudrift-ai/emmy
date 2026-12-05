@@ -35,7 +35,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, fields, replace
-from functools import cached_property
 
 from frozendict import frozendict
 
@@ -44,7 +43,7 @@ from emmy.compiler.ir.body_op import BodyOp
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope  # noqa: F401 — public Loop IR aliases
-from emmy.compiler.ir.loop.assembly import definitions, expand_calls
+from emmy.compiler.ir.loop.assembly import expand_calls
 from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  # noqa: F401 — public Loop IR aliases
     Accum,
     Assign,
@@ -91,6 +90,10 @@ class LoopOp(BodyOp):
     wire_tag = "loop"
 
     def __post_init__(self) -> None:
+        body = Body.coerce(self.body)
+        # A kernel holds every operation: a body with calls (a cut's piece, a kernel stored with them) forms the
+        # kernel with each call expanded.
+        object.__setattr__(self, "body", expand_calls(body) if body.iter_of_type(Call) else body)
         super().__post_init__()
         _validate(self)
 
@@ -156,12 +159,6 @@ class LoopOp(BodyOp):
         walk(self.body, None)
         return frozenset(names)
 
-    @cached_property
-    def expanded(self) -> LoopOp:
-        """This kernel with every call expanded, itself when it calls nothing: the body that holds each operation,
-        which the splicer, the lift and the host runner read. Computed where it is read, never stored."""
-        return replace(self, body=expand_calls(self.body)) if definitions(self.body) else self
-
     def analyze(self) -> BodyAnalysis:
         """One-pass summary of the body: name→def, name→scope, writes.
 
@@ -197,7 +194,7 @@ class LoopOp(BodyOp):
         if len(inputs) != len(bufs):
             raise ValueError(f"LoopOp.forward: expected {len(bufs)} inputs (matching input_bufs={list(bufs)}), got {len(inputs)}")
         input_arrays = {name: np.asarray(x, dtype=np.float32) for name, x in zip(bufs, inputs, strict=True)}
-        loop = _specialize_symbolic_axes(self.expanded, input_arrays)
+        loop = _specialize_symbolic_axes(self, input_arrays)
         aliased = {name: np.asarray(x, dtype=np.float32) for name, x in (aliased or {}).items()}
         out_shapes = {**loop._infer_write_shapes(skip=aliased), **{name: x.shape for name, x in aliased.items()}}
         return execute_loop_op_cpp(loop, input_arrays, out_shapes, initial=aliased)
@@ -411,11 +408,6 @@ def _validate(loop: LoopOp) -> None:
                 # the streaming Loop, so a post-loop sweep can read it).
                 defined.add(stmt.name)
                 exported_accs.add(stmt.name)
-            elif isinstance(stmt, Call):
-                # A value like an Assign's: what it computes is its subroutine's, a body checked when it was formed.
-                if stmt.name in defined:
-                    raise ValueError(f"Call {stmt.name!r}: name already defined")
-                defined.add(stmt.name)
             elif isinstance(stmt, Let):
                 # A pure expression binding. Scoped like an Assign: a def, not an accumulator.
                 if stmt.name in defined:

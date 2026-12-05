@@ -67,20 +67,21 @@ def _cut_arm(root: Node, materialize, seams, joins=()) -> DeferredFork:
     return DeferredFork(materialize, knobs, structural=True, output=output_map(root))
 
 
-def _resolved_seams(tile: TileOp, seams, keys) -> dict[str, tuple | None]:
-    """The seams each of ``keys`` names on this kernel (two for a joined key), or ``None`` for a key one of whose
-    seams is none of it: a subroutine's key is its content's, so such a key addresses another kernel of the graph. An
-    output region is read with the subroutines the other keys name already stored, as one decision cuts them."""
+def _resolved_seams(tile: TileOp, seams, cuts, others=()) -> dict[str, tuple | None]:
+    """The seams each of the keys ``cuts`` and ``others`` names on this kernel (two for a joined key), or ``None`` for
+    a key one of whose seams is none of it: a subroutine's key is its content's, so such a key addresses another
+    kernel of the graph. An output region is read with the subroutines the keys ``cuts`` name already stored, as one
+    decision cuts them."""
     named = {seam.spelling: seam for seam in seams if seam.target is not None}
-    halves = {key: joined_halves(key) for key in keys}
-    cut = tuple(dict.fromkeys(named[half].target for found in halves.values() for half in found if half in named))
+    halves = {key: joined_halves(key) for key in (*cuts, *others)}
+    cut = tuple(dict.fromkeys(named[half].target for key in cuts for half in halves[key] if half in named))
     named.update((seam.spelling, seam) for seam in region_seams(tile, cut))
     return {key: tuple(named[half] for half in found) if all(half in named for half in found) else None for key, found in halves.items()}
 
 
 def _placement_pins(tile: TileOp, piece: bool) -> tuple[tuple[tuple[str, str], ...], dict[str, str]]:
     """The PLACE pins this kernel reads, by their local key, and the original key of each kernel pin among them: the
-    kernel pins naming it (``PLACE@<name>``, ``PLACE@<name>/<site>`` with the site spelled relative to it), else —
+    kernel pins naming it (``PLACE@<name>``, ``PLACE@<name>/<seam>`` with the seam spelled by its own key), else —
     for a kernel no cut minted (``piece``) — the pins every kernel reads. A piece of a cut is a new kernel: the pins
     its parent read never address it."""
     own = {
@@ -119,8 +120,8 @@ def _placement_restriction(tile: TileOp, seams, piece: bool) -> tuple[tuple, str
     fused: list[str] = []
     addressed: list[tuple[str, str, tuple]] = []
     missing = False
-    resolved = _resolved_seams(tile, seams, [name for name, value in pins if name != "PLACE" and value == "cut"])
-    resolved = {**_resolved_seams(tile, seams, [name for name, _ in pins if name != "PLACE"]), **resolved}
+    cuts = [name for name, value in pins if name != "PLACE" and value == "cut"]
+    resolved = _resolved_seams(tile, seams, cuts, [name for name, value in pins if name != "PLACE" and value != "cut"])
     offered_joins = {(producer.spelling, region.spelling) for producer, region in join_pairs(tile, seams)}
     for name, value in pins:
         if name == "PLACE":
@@ -199,7 +200,7 @@ def _composed_forks(root: Node, tile: TileOp, seams, ctx, mint) -> list[Deferred
     return out
 
 
-def _placement_forks(match: Match, root: Node, tile: TileOp, ctx=None):
+def _placement_forks(root: Node, tile: TileOp, ctx=None):
     """Return the next placement fork, or ``None`` when that domain is consumed."""
     seams = cuttable_seams(tile)
     if not seams:
@@ -236,7 +237,7 @@ def rewrite(match: Match, root: Node, ctx=None):
     tile: TileOp = root.op
     if not takes_kernel_set_decision(tile):
         raise RuleSkipped("TileOp already scheduled")
-    choices = None if tile.placement_decided else _placement_forks(match, root, tile, ctx)
+    choices = None if tile.placement_decided else _placement_forks(root, tile, ctx)
     if choices is None and not tile.carries:
         choices = layout_forks(match, root)
     if choices is None:

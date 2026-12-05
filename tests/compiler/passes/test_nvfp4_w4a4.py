@@ -229,7 +229,7 @@ def test_a_shared_activation_reaches_its_matmuls_as_packed_codes(tmp_path):
     readers = [
         nid
         for nid, node in lowered.nodes.items()
-        if isinstance(node.op, LoopOp) and any(isinstance(s, Load) and s.input == codes[0] for s in node.op.expanded.body.iter())
+        if isinstance(node.op, LoopOp) and any(isinstance(s, Load) and s.input == codes[0] for s in node.op.body.iter())
     ]
     assert len(readers) == 3, f"each marked linear must read the shared codes, got {readers}"
 
