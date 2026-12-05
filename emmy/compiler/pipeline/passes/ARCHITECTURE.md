@@ -135,7 +135,9 @@ divisor, and every call passes that quotient: a head's statistic read at each of
 over the head, stored once per head. Coordinates are never negative, so `(p / d) / (k / d)` is `p / k` and the value
 does not move. It applies bottom-up: a caller whose only use of a coordinate is such a call takes the quotient too. Two
 subroutines are one value only where the two kernels that would store them have the same normal form and the arguments
-stay inside the stored extent. One coordinate may run past that extent, where the other value is the first one read right behind its last cell (the second
+stay inside the stored extent. The two are compared with every call put back in, so one that calls a value and one
+that computes the same value in place are one: a reduction over flattened columns that recomputes the normalized query
+becomes a call of the one over head and column, and a cut of the normalized query leaves no read of the query behind. One coordinate may run past that extent, where the other value is the first one read right behind its last cell (the second
 half of a row beside the first): the two are then one subroutine over both halves. A value the kernel decodes from codes
 it computed itself (a quantized FP8 activation) is a call of the subroutine of the codes, so the codes are the seam and
 every reader decodes them. A kernel whose ordered loop the splicer does not take is left whole and offers no subroutine.

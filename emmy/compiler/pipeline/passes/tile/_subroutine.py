@@ -27,7 +27,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
-from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, definitions
+from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, definitions, expand_calls
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Accum,
@@ -218,26 +218,18 @@ def _stores(target: Subroutine, axes: tuple, args: tuple) -> Body:
 def _at_other_coordinates(wide: Subroutine, other: Subroutine) -> tuple[Subroutine, tuple] | None:
     """``wide`` and the arguments it gives ``other``'s value at, over ``other``'s parameters, or ``None`` where
     ``other`` is not ``wide`` read at other coordinates: a view of the value at every second column, at a row of a
-    reshaped buffer, at a transposed pair. The arguments are read off the loads and calls the two bodies hold in the
-    same places, and hold only where the two kernels they describe are one.
+    reshaped buffer, at a transposed pair. The arguments are read off the loads the two bodies hold in the same places
+    with every call put back in, so a reader that calls a value and one that computes it in place compare as one; they
+    hold only where the two kernels they describe are one.
 
     Where ``other`` reads one coordinate right past ``wide``'s extent (the second half of a row whose first half is
     ``wide``), the subroutine returned is ``wide`` over both: one value, stored once over the whole row."""
     if wide.name == other.name or set(wide.buffers) != set(other.buffers):
         return None
 
-    def reads(target: Subroutine) -> dict[object, list[tuple]]:
-        found: dict[object, list[tuple]] = {}
-        for stmt in target.body.iter():
-            if isinstance(stmt, Load):
-                found.setdefault(stmt.input, []).append(stmt.index)
-            elif isinstance(stmt, Call):
-                found.setdefault(stmt.target, []).append(stmt.args)
-        return found
-
-    # The reads of one buffer, and the calls of one subroutine, pair in the order each body holds them: the normal
-    # form orders the reads of different buffers by their spelling, which differs between the two.
-    ours, theirs = reads(wide), reads(other)
+    # The reads of one buffer pair in the order each body holds them: the normal form orders the reads of different
+    # buffers by their spelling, which differs between the two.
+    ours, theirs = _loads(wide), _loads(other)
     if ours.keys() != theirs.keys() or any(len(ours[key]) != len(theirs[key]) for key in ours):
         return None
     bound: dict[str, object] = {}
@@ -282,6 +274,16 @@ def _at_other_coordinates(wide: Subroutine, other: Subroutine) -> tuple[Subrouti
         wide = Subroutine(wide.name, tuple(over), wide.body, wide.result)
     at = tuple(Var(axis.name) for axis in other.axes)
     return (wide, args) if _stores(wide, other.axes, args) == _stores(other, other.axes, at) else None
+
+
+@lru_cache(maxsize=1024)
+def _loads(target: Subroutine) -> dict[object, list[tuple]]:
+    """The indices ``target`` loads each buffer at, every call it makes put back in."""
+    found: dict[object, list[tuple]] = {}
+    for stmt in expand_calls(target.body).iter():
+        if isinstance(stmt, Load):
+            found.setdefault(stmt.input, []).append(stmt.index)
+    return found
 
 
 def _swapped(expression: Expression, old: Expression, new: Expression) -> Expression:
