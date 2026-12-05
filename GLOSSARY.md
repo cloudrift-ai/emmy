@@ -87,7 +87,9 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Seam** — A place a kernel can be cut. A subroutine of the kernel's Loop body is one: a reduction, or a value read
   at more coordinates than it is computed over, whose value a piece stores in a workspace that every call then loads.
   It is spelled by the subroutine's content, `PLACE@s_<12 hex>`, so a key does not move when the rest of the kernel
-  changes. An output region is the other kind (see Output-owning cut).
+  changes. An output region is the other kind (see Output-owning cut). A subroutine seam takes three arms: `fuse`
+  (every reader computes it), `cut` (a piece stores it), and `keep` (it stays in its reader's kernel, which splits
+  the loop it is read at as a quotient so the value is computed once per quotient).
 - **Output-owning cut** — A placement cut whose piece writes some of the kernel's OWN output buffers rather than a
   workspace: the cut of an output region, spelled `PLACE@store.<n>`. Outputs whose stores share a statement or a
   pointwise value are one region. Offered including when the pieces use the same grid.
