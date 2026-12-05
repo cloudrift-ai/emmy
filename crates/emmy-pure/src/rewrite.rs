@@ -108,6 +108,30 @@ impl TermRewrite {
         if let Some(found) = done.get(&key) {
             return Ok(found.clone());
         }
+        if let Some(at) = fold.at() {
+            // A read: the operand is closed over its own coordinates, so the substitution reaches the coordinates
+            // it is read at and never the operand, which stays one shared term.
+            let mut parts = fold.parts();
+            parts.operands = vec![self.term(&fold.operands()[0], &HashMap::new(), done)?];
+            parts.lift = Some(fold.lift().rename(&self.names)?);
+            parts.at = Some(
+                at.iter()
+                    .map(|(key, e)| {
+                        let moved = e
+                            .substitute(sigma)
+                            .rename(&mut |name| self.names.get(&name).copied());
+                        let moved = match &self.folding {
+                            Some(ctx) => moved.simplify(ctx)?,
+                            None => moved,
+                        };
+                        Ok((self.name(*key), moved))
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            );
+            let rewritten = Fold::new(parts)?;
+            done.insert(key, rewritten.clone());
+            return Ok(rewritten);
+        }
         let operands = fold
             .operands()
             .iter()
@@ -243,5 +267,91 @@ impl Fold {
             pending.extend(term.operands().iter().cloned());
         }
         axes
+    }
+}
+
+impl Fold {
+    /// Whether a term of this tree is a read of its operand at other coordinates ([`Fold::is_read`]).
+    pub fn holds_reads(&self) -> bool {
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut pending = vec![self.clone()];
+        while let Some(term) = pending.pop() {
+            if !seen.insert(term.address()) {
+                continue;
+            }
+            if term.is_read() {
+                return true;
+            }
+            pending.extend(term.operands().iter().cloned());
+        }
+        false
+    }
+
+    /// This tree with every read spelled as its operand evaluated where it is read: the operand substituted at the
+    /// read's coordinates, its values named as the read names them and every other value it defines named apart, so
+    /// two reads are two computations. The value a kept term computes, without the keep: what the kernel's identity
+    /// and the host runner read.
+    pub fn inlined(&self) -> Result<Fold> {
+        let mut done: HashMap<usize, Fold> = HashMap::new();
+        let mut count = 0usize;
+        self.inline_reads(&mut done, &mut count)
+    }
+
+    fn inline_reads(&self, done: &mut HashMap<usize, Fold>, count: &mut usize) -> Result<Fold> {
+        if let Some(found) = done.get(&self.address()) {
+            return Ok(found.clone());
+        }
+        let operands = self
+            .operands()
+            .iter()
+            .map(|edge| edge.inline_reads(done, count))
+            .collect::<Result<Vec<_>>>()?;
+        let result = match self.at() {
+            Some(at) => {
+                let edge = &operands[0];
+                *count += 1;
+                let axes: HashSet<Name> = edge.reduce_axes().into_iter().collect();
+                let keys: HashSet<Name> = at.iter().map(|(key, _)| *key).collect();
+                let mut names: HashMap<Name, Name> = HashMap::new();
+                for name in edge.names() {
+                    if !axes.contains(&name) && !keys.contains(&name) {
+                        names.insert(name, Name::new(&format!("{}__r{count}", name.as_str())));
+                    }
+                }
+                for binding in self.bindings() {
+                    names.insert(edge.exposes()[binding.component], binding.param);
+                }
+                let rewrite = TermRewrite {
+                    names,
+                    sigma: at.iter().cloned().collect(),
+                    folding: None,
+                    axes: Vec::new(),
+                };
+                edge.rewrite(&rewrite)?
+            }
+            None if operands.iter().zip(self.operands()).all(|(a, b)| a.ptr_eq(b)) => self.clone(),
+            None => {
+                let mut parts = self.parts();
+                parts.operands = operands;
+                Fold::formed(parts)
+            }
+        };
+        done.insert(self.address(), result.clone());
+        Ok(result)
+    }
+
+    /// The reduce axes the terms of this tree bind.
+    fn reduce_axes(&self) -> Vec<Name> {
+        let mut out = Vec::new();
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut pending = vec![self.clone()];
+        while let Some(term) = pending.pop() {
+            if !seen.insert(term.address()) {
+                continue;
+            }
+            out.extend(term.axis());
+            pending.extend(term.operands().iter().cloned());
+        }
+        out
     }
 }

@@ -18,7 +18,7 @@ use crate::lambda::Lambda;
 
 /// The operands an identity projection merely re-exposes, or `None`.
 fn passthrough(node: &Fold) -> Option<Vec<Fold>> {
-    if node.axis().is_some() || !node.lift().body().is_empty() {
+    if node.axis().is_some() || node.is_read() || !node.lift().body().is_empty() {
         return None;
     }
     let bound: Vec<Name> = node.bindings().iter().map(|b| b.param).collect();

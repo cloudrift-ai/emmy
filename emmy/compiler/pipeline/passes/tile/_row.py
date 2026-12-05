@@ -31,7 +31,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, output_regions
 from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
-from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._fromloop import keeping, lift_loop_op
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
 from emmy.compiler.structural import form
 
@@ -124,7 +124,21 @@ def io_shapes(op) -> dict:
     return {name: tensor.shape for name, tensor in {**op.inputs, **op.outputs}.items()}
 
 
-def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None) -> TileOp:
+def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, kept: frozenset[str] = frozenset()) -> TileOp:
+    """:func:`_lift_kernel`, with the calls of the subroutines ``kept`` names held: each such subroutine is one term
+    of the kernel, read at every call's arguments, where every other call is expanded into its reader."""
+    if not kept:
+        return _lift_kernel(loop, shapes=shapes)
+    from emmy.compiler.ir.loop.assembly import definitions, expand_calls  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import _outlined  # noqa: PLC0415 — the cut's module reads this one
+
+    body = _outlined(loop.expanded.body)
+    body = expand_calls(body, keep=tuple(target for target in definitions(body) if target.name in kept))
+    with keeping(kept):
+        return _lift_kernel(loop, shapes=shapes, body=body)
+
+
+def _lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, body: Body | None = None) -> TileOp:
     """One kernel formed from its program, a fused region and a piece alike: its free coordinates canonical over the
     buffer ``shapes`` (``loop``'s own io by default), the complete nest as one Fold tree, then, for a contraction
     that owns no free axis, its size-one row bound back so a tier has a row to tile. Every question reads ``shapes``,
@@ -132,6 +146,9 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None) -> TileOp:
     and its stored definition are one kernel with one identity."""
     shapes = io_shapes(loop) if shapes is None else shapes
     loop = loop.expanded  # a term holds every operation: a call of the kernel's is the subroutine at its arguments
+    if body is not None:  # a kept call stays: the lift reads it as an edge, and the kernel's program is the expanded one
+        tile = lift_loop_op(loop, body=body)
+        return replace(tile, loop=loop)
     if (body := canonical_free_axes(loop.body, shapes)) is not None:
         loop = replace(loop, body=body)
     tile = lift_loop_op(loop)

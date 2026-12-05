@@ -75,6 +75,7 @@ pub struct Data {
     twist: Option<Twist>,
     observe: Option<Lambda>,
     range: Option<(Expression, Expression)>,
+    at: Option<Vec<(Name, Expression)>>,
     hash: u64,
     exposes: OnceLock<Vec<Name>>,
     bindings: OnceLock<Vec<Binding>>,
@@ -99,6 +100,10 @@ pub struct Parts {
     /// Where the axis this term binds walks, when that is not all of it: a start and an exclusive end over the
     /// coordinates around the term and the symbolic dims (`emmy_ir::axis::Range`).
     pub range: Option<(Expression, Expression)>,
+    /// A READ of the one operand at other coordinates: each free coordinate of the operand, sorted, with the
+    /// expression over the reader's coordinates it is read at. Only a zero-axis term that passes the operand's one
+    /// value through takes it ([`Fold::is_read`]); every other term reads its operands at its own coordinates.
+    pub at: Option<Vec<(Name, Expression)>>,
 }
 
 impl PartialEq for Fold {
@@ -114,6 +119,7 @@ impl PartialEq for Fold {
             && a.twist == b.twist
             && a.observe == b.observe
             && a.range == b.range
+            && a.at == b.at
             && a.operands == b.operands
     }
 }
@@ -359,6 +365,32 @@ fn check_zero_axis(parts: &Parts, lift: &Lambda) -> Result<()> {
     Ok(())
 }
 
+/// A read passes its one operand's values through, named apart, at coordinates covering the operand's free ones.
+fn check_read(parts: &Parts, lift: &Lambda) -> Result<()> {
+    let Some(at) = &parts.at else {
+        return Ok(());
+    };
+    let [edge] = parts.operands.as_slice() else {
+        return Err(Error::Value("a read reads one operand".into()));
+    };
+    if parts.base.is_some() || !lift.body().is_empty() || lift.params().len() != edge.exposes().len() {
+        return Err(Error::Value("a read is a zero-axis term passing its operand's values through".into()));
+    }
+    if lift.results() != lift.params() {
+        return Err(Error::Value("a read exposes the values it binds".into()));
+    }
+    let mut keys: Vec<Name> = at.iter().map(|(key, _)| *key).collect();
+    let mut free: Vec<Name> = edge.free_axes().iter().copied().collect();
+    keys.sort();
+    free.sort();
+    if keys != free || at.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+        return Err(Error::Value(format!(
+            "a read gives each free coordinate of its operand {free:?} once, sorted, not {keys:?}"
+        )));
+    }
+    Ok(())
+}
+
 fn check_reduce(parts: &Parts, lift: &Lambda, base: &Lambda) -> Result<()> {
     let n = parts.init.len();
     if base.components().is_none() || base.params().len() != 2 * n || base.results().len() != n {
@@ -483,6 +515,7 @@ impl Fold {
         if parts.base.is_none() {
             check_zero_axis(&parts, &lift)?;
         }
+        check_read(&parts, &lift)?;
         let lift = over_range(&parts, lift)?;
         parts.lift = Some(lift);
         let fold = Fold::formed(parts);
@@ -504,6 +537,7 @@ impl Fold {
             twist,
             observe,
             range,
+            at,
         } = parts;
         let lift = lift.expect("a formed Fold has a lift");
         let hash = {
@@ -517,6 +551,7 @@ impl Fold {
                 .hash(&mut hasher);
             observe.hash(&mut hasher);
             range.hash(&mut hasher);
+            at.hash(&mut hasher);
             for edge in &operands {
                 edge.0.hash.hash(&mut hasher);
             }
@@ -530,6 +565,7 @@ impl Fold {
             twist,
             observe,
             range,
+            at,
             hash,
             exposes: OnceLock::new(),
             bindings: OnceLock::new(),
@@ -554,6 +590,7 @@ impl Fold {
             twist: self.0.twist.clone(),
             observe: self.0.observe.clone(),
             range: self.0.range.clone(),
+            at: self.0.at.clone(),
         }
     }
 
@@ -648,6 +685,16 @@ impl Fold {
         self.0.hash
     }
 
+    /// Where this term reads its one operand, when it is a READ of it at other coordinates ([`Parts::at`]).
+    pub fn at(&self) -> Option<&[(Name, Expression)]> {
+        self.0.at.as_deref()
+    }
+
+    /// Whether this term is a READ of its one operand at other coordinates: the edge a kept value is reached by.
+    pub fn is_read(&self) -> bool {
+        self.0.at.is_some()
+    }
+
     /// The name of the axis this term BINDS — its lift's iteration var — or `None` for a zero-axis term.
     pub fn axis(&self) -> Option<Name> {
         self.0.base.as_ref().map(|_| self.0.lift.params()[0])
@@ -672,11 +719,14 @@ impl Fold {
             return Ok(found);
         }
         let mut mapping: HashMap<Name, Name> = HashMap::new();
-        for binding in self.bindings() {
-            mapping.insert(
-                binding.param,
-                self.0.operands[binding.operand].exposes()[binding.component],
-            );
+        if self.0.at.is_none() {
+            // A read names its value apart: two reads of one operand at other coordinates are two values.
+            for binding in self.bindings() {
+                mapping.insert(
+                    binding.param,
+                    self.0.operands[binding.operand].exposes()[binding.component],
+                );
+            }
         }
         let applied = self.0.lift.rename(&mapping)?;
         Ok(self.0.applied.get_or_init(|| applied))
@@ -733,6 +783,10 @@ impl Fold {
     /// binds.
     pub fn free_axes(&self) -> &HashSet<Name> {
         self.0.free_axes.get_or_init(|| {
+            if let Some(at) = &self.0.at {
+                // A read is evaluated over what its coordinates read, never over the operand's own.
+                return at.iter().flat_map(|(_, e)| e.free_vars()).collect();
+            }
             let lead = usize::from(self.axis().is_some()) + self.bindings().len();
             let mut space: HashSet<Name> = self
                 .0
@@ -809,12 +863,16 @@ impl Fold {
                 Some(base.rename(&own)?)
             }
         };
-        let operands = self
-            .0
-            .operands
-            .iter()
-            .map(|edge| edge.canonical())
-            .collect::<Result<Vec<_>>>()?;
+        // A read keys its operand by the coordinates the operand names: the operand stays as it is.
+        let operands = if self.is_read() {
+            self.0.operands.clone()
+        } else {
+            self.0
+                .operands
+                .iter()
+                .map(|edge| edge.canonical())
+                .collect::<Result<Vec<_>>>()?
+        };
         let observe = self
             .0
             .observe
@@ -825,6 +883,11 @@ impl Fold {
             let rename = |e: &Expression| e.rename(&mut |name| mapping.get(&name).copied());
             (rename(start), rename(end))
         });
+        let at = self.0.at.as_ref().map(|at| {
+            at.iter()
+                .map(|(key, e)| (*key, e.rename(&mut |name| mapping.get(&name).copied())))
+                .collect()
+        });
         let canonical = Fold::new(Parts {
             operands,
             lift: Some(lift.rename(&mapping)?),
@@ -833,6 +896,7 @@ impl Fold {
             twist: self.0.twist.clone(),
             observe,
             range,
+            at,
         })?;
         Ok(self.0.canonical.get_or_init(|| canonical).clone())
     }
