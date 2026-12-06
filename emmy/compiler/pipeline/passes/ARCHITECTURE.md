@@ -164,24 +164,25 @@ end, which the tune DB refuses to store. Where the kernel does more with the val
 and another reads) the piece is another kernel and the seam stays offered.
 
 A seam is spelled by its subroutine's name, `PLACE@s_<12 hex>`: the digest of the subroutine's content, its buffers
-placeholders and its size hints left out, as a kernel's identity leaves them out. Subroutines of one content that read different buffers take `.<n>`, numbered by where the body the
-kernel's identity is computed from first names those buffers, which neither a buffer's name nor the graph around the
-kernel moves. A key therefore stays put when another part of the kernel changes, and one value has one key.
+placeholders and its size hints left out, as a kernel's identity leaves them out. Subroutines of one content that read
+different buffers take `.<n>`, numbered by where the body the kernel's identity is computed from first names those
+buffers, which neither a buffer's name nor the graph around the kernel moves. A key therefore stays put when another
+part of the kernel changes, and one value has one key.
 
 **The cut** (`realize`) leaves one piece per subroutine: the subroutine under a loop over its parameters, storing its
 value in a workspace. Every call of it becomes a load of the workspace at the call's arguments, in the rest of the
 kernel, in the other subroutines and in the other pieces. A piece that reads another's workspace follows the node that
 writes it. The workspace spans the subroutine's parameters, in the order the loops around its first call bind them, so
 it is laid out as the kernel that reads it walks it. It also keeps the size-one axes the kernel's placement holds (the
-row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what
-a program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters
-only index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace holds the f32 carrier, or the one narrower
-dtype every reader converts it to: that conversion is then performed once by the piece, and a 16-bit workspace is one
-a warp atom's copy transports can stage. Any other value is stored at the dtype it is computed at, the way the lift
-types a term's results, so a later output encode cannot choose an earlier value's type. Each piece is a Loop kernel
-like any other, formed with the calls nothing cut expanded, so a further cut is the same rewrite of its own outlined
-body; it is lifted once, from its own body, through the same entry as `010_lift`, and its sites are the ones that body
-earns.
+row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what a
+program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters only
+index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace holds the f32
+carrier, or the one narrower dtype every reader converts it to: that conversion is then performed once by the piece, and
+a 16-bit workspace is one a warp atom's copy transports can stage. Any other value is stored at the dtype it is computed
+at, the way the lift types a term's results, so a later output encode cannot choose an earlier value's type. Each piece
+is a Loop kernel like any other, formed with the calls nothing cut expanded, so a further cut is the same rewrite of its
+own outlined body; it is lifted once, from its own body, through the same entry as `010_lift`, and its sites are the
+ones that body earns.
 
 A structural arm carries the redirect of the kernel's buffers onto its fragment's outputs as data
 (`DeferredFork.output`), set where the arm is enumerated and applied to the match by the engine when the arm is
