@@ -30,10 +30,12 @@ from emmy.compiler.ir.stmt import (
     Cond,
     Let,
     Load,
+    Loop,
     Select,
     Statement,
     Subroutine,
     Write,
+    normalize_body,
     prepare_body,
 )
 from emmy.utils import cached_method
@@ -228,7 +230,7 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     if not cuts:
         return body, {}
     _, rest = cut_subroutines(body, cuts, in_place=True)
-    return expand_calls(rest), {name: target.seed for target, name in cuts.items()}
+    return normalize_body(expand_calls(rest)), {name: target.seed for target, name in cuts.items()}
 
 
 def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
@@ -247,7 +249,7 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
     def own(stmt: Statement) -> Statement:
         return Recur(stmt.name, stmt.index) if isinstance(stmt, Load) and stmt.input == state else stmt
 
-    target = Subroutine(state, axes, expand_calls(outlined.body).map(own), outlined.result, seed)
+    target = Subroutine(state, axes, *_in_order(expand_calls(outlined.body).map(own), outlined.result), seed)
     value = f"{write.values[0]}__steps"
 
     called = []
@@ -267,6 +269,15 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
     return body.map(call).pruned(())
 
 
+def _in_order(body: Body, result: str) -> tuple[Body, str]:
+    """A subroutine's ``body`` and its ``result`` with every statement after those it reads: the splicer places a
+    new demand ahead of what it emitted before, and normalization restores the order (and renames the values)."""
+    returned = "__returned"
+    stored = normalize_body(Body((*body, Write(returned, (Literal(0, "int"),), (result,)))))
+    (write,) = (stmt for stmt in stored if isinstance(stmt, Write) and stmt.output == returned)
+    return Body(tuple(stmt for stmt in stored if stmt is not write)), write.values[0]
+
+
 def _recurrences_expanded(body: Body) -> Body:
     """``body`` with each recurrence it calls holding its own calls expanded, one object per recurrence."""
     done: dict[Subroutine, Subroutine] = {}
@@ -274,7 +285,10 @@ def _recurrences_expanded(body: Body) -> Body:
     def expanded(target: Subroutine) -> Subroutine:
         if target not in done:
             inner = expand_calls(target.body)
-            done[target] = target if inner is target.body else Subroutine(target.name, target.axes, inner, target.result, target.seed)
+            if inner is target.body:
+                done[target] = target
+            else:
+                done[target] = Subroutine(target.name, target.axes, *_in_order(inner, target.result), target.seed)
         return done[target]
 
     def visit(stmt: Statement) -> Statement:

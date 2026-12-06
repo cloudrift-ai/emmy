@@ -682,7 +682,7 @@ def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
     """The seed of ``state`` at the cell ``at``, bound to ``name``: a load of a buffer or a number, the two seeds a
     kernel reads (the tensor an unrolled loop started from, or a constant)."""
     seed = state.seed
-    if len(seed.body) != 1 or not isinstance(seed.body[0], (Load, Assign)) or seed.body[0].defines() != (seed.result,):
+    if len(seed.body) != 1 or not isinstance(seed.body[0], (Load, Assign, Let)) or seed.body[0].defines() != (seed.result,):
         raise ValueError(f"the seed of {state.name!r} is neither a buffer nor a number")
     (stmt,) = seed.body
     params = dict(zip(seed.params, at, strict=True))
@@ -694,7 +694,7 @@ def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
 def seed_number(state: State) -> float | None:
     """The number ``state`` starts from, where its seed is one."""
     (stmt,) = state.seed.body
-    return float(stmt.value.value) if isinstance(stmt, Assign) and isinstance(stmt.value, Literal) else None
+    return float(stmt.value.value) if isinstance(stmt, (Assign, Let)) and isinstance(stmt.value, Literal) else None
 
 
 def carrying_loops(body: Body, states: dict[str, State], outer: tuple[Axis, ...] = ()) -> list[tuple[Loop, tuple[Axis, ...]]]:

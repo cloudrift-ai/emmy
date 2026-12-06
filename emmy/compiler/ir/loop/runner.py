@@ -24,12 +24,16 @@ Module-level state:
 from __future__ import annotations
 
 import logging
+import math
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from emmy.compiler.ir.address import flat_accesses
+from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
+from emmy.compiler.ir.loop.assembly import definitions, expand_calls, stored_in_place
 from emmy.compiler.ir.loop.render import RenderCtx, render_body
+from emmy.compiler.ir.stmt import Body, Call, Load, Loop, Statement, Write
 from emmy.compiler.ir.types import explicit_conversions
 
 if TYPE_CHECKING:
@@ -98,9 +102,48 @@ def render_loopop_cpp(
     sig_parts.extend(f"float* {name}" for name in output_names)
     params_text = ", ".join(sig_parts)
 
+    body, states = _with_states(loop.body)
+    lines = []
+    for name, extents in states.items():
+        shapes[name] = extents
+        lines.append(f"    std::vector<float> {name}({math.prod(extents)});")
     # The reference computes every float in f32, so no operation is native at f16; every buffer is a float array.
-    body_text = "\n".join(render_body(flat_accesses(explicit_conversions(loop.body, {}, frozenset()), shapes), ctx))
+    lines.extend(render_body(flat_accesses(explicit_conversions(body, {}, frozenset()), shapes), ctx))
+    body_text = "\n".join(lines)
     return f'extern "C" void {fn_name}({params_text}) {{\n{body_text}\n}}\n'
+
+
+def _with_states(body: Body) -> tuple[Body, dict[str, tuple[int, ...]]]:
+    """``body``'s storing kernel (``stored_in_place``), each recurrence's state a local buffer of one slot more than
+    its steps, with its extents: the seed fills the first slot, and the step at ``s`` stores and reads slot ``s + 1``,
+    so the read one step back from the first step finds the seed."""
+    recurrences = {target.name: target for target in definitions(body) if target.seed is not None}
+    plain, seeds = stored_in_place(body)
+    if not seeds:
+        return body, {}
+
+    def shifted(index: tuple) -> tuple:
+        return (BinaryExpression("+", index[0], Literal(1, "int")), *index[1:])
+
+    def own(stmt: Statement) -> Statement:
+        if isinstance(stmt, Load) and stmt.input in seeds:
+            return stmt.replace(index=shifted(stmt.index))
+        if isinstance(stmt, Write) and stmt.output in seeds:
+            return stmt.replace(index=shifted(stmt.index))
+        return stmt
+
+    filled: list[Statement] = []
+    for name, seed in seeds.items():
+        at = tuple(Var(axis.name) for axis in seed.axes)
+        stmts: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(0, "int"), *at), (f"{name}__seed",)))
+        for axis in reversed(seed.axes):
+            stmts = (Loop(axis, stmts),)
+        filled.extend(stmts)
+    extents = {
+        name: tuple(int(axis.extent.as_static()) + (1 if position == 0 else 0) for position, axis in enumerate(target.axes))
+        for name, target in recurrences.items()
+    }
+    return Body((*expand_calls(Body(tuple(filled))), *plain.map(own))), extents
 
 
 # ---------------------------------------------------------------------------

@@ -654,8 +654,6 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
 
     # The probe: the walk with its stores replaced by one store of the state every step.
     def probed(stmt):
-        if isinstance(stmt, Write):
-            return None
         if isinstance(stmt, Write) and stmt.output == state:
             return (stmt, Write(output=probe_states, index=(Var(probe.name), here, Var(sliced.name), *own), values=stmt.values))
         if isinstance(stmt, Write):
