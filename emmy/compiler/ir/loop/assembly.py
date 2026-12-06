@@ -26,6 +26,7 @@ from emmy.compiler.ir.stmt import (
     Body,
     Call,
     Carry,
+    Recur,
     Cond,
     Let,
     Load,
@@ -125,11 +126,12 @@ def reduction_depths(body: Body, inputs: dict[str, int], calls: dict[Subroutine,
 
 def expand_calls(body: Body) -> Body:
     """``body`` with every subroutine call expanded, through shared demands and reduction-axis unification.
-    The calls are simplified and placed first, so equal calls are one demand."""
+    The calls are simplified and placed first, so equal calls are one demand. A call of a recurrence stays: a value
+    that reads itself has no expansion. The calls its body holds are expanded."""
     if not definitions(body):
         return body
-    body = prepare_body(body)
-    targets = definitions(body)
+    body = _recurrences_expanded(prepare_body(body))
+    targets = tuple(target for target in definitions(body) if target.seed is None)
     if not targets:
         return body
     tags = {target: f"sub{index}" for index, target in enumerate(targets)}
@@ -148,6 +150,25 @@ def expand_calls(body: Body) -> Body:
         builder.insert(Assign(name, Var(value)), scope)
     builder.resolve()
     return Body.coerce(builder.finish())
+
+
+def _recurrences_expanded(body: Body) -> Body:
+    """``body`` with each recurrence it calls holding its own calls expanded, one object per recurrence."""
+    done: dict[Subroutine, Subroutine] = {}
+
+    def expanded(target: Subroutine) -> Subroutine:
+        if target not in done:
+            inner = expand_calls(target.body)
+            done[target] = target if inner is target.body else Subroutine(target.name, target.axes, inner, target.result, target.seed)
+        return done[target]
+
+    def visit(stmt: Statement) -> Statement:
+        if isinstance(stmt, Call) and stmt.target.seed is not None:
+            target = expanded(stmt.target)
+            return stmt if target is stmt.target else stmt.replace(target=target)
+        return stmt
+
+    return body.map(visit)
 
 
 @dataclass(frozen=True)
@@ -461,7 +482,7 @@ class Splicer(BodyBuilder):
             self.insert(Call(d.bound_as, target, args), d.demand_scope)
         elif isinstance(stmt, Accum):
             self._resolve_accum(stmt, d)
-        elif isinstance(stmt, Call):
+        elif isinstance(stmt, Call) and stmt.target in self.expand:
             rename = {
                 arg: Var(self._ensure_dep(arg, d.origin, d.sigma, d.demand_scope))
                 for arg in stmt.deps()
@@ -471,7 +492,7 @@ class Splicer(BodyBuilder):
             sigma = _canonical(Sigma(dict(zip(stmt.target.params, args, strict=True))), d.demand_scope)
             value = self._ensure_dep(stmt.target.result, self.expand[stmt.target], sigma, d.demand_scope)
             self.insert(Assign(name=d.bound_as, value=Var(value)), d.demand_scope)
-        elif isinstance(stmt, (Assign, Select, Let)):
+        elif isinstance(stmt, (Assign, Select, Let, Recur, Call)):
             # A ``Let`` is a pure binding like an ``Assign``: the twisted carrier's injected literal, an index bound once.
             self._resolve_plain(stmt, d)
         else:

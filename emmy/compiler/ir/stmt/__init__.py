@@ -23,6 +23,7 @@ Accum = _ir.Accum
 Assign = _ir.Assign
 Call = _ir.Call
 Carry = _ir.Carry
+Recur = _ir.Recur
 Cond = _ir.Cond
 Init = _ir.Init
 Let = _ir.Let
@@ -64,6 +65,7 @@ __all__ = [
     "Body",
     "Call",
     "Carry",
+    "Recur",
     "Cond",
     "Identity",
     "Init",

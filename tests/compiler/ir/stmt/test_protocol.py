@@ -26,6 +26,7 @@ from emmy.compiler.ir.stmt import (
     Let,
     Load,
     Loop,
+    Recur,
     Select,
     SelectBranch,
     Statement,
@@ -76,6 +77,7 @@ _EXAMPLES = [
         Subroutine("row_sum", (Axis("row", 4),), (Loop(_K, (Load(("x",), "a", (Var("row"), Var("k"))), Accum("s", "x", "add"))),), "s"),
         (Var("i"),),
     ),
+    Recur("x", (Var("t") - Literal(1, "int"), Var("i"))),
 ]
 # A call's definition is compared by object: a stored body names the canonical one, which its normal form makes.
 _STORED = [example for example in _EXAMPLES if not isinstance(example, Call)]

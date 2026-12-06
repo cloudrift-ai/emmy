@@ -43,7 +43,7 @@ from emmy.compiler.ir.body_op import BodyOp
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope  # noqa: F401 — public Loop IR aliases
-from emmy.compiler.ir.loop.assembly import expand_calls
+from emmy.compiler.ir.loop.assembly import definitions, expand_calls
 from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  # noqa: F401 — public Loop IR aliases
     Accum,
     Assign,
@@ -97,7 +97,12 @@ class LoopOp(BodyOp):
         super().__post_init__()
         _validate(self)
 
-    _formed = staticmethod(normalize_body)
+    @staticmethod
+    def _formed(body: Body) -> Body:
+        """The normal form, every call expanded that can be: a recurrence's normal form reads its seed by a call
+        where no earlier step defined the cell (``normalize::seeds``), and that call expands like any other."""
+        body = normalize_body(body)
+        return normalize_body(expand_calls(body)) if any(target.seed is None for target in definitions(body)) else body
 
     def rename_buffers(self, rename: dict[str, str]) -> LoopOp:
         """Return this canonical LoopOp with only external buffer names changed.
@@ -408,6 +413,9 @@ def _validate(loop: LoopOp) -> None:
                 # the streaming Loop, so a post-loop sweep can read it).
                 defined.add(stmt.name)
                 exported_accs.add(stmt.name)
+            elif isinstance(stmt, Call):
+                # A recurrence's value, the one call a stored kernel holds.
+                defined.add(stmt.name)
             elif isinstance(stmt, Let):
                 # A pure expression binding. Scoped like an Assign: a def, not an accumulator.
                 if stmt.name in defined:
