@@ -196,9 +196,20 @@ phase 0 did not carry over, and a later phase may want back:
 - A cut inside the carrier of a fused softmax or variance: the carrier is one value.
 - A workspace over the unpadded part of a clamped read.
 
-### Phase 1. The keep arm
+### Phase 1. The keep arm (parked 2026-12-06)
 
-A subroutine with no step can stay in its reader's kernel. The lift takes a kept call as an edge to a child term.
+Built as a draft and measured on an RTX 5090; it paid on neither target, so it is parked and phase 3 with it.
+
+- Readout root: the only value a block could keep without a new cut is the gated norm's statistic, and the fused
+  kernel already computes it once per block (11.2 µs fused, 23.2 µs cut). The keep has nothing to save.
+- `gdn1`: 17 launches at 413 µs with eight keeps, against 22 launches at 45 µs recorded. A keep pays only for a value
+  one block reads more than once and nobody else reads, where one block owns all of a head's columns. At decode that
+  is 16 or 32 blocks, too few to also carry the projections, so the keep cannot replace the projection cuts. The
+  pieces ran on untuned schedules.
+- The readout root's time is held by its cuts' pieces, not by a missing arm: one piece of the recorded chain runs
+  at 25 µs as two kernels where its recorded form takes 819 µs.
+
+What it was to be: a subroutine with no step can stay in its reader's kernel. The lift takes a kept call as an edge to a child term.
 Storage reuses a carried state's: shared memory first, then the register fragments. This is the first phase that
 adds capability and may grow `emmy/`. Verify on a card against the recorded numbers: the two norms, the substitution
 chain, and the `gdn1` root.
@@ -208,15 +219,15 @@ chain, and the `gdn1` root.
 The roller writes a subroutine that calls itself one step back. Remove the `Carry` statement and what only it needs.
 Verify: the six recorded register rows and the shared-memory solve keep their numbers.
 
-### Phase 3. Evidence
+### Phase 3. Evidence (parked with phase 1)
 
-Record the new arm into the 5090 goldens, promote, refit the placement prior with three arms.
+Record the new arm into the 5090 goldens, promote, refit the placement prior with three arms. What stays from it:
+the cards record the restamped goldens again, and both priors are refit once, at the end of the stack.
 
 ## What done looks like
 
-- Qwen3.6 `gdn1024` readout root under 600 µs (919 recorded), with no new cut.
-- Qwen3.6 `gdn1` in under 10 launches (22 recorded).
-- The substitution in one launch at no more than the 7-kernel time.
+- Parked with phase 1: Qwen3.6 `gdn1024` readout root under 600 µs (919 recorded), with no new cut; Qwen3.6 `gdn1`
+  in under 10 launches (22 recorded); the substitution in one launch at no more than the 7-kernel time.
 - No `Carry` statement, no seam discovery on the lifted tree, and fewer lines under `emmy/` after phase 2.
 
 ## Open questions
