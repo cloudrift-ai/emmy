@@ -159,17 +159,17 @@ def cut_subroutines(
     cuts: dict[Subroutine, str],
     orders: dict[Subroutine, tuple[int | None, ...]] | None = None,
     *,
-    in_place: bool = False,
+    in_place: frozenset[Subroutine] = frozenset(),
 ):
     """``body`` cut at every subroutine of ``cuts``, each named with the workspace that holds its value: the piece
     that writes each workspace, and the rest of ``body`` reading them. ``orders`` gives, per subroutine, the order its
     parameters index the workspace in, where that is not their own; a ``None`` there is a size-one dimension, indexed
     at 0. A subroutine with no parameter is stored in one cell.
 
-    A recurrence's workspace is its state: its body reads it one step back where it reads itself. ``in_place`` keeps
-    each call of a cut subroutine at plain coordinates (every argument a coordinate of its own) where it stands, and
-    stores what it returns there: the loops around the call are the piece's, the kernel the recurrence's steps run
-    in. Every other call reads the workspace."""
+    A recurrence's workspace is its state: its body reads it one step back where it reads itself. A subroutine of
+    ``in_place`` has no piece: each call of it at plain coordinates (every argument a coordinate of its own) stays
+    where it stands and stores what it returns there, the loops around the call the piece's. Every other call reads
+    the workspace."""
     rewritten: dict[Subroutine, Subroutine] = {}
     orders = orders or {}
 
@@ -180,16 +180,13 @@ def cut_subroutines(
         layout = orders.get(target, range(len(at)))
         return tuple(Literal(0, "int") if position is None else at[position] for position in layout) or (Literal(0, "int"),)
 
-    def plain(args: tuple) -> bool:
-        return all(isinstance(arg, Var) for arg in args) and len({arg.name for arg in args}) == len(args)
-
     def read(stmt: Statement, own: Subroutine | None = None):
         if isinstance(stmt, Recur):
             return (Load((stmt.name,), cuts[own], stored_at(own, stmt.args)),) if own in cuts else stmt
         if not isinstance(stmt, Call):
             return stmt
         workspace = cuts.get(stmt.target)
-        if workspace is not None and in_place and plain(stmt.args):
+        if workspace is not None and stmt.target in in_place and _plain(stmt.args):
             stored = Write(workspace, stored_at(stmt.target, stmt.args), (stmt.name,))
             return (stmt.replace(target=over_workspaces(stmt.target)), stored)
         if workspace is not None:
@@ -217,20 +214,28 @@ def cut_subroutines(
         return Body(stmts)
 
     rest = body.map(read)
-    return ({} if in_place else {workspace: piece(target, workspace) for target, workspace in cuts.items()}), rest
+    return {workspace: piece(target, workspace) for target, workspace in cuts.items() if target not in in_place}, rest
+
+
+def _plain(args: tuple) -> bool:
+    """Whether every argument of a call is a coordinate of its own."""
+    return all(isinstance(arg, Var) for arg in args) and len({arg.name for arg in args}) == len(args)
 
 
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     """``body`` with every recurrence it calls read from a state of its own, named as the recurrence: the
     recurrence's body runs where ``body`` calls it at plain coordinates and stores the state there, and every other
     call, and every read of the recurrence in its own body, reads the state, one step back from the step it is at.
-    The state's seed (``Subroutine.seed``) is what such a read finds before the first step: the second value, by
-    state."""
+    A recurrence ``body`` calls at no plain coordinates — one inside the step of another — stores its state ahead of
+    the rest, over its steps and its cells. The state's seed (``Subroutine.seed``) is what a read finds before the
+    first step: the second value, by state."""
     cuts = {target: target.name for target in definitions(body) if target.seed is not None}
     if not cuts:
         return body, {}
-    _, rest = cut_subroutines(body, cuts, in_place=True)
-    return normalize_body(expand_calls(rest)), {name: target.seed for target, name in cuts.items()}
+    called = frozenset(stmt.target for stmt in body.iter() if isinstance(stmt, Call) and _plain(stmt.args))
+    pieces, rest = cut_subroutines(body, cuts, in_place=called & cuts.keys())
+    stored = Body(tuple(stmt for part in (*pieces.values(), rest) for stmt in expand_calls(part)))
+    return normalize_body(stored), {name: target.seed for target, name in cuts.items()}
 
 
 def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
@@ -658,18 +663,14 @@ class Splicer(BodyBuilder):
             name: Var(self._ensure_dep(name, d.origin, d.sigma, d.demand_scope)) for name in stmt.deps() if name in source_meta.defs
         }
         effective_index = tuple(d.sigma.apply(e).substitute(index_rename) for e in stmt.index)
-        if any(axis.name == carry.step for carry, _ in target.carries for axis in target_scope.enclosing):
-            # The steps of a carried state run once, where ``_carry`` put them; a reader takes the state they left.
-            carry = self._stored_state(target, target_write, target_scope)
-            if carry is None:
-                raise NotSupported(f"splice edge into {target_tag!r}: {target_output_buf!r} is not the last state of a carried state")
-            last = next(axis for axis in target_scope.enclosing if axis.name == carry.step).extent.as_static() - 1
-            state = self.program.states[target_tag, carry.name]
-            self.insert(Load(names=(d.bound_as,), input=state, index=(Literal(last, "int"), *effective_index)), d.demand_scope)
-            return
         sigma = _solve_sigma(target_write.index, effective_index, target.body.axis_names)
         if sigma is None:
             raise NotSupported(f"σ-solve failed pairing target write index {target_write.index} against reader index {effective_index}")
+        # A store under a loop its index does not name stores over itself every trip: a reader reads the last one,
+        # the state a recurrence that keeps its last state alone ends with.
+        for axis in target_scope.enclosing:
+            if axis.name not in sigma.mapping:
+                sigma = sigma.extend(axis.name, Literal(axis.extent.as_static() - 1, "int"))
         v_bound = self._ensure_dep(target_write.value, target_tag, _canonical(sigma, d.demand_scope), d.demand_scope)
         self.insert(Assign(d.bound_as, Var(v_bound)), d.demand_scope)
 

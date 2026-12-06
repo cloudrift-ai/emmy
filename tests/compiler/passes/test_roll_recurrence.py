@@ -271,17 +271,15 @@ m(torch.randn(1, {t}, {d}), torch.randn(1, {t}, {d}), torch.randn(1, {t}, {d}), 
 
 
 def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_matches_eager() -> None:
-    """The rows of a chunk roll first, into a kernel that carries the solve from a seed the chunk computes. The
-    chunks then roll over steps that each hold that kernel: one kernel carries both states, stores the seed of
-    the inner one ahead of its rows, and starts it from that seed at every chunk."""
+    """The rows of a chunk roll first, into a recurrence that starts from what the chunk computes. The chunks then
+    roll over steps that each hold it: one kernel holds both recurrences, the rows with the chunk among their cells
+    and their seed the value the chunk starts them from."""
     graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=8, chunk=8))
     graph = Pipeline.build(LOOP_PASSES).run(graph)
     (rolled,) = _carriers(graph)
-    (chunks,) = (loop for loop in rolled.body if isinstance(loop, Loop) and loop.carries)
-    (rows,) = (loop for loop in statements(rolled, Loop) if loop.carries and loop is not chunks)
-    (inner,) = (carry for carry in rolled.body.carries if carry.seed in rolled.outputs)
-    assert (chunks.axis.extent.as_static(), rows.axis.extent.as_static()) == (4, 5), "every chunk a step, and the rows between"
-    assert text(rolled.body).index(f"{inner.seed}[") < text(rolled.body).index(f"seed {inner.seed}")
+    chunks, rows = sorted(_recurrences(rolled.body), key=lambda target: len(target.axes))
+    assert (chunks.axes[0].extent.as_static(), rows.axes[0].extent.as_static()) == (4, 5), "every chunk a step, and the rows between"
+    assert rows.axes[1].extent.as_static() == 4 and not set(rows.seed.buffers) & set(rolled.outputs), "the rows are a value of the chunk"
 
     rng = np.random.default_rng(0)
     arrays = {}
