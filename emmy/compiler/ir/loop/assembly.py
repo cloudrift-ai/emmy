@@ -704,10 +704,16 @@ class Splicer(BodyBuilder):
         if sigma is None:
             raise NotSupported(f"σ-solve failed pairing target write index {target_write.index} against reader index {effective_index}")
         # A store under a loop its index does not name stores over itself every trip: a reader reads the last one,
-        # the state a recurrence that keeps its last state alone ends with.
-        for axis in target_scope.enclosing:
-            if axis.name not in sigma.mapping:
-                sigma = sigma.extend(axis.name, Literal(axis.extent.as_static() - 1, "int"))
+        # the state a recurrence that keeps its last state alone ends with. Only a store every trip runs, over a
+        # loop of known trips, leaves its last trip's value.
+        overwritten = [axis for axis in target_scope.enclosing if axis.name not in sigma.mapping]
+        if overwritten and (
+            any(not axis.extent.is_static for axis in overwritten)
+            or any(stmt is target_write for cond in target.body.iter() if isinstance(cond, Cond) for stmt in Body((cond,)).iter())
+        ):
+            raise NotSupported(f"splice edge into {target_tag!r}: a store over itself that the last trip may not make")
+        for axis in overwritten:
+            sigma = sigma.extend(axis.name, Literal(axis.extent.as_static() - 1, "int"))
         v_bound = self._ensure_dep(target_write.value, target_tag, _canonical(sigma, d.demand_scope), d.demand_scope)
         self.insert(Assign(d.bound_as, Var(v_bound)), d.demand_scope)
 

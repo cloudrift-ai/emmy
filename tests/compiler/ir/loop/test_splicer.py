@@ -1000,3 +1000,24 @@ def test_deep_affine_recurrence_raises_past_the_binding_ratio():
     loops, edges, roots = _affine_recurrence_chain(16)
     with pytest.raises(UnfusableStmt, match="bindings per source statement"):
         splice_loops(loops=loops, splice_edges=edges, roots=roots)
+
+
+_LAST = """
+for i in 0..8:
+    y = load P[i]
+    z = exp(y)
+    OUT[i] = z
+"""
+
+
+def test_a_store_over_itself_is_read_at_its_last_trip() -> None:
+    """A store under a loop its index does not name stores over itself every trip: its reader reads the last."""
+    producer = _loop("for t in 0..4:\n    for i in 0..8:\n        x = load X[t, i]\n        P[i] = x\n")
+    merged = _splice_loop_ops(producer, _loop(_LAST), source="P")
+    assert "load X[3, a0]" in str(merged.body)
+
+
+def test_a_store_over_itself_the_last_trip_may_skip_is_no_splice() -> None:
+    """Under a guard the last trip may not store, so the value a reader reads is not the last trip's."""
+    producer = _loop("for t in 0..4:\n    for i in 0..8:\n        x = load X[t, i]\n        if t < 2:\n            P[i] = x\n")
+    assert _splice_loop_ops(producer, _loop(_LAST), source="P") is None
