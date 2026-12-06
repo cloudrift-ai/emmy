@@ -46,6 +46,7 @@ from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
+from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
@@ -930,21 +931,30 @@ def _io(kernels: list[Kernel], inputs: frozenset[str], moved: frozenset[str] = f
 
 def _loaded(kernel: Kernel) -> frozenset[str]:
     """The buffers a statement of ``kernel`` loads: a stored piece may declare an input its body no longer reads. A
-    body the compiler no longer reads back loads what its kernel declares."""
-    nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
-    try:
-        return frozenset(name for node in nodes for name in LoopOp.from_wire(node["attrs"], "loop").body.buffers[0])
-    except ValueError:
+    body the reader no longer takes loads what its kernel declares."""
+    if not _reads_back(kernel):
         return frozenset(kernel.loop_ir["inputs"])
+    nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
+    return frozenset(name for node in nodes for name in LoopOp.from_wire(node["attrs"], "loop").body.buffers[0])
 
 
 def _stored_writes(kernel: Kernel) -> frozenset[str]:
-    """The outputs ``kernel``'s stored body writes (:func:`wire_writes`); a body the compiler no longer reads back
-    writes what its kernel declares."""
-    try:
-        return wire_writes(kernel.loop_ir)
-    except ValueError:
-        return frozenset(kernel.loop_ir["outputs"])
+    """The outputs ``kernel``'s stored body writes (:func:`wire_writes`); a body the reader no longer takes writes
+    what its kernel declares."""
+    return wire_writes(kernel.loop_ir) if _reads_back(kernel) else frozenset(kernel.loop_ir["outputs"])
+
+
+def _reads_back(kernel: Kernel) -> bool:
+    """Whether the text reader still takes every stored body of ``kernel``: a format the compiler dropped is a stale
+    kernel, which a restamp re-keys from what its kernel declares."""
+    for node in kernel.loop_ir["nodes"]:
+        if wire_class(node["op"]) is LoopOp:
+            text = node["attrs"]["body"]
+            try:
+                parse_body(text if isinstance(text, str) else "\n".join(text))
+            except ValueError:
+                return False
+    return True
 
 
 def _identity(kernel: Kernel) -> str | None:
