@@ -11,8 +11,8 @@
 //!
 //! A pure value takes the simpler spelling at once: where nothing reads it, what it holds is nobody's. A load reads
 //! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer.
-//! A read of a subroutine (a call, or a recurrence reading itself) drops one where the unguarded arguments are proved
-//! inside its parameters' loops; of a buffer a body knows no shape, and its guards stay.
+//! A read of a recurrence (a call of it, or the recurrence reading itself) drops one where the unguarded arguments are
+//! proved inside its parameters' loops; of a buffer, or another subroutine, a body knows no shape, and its guards stay.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -178,19 +178,27 @@ fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {
     Ok(held)
 }
 
+/// Whether `stmt` is a value read only where its readers read it: a load, a pure definition, or a read of a
+/// recurrence. A call of another subroutine keeps its arguments: the cut stores its value for every reader.
+fn read_where_demanded(stmt: &Statement) -> bool {
+    match stmt {
+        Statement::Load(_)
+        | Statement::Recur(_)
+        | Statement::Assign(_)
+        | Statement::Let(_)
+        | Statement::Select(_) => true,
+        Statement::Call(call) => call.target.seed.is_some(),
+        _ => false,
+    }
+}
+
 /// Whether `l` folds and does nothing else: its statements are read where what it folds is read.
 fn folds(l: &Loop) -> bool {
     fn pure(body: &Body) -> bool {
         body.stmts().iter().all(|stmt| match &**stmt {
-            Statement::Load(_)
-            | Statement::Recur(_)
-            | Statement::Call(_)
-            | Statement::Assign(_)
-            | Statement::Let(_)
-            | Statement::Select(_)
-            | Statement::Accum(_) => true,
+            Statement::Accum(_) => true,
             Statement::Loop(inner) => pure(&inner.body),
-            _ => false,
+            other => read_where_demanded(other),
         })
     }
     pure(&l.body)
@@ -246,12 +254,7 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
     let nothing = Facts::default();
     for stmt in body.stmts().iter().rev() {
         let read = match &**stmt {
-            Statement::Load(_)
-            | Statement::Recur(_)
-            | Statement::Call(_)
-            | Statement::Assign(_)
-            | Statement::Let(_)
-            | Statement::Select(_) => shared(&demand, stmt),
+            here if read_where_demanded(here) => shared(&demand, stmt),
             Statement::Loop(l) if folds(l) => shared(&demand, stmt),
             _ => Some(nothing.clone()),
         };
@@ -281,16 +284,7 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         let folded = matches!(&**stmt, Statement::Loop(l) if folds(l));
-        let pure = folded
-            || matches!(
-                &**stmt,
-                Statement::Load(_)
-                    | Statement::Recur(_)
-                    | Statement::Call(_)
-                    | Statement::Assign(_)
-                    | Statement::Let(_)
-                    | Statement::Select(_)
-            );
+        let pure = folded || read_where_demanded(stmt);
         let own = if pure {
             shared(&demand, stmt).unwrap_or_default()
         } else {
@@ -334,7 +328,7 @@ fn under(
             Some(cells) => (&recur.args, cells.clone()),
             None => return Ok(stmt.clone()),
         },
-        Statement::Call(call) => (
+        Statement::Call(call) if call.target.seed.is_some() => (
             &call.args,
             call.target.axes.iter().map(|axis| axis.extent.as_static()).collect(),
         ),
@@ -489,6 +483,26 @@ for s in 0..5:
             seen.contains("near = load other[s, s + 2, (i < s + 3"),
             "{seen}"
         );
+    }
+
+    /// A call of a subroutine that is no recurrence keeps the guards of its arguments wherever its value is read: the
+    /// subroutine reads a buffer at them, and a cut stores its value for every reader.
+    #[test]
+    fn a_guard_stays_on_the_arguments_of_a_call() {
+        let seen = seen(
+            "
+sub row(p0 in 0..9) -> x:
+  x = load a[p0]
+for i in 0..16:
+  z = 0.0
+  v = call row[a](i < 9 ? i : 0)
+  w = select:
+    v when i < 9
+    z when true
+  out[i] = w
+",
+        );
+        assert!(seen.contains("call row[a](i < 9 ? i : 0)"), "{seen}");
     }
 
     #[test]
