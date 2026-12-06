@@ -105,6 +105,11 @@ def definitions(body: Body) -> tuple[Subroutine, ...]:
     return tuple(out)
 
 
+def seed_buffers(body: Body) -> set[str]:
+    """The buffers the seed of a recurrence ``body`` calls reads."""
+    return {name for target in definitions(body) if target.seed is not None for name in target.seed.buffers}
+
+
 def reduction_depths(body: Body, inputs: dict[str, int], calls: dict[Subroutine, int]) -> dict[str, int]:
     """Reduction depth including the reductions held in shared definitions, each one's depth kept in ``calls``."""
 
@@ -526,13 +531,7 @@ class Splicer(BodyBuilder):
         """Emit what the body is for: its stores. A new statement goes ahead of the ones emitted before it, so the
         store of a buffer that seeds a recurrence is emitted last, in loops of its own: it is stored before the
         statements that call the recurrence run."""
-        seeds = {
-            name
-            for loop in self.loops.values()
-            for target in definitions(loop.body)
-            if target.seed is not None
-            for name in target.seed.buffers
-        }
+        seeds = {name for loop in self.loops.values() for name in seed_buffers(loop.body)}
         self._seed([root for root in self.roots if root[1] not in seeds], apart=False)
         self._seed([root for root in self.roots if root[1] in seeds], apart=True)
 

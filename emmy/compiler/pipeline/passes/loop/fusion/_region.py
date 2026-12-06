@@ -7,7 +7,7 @@ from dataclasses import replace
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp, splice_graph
-from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.loop.assembly import definitions, seed_buffers
 
 
 def carries_state(op: LoopOp) -> bool:
@@ -29,9 +29,7 @@ def seeds_of(graph: Graph, region: set[str]) -> set[str]:
         name
         for nid in region
         if isinstance(graph.nodes[nid].op, LoopOp)
-        for target in definitions(graph.nodes[nid].op.body)
-        if target.seed is not None
-        for name in target.seed.buffers
+        for name in seed_buffers(graph.nodes[nid].op.body)
         if (producer := graph.producer(name)) is not None and producer.id in region
     }
 

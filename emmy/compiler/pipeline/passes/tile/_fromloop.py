@@ -652,15 +652,10 @@ class State(NamedTuple):
         return self.store.values[0]
 
 
-def states_of(body: Body, seeds: dict[str, Subroutine]) -> dict[str, State]:
-    """The states of ``body``, which ``stored_in_place`` gave with their ``seeds``, by name."""
-    return {write.output: State(write, seeds[write.output]) for write in body.writes if write.output in seeds}
-
-
 def stored_form(body: Body) -> tuple[Body, dict[str, State]]:
     """``body``'s storing kernel (``stored_in_place``) and its states, by name."""
     plain, seeds = stored_in_place(body)
-    return plain, states_of(plain, seeds)
+    return plain, {write.output: State(write, seeds[write.output]) for write in plain.writes if write.output in seeds}
 
 
 def carried(tile: TileOp) -> tuple[Body, dict[str, State]]:
@@ -798,8 +793,7 @@ def lift_loop_op(op: LoopOp, *, body: Body | None = None) -> TileOp:
 
 
 def _lift_loop_op(op: LoopOp, body) -> TileOp:
-    plain, seeds = stored_in_place(op.body if body is None else Body.coerce(body))
-    states = states_of(plain, seeds)
+    plain, states = stored_form(op.body if body is None else Body.coerce(body))
     free, serial, cell = _peel(plain, states)
     if len(serial) > 1:
         raise ValueError(f"one loop is the steps of a kernel's states, not {[axis.name for axis in serial]}")
@@ -810,7 +804,9 @@ def _lift_loop_op(op: LoopOp, body) -> TileOp:
     if split is None:
         raise ValueError("Loop IR effects cannot be represented as output specifications")
     body, output_specs = split
-    output_specs = tuple(replace(spec, seed=seeds.get(spec.write.output)) for spec in output_specs)
+    output_specs = tuple(
+        replace(spec, seed=states[spec.write.output].seed if spec.write.output in states else None) for spec in output_specs
+    )
     raw = _raw_loops(Body(body))
     if raw:
         axes = ", ".join(inner.axis.name for inner in raw)
@@ -1079,7 +1075,6 @@ __all__ = [
     "seed_read",
     "state_port",
     "serial_form",
-    "states_of",
     "stored_form",
     "stored_states",
 ]

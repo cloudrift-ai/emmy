@@ -40,10 +40,10 @@ from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp, UnfusableStmt
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
-from emmy.compiler.ir.loop.assembly import NotSupported, Program, definitions, recurrence
+from emmy.compiler.ir.loop.assembly import NotSupported, Program, definitions, recurrence, seed_buffers
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Call, Load, Loop, Recur, Statement, Subroutine, Write, prove_steps
 from emmy.compiler.pipeline import Match, RuleSkipped
-from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, live_outputs_of, seeds_of
+from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, carries_state, live_outputs_of, seeds_of
 
 logger = logging.getLogger(__name__)
 
@@ -318,8 +318,7 @@ def _closed(body: Body, walk: Axis) -> Body:
 
 def _seeds(body: Body) -> set[str]:
     """The buffers ``body`` stores that seed a recurrence it holds."""
-    started = {name for target in definitions(body) if target.seed is not None for name in target.seed.buffers}
-    return started & {write.output for write in body.writes}
+    return seed_buffers(body) & {write.output for write in body.writes}
 
 
 def _slice(tensor: Tensor, source: str, step: int | None) -> LoopOp:
@@ -349,11 +348,7 @@ def roll(match: Match, partition: dict[str, frozenset[str]]) -> Graph | None:
     # A recurrence whose step holds another one waits for it: over states of another kind and still unrolled, or
     # rolled already, a kernel that carries a state. The step then splices with that state carried, where it would
     # have re-derived it, and every step of the outer recurrence holds the same kernel by the time they are compared.
-    carried = {
-        node.id
-        for node in graph.nodes.values()
-        if isinstance(node.op, LoopOp) and any(target.seed is not None for target in definitions(node.op.body))
-    }
+    carried = {node.id for node in graph.nodes.values() if isinstance(node.op, LoopOp) and carries_state(node.op)}
     held = [(kind.of[reading.chain[0].id], frozenset().union(*reading.steps)) for reading in readings]
     outer = [
         any(step & carried or any(of != other and nodes <= step for other, nodes in held) for step in reading.steps)

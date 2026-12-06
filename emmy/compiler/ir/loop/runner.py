@@ -30,10 +30,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from emmy.compiler.ir.address import flat_accesses
-from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
+from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop.assembly import definitions, expand_calls, first_touch, stored_in_place
 from emmy.compiler.ir.loop.render import RenderCtx, render_body
-from emmy.compiler.ir.stmt import Body, Call, Load, Loop, Statement, Write
+from emmy.compiler.ir.stmt import Body, Call, Loop, Statement, Write
 from emmy.compiler.ir.types import explicit_conversions
 
 if TYPE_CHECKING:
@@ -105,8 +105,10 @@ def render_loopop_cpp(
     body, states = _with_states(loop.body)
     lines = []
     for name, extents in states.items():
-        shapes[name] = extents
-        lines.append(f"    std::vector<float> {name}({math.prod(extents)});")
+        # One slot ahead of the first step holds the seed: the read one step back from the first step finds it.
+        shapes[name], cell = extents, math.prod(extents[1:])
+        lines.append(f"    std::vector<float> {name}__slots({cell + math.prod(extents)});")
+        lines.append(f"    float* {name} = {name}__slots.data() + {cell};")
     # The reference computes every float in f32, so no operation is native at f16; every buffer is a float array.
     lines.extend(render_body(flat_accesses(explicit_conversions(body, {}, frozenset()), shapes), ctx))
     body_text = "\n".join(lines)
@@ -114,40 +116,19 @@ def render_loopop_cpp(
 
 
 def _with_states(body: Body) -> tuple[Body, dict[str, tuple[int, ...]]]:
-    """``body``'s storing kernel (``stored_in_place``), each recurrence's state a local buffer of one slot more than
-    its steps, with its extents: the seed fills the first slot, and the step at ``s`` stores and reads slot ``s + 1``,
-    so the read one step back from the first step finds the seed."""
-    recurrences = {target.name: target for target in definitions(body) if target.seed is not None}
+    """``body``'s storing kernel (``stored_in_place``), with each state's seed stored at step ``-1`` ahead of the
+    first statement that stores or reads the state, and each state's extents."""
     plain, seeds = stored_in_place(body)
-    if not seeds:
-        return body, {}
-
-    def shifted(index: tuple) -> tuple:
-        return (BinaryExpression("+", index[0], Literal(1, "int")), *index[1:])
-
-    def own(stmt: Statement) -> Statement:
-        if isinstance(stmt, Load) and stmt.input in seeds:
-            return stmt.replace(index=shifted(stmt.index))
-        if isinstance(stmt, Write) and stmt.output in seeds:
-            return stmt.replace(index=shifted(stmt.index))
-        return stmt
-
-    # The seed fills its slot ahead of the first statement that stores or reads the state.
-    stmts: list[Statement] = list(plain.map(own))
+    stmts: list[Statement] = list(plain)
     for name, seed in seeds.items():
         first = first_touch(stmts, name)
-        if first is None:
-            continue
         at = tuple(Var(axis.name) for axis in seed.axes)
-        fill: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(0, "int"), *at), (f"{name}__seed",)))
+        fill: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
         for axis in reversed(seed.axes):
             fill = (Loop(axis, fill),)
         stmts[first:first] = expand_calls(Body(fill))
-    extents = {
-        name: tuple(int(axis.extent.as_static()) + (1 if position == 0 else 0) for position, axis in enumerate(target.axes))
-        for name, target in recurrences.items()
-    }
-    return Body(tuple(stmts)), extents
+    recurrences = {target.name: target for target in definitions(body) if target.seed is not None}
+    return Body(tuple(stmts)), {name: tuple(int(axis.extent.as_static()) for axis in recurrences[name].axes) for name in seeds}
 
 
 # ---------------------------------------------------------------------------
