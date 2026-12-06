@@ -14,12 +14,12 @@
 
 use std::sync::Arc;
 
+use super::subroutines::RETURN;
 use super::{inner_ctx, with_bodies};
 use crate::body::{Body, Subroutine};
-use crate::field::SubroutineRef;
-use super::subroutines::RETURN;
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expression, IntegerPolyhedron, SimplifyCtx};
+use crate::field::SubroutineRef;
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -55,8 +55,9 @@ fn ahead(body: &Body) -> Option<Ahead> {
             continue;
         }
         let step = *write.index.first()?.as_var()?;
-        let Some(Statement::Select(select)) =
-            definitions.get(&write.values[0]).map(|found| &**found.stmt())
+        let Some(Statement::Select(select)) = definitions
+            .get(&write.values[0])
+            .map(|found| &**found.stmt())
         else {
             return None;
         };
@@ -67,7 +68,11 @@ fn ahead(body: &Body) -> Option<Ahead> {
         else {
             return None;
         };
-        let back = Expression::binary(Operation::Subtract, Expression::var(&step), Expression::int(1));
+        let back = Expression::binary(
+            Operation::Subtract,
+            Expression::var(&step),
+            Expression::int(1),
+        );
         // An index is an integer whatever it reads.
         let same = Affine::difference(&old.args[0], &back, &|_| true)
             .is_some_and(|gap| gap.constant == 0 && gap.terms.is_empty())
@@ -81,32 +86,54 @@ fn ahead(body: &Body) -> Option<Ahead> {
             name == step || write.index.iter().any(|cell| cell.as_var() == Some(&name))
         });
         return held.pinned_to(step).into_iter().find_map(|(name, ahead)| {
-            let position = write.index.iter().skip(1).position(|cell| cell.as_var() == Some(&name))?;
-            Some(Ahead { step, position, ahead })
+            let position = write
+                .index
+                .iter()
+                .skip(1)
+                .position(|cell| cell.as_var() == Some(&name))?;
+            Some(Ahead {
+                step,
+                position,
+                ahead,
+            })
         });
     }
     None
 }
 
-fn seeded_calls(body: &Body, found: &Ahead, seed: &Arc<Subroutine>, ctx: &SimplifyCtx) -> Result<Body> {
+fn seeded_calls(
+    body: &Body,
+    found: &Ahead,
+    seed: &Arc<Subroutine>,
+    ctx: &SimplifyCtx,
+) -> Result<Body> {
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         let mut stmt = stmt.clone();
         let nested = stmt.nested();
         if !nested.is_empty() {
             let inner = inner_ctx(ctx, &stmt);
-            let bodies: Result<Vec<Body>> =
-                nested.iter().map(|child| seeded_calls(child, found, seed, &inner)).collect();
+            let bodies: Result<Vec<Body>> = nested
+                .iter()
+                .map(|child| seeded_calls(child, found, seed, &inner))
+                .collect();
             stmt = with_bodies(&stmt, bodies?);
         }
         if let Statement::Recur(recur) = &*stmt
             && recur.args.len() > found.position + 1
         {
             // Steps before this one reached the coordinates below `step + ahead`: a read at or past it finds the seed.
-            let reached =
-                Expression::binary(Operation::Add, Expression::var(&found.step), Expression::int(found.ahead));
-            let past = Expression::binary(Operation::Subtract, recur.args[found.position + 1].clone(), reached)
-                .simplify(ctx)?;
+            let reached = Expression::binary(
+                Operation::Add,
+                Expression::var(&found.step),
+                Expression::int(found.ahead),
+            );
+            let past = Expression::binary(
+                Operation::Subtract,
+                recur.args[found.position + 1].clone(),
+                reached,
+            )
+            .simplify(ctx)?;
             if past.range(ctx).is_some_and(|range| range.lo >= 0) {
                 stmt = Arc::new(Statement::Call(Call {
                     name: recur.name,
@@ -163,7 +190,8 @@ for s in 0..5:
 
     #[test]
     fn a_read_of_a_row_an_earlier_step_defined_stays() {
-        let (kept, seen) = recurs(&WALK.replace("c = recur(s - 1, s + 2, k)", "c = recur(s - 1, s + 1, k)"));
+        let (kept, seen) =
+            recurs(&WALK.replace("c = recur(s - 1, s + 2, k)", "c = recur(s - 1, s + 1, k)"));
         assert_eq!(kept, 3, "{seen}");
     }
 

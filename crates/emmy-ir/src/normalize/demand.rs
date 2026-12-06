@@ -330,7 +330,11 @@ fn under(
         },
         Statement::Call(call) if call.target.seed.is_some() => (
             &call.args,
-            call.target.axes.iter().map(|axis| axis.extent.as_static()).collect(),
+            call.target
+                .axes
+                .iter()
+                .map(|axis| axis.extent.as_static())
+                .collect(),
         ),
         _ => {
             let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {

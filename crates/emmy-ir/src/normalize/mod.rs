@@ -341,7 +341,8 @@ for a0 in 0..4:
     #[test]
     fn a_recurrence_is_named_by_its_content_and_its_seed() {
         let spelled = |name: &str, seed: &str, op: &str| {
-            body_text(&normalize_body(&parse_body(&recurrence(name, seed, op)).unwrap()).unwrap()).unwrap()
+            body_text(&normalize_body(&parse_body(&recurrence(name, seed, op)).unwrap()).unwrap())
+                .unwrap()
         };
         let normal = spelled("walk", "zero", "add");
         assert!(normal.contains("-> v2 seed s_"), "{normal}");
@@ -351,11 +352,20 @@ for a0 in 0..4:
         let again = body_text(&normalize_body(&parse_body(&normal).unwrap()).unwrap()).unwrap();
         assert_eq!(normal, again);
         // Another step is another recurrence.
-        let name = |text: &str| text.lines().find(|line| line.contains(" seed ")).unwrap().to_string();
+        let name = |text: &str| {
+            text.lines()
+                .find(|line| line.contains(" seed "))
+                .unwrap()
+                .to_string()
+        };
         assert_ne!(name(&normal), name(&spelled("walk", "zero", "max")));
         // Another seed is another recurrence.
         let seeded = recurrence("walk", "zero", "add").replace("c = load start[q, r]", "c = 0.5");
-        let seeded = body_text(&normalize_body(&parse_body(&seeded.replace("[W, U, start]", "[W, U]")).unwrap()).unwrap()).unwrap();
+        let seeded = body_text(
+            &normalize_body(&parse_body(&seeded.replace("[W, U, start]", "[W, U]")).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
         assert_ne!(name(&normal), name(&seeded));
     }
 
@@ -382,8 +392,22 @@ for a0 in 0..5:
       v0 = call walk[start](a0, a1, a2)
       out[a1, a2] = v0";
         let seen = body_text(&normalize_body(&parse_body(text).unwrap()).unwrap()).unwrap();
-        let seed = seen.lines().next().unwrap().split_whitespace().nth(1).unwrap().split('(').next().unwrap();
-        assert_eq!(seen.matches(&format!("call {seed}[start](p0 + 2, ")).count(), 2, "{seen}");
+        let seed = seen
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .split('(')
+            .next()
+            .unwrap();
+        assert_eq!(
+            seen.matches(&format!("call {seed}[start](p0 + 2, "))
+                .count(),
+            2,
+            "{seen}"
+        );
         // The rows above may have been defined, and the cell a step keeps is any cell: both stay reads a step back.
         assert_eq!(seen.matches("recur(p0 - 1, ").count(), 2, "{seen}");
     }

@@ -14,6 +14,8 @@ from emmy.compiler.ir.expression import Expression
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.wire import register
 
+Subroutine = _ir.Subroutine
+
 Statement = _ir.Statement
 Body = _ir.Body
 register(Body)

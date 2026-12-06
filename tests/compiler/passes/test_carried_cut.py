@@ -50,7 +50,9 @@ def test_a_subroutine_that_reads_no_state_is_a_seam_of_the_kernel_that_carries_i
     """The two products of the chunk's own operands are the same at whichever step reads them, so each is a seam.
     The product with the state runs inside the step, after the step before it, and is none."""
     walk, seams = _walk(graph_from_code(_WALK)[0])
-    assert len(seams) == 2 and not any(target.seed is not None for seam in seams for target in (seam.target, *definitions(seam.target.body)))
+    assert len(seams) == 2 and not any(
+        target.seed is not None for seam in seams for target in (seam.target, *definitions(seam.target.body))
+    )
     steps = walk.op.place.serial[0].extent
     assert all(steps in [axis.extent for axis in seam.target.axes] for seam in seams), "each reads its chunk by the step"
 

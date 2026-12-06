@@ -13,8 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from itertools import count
-from typing import NamedTuple
 from math import prod
+from typing import NamedTuple
 
 from emmy.compiler.dtype import F32
 from emmy.compiler.ir.axis import Axis

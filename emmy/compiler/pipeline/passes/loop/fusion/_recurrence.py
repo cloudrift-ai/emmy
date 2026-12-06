@@ -345,22 +345,26 @@ def roll(match: Match, partition: dict[str, frozenset[str]]) -> Graph | None:
     kind = kinds(graph, partition)
     # A chain is two states of one kind: most loops have no such second.
     firsts = [graph.nodes[node_id] for node_id in kind.order if len(kind.alike[kind.of[node_id]]) > 1]
-    readings = [recurrence for first in firsts for recurrence in found(graph, first, kind)]
+    readings = [reading for first in firsts for reading in found(graph, first, kind)]
     # A recurrence whose step holds another one waits for it: over states of another kind and still unrolled, or
     # rolled already, a kernel that carries a state. The step then splices with that state carried, where it would
     # have re-derived it, and every step of the outer recurrence holds the same kernel by the time they are compared.
-    carried = {node.id for node in graph.nodes.values() if isinstance(node.op, LoopOp) and any(target.seed is not None for target in definitions(node.op.body))}
+    carried = {
+        node.id
+        for node in graph.nodes.values()
+        if isinstance(node.op, LoopOp) and any(target.seed is not None for target in definitions(node.op.body))
+    }
     held = [(kind.of[reading.chain[0].id], frozenset().union(*reading.steps)) for reading in readings]
     outer = [
         any(step & carried or any(of != other and nodes <= step for other, nodes in held) for step in reading.steps)
         for reading, (of, _) in zip(readings, held, strict=True)
     ]
     order = sorted(range(len(readings)), key=lambda index: (outer[index], -sum(map(len, readings[index].steps))))
-    for recurrence in (readings[index] for index in order):
+    for reading in (readings[index] for index in order):
         try:
-            return _fragment(match, recurrence, *_proved(graph, recurrence))
+            return _fragment(match, reading, *_proved(graph, reading))
         except RuleSkipped as why:
-            logger.debug("no recurrence rolls from %s: %s", recurrence.chain[0].id, why)
+            logger.debug("no recurrence rolls from %s: %s", reading.chain[0].id, why)
     return None
 
 

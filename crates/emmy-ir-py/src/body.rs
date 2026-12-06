@@ -733,7 +733,11 @@ impl PySubroutine {
     /// The value before the first step, where this is a recurrence: a subroutine over the cell.
     #[getter]
     fn seed<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PySubroutine>>> {
-        self.sub.seed.as_ref().map(|seed| PySubroutine::wrap(py, seed)).transpose()
+        self.sub
+            .seed
+            .as_ref()
+            .map(|seed| PySubroutine::wrap(py, seed))
+            .transpose()
     }
 
     #[getter]
@@ -811,7 +815,10 @@ impl PySubroutine {
             this.axes(slf.py())?,
             this.body(slf.py())?,
             this.result(slf.py())?,
-            this.seed(slf.py())?.map_or_else(|| slf.py().None().into_bound(slf.py()), |seed| seed.into_any()),
+            this.seed(slf.py())?.map_or_else(
+                || slf.py().None().into_bound(slf.py()),
+                |seed| seed.into_any(),
+            ),
         ];
         Ok((slf.get_type(), PyTuple::new(slf.py(), parts)?))
     }

@@ -107,7 +107,8 @@ mod tests {
     fn states(given: &str) -> (usize, String) {
         let normal = normalize_uncached(&body(given)).unwrap();
         let mut accums = 0;
-        normal.walk(&mut |here| accums += usize::from(matches!(&**here.stmt(), Statement::Accum(_))));
+        normal
+            .walk(&mut |here| accums += usize::from(matches!(&**here.stmt(), Statement::Accum(_))));
         (accums, text(&normal))
     }
 

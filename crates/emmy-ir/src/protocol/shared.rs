@@ -58,7 +58,10 @@ impl Loop {
 
     /// A loop is a reduce loop iff it carries something: an `Accum` in its immediate body.
     pub fn is_reduce(&self) -> bool {
-        self.body.stmts().iter().any(|s| matches!(**s, Statement::Accum(_)))
+        self.body
+            .stmts()
+            .iter()
+            .any(|s| matches!(**s, Statement::Accum(_)))
     }
 }
 
@@ -73,4 +76,3 @@ impl Accum {
 pub fn axis_of(expression: &Expression) -> Option<&Name> {
     expression.as_var()
 }
-

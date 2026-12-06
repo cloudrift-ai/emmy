@@ -135,7 +135,13 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     );
     let axes: crate::field::Axes = axes.into();
     let seed = sub.seed.as_ref().map(canonical_subroutine).transpose()?;
-    let unnamed = Subroutine::new(Name::from("s"), axes.clone(), body.clone(), store.values[0], seed.clone())?;
+    let unnamed = Subroutine::new(
+        Name::from("s"),
+        axes.clone(),
+        body.clone(),
+        store.values[0],
+        seed.clone(),
+    )?;
     let placeholders: Names = (0..unnamed.buffers.len())
         .map(|position| Name::from(format!("_b{position}").as_str()))
         .collect();

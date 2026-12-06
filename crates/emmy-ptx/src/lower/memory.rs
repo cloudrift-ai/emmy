@@ -2,7 +2,6 @@
 //! element or of several at once, atomic adds, async copies into shared memory, and the zeroing one kernel does
 //! for another.
 
-
 use emmy_ir::body::Body;
 use emmy_ir::dtype::DType;
 use emmy_ir::elementwise::Operation;

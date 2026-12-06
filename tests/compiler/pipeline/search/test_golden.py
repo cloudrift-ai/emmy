@@ -111,18 +111,20 @@ def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
     form has already peeled), so the row keeps every key and its measurement."""
     from dataclasses import replace
 
-    from emmy.compiler.pipeline.search.golden.restamp import restamp
-
     from emmy.compiler.graph import Graph
     from emmy.compiler.ir.loop import LoopOp
     from emmy.compiler.ir.loop.assembly import definitions
+    from emmy.compiler.pipeline.search.golden.restamp import restamp
 
     def carries(kernel) -> bool:
         ops = [node.op for node in Graph.from_wire(kernel.loop_ir).nodes.values() if isinstance(node.op, LoopOp)]
         return any(target.seed is not None for op in ops for target in definitions(op.body))
 
     document = GoldenFile.load(Path(__file__).resolve().parents[4] / "emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json")
-    keyed = {kernel.ref: [row for row in document.rows if row.kernel == kernel.ref and any("@" in key for key in row.knobs)] for kernel in document.kernels}
+    keyed = {
+        kernel.ref: [row for row in document.rows if row.kernel == kernel.ref and any("@" in key for key in row.knobs)]
+        for kernel in document.kernels
+    }
     kernel = next(kernel for kernel in document.kernels if keyed[kernel.ref] and carries(kernel))
     rows = keyed[kernel.ref]
     assert all(any(key.startswith("REDUCE@") for key in row.knobs) for row in rows)

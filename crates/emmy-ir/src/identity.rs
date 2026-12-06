@@ -66,9 +66,14 @@ fn canonicalize_op_clusters(body: &Body) -> Body {
                     stmt.clone()
                 } else {
                     let target = &call.target;
-                    let clustered =
-                        Subroutine::new(target.name, target.axes.clone(), body, target.result, target.seed.clone())
-                            .expect("a clustered subroutine reads and defines what it did");
+                    let clustered = Subroutine::new(
+                        target.name,
+                        target.axes.clone(),
+                        body,
+                        target.result,
+                        target.seed.clone(),
+                    )
+                    .expect("a clustered subroutine reads and defines what it did");
                     Arc::new(Statement::Call(Call {
                         target: SubroutineRef(clustered),
                         ..call.clone()

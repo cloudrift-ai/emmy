@@ -1070,9 +1070,10 @@ impl Subroutine {
             .zip(buffers.iter().cloned())
             .collect();
         let body = self.body.rename_buffers(&mapping);
-        let seed = self.seed.as_ref().map(|seed| {
-            seed.with_buffers(seed.buffers.iter().map(|name| mapping[name]).collect())
-        });
+        let seed = self
+            .seed
+            .as_ref()
+            .map(|seed| seed.with_buffers(seed.buffers.iter().map(|name| mapping[name]).collect()));
         Arc::new(Subroutine {
             name: self.name,
             axes: self.axes.clone(),
