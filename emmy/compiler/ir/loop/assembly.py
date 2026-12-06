@@ -654,6 +654,10 @@ class Splicer(BodyBuilder):
         elif isinstance(stmt, Accum):
             self._resolve_accum(stmt, d)
         elif isinstance(stmt, Call) and self.expand is not None and stmt.target in self.expand:
+            if stmt.target.seed is not None:
+                # A recurrence's steps are a loop, and a read of it is no value to expand: the demand reading drops
+                # the guards of its arguments only because it stays a call.
+                raise RuntimeError(f"a call of the recurrence {stmt.target.name!r} cannot be expanded")
             rename = {
                 arg: Var(self._ensure_dep(arg, d.origin, d.sigma, d.demand_scope))
                 for arg in stmt.deps()
@@ -704,16 +708,14 @@ class Splicer(BodyBuilder):
         if sigma is None:
             raise NotSupported(f"σ-solve failed pairing target write index {target_write.index} against reader index {effective_index}")
         # A store under a loop its index does not name stores over itself every trip: a reader reads the last one,
-        # the state a recurrence that keeps its last state alone ends with. Only a store every trip runs, over a
-        # loop of known trips, leaves its last trip's value.
+        # the state a recurrence that keeps its last state alone ends with, static or symbolic.
         overwritten = [axis for axis in target_scope.enclosing if axis.name not in sigma.mapping]
-        if overwritten and (
-            any(not axis.extent.is_static for axis in overwritten)
-            or any(stmt is target_write for cond in target.body.iter() if isinstance(cond, Cond) for stmt in Body((cond,)).iter())
+        if overwritten and any(
+            stmt is target_write for cond in target.body.iter() if isinstance(cond, Cond) for stmt in Body((cond,)).iter()
         ):
-            raise NotSupported(f"splice edge into {target_tag!r}: a store over itself that the last trip may not make")
+            raise RuntimeError(f"splice edge into {target_tag!r}: a store over itself under a guard the last trip may skip")
         for axis in overwritten:
-            sigma = sigma.extend(axis.name, Literal(axis.extent.as_static() - 1, "int"))
+            sigma = sigma.extend(axis.name, BinaryExpression("-", axis.extent.expression, Literal(1, "int")))
         v_bound = self._ensure_dep(target_write.value, target_tag, _canonical(sigma, d.demand_scope), d.demand_scope)
         self.insert(Assign(d.bound_as, Var(v_bound)), d.demand_scope)
 

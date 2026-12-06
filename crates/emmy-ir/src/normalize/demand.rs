@@ -187,7 +187,7 @@ fn read_where_demanded(stmt: &Statement) -> bool {
         | Statement::Assign(_)
         | Statement::Let(_)
         | Statement::Select(_) => true,
-        Statement::Call(call) => call.target.seed.is_some(),
+        Statement::Call(call) => call.target.is_recurrence(),
         _ => false,
     }
 }
@@ -328,7 +328,7 @@ fn under(
             Some(cells) => (&recur.args, cells.clone()),
             None => return Ok(stmt.clone()),
         },
-        Statement::Call(call) if call.target.seed.is_some() => (
+        Statement::Call(call) if call.target.is_recurrence() => (
             &call.args,
             call.target
                 .axes

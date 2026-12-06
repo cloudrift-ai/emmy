@@ -1011,13 +1011,16 @@ for i in 0..8:
 
 
 def test_a_store_over_itself_is_read_at_its_last_trip() -> None:
-    """A store under a loop its index does not name stores over itself every trip: its reader reads the last."""
+    """A store under a loop its index does not name stores over itself every trip: its reader reads the last, over a
+    static or a symbolic number of trips."""
     producer = _loop("for t in 0..4:\n    for i in 0..8:\n        x = load X[t, i]\n        P[i] = x\n")
-    merged = _splice_loop_ops(producer, _loop(_LAST), source="P")
-    assert "load X[3, a0]" in str(merged.body)
+    assert "load X[3, a0]" in str(_splice_loop_ops(producer, _loop(_LAST), source="P").body)
+    producer = _loop("for t in 0..seq~16:\n    for i in 0..8:\n        x = load X[t, i]\n        P[i] = x\n")
+    assert "load X[seq - 1, a0]" in str(_splice_loop_ops(producer, _loop(_LAST), source="P").body)
 
 
-def test_a_store_over_itself_the_last_trip_may_skip_is_no_splice() -> None:
-    """Under a guard the last trip may not store, so the value a reader reads is not the last trip's."""
+def test_a_store_over_itself_the_last_trip_may_skip_is_an_error() -> None:
+    """Under a guard the last trip may not store; no recurrence keeps its last state so, and the splice says so."""
     producer = _loop("for t in 0..4:\n    for i in 0..8:\n        x = load X[t, i]\n        if t < 2:\n            P[i] = x\n")
-    assert _splice_loop_ops(producer, _loop(_LAST), source="P") is None
+    with pytest.raises(RuntimeError, match="under a guard the last trip may skip"):
+        _splice_loop_ops(producer, _loop(_LAST), source="P")
