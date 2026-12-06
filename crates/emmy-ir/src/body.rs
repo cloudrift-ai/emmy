@@ -468,7 +468,7 @@ impl Body {
 
     // --- def-use readings -----------------------------------------------------------------------
 
-    /// Every accumulator and carried state this body defines, at any depth, each once, in structural order: the
+    /// Every accumulator this body defines, at any depth, each once, in structural order: the
     /// names a sibling must not reuse. A statement over the body binds fewer of them after it closes
     /// ([`Body::escaping_states`]); the readings that place, number and rename apart a scope read these.
     pub fn defined_states(&self) -> &[Name] {
@@ -477,7 +477,6 @@ impl Body {
             self.walk(&mut |here| {
                 let names = match &**here.stmt() {
                     Statement::Accum(a) => vec![a.name],
-                    Statement::Carry(c) => vec![c.name],
                     stmt => stmt.updates(),
                 };
                 for name in names {
@@ -510,8 +509,7 @@ impl Body {
 
     /// The accumulators a statement over this body still binds after it closes: this scope's own, and those of a
     /// nested loop that does not seed its own or of either branch of a conditional. A loop that seeds its
-    /// accumulators declares them beside itself, inside this body, so they end with it. Carried states are not
-    /// here: a carried state escapes every loop, and the renamer that reads this adds them itself.
+    /// accumulators declares them beside itself, inside this body, so they end with it.
     pub fn escaping_states(&self) -> HashSet<Name> {
         let mut out: HashSet<Name> = self
             .stmts()
@@ -768,10 +766,6 @@ impl Body {
         self.of_types(&[StatementType::Write])
     }
 
-    pub fn carries(&self) -> Vec<StmtRef> {
-        self.of_types(&[StatementType::Carry])
-    }
-
     pub fn accums(&self) -> Vec<StmtRef> {
         self.of_types(&[StatementType::Accum])
     }
@@ -1007,7 +1001,7 @@ impl Subroutine {
         seed: Option<Arc<Subroutine>>,
         canonical: bool,
     ) -> Result<Arc<Subroutine>> {
-        if !body.carries().is_empty() || body.stmts().iter().any(|stmt| stmt.has_side_effects()) {
+        if body.stmts().iter().any(|stmt| stmt.has_side_effects()) {
             return Err(Error::Value("a fusion subroutine must be read-only".into()));
         }
         if !body.definitions().contains_key(&result) {
@@ -1168,21 +1162,21 @@ mod tests {
         let given = body(
             "
       for i in 0..4:
-        state[] <- value seed 0
+        state[0] = value
         sum <- add(sum, value)
-      state[] <- value seed 0
+      state[0] = value
             ",
         );
         let child = inner(&given.stmts()[0]);
-        let (carry, accum) = (child.at(0), child.at(1));
-        assert_eq!(child.carries(), std::slice::from_ref(&carry));
+        let (write, accum) = (child.at(0), child.at(1));
+        assert_eq!(child.writes(), std::slice::from_ref(&write));
         assert_eq!(child.accums(), std::slice::from_ref(&accum));
         assert_eq!(
-            given.of_types(&[StatementType::Accum, StatementType::Carry]),
-            [carry, accum, given.at(1)]
+            given.of_types(&[StatementType::Accum, StatementType::Write]),
+            [write, accum, given.at(1)]
         );
-        assert_eq!(child.of_types(&[StatementType::Carry]), child.carries());
-        assert_eq!(strs(given.defined_states()), ["state", "sum"]);
+        assert_eq!(child.of_types(&[StatementType::Write]), child.writes());
+        assert_eq!(strs(given.defined_states()), ["sum"]);
     }
 
     #[test]
@@ -1434,9 +1428,6 @@ mod tests {
             "every NaN keys alike"
         );
         assert_eq!(nan.exact_hash(), again.exact_hash());
-        let seeded = parse_body("state[i] <- v seed -0.0").unwrap();
-        let other_seed = parse_body("state[i] <- v seed 0.0").unwrap();
-        assert_ne!(MemoKey(seeded), MemoKey(other_seed));
         let nan_literal = parse_body("let x = nan\nO[] = x").unwrap();
         let again = parse_body("let x = nan\nO[] = x").unwrap();
         assert_eq!(

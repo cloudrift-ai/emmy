@@ -183,10 +183,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         };
         let mut simplified = simplify_body(&inline_literals(&merged))?;
         if canonical_loops {
-            // What a Loop IR body says of its selects and of the states it carries, each once: a value under the
-            // tests it is read under, a select of a select as one, and a read of a state where no step has been as
-            // a read of its seed. Each reads a test off its integer polyhedron, so none waits on its spelling.
-            let told = read_seeds(&flatten_selects(&simplify_under_demand(&simplified)?)?)?;
+            // What a Loop IR body says of its selects, each once: a value under the tests it is read under, and a
+            // select of a select as one. Each reads a test off its integer polyhedron, so none waits on its spelling.
+            let told = flatten_selects(&simplify_under_demand(&simplified)?)?;
             if told != simplified {
                 simplified = simplify_body(&told)?;
             }
@@ -272,7 +271,6 @@ pub use demand::*;
 pub use fold::*;
 pub use place::*;
 pub use ranges::*;
-pub use seeds::*;
 pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;
@@ -568,36 +566,6 @@ for a0 in 0..5:
         out[i] = v
             ",
         )
-    }
-
-    #[test]
-    fn a_carry_sorts_after_every_pure_leaf() {
-        // A load of the state reads the step before and a `Carry` writes the step's state; neither orders the other
-        // by data flow, so where the carry's value is a load the order alone decides. The state's store ahead of its
-        // load is what the lift refuses; the carry sorts after every pure leaf.
-        let normal = crate::text::body_text(
-            &normalize_uncached(&testing::body(
-                "
-        for a0 in 0..8:
-          for a1 in 0..4:
-            in0 = load U[a0, a1]
-            acc0[a0, a1] <- in0 seed 0
-            v2 = load acc0[a0 - 1, a1]
-            out[a0, a1] = v2
-                ",
-            ))
-            .unwrap(),
-        )
-        .unwrap();
-        let lines: Vec<&str> = normal.lines().map(str::trim).collect();
-        assert!(
-            lines.last().unwrap().starts_with("acc0[a0, a1] <-"),
-            "{normal}"
-        );
-        assert!(
-            lines.iter().position(|l| l.starts_with("out[")).unwrap() < lines.len() - 1,
-            "{normal}"
-        );
     }
 
     #[test]

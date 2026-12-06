@@ -8,7 +8,7 @@ use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::ElementwiseOp;
 use crate::expr::{Expression, Num, Parser, TokenKind};
-use crate::field::{FieldType, Float, NumOr, Value, Values};
+use crate::field::{FieldType, Float, Value, Values};
 use crate::protocol::finished;
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -546,10 +546,6 @@ impl Line {
                 }
                 self.typed(inner)
             }
-            FieldType::NumOr(inner) => match self.parser.number()? {
-                Some(lit) => Ok(Value::Number(lit.value)),
-                None => self.typed(inner),
-            },
             FieldType::Seq(inner) => {
                 self.parser.require("(")?;
                 let mut out = Vec::new();
@@ -632,30 +628,13 @@ impl Line {
         Ok((None, self.name()?))
     }
 
-    /// What follows `name[index]`: a carried state's next value, or a write.
+    /// What follows `name[index]`: a write.
     fn store(
         &mut self,
         dtype: Option<DType>,
         name: Name,
         index: crate::field::Exprs,
     ) -> Result<Statement> {
-        if self.parser.accept("<-") {
-            let value = self.name()?;
-            if !self.word("seed") {
-                return Err(self.parser.error("expected 'seed'"));
-            }
-            let seed = match self.parser.number()? {
-                Some(lit) => NumOr::Num(Num::Float(lit.value.as_f64())),
-                None => NumOr::Value(self.name()?),
-            };
-            return Ok(Statement::Carry(Carry {
-                name,
-                value,
-                index,
-                seed,
-                dtype,
-            }));
-        }
         let atomic = self.parser.accept("+=");
         if !atomic {
             self.parser.require("=")?;

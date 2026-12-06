@@ -8,7 +8,7 @@ use crate::axis::{Axis, spell_axis, spell_ranged_axis, spell_window};
 use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::expr::Expression;
-use crate::field::{NumOr, spell_number};
+use crate::field::spell_number;
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
@@ -98,20 +98,6 @@ pub fn lines(stmt: &Statement, indent: &str, out: &mut Vec<String>) -> Result<()
                 spell_stmt_name(base)?,
                 s.value.try_text()?,
                 over
-            )
-        }
-        Statement::Carry(s) => {
-            let seed = match &s.seed {
-                NumOr::Num(n) => spell_number(n.as_f64()),
-                NumOr::Value(name) => spell_stmt_name(name)?,
-            };
-            format!(
-                "{}{}{} <- {} seed {}",
-                typed(&s.dtype),
-                spell_stmt_name(&s.name)?,
-                index(&s.index)?,
-                spell_stmt_name(&s.value)?,
-                seed
             )
         }
         Statement::Write(s) => {

@@ -589,17 +589,6 @@ impl PyBody {
     }
 
     #[getter]
-    fn carries<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let items: PyResult<Vec<Bound<'py, PyAny>>> = self
-            .body
-            .carries()
-            .iter()
-            .map(|here| wrap_ref(py, here))
-            .collect();
-        PyTuple::new(py, items?)
-    }
-
-    #[getter]
     fn accums<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let items: PyResult<Vec<Bound<'py, PyAny>>> = self
             .body

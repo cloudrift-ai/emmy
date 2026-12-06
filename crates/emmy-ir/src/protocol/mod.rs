@@ -960,7 +960,7 @@ mod tests {
     use super::*;
     use crate::axis::Dim;
     use crate::expr::parse::parse;
-    use crate::field::{Exprs, FieldType, Names, NumOr};
+    use crate::field::{Exprs, FieldType, Names};
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::{body, stmt_text, strs, text};
     use crate::text::parse_statement;
@@ -970,7 +970,6 @@ mod tests {
         "f32 x = load a[i]",
         "y = exp(x)",
         "s <- add(s, x)",
-        "c[i] <- x seed 0",
         "init f32 s = 0",
         "let n = i + 1",
         "out[i] = x",
@@ -1128,31 +1127,12 @@ mod tests {
     }
 
     #[test]
-    fn a_number_in_a_role_field_is_plain_data() {
-        // A literal seed is no buffer.
-        let carry = statement("state[i] <- value seed 0.5");
-        assert!(carry.external_reads().is_empty());
-        let renamed = Statement::rename_buffers(&carry, &mapping(&[("0.5", "other")]));
-        assert!(Arc::ptr_eq(&renamed, &carry));
-        let Statement::Carry(fields) = &*carry else {
-            panic!("not a carry");
-        };
-        let seeded = Statement::Carry(Carry {
-            seed: NumOr::Value("init".into()),
-            ..fields.clone()
-        });
-        assert_eq!(strs(&seeded.external_reads()), ["init"]);
-    }
-
-    #[test]
     fn a_field_read_through_lists_each_name_once() {
         // The names an index or a predicate mentions are reads, listed in field order beside the names a field holds.
         let write = statement("out[i, i + gather] = value");
         assert_eq!(strs(&write.deps()), ["i", "gather", "value"]);
         let select = statement("picked = select:\n  x when i < 2\n  y when i >= 2");
         assert_eq!(strs(&select.deps()), ["x", "i", "y"]);
-        let carry = statement("state[i] <- value seed 0");
-        assert_eq!(strs(&carry.deps()), ["value", "i"]);
     }
 
     #[test]
@@ -1316,9 +1296,7 @@ mod tests {
     fn holds(ty: &FieldType, want: &dyn Fn(&FieldType) -> bool) -> bool {
         want(ty)
             || match ty {
-                FieldType::Opt(inner) | FieldType::Seq(inner) | FieldType::NumOr(inner) => {
-                    holds(inner, want)
-                }
+                FieldType::Opt(inner) | FieldType::Seq(inner) => holds(inner, want),
                 FieldType::Tuple(items) => items.iter().any(|item| holds(item, want)),
                 _ => false,
             }

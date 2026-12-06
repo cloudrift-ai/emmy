@@ -111,17 +111,12 @@ impl Sites {
         for stmt in body.stmts() {
             let ordinal = self.next;
             self.next += 1;
-            // A carried state's update names the state it defines, a buffer of the body's own.
-            let defined = match &**stmt {
-                Statement::Carry(c) => vec![c.name],
-                _ => stmt.defines(),
-            };
+            let defined = stmt.defines();
             for name in &defined {
                 *self.defining.entry(*name).or_default() += 1;
             }
             let candidate = match &**stmt {
                 Statement::Accum(_) => Some(seeded && scope.is_some()),
-                Statement::Carry(_) => Some(true),
                 Statement::Init(_) => Some(false),
                 _ => None,
             };
@@ -162,7 +157,6 @@ impl Sites {
 fn start_key(stmt: &Statement, scope: Option<(usize, usize)>) -> Key {
     let (op, dtype) = match stmt {
         Statement::Accum(a) => (Key::str(a.op.name()), a.dtype),
-        Statement::Carry(c) => (Key::None, c.dtype),
         _ => (Key::None, None),
     };
     Key::tuple([

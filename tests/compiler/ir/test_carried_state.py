@@ -223,7 +223,7 @@ def test_the_serial_form_reads_a_seed_at_every_dim_the_seed_has() -> None:
 
 
 def test_a_state_the_term_stores_every_step_needs_no_port() -> None:
-    """The roll stores a rolled recurrence's state at every step beside its ``Carry``, so that output holds
+    """The roll stores a rolled recurrence's state at every step beside its own return, so that output holds
     every step: the lift adds no buffer for the state, and the serial form reads the output one step back,
     the seed before the first step. A step storing the state it READ keeps the port (the tests above)."""
     from importlib import import_module

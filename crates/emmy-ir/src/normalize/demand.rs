@@ -11,8 +11,8 @@
 //!
 //! A pure value takes the simpler spelling at once: where nothing reads it, what it holds is nobody's. A load reads
 //! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer.
-//! That is known of a carried state and of the buffer that seeds it, whose shape is the loops over the state's
-//! cells; of another buffer a body knows no shape, and its guards stay.
+//! A read of a subroutine (a call, or a recurrence reading itself) drops one where the unguarded arguments are proved
+//! inside its parameters' loops; of a buffer a body knows no shape, and its guards stay.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ use crate::body::Body;
 use crate::expr::{
     Constraint, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
 };
-use crate::field::{Exprs, NumOr};
+use crate::field::Exprs;
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -80,7 +80,7 @@ pub fn simplify_under_demand(body: &Body) -> Result<Body> {
     scope(body, &Facts::default(), &SimplifyCtx::empty(), &extents)
 }
 
-/// The shape of every carried state of `body` and of the buffer that seeds it: the loops over the state's cells.
+/// The shape of every subroutine's storing kernel in `body`: the loops over its parameters.
 fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Extents) {
     for stmt in body.stmts() {
         match &**stmt {
@@ -104,26 +104,6 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Exte
                     })
                     .collect();
                 out.insert(write.output, cells);
-            }
-            Statement::Carry(carry) => {
-                let cells: Vec<Option<i64>> = carry
-                    .index
-                    .iter()
-                    .skip(1)
-                    .map(|cell| match cell.as_var() {
-                        Some(name) => axes
-                            .iter()
-                            .rev()
-                            .find(|(axis, _)| axis == name)
-                            .and_then(|(_, extent)| *extent),
-                        None => (cell.int_literal() == Some(0)).then_some(1),
-                    })
-                    .collect();
-                if let NumOr::Value(seed) = &carry.seed {
-                    out.insert(*seed, cells.clone());
-                }
-                // A state's first coordinate is the step, which is no cell.
-                out.insert(carry.name, std::iter::once(None).chain(cells).collect());
             }
             _ => {
                 for child in stmt.nested() {
@@ -411,31 +391,30 @@ mod tests {
         text(&simplify_under_demand(&body(source)).unwrap())
     }
 
-    /// A step that writes one row of its state where the row's cells hold, as a scatter's lowering spells it: every
-    /// index guarded by the branch it feeds.
+    /// The storing kernel of a recurrence whose step writes one row of its state where the row's cells hold, as a
+    /// scatter's lowering spells it: every argument guarded by the branch it feeds.
     const SCATTER: &str = "
 for s in 0..5:
   for i in 0..8:
     for j in 0..8:
-      near = load S[s - 1, s + 2, (i < s + 3 && s + 2 <= i ? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j : 0 : 0]
+      near = recur(s - 1, s + 2, (i < s + 3 && s + 2 <= i ? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j : 0 : 0)
       doubled = near + near
-      row = load S[s - 1, s + 2, i < s + 3 && s + 2 <= i ? j : 0]
-      old = load S[s - 1, i, j]
+      row = recur(s - 1, s + 2, i < s + 3 && s + 2 <= i ? j : 0)
+      old = recur(s - 1, i, j)
       inner = select:
         doubled when (i < s + 3 && s + 2 <= i ? j : 0) < s + 2
         row when true
       v = select:
         inner when i < s + 3 && s + 2 <= i
         old when true
-      S[s, i, j] <- v seed seeded
-      out[i, j] = v
+      _return[s, i, j] = v
 ";
 
     #[test]
     fn a_guard_the_branch_already_says_leaves_a_state_read_and_a_nested_test() {
         let seen = seen(SCATTER);
-        assert!(seen.contains("near = load S[s - 1, s + 2, j]"), "{seen}");
-        assert!(seen.contains("row = load S[s - 1, s + 2, j]"), "{seen}");
+        assert!(seen.contains("near = recur(s - 1, s + 2, j)"), "{seen}");
+        assert!(seen.contains("row = recur(s - 1, s + 2, j)"), "{seen}");
         assert!(seen.contains("doubled when j < s + 2"), "{seen}");
     }
 
@@ -448,11 +427,11 @@ for s in 0..5:
                 &format!("inner when {test}"),
             ));
             assert!(
-                seen.contains("near = load S[s - 1, s + 2, j]"),
+                seen.contains("near = recur(s - 1, s + 2, j)"),
                 "{test}: {seen}"
             );
             assert!(
-                seen.contains("row = load S[s - 1, s + 2, j]"),
+                seen.contains("row = recur(s - 1, s + 2, j)"),
                 "{test}: {seen}"
             );
         }
@@ -501,7 +480,11 @@ for s in 0..5:
 
     #[test]
     fn a_guard_stays_on_a_buffer_whose_shape_the_body_does_not_state() {
-        let seen = seen(&SCATTER.replace("near = load S[s - 1, ", "near = load other[s, "));
+        let seen = seen(
+            &SCATTER
+                .replace("near = recur(s - 1, ", "near = load other[s, ")
+                .replace(": 0 : 0)\n", ": 0 : 0]\n"),
+        );
         assert!(
             seen.contains("near = load other[s, s + 2, (i < s + 3"),
             "{seen}"
@@ -512,8 +495,8 @@ for s in 0..5:
     fn a_guard_stays_where_the_unguarded_index_may_leave_the_state() {
         // The guard keeps a column of nine inside a state of eight.
         let seen = seen(&SCATTER.replace(
-            "? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j : 0 : 0]",
-            "? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j + 1 : 0 : 0]",
+            "? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j : 0 : 0)",
+            "? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j + 1 : 0 : 0)",
         ));
         assert!(seen.contains("? j + 1 : 0"), "{seen}");
     }

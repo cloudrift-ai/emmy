@@ -244,7 +244,7 @@ impl Proved {
                     ..l.clone()
                 },
                 By::Axis(_) => {
-                    if !l.body.writes().is_empty() || !l.body.carries().is_empty() {
+                    if !l.body.writes().is_empty() {
                         refused =
                             Some("a loop whose extent grows with the step stores".to_string());
                     }

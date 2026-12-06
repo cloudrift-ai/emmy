@@ -36,7 +36,7 @@ pub fn flatten_selects(body: &Body) -> Result<Body> {
 
 fn scope(body: &Body, reads: &HashMap<Name, usize>, ctx: &SimplifyCtx) -> Result<Body> {
     let mut selects: HashMap<Name, Select> = HashMap::new();
-    let mut loads: HashMap<Name, Load> = HashMap::new();
+    let mut loads: HashMap<Name, Cell> = HashMap::new();
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         let mut stmt = stmt.clone();
@@ -51,7 +51,10 @@ fn scope(body: &Body, reads: &HashMap<Name, usize>, ctx: &SimplifyCtx) -> Result
         }
         match &*stmt {
             Statement::Load(load) if load.names.len() == 1 => {
-                loads.insert(load.names[0], load.clone());
+                loads.insert(load.names[0], Cell::Load(load.clone()));
+            }
+            Statement::Recur(recur) => {
+                loads.insert(recur.name, Cell::Recur(recur.args.to_vec()));
             }
             Statement::Select(select) => {
                 let one = one_select(select, &selects, &loads, reads, ctx)?;
@@ -70,7 +73,7 @@ fn scope(body: &Body, reads: &HashMap<Name, usize>, ctx: &SimplifyCtx) -> Result
 fn one_select(
     select: &Select,
     selects: &HashMap<Name, Select>,
-    loads: &HashMap<Name, Load>,
+    loads: &HashMap<Name, Cell>,
     reads: &HashMap<Name, usize>,
     ctx: &SimplifyCtx,
 ) -> Result<Select> {
@@ -131,23 +134,31 @@ fn one_select(
     })
 }
 
-/// Whether `here` and `next` read one cell of one buffer wherever `here`'s test holds: their indices are the same
-/// once every coordinate the test's polyhedron pins is spelled as what it equals. The coordinates are the axes in
-/// scope, which `ctx` holds the ranges of.
+/// A read of one cell: a load of a buffer, or a recurrence's read of itself at its arguments.
+enum Cell {
+    Load(Load),
+    Recur(Vec<Expression>),
+}
+
+/// Whether `here` and `next` read one cell of one buffer, or of the recurrence, wherever `here`'s test holds: their
+/// indices are the same once every coordinate the test's polyhedron pins is spelled as what it equals. The
+/// coordinates are the axes in scope, which `ctx` holds the ranges of.
 fn same_cell(
     here: &SelectBranch,
     next: &SelectBranch,
-    loads: &HashMap<Name, Load>,
+    loads: &HashMap<Name, Cell>,
     ctx: &SimplifyCtx,
 ) -> Result<bool> {
-    let (Some(a), Some(b)) = (loads.get(&here.value), loads.get(&next.value)) else {
-        return Ok(false);
+    let (a, b) = match (loads.get(&here.value), loads.get(&next.value)) {
+        (Some(Cell::Load(a)), Some(Cell::Load(b)))
+            if a.input == b.input && a.dtype == b.dtype && a.carried == b.carried =>
+        {
+            (&a.index[..], &b.index[..])
+        }
+        (Some(Cell::Recur(a)), Some(Cell::Recur(b))) => (&a[..], &b[..]),
+        _ => return Ok(false),
     };
-    if a.input != b.input
-        || a.index.len() != b.index.len()
-        || a.dtype != b.dtype
-        || a.carried != b.carried
-    {
+    if a.len() != b.len() {
         return Ok(false);
     }
     let (held, _) = IntegerPolyhedron::of(&here.select, &coordinates(ctx));
@@ -159,7 +170,7 @@ fn same_cell(
     if pinned.is_empty() {
         return Ok(false);
     }
-    for (x, y) in a.index.iter().zip(b.index.iter()) {
+    for (x, y) in a.iter().zip(b.iter()) {
         if x.substitute(&pinned).simplify(ctx)? != y.substitute(&pinned).simplify(ctx)? {
             return Ok(false);
         }
@@ -177,15 +188,15 @@ for s in 0..5:
   for i in 0..8:
     for j in 0..8:
       new = load N[s, j]
-      row = load S[s - 1, s + 2, j]
-      old = load S[s - 1, i, j]
+      row = recur(s - 1, s + 2, j)
+      old = recur(s - 1, i, j)
       inner = select:
         new when j < s + 2
         row when true
       v = select:
         inner when s + 2 == i
         old when true
-      S[s, i, j] <- v seed seeded
+      _return[s, i, j] = v
       out[i, j] = v
 ";
 
@@ -229,8 +240,8 @@ for s in 0..5:
     fn a_branch_that_reads_another_cell_stays() {
         let seen = text(
             &flatten_selects(&body(&NESTED.replace(
-                "row = load S[s - 1, s + 2, j]",
-                "row = load S[s - 1, s + 1, j]",
+                "row = recur(s - 1, s + 2, j)",
+                "row = recur(s - 1, s + 1, j)",
             )))
             .unwrap(),
         );

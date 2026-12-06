@@ -18,7 +18,7 @@ from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.pipeline import Pipeline
-from tests.compiler.helpers import inject_constants, requires_cuda
+from tests.compiler.helpers import inject_constants, recurrent, requires_cuda
 
 #: ``O[i, j] = sum(X[i, k] * Y[k, j] for k <= i)``: the sum walks the keys at or before the row.
 TO_THE_ROW = """
@@ -45,11 +45,12 @@ for i in 0..8:
 """
 
 
-def _graph(text: str, inputs: dict[str, tuple[int, ...]], shape: tuple[int, ...]) -> Graph:
+def _graph(text: str, inputs: dict[str, tuple[int, ...]], shape: tuple[int, ...], seeds: dict | None = None) -> Graph:
     graph = Graph()
     for name, dims in inputs.items():
         graph.add_node(InputOp(), [], Tensor(name, dims), node_id=name)
-    graph.add_node(LoopOp(body=parse_body(text)), list(inputs), Tensor("O", shape), node_id="O")
+    body = recurrent(text, seeds) if seeds else parse_body(text)
+    graph.add_node(LoopOp(body=body), list(inputs), Tensor("O", shape), node_id="O")
     graph.inputs, graph.outputs = list(inputs), ["O"]
     return graph
 
@@ -260,21 +261,21 @@ for a0 in 0..6:
         v1 = in0 * v0
         acc1 <- add(acc1, v1) over a3
       O[a0, a1, a2] = acc1
-      acc0[a0, a1, a2] <- acc1 seed s
+      acc0[a0, a1, a2] = acc1
 """
 
 _STEP_INPUTS = {"w": (8, 8), "s": (8, 64)}
 _COLUMN_BAND = {"PLACE": "fuse", "TILE": "", "WORK": "t32", "REDUCE": "coop-t/v2", "FAST_MATH": False}
 
 
-def _column_band(text: str, inputs: dict, shape: tuple, ctx):
+def _column_band(text: str, inputs: dict, shape: tuple, ctx, seeds: dict | None = None):
     """``text`` compiled for ``ctx`` under a transposed band of two columns, and why the band was not taken."""
     from emmy.compiler.ir.cuda import CudaOp  # noqa: PLC0415
     from emmy.compiler.pipeline import CUDA_PASSES  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs, unreproducible_pin_flag  # noqa: PLC0415
 
     with pinned_knobs(_COLUMN_BAND):
-        compiled = Pipeline.build(CUDA_PASSES).run(_graph(text, inputs, shape), ctx=ctx, db=None)
+        compiled = Pipeline.build(CUDA_PASSES).run(_graph(text, inputs, shape, seeds), ctx=ctx, db=None)
     built = [dict(node.op.knobs or {}) for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
     return compiled, unreproducible_pin_flag({"REDUCE": _COLUMN_BAND["REDUCE"]}, built)
 
@@ -286,7 +287,7 @@ def test_a_range_over_the_step_alone_keeps_the_columns_of_a_transposed_band() ->
     from emmy.compiler.context import Context  # noqa: PLC0415
 
     ctx = Context.from_target((12, 0))
-    assert _column_band(OVER_THE_STEP, _STEP_INPUTS, (6, 8, 64), ctx)[1] is None
+    assert _column_band(OVER_THE_STEP, _STEP_INPUTS, (6, 8, 64), ctx, {"acc0": "s"})[1] is None
     over_the_row = TO_THE_ROW.replace("0..8", "0..64").replace("of 8", "of 64")
     assert "coop-t/v2" in _column_band(over_the_row, {"X": (64, 64), "Y": (64, 64)}, (64, 64), ctx)[1]
 
@@ -298,7 +299,7 @@ def test_a_transposed_band_of_two_columns_computes_a_sum_over_a_range_of_the_ste
 
     feed = _data(_STEP_INPUTS)
     feed["w"] *= 0.3
-    compiled, unrealized = _column_band(OVER_THE_STEP, _STEP_INPUTS, (6, 8, 64), Context.probe())
+    compiled, unrealized = _column_band(OVER_THE_STEP, _STEP_INPUTS, (6, 8, 64), Context.probe(), {"acc0": "s"})
     assert unrealized is None
     got = CudaBackend().run(compiled, input_data=dict(feed))[0].outputs["O"]
     state, want = feed["s"].astype(np.float64), []
