@@ -220,9 +220,21 @@ impl Line {
         }
         self.parser.require("->")?;
         let result = self.name()?;
+        let seed = if self.word("seed") {
+            let label = self.name()?;
+            let Some(seed) = subs.get(&label).cloned() else {
+                return Err(self.parser.error(&format!(
+                    "no subroutine {} is defined above",
+                    crate::expr::python_repr(&label)
+                )));
+            };
+            Some(seed)
+        } else {
+            None
+        };
         self.parser.require(":")?;
         let body = block(nested, subs)?;
-        let sub = Subroutine::new(name, axes.into(), body, result)?;
+        let sub = Subroutine::new(name, axes.into(), body, result, seed)?;
         self.end(sub)
     }
 
@@ -387,6 +399,15 @@ impl Line {
             return Err(self.parser.error("only a load binds several names"));
         };
         let name = *name;
+        if self.parser.at_word("recur", 0) && self.parser.at("(", 1) {
+            self.parser.index += 2;
+            let args = self.parser.expressions(")")?;
+            let recur = Recur {
+                name,
+                args: args.into(),
+            };
+            return self.end(Arc::new(Statement::Recur(recur)));
+        }
         if self.parser.at_word("call", 0) && !self.parser.at("(", 1) {
             self.parser.index += 1;
             let label = self.name()?;

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use sha2::Digest;
 
 use super::normalize_body;
+use super::seeds::read_recurrence_seeds;
 use crate::body::{Body, Subroutine};
 use crate::expr::Expression;
 use crate::field::{Exprs, Names, SubroutineRef};
@@ -22,7 +23,7 @@ use crate::text::definition_text;
 use crate::{Error, Name, Result};
 
 /// The buffer the storing kernel writes; no body reads it.
-const RETURN: &str = "_return";
+pub(crate) const RETURN: &str = "_return";
 
 /// How many digits of its content's digest a subroutine's name holds, as a kernel's name does.
 const NAME_DIGITS: usize = 12;
@@ -93,7 +94,14 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
             step: None,
         }))]);
     }
-    let stored = normalize_body(&stored)?;
+    let mut stored = normalize_body(&stored)?;
+    if let Some(seed) = &sub.seed {
+        // A read of a recurrence at a cell no earlier step defined is a read of its seed.
+        let read = read_recurrence_seeds(&stored, seed)?;
+        if !read.ptr_eq(&stored) {
+            stored = normalize_body(&read)?;
+        }
+    }
 
     // The parameter loops are the ones around the store; what lies beside them is the subroutine's body.
     let mut flat: Vec<Arc<Statement>> = Vec::new();
@@ -126,7 +134,8 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
             .collect(),
     );
     let axes: crate::field::Axes = axes.into();
-    let unnamed = Subroutine::new(Name::from("s"), axes.clone(), body.clone(), store.values[0])?;
+    let seed = sub.seed.as_ref().map(canonical_subroutine).transpose()?;
+    let unnamed = Subroutine::new(Name::from("s"), axes.clone(), body.clone(), store.values[0], seed.clone())?;
     let placeholders: Names = (0..unnamed.buffers.len())
         .map(|position| Name::from(format!("_b{position}").as_str()))
         .collect();
@@ -135,7 +144,7 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     // kernel offers the same seams whatever size its program was hinted at. The table still tells two hints apart.
     let key = digest(&without_hints(&text));
     let name = Name::from(format!("s_{}", &key[..NAME_DIGITS]).as_str());
-    let canonical = Subroutine::canonical(name, axes, body, store.values[0])?;
+    let canonical = Subroutine::canonical(name, axes, body, store.values[0], seed)?;
     let mut table = table().lock().unwrap();
     let slot = (digest(&text), canonical.buffers.clone());
     if let Some(known) = table.get(&slot).and_then(Weak::upgrade) {

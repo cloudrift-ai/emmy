@@ -979,6 +979,7 @@ mod tests {
         "for k in 0..n of 8 step 2:\n  x = load a[k]\n  s <- add(s, x)",
         "if i < 2:\n  out[] = x\nelse:\n  out[] = y",
         "sub row_sum(row in 0..4) -> s:\n  for k in 0..8:\n    x = load a[row, k]\n    s <- add(s, x)\nr = call row_sum[a](i)",
+        "x = recur(t - 1, i + 1)",
         "Smem(name=s, extents=(16, 16))",
         "Sync",
         "Tile(axes=(m in 0..4, n in 0..8), raster_axes=(m, n), raster_group=2):\n  x = load a[m, n]",

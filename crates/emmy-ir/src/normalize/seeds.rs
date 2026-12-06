@@ -15,7 +15,9 @@
 use std::sync::Arc;
 
 use super::{inner_ctx, with_bodies};
-use crate::body::Body;
+use crate::body::{Body, Subroutine};
+use crate::field::SubroutineRef;
+use super::subroutines::RETURN;
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expression, IntegerPolyhedron, SimplifyCtx};
 use crate::field::NumOr;
@@ -178,6 +180,103 @@ fn seeded(body: &Body, state: &Reached, ctx: &SimplifyCtx) -> Result<Body> {
                         dtype: load.dtype,
                     }),
                 });
+            }
+        }
+        out.push(stmt);
+    }
+    Ok(body.rebuilt(out))
+}
+
+/// Where a recurrence's step defines one coordinate past the step and keeps every other cell: its result is a
+/// choice between the new cells and its value at the same cell a step back.
+struct Ahead {
+    step: Name,
+    position: usize,
+    ahead: i64,
+}
+
+/// `stored`, the kernel that stores a recurrence (`normalize::subroutines`), with every read of the recurrence at a
+/// coordinate no earlier step reached a call of its `seed`.
+pub(crate) fn read_recurrence_seeds(stored: &Body, seed: &Arc<Subroutine>) -> Result<Body> {
+    match ahead(stored) {
+        Some(found) => seeded_calls(stored, &found, seed, &SimplifyCtx::empty()),
+        None => Ok(stored.clone()),
+    }
+}
+
+fn ahead(body: &Body) -> Option<Ahead> {
+    let definitions = body.definitions();
+    for stmt in body.stmts() {
+        if let Statement::Loop(l) = &**stmt
+            && let Some(found) = ahead(&l.body)
+        {
+            return Some(found);
+        }
+        let Statement::Write(write) = &**stmt else {
+            continue;
+        };
+        if write.output != Name::from(RETURN) {
+            continue;
+        }
+        let step = *write.index.first()?.as_var()?;
+        let Some(Statement::Select(select)) =
+            definitions.get(&write.values[0]).map(|found| &**found.stmt())
+        else {
+            return None;
+        };
+        let [new, kept] = &select.branches[..] else {
+            return None;
+        };
+        let Some(Statement::Recur(old)) = definitions.get(&kept.value).map(|found| &**found.stmt())
+        else {
+            return None;
+        };
+        let back = Expression::binary(Operation::Subtract, Expression::var(&step), Expression::int(1));
+        // An index is an integer whatever it reads.
+        let same = Affine::difference(&old.args[0], &back, &|_| true)
+            .is_some_and(|gap| gap.constant == 0 && gap.terms.is_empty())
+            && old.args[1..] == write.index[1..];
+        if !kept.select.is_truthy() || !same {
+            return None;
+        }
+        // The first coordinate of the cell the test pins a constant ahead of the step. The step and the cells are
+        // the coordinates.
+        let (held, _) = IntegerPolyhedron::of(&new.select, &|name| {
+            name == step || write.index.iter().any(|cell| cell.as_var() == Some(&name))
+        });
+        return held.pinned_to(step).into_iter().find_map(|(name, ahead)| {
+            let position = write.index.iter().skip(1).position(|cell| cell.as_var() == Some(&name))?;
+            Some(Ahead { step, position, ahead })
+        });
+    }
+    None
+}
+
+fn seeded_calls(body: &Body, found: &Ahead, seed: &Arc<Subroutine>, ctx: &SimplifyCtx) -> Result<Body> {
+    let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
+    for stmt in body.stmts() {
+        let mut stmt = stmt.clone();
+        let nested = stmt.nested();
+        if !nested.is_empty() {
+            let inner = inner_ctx(ctx, &stmt);
+            let bodies: Result<Vec<Body>> =
+                nested.iter().map(|child| seeded_calls(child, found, seed, &inner)).collect();
+            stmt = with_bodies(&stmt, bodies?);
+        }
+        if let Statement::Recur(recur) = &*stmt
+            && recur.args.len() > found.position + 1
+        {
+            // Steps before this one reached the coordinates below `step + ahead`: a read at or past it finds the seed.
+            let reached =
+                Expression::binary(Operation::Add, Expression::var(&found.step), Expression::int(found.ahead));
+            let past = Expression::binary(Operation::Subtract, recur.args[found.position + 1].clone(), reached)
+                .simplify(ctx)?;
+            if past.range(ctx).is_some_and(|range| range.lo >= 0) {
+                stmt = Arc::new(Statement::Call(Call {
+                    name: recur.name,
+                    target: SubroutineRef(seed.clone()),
+                    args: recur.args[1..].to_vec().into(),
+                }));
             }
         }
         out.push(stmt);

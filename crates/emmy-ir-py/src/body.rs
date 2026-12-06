@@ -723,19 +723,28 @@ impl PySubroutine {
 #[pymethods]
 impl PySubroutine {
     #[new]
+    #[pyo3(signature = (name, axes, body, result, seed=None))]
     fn new(
         name: &str,
         axes: &Bound<'_, PyAny>,
         body: &Bound<'_, PyAny>,
         result: &str,
+        seed: Option<&Bound<'_, PySubroutine>>,
     ) -> PyResult<PySubroutine> {
         let (axes, _) = <emmy_ir::field::Axes as PyField>::from_py(axes)?;
         let body = PyBody::from_iterable(body)?;
-        let sub = Subroutine::new(name.into(), axes, body, result.into()).py()?;
+        let seed = seed.map(|seed| seed.get().sub.clone());
+        let sub = Subroutine::new(name.into(), axes, body, result.into(), seed).py()?;
         Ok(PySubroutine {
             sub,
             slots: slots(4),
         })
+    }
+
+    /// The value before the first step, where this is a recurrence: a subroutine over the cell.
+    #[getter]
+    fn seed<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PySubroutine>>> {
+        self.sub.seed.as_ref().map(|seed| PySubroutine::wrap(py, seed)).transpose()
     }
 
     #[getter]
@@ -813,6 +822,7 @@ impl PySubroutine {
             this.axes(slf.py())?,
             this.body(slf.py())?,
             this.result(slf.py())?,
+            this.seed(slf.py())?.map_or_else(|| slf.py().None().into_bound(slf.py()), |seed| seed.into_any()),
         ];
         Ok((slf.get_type(), PyTuple::new(slf.py(), parts)?))
     }

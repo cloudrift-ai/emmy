@@ -331,6 +331,16 @@ macro_rules! with_statement_types {
                     target: SubroutineRef [],
                     args: Exprs [EXPRESSION | READS] : Index,
                 }
+                /// A read of the recurrence whose body holds it: `name = recur(args)`, its value at `args`.
+                ///
+                /// A recurrence is a subroutine with a seed (`Subroutine::seed`): its first parameter is the step,
+                /// the rest are the cell, and its body reads it at the step before through this statement. Before
+                /// the first step (a step argument below zero) the value is the seed's at the cell. The statement
+                /// names no target, so a subroutine never holds itself.
+                shared Recur {PURE} {
+                    name: Name [DEFINES],
+                    args: Exprs [EXPRESSION | READS] : Index,
+                }
                 /// Declare a per-block shared array of `dtype` elements.
                 ///
                 /// `extents` is the multi-dim shape `Load` / `Write` indices against this buffer flatten with. Every shared
@@ -1422,7 +1432,7 @@ mod tests {
         }
         assert_eq!(
             blake3::hash(listing.as_bytes()).to_hex().as_str(),
-            "4f52279d3e826f876fdec25be772a34b74286d86fc03da5d4fdfc34dd5b706d6",
+            "d531bb74272a4671c5c7120f8525c6766e668e2e188f07b6ea4ebf3445044533",
             "{listing}"
         );
     }

@@ -962,7 +962,10 @@ pub struct Subroutine {
     pub axes: Axes,
     pub body: Body,
     pub result: Name,
-    /// The buffers the body reads, each once, in first appearance.
+    /// The value before the first step, where this is a recurrence: a subroutine over the parameters after the
+    /// step, the cell. The body reads the recurrence one step back through `Recur`.
+    pub seed: Option<Arc<Subroutine>>,
+    /// The buffers the body and the seed read, each once, in first appearance.
     pub buffers: Names,
     /// Whether this is the canonical form of its content: what a normal form calls.
     pub canonical: bool,
@@ -975,8 +978,14 @@ impl std::fmt::Debug for Subroutine {
 }
 
 impl Subroutine {
-    pub fn new(name: Name, axes: Axes, body: Body, result: Name) -> Result<Arc<Subroutine>> {
-        Subroutine::formed(name, axes, body, result, false)
+    pub fn new(
+        name: Name,
+        axes: Axes,
+        body: Body,
+        result: Name,
+        seed: Option<Arc<Subroutine>>,
+    ) -> Result<Arc<Subroutine>> {
+        Subroutine::formed(name, axes, body, result, seed, false)
     }
 
     /// A subroutine normalization formed: named by its content, its body in normal form.
@@ -985,8 +994,9 @@ impl Subroutine {
         axes: Axes,
         body: Body,
         result: Name,
+        seed: Option<Arc<Subroutine>>,
     ) -> Result<Arc<Subroutine>> {
-        Subroutine::formed(name, axes, body, result, true)
+        Subroutine::formed(name, axes, body, result, seed, true)
     }
 
     fn formed(
@@ -994,6 +1004,7 @@ impl Subroutine {
         axes: Axes,
         body: Body,
         result: Name,
+        seed: Option<Arc<Subroutine>>,
         canonical: bool,
     ) -> Result<Arc<Subroutine>> {
         if !body.carries().is_empty() || body.stmts().iter().any(|stmt| stmt.has_side_effects()) {
@@ -1004,10 +1015,35 @@ impl Subroutine {
                 "a fusion subroutine must define its result".into(),
             ));
         }
+        let stmts = body.iter_stmts();
+        for stmt in &stmts {
+            if let Statement::Recur(recur) = &**stmt {
+                if seed.is_none() {
+                    return Err(Error::Value("only a recurrence reads itself".into()));
+                }
+                if recur.args.len() != axes.len() {
+                    return Err(Error::Value(format!(
+                        "a recurrence of {} parameters is read at {}",
+                        axes.len(),
+                        recur.args.len()
+                    )));
+                }
+            }
+        }
+        if let Some(seed) = &seed {
+            let cell: Vec<_> = axes.iter().skip(1).map(|axis| &axis.extent).collect();
+            let seeded: Vec<_> = seed.axes.iter().map(|axis| &axis.extent).collect();
+            if axes.is_empty() || cell != seeded {
+                return Err(Error::Value(
+                    "a recurrence's seed is a subroutine over its cell: the parameters after the step".into(),
+                ));
+            }
+        }
         let buffers: Names = unique(
-            body.iter_stmts()
+            stmts
                 .iter()
-                .flat_map(|stmt| stmt.external_reads()),
+                .flat_map(|stmt| stmt.external_reads())
+                .chain(seed.iter().flat_map(|seed| seed.buffers.iter().copied())),
         )
         .into();
         Ok(Arc::new(Subroutine {
@@ -1015,9 +1051,15 @@ impl Subroutine {
             axes,
             body,
             result,
+            seed,
             buffers,
             canonical,
         }))
+    }
+
+    /// Whether this is a recurrence: a subroutine with a seed, which its body reads one step back.
+    pub fn is_recurrence(&self) -> bool {
+        self.seed.is_some()
     }
 
     pub fn params(&self) -> Vec<Name> {
@@ -1034,11 +1076,15 @@ impl Subroutine {
             .zip(buffers.iter().cloned())
             .collect();
         let body = self.body.rename_buffers(&mapping);
+        let seed = self.seed.as_ref().map(|seed| {
+            seed.with_buffers(seed.buffers.iter().map(|name| mapping[name]).collect())
+        });
         Arc::new(Subroutine {
             name: self.name,
             axes: self.axes.clone(),
             body,
             result: self.result,
+            seed,
             buffers,
             canonical: false,
         })

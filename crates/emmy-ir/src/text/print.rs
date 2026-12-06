@@ -181,6 +181,15 @@ pub fn lines(stmt: &Statement, indent: &str, out: &mut Vec<String>) -> Result<()
             }
             return Ok(());
         }
+        Statement::Recur(s) => {
+            let args = s
+                .args
+                .iter()
+                .map(|a| a.try_text())
+                .collect::<Result<Vec<_>>>()?
+                .join(", ");
+            format!("{} = recur({})", spell_stmt_name(&s.name)?, args)
+        }
         Statement::Call(s) => {
             let args = s
                 .args
@@ -286,11 +295,16 @@ fn definition(sub: &Subroutine, out: &mut Vec<String>) -> Result<()> {
         .map(|axis| spell_axis(axis, None))
         .collect::<Result<Vec<_>>>()?
         .join(", ");
+    let seed = match &sub.seed {
+        Some(seed) => format!(" seed {}", spell_stmt_name(&seed.name)?),
+        None => String::new(),
+    };
     out.push(format!(
-        "sub {}({}) -> {}:",
+        "sub {}({}) -> {}{}:",
         spell_stmt_name(&sub.name)?,
         axes,
-        spell_stmt_name(&sub.result)?
+        spell_stmt_name(&sub.result)?,
+        seed
     ));
     body_lines(&sub.body, INDENT, out)
 }
@@ -308,20 +322,28 @@ fn subroutines(body: &Body, found: &mut Vec<Arc<Subroutine>>) -> Result<()> {
         let Statement::Call(call) = &**here.stmt() else {
             continue;
         };
-        let target = &call.target.0;
-        subroutines(&target.body, found)?;
-        match found.iter().find(|sub| sub.name == target.name) {
-            None => found.push(target.clone()),
-            Some(first) if Arc::ptr_eq(first, target) => {}
-            Some(first) => {
-                if definition_text(&first.with_buffers(target.buffers.clone()))?
-                    != definition_text(target)?
-                {
-                    return Err(Error::Value(format!(
-                        "two subroutines are named {}: a body's text defines a name once",
-                        crate::expr::python_repr(&first.name)
-                    )));
-                }
+        defined(&call.target.0, found)?;
+    }
+    Ok(())
+}
+
+/// `target` among the subroutines `found`, after its seed and the subroutines its body calls.
+fn defined(target: &Arc<Subroutine>, found: &mut Vec<Arc<Subroutine>>) -> Result<()> {
+    if let Some(seed) = &target.seed {
+        defined(seed, found)?;
+    }
+    subroutines(&target.body, found)?;
+    match found.iter().find(|sub| sub.name == target.name) {
+        None => found.push(target.clone()),
+        Some(first) if Arc::ptr_eq(first, target) => {}
+        Some(first) => {
+            if definition_text(&first.with_buffers(target.buffers.clone()))?
+                != definition_text(target)?
+            {
+                return Err(Error::Value(format!(
+                    "two subroutines are named {}: a body's text defines a name once",
+                    crate::expr::python_repr(&first.name)
+                )));
             }
         }
     }

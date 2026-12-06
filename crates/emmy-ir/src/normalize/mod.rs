@@ -319,6 +319,77 @@ for k in 0..3:
         assert_eq!(normal, again);
     }
 
+    /// A delta-rule-like recurrence: each step reads the whole state a step back, from a seed buffer before the first.
+    fn recurrence(name: &str, seed: &str, op: &str) -> String {
+        format!(
+            "sub {seed}(q in 0..8, r in 0..8) -> c:
+  c = load start[q, r]
+sub {name}(t in 0..4, i in 0..8, j in 0..8) -> v seed {seed}:
+  for k in 0..8:
+    x = recur(t - 1, i, k)
+    w = load W[t, k, j]
+    y = x * w
+    acc <- {op}(acc, y) over k
+  u = load U[t, i, j]
+  v = acc + u
+for a0 in 0..4:
+  for a1 in 0..8:
+    for a2 in 0..8:
+      v0 = call {name}[W, U, start](a0, a1, a2)
+      out[a1, a2] = v0"
+        )
+    }
+
+    #[test]
+    fn a_recurrence_is_named_by_its_content_and_its_seed() {
+        let spelled = |name: &str, seed: &str, op: &str| {
+            body_text(&normalize_body(&parse_body(&recurrence(name, seed, op)).unwrap()).unwrap()).unwrap()
+        };
+        let normal = spelled("walk", "zero", "add");
+        assert!(normal.contains("-> v2 seed s_"), "{normal}");
+        assert!(normal.contains("= recur(p0 - 1, p1, a"), "{normal}");
+        // The spellings of the recurrence and its seed decide nothing, and the form reads back as itself.
+        assert_eq!(normal, spelled("other", "first", "add"));
+        let again = body_text(&normalize_body(&parse_body(&normal).unwrap()).unwrap()).unwrap();
+        assert_eq!(normal, again);
+        // Another step is another recurrence.
+        let name = |text: &str| text.lines().find(|line| line.contains(" seed ")).unwrap().to_string();
+        assert_ne!(name(&normal), name(&spelled("walk", "zero", "max")));
+        // Another seed is another recurrence.
+        let seeded = recurrence("walk", "zero", "add").replace("c = load start[q, r]", "c = 0.5");
+        let seeded = body_text(&normalize_body(&parse_body(&seeded.replace("[W, U, start]", "[W, U]")).unwrap()).unwrap()).unwrap();
+        assert_ne!(name(&normal), name(&seeded));
+    }
+
+    #[test]
+    fn a_recurrence_reads_its_seed_where_no_earlier_step_defined_the_cell() {
+        // Row `t + 2` is defined at step `t` from the rows above it: a read of that row a step back is the seed.
+        let text = "sub z(q in 0..8, r in 0..8) -> c:
+  c = load start[q, r]
+sub walk(t in 0..5, i in 0..8, j in 0..8) -> v seed z:
+  for k in 0..t + 2 of 8:
+    c = recur(t - 1, t + 2, k)
+    x = recur(t - 1, k, j)
+    p = c * x
+    acc <- add(acc, p) over k
+  own = recur(t - 1, t + 2, j)
+  new = acc + own
+  old = recur(t - 1, i, j)
+  v = select:
+    new when t + 2 == i && j < t + 2
+    old when true
+for a0 in 0..5:
+  for a1 in 0..8:
+    for a2 in 0..8:
+      v0 = call walk[start](a0, a1, a2)
+      out[a1, a2] = v0";
+        let seen = body_text(&normalize_body(&parse_body(text).unwrap()).unwrap()).unwrap();
+        let seed = seen.lines().next().unwrap().split_whitespace().nth(1).unwrap().split('(').next().unwrap();
+        assert_eq!(seen.matches(&format!("call {seed}[start](p0 + 2, ")).count(), 2, "{seen}");
+        // The rows above may have been defined, and the cell a step keeps is any cell: both stay reads a step back.
+        assert_eq!(seen.matches("recur(p0 - 1, ").count(), 2, "{seen}");
+    }
+
     #[test]
     fn stores_of_different_rank_order_the_free_loops_they_agree_on() {
         // Both stores carry `i` ahead of `j`, at different depths from the right: the loop over `i` is outermost

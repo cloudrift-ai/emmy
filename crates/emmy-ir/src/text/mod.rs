@@ -42,6 +42,7 @@ mod tests {
         "acc0 <- add(scaled, v1)",
         "state[a0, a1] <- v seed 0",
         "f32 state[a0] <- v seed state_in",
+        "x = recur(t - 1, i + 1)",
         "y[a0, a1] = v",
         "f16 y[a0] = (v0, v1)",
         "y[a0] += v",
