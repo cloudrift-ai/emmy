@@ -133,6 +133,23 @@ def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
     assert [row.knobs for row in fresh.rows] == [row.knobs for row in rows]
 
 
+def test_restamp_rewrites_a_piece_stored_in_the_text_before_recurrences(tmp_path) -> None:
+    """A piece measured on its own, no program of its file lowers it, stored in the text written before a carried state
+    was a recurrence (``S[t, cell] <- v seed X``): the text reader no longer takes it. A restamp lowers it afresh from
+    what that text meant, the re-keyed kernel keeps its row's schedule, and every kernel of the written file reads
+    back."""
+    from emmy.compiler.pipeline.search.golden.restamp import restamp
+
+    document = GoldenFile.load(Path(__file__).resolve().parents[2] / "fixtures/carry_text_piece_sm120.json")
+    (row,) = document.rows
+    fresh, report = restamp(document)
+    assert len(report.rekeyed) == 1 and not report.dropped_kernels and report.demoted == [row.name], report.lines()
+    assert [fresh_row.knobs for fresh_row in fresh.rows] == [row.knobs] and fresh.rows[0].measurements is None
+    written = GoldenFile.load(fresh.dump(tmp_path / "golden.json", repository=False))
+    assert all(kernel.exact_identity for kernel in written.kernels)
+    assert not restamp(written)[1].changed
+
+
 def test_restamp_keeps_of_one_keys_rows_the_one_an_import_keeps() -> None:
     """Rows on one measurement key — kernel, regime, sizes, schedule — are measurements of one kernel, whether or not
     the restamp spelled them anew: the measured row written last stands, as a DB import leaves it, a proposal never
