@@ -362,6 +362,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     fresh[child] = _rekeyed(stored, kernel, report)
                     # Decisions on the piece replay along a path that mints it, through the arm the restamp took.
                     reached[child] = replace(document.routing[index], arm=routing[index].arm)
+                else:
+                    also.setdefault(child, []).append(replace(document.routing[index], arm=routing[index].arm))
                 continue
             route = routing[index]
             ref = entry(kernel)
@@ -374,6 +376,20 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     # and before any decision on it.
     # The outcome of each path a decision was replayed along.
     replays: dict[tuple, tuple[bool, list[Kernel]]] = {}
+    # The other decisions that mint a piece as the same kernel. Two projections of one shape are one kernel reading
+    # another weight at each place, and a layout decision names the weight, so it is taken where its weight is read.
+    also: dict[int, list[RoutingRow]] = {}
+
+    def replay(path: list[RoutingRow]) -> tuple[bool, list[Kernel]]:
+        if (key := _spelled(path)) not in replays:
+            # One replay down the plain decisions below this one takes each of them as its own replay would.
+            extended = [*path, *_plain_descent(document.routing, path[-1], scope)]
+            for old, taken, pieces in mint(fresh[path[0].parent], extended, ctx, document=document, minted=tiles):
+                at = next(at for at, step in enumerate(extended) if step is old)
+                replays[_spelled(extended[: at + 1])] = (taken, pieces)
+            replays.setdefault(key, (False, []))
+        return replays[key]
+
     for level in sorted({depth[route.parent] for route in document.routing if route.parent in scope}):
         for index, route in enumerate(document.routing):
             if route.parent not in scope or depth[route.parent] != level:
@@ -385,14 +401,9 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 for child in route.children:
                     fresh.setdefault(child, None)
                 continue
-            if (key := _spelled(path)) not in replays:
-                # One replay down the plain decisions below this one takes each of them as its own replay would.
-                extended = [*path, *_plain_descent(document.routing, route, scope)]
-                for old, taken, pieces in mint(fresh[path[0].parent], extended, ctx, document=document, minted=tiles):
-                    at = next(at for at, step in enumerate(extended) if step is old)
-                    replays[_spelled(extended[: at + 1])] = (taken, pieces)
-                replays.setdefault(key, (False, []))
-            same, kernels = replays[key]
+            elsewhere = ([*_path_in(reached, via.parent), via, route] for via in also.get(route.parent, ()))
+            path = next((other for other in elsewhere if not replay(path)[0] and replay(other)[0]), path)
+            same, kernels = replay(path)
             root = fresh[path[0].parent]
             # A seam a re-keyed parent still offers can name another sibling now (a chain of single cuts peeling the
             # projections off one kernel, in another order), so a spelling whose pieces are neither the stored ones
