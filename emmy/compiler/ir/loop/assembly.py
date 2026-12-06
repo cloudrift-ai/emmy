@@ -1,8 +1,9 @@
 """Body assembly for fusion: demand reconstruction over statement analyses and splice edges.
 
 It keeps each source reduction as a call to a shared subroutine while it builds a region, then expands the calls by
-the same reconstruction, so no body leaves with one. It consumes analyses and edges, never graph nodes or LoopOps:
-the splicer chooses graph regions and wraps the resulting Body in a validated LoopOp.
+the same reconstruction, so no body leaves with one. The same reconstruction over one kernel's body, with every value a
+cut can store a call too (``Program.values``), is the body a cut rewrites. It consumes analyses and edges, never graph
+nodes or LoopOps: the splicer chooses graph regions and wraps the resulting Body in a validated LoopOp.
 """
 
 from __future__ import annotations
@@ -87,13 +88,13 @@ class _Demand:
 
 def definitions(body: Body) -> tuple[Subroutine, ...]:
     """Definitions in dependency order, each visited once regardless of the number of calls."""
-    seen: set[int] = set()
+    seen: set[Subroutine] = set()
     out: list[Subroutine] = []
 
     def visit(stmts: Body) -> None:
         for stmt in stmts.iter():
-            if isinstance(stmt, Call) and id(stmt.target) not in seen:
-                seen.add(id(stmt.target))
+            if isinstance(stmt, Call) and stmt.target not in seen:
+                seen.add(stmt.target)
                 visit(stmt.target.body)
                 out.append(stmt.target)
 
@@ -101,13 +102,13 @@ def definitions(body: Body) -> tuple[Subroutine, ...]:
     return tuple(out)
 
 
-def reduction_depths(body: Body, inputs: dict[str, int], calls: dict[int, int]) -> dict[str, int]:
+def reduction_depths(body: Body, inputs: dict[str, int], calls: dict[Subroutine, int]) -> dict[str, int]:
     """Reduction depth including the reductions held in shared definitions, each one's depth kept in ``calls``."""
 
     def called(target: Subroutine) -> int:
-        depth = calls.get(id(target))
+        depth = calls.get(target)
         if depth is None:
-            depth = calls[id(target)] = reduction_depths(target.body, {}, calls)[target.result]
+            depth = calls[target] = reduction_depths(target.body, {}, calls)[target.result]
         return depth
 
     memo = body.fold(
@@ -159,6 +160,23 @@ class Program:
     #: kernel's own, and two loops of a region may each call theirs by one name. Empty where one body is spliced
     #: alone (the expansion of its calls), which keeps its names.
     states: dict[tuple[str, str], str] = field(default_factory=dict)
+    #: Whether a value read at more coordinates than it is computed over is a subroutine too, beside every
+    #: reduction: the body a cut rewrites, where each such value is one it can store.
+    values: bool = False
+
+    @cached_method
+    def shared_values(self, tag: str) -> frozenset[str]:
+        """The values of loop ``tag`` that are subroutines beside its reductions: one an operation reads at more
+        coordinates than it is computed over (a row statistic with its scalar tail, a computed operand of a product),
+        and one the loop both stores and reads, which its store and its readers then call as one."""
+        meta = self.loops[tag]
+        if not self.values:
+            return frozenset()
+        pointwise = {name for name, stmt in meta.defs.items() if isinstance(stmt, (Assign, Select))}
+        read = {name: reader.name for reader in meta.defs.values() for name in reader.deps() if name in pointwise}
+        wider = {name for name, reader in read.items() if meta.live_axes[name] < meta.live_axes[reader]}
+        stored = {value for write, _ in meta.writes for value in write.values}
+        return frozenset(wider | (stored & read.keys()))
 
     @cached_property
     def used_names(self) -> set[str]:
@@ -176,7 +194,7 @@ class Program:
         for (origin, source), target in self.splice_edges.items():
             dependencies[origin][source] = target
         depths: dict[str, dict[str, int]] = {}
-        calls: dict[int, int] = {}
+        calls: dict[Subroutine, int] = {}
         order = TopologicalSorter({tag: {origin for origin, _ in edges.values()} for tag, edges in dependencies.items()})
         for tag in order.static_order():
             inputs = {
@@ -258,7 +276,9 @@ class Splicer(BodyBuilder):
         while self._pending:
             self._resolve(self._pending.popleft())
 
-    def run(self) -> Body:
+    def compact(self) -> Body:
+        """The region with every reduction a call of its shared subroutine, and with ``Program.values`` every value
+        a cut can store too: the body a cut rewrites."""
         self._sinks()
         self.resolve()
         # Body normalization restores sibling order when a consumer prepends above
@@ -266,8 +286,11 @@ class Splicer(BodyBuilder):
         body = Body.coerce(self.finish())
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("Compact fusion:\n%s", body)
+        return body
+
+    def run(self) -> Body:
         # Calls are storage sharing while the region is built: the body that leaves holds every operation.
-        return expand_calls(body)
+        return expand_calls(self.compact())
 
     # -- Seed: every selected root Write, with its value queued -------------
 
@@ -296,8 +319,17 @@ class Splicer(BodyBuilder):
                     origin=root_tag,
                 )
             # A store under a loop that carries a state is a statement of that step (``_steps``).
+            stored = scope
             sigma, scope = self._steps(root_tag, scope, output if apart else None)
-            v_bound = self._ensure_dep(w.value, root_tag, sigma, scope)
+            call = None
+            if self.program.values and scope is stored and isinstance(root.defs[w.value], (Assign, Select)):
+                # The stored value is the subroutine its readers call (``Program.shared_values``): a value the body
+                # stores and reads is one value, and a seam.
+                definition = self.program.subroutine(root_tag, w.value)
+                v_bound = self.fresh(w.value)
+                call = Call(v_bound, definition, tuple(Var(name) for name in definition.params))
+            else:
+                v_bound = self._ensure_dep(w.value, root_tag, sigma, scope)
             # A scatter's index and guard read values of the body too: they are demanded like the stored
             # value, and the store keeps its guard.
             guard = root.guards.get(id(w))
@@ -314,6 +346,8 @@ class Splicer(BodyBuilder):
             if guard is not None:
                 store = Cond(cond=sigma.apply(guard).substitute(rename), body=(store,))
             self.insert(store, scope)
+            if call is not None:
+                self.insert(call, scope)
 
     def _carry(self, tag: str) -> None:
         """Emit the carried states of loop ``tag``: each ``Carry`` under the loops of its own nest, the loop over the
@@ -417,13 +451,16 @@ class Splicer(BodyBuilder):
                 self._resolve_splice_load(stmt, d, target_tag, target_output_buf)
             else:
                 self._resolve_plain(stmt, d)
+        elif (
+            self.expand is None
+            and (d.origin, d.name) != self.outline
+            and (isinstance(stmt, Accum) or d.name in self.program.shared_values(d.origin))
+        ):
+            target = self.program.subroutine(d.origin, d.name)
+            args = tuple(d.sigma.apply(Var(name)) for name in target.params)
+            self.insert(Call(d.bound_as, target, args), d.demand_scope)
         elif isinstance(stmt, Accum):
-            if self.expand is not None or (d.origin, d.name) == self.outline:
-                self._resolve_accum(stmt, d)
-            else:
-                target = self.program.subroutine(d.origin, d.name)
-                args = tuple(d.sigma.apply(Var(name)) for name in target.params)
-                self.insert(Call(d.bound_as, target, args), d.demand_scope)
+            self._resolve_accum(stmt, d)
         elif isinstance(stmt, Call):
             rename = {
                 arg: Var(self._ensure_dep(arg, d.origin, d.sigma, d.demand_scope))

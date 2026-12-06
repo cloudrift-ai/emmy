@@ -617,8 +617,8 @@
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@map.1/map.2/reduce.1/inner":"cut"},"children":[1,2]},
-  {"parent":2,"arm":{"PLACE@map.1/map":"cut"},"children":[3,4]}
+  {"parent":0,"arm":{"PLACE@s_fd77fa82cb1c.1":"cut","PLACE@s_fd77fa82cb1c.2":"cut"},"children":[1,2]},
+  {"parent":2,"arm":{"PLACE@store.1":"cut"},"children":[3,4]}
  ],
  "rows": [
   {"name":"k_linear_reduce.f1849943607c",

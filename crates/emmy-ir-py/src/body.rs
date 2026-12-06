@@ -294,6 +294,13 @@ impl PyBody {
         self.body.content_hash()
     }
 
+    /// The hash of the body's exact form, size hints and windows included: what a memo keys on beside the body,
+    /// since equality leaves both out.
+    #[getter]
+    fn exact_hash(&self) -> u64 {
+        self.body.exact_hash()
+    }
+
     /// The body's text, which `parse_body` reads back to an equal body.
     fn __str__(&self) -> PyResult<String> {
         body_text(&self.body).py()
@@ -766,6 +773,18 @@ impl PySubroutine {
     #[getter]
     fn params<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         str_tuple(py, &self.sub.params())
+    }
+
+    /// One subroutine is one key, whichever Python object holds it: the one a constructor returned or the one a
+    /// call hands out.
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<PySubroutine>()
+            .is_ok_and(|other| Arc::ptr_eq(&other.get().sub, &self.sub))
+    }
+
+    fn __hash__(&self) -> usize {
+        Arc::as_ptr(&self.sub) as usize
     }
 
     /// Rebind the captured buffers once for all calls sharing this definition.

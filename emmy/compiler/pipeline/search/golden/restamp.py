@@ -10,7 +10,7 @@ leaves unchanged is current, which is what ``emmy golden check`` and the suite a
 What a restamp keeps is decided per row, never guessed: a target no fresh kernel writes (the layer regrouped) is
 dropped with its decisions and rows, since a row is a schedule of one kernel; a decision the fresh parent no longer
 takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
-addresses moved and nearby seams mint exactly its stored pieces (:func:`_respelled`); a row whose kernel kept its
+keys moved and another cut of the fresh parent mints exactly its stored pieces (:func:`_respelled`); a row whose kernel kept its
 identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
 scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
 — a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
@@ -21,8 +21,8 @@ piece (two programs' kernel sets sharing a kernel, say) now mint different kerne
 the stored kernel keep it and its rows, whatever order the file lists them in, and every other decision is
 re-pointed to the kernel it mints; so a restamp of one program and of the whole file agree on whether that
 program's kernel set is current. A row's whole-target latency names the kernel set it timed, and is cleared exactly
-when one of those kernels is re-keyed or dropped. A row's scoped schedule keys address sites as a seam does (a path
-from the root, by operand position), and move with it: a key the kernel's fresh tile no longer offers is re-spelled to
+when one of those kernels is re-keyed or dropped. A row's scoped schedule keys address sites of the kernel's tile (a
+path from the root, by operand position), and move with them: a key the kernel's fresh tile no longer offers is re-spelled to
 the one offered key of its family and kind one segment away (:func:`_respelled_keys`), and a key that rule cannot map
 to exactly one site is dropped from its row and named, never guessed. A row's classic schedule is spelled as the offer
 spells the kernel it builds (:meth:`ClassicScheduleCodec.canonical`) and a key no knob declares is dropped, the
@@ -34,40 +34,37 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from itertools import product
+from itertools import combinations, islice, product
 from math import prod
 from pathlib import Path
 
 from emmy.compiler import pipeline
 from emmy.compiler.context import Context
-from emmy.compiler.graph import Graph
+from emmy.compiler.dim import Dim
+from emmy.compiler.graph import Graph, Node
+from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.ir.tile.ops import UnbindableProjection
 from emmy.compiler.pipeline import Pipeline
-from emmy.compiler.pipeline.fork import leaf_knobs
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
-from emmy.compiler.pipeline.passes.tile._cut import joined_halves
 from emmy.compiler.pipeline.passes.tile._fromloop import scheduled_form
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
 from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, row_text
 from emmy.compiler.pipeline.search.inventory import KernelInventory
-from emmy.compiler.pipeline.search.pins import composed_routes, seam_aliases, spelled_arm, unpinned_decisions
+from emmy.compiler.pipeline.search.pins import composed_routes, spelled_arm, unpinned_decisions
 from emmy.compiler.specialize import specialize_program
-from emmy.compiler.wire import declared_outputs, name_of, wire_writes
+from emmy.compiler.wire import declared_outputs, name_of, wire_class, wire_writes
 
 from .format import GoldenFile, Kernel, Row
 
 #: A stored kernel body to the kernel-set forks offered on it.
 CUT_PASSES = ["tile/lift", "tile/cut"]
-
-#: The most re-spellings of one route's moved seams the restamp mints before it drops the route.
-RESPELL_TRIES = 16
 
 
 def definition(tile, **provenance) -> Kernel:
@@ -97,7 +94,6 @@ def mint(
     ctx: Context,
     *,
     document: GoldenFile | None = None,
-    seams: dict | None = None,
     minted: dict[str, TileOp] | None = None,
 ) -> list[tuple[RoutingRow, bool, list[Kernel]]]:
     """Take the compatible decisions of ``path`` again, from ``root`` down: the kernel's body through the lift and cut pass,
@@ -107,10 +103,9 @@ def mint(
     takes it the same way (``False`` when the fresh parent takes it with another arm — a stale key dropped from a
     route the cut pass still offers — or mints another number of pieces) and the pieces' fresh definitions.
     With ``document``, fresh pieces align to stored children by exact identity first, then by what they read and
-    write, then by order (:func:`_paired`). ``root`` is the kernel ``path[0]`` names as its parent. With ``seams``, each
-    placement fork the path decides records there, under its parent's ``ref``, the seams its parent offers to cut; with
-    ``minted``, each piece's tile is recorded there under its exact identity."""
-    return _replay(root, path, ctx, document=document, seams=seams, minted=minted)[1]
+    write, then by order (:func:`_paired`). ``root`` is the kernel ``path[0]`` names as its parent. With ``minted``,
+    each piece's tile is recorded there under its exact identity."""
+    return _replay(root, path, ctx, document=document, minted=minted)[1]
 
 
 def isolated_program(document: GoldenFile, kernel: Kernel, bindings: Mapping[str, int]) -> Graph:
@@ -157,7 +152,6 @@ def _replay(
     *,
     document: GoldenFile | None,
     bindings: Mapping[str, int] | None = None,
-    seams: dict | None = None,
     minted: dict[str, TileOp] | None = None,
 ) -> tuple[Graph | None, list[tuple[RoutingRow, bool, list[Kernel]]]]:
     """The shared recorded-route replay, keeping both its live graph and the definitions a restamp consumes."""
@@ -168,19 +162,13 @@ def _replay(
     # weight the way the recorded kernel does.
     settled = {str(key).partition("@")[2]: str(value) for route in path for key, value in route.arm.items() if family_of(key) == "LAYOUT"}
     out: list[tuple[RoutingRow, bool, list[Kernel]]] = []
-    # Per decided parent, its fork's other seam spellings: the inventory reports the arm a pass took in each seam's
-    # own spelling, while a stored route may spell a seam at any of its occurrences, as ``spelled_arm`` reads it.
-    aliases: dict[int, dict[str, str]] = {}
 
     def decide(fp):
         if fp.structural and isinstance(fp.root_op, TileOp):
             route = by_parent.get(ref_of.get(fp.root_op.identity_key(structural=False, with_io=True)))
             if route is not None:
-                if seams is not None:
-                    seams[route.parent] = {key for option in fp.options for key, value in leaf_knobs(option).items() if value == "cut"}
                 arm = spelled_arm(fp.options, route.arm)
                 if arm is not None:
-                    aliases[route.parent] = seam_aliases(fp.options)
                     return arm[0]
                 # The fresh parent does not offer the stored decision: the restamp drops it, and nothing under it
                 # is worth building — the first leaf would leave every piece open, a fork tree of arms deep.
@@ -194,9 +182,8 @@ def _replay(
         if minted is not None:
             minted.update((piece.identity_key(structural=False, with_io=True), piece) for piece in pieces)
         kernels = [definition(piece) for piece in pieces]
-        spelled = aliases.get(route.parent, {})
         same = len(kernels) == len(route.children) and {str(k): str(v) for k, v in arm.items()} == {
-            spelled.get(str(k), str(k)): str(v) for k, v in route.arm.items()
+            str(k): str(v) for k, v in route.arm.items()
         }
         if same:
             if document is not None:
@@ -304,7 +291,10 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name or None)
     report = Report()
     targets = [kernel for kernel in document.targets() if traced is None or kernel.traced == traced]
-    scope = set().union(*(document.kernel_set(kernel.ref) for kernel in targets))
+    # A target is its program's kernel, whatever cut of another program stores a piece as the same kernel: it is
+    # lowered from its own program, in scope or not, and a decision on it replays from it.
+    others = {kernel.ref for kernel in document.targets()} - {kernel.ref for kernel in targets}
+    scope = set().union(*(document.kernel_set(kernel.ref) for kernel in targets)) - others
     report.kernels = len(scope)
     # A piece two programs' kernel sets share (one kernel by identity) is reached here through a route of a program
     # in scope, never through the other program's route, whose target this restamp does not lower.
@@ -312,7 +302,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     for route in document.routing:
         if route.parent in scope:
             for child in route.children:
-                reached.setdefault(child, route)
+                if document.kernel(child).traced is None:
+                    reached.setdefault(child, route)
 
     fresh: dict[int, Kernel | None] = {}  # a kernel's ref -> the kernel as the fresh lowering has it, None if dropped
     added: list[Kernel] = []  # pieces the fresh lowering mints that the file holds under no ref
@@ -345,11 +336,12 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             fresh[kernel.ref] = _rekeyed(kernel, definition(tile), report)
             tiles[tile.identity_key(structural=False, with_io=True)] = tile
 
-    carried = {child for route in document.routing if route.parent not in scope for child in route.children}
+    carried = others | {child for route in document.routing if route.parent not in scope for child in route.children}
     routing: list[RoutingRow | None] = list(document.routing)
     # A stored piece's ref -> (decision index, position, fresh body) for each decision that mints it.
     minted: dict[int, list[tuple[int, int, Kernel]]] = {}
     depth = _depths(document.routing, scope)
+    shared = _shared(document)
 
     def settle(child: int) -> None:
         """Give the stored piece ``child`` its fresh kernel once every decision in scope that mints it was taken again.
@@ -361,8 +353,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             return
         stored = document.kernel(child)
         identities = {kernel.exact_identity for _, _, kernel in taken_by}
-        keep = _identity(stored)
-        if keep not in identities:
+        keep = _identity(stored) if fresh.get(child) is None else fresh[child].exact_identity  # a target's is its own
+        if keep not in identities and fresh.get(child) is None:
             keep = None if child in carried else taken_by[0][2].exact_identity
         for index, position, kernel in taken_by:
             if kernel.exact_identity == keep:
@@ -370,6 +362,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     fresh[child] = _rekeyed(stored, kernel, report)
                     # Decisions on the piece replay along a path that mints it, through the arm the restamp took.
                     reached[child] = replace(document.routing[index], arm=routing[index].arm)
+                else:
+                    also.setdefault(child, []).append(replace(document.routing[index], arm=routing[index].arm))
                 continue
             route = routing[index]
             ref = entry(kernel)
@@ -380,8 +374,22 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
 
     # Decisions are taken again by depth, so every decision that mints a piece is taken before the piece is settled
     # and before any decision on it.
-    # The outcome of each path a decision was replayed along, with the seams its parents offered.
-    replays: dict[tuple, tuple[bool, list[Kernel], dict[int, set[str]]]] = {}
+    # The outcome of each path a decision was replayed along.
+    replays: dict[tuple, tuple[bool, list[Kernel]]] = {}
+    # The other decisions that mint a piece as the same kernel. Two projections of one shape are one kernel reading
+    # another weight at each place, and a layout decision names the weight, so it is taken where its weight is read.
+    also: dict[int, list[RoutingRow]] = {}
+
+    def replay(path: list[RoutingRow]) -> tuple[bool, list[Kernel]]:
+        if (key := _spelled(path)) not in replays:
+            # One replay down the plain decisions below this one takes each of them as its own replay would.
+            extended = [*path, *_plain_descent(document.routing, path[-1], scope)]
+            for old, taken, pieces in mint(fresh[path[0].parent], extended, ctx, document=document, minted=tiles):
+                at = next(at for at, step in enumerate(extended) if step is old)
+                replays[_spelled(extended[: at + 1])] = (taken, pieces)
+            replays.setdefault(key, (False, []))
+        return replays[key]
+
     for level in sorted({depth[route.parent] for route in document.routing if route.parent in scope}):
         for index, route in enumerate(document.routing):
             if route.parent not in scope or depth[route.parent] != level:
@@ -393,29 +401,18 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 for child in route.children:
                     fresh.setdefault(child, None)
                 continue
-            if (key := _spelled(path)) not in replays:
-                # One replay down the plain decisions below this one takes each of them as its own replay would.
-                extended = [*path, *_plain_descent(document.routing, route, scope)]
-                offered: dict[int, set[str]] = {}
-                for old, taken, pieces in mint(fresh[path[0].parent], extended, ctx, document=document, seams=offered, minted=tiles):
-                    at = next(at for at, step in enumerate(extended) if step is old)
-                    replays[_spelled(extended[: at + 1])] = (taken, pieces, offered)
-                replays.setdefault(key, (False, [], offered))
-            same, kernels, offered = replays[key]
+            elsewhere = ([*_path_in(reached, via.parent), via, route] for via in also.get(route.parent, ()))
+            path = next((other for other in elsewhere if not replay(path)[0] and replay(other)[0]), path)
+            same, kernels = replay(path)
             root = fresh[path[0].parent]
             # A seam a re-keyed parent still offers can name another sibling now (a chain of single cuts peeling the
             # projections off one kernel, in another order), so a spelling whose pieces are neither the stored ones
             # nor read and write as they do is re-spelled like a lost one.
-            misnamed = same and not _stands_for([document.kernel(ref) for ref in route.children], kernels, root)
-            if (not same or misnamed) and (
-                found := _respelled(document, root, path, offered.get(route.parent, set()), ctx, misnamed=misnamed)
-            ):
+            stored = [document.kernel(ref) for ref in route.children]
+            misnamed = same and not _stands_for(stored, kernels, frozenset(root.loop_ir["inputs"]), shared)
+            if (not same or misnamed) and (found := _respelled(document, root, path, fresh[route.parent], tiles, ctx)):
                 respelled, kernels = found
-                report.respelled.extend(
-                    f"{_label(document.kernel(route.parent))} {old} -> {new}"
-                    for old, new in zip(route.arm, respelled.arm, strict=True)
-                    if old != new
-                )
+                report.respelled.append(f"{_label(document.kernel(route.parent))} {dict(route.arm)} -> {dict(respelled.arm)}")
                 routing[index] = respelled
                 reached.update({child: respelled for child, via in reached.items() if via is route})
                 same = True
@@ -458,7 +455,12 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         if any(ref not in stored_as for ref in (route.parent, *route.children)):
             report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: a piece is gone")
             continue
-        kept.append(replace(route, parent=stored_as[route.parent], children=tuple(stored_as[child] for child in route.children)))
+        route = replace(route, parent=stored_as[route.parent], children=tuple(stored_as[child] for child in route.children))
+        if route.parent in scope and any(other.parent == route.parent and other.arm == route.arm for other in kept):
+            # Two stored decisions the fresh lowering spells as one (two old seams that are one subroutine now).
+            report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: the file holds this decision already")
+            continue
+        kept.append(route)
 
     def stale(ref: int) -> str | None:
         """Why the stored kernel ``ref`` is no longer what a compile builds: gone, or re-keyed; ``None`` when it is."""
@@ -619,82 +621,129 @@ def carried(
     return replace(fresh, rows=rows), changed
 
 
+#: The most cuts of a parent the restamp realizes to find the one a stored route took.
+RESPELL_TRIES = 64
+
+
 def _respelled(
-    document: GoldenFile, root: Kernel, path: list[RoutingRow], offered: set[str], ctx: Context, *, misnamed: bool = False
-) -> tuple[RoutingRow, list[Kernel]] | None:
-    """The last route of ``path`` with its seams spelled where the fresh parent cuts its stored pieces, and those
-    pieces; ``None`` when no re-spelling does. A seam address is an operand position, so a change of canonical operand
-    order moves it while the computation stays: the stored pieces, whose identities this compiler computes from their
-    stored bodies, are what the decision cut. Each seam the parent no longer offers is tried at the offered seams of
-    its kind nearest to it — fewest route segments changed, added or removed; a seam's kind is its last route segment,
-    one per site of a joined key, so a joined key is re-spelled as a joined key. A candidate one operand index away is
-    also tried as a swap of the two operands of that node, which moves every seam of the route under either; a swap
-    can leave a moved seam on an offered spelling that now names the other operand. The nearest combinations are
-    minted, at most :data:`RESPELL_TRIES`; one is taken when the fresh parent mints exactly the stored pieces. Where the
-    change also re-keyed a piece, the candidates whose pieces read the same target inputs and write outputs of the same
-    dtypes and sizes as the stored ones, one to one, stand for the decision; sibling cones over one input match alike,
-    so the one that mints the most stored pieces again is taken, and a tie takes none. Two arms that mint one set of
-    pieces are one kernel set (a seam reached through two consumers of one cone): the first is taken, on either
-    path. A ``misnamed`` arm is one the parent offers whose pieces are not the stored ones: every seam of it moves."""
+    document: GoldenFile, root: Kernel, path: list[RoutingRow], parent: Kernel, tiles: dict[str, TileOp], ctx: Context
+) -> tuple | None:
+    """The last route of ``path`` spelled by the seams whose cut mints its stored pieces on the fresh ``parent``, and
+    those pieces, their tiles added to ``tiles``; ``None`` when no cut of the parent does. A seam's key is the name of
+    its subroutine, which is its content's, so a change to how a value is written moves the key while the computation
+    stays: the stored pieces, whose identities this compiler computes from their stored bodies, are what the decision
+    cut.
+
+    The stored pieces say which cuts can be theirs. Each workspace they write is one subroutine cut, of that dtype and
+    size; each piece that stores outputs of the parent beside another is an output region, of those outputs; a piece
+    that stores both is the two joined. Every such cut is realized, :data:`RESPELL_TRIES` at most, and the one whose
+    pieces have the stored identities is the route. Where the change also re-keyed a piece, a cut whose pieces
+    :func:`_stands_for` the stored ones stands for the decision; a workspace no subroutine stores at the stored dtype
+    any more counts by its size."""
     route = path[-1]
-    cuts = [key for key, value in route.arm.items() if family_of(key) == "PLACE" and value == "cut"]
-    lost = cuts if misnamed else [key for key in cuts if key not in offered]
-    if not lost or not offered:
+    tile = tiles.get(parent.exact_identity)
+    if tile is None or tile.loop is None:
         return None
-    free = sorted(offered - set(route.arm))
-
-    def kind(key: str) -> tuple[str, ...]:
-        return tuple(site.rsplit("/", 1)[-1] for site in joined_halves(key))
-
-    def moves(key: str) -> list[tuple[int, dict[tuple[str, ...], tuple[str, ...]]]]:
-        """Each way to re-spell ``key``, nearest first, as its distance and a map of route prefixes to replace."""
-        ranked = sorted((_distance(key, other), other) for other in free if kind(other) == kind(key))
-        out = []
-        for far, other in [(far, other) for far, other in ranked if far <= ranked[0][0] + 1][:4] if ranked else []:
-            old, new = _segments(key), _segments(other)
-            out.append((far, {old: new}))
-            if far == 1 and len(old) == len(new):
-                at = next(i for i, (a, b) in enumerate(zip(old, new, strict=True)) if a != b)
-                out.append((far, {old[: at + 1]: new[: at + 1], new[: at + 1]: old[: at + 1]}))
-        return out
-
-    def respell(key: str, prefixes: dict[tuple[str, ...], tuple[str, ...]]) -> str:
-        segments = _segments(key)
-        for prefix, into in prefixes.items():
-            if segments[: len(prefix)] == prefix:
-                return "PLACE@" + "/".join(into + segments[len(prefix) :])
-        return key
-
-    combinations = sorted(product(*map(moves, lost)), key=lambda choice: sum(far for far, _ in choice))
     stored = [document.kernel(ref) for ref in route.children]
-    want = sorted(_identity(kernel) or "" for kernel in stored)
-    inputs = frozenset(root.loop_ir["inputs"])
-    alike: list[tuple[int, RoutingRow, list[Kernel]]] = []
-    seen: set[str] = set()
-    for choice in combinations:
-        prefixes = {prefix: into for _, move in choice for prefix, into in move.items()}
-        arm = {respell(key, prefixes) if family_of(key) == "PLACE" else key: value for key, value in route.arm.items()}
-        cuts = [key for key, value in arm.items() if family_of(key) == "PLACE" and value == "cut"]
-        if len(arm) < len(route.arm) or any(key not in offered for key in cuts) or knobs_json(arm) in seen:
-            continue
-        seen.add(knobs_json(arm))
-        candidate = replace(route, arm=arm)
+    want = Counter(_identity(kernel) or "" for kernel in stored)
+    inputs, shared = frozenset(root.loop_ir["inputs"]), _shared(document)
+    kept = set(document.kernel(route.parent).loop_ir["outputs"])
+    node = Node(id=next(iter(tile.outputs)), op=tile, inputs=list(tile.inputs), outputs=tuple(tile.outputs.values()))
+    seams = cuttable_seams(tile)
+    stores = {seam: (dtype, _size(shape)) for seam, (dtype, shape) in stored_as(tile, seams).items()}
+    sizes = {name: (str(tensor.dtype), _size(tensor.shape)) for name, tensor in tile.outputs.items()}
+
+    workspaces: Counter = Counter()  # what the cut subroutines store, by dtype and size
+    # Per piece storing the parent's outputs: their dtypes and sizes, their names, the workspaces beside.
+    owned: list[tuple[tuple, frozenset[str], tuple]] = []
+    for kernel in stored:
+        mine = [(name, entry, name in kept) for name, entry in _written(kernel).items()]
+        beside = tuple(entry for _, entry, parents in mine if not parents)
+        workspaces.update(beside)
+        if any(parents for _, _, parents in mine):
+            names = frozenset(name for name, _, parents in mine if parents)
+            owned.append((tuple(sorted(entry for _, entry, parents in mine if parents)), names, beside))
+    held = [seam for seam in seams if seam.target is not None]
+    # A workspace no subroutine stores at its dtype is one whose dtype the compiler moved: the subroutines of its size.
+    offered = {
+        entry: [seam for seam in held if stores[seam] == entry] or [seam for seam in held if stores[seam][1] == entry[1]]
+        for entry in workspaces
+    }
+
+    def some(held: list, count: int):
+        """Every ``count`` of ``held``, or all of it where a stored cut kept one value in more workspaces than the
+        kernel has subroutines of it: a subroutine is stored once, whoever reads it."""
+        return combinations(held, min(count, len(held)))
+
+    cuts = product(*(some(offered[entry], count) for entry, count in workspaces.items()))
+    sized = frozenset(entry[1] for entry in workspaces if not any(stores[seam] == entry for seam in held))
+
+    def minted(chosen: tuple, joins: tuple) -> tuple[int, bool, bool]:
         try:
-            minted = mint(root, [*path[:-1], candidate], ctx, document=document)
-        except UnbindableProjection:
-            # Each seam is offered alone; a combination whose pieces cannot own their outputs is not the route.
-            minted = []
-        for taken, same, kernels in minted:
-            if taken is candidate and same and sorted(kernel.exact_identity for kernel in kernels) == want:
-                return candidate, kernels
-            if taken is candidate and same and _io(stored, inputs) == _io(kernels, inputs):
-                alike.append((sum((Counter(want) & Counter(kernel.exact_identity for kernel in kernels)).values()), candidate, kernels))
-        if len(seen) == RESPELL_TRIES:
+            fragment = realize(node, chosen, joins=joins)
+            fresh = [definition(piece.op.with_io(fragment, piece)) for piece in fragment.nodes.values() if isinstance(piece.op, TileOp)]
+        except (ValueError, AssertionError):
+            return -1, False, False  # a combination the cut cannot build is not the route
+        same = sum((want & Counter(kernel.exact_identity for kernel in fresh)).values())
+        return same, _stands_for(stored, fresh, inputs, shared), _stands_for(stored, fresh, inputs, shared, sized)
+
+    def tries():
+        """Every cut the stored pieces can be: the subroutines of their workspaces, the output regions those cuts
+        leave, and every way the pieces that store outputs beside workspaces take the subroutines of those."""
+        for groups in cuts:
+            cut = tuple(seam for group in groups for seam in group)
+            listed = region_seams(tile, tuple(seam.target for seam in cut))
+            # Regions of one dtype and size are told apart by name where the stored piece kept the parent's.
+            alike = [
+                sorted(
+                    (seam for seam in listed if tuple(sorted(sizes[name] for name in seam.outputs)) == signature),
+                    key=lambda seam: frozenset(seam.outputs) != names,
+                )
+                or [None]
+                for signature, names, _ in owned
+            ]
+            for found in product(*alike):
+                if len({id(region) for region in found if region is not None}) < sum(region is not None for region in found):
+                    continue
+                alone = [
+                    seam
+                    for seam in listed
+                    if any(seam is region and not beside for region, (_, _, beside) in zip(found, owned, strict=True))
+                ]
+                if len(owned) > 1 and all(region is not None for region in found):
+                    alone = alone[:-1]  # the last region is the rest: handing every output away mints the same pieces
+                taken = [
+                    [
+                        tuple((seam, region) for picked in choice for seam in picked)
+                        for choice in product(
+                            *(some([seam for seam in cut if stores[seam] == entry], count) for entry, count in Counter(beside).items())
+                        )
+                    ]
+                    for region, (_, _, beside) in zip(found, owned, strict=True)
+                    if region is not None and beside
+                ]
+                for choice in product(*taken):
+                    yield cut, alone, tuple(pair for part in choice for pair in part)
+
+    best: tuple = ((0, False, False), (), ())
+    for stored_seams, alone, joins in islice(tries(), RESPELL_TRIES):
+        chosen = tuple(dict.fromkeys((*stored_seams, *alone, *(region for _, region in joins))))
+        if chosen and (found := minted(chosen, joins)) > best[0]:
+            best = (found, chosen, joins)
+        if best[0][0] == len(stored):
             break
-    most = max((kept for kept, _, _ in alike), default=None)
-    best = [(candidate, kernels) for kept, candidate, kernels in alike if kept == most]
-    sets = {tuple(sorted(kernel.exact_identity for kernel in kernels)) for _, kernels in best}
-    return best[0] if len(sets) == 1 else None
+    (same, alike, sized_alike), chosen, joins = best
+    if not chosen or not (same == len(stored) or alike or sized_alike):
+        return None
+    joined = {id(seam) for pair in joins for seam in pair}
+    arm = {key: value for key, value in route.arm.items() if family_of(key) != "PLACE"}
+    arm.update((seam.spelling, "cut") for seam in chosen if id(seam) not in joined)
+    arm.update((joined_spelling(producer, region), "cut") for producer, region in joins)
+    candidate = replace(route, arm=arm)
+    for taken, same, kernels in mint(root, [*path[:-1], candidate], ctx, document=document, minted=tiles):
+        if taken is candidate and same:
+            return candidate, kernels
+    return None
 
 
 def _scoped(key: str) -> bool:
@@ -704,7 +753,7 @@ def _scoped(key: str) -> bool:
 
 def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tuple[dict[str, str], list[str]]:
     """Each key of a row by its spelling on the row's kernel as the fresh lowering built it, and the keys that have
-    none. A scoped schedule key the fresh tile no longer offers moves as a seam does: to the one offered key of its
+    none. A scoped schedule key the fresh tile no longer offers moves to the one offered key of its
     family and kind (last route segment) one segment away, when no other offered key is as near and no key of the row
     lands there already. A site address is an operand position, so a node the lift forms before it moves the address
     while the site stays; a key the rule cannot map to exactly one site is dropped, never guessed."""
@@ -725,7 +774,7 @@ def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tup
 
 
 def _segments(key: str) -> tuple[str, ...]:
-    """A seam key's route, segment by segment."""
+    """A scoped schedule key's route, segment by segment."""
     return tuple(key.partition("@")[2].split("/"))
 
 
@@ -805,7 +854,7 @@ def _paired(stored: list[Kernel], fresh: list[Kernel], inputs: frozenset[str]) -
     Pieces that agree on a signature pair in their relative order."""
 
     def reads(kernel: Kernel) -> frozenset[str]:
-        return frozenset(kernel.loop_ir["inputs"]) & inputs
+        return _loaded(kernel) & inputs
 
     remaining = dict(enumerate(fresh))
     out: dict[int, Kernel] = {}
@@ -821,30 +870,68 @@ def _paired(stored: list[Kernel], fresh: list[Kernel], inputs: frozenset[str]) -
     return [out[index] if index in out else next(rest) for index in range(len(stored))]
 
 
+def _size(dims) -> str:
+    """The element count of a shape: the product of its static dims, beside its symbolic ones with no hint (a
+    stored kernel keeps the hint its record ran at)."""
+    dims = [dim.to_wire() if isinstance(dim, Dim) else dim for dim in dims]
+    static = prod(dim for dim in dims if isinstance(dim, int))
+    symbolic = sorted(str(dim.get("sym", dim.get("expr"))) for dim in dims if not isinstance(dim, int))
+    return " * ".join((str(static), *symbolic))
+
+
+def _written(kernel: Kernel) -> dict[str, tuple[str, str]]:
+    """The dtype and element count of each output ``kernel`` writes, by its name."""
+    wire = kernel.loop_ir
+    return {
+        name: (str(dtype), _size(dims))
+        for node in wire["nodes"]
+        for name, dtype, dims, *_alias in node["outputs"]
+        if name in wire["outputs"]
+    }
+
+
 def _writes(kernel: Kernel) -> tuple:
     """The dtype and element count of each output ``kernel`` writes."""
-    wire = kernel.loop_ir
-    return tuple(
-        sorted(
-            (str(dtype), str(prod(dims)) if all(isinstance(dim, int) for dim in dims) else str(dims))
-            for node in wire["nodes"]
-            for name, dtype, dims, *_alias in node["outputs"]
-            if name in wire["outputs"]
-        )
+    return tuple(sorted(_written(kernel).values()))
+
+
+def _stands_for(stored: list[Kernel], fresh: list[Kernel], inputs: frozenset[str], shared: frozenset[int], moved=frozenset()) -> bool:
+    """Whether the pieces ``fresh`` are the ``stored`` ones, one to one. A fresh piece of a stored piece's exact identity
+    is that piece; the others read the target's ``inputs`` and write outputs as a stored piece does (:func:`_io`). A
+    stored kernel the file holds for several places (``shared``, by ref) has the buffer names of one of them, which say
+    nothing of this decision, so it counts by what it writes."""
+    io = {id(kernel): _io([kernel], inputs, moved)[0] for kernel in (*stored, *fresh)}
+    tests = (
+        lambda kernel, piece: piece.exact_identity == _identity(kernel),
+        lambda kernel, piece: io[id(piece)] == io[id(kernel)],
+        lambda kernel, piece: kernel.ref in shared and io[id(piece)][1] == io[id(kernel)][1],
     )
+    left, unmatched = list(fresh), list(stored)
+    for test in tests:
+        for kernel in list(unmatched):
+            if (at := next((at for at, piece in enumerate(left) if test(kernel, piece)), None)) is not None:
+                del left[at]
+                unmatched.remove(kernel)
+    return not left and not unmatched
 
 
-def _stands_for(stored: list[Kernel], fresh: list[Kernel], root: Kernel) -> bool:
-    """Whether the pieces ``fresh`` are the ``stored`` ones: one keeps a stored identity, or they read the target's
-    inputs and write outputs as the stored pieces do."""
-    inputs = frozenset(root.loop_ir["inputs"])
-    kept = {_identity(kernel) for kernel in stored} & {kernel.exact_identity for kernel in fresh}
-    return bool(kept) or _io(stored, inputs) == _io(fresh, inputs)
+def _shared(document: GoldenFile) -> frozenset[int]:
+    """The kernels the file holds once for several places (pieces of one shape, a program's own target), by ref."""
+    places = Counter([*(child for route in document.routing for child in route.children), *(kernel.ref for kernel in document.targets())])
+    return frozenset(ref for ref, count in places.items() if count > 1)
 
 
-def _io(kernels: list[Kernel], inputs: frozenset[str]) -> list[tuple]:
-    """What each of ``kernels`` reads of the target ``inputs`` and writes, as one sortable multiset."""
-    return sorted((sorted(frozenset(kernel.loop_ir["inputs"]) & inputs), _writes(kernel)) for kernel in kernels)
+def _io(kernels: list[Kernel], inputs: frozenset[str], moved: frozenset[str] = frozenset()) -> list[tuple]:
+    """What each of ``kernels`` reads of the target ``inputs`` and writes, as one sortable multiset. A write of a
+    size in ``moved`` counts by its size alone: a workspace whose dtype the compiler moved."""
+    writes = lambda kernel: {(dtype if size not in moved else "", size) for dtype, size in _writes(kernel)}  # noqa: E731
+    return sorted((sorted(_loaded(kernel) & inputs), tuple(sorted(writes(kernel)))) for kernel in kernels)
+
+
+def _loaded(kernel: Kernel) -> frozenset[str]:
+    """The buffers a statement of ``kernel`` loads: a stored piece may declare an input its body no longer reads."""
+    nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
+    return frozenset(name for node in nodes for name in LoopOp.from_wire(node["attrs"], "loop").body.buffers[0])
 
 
 def _identity(kernel: Kernel) -> str | None:

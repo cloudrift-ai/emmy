@@ -145,7 +145,7 @@ def promoted_sweep(op, output_specs: tuple[OutputSpec, ...], *, free: tuple[Axis
     candidate piece, to decide whether peeling an output off a multi-output kernel would give that
     piece a grid pair the fused kernel cannot have. And the full-projection cut reads its refusal
     from the other side: a reduce this will not bind past is one that cut hands its own kernel
-    (both in ``tile/_cut.py``).
+    (both in ``tile/_subroutine.py``).
     """
     if not output_specs:
         return set()
@@ -376,6 +376,9 @@ class TileOp(Op):
     # flag past "declined" is safe because the partition receipt is an explicit pool-key term of
     # the schedule memo — a receipt-bearing twin can never serve a receipt-free one.
     split_consumed: bool = False
+    # The Loop kernel this tile was lifted from, with the calls of its subroutines: the body a placement cut
+    # rewrites. ``None`` on a tile no Loop kernel stands behind (a split's piece), which offers no seam.
+    loop: object | None = field(default=None, compare=False, repr=False)
 
     @cached_property
     def name(self) -> str:

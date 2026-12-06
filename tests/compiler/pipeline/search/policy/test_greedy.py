@@ -178,7 +178,7 @@ def test_strict_evidence_lets_a_hand_pin_decide_a_kernel_set_fork(monkeypatch) -
     from emmy.compiler.pipeline.search.policy.greedy import greedy_decide
 
     monkeypatch.setenv("EMMY_STRICT_EVIDENCE", "1")
-    cut = DeferredFork(materialize=lambda: None, knobs={"PLACE@map.1/map": "cut"}, structural=True)
+    cut = DeferredFork(materialize=lambda: None, knobs={"PLACE@s_0123456789ab": "cut"}, structural=True)
     fuse = DeferredFork(materialize=lambda: None, knobs={"PLACE": "fuse"})
     ctx = SimpleNamespace(
         structural_key=lambda: "ctx", gpu_name="", backend_name="cuda", compute_capability=(8, 9), features=lambda: {"H_cc": 89.0}
@@ -322,12 +322,15 @@ def test_budgeted_pool_ranks_a_deterministic_drawn_subset(monkeypatch) -> None:
 
 
 def _cut_fork(db_ctx):
-    """A placement fork on a real tile kernel: the fuse arm and one cut, the shape the cut pass offers."""
+    """A placement fork on a real tile kernel: the fuse arm and the cut of its root-most seam, the shape the cut
+    pass offers."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, rootmost
     from tests.compiler.helpers import case_target_tile
 
     tile = case_target_tile("fused/norm-linear-f16-scalar-reduce.json")
+    seam = rootmost(tile, cuttable_seams(tile))
     fuse = DeferredFork(materialize=lambda: None, knobs={"PLACE": "fuse"})
-    cut = DeferredFork(materialize=lambda: None, knobs={"PLACE@map.1/map": "cut"}, structural=True)
+    cut = DeferredFork(materialize=lambda: None, knobs={seam.spelling: "cut"}, structural=True)
     return SimpleNamespace(options=[fuse, cut], splices=(), node_id="node", root_op=tile, ctx=db_ctx), tile, fuse, cut
 
 
@@ -345,7 +348,7 @@ def test_a_stored_cut_is_priced_from_its_pieces_at_the_fork() -> None:
     db = SearchDB()
     for row in (kernel_row(parent), kernel_row("c1"), kernel_row("c2")):
         db.record_kernel(row)
-    db.record_routing(RoutingRow(parent=parent, arm={"PLACE@map.1/map": "cut"}, children=("c1", "c2")))
+    db.record_routing(RoutingRow(parent=parent, arm=dict(cut.knobs), children=("c1", "c2")))
 
     def measured(kernel: str, us: float, work: str = "w1x8") -> None:
         # Through the live context, so the row lands in the regime this compile reads (the suite's flags included).
@@ -469,10 +472,10 @@ def test_stored_placement_cuts_register_composed_and_child_routes() -> None:
     db = SearchDB()
     for row in (kernel_row("p"), kernel_row("c1"), kernel_row("c2"), kernel_row("c3")):
         db.record_kernel(row)
-    db.record_routing(RoutingRow(parent="p", arm={"PLACE@a": "cut", "PLACE@b": "cut"}, children=("c1", "c2", "c3")))
-    db.record_routing(RoutingRow(parent="p", arm={"PLACE@a": "cut"}, children=("c1", "c2")))
+    db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut", "PLACE@store.1": "cut"}, children=("c1", "c2", "c3")))
+    db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut"}, children=("c1", "c2")))
 
-    assert _measured_composed_routes(db) == [("p", ("PLACE@a", "PLACE@b")), ("p", ("PLACE@a",))]
+    assert _measured_composed_routes(db) == [("p", ("PLACE@s_0123456789ab", "PLACE@store.1")), ("p", ("PLACE@s_0123456789ab",))]
     assert _measured_composed_routes(SearchDB()) == []
 
 

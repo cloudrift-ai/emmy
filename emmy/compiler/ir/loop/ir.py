@@ -43,10 +43,12 @@ from emmy.compiler.ir.body_op import BodyOp
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope  # noqa: F401 — public Loop IR aliases
+from emmy.compiler.ir.loop.assembly import expand_calls
 from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  # noqa: F401 — public Loop IR aliases
     Accum,
     Assign,
     Body,
+    Call,
     Carry,
     Cond,
     Init,
@@ -88,6 +90,10 @@ class LoopOp(BodyOp):
     wire_tag = "loop"
 
     def __post_init__(self) -> None:
+        body = Body.coerce(self.body)
+        # A kernel holds every operation: a body with calls (a cut's piece, a kernel stored with them) forms the
+        # kernel with each call expanded.
+        object.__setattr__(self, "body", expand_calls(body) if body.iter_of_type(Call) else body)
         super().__post_init__()
         _validate(self)
 

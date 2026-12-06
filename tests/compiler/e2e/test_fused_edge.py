@@ -300,14 +300,31 @@ def test_fused_sync_fill_slab_swizzle(tile, work, monkeypatch):
     np.testing.assert_allclose(got.reshape(S, inter).astype(np.float32), rms @ wg.T, atol=0.5, rtol=0.1)
 
 
+def _normalized_operand(graph: Graph) -> str:
+    """The ``PLACE`` key of the linear's normalized operand in ``graph``'s one kernel: the seam whose subroutine reads
+    the norm's weight."""
+    from emmy.compiler.context import Context  # noqa: PLC0415
+    from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
+
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=Context.probe(), db=None)
+    (root,) = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    (operand,) = [seam for seam in cuttable_seams(root.op.with_io(lifted, root)) if seam.target is not None and "nw" in seam.target.buffers]
+    return operand.spelling
+
+
 @requires_cuda
-@pytest.mark.parametrize(("rows", "place"), ((1, "PLACE@inner.2/map"), (8, "PLACE")))
-def test_place_cone_cut_splits_norm_from_linear_and_matches_reference(rows, place, monkeypatch):
-    """The restored placement cut covers both decode M=1 and a regular norm→linear tile."""
-    monkeypatch.setenv(f"EMMY_{place.upper()}", "cut")
-    monkeypatch.setenv("EMMY_REDUCE", "")
+@pytest.mark.parametrize(("rows", "named"), ((1, True), (8, False)))
+def test_place_cone_cut_splits_norm_from_linear_and_matches_reference(rows, named, monkeypatch):
+    """The placement cut of the normalized operand covers both decode M=1, the seam named by its subroutine, and a
+    regular norm→linear tile, under the bare pin that cuts the root-most seam."""
+    from emmy import config  # noqa: PLC0415
+
     hidden, intermediate = 64, 64
     graph = _rmsnorm_linear_graph(rows, hidden, intermediate)
+    monkeypatch.setenv(config.knob_var(_normalized_operand(graph) if named else "PLACE"), "cut")
+    monkeypatch.setenv("EMMY_REDUCE", "")
     _rmsnorm_linear_check(graph, rows, hidden, intermediate, want_mma=False, kernels=(2,))
 
 

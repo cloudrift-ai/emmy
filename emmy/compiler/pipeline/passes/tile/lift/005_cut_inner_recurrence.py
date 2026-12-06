@@ -20,7 +20,7 @@ from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import Body, Carry, Load, Loop, Statement, Write
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.tile._cut import _input_fragment
+from emmy.compiler.pipeline.passes.tile._split import input_fragment
 from emmy.compiler.tensor import Tensor
 
 PATTERN = [Pattern("root", LoopOp)]
@@ -50,7 +50,7 @@ def rewrite(match: Match, root: Node) -> Graph:
     level = Body(stmt for stmt in outer.body if not any(stmt is inner for inner in inners))
     carried = {carry.name for carry in op.body.carries}
     stored = {write.output for write in op.body.writes}
-    fragment = _input_fragment(match, root)
+    fragment = input_fragment(root, match.graph.buffer)
     last: dict[str, str] = {}  # an inner state -> the buffer that holds the state each outer step ends with
     seeds: dict[str, str] = {}  # a seed this kernel stores -> the buffer that holds it for every outer step
 

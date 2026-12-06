@@ -78,7 +78,7 @@
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE":"cut"},"children":[1,2]},
+  {"parent":0,"arm":{"PLACE@s_416211b1020a":"cut"},"children":[1,2]},
   {"parent":1,"arm":{"REDUCE":"g2k"},"children":[3,4]}
  ],
  "rows": [

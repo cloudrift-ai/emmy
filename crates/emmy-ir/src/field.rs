@@ -710,10 +710,10 @@ impl Field for SubroutineRef {
     fn rewrite(&self, _roles: Roles, _rewriter: &mut dyn Rewriter) -> Self {
         self.clone()
     }
-    fn spell(&self, _out: &mut String) -> Result<()> {
-        Err(Error::Value(
-            "a subroutine is defined ahead of its calls, not on a header".into(),
-        ))
+    /// A header names the subroutine, as a call's text does; its definition stands ahead of its calls.
+    fn spell(&self, out: &mut String) -> Result<()> {
+        out.push_str(self.name.as_ref());
+        Ok(())
     }
     fn from_value(value: Value) -> Result<Self> {
         Err(value.mismatch("a subroutine"))

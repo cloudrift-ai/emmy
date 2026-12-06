@@ -794,10 +794,12 @@ Identical calls to the same definition share by argument structure without searc
 expands the calls with the demand reconstruction that built the region. Independent reductions with equal extents
 and reduction depths that walk the same range share axes (a reduce loop's range travels with it, read at the
 coordinates the reader binds); coordinate substitutions keep different arguments distinct. Terminal values also
-seed expansion, so a body without output writes expands too. The expanded body is the only form that leaves fusion:
-normalization refuses a body that holds a call, so validation, executable identity, serialization and Tile IR
-lifting never meet one. Placement then shares common producers across definitions, and operation clustering starts
-from that CSE form. Subroutine boundaries never limit fusion.
+seed expansion, so a body without output writes expands too. The expanded body is the only form that leaves fusion,
+and a `LoopOp` formed from a body with calls expands them at construction: a stored kernel holds every operation and
+no call, so validation, executable identity, serialization and Tile IR lifting never meet one. A body with calls has
+a normal form of its own, each subroutine it calls canonical and named by its content (`s_<12 hex>`); it is the form
+a cut computes from a stored kernel and rewrites, never one a kernel stores. Placement then shares common producers
+across definitions, and operation clustering starts from that CSE form. Subroutine boundaries never limit fusion.
 
 - `topological_sort` — stable Kahn reorder so SSA defs precede their uses
   within each body (fixes splicer-produced use-before-def).
@@ -1079,7 +1081,9 @@ consumes bodies and splice edges, and uses the statement module through its expo
 graph regions and wraps the reconstructed body in a validated `LoopOp`. The same engine expands the subroutine calls
 before the body leaves, sharing equal demands before constructing duplicate cones. Fresh names and coordinate
 substitution prevent capture; equal reduction depth keeps a reduction that reads another's finalized value in a
-separate sweep. Every legal fusion region is still built whole; subroutine boundaries do not affect final CSE.
+separate sweep. Every legal fusion region is still built whole; subroutine boundaries do not affect final CSE. Run
+over one kernel's body with `Program.values`, the same reconstruction leaves the calls in place and makes a call of
+every value a cut can store besides the reductions: the kernel's outlined body, which the cut reads.
 
 Before dependency reconstruction, `splice_graph` finds output equivalence clusters: single-owner copy chains ending
 at a terminal graph output, with the same dtype and element count and an exact symbolic proof that the source and

@@ -10,6 +10,8 @@ number, never as a slow kernel.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from emmy.compiler.backend.numpy import NumpyBackend
@@ -22,8 +24,8 @@ from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.stmt import Assign, Body, Load, Loop, parse_body
 from emmy.compiler.ir.tensor.ir import ReduceOp
 from emmy.compiler.pipeline import TILE_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._cut import cuttable_seams
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
 from tests.compiler.terms import contraction, slab
 
 
@@ -233,7 +235,7 @@ def test_sibling_q_and_kv_regions_total_lift_with_separate_outputs() -> None:
     (m_loop,) = tile.loop_body
     assert {loop.axis.extent for loop in m_loop.body} == {Dim(2), Dim(4)} and len(m_loop.body) == 2, "sibling sweeps, not a chain"
     assert {write.output for loop in m_loop.body for write in loop.body.writes} == {"q_out", "k_out", "v_out"}
-    seam_scopes = {frozenset(axis.extent for axis in seam.axes) for seam in cuttable_seams(tile)}
+    seam_scopes = {frozenset(axis.extent for axis in seam.target.axes) for seam in cuttable_seams(tile) if seam.target is not None}
     assert {frozenset((Dim(3), Dim(4))), frozenset((Dim(3), Dim(2)))} <= seam_scopes
 
 
@@ -518,7 +520,8 @@ def test_an_affine_chain_of_statements_lifts_as_one_node() -> None:
 def test_a_tree_spelling_and_its_chain_lift_to_one_fold_tree() -> None:
     """The lift forms one node per operation, whatever the Loop IR spelling: the normal form gives every definition one
     operation, so a program spelled as trees and the same program spelled as a chain of named values are one body, and
-    both lift to the same Fold tree, which is what keeps the cones, the edges and the seams independent of the spelling."""
+    both lift to the same Fold tree, which is what keeps the cones and the edges independent of the spelling. The seams
+    are the subroutines of that one body, so they are the same too."""
     tree = parse_body(
         """
         for a0 in 0..32:
@@ -556,7 +559,8 @@ def test_a_tree_spelling_and_its_chain_lift_to_one_fold_tree() -> None:
     assert "acc0 <- add(acc0, v2) over a2" in str(op.body) and "v4 = in3 + v3" in str(op.body), str(op.body)
     lifted, from_chain = lift_loop_op(op), lift_loop_op(spelled, body=chain)
     assert lifted.op.canonical() == from_chain.op.canonical()
-    assert {seam.spelling for seam in cuttable_seams(lifted)} == {seam.spelling for seam in cuttable_seams(from_chain)}
+    seams, from_chain_seams = cuttable_seams(replace(lifted, loop=op)), cuttable_seams(replace(from_chain, loop=spelled))
+    assert seams and {seam.spelling for seam in seams} == {seam.spelling for seam in from_chain_seams}
 
 
 def test_a_size_only_an_output_carries_lifts_as_an_extent() -> None:

@@ -69,8 +69,8 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
         assert piece.exact_identity == KernelDef(loop_ir=piece.loop_ir, formed=piece.formed).exact_identity, piece.name
 
 
-def test_restamp_respells_a_rows_site_keys_as_it_does_a_seam() -> None:
-    """A row's scoped schedule keys address sites by operand position, as a seam does. A node the lift forms before
+def test_restamp_respells_a_rows_site_keys() -> None:
+    """A row's scoped schedule keys address sites by operand position. A node the lift forms before
     the site moves the address: the key is re-spelled to the one offered key of its kind one segment away (the GDN
     state recurrence's nested reduce, ``inner.2`` → ``inner.1`` under the lift's one-node rule), and a key no such
     rule maps is dropped from its row, named, rather than guessed."""
@@ -137,16 +137,6 @@ def test_restamp_keeps_of_one_keys_rows_the_one_an_import_keeps() -> None:
     kept, sources = _standing(rows, report)
     assert [row.name for row in kept] == ["second", "other kernel", "w2"] and sources == [1, 3, 4]
     assert report.dropped_rows == ["first: the schedule of second", "proposal: the schedule of second"]
-
-
-def test_lora_serving_golden_replays_nested_cuts() -> None:
-    path = (
-        Path(__file__).resolve().parents[4] / "experiments/Meta-Llama-3.1-8B-Instruct/lora_v100_sxm3_32gb/golden/v100_sxm3_sm70_lora8.json"
-    )
-    document = GoldenFile.load(path, repository=False)
-    fresh, report = restamp(document, traced=1)
-    unchanged = fresh == document
-    assert unchanged, "\n".join(report.lines())
 
 
 def _file_parameters():

@@ -153,7 +153,7 @@ def test_greedy_run_raises_lowering_error():
 def test_truncated_kernel_pipeline_registers_measured_composed_routes(monkeypatch):
     """``compile --ir kernel`` still runs the placement pass, so its measured multi-cut route
     must be registered even though the truncated pipeline does not lower through CUDA."""
-    routes = [(frozenset({("S_shape", "128")}), ("PLACE@map", "PLACE@map.1/map"))]
+    routes = [(frozenset({("S_shape", "128")}), ("PLACE@s_0123456789ab", "PLACE@store.1"))]
     registered = []
 
     monkeypatch.setattr(greedy_strategy, "_measured_composed_routes", lambda _db: routes)

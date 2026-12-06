@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import logging
 
-from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Expression, Literal, Var, affine_node, affine_sum, affine_terms, apply
 from emmy.compiler.ir.pure import Fold, Lambda
 from emmy.compiler.ir.pure.twist import RECIPES
-from emmy.compiler.ir.stmt import Assign, Body, Let, Load, Statement
+from emmy.compiler.ir.stmt import Assign, Body, Load, Statement
 from emmy.compiler.pipeline.passes.tile._fromloop import product_spine
 
 logger = logging.getLogger(__name__)
@@ -304,70 +303,4 @@ def rewrite_twisted(root, axes: tuple):
     return root
 
 
-def _two_pass(fold: Fold, axes: dict) -> Fold:
-    """The two-pass form of one twisted ``fold``, exposing its states under their own names: a reduce per state, each
-    channel folding its recipe's ``pattern`` against the pivot's finished value. A state the two-pass form never had
-    (Welford's count and running mean) is its base form's reduce taken through ``psi``, and the one value a pattern reads
-    that no injection holds (the ``N`` of the mean) is the literal the fusion matched: the extent ``axes`` holds for
-    the fold's axis. Raises for a split's finalize, which merges finished states and names no channels."""
-    recipe, channels = fold.twist.recipe, fold.twist.channels
-    names, results = fold.exposes, fold.lift.results
-    if len(channels) != len(names) - 1:
-        raise ValueError(f"the merge of finished states {list(names)} has no two-pass form")
-    bound = 1 + len(fold.bindings)
-
-    def reduce(component: int, name: str, init, value, body=(), held: tuple[tuple[str, Fold], ...] = ()) -> Fold:
-        """One state's reduce of ``value``, which the fold's own lift or ``body`` behind it computes; ``body`` reads the
-        ``held`` finished values by name."""
-        params = (*fold.lift.params[:bound], *(read for read, _ in held), *fold.lift.params[bound:])
-        return Fold(
-            operands=(*fold.operands, *(edge for _, edge in held)),
-            lift=Lambda(params, Body((*fold.lift.body, *body)), (value,)),
-            init=(init,),
-            base=Lambda.componentwise((ElementwiseImpl(recipe.base[component]),), (name,)),
-            range=fold.range,
-        )
-
-    states = list(zip(names[1:], channels, results[1:], fold.init[1:], strict=True))
-    pivot = reduce(0, names[0], fold.init[0], results[0])
-    base = {recipe.psi.params[0]: (names[0], pivot)}
-    for name, index, _, init in states:
-        if recipe.channels[index].pattern is None:
-            cone = recipe.lift.cone(recipe.lift.results[1 + index])
-            own = f"{name}__base"
-            spelled = cone.rename(lambda n, own=own: results[0] if n == recipe.lift.params[0] else f"{own}__{n}")
-            base[recipe.psi.params[1 + index]] = (own, reduce(1 + index, own, init, spelled.results[0], spelled.body))
-    edges: list[Fold] = [pivot]
-    for name, index, result, init in states:
-        channel = recipe.channels[index]
-        if channel.pattern is None:
-            cone = recipe.psi.cone(recipe.psi.results[1 + index])
-            read = [base[param] for param in cone.params]
-            spelled = cone.rename({param: own for param, (own, _) in zip(cone.params, read, strict=True)})
-            copy = Assign(name, spelled.results[0])
-            edges.append(Fold(operands=tuple(edge for _, edge in read), lift=Lambda(spelled.params, Body((*spelled.body, copy)), (name,))))
-            continue
-        score, against, *extras = channel.pattern.params
-        stored = dict(zip(channel.injection.results, (result,), strict=True))
-        roles = {score: results[0], against: names[0]}
-        literals = []
-        for extra in extras:
-            if extra not in stored:
-                literals.append(Let(name=f"{name}__{extra}", value=float(axes[fold.axis].extent.as_static())))
-            roles[extra] = stored.get(extra, f"{name}__{extra}")
-        spelled = channel.pattern.rename(lambda n, roles=roles, name=name: roles.get(n, f"{name}__{n}"))
-        edges.append(reduce(1 + index, name, init, spelled.results[0], (*literals, *spelled.body), ((names[0], pivot),)))
-    return Fold(operands=tuple(edges), lift=Lambda(names, Body(()), names))
-
-
-def two_pass(root: Fold, axes: tuple) -> Fold:
-    """The tree with every twisted fold back in the two-pass form :func:`rewrite_twisted` fused, over the kernel's axis
-    table ``axes``. Its Loop IR holds independent reductions alone — a twisted fold's holds states that read each
-    other's running values, which neither the Loop splicer nor the lift takes."""
-    if not any(term.twist is not None for term in _terms(root)):
-        return root
-    term = root.replace(operands=tuple(two_pass(edge, axes) for edge in root.operands))
-    return _two_pass(term, {axis.name: axis for axis in axes}) if term.twist is not None else term
-
-
-__all__ = ["rewrite_twisted", "two_pass"]
+__all__ = ["rewrite_twisted"]

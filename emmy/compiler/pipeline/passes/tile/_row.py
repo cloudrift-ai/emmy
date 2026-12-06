@@ -149,11 +149,19 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None) -> TileOp:
     # A contraction that owns no free axis has no row for any tier to tile. Its row is a size-one
     # output dimension Loop-IR normalization inlined; bound back, the term keeps every per-cell
     # choice it had and gains the fragment ones beside them.
+    # The row binds where the kernel it forms still stores every output: a store the row reaches in a region whose
+    # term never reads it (a q norm's contraction beside a k norm's that reads flat workspaces) has no loop of the
+    # term binding it, and the kernel would lower without that store.
     for position in row_candidates(loop, tile, shapes):
         bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes))
-        if binds_the_row(bound, ROW_AXIS):
+        if binds_the_row(bound, ROW_AXIS) and _stores(bound) == _stores(tile):
             return bound
     return _store_ordered(tile)
+
+
+def _stores(tile: TileOp) -> set[str]:
+    """The buffers ``tile``'s Loop-IR body writes."""
+    return {write.output for write in tile.loop_body.iter_of_type(Write)}
 
 
 def lift_nest(body: Body, shapes: Mapping) -> TileOp:

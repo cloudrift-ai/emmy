@@ -55,17 +55,17 @@ def _arm(knobs: dict, *, structural: bool = False) -> DeferredFork:
 def test_a_placement_fork_reads_cut_fuse_and_stale_rows() -> None:
     fuse, cut_a, cut_b = (
         _arm({"PLACE": "fuse"}),
-        _arm({"PLACE@map.1/map": "cut"}, structural=True),
-        _arm({"PLACE@map.2/map": "cut"}, structural=True),
+        _arm({"PLACE@s_0123456789ab": "cut"}, structural=True),
+        _arm({"PLACE@s_ba9876543210": "cut"}, structural=True),
     )
     options = [fuse, cut_a, cut_b]
 
-    assert spelled_arm(options, {"PLACE@map.2/map": "cut", "WORK": "t8"}) == (cut_b, {"PLACE@map.2/map": "cut"})
-    assert spelled_arm(options, {"PLACE": "cut"}) == (cut_a, {"PLACE@map.1/map": "cut"}), "a bare cut is the root-most offered seam"
+    assert spelled_arm(options, {"PLACE@s_ba9876543210": "cut", "WORK": "t8"}) == (cut_b, {"PLACE@s_ba9876543210": "cut"})
+    assert spelled_arm(options, {"PLACE": "cut"}) == (cut_a, {"PLACE@s_0123456789ab": "cut"}), "a bare cut is the root-most offered seam"
     assert spelled_arm(options, {"WORK": "t8", "TILE": "f2"}) == (fuse, {"PLACE": "fuse"}), "a schedule row says the kernel ran fused"
-    assert spelled_arm(options, {"PLACE@map.1/map": "fuse"}) == (fuse, {"PLACE": "fuse"})
+    assert spelled_arm(options, {"PLACE@s_0123456789ab": "fuse"}) == (fuse, {"PLACE": "fuse"})
     assert spelled_arm(options, {}) == (fuse, {"PLACE": "fuse"}), "an empty receipt row says the same"
-    assert spelled_arm(options, {"PLACE@map.9/twist": "cut"}) is None, "a cut this kernel does not offer decides nothing"
+    assert spelled_arm(options, {"PLACE@s_ffffffffffff": "cut"}) is None, "a cut this kernel does not offer decides nothing"
 
 
 def test_a_split_fork_reads_the_cross_cta_half_alone() -> None:
@@ -93,18 +93,18 @@ def test_a_row_marking_several_offered_seams_spells_the_composed_arm() -> None:
     another kernel offers is free, and a fork offering no composed arm reads as before."""
     fuse, cut_a, cut_b, cut_ab = (
         _arm({"PLACE": "fuse"}),
-        _arm({"PLACE@map.1/map": "cut"}, structural=True),
-        _arm({"PLACE@map.2/map": "cut"}, structural=True),
-        _arm({"PLACE@map.1/map": "cut", "PLACE@map.2/map": "cut"}, structural=True),
+        _arm({"PLACE@s_0123456789ab": "cut"}, structural=True),
+        _arm({"PLACE@store.1": "cut"}, structural=True),
+        _arm({"PLACE@s_0123456789ab": "cut", "PLACE@store.1": "cut"}, structural=True),
     )
-    both = {"PLACE@map.1/map": "cut", "PLACE@map.2/map": "cut"}
+    both = {"PLACE@s_0123456789ab": "cut", "PLACE@store.1": "cut"}
     options = [fuse, cut_a, cut_b, cut_ab]
 
     assert spelled_arm(options, both) == (cut_ab, both)
     assert spelled_arm(options, {**both, "WORK": "t8"}) == (cut_ab, both)
-    assert spelled_arm(options, {**both, "PLACE@map.9/twist": "cut"}) == (cut_ab, both), "a seam this kernel does not offer is free"
-    assert spelled_arm(options, {"PLACE@map.1/map": "cut"}) == (cut_a, {"PLACE@map.1/map": "cut"}), "one seam: its single arm"
-    assert spelled_arm([fuse, cut_a, cut_b], both) == (cut_a, {"PLACE@map.1/map": "cut"}), "no composed arm offered: as before"
+    assert spelled_arm(options, {**both, "PLACE@s_ffffffffffff": "cut"}) == (cut_ab, both), "a seam this kernel does not offer is free"
+    assert spelled_arm(options, {"PLACE@s_0123456789ab": "cut"}) == (cut_a, {"PLACE@s_0123456789ab": "cut"}), "one seam: its single arm"
+    assert spelled_arm([fuse, cut_a, cut_b], both) == (cut_a, {"PLACE@s_0123456789ab": "cut"}), "no composed arm offered: as before"
 
 
 def test_unpinned_decisions_withdraws_live_decision_pins_and_restores_them(monkeypatch) -> None:
@@ -157,14 +157,14 @@ def test_a_schedule_pin_no_kernel_stamps_is_reported(pin: dict) -> None:
     assert "unreproducible pin" in unreproducible_pin_flag(pin, [{"FAST_EXP": True}])
 
 
-@pytest.mark.parametrize("original", ("PLACE@place_abc123/map.1/inner", "PLACE@place_abc123", "PLACE@step.1"))
+@pytest.mark.parametrize("original", ("PLACE@k_0000000000a1/s_0123456789ab", "PLACE@k_0000000000a1", "PLACE@store.1"))
 def test_piece_site_pin_requires_applied_local_receipt_and_resolved_source(original: str) -> None:
-    local = [{"PLACE@map.1/inner": "cut"}]
+    local = [{"PLACE@s_0123456789ab": "cut"}]
     assert unreproducible_pin_flag({original: "cut"}, [{}], placement_knobs=local, applied_place_pins={original: "cut"}) is None
     assert unreproducible_pin_flag({original: "cut"}, [{}], placement_knobs=local, applied_place_pins={}) is not None
     assert unreproducible_pin_flag({original: "fuse"}, [{}], placement_knobs=local, applied_place_pins={original: "cut"}) is not None
     assert unreproducible_pin_flag({original: "cut"}, [{}], placement_knobs=[{"PLACE": "fuse"}], applied_place_pins={}) is not None
-    other = "PLACE@place_abc123/map.2/inner"
+    other = "PLACE@k_0000000000a1/store.1"
     assert (
         unreproducible_pin_flag(
             {original: "fuse", other: "fuse"},
@@ -180,7 +180,7 @@ def test_bare_fuse_pin_accepts_a_trace_with_no_cut() -> None:
     # A kernel with no seam (a plain linear) records only its layout receipts: a row that ran whole realized PLACE=fuse.
     layout_only = [{"LAYOUT@linear_wt": "source"}]
     assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"WORK": "w1x1"}], placement_knobs=layout_only) is None
-    assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"WORK": "w1x1"}], placement_knobs=[{"PLACE@map.1/inner": "cut"}]) is not None
+    assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"WORK": "w1x1"}], placement_knobs=[{"PLACE@s_0123456789ab": "cut"}]) is not None
 
 
 def test_scoped_kernel_pin_supersedes_bare_only_on_its_own_kernel() -> None:

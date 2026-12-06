@@ -25,7 +25,6 @@ from emmy.compiler.backend.cpu.runtime import CpuKernel, NativeProgram, default_
 from emmy.compiler.context import Context
 from emmy.compiler.ir.base import ConstantOp, is_f4_pair_table
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Body, Load, Statement
 from emmy.compiler.ir.tile.ir import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -99,41 +98,18 @@ class CpuBackend(Backend):
         return RunResult(outputs=outputs, time_ms=(time.perf_counter() - t0) * 1000), pre_result
 
 
-def _reads(term) -> set[str]:
-    """The buffers ``term`` loads anywhere inside it."""
-    found: set[str] = set()
-    stack, seen = [term], set()
-    while stack:
-        value = stack.pop()
-        if id(value) in seen:
-            continue
-        seen.add(id(value))
-        if isinstance(value, Load):
-            found.add(value.input)
-        if isinstance(value, Statement):  # a statement is walked through its protocol, the term around it by its fields
-            stack.extend(value.nested())
-        elif isinstance(value, (tuple, list, Body)):
-            stack.extend(value)
-        elif hasattr(value, "__dataclass_fields__"):
-            stack.extend(getattr(value, name) for name in value.__dataclass_fields__)
-        elif callable(parts := getattr(value, "wire_parts", None)) and (declared := parts()) is not None:
-            stack.extend(declared.values())  # a crate class's fields: a Fold, its Lambdas, its Twist
-    return found
-
-
 def _seams(graph: Graph) -> dict[str, str]:
-    """Every seam of ``graph``'s tiles and its placement: a seam whose cone reads constants alone — a weight's
+    """Every seam of ``graph``'s tiles and its placement: a subroutine that reads constants alone — a weight's
     decode — stays inside its consumer, so the weight streams once at its stored width; every other seam is cut."""
-    from emmy.compiler.pipeline.passes.tile._cut import cuttable_seams  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
 
     constants = {nid for nid, node in graph.nodes.items() if isinstance(node.op, ConstantOp)}
     found: dict[str, str] = {}
     for node in graph.nodes.values():
         if isinstance(node.op, TileOp) and node.op.op is not None:
-            for site in cuttable_seams(node.op):
-                reads = _reads(site.node)
-                for spelling in (site.spelling, *site.aliases):
-                    found[spelling] = "fuse" if reads and reads <= constants else "cut"
+            for seam in cuttable_seams(node.op):
+                reads = set(seam.target.buffers) if seam.target is not None else set()
+                found[seam.spelling] = "fuse" if reads and reads <= constants else "cut"
     return found
 
 

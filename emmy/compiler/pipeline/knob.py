@@ -419,7 +419,7 @@ def apply_knobs_env(raw: str | None = None) -> dict[str, str]:
 
 #: The scope prefix of a KERNEL pin, ``FAMILY@k_<hash>``: the family's pin for every kernel of that name — a
 #: kernel's name is its exact identity (:func:`~emmy.compiler.wire.kernel_name`) — where a bare pin reaches every
-#: kernel. A ``PLACE`` kernel pin may name a site of that kernel after a ``/`` (``PLACE@k_<hash>/<site>``).
+#: kernel. A ``PLACE`` kernel pin may name a seam of that kernel after a ``/`` (``PLACE@k_<hash>/<seam>``).
 KERNEL_SCOPE = "k_"
 
 
