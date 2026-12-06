@@ -51,7 +51,7 @@ from emmy.compiler.ir.schedule.views import (
     NodeId,
     contraction_facts,
 )
-from emmy.compiler.ir.stmt import Body, Carry, Cond, Load, Loop, OutputSpec, Statement, Write
+from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
 from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, refused_roots
@@ -225,7 +225,7 @@ def _sweep_specs(loop: Loop, outer: tuple) -> tuple[list, list[OutputSpec]] | No
     tail: list[OutputSpec] = []
     while inner:
         last = inner[-1]
-        if isinstance(last, (Write, Carry)):
+        if isinstance(last, Write):
             tail.insert(0, OutputSpec(write=inner.pop(), sweep=path))
             continue
         if guarded_store(last) is not None:
@@ -258,7 +258,7 @@ def extract_output_specs(stmts) -> tuple[tuple[Statement, ...], tuple[OutputSpec
     stores: list[OutputSpec] = []
     while rest:
         last = rest[-1]
-        if isinstance(last, (Write, Carry)):  # a carried state's update is the kernel's store into its own buffer
+        if isinstance(last, Write):  # a recurrence's state is the kernel's store into its own buffer
             stores.insert(0, OutputSpec(write=rest.pop()))
             continue
         if guarded_store(last) is not None:
@@ -301,8 +301,9 @@ class ResidentState(NamedTuple):
 
     #: The step: the kernel's term.
     fold: Fold
-    #: The state's update, and the axis of the steps.
-    carry: Carry
+    #: The state's store, at the step and the cell, its seed, and the axis of the steps.
+    carry: Write
+    seed: Subroutine
     time: str
     #: The cells a block holds one position of, ahead of the state's matrix.
     batch: tuple[str, ...]
@@ -493,7 +494,7 @@ class TileOp(Op):
     def states(self) -> tuple[OutputSpec, ...]:
         """The stores of this kernel into a carried state of its own, one per state: the term is one step, the state
         a buffer the kernel keeps for itself, and a slab of the term reads it one step back."""
-        return tuple(spec for spec in self.output_specs if isinstance(spec.write, Carry))
+        return tuple(spec for spec in self.output_specs if spec.seed is not None)
 
     @cached_property
     def carries(self) -> bool:
@@ -524,7 +525,7 @@ class TileOp(Op):
         if len(states) != 1 or any(not axis.extent.is_static for axis in (*carrying.axes, *carrying.place.free)):
             return None
         carry, (time,) = states[0].write, carrying.place.serial
-        cells = carry.cells
+        cells = tuple(cell.name for cell in carry.index[1:])
         if len(cells) < 2 or any(axis.extent.as_static() != 1 for axis in carrying.place.free if axis.name not in cells):
             return None
         *batch, col, row = cells
@@ -539,7 +540,7 @@ class TileOp(Op):
             return None
         if any(extent[name] % 8 for name in (col, *(c.name for c, _ in matrices))):
             return None
-        return ResidentState(carrying.op, carry, time.name, tuple(batch), col, row, outputs)
+        return ResidentState(carrying.op, carry, states[0].seed, time.name, tuple(batch), col, row, outputs)
 
     @cached_property
     def _carrying(self) -> TileOp | None:
@@ -855,6 +856,11 @@ class TileOp(Op):
         # output sees the previous step's stores from every cell.
         for axis in reversed((*serial, *glue)):
             body = Body((Loop(axis=axis, body=body),))
+        # A state is a recurrence: what the kernel stores into it, a subroutine that reads itself one step back.
+        from emmy.compiler.ir.loop.assembly import recurrence  # noqa: PLC0415 — the loop IR builds on this module
+
+        for spec in self.states:
+            body = recurrence(body, spec.write.output, spec.seed)
         return body
 
     @property

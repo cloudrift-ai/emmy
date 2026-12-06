@@ -27,7 +27,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
-from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, definitions, expand_calls
+from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, cut_subroutines, definitions, expand_calls
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Accum,
@@ -82,52 +82,6 @@ class Seam:
     spelling: str
     target: Subroutine | None = None
     outputs: tuple[str, ...] = ()
-
-
-def cut_subroutines(body: Body, cuts: dict[Subroutine, str], orders: dict[Subroutine, tuple[int | None, ...]] | None = None):
-    """``body`` cut at every subroutine of ``cuts``, each named with the workspace that holds its value: the piece
-    that writes each workspace, and the rest of ``body`` reading them. ``orders`` gives, per subroutine, the order its
-    parameters index the workspace in, where that is not their own; a ``None`` there is a size-one dimension, indexed
-    at 0. A subroutine with no parameter is stored in one cell."""
-    rewritten: dict[Subroutine, Subroutine] = {}
-    orders = orders or {}
-
-    def ordered(target: Subroutine, at: tuple) -> tuple:
-        return tuple(at[position] for position in orders.get(target, range(len(at))) if position is not None)
-
-    def stored_at(target: Subroutine, at: tuple) -> tuple:
-        layout = orders.get(target, range(len(at)))
-        return tuple(Literal(0, "int") if position is None else at[position] for position in layout) or (Literal(0, "int"),)
-
-    def reads_workspaces(stmts: Body) -> Body:
-        return stmts.map(read)
-
-    def read(stmt: Statement):
-        if not isinstance(stmt, Call):
-            return stmt
-        workspace = cuts.get(stmt.target)
-        if workspace is not None:
-            return (Load((stmt.name,), workspace, stored_at(stmt.target, stmt.args)),)
-        return (stmt.replace(target=over_workspaces(stmt.target)),)
-
-    def over_workspaces(target: Subroutine) -> Subroutine:
-        """``target`` with the cut values its body calls read from their workspaces; one object for all its calls."""
-        found = rewritten.get(target)
-        if found is None:
-            found = rewritten[target] = Subroutine(target.name, target.axes, reads_workspaces(target.body), target.result)
-        return found
-
-    def piece(target: Subroutine, workspace: str) -> Body:
-        at = tuple(Var(axis.name) for axis in target.axes)
-        stmts: tuple[Statement, ...] = (
-            Call(target.result, over_workspaces(target), at),
-            Write(workspace, stored_at(target, at), (target.result,)),
-        )
-        for axis in reversed(ordered(target, target.axes)):
-            stmts = (Loop(axis, stmts),)
-        return Body(stmts)
-
-    return {workspace: piece(target, workspace) for target, workspace in cuts.items()}, reads_workspaces(body)
 
 
 def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[Subroutine, tuple[int | None, ...]]:

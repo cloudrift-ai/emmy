@@ -13,12 +13,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from itertools import count
+from typing import NamedTuple
 from math import prod
 
 from emmy.compiler.dtype import F32
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, TernaryExpression, Var, apply
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import recurrence, stored_in_place
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
 from emmy.compiler.ir.sigma import Sigma
@@ -26,7 +28,6 @@ from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
     Body,
-    Carry,
     Init,
     Let,
     Load,
@@ -34,6 +35,7 @@ from emmy.compiler.ir.stmt import (
     Select,
     SelectBranch,
     Statement,
+    Subroutine,
     Write,
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
@@ -463,12 +465,12 @@ def lift_body(body, axes: tuple = (), levels: tuple = ()) -> tuple[tuple, Body]:
             inner, cell = lift_body(stmt.body, (*axes, stmt.axis), inner_levels)
             edges.extend(inner)
             level.exposed.update((name, fold) for fold in inner for name in fold.exposes)
-            writes = tuple(member for member in cell if isinstance(member, (Write, Carry)))
+            writes = tuple(member for member in cell if isinstance(member, Write))
             # A NESTED output sweep is a statement of this cell, not projection material: its own
             # recursion already reduced it to its stores, so it stays in the retained cell — at
             # its source position among the writes — while the projection term is formed from the
             # pure members alone.
-            stores = {id(member) for member in cell if isinstance(member, (Write, Carry, Loop)) or guarded_store(member) is not None}
+            stores = {id(member) for member in cell if isinstance(member, (Write, Loop)) or guarded_store(member) is not None}
             pure = Body(tuple(member for member in cell if id(member) not in stores))
             defined = {name for member in pure for name in member.defines()}
             retained = Body(tuple(member for member in cell if id(member) in stores))
@@ -624,50 +626,121 @@ def _slabs(step: tuple, known: frozenset[str]) -> tuple[tuple[Fold, ...], Body]:
     return slabs, Body(stmt for stmt in step if not isinstance(stmt, Load) or id(stmt) in gathers)
 
 
-def carrying_loops(body: Body, outer: tuple[Axis, ...] = ()) -> list[tuple[Loop, tuple[Axis, ...]]]:
-    """Every loop of ``body`` that carries a state, with the free loops outside it."""
+class State(NamedTuple):
+    """A recurrence a kernel runs, read from its storing kernel (``stored_in_place``): the store of its state, at the
+    step and the cell, and its seed, a subroutine over the cell that a read before the first step finds."""
+
+    store: Write
+    seed: Subroutine
+
+    @property
+    def name(self) -> str:
+        return self.store.output
+
+    @property
+    def step(self) -> str:
+        return self.store.index[0].name
+
+    @property
+    def cell(self) -> tuple[Var, ...]:
+        return self.store.index[1:]
+
+    @property
+    def value(self) -> str:
+        return self.store.values[0]
+
+
+def states_of(body: Body, seeds: dict[str, Subroutine]) -> dict[str, State]:
+    """The states of ``body``, which ``stored_in_place`` gave with their ``seeds``, by name."""
+    return {write.output: State(write, seeds[write.output]) for write in body.writes if write.output in seeds}
+
+
+def stored_form(body: Body) -> tuple[Body, dict[str, State]]:
+    """``body``'s storing kernel (``stored_in_place``) and its states, by name."""
+    plain, seeds = stored_in_place(body)
+    return plain, states_of(plain, seeds)
+
+
+def as_recurrences(body: Body, seeds: dict[str, Subroutine]) -> Body:
+    """``body``, a storing kernel of the states ``seeds`` names, with each a recurrence (``recurrence``)."""
+    for state, seed in seeds.items():
+        body = recurrence(body, state, seed)
+    return body
+
+
+def buffer_seed(buffer: str, axes: tuple[Axis, ...]) -> Subroutine:
+    """The seed a state over the cell ``axes`` reads from ``buffer``, at the cell."""
+    return Subroutine(f"{buffer}__seed", axes, Body((Load(("seed",), buffer, tuple(Var(axis.name) for axis in axes)),)), "seed")
+
+
+def carries(loop: Loop, states: dict[str, State]) -> tuple[State, ...]:
+    """The states ``loop`` is the steps of."""
+    return tuple(state for state in states.values() if state.step == loop.axis.name)
+
+
+def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
+    """The seed of ``state`` at the cell ``at``, bound to ``name``: a load of a buffer or a number, the two seeds a
+    kernel reads (the tensor an unrolled loop started from, or a constant)."""
+    seed = state.seed
+    if len(seed.body) != 1 or not isinstance(seed.body[0], (Load, Assign)) or seed.body[0].defines() != (seed.result,):
+        raise ValueError(f"the seed of {state.name!r} is neither a buffer nor a number")
+    (stmt,) = seed.body
+    params = dict(zip(seed.params, at, strict=True))
+    if isinstance(stmt, Load):
+        return Load(names=(name,), input=stmt.input, index=tuple(e.substitute(params) for e in stmt.index))
+    return Let(name=name, value=stmt.value)
+
+
+def seed_number(state: State) -> float | None:
+    """The number ``state`` starts from, where its seed is one."""
+    (stmt,) = state.seed.body
+    return float(stmt.value.value) if isinstance(stmt, Assign) and isinstance(stmt.value, Literal) else None
+
+
+def carrying_loops(body: Body, states: dict[str, State], outer: tuple[Axis, ...] = ()) -> list[tuple[Loop, tuple[Axis, ...]]]:
+    """Every loop of ``body`` that is the steps of one of ``states``, with the free loops outside it."""
     out = []
     for stmt in Body.coerce(body):
-        if isinstance(stmt, Loop) and stmt.carries:
+        if isinstance(stmt, Loop) and carries(stmt, states):
             out.append((stmt, outer))
         elif isinstance(stmt, Loop):
-            out.extend(carrying_loops(stmt.body, (*outer, stmt.axis)))
+            out.extend(carrying_loops(stmt.body, states, (*outer, stmt.axis)))
     return out
 
 
-def stored_states(loop: Loop, outer: tuple[Axis, ...]) -> dict[str, tuple[Carry, Write]]:
-    """The states ``loop`` carries whose next value the term stores itself, every step: a plain store of the
-    ``Carry``'s value (or an exact copy of it a normalization step named) at the step, the free coordinates
-    outside the loop and the cell, with ``0`` where a size-one dim pins the coordinate — the per-step store the
-    roll gives a rolled recurrence's state. Such a state needs no buffer of its own: that output holds every
-    step, so the lagged read is a read of it one step back (:func:`serial_form`)."""
+def stored_states(loop: Loop, outer: tuple[Axis, ...], states: dict[str, State]) -> dict[str, tuple[State, Write]]:
+    """The states ``loop`` is the steps of whose value the term stores itself, every step: a plain store of the
+    state's value (or an exact copy of it a normalization step named) at the step, the free coordinates outside the
+    loop and the cell, with ``0`` where a size-one dim pins the coordinate — the per-step store the roll gives a
+    rolled recurrence's state. Such a state needs no buffer of its own: that output holds every step, so the lagged
+    read is a read of it one step back (:func:`serial_form`)."""
     fixed = {loop.axis.name, *(axis.name for axis in outer)}
     stmts = tuple(loop.body.iter())
     # A size-one axis the lift bound back holds its one coordinate, as a ``0`` does.
     unit = {s.axis.name for s in stmts if isinstance(s, Loop) and s.axis.extent == 1}
-    carries = {s.value: s for s in stmts if isinstance(s, Carry) and s.name in loop.carries}
+    own = {state.value: state for state in carries(loop, states)}
     copies = {s.name: s.value.name for s in stmts if isinstance(s, Assign) and isinstance(s.value, Var) and s.dtype in (None, F32)}
-    out: dict[str, tuple[Carry, Write]] = {}
+    out: dict[str, tuple[State, Write]] = {}
     for stmt in stmts:
-        if not (isinstance(stmt, Write) and stmt.is_scalar and not stmt.atomic):
+        if not (isinstance(stmt, Write) and stmt.is_scalar and not stmt.atomic) or stmt.output in states:
             continue
         value = stmt.value
-        while value not in carries and value in copies:
+        while value not in own and value in copies:
             value = copies[value]
-        if value not in carries:
+        if value not in own:
             continue
-        carry = carries[value]
-        cells = set(carry.cells)
+        state = own[value]
+        cells = {cell.name for cell in state.cell}
         names = [expression.name for expression in stmt.index if isinstance(expression, Var) and expression.name not in unit]
         plain = all(isinstance(expression, Var) or expression == Literal(0, "int") for expression in stmt.index)
         if plain and len(set(names)) == len(names) and set(names) == fixed | cells:
-            out.setdefault(carry.name, (carry, stmt))
+            out.setdefault(state.name, (state, stmt))
     return out
 
 
-def _peel(body: Body) -> tuple[list, list, list[Statement]]:
-    """Peel the outer loop chain into placement axes: the parallel loops, and among them the loop that carries a
-    state, which is the kernel's time (returned apart too)."""
+def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statement]]:
+    """Peel the outer loop chain into placement axes: the parallel loops, and among them the loop over a state's
+    steps, which is the kernel's time (returned apart too)."""
     axes, time = [], []
     prefix: list[Statement] = []
     current = list(body)
@@ -676,49 +749,14 @@ def _peel(body: Body) -> tuple[list, list, list[Statement]]:
         while index < len(current) and isinstance(current[index], (Load, Assign, Init, Let, Select)):
             index += 1
         head, rest = current[:index], current[index:]
-        if len(rest) != 1 or not isinstance(rest[0], Loop) or (rest[0].is_reduce and not rest[0].carries):
+        stepped = len(rest) == 1 and isinstance(rest[0], Loop) and bool(carries(rest[0], states))
+        if len(rest) != 1 or not isinstance(rest[0], Loop) or (rest[0].is_reduce and not stepped):
             return axes, time, prefix + current
         prefix.extend(head)
         axes.append(rest[0].axis)
-        if rest[0].carries:
+        if stepped:
             time.append(rest[0].axis)
         current = list(rest[0].body)
-
-
-def _under(cell: list[Statement], outer: tuple[Axis, ...]) -> Body:
-    """``cell`` with every carried state indexed by the ``outer`` coordinates too, behind the step: a parallel
-    loop around the one that carries a state runs the recurrence once per trip, each from the seed, so the state has
-    a cell for each, and the steps may then stand outside it. A state whose cell names the trip's coordinate
-    already has that cell."""
-    body = Body(cell)
-    lead = tuple(Var(axis.name) for axis in outer if axis.extent != 1)
-    held = {carry.name: tuple(trip for trip in lead if trip not in carry.cell) for carry in body.carries}
-    if not any(held.values()):
-        return body
-
-    def indexed(stmt: Statement) -> Statement:
-        state = stmt.name if isinstance(stmt, Carry) else stmt.input if isinstance(stmt, Load) else None
-        if held.get(state):
-            return stmt.replace(index=(stmt.index[0], *held[state], *stmt.index[1:]))
-        return stmt
-
-    return body.map(indexed)
-
-
-def _axes_alone(body: Body) -> Body:
-    """``body`` with every carried state's cell its axes alone. A position where normalization dropped a size-one
-    axis is ``0`` in every index over the state, so the definition and the reads drop it: a step's reading of its
-    state, and the split built on that reading, count a cell's coordinates among its axes."""
-    unit = {carry.name: {1 + position for position, entry in enumerate(carry.cell) if not isinstance(entry, Var)} for carry in body.carries}
-    if not any(unit.values()):
-        return body
-
-    def stripped(stmt: Statement) -> Statement:
-        state = stmt.name if isinstance(stmt, Carry) else stmt.input if isinstance(stmt, Load) else None
-        dropped = unit.get(state)
-        return stmt.replace(index=tuple(entry for position, entry in enumerate(stmt.index) if position not in dropped)) if dropped else stmt
-
-    return body.map(stripped)
 
 
 def _raw_loops(body: Body) -> list[Loop]:
@@ -759,16 +797,19 @@ def lift_loop_op(op: LoopOp, *, body: Body | None = None) -> TileOp:
 
 
 def _lift_loop_op(op: LoopOp, body) -> TileOp:
-    free, serial, cell = _peel(op.body if body is None else Body.coerce(body))
+    plain, seeds = stored_in_place(op.body if body is None else Body.coerce(body))
+    states = states_of(plain, seeds)
+    free, serial, cell = _peel(plain, states)
     if len(serial) > 1:
-        raise ValueError(f"one loop carries a kernel's states, not {[axis.name for axis in serial]}")
-    if serial:
-        cell = _axes_alone(_under(cell, tuple(free[: free.index(serial[0])])))
+        raise ValueError(f"one loop is the steps of a kernel's states, not {[axis.name for axis in serial]}")
+    if states and (not serial or free.index(serial[0]) or any(state.step != serial[0].name for state in states.values())):
+        raise ValueError("a recurrence's steps are not the kernel's outermost loop")
     edges, stmts = lift_body(cell, tuple(free))
     split = extract_output_specs(stmts)
     if split is None:
         raise ValueError("Loop IR effects cannot be represented as output specifications")
     body, output_specs = split
+    output_specs = tuple(replace(spec, seed=seeds.get(spec.write.output)) for spec in output_specs)
     raw = _raw_loops(Body(body))
     if raw:
         axes = ", ".join(inner.axis.name for inner in raw)
@@ -828,7 +869,7 @@ def _says(path, axes):
     return lambda condition: all(part in path or (held is not None and held.implies(part)) for part in conjuncts(condition))
 
 
-def owned_cells(body, carry):
+def owned_cells(body, carry: State, states: dict[str, State]):
     """The leading cells every live state read addresses in its own independent batch.
 
     Coordinate selects can clamp a discarded branch to another batch. Each use contributes
@@ -853,9 +894,8 @@ def owned_cells(body, carry):
             for name in stmt.deps():
                 if name != stmt.name:
                     need(name, wanted)
-        elif isinstance(stmt, (Carry, Write)):
+        elif isinstance(stmt, Write):
             need(stmt.value, {frozenset()})
-    states = {stmt.name for stmt in body.carries}
     axes = {stmt.axis.name for stmt in body.iter() if isinstance(stmt, Loop)}
     reads = tuple(stmt for stmt in body.iter() if isinstance(stmt, Load) and stmt.input in states)
     owned = []
@@ -878,35 +918,36 @@ def owned_cells(body, carry):
 
 
 def carried_program(op):
-    """The one loop ``op`` carries a state across, as ``(loop, carry, owned cells)``, read off the Loop IR of the
-    first op of its rewrite chain that holds one — or ``None`` where the loop is none shared storage can hold: several
-    states, an atomic store, a per-step output off the state's own cells."""
+    """The one loop ``op`` runs a recurrence's steps in, as ``(loop, state, owned cells)``, read off the storing
+    kernel (``stored_in_place``) of the Loop IR of the first op of its rewrite chain that holds one — or ``None``
+    where the loop is none shared storage can hold: several states, an atomic store, a per-step output off the
+    state's own cells."""
     for source in op.source_chain():
         body = getattr(source, "loop_body", None)
-        if body is not None:
-            loops = [s for s in body.iter() if isinstance(s, Loop) and s.carries]
-            if loops:
-                if len(loops) != 1:
-                    return None
-                loop = loops[0]
-                carries = tuple(s for s in loop.body.iter() if isinstance(s, Carry))
-                if len(carries) != 1 or any(
-                    not isinstance(s, (Loop, Let, Load, Assign, Select, Accum, Carry, Write)) for s in loop.body.iter()
-                ):
-                    return None
-                carry = carries[0]
-                if any(s.atomic for s in loop.body.iter() if isinstance(s, Write)):
-                    return None
-                # A store keeps every step, at the step and the cell, or the cell alone: the state the loop ends with.
-                cells = tuple(e for e in carry.cell if isinstance(e, Var))
-                if any(
-                    tuple(e for e, n in zip(s.index, source.outputs[s.output].shape, strict=True) if n != 1)
-                    not in ((Var(loop.axis.name), *cells), cells)
-                    for s in loop.body.iter()
-                    if isinstance(s, Write)
-                ):
-                    return None
-                return loop, carry, owned_cells(loop.body, carry)
+        if body is None:
+            continue
+        body, states = stored_form(body)
+        loops = [s for s in body.iter() if isinstance(s, Loop) and carries(s, states)]
+        if not loops:
+            continue
+        if len(loops) != 1 or len(states) != 1:
+            return None
+        loop = loops[0]
+        if any(not isinstance(s, (Loop, Let, Load, Assign, Select, Accum, Write)) for s in loop.body.iter()):
+            return None
+        (state,) = states.values()
+        if any(s.atomic for s in loop.body.iter() if isinstance(s, Write)):
+            return None
+        # A store keeps every step, at the step and the cell, or the cell alone: the state the loop ends with.
+        cells = tuple(state.cell)
+        if any(
+            tuple(e for e, n in zip(s.index, source.outputs[s.output].shape, strict=True) if n != 1)
+            not in ((Var(loop.axis.name), *cells), cells)
+            for s in loop.body.iter()
+            if isinstance(s, Write) and s.output not in states
+        ):
+            return None
+        return loop, state, owned_cells(loop.body, state, states)
     return None
 
 
@@ -917,7 +958,7 @@ def shared_state(op, program) -> tuple[str, tuple[int, ...]] | None:
     loop, carry, batch = program
     written = {s.output for s in loop.body.iter() if isinstance(s, Write)}
     ports = [name for name in op.outputs if name not in written]
-    if not ports and carry.name in (stored := stored_states(loop, ())):
+    if not ports and carry.name in (stored := stored_states(loop, (), {carry.name: carry})):
         ports = [stored[carry.name][1].output]
     if len(ports) != 1:
         return None
@@ -947,23 +988,22 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
     # Spelled as the normal form spells it: the shared-memory storage finds the first step by this test.
     after_first = BinaryExpression("<", Literal(0, "int"), step)
     previous = TernaryExpression(after_first, step - Literal(1, "int"), Literal(0, "int"))
-    carries = {spec.write.name: spec.write for spec in tile.states}
-    stored = {name: write for loop, above in carrying_loops(tile.loop_body) for name, (_, write) in stored_states(loop, above).items()}
+    carries = {spec.write.output: State(spec.write, spec.seed) for spec in tile.states}
+    plain, states = stored_form(tile.loop_body)
+    stored = {
+        name: write for loop, above in carrying_loops(plain, states) for name, (_, write) in stored_states(loop, above, states).items()
+    }
 
     def read(load: Load) -> tuple[Load, Statement, Select]:
         carry, at = carries[load.input], load.index[1:]
         if load.input in stored:
             write = stored[load.input]
-            cells = {cell.name: here for cell, here in zip(carry.cell, at, strict=True) if isinstance(cell, Var)}
+            cells = {cell.name: here for cell, here in zip(carry.cell, at, strict=True)}
             buffer, index = write.output, tuple(expression.substitute({time.name: previous, **cells}) for expression in write.index)
         else:
             buffer, index = f"{prefix}__{load.input}", (previous, *at)
         held, seed = f"{load.name}__prev", f"{load.name}__seed"
-        # The seed is a buffer of the state's shape (the tensor an unrolled loop started from) or a constant.
-        if isinstance(carry.seed, str):
-            seeded: Statement = Load(names=(seed,), input=carry.seed, index=seed_index(at, tile.inputs[carry.seed].shape))
-        else:
-            seeded = Let(name=seed, value=Literal(float(carry.seed)))
+        seeded = seed_read(carry, at, seed)
         chosen = Select(name=load.name, branches=(SelectBranch(held, after_first), SelectBranch(seed, Literal(True, "bool"))))
         return Load(names=(held,), input=buffer, index=index), seeded, chosen
 
@@ -988,13 +1028,11 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
         return done[id(node)]
 
     def store(spec):
-        carry = spec.write
-        if not isinstance(carry, Carry):
+        if spec.seed is None:
             return (spec,)
-        if carry.name in stored:
+        if spec.write.output in stored:
             return ()
-        write = Write(output=f"{prefix}__{carry.name}", index=carry.index, values=(carry.value,))
-        return (replace(spec, write=write),)
+        return (replace(spec, write=spec.write.replace(output=f"{prefix}__{spec.write.output}"), seed=None),)
 
     specs = tuple(kept for spec in tile.output_specs for kept in store(spec))
     return replace(tile, op=ported(tile.op), output_specs=specs, source=tile)
@@ -1009,7 +1047,11 @@ def scheduled_form(tile: TileOp, prefix: str) -> TileOp:
 
 
 __all__ = [
+    "State",
+    "as_recurrences",
+    "buffer_seed",
     "carried_program",
+    "carries",
     "carrying_loops",
     "conjuncts",
     "fold_from_loop",
@@ -1018,6 +1060,10 @@ __all__ = [
     "owned_cells",
     "scheduled_form",
     "seed_index",
+    "seed_number",
+    "seed_read",
     "serial_form",
+    "states_of",
+    "stored_form",
     "stored_states",
 ]

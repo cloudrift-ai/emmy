@@ -18,7 +18,8 @@ A roll is a splice with more asked of its nodes, in three parts kept apart:
   recurrence rolled wrongly is a wrong answer. So is a chain whose steps read their state only at the cell they
   write and whose states nothing but the next step reads: fused whole it re-derives no state, so it is
   straight-line code, and rolling it would only store every state.
-- :func:`_fragment` writes the kernel: the step under a loop that carries the state (``Carry``) from the seed and
+- :func:`_fragment` writes the kernel: the step as a recurrence (a subroutine with a seed that reads itself one step
+  back) called over the steps, and
   stores what each step defined (the last state alone, where nothing but the next step reads a state), and one
   slice of those stores per replaced buffer.
 
@@ -38,7 +39,9 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp, UnfusableStmt
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Carry, Load, Loop, Statement, Write, prove_steps
+from emmy.compiler.ir.loop.analysis import BodyAnalysis
+from emmy.compiler.ir.loop.assembly import NotSupported, definitions, recurrence
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Load, Loop, Statement, Subroutine, Write, prove_steps
 from emmy.compiler.pipeline import Match, RuleSkipped
 from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, live_outputs_of, seeds_of
 
@@ -227,31 +230,54 @@ def prove(*programs: Body):
 
 
 def _rolled(step: Body, steps: int, seed: float | str, every: bool) -> Body:
-    """The step under a loop that carries its state: the state read becomes a load of the state one step
-    back, its store the state's definition, and every kept buffer gains the step as its leading axis. A state
-    read at its last step alone (``every`` false) gains none: each step stores over the last one's,
-    so the buffer holds the state the loop ended with. Nor does the seed of a state the step itself carries: the
-    step stores it and starts that state from it, every step over the last one's."""
+    """The step under a loop over the steps, as a recurrence (``recurrence``): the state read is its value one step
+    back, its store its value at the step, and every kept buffer gains the step as its leading axis. A state read
+    at its last step alone (``every`` false) gains none: each step stores over the last one's, so the buffer holds
+    the state the loop ended with. Nor does the seed of a recurrence the step itself holds: the step stores it and
+    starts that recurrence from it, every step over the last one's. The state's cell is the coordinates its store
+    names, a size-one dim's ``0`` none of them."""
     seeds = _seeds(step)
+    cells: list[int] = []
+    axes: list[Axis] = []
+
+    def cell(index: tuple) -> tuple:
+        return tuple(index[dim] for dim in cells)
 
     def roll(stmt: Statement) -> Statement | tuple[Statement, ...]:
         if isinstance(stmt, Load) and stmt.input == _STATE:
-            return stmt.replace(index=(Var("step") - Literal(1, "int"), *stmt.index))
+            return stmt.replace(index=(Var("step") - Literal(1, "int"), *cell(stmt.index)))
         if not isinstance(stmt, Write) or stmt.output in seeds:
             return stmt
         kept = stmt.replace(index=(Var("step"), *stmt.index))
         if stmt.output != f"{_STEP}0":
             return kept
-        if len(stmt.values) != 1 or not all(isinstance(e, Var) or e == Literal(0, "int") for e in stmt.index):
-            raise RuleSkipped("the state is not stored one value per cell")
-        return (Carry(name=_STATE, value=stmt.values[0], index=kept.index, seed=seed), kept if every else stmt)
+        state = Write(output=_STATE, index=(Var("step"), *cell(stmt.index)), values=stmt.values)
+        return (state, kept if every else stmt)
 
-    return Body((Loop(axis=Axis("step", steps), body=step.map(roll)),))
+    analysis = BodyAnalysis.from_body(step)
+    ((stored, scope),) = ((write, scope) for write, scope in analysis.writes if write.output == f"{_STEP}0")
+    if len(stored.values) != 1 or not all(isinstance(e, Var) or e == Literal(0, "int") for e in stored.index):
+        raise RuleSkipped("the state is not stored one value per cell")
+    by_name = {axis.name: axis for axis in scope.enclosing}
+    cells.extend(dim for dim, entry in enumerate(stored.index) if isinstance(entry, Var))
+    axes.extend(by_name[stored.index[dim].name] for dim in cells)
+    at = iter(Var(axis.name) for axis in axes)
+    if isinstance(seed, str):
+        index = tuple(next(at) if dim in cells else Literal(0, "int") for dim in range(len(stored.index)))
+        first: Statement = Load(names=("seed",), input=seed, index=index)
+    else:
+        first = Assign("seed", Literal(float(seed)))
+    start = Subroutine("seed", tuple(axes), Body((first,)), "seed")
+    try:
+        return recurrence(Body((Loop(axis=Axis("step", steps), body=step.map(roll)),)), _STATE, start)
+    except NotSupported as why:
+        raise RuleSkipped(str(why)) from None
 
 
 def _seeds(body: Body) -> set[str]:
-    """The buffers ``body`` stores that seed a state it carries."""
-    return {carry.seed for carry in body.carries if isinstance(carry.seed, str)} & {write.output for write in body.writes}
+    """The buffers ``body`` stores that seed a recurrence it holds."""
+    started = {name for target in definitions(body) if target.seed is not None for name in target.seed.buffers}
+    return started & {write.output for write in body.writes}
 
 
 def _slice(tensor: Tensor, source: str, step: int | None) -> LoopOp:
@@ -281,7 +307,7 @@ def roll(match: Match, partition: dict[str, frozenset[str]]) -> Graph | None:
     # A recurrence whose step holds another one waits for it: over states of another kind and still unrolled, or
     # rolled already, a kernel that carries a state. The step then splices with that state carried, where it would
     # have re-derived it, and every step of the outer recurrence holds the same kernel by the time they are compared.
-    carried = {node.id for node in graph.nodes.values() if isinstance(node.op, LoopOp) and node.op.body.carries}
+    carried = {node.id for node in graph.nodes.values() if isinstance(node.op, LoopOp) and any(target.seed is not None for target in definitions(node.op.body))}
     held = [(kind.of[reading.chain[0].id], frozenset().union(*reading.steps)) for reading in readings]
     outer = [
         any(step & carried or any(of != other and nodes <= step for other, nodes in held) for step in reading.steps)

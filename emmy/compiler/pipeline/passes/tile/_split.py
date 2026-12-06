@@ -53,7 +53,7 @@ from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Reduce, Work
 from emmy.compiler.ir.schedule.catalog import splitk_moves
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Carry, Let, Load, Loop, Select, SelectBranch, Write
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Write
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.ir.tile.ops import Sched, head, projection_regions, projection_root, projection_tail
 from emmy.compiler.ir.tile.split import merged, split_axis
@@ -61,7 +61,16 @@ from emmy.compiler.pipeline import Match
 from emmy.compiler.pipeline.fork import DeferredFork
 from emmy.compiler.pipeline.knob import axis_of, consume_kernel_row, kernel_pin
 from emmy.compiler.pipeline.passes.tile._compose_walk import composition, walk_of
-from emmy.compiler.pipeline.passes.tile._fromloop import carrying_loops, seed_index, stored_states
+from emmy.compiler.pipeline.passes.tile._fromloop import (
+    State,
+    as_recurrences,
+    buffer_seed,
+    carries,
+    carrying_loops,
+    seed_read,
+    stored_form,
+    stored_states,
+)
 from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_nest, reformed
 from emmy.compiler.pipeline.search.space import REDUCE, WORK
 
@@ -298,22 +307,24 @@ def _split_fork(match: Match | None, root: Node, key: str, cta: int, finalize: s
 # ---- a carried state: the split across the sequence ------------------------------------------- #
 
 
-def _carrying_body(body: Body) -> Body | None:
-    """The statements the carrying loop sits among, each size-one free loop outside it opened at its one
-    coordinate; ``None`` under a free loop that holds more than one, whose nest the realizer does not rebuild."""
-    while not any(isinstance(stmt, Loop) and stmt.carries for stmt in body):
+def _carrying_body(tile: TileOp) -> tuple[Body, dict[str, State]] | None:
+    """The statements of ``tile``'s storing kernel (``stored_form``) the loop over its steps sits among, each
+    size-one free loop outside it opened at its one coordinate, and its states; ``None`` under a free loop that holds
+    more than one, whose nest the realizer does not rebuild."""
+    body, states = stored_form(tile.loop_body)
+    while not any(isinstance(stmt, Loop) and carries(stmt, states) for stmt in body):
         loops = [stmt for stmt in body if isinstance(stmt, Loop)]
         if len(loops) != 1 or loops[0].axis.extent != 1:
             return None
         (outer,) = loops
         here = Sigma({outer.axis.name: Literal(0, "int")})
         body = Body((*(stmt for stmt in body if stmt is not outer), *(stmt.substitute(here) for stmt in outer.body)))
-    return body
+    return body, states
 
 
 def _step_maps(step: Body, state: str, mixed: int | None, column, stores) -> tuple[Body, Body] | None:
     """One step's affine map read off the step itself — ``(matrix, offset)`` bodies, the step with its carrier
-    reads resolved and its ``Carry`` handed to ``stores`` — or ``None`` when a read has a shape this does not take.
+    reads resolved and its store of the state handed to ``stores`` — or ``None`` when a read has a shape this does not take.
 
     The matrix is the step from the identity less the offset, and the offset the step from zero. A contraction
     over the previous state (a reduction whose axis is the read's mixed coordinate, its term linear in the read)
@@ -375,7 +386,7 @@ def _step_maps(step: Body, state: str, mixed: int | None, column, stores) -> tup
                     out += [Let(name=f"{stmt.name}_one", value=1.0), Let(name=f"{stmt.name}_zero", value=0.0)]
                     branches = (SelectBranch(f"{stmt.name}_one", hit), SelectBranch(f"{stmt.name}_zero", Literal(True, "bool")))
                     out.append(Select(name=stmt.name, branches=branches))
-            elif isinstance(stmt, Carry):
+            elif isinstance(stmt, Write) and stmt.output == state:
                 out += stores(stmt, identity)
             elif not isinstance(stmt, Write):
                 out.append(stmt)
@@ -385,18 +396,18 @@ def _step_maps(step: Body, state: str, mixed: int | None, column, stores) -> tup
     return None if matrix is None or offset is None else (Body(matrix).pruned(()), Body(offset).pruned(()))
 
 
-def _carry_stores(loop: Loop) -> str | None:
+def _carry_stores(loop: Loop, states: dict[str, State]) -> str | None:
     """What the parts of a split walk may store: ``"steps"`` when every store is indexed by the step, so each
     part writes cells of its own; ``"last"`` when the one store is the state itself, each step over the last
     one's, which only the final state reaches; ``None`` for a mix, which parts running side by side cannot write."""
     stmts = tuple(loop.body.iter())
-    writes = tuple(stmt for stmt in stmts if isinstance(stmt, Write))
+    writes = tuple(stmt for stmt in stmts if isinstance(stmt, Write) and stmt.output not in states)
     stepped = [any(loop.axis.name in expression.free_vars() for expression in write.index) for write in writes]
     if writes and all(stepped):
         return "steps"
     if len(writes) != 1 or not writes[0].is_scalar:
         return None
-    carried = {stmt.value for stmt in stmts if isinstance(stmt, Carry)}
+    carried = {state.value for state in carries(loop, states)}
     copies = {stmt.name: stmt.value.name for stmt in stmts if isinstance(stmt, Assign) and isinstance(stmt.value, Var)}
     value = writes[0].value
     while value not in carried and value in copies:
@@ -409,8 +420,8 @@ def _affine_state(tile: TileOp):
     states, or a step that is not affine in its state (:meth:`Fold.affine`)."""
     if len(tile.states) != 1:
         return None
-    carry = tile.states[0].write
-    view = tile.op.affine(carry.name, carry.cells, carry.value)
+    carry = State(tile.states[0].write, tile.states[0].seed)
+    view = tile.op.affine(carry.name, tuple(cell.name for cell in carry.cell), carry.value)
     return None if view is None else (carry, view)
 
 
@@ -427,16 +438,17 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
     found = _affine_state(tile)
     if found is None:
         return _walk_split_forks(match, root, tile)
-    if tile.split_taken or (body := _carrying_body(tile.loop_body)) is None:
+    if tile.split_taken or (carrying := _carrying_body(tile)) is None:
         return None
+    body, states = carrying
     carry, view = found
     (time,) = tile.place.serial
     if view.mixed is not None:
-        mixed, kept = (tile.axis_of(carry.cells[position]).extent for position in (view.mixed, view.kept))
+        mixed, kept = (tile.axis_of(carry.cell[position].name).extent for position in (view.mixed, view.kept))
         if not (mixed.is_static and kept.is_static) or kept.as_static() < mixed.as_static():
             return None
-    (loop,) = (stmt for stmt in body if isinstance(stmt, Loop) and stmt.carries)
-    if (stores := _carry_stores(loop)) is None:
+    (loop,) = (stmt for stmt in body if isinstance(stmt, Loop) and carries(stmt, states))
+    if (stores := _carry_stores(loop, states)) is None:
         return None
     written = {spec.write.output for spec in tile.output_specs if spec not in tile.states}
     # The split is the state's: bare where the step has no reduction of its own to split, else at the state's route.
@@ -500,8 +512,8 @@ def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[Def
     if tile.split_taken or (walk := _row_walk(tile)) is None:
         return None
     # The composition reads the seed where no step writes, at the index the walk stores at.
-    seed, buffers = walk.carry.seed, match.graph.buffer if match is not None else None
-    if buffers is not None and isinstance(seed, str) and buffers(seed).shape != buffers(walk.writes[0].output).shape:
+    buffers = match.graph.buffer if match is not None else None
+    if buffers is not None and any(buffers(seed).shape != buffers(walk.writes[0].output).shape for seed in walk.carry.seed.buffers):
         return None
     (time,) = tile.place.serial
     steps = time.extent.as_static()
@@ -560,12 +572,13 @@ def state_ports(tile: TileOp, prefix: str) -> tuple[Tensor, ...]:
     (``stored_states``) has that output for its buffer and no port."""
     if not tile.states:
         return ()
-    stored = {state for loop, above in carrying_loops(tile.loop_body) for state in stored_states(loop, above)}
+    plain, states = stored_form(tile.loop_body)
+    stored = {state for loop, above in carrying_loops(plain, states) for state in stored_states(loop, above, states)}
     (time,) = tile.place.serial
     return tuple(
-        Tensor(name=f"{prefix}__{carry.name}", shape=(time.extent, *(tile.axis_of(name).extent for name in carry.cells)), dtype=F32)
-        for carry in (spec.write for spec in tile.states)
-        if carry.name not in stored
+        Tensor(name=f"{prefix}__{write.output}", shape=(time.extent, *(tile.axis_of(cell.name).extent for cell in write.index[1:])), dtype=F32)
+        for write in (spec.write for spec in tile.states)
+        if write.output not in stored
     )
 
 
@@ -602,16 +615,16 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
     found = _affine_state(tile)
     assert found is not None, "the split offer fires on affine carried states only"
     carry, view = found
-    state, cells = carry.name, carry.cells
+    state, cells = carry.name, tuple(cell.name for cell in carry.cell)
     cell_axes = tuple(tile.axis_of(name) for name in cells)
     own = tuple(Var(name) for name in cells)
     (time,) = tile.place.serial
     steps = time.extent.as_static() // cta
     out = root.output
-    body = _carrying_body(tile.loop_body)
-    (position,) = (index for index, stmt in enumerate(body) if isinstance(stmt, Loop) and stmt.carries)
+    body, states = _carrying_body(tile)
+    (position,) = (index for index, stmt in enumerate(body) if isinstance(stmt, Loop) and carries(stmt, states))
     loop, before, after = body[position], tuple(body[:position]), tuple(body[position + 1 :])
-    stores = _carry_stores(loop)
+    stores = _carry_stores(loop, states)
     part, probe = Axis("_part", Dim(cta)), Axis("_probe", Dim(2))
     here = Var(part.name)
     sliced = replace(loop.axis, extent=Dim(steps), window=Window(parent=loop.axis.source_axis or loop.axis, partition=True))
@@ -626,14 +639,13 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
     offsets = [f"{out.name}__offset{level}" for level in range(pairs + 1)]
     starts = [f"{out.name}__start{level or ''}" for level in range(pairs + 1)]
 
-    def indexed(stmts: Body, lead: tuple[Axis, ...], seed: str) -> Body:
-        # The state under the lead coordinates too — a part, a probe — and seeded from ``seed``, its step the trip of
-        # the sliced loop.
+    def indexed(stmts: Body, lead: tuple[Axis, ...]) -> Body:
+        # The state under the lead coordinates too — a part, a probe — its step the trip of the sliced loop.
         prefix, trip = tuple(Var(axis.name) for axis in lead), Var(loop.axis.name)
 
         def rewrite(stmt):
-            if isinstance(stmt, Carry):
-                return stmt.replace(index=(trip, *prefix, *stmt.cell), seed=seed)
+            if isinstance(stmt, Write) and stmt.output == state:
+                return stmt.replace(index=(trip, *prefix, *stmt.index[1:]))
             if isinstance(stmt, Load) and stmt.input == state:
                 return stmt.replace(index=(trip - Literal(1, "int"), *prefix, *stmt.index[1:]))
             return stmt
@@ -644,15 +656,18 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
     def probed(stmt):
         if isinstance(stmt, Write):
             return None
-        if isinstance(stmt, Loop) and not stmt.is_reduce and not stmt.body.carries and not stmt.body.iter_of_type(Write):
+        if isinstance(stmt, Write) and stmt.output == state:
+            return (stmt, Write(output=probe_states, index=(Var(probe.name), here, Var(sliced.name), *own), values=stmt.values))
+        if isinstance(stmt, Write):
+            return None
+        if isinstance(stmt, Loop) and not stmt.is_reduce and not stmt.body.iter_of_type(Write):
             return None  # an output sweep with nothing left to store
-        if isinstance(stmt, Carry):
-            return (stmt, Write(output=probe_states, index=(Var(probe.name), here, Var(sliced.name), *own), values=(stmt.value,)))
         return stmt
 
     # What only a dropped store read goes with it: a second value the step stored beside its state.
-    walk = indexed(step, (probe, part), probe_seed).map(probed).pruned(())
+    walk = indexed(step, (probe, part)).map(probed).pruned(())
     probe_body = Body((*before, *_nest(walk, (sliced, probe, part)), *after))
+    probe_body = as_recurrences(probe_body, {state: buffer_seed(probe_seed, (probe, part, *cell_axes))})
     # The probe's seeds: zero, and the identity between the mixed and the kept cell — ones
     # everywhere for a step reading its own cell alone, whose map is diagonal.
     hit = BinaryExpression(">", Var(probe.name), Literal(0, "int"))
@@ -683,14 +698,14 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
     direct, linear = None, False
     if steps == 1:
 
-        def stored(carry: Carry, identity: bool) -> tuple:
+        def stored(carry: Write, identity: bool) -> tuple:
             if not identity:
-                return (Write(output=offsets[0], index=(here, *own), values=(carry.value,)),)
+                return (Write(output=offsets[0], index=(here, *own), values=carry.values),)
             if linear:
-                return (Write(output=maps[0], index=(here, *own), values=(carry.value,)),)
+                return (Write(output=maps[0], index=(here, *own), values=carry.values),)
             return (
                 Load(names=("_b",), input=offsets[0], index=(here, *own)),
-                Assign("_a", apply("subtract", carry.value, "_b")),
+                Assign("_a", apply("subtract", carry.values[0], "_b")),
                 Write(output=maps[0], index=(here, *own), values=("_a",)),
             )
 
@@ -801,15 +816,13 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
 
     # The prefix: the state carried across the maps of the top level, each one's start the state before it.
     # One map left applies to the seed, and nothing is carried.
-    carried, seed, single = f"{state}__across", carry.seed, counts[pairs] == 1
+    carried, single = f"{state}__across", counts[pairs] == 1
     where = Literal(0, "int") if single else here
 
     def prior(index: tuple, name: str) -> tuple:
         if not single:
             return (Load(names=(name,), input=carried, index=(here - Literal(1, "int"), *index)),)
-        if isinstance(seed, str):
-            return (Load(names=(name,), input=seed, index=seed_index(index, shapes[seed])),)
-        return (Let(name=name, value=seed),)
+        return (seed_read(carry, index, name),)
 
     product, value = applied(pairs, where, prior)
     if stores == "steps":
@@ -823,13 +836,15 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
                 *offset(pairs, where, own, "_b"),
                 *prior(own, "_from"),
                 Assign("_next", apply("add", value, "_b")),
-                *(() if single else (Carry(name=carried, value="_next", index=(here, *own), seed=seed),)),
+                *(() if single else (Write(output=carried, index=(here, *own), values=("_next",)),)),
                 kept,
             )
         ),
         (*(() if single else (Axis(part.name, Dim(counts[pairs])),)), *cell_axes),
     )
-    seeded = [seed] if isinstance(seed, str) else []
+    if not single:
+        prefix_body = as_recurrences(prefix_body, {carried: carry.seed})
+    seeded = list(carry.seed.buffers)
     read = [probe_states] if pairs == 0 and direct is None else [maps[pairs], *offsets[pairs : pairs + 1 - linear]]
     written = output_root(root, {spec.write.output for spec in tile.output_specs if spec not in tile.states})
 
@@ -884,12 +899,13 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
         def started(stmt):
             if isinstance(stmt, Load) and stmt.input == state:
                 return Load(names=(stmt.name,), input=starts[0], index=(here, *stmt.index[1:]))
-            return None if isinstance(stmt, Carry) else stmt
+            return None if isinstance(stmt, Write) and stmt.output == state else stmt
 
         once = Body(tuple(stmt.substitute(Sigma({loop.axis.name: here})) for stmt in loop.body))
         walk_tile = piece(Body((*before, *_nest(once.map(started), (part,)), *after)))
     else:
-        walk_tile = piece(Body((*before, *_nest(indexed(step, (part,), starts[0]), (sliced, part)), *after)))
+        walked = Body((*before, *_nest(indexed(step, (part,)), (sliced, part)), *after))
+        walk_tile = piece(as_recurrences(walked, {state: buffer_seed(starts[0], (part, *cell_axes))}))
     ports = owned(walk_tile)
     result = add_output_piece(frag, written, walk_tile, _piece_inputs(root, walk_tile, starts[0]), states=ports)
     result.outputs.extend(port.name for port in ports if port.name.endswith("__split"))

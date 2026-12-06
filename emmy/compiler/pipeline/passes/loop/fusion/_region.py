@@ -7,11 +7,12 @@ from dataclasses import replace
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp, splice_graph
+from emmy.compiler.ir.loop.assembly import definitions
 
 
 def carries_state(op: LoopOp) -> bool:
-    """Whether ``op`` holds a carried state — a recurrence rolled into one kernel."""
-    return bool(op.body.carries)
+    """Whether ``op`` holds a recurrence — rolled into one kernel."""
+    return any(target.seed is not None for target in definitions(op.body))
 
 
 def writes_in_place(node: Node) -> bool:
@@ -21,15 +22,17 @@ def writes_in_place(node: Node) -> bool:
 
 
 def seeds_of(graph: Graph, region: set[str]) -> set[str]:
-    """The buffers of ``region`` that seed a carried state of it. A ``Carry`` names its seed and no statement reads
-    it, so the splice has no reader to inline it into: the merged kernel stores the seed and starts the state
-    from it."""
+    """The buffers of ``region`` that seed a recurrence of it. A recurrence's seed reads them and no statement of
+    the body does, so the splice has no reader to inline them into: the merged kernel stores the seed and starts
+    the recurrence from it."""
     return {
-        carry.seed
+        name
         for nid in region
         if isinstance(graph.nodes[nid].op, LoopOp)
-        for carry in graph.nodes[nid].op.body.carries
-        if isinstance(carry.seed, str) and (producer := graph.producer(carry.seed)) is not None and producer.id in region
+        for target in definitions(graph.nodes[nid].op.body)
+        if target.seed is not None
+        for name in target.seed.buffers
+        if (producer := graph.producer(name)) is not None and producer.id in region
     }
 
 

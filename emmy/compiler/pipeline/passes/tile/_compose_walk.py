@@ -31,7 +31,8 @@ from dataclasses import dataclass
 
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, Var
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Carry, Load, Loop, Select, SelectBranch, Statement, Write, parse_body
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Load, Loop, Select, SelectBranch, Statement, Write, parse_body
+from emmy.compiler.pipeline.passes.tile._fromloop import State, carries, seed_number, seed_read, stored_form
 
 # --- reading a walk ---------------------------------------------------------------------------------------------
 
@@ -69,7 +70,7 @@ def _defines(stmt: Statement) -> tuple[str, ...]:
 def _reads(stmt: Statement) -> tuple[str, ...]:
     if isinstance(stmt, Loop):
         return tuple(name for inner in stmt.body for name in _reads(inner))
-    return (*stmt.deps(), *(stmt.values if isinstance(stmt, Carry | Write) else ()))
+    return (*stmt.deps(), *(stmt.values if isinstance(stmt, Write) else ()))
 
 
 def _cone(scope, names) -> list[Statement]:
@@ -104,7 +105,7 @@ class Walk:
     loop: Loop
     nest: tuple[Loop, ...]
     scope: tuple[Statement, ...]
-    carry: Carry
+    carry: State
     row: str
     first: int
     conditions: tuple[Expression, ...]
@@ -138,11 +139,11 @@ def _sum(loop: Loop, state: str, step: str) -> Sum | None:
     return Sum(loop, read[0], rest[0], accum)
 
 
-def walks(loop: Statement) -> list[Walk]:
-    """The states ``loop`` carries whose step is an affine map on one row: the next value is a choice between the
-    row's new cells and the state as it stands, and a new cell is a sum of terms, one of them linear in the rows
-    above."""
-    if not isinstance(loop, Loop) or not loop.carries:
+def walks(loop: Statement, states: dict[str, State]) -> list[Walk]:
+    """The ``states`` ``loop`` is the steps of whose step is an affine map on one row: the next value is a choice
+    between the row's new cells and the state as it stands, and a new cell is a sum of terms, one of them linear in
+    the rows above."""
+    if not isinstance(loop, Loop) or not carries(loop, states):
         return []
     step, nest, body = loop.axis.name, [], list(loop.body)
     while len(body) == 1 and isinstance(body[0], Loop) and not body[0].is_reduce:
@@ -150,11 +151,11 @@ def walks(loop: Statement) -> list[Walk]:
         body = list(body[0].body)
     scope = tuple(body)
     by_name = {name: stmt for stmt in scope for name in _defines(stmt)}
-    states = set(loop.carries)
     found = []
-    for carry in scope:
-        if not isinstance(carry, Carry) or carry.index[0] != Var(step) or not all(isinstance(cell, Var) for cell in carry.cell):
+    for store in scope:
+        if not isinstance(store, Write) or store.output not in states or store.index[0] != Var(step):
             continue
+        carry = states[store.output]
         select = by_name.get(carry.value)
         if not isinstance(select, Select) or len(select.branches) != 2 or select.branches[1].select != Literal(True, "bool"):
             continue
@@ -268,8 +269,9 @@ def _one_value(walk: Walk, column: str) -> bool:
 
 def walk_of(body: Body) -> Walk | None:
     """The reading of a kernel ``body`` that is one loop walking a matrix a row a step, or ``None``."""
+    body, states = stored_form(body)
     stmts = list(body)
-    read = walks(stmts[0]) if len(stmts) == 1 else []
+    read = walks(stmts[0], states) if len(stmts) == 1 else []
     return read[0] if len(read) == 1 else None
 
 
@@ -279,7 +281,7 @@ def _reads_the_rows_above(walk: Walk, triangular: bool, column: str) -> bool:
     if walk.total.loop.range is None:
         return False
     start, end = walk.total.loop.range
-    whole = start == _int(0) or (triangular and walk.carry.seed == 0.0 and _past(start, column) == 1)
+    whole = start == _int(0) or (triangular and seed_number(walk.carry) == 0.0 and _past(start, column) == 1)
     return whole and _past(end, walk.step) == walk.first
 
 
@@ -302,7 +304,7 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
     axes = {Var(loop.axis.name) for loop in walk.nest}
     if not _reads_the_rows_above(walk, triangular, column) or not all(index in axes or isinstance(index, Literal) for index in write.index):
         raise ValueError("the step does not sum over every row above its own, or the kernel does not store its cells one for one")
-    seed, out = walk.carry.seed, write.output
+    seed, out = seed_number(walk.carry), write.output
     merge = _one_value(walk, column)
     # Row ``r`` is the step ``r - first``'s, and a row no step defines keeps the seed.
     moved = {step: Var(row) - _int(first)} if first else {step: Var(row)}
@@ -319,10 +321,10 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
         written = terms[0] if len(terms) == 1 else f"new{suffix}"
         if not (here or where):
             return [*started, *new, Write(output=name, index=write.index, values=(written,))]
-        if seeded and isinstance(seed, str):
-            kept: Statement = Load(names=(f"else{suffix}",), input=seed, index=write.index)
+        if seeded and seed is None:
+            kept: Statement = seed_read(walk.carry, walk.carry.cell, f"else{suffix}")
         else:
-            kept = Assign(name=f"else{suffix}", value=Literal(float(seed) if seeded else 0.0, "float"))
+            kept = Assign(name=f"else{suffix}", value=Literal(seed if seeded else 0.0, "float"))
         chosen = Select(
             name=f"value{suffix}",
             branches=(
