@@ -16,7 +16,7 @@ from functools import cached_property
 from graphlib import TopologicalSorter
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
+from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope
 from emmy.compiler.ir.loop.builder import BodyBuilder
 from emmy.compiler.ir.sigma import Sigma
@@ -166,12 +166,14 @@ def cut_subroutines(
     parameters index the workspace in, where that is not their own; a ``None`` there is a size-one dimension, indexed
     at 0. A subroutine with no parameter is stored in one cell.
 
-    A recurrence's workspace is its state: its body reads it one step back where it reads itself. A subroutine of
-    ``in_place`` has no piece: each call of it at plain coordinates (every argument a coordinate of its own) stays
-    where it stands and stores what it returns there, the loops around the call the piece's. Every other call reads
-    the workspace."""
+    A recurrence's piece is the kernel of its steps. A subroutine of ``in_place`` has no piece: each call of it
+    in its step (``in_step``) runs the step where it stands and stores what it returns there, the loops around the
+    call the piece's, and every other call reads the workspace. A recurrence of ``in_place`` is its storing kernel:
+    its workspace is its state, which its body reads one step back where it reads itself."""
     rewritten: dict[Subroutine, Subroutine] = {}
     orders = orders or {}
+    # A recurrence called at plain coordinates runs its steps there; one called only steps back, where it is read.
+    plain = {stmt.target for stmt in body.iter() if isinstance(stmt, Call) and in_step(stmt.args) == stmt.args}
 
     def ordered(target: Subroutine, at: tuple) -> tuple:
         return tuple(at[position] for position in orders.get(target, range(len(at))) if position is not None)
@@ -182,13 +184,20 @@ def cut_subroutines(
 
     def read(stmt: Statement, own: Subroutine | None = None):
         if isinstance(stmt, Recur):
-            return (Load((stmt.name,), cuts[own], stored_at(own, stmt.args)),) if own in cuts else stmt
+            return (Load((stmt.name,), cuts[own], stored_at(own, stmt.args)),) if own in in_place else stmt
         if not isinstance(stmt, Call):
             return stmt
         workspace = cuts.get(stmt.target)
-        if workspace is not None and stmt.target in in_place and _plain(stmt.args):
-            stored = Write(workspace, stored_at(stmt.target, stmt.args), (stmt.name,))
-            return (stmt.replace(target=over_workspaces(stmt.target)), stored)
+        at = in_step(stmt.args)
+        if workspace is not None and stmt.target in in_place and at == stmt.args:
+            return (stmt.replace(target=over_workspaces(stmt.target)), Write(workspace, stored_at(stmt.target, at), (stmt.name,)))
+        if workspace is not None and stmt.target in in_place - plain and at is not None:
+            value = f"{stmt.name}__step"
+            return (
+                Call(value, over_workspaces(stmt.target), at),
+                Write(workspace, stored_at(stmt.target, at), (value,)),
+                Load((stmt.name,), workspace, stored_at(stmt.target, stmt.args)),
+            )
         if workspace is not None:
             return (Load((stmt.name,), workspace, stored_at(stmt.target, stmt.args)),)
         return (stmt.replace(target=over_workspaces(stmt.target)),)
@@ -199,7 +208,7 @@ def cut_subroutines(
         found = rewritten.get(target)
         if found is None:
             body = target.body.map(lambda stmt: read(stmt, target))
-            seed = None if target in cuts else target.seed
+            seed = None if target in in_place else target.seed
             found = rewritten[target] = Subroutine(target.name, target.axes, body, target.result, seed)
         return found
 
@@ -217,25 +226,41 @@ def cut_subroutines(
     return {workspace: piece(target, workspace) for target, workspace in cuts.items() if target not in in_place}, rest
 
 
-def _plain(args: tuple) -> bool:
-    """Whether every argument of a call is a coordinate of its own."""
-    return all(isinstance(arg, Var) for arg in args) and len({arg.name for arg in args}) == len(args)
+def in_step(args: tuple) -> tuple | None:
+    """The coordinates a call of a recurrence at ``args`` runs its step at, where every argument is a coordinate of
+    its own, the step's maybe some steps back: the call reads what the step at those coordinates stores."""
+    step = args[0] if args else None
+    if isinstance(step, BinaryExpression) and step.op == "-" and isinstance(step.right, Literal):
+        step = step.left
+    at = (step, *args[1:]) if step is not None else ()
+    if all(isinstance(arg, Var) for arg in at) and len({arg.name for arg in at}) == len(at):
+        return at
+    return None
 
 
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     """``body`` with every recurrence it calls read from a state of its own, named as the recurrence: the
     recurrence's body runs where ``body`` calls it at plain coordinates and stores the state there, and every other
     call, and every read of the recurrence in its own body, reads the state, one step back from the step it is at.
-    A recurrence ``body`` calls at no plain coordinates — one inside the step of another — stores its state ahead of
-    the rest, over its steps and its cells. The state's seed (``Subroutine.seed``) is what a read finds before the
-    first step: the second value, by state."""
+    A recurrence ``body`` calls in no step of its own — one inside the step of another — runs its steps ahead of the
+    rest, over its cells. The state's seed (``Subroutine.seed``) is what a read finds before the first step: the
+    second value, by state."""
     cuts = {target: target.name for target in definitions(body) if target.seed is not None}
     if not cuts:
         return body, {}
-    called = frozenset(stmt.target for stmt in body.iter() if isinstance(stmt, Call) and _plain(stmt.args))
-    pieces, rest = cut_subroutines(body, cuts, in_place=called & cuts.keys())
-    stored = Body(tuple(stmt for part in (*pieces.values(), rest) for stmt in expand_calls(part)))
-    return normalize_body(stored), {name: target.seed for target, name in cuts.items()}
+    called = {stmt.target for stmt in body.iter() if isinstance(stmt, Call) and in_step(stmt.args) is not None}
+    ahead = []
+    for target in (target for target in cuts if target not in called):
+        stmts: tuple[Statement, ...] = (Call(target.result, target, tuple(Var(axis.name) for axis in target.axes)),)
+        for axis in reversed(target.axes):
+            stmts = (Loop(axis, stmts),)
+        ahead.extend(stmts)
+    _, rest = cut_subroutines(Body((*ahead, *body)), cuts, in_place=frozenset(cuts))
+    # Each nest is expanded alone: the splicer shares a demand between scopes of one body, not between nests.
+    parts = (*(Body((stmt,)) for stmt in rest[: len(ahead)]), Body(rest[len(ahead) :]))
+    return normalize_body(Body(tuple(stmt for part in parts for stmt in expand_calls(part)))), {
+        name: target.seed for target, name in cuts.items()
+    }
 
 
 def recurrence(body: Body, state: str, seed: Subroutine) -> Body:

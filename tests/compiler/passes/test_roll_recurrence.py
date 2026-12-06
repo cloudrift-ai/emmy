@@ -301,9 +301,9 @@ def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_match
 
 
 def test_the_lift_cuts_a_recurrence_out_of_the_step_of_another_and_matches_eager() -> None:
-    """A Tile kernel's term is one step, so it holds no loop that carries a state. The rows read nothing the chunks
-    carry: one kernel stores their seed for every chunk, one carries them with the chunk among the state's cells,
-    and the kernel that carries the chunks reads the state each chunk's rows end with."""
+    """A Tile kernel's term is one step, so it holds no recurrence it does not run step by step. The rows read
+    nothing the chunks carry: one kernel runs them with the chunk among the state's cells, and the kernel that
+    carries the chunks reads the state each chunk's rows end with."""
     graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=8, chunk=8))
     graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph)
 
@@ -311,7 +311,8 @@ def test_the_lift_cuts_a_recurrence_out_of_the_step_of_another_and_matches_eager
         node.op for node_id in graph.topological_order() if isinstance((node := graph.nodes[node_id]).op, TileOp) and node.op.carries
     )
     assert [axis.extent.as_static() for axis in (*rows.place.serial, *chunks.place.serial)] == [5, 4]
-    (seed,) = (carry.seed for carry in rows.loop_body.carries)
+    (state,) = rows.states
+    (seed,) = state.seed.buffers
     assert graph.buffer(seed).shape[0].as_static() == 4, "the seed of every chunk"
     assert not graph.buffer_users(seed) - {node_id for node_id, node in graph.nodes.items() if node.op is rows}
 
