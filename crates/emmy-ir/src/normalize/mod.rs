@@ -447,6 +447,37 @@ for a0 in 0..4:
         );
     }
 
+    /// A recurrence stays in a stored kernel: the identity of a body calling it does not move with the names of the
+    /// buffers it reads, even where the order its body's statements sort into would.
+    #[test]
+    fn a_recurrence_keeps_its_identity_under_any_spelling_of_its_buffers() {
+        let text = "sub z(q in 0..4, r in 0..4) -> c:
+  let f32 c = 0.0
+sub walk(t in 0..2, i in 0..4, j in 0..4) -> v seed z[]:
+  for k in 0..2:
+    x = load A[0, 2 * t + k, i]
+    y = load B[0, 2 * t + k, j]
+    m = x * y
+    acc <- add(acc, m) over k
+  old = recur(t - 1, i, j)
+  v = acc + old
+for a0 in 0..2:
+  for a1 in 0..4:
+    for a2 in 0..4:
+      v0 = call walk[A, B](a0, a1, a2)
+      out[a0, a1, a2] = v0";
+        let key = |a: &str, b: &str| {
+            let spelled = text
+                .replace("A[", &format!("{a}["))
+                .replace("B[", &format!("{b}["))
+                .replace("[A, B]", &format!("[{a}, {b}]"));
+            crate::identity::canonicalize_identity(&parse_body(&spelled).unwrap(), false, None)
+                .unwrap()
+                .key
+        };
+        assert_eq!(key("k", "v"), key("v", "k"));
+    }
+
     #[test]
     fn a_recurrence_reads_its_seed_where_no_earlier_step_defined_the_cell() {
         // Row `t + 2` is defined at step `t` from the rows above it: a read of that row a step back is the seed.
