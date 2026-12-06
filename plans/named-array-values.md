@@ -219,6 +219,17 @@ chain, and the `gdn1` root.
 The roller writes a subroutine that calls itself one step back. Remove the `Carry` statement and what only it needs.
 Verify: the six recorded register rows and the shared-memory solve keep their numbers.
 
+What landed: a recurrence is a `Subroutine` with a `seed` (a subroutine over the cells), and its body reads itself one
+step back with `recur(args)`, which names no target. A stored kernel keeps each recurrence and its calls, and every
+other call expanded. Every reader that needs the state as memory (the host runner, the lift, both storages, the cut,
+the split) reads the recurrence's storing kernel, which the cut's one writer, `cut_subroutines`, writes in place: a
+store into the state buffer at the step and the cell, and the seed beside it. `STAGE` stays at `map.<n>/scan`. The
+PTX compiler's carried registers went with `Carry`, with nothing in their place. Every carried kernel re-keys; the
+corpus holds none, and the goldens and candidate files need a restamp.
+
+Not done: two state components that couple in one step are two recurrences. If a coupled pair ever appears, group
+them over one step: one subroutine with several results, the open question below.
+
 ### Phase 3. Evidence (parked with phase 1)
 
 Record the new arm into the 5090 goldens, promote, refit the placement prior with three arms. What stays from it:

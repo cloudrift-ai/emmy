@@ -93,27 +93,25 @@ post-decomposition Python source file for known format names.
 the normal form's one sum, is one node) and an accumulation a name or a literal to sum (the lift names the literal),
 which is the granularity of the tile IR's nodes, so a body and its chain spelling lift to the same Fold tree and the
 cones, the edges between them and the seams `030_cut` offers do not depend on how a program was spelled
-(`test_total_lift.py` pins it). `010_lift` takes the loop that carries a Loop IR state as the kernel's serial axis
-(`Placement.serial`) and its body as the term, one step, with the `Carry` among the kernel's stores. The classic
-schedule's fork realizes that kernel over a state buffer (`serial_form`): the state a buffer the node owns and
-keeps every step of, a load of the state a load of that buffer one launch back (the seed at the first), and the
-`Carry` a store of its value at this step. The step's own algebra is untouched, so a contraction over the previous
-state is a contraction whose B slab is that buffer. A term is one step, so it holds no loop that carries a state: a
-recurrence inside the step of another is cut out ahead of the lift (`tile/lift/005_cut_inner_recurrence`), at the
-seam of its last state, as `030_cut` cuts any value of a step that reads no state. One kernel stores its seed for
-every outer step, one carries its state with the outer step among the cells and stores the state each outer step's
-loop ends with, and the outer kernel reads that back. The cut is taken, not offered: one launch that runs both
-loops has no row yet. An inner recurrence that reads the outer state has no such cut, and the lift refuses it.
-The runner
-launches one kernel's steps to completion before the next kernel's first, so two pieces that read the state could
-not interleave step by step: `030_cut` cuts out of such a kernel only a cone that reads no state, which a kernel
-ahead of the loop computes for every step (below). Where the state lives
-is the row's `STAGE` at the state's route (`map.1/scan`), a site of the same schedule. Register storage realizes the
-ordered axis
-inside a CTA when every state read stays within its warp's rows. Shared storage does when the complete state
-belongs to one CTA per independent batch and fits the card's shared-memory limit; kernel lowering realizes it,
-keeping the scheduled reduction order and requested snapshots while moving the ordered axis into the CTA. Global
-storage, one launch per step, is the third value.
+(`test_total_lift.py` pins it). `010_lift` reads a recurrence's storing kernel and takes the loop of its step as the
+kernel's serial axis (`Placement.serial`) and its body as the term, one step, with the store into the state among the
+kernel's stores. The classic schedule's fork realizes that kernel over a state buffer (`serial_form`): the state a
+buffer the node owns and keeps every step of, a load of the state a load of that buffer one launch back (the seed at the
+first), and the store into the state a store of its value at this step. The step's own algebra is untouched, so a
+contraction over the previous state is a contraction whose B slab is that buffer. A term is one step, so it holds no
+loop that carries a state: a recurrence inside the step of another is cut out ahead of the lift
+(`tile/lift/005_cut_inner_recurrence`), at the seam of its last state, as `030_cut` cuts any value of a step that reads
+no state. One kernel stores its seed for every outer step, one carries its state with the outer step among the cells and
+stores the state each outer step's loop ends with, and the outer kernel reads that back. The cut is taken, not offered:
+one launch that runs both loops has no row yet. An inner recurrence that reads the outer state has no such cut, and the
+lift refuses it. The runner launches one kernel's steps to completion before the next kernel's first, so two pieces that
+read the state could not interleave step by step: `030_cut` cuts out of such a kernel only a cone that reads no state,
+which a kernel ahead of the loop computes for every step (below). Where the state lives is the row's `STAGE` at the
+state's route (`map.1/scan`), a site of the same schedule. Register storage realizes the ordered axis inside a CTA when
+every state read stays within its warp's rows. Shared storage does when the complete state belongs to one CTA per
+independent batch and fits the card's shared-memory limit; kernel lowering realizes it, keeping the scheduled reduction
+order and requested snapshots while moving the ordered axis into the CTA. Global storage, one launch per step, is the
+third value.
 
 `020_twisted` first applies the general exp-family Fold rewrite described at the boundary below. The single `030_cut`
 pass runs to a fixpoint over three ordered domains: the placement of the kernel's subroutines, the layout of a
@@ -810,15 +808,14 @@ by the nodes their steps hold, and the first that is proved is written: a short 
 a long one, a softmax's own division ahead of a Sinkhorn's row step, would otherwise be taken first and leave the
 long one a step short.
 
-**The readings.** The copies of a step are nodes of one region, what fusion would splice into one kernel, so a region
-is where they are looked for. The states are a chain of its nodes that store one tensor type and have one body once
-the integers of its coordinates are left out (load anchors, mask bounds, static loop extents: `Body.identity_apart`),
-each depending on the last. A step is what lies between two of them, `ancestors(S_{j+1}) − ancestors(S_j)`; the first
-step is what the first state needs beyond what every step reads, and its state is the seed: the one buffer of the
-state's shape whose ancestry, taken out, leaves a first step shaped like every later one — the zeros the loop was
-seeded with, or the tensor it started from (a softmax before a Sinkhorn), which the carrier reads before its first
-step (`Carry.seed`). A reading may take every second state, where the states alternate two bodies (a row step, then
-a column step).
+**The readings.** The copies of a step are nodes of one region, what fusion would splice into one kernel, so a region is
+where they are looked for. The states are a chain of its nodes that store one tensor type and have one body once the
+integers of its coordinates are left out (load anchors, mask bounds, static loop extents: `Body.identity_apart`), each
+depending on the last. A step is what lies between two of them, `ancestors(S_{j+1}) − ancestors(S_j)`; the first step is
+what the first state needs beyond what every step reads, and its state is the seed: the one buffer of the state's shape
+whose ancestry, taken out, leaves a first step shaped like every later one — the zeros the loop was seeded with, or the
+tensor it started from (a softmax before a Sinkhorn), which the carrier reads before its first step (the recurrence's
+seed). A reading may take every second state, where the states alternate two bodies (a row step, then a column step).
 
 **The proof.** Each step is spliced into one body by the fusion rule's own splicer under step-independent buffer
 names, and the steps must be one step taken again and again (`prove`). The proof is the crate's (`numbering::prove`,
@@ -833,7 +830,8 @@ it writes, or a state is read by anything but the next step. A chain with neithe
 straight-line code that fusion inlines once, and rolling it would only store every state. This is a structural
 distinction, not a size or speed threshold.
 
-**The kernel.** One kernel replaces the chain. It carries the state (`Carry`, `ir/ARCHITECTURE.md`) and stores what
+**The kernel.** One kernel replaces the chain. Its state is a recurrence, a subroutine with a seed whose step reads
+itself one step back (`ir/ARCHITECTURE.md`), and it stores what
 each step kept — the state and any other buffer read outside that step — with the step as its leading axis. A
 reduction whose extent grows with the step runs at its widest in the rolled body and folds its identity past the
 step's own bound — the mask the tracer itself spells a partial reduction with. A state nothing reads but the next step
@@ -841,13 +839,13 @@ step's own bound — the mask the tracer itself spells a partial reduction with.
 the state's shape and no step axis, each step stores over the last one's, and the one reader reads the whole of it.
 Ordinary fusion then inlines one slice of those stores per replaced buffer into its reader.
 
-**A recurrence inside a step.** A step may hold a recurrence of its own: each chunk of a delta rule solves a
-triangular system row by row before it updates the state the chunks carry. The inner one rolls first, and a reading
-whose steps hold a kernel that carries a state, or an unrolled chain of another kind, waits for it. The outer steps
-are then spliced with that kernel inside them, and the one kernel written carries both states: the inner loop stands
-in the outer step, its state starts from its seed at every outer step, and a seed the step computes is a buffer the
-kernel stores ahead of the inner loop, once per outer step and with no step axis. The proof holds an integer that
-stays apart from one that moves even where one expression node spells both, and lays the sides of a commutative
+**A recurrence inside a step.** A step may hold a recurrence of its own: each chunk of a delta rule solves a triangular
+system row by row before it updates the state the chunks carry. The inner one rolls first, and a reading whose steps
+hold a kernel that carries a state, or an unrolled chain of another kind, waits for it. The outer steps are then spliced
+with that kernel inside them, and the one kernel written carries both states: the outer step calls the inner recurrence,
+its state starts from its seed at every call, and a seed the step computes is a subroutine over the inner cells, which
+the storing kernel stores ahead of the inner loop, once per outer step and with no step axis. The proof holds an integer
+that stays apart from one that moves even where one expression node spells both, and lays the sides of a commutative
 operation alike in every step before it pairs them.
 
 What the roll leaves unrolled, fusion splices whole, up to the splicer's construction bound. A kernel that carries a
