@@ -111,15 +111,43 @@ def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
     form has already peeled), so the row keeps every key and its measurement."""
     from dataclasses import replace
 
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.ir.loop.assembly import definitions
     from emmy.compiler.pipeline.search.golden.restamp import restamp
 
+    def carries(kernel) -> bool:
+        ops = [node.op for node in Graph.from_wire(kernel.loop_ir).nodes.values() if isinstance(node.op, LoopOp)]
+        return any(target.seed is not None for op in ops for target in definitions(op.body))
+
     document = GoldenFile.load(Path(__file__).resolve().parents[4] / "emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json")
-    kernel = next(k for k in document.kernels if k.name == "k_74ddd76a8cb7")  # a kernel that carries a state
-    rows = [row for row in document.rows if row.kernel == kernel.ref and any("@" in key for key in row.knobs)]
-    assert rows and all(any(key.startswith("REDUCE@") for key in row.knobs) for row in rows)
+    keyed = {
+        kernel.ref: [row for row in document.rows if row.kernel == kernel.ref and any("@" in key for key in row.knobs)]
+        for kernel in document.kernels
+    }
+    kernel = next(kernel for kernel in document.kernels if keyed[kernel.ref] and carries(kernel))
+    rows = keyed[kernel.ref]
+    assert all(any(key.startswith("REDUCE@") for key in row.knobs) for row in rows)
     fresh, report = restamp(replace(document, kernels=[kernel], routing=[], rows=rows))
     assert not report.dropped_keys and not report.respelled_rows, report.lines()
     assert [row.knobs for row in fresh.rows] == [row.knobs for row in rows]
+
+
+def test_restamp_rewrites_a_piece_stored_in_the_text_before_recurrences(tmp_path) -> None:
+    """A piece measured on its own, no program of its file lowers it, stored in the text written before a carried state
+    was a recurrence (``S[t, cell] <- v seed X``): the text reader no longer takes it. A restamp lowers it afresh from
+    what that text meant, the re-keyed kernel keeps its row's schedule, and every kernel of the written file reads
+    back."""
+    from emmy.compiler.pipeline.search.golden.restamp import restamp
+
+    document = GoldenFile.load(Path(__file__).resolve().parents[2] / "fixtures/carry_text_piece_sm120.json")
+    (row,) = document.rows
+    fresh, report = restamp(document)
+    assert len(report.rekeyed) == 1 and not report.dropped_kernels and report.demoted == [row.name], report.lines()
+    assert [fresh_row.knobs for fresh_row in fresh.rows] == [row.knobs] and fresh.rows[0].measurements is None
+    written = GoldenFile.load(fresh.dump(tmp_path / "golden.json", repository=False))
+    assert all(kernel.exact_identity for kernel in written.kernels)
+    assert not restamp(written)[1].changed
 
 
 def test_restamp_keeps_of_one_keys_rows_the_one_an_import_keeps() -> None:

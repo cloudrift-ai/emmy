@@ -9,7 +9,7 @@ use emmy_ir::body::Body;
 use emmy_ir::dtype::DType;
 use emmy_ir::elementwise::ElementwiseOp;
 use emmy_ir::expr::{Expression, Num};
-use emmy_ir::field::{Float, Int2, NumOr, Shape3, SubroutineRef};
+use emmy_ir::field::{Float, Int2, Shape3, SubroutineRef};
 use emmy_ir::statement::{FragmentArg, SelectBranch, Statement};
 use emmy_ir::{Error, Name};
 use pyo3::exceptions::{
@@ -643,25 +643,6 @@ impl PyField for Int2 {
             )),
             _ => Err(PyValueError::new_err("two ints")),
         }
-    }
-}
-
-impl<T: PyField> PyField for NumOr<T> {
-    fn to_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        match self {
-            NumOr::Num(number) => num_to_py(py, *number),
-            NumOr::Value(value) => value.to_py(py),
-        }
-    }
-    fn from_py(value: &Bound<'_, PyAny>) -> PyResult<Extracted<Self>> {
-        if value.is_instance_of::<PyInt>() || value.is_instance_of::<PyFloat>() {
-            return Ok((
-                NumOr::Num(num_from_py(value)?),
-                Some(value.clone().unbind()),
-            ));
-        }
-        let (inner, held) = T::from_py(value)?;
-        Ok((NumOr::Value(inner), held))
     }
 }
 

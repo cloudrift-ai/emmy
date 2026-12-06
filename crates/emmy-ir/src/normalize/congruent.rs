@@ -1,4 +1,4 @@
-//! Congruent carried states made one: of each group `congruent_states` finds, the first member stays and every other
+//! Congruent accumulators made one: of each group `congruent_states` finds, the first member stays and every other
 //! member whose reads allow it goes, its readers reading the first.
 
 use std::collections::HashMap;
@@ -11,8 +11,7 @@ use crate::statement::Statement;
 
 /// `body` with every congruent state that can go gone: its update dropped and its reads reading the group's first
 /// member. Congruent states hold one value at every step, so a read is the first member's wherever its value is the
-/// same version. A carried state is read by loads, the step before wherever one sits, so every read can go. An
-/// accumulator read in its own scope reads the old value ahead of its update and the new one behind it, which the
+/// same version. An accumulator read in its own scope reads the old value ahead of its update and the new one behind it, which the
 /// first member's update may not match; such a member stays until placement, numbering the group alike, has merged
 /// those reads into the first member's, and its reads after the loop then read the first member's final value.
 pub fn merge_congruent_states(body: &Body, groups: &[Vec<Name>]) -> Body {
@@ -27,12 +26,11 @@ pub fn merge_congruent_states(body: &Body, groups: &[Vec<Name>]) -> Body {
     if alias.is_empty() {
         return body.clone();
     }
-    rebuilt(body, &alias)
+    without(body, &alias)
 }
 
 fn updates(stmt: &Statement, name: Name) -> bool {
     matches!(stmt, Statement::Accum(a) if a.name == name)
-        || matches!(stmt, Statement::Carry(c) if c.name == name)
 }
 
 /// Whether `stmt`, or a statement nested in it, reads `name`.
@@ -46,20 +44,10 @@ fn reads(stmt: &Arc<Statement>, name: Name) -> bool {
     found
 }
 
-/// Whether the congruent state `name` can go now: a carried state always; an accumulator is read nowhere in the
-/// scope that updates it but by its update.
+/// Whether the congruent accumulator `name` can go now: it is read nowhere in the scope that updates it but by its
+/// update.
 fn can_go(body: &Body, name: Name) -> bool {
-    if carried(body, name) {
-        return true;
-    }
     scope_of(body, name).is_some_and(|scope| !scope.stmts().iter().any(|stmt| reads(stmt, name)))
-}
-
-/// Whether `name` is a carried state of `body`.
-fn carried(body: &Body, name: Name) -> bool {
-    let mut found = false;
-    body.walk(&mut |here| found |= matches!(&**here.stmt(), Statement::Carry(c) if c.name == name));
-    found
 }
 
 /// The body whose own statements hold the update of the accumulator `name`.
@@ -73,17 +61,7 @@ fn scope_of(body: &Body, name: Name) -> Option<Body> {
         .find_map(|child| scope_of(&child, name))
 }
 
-/// `body` without the updates of the states `alias` names, every read of one reading what it maps to: a carried state
-/// is a buffer its loads name, an accumulator a value.
-fn rebuilt(body: &Body, alias: &HashMap<Name, Name>) -> Body {
-    let buffers: HashMap<Name, Name> = alias
-        .iter()
-        .filter(|(name, _)| carried(body, **name))
-        .map(|(name, first)| (*name, *first))
-        .collect();
-    without(body, alias).rename_buffers(&buffers)
-}
-
+/// `body` without the updates of the accumulators `alias` names, every read of one reading what it maps to.
 fn without(body: &Body, alias: &HashMap<Name, Name>) -> Body {
     let rename = |_: crate::statement::Roles, name: Name| alias.get(&name).copied();
     let empty = HashMap::new();
@@ -125,21 +103,18 @@ mod tests {
     use crate::normalize::testing::*;
     use crate::statement::Statement;
 
-    /// The accumulators and the carried states of the normal form of `given`, and its text.
-    fn states(given: &str) -> (usize, usize, String) {
+    /// The accumulators of the normal form of `given`, and its text.
+    fn states(given: &str) -> (usize, String) {
         let normal = normalize_uncached(&body(given)).unwrap();
-        let (mut accums, mut carries) = (0, 0);
-        normal.walk(&mut |here| match &**here.stmt() {
-            Statement::Accum(_) => accums += 1,
-            Statement::Carry(_) => carries += 1,
-            _ => {}
-        });
-        (accums, carries, text(&normal))
+        let mut accums = 0;
+        normal
+            .walk(&mut |here| accums += usize::from(matches!(&**here.stmt(), Statement::Accum(_))));
+        (accums, text(&normal))
     }
 
     #[test]
     fn two_seeded_reductions_of_one_value_are_one_read_where_the_first_is() {
-        let (accums, _, listing) = states(
+        let (accums, listing) = states(
             "
       for a in 0..4:
         for b in 0..4:
@@ -157,7 +132,7 @@ mod tests {
 
     #[test]
     fn twin_online_softmax_states_are_one_pair() {
-        let (accums, _, listing) = states(
+        let (accums, listing) = states(
             "
       for r in 0..4:
         for k in 0..16:
@@ -191,7 +166,7 @@ mod tests {
 
     #[test]
     fn twin_pivots_read_inside_the_loop_are_one() {
-        let (accums, _, listing) = states(
+        let (accums, listing) = states(
             "
       for r in 0..4:
         for k in 0..16:
@@ -210,39 +185,9 @@ mod tests {
         assert_eq!(accums, 1, "{listing}");
     }
 
-    const TWIN_CARRIES: &str = "
-    for t in 0..8:
-      for i in 0..4:
-        u = load U[t, i]
-        h1p = load h1[t - 1, i]
-        n1 = add(h1p, u)
-        h1[t, i] <- n1 seed 0
-        w = load U[t, i]
-        h2p = load h2[t - 1, i]
-        n2 = add(h2p, w)
-        h2[t, i] <- n2 seed SEED
-    for j in 0..4:
-      a = load h1[7, j]
-      Y[j] = a
-      b = load h2[7, j]
-      Z[j] = b
-        ";
-
-    #[test]
-    fn twin_carried_states_are_one() {
-        let (_, carries, listing) = states(&TWIN_CARRIES.replace("SEED", "0"));
-        assert_eq!(carries, 1, "{listing}");
-    }
-
-    #[test]
-    fn carried_states_with_two_seeds_stay_two() {
-        let (_, carries, listing) = states(&TWIN_CARRIES.replace("SEED", "1"));
-        assert_eq!(carries, 2, "{listing}");
-    }
-
     #[test]
     fn reductions_of_two_values_stay_two() {
-        let (accums, _, listing) = states(
+        let (accums, listing) = states(
             "
       for r in 0..4:
         for k in 0..16:
@@ -260,7 +205,7 @@ mod tests {
     /// An unseeded loop's accumulators start from whatever they held before it, which need not agree.
     #[test]
     fn unseeded_accumulators_stay_two() {
-        let (accums, _, listing) = states(
+        let (accums, listing) = states(
             "
       for k in 0..8 seed=false:
         x = load X[k]
@@ -277,7 +222,7 @@ mod tests {
     /// into, so it stays; what it computes is still the old value.
     #[test]
     fn a_member_read_after_the_first_update_stays() {
-        let (accums, _, listing) = states(
+        let (accums, listing) = states(
             "
       for r in 0..4:
         for k in 0..16:

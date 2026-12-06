@@ -8,7 +8,6 @@ use crate::Name;
 use crate::body::{Body, StmtRef};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, ExprType, Expression, affine_form};
-use crate::field::NumOr;
 use crate::normalize::{affine_node, affine_terms};
 use crate::statement::Statement;
 use crate::text::structural_text;
@@ -139,8 +138,6 @@ struct Context<'a> {
     loops: Vec<Name>,
     path: Vec<usize>,
     carried: HashSet<Name>,
-    /// The carried states of the whole body: a load of one reads the state, whatever name it goes under.
-    states: HashSet<Name>,
     binding: Vec<Name>,
     defined_by: HashMap<Name, usize>,
     depths_of: HashMap<Param, Vec<usize>>,
@@ -869,9 +866,7 @@ impl Context<'_> {
                         .iter()
                         .map(|e| self.abstract_(e, &mut params, &mut ops, &mut touched))
                         .collect();
-                    let buffer = if self.states.contains(&s.input) {
-                        self.resource(&s.input, Tag::State, &mut touched)
-                    } else if self.env.contains_key(&s.input) {
+                    let buffer = if self.env.contains_key(&s.input) {
                         self.operand(&s.input, &mut ops, &mut touched)
                     } else {
                         self.resource(&s.input, Tag::Buffer, &mut touched)
@@ -971,28 +966,6 @@ impl Context<'_> {
                     let value = self.compose(Tag::Store, payload, ops, &params, &[], false);
                     self.define(ordinal, &stmt, &[], value.clone());
                     self.out.stores.push(value);
-                }
-                Statement::Carry(s) => {
-                    let value_key = self.operand(&s.value, &mut ops, &mut touched);
-                    let index: Vec<Key> = s
-                        .index
-                        .iter()
-                        .map(|e| self.abstract_(e, &mut params, &mut ops, &mut touched))
-                        .collect();
-                    let seed = match &s.seed {
-                        NumOr::Value(name) => self.resource(name, Tag::Buffer, &mut touched),
-                        NumOr::Num(number) => Key::num(*number),
-                    };
-                    let state = self.resource(&s.name, Tag::State, &mut touched);
-                    let payload = Key::tuple([
-                        state,
-                        Key::Tuple(index),
-                        value_key,
-                        seed,
-                        Key::option(s.dtype.as_ref().map(|d| d.text())),
-                    ]);
-                    let value = self.compose(Tag::Carry, payload, ops, &params, &[], false);
-                    self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
                 }
                 _ if !stmt.nested().is_empty() => {
                     let header = match &*stmt {
@@ -1268,14 +1241,6 @@ pub(super) fn numbered(
         loops: Vec::new(),
         path: Vec::new(),
         carried: HashSet::new(),
-        states: body
-            .carries()
-            .iter()
-            .filter_map(|here| match &**here.stmt() {
-                Statement::Carry(c) => Some(c.name),
-                _ => None,
-            })
-            .collect(),
         binding: Vec::new(),
         defined_by: HashMap::new(),
         depths_of: HashMap::new(),

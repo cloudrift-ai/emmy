@@ -79,10 +79,6 @@ pub(crate) struct SequentialScope {
     inherited_axes: HashMap<Name, Name>,
     owned: HashSet<Name>,
     fixed: HashSet<Name>,
-    /// The carried states in scope, each to its sequential name. A state is a buffer of the body's own, so its
-    /// update and its loads name it as a buffer: they take the name through a rename of buffers, and a value
-    /// spelled like the state takes none.
-    states: HashMap<Name, Name>,
 }
 
 impl SequentialScope {
@@ -109,13 +105,11 @@ impl SequentialScope {
         let mut exported: Vec<Name> = Vec::new();
         for child in &children {
             let scalar = child.escaping_states();
-            for here in child.of_types(&[StatementType::Accum, StatementType::Carry]) {
-                match &**here.stmt() {
-                    Statement::Carry(c) if !self.states.contains_key(&c.name) => {
-                        self.states.insert(c.name, counters.fresh(&c.name, "acc"));
-                    }
-                    Statement::Accum(a) if scalar.contains(&a.name) => exported.push(a.name),
-                    _ => {}
+            for here in child.of_types(&[StatementType::Accum]) {
+                if let Statement::Accum(a) = &**here.stmt()
+                    && scalar.contains(&a.name)
+                {
+                    exported.push(a.name);
                 }
             }
         }
@@ -155,7 +149,7 @@ impl SequentialScope {
                 };
                 definition.or_else(|| names.get(&name).copied())
             });
-            return Statement::rename_buffers(&renamed, &self.states);
+            return renamed;
         }
         for name in &exported {
             self.allocate(counters, name, "acc");
@@ -183,7 +177,6 @@ impl SequentialScope {
                 inherited_axes: axes.clone(),
                 owned: HashSet::new(),
                 fixed: exported.iter().cloned().collect(),
-                states: self.states.clone(),
             };
             let members: Vec<Arc<Statement>> = child
                 .stmts()
@@ -219,22 +212,6 @@ fn renamed(body: &Body, kept: Option<HashSet<Name>>) -> Body {
     for name in body.definitions().keys() {
         reserved.remove(name);
     }
-    // A carried state is named among the buffers: it takes the name of none the body reads or writes.
-    let states: HashSet<Name> = body
-        .carries()
-        .iter()
-        .flat_map(|here| here.stmt().local_decls())
-        .collect();
-    if !states.is_empty() {
-        body.walk(&mut |here| {
-            let stmt = here.stmt();
-            let buffers = stmt
-                .external_reads()
-                .into_iter()
-                .chain(stmt.external_writes());
-            reserved.extend(buffers.filter(|name| !states.contains(name)));
-        });
-    }
     let mut counters = Counters {
         counts: HashMap::new(),
         reserved,
@@ -246,7 +223,6 @@ fn renamed(body: &Body, kept: Option<HashSet<Name>>) -> Body {
         inherited_axes: HashMap::new(),
         owned: HashSet::new(),
         fixed: HashSet::new(),
-        states: HashMap::new(),
     };
     body.rebuilt(
         body.stmts()
@@ -992,29 +968,6 @@ Q[] = y",
         assert!(normalize_body(&cyclic).is_err());
     }
 
-    /// A carried state orders nothing within its step: the update and the reads of the step before take the canonical
-    /// order whichever side of each other they were written on.
-    #[test]
-    fn a_carried_state_orders_nothing_within_its_step() {
-        let step = |lines: &str| {
-            text(
-                &normalize_body(&body(&format!(
-                    "for c in 0..3:\n  for i in 0..4:\n    u = load U[c, i]\n{lines}\nfor r in 0..4:\n  last = load S[2, r]\n  out[r] = last"
-                )))
-                .unwrap(),
-            )
-        };
-        let read_first =
-            step("    own = load S[c - 1, i]\n    next = add(own, u)\n    S[c, i] <- next seed 0");
-        let update_first =
-            step("    S[c, i] <- next seed 0\n    own = load S[c - 1, i]\n    next = add(own, u)");
-        assert_eq!(read_first, update_first);
-        assert!(
-            read_first.contains("in0 = load acc0[a0 - 1, a1]\n"),
-            "{read_first}"
-        );
-    }
-
     /// An accumulator is read where it stands: a read ahead of its update takes the step before and stays ahead of
     /// the update, a read behind it the updated value — the online softmax's rescale reads the old maximum and the new
     /// one in one step, and its sum's update reads what reads the sum, which is no cycle.
@@ -1107,9 +1060,9 @@ Q[] = y",
         assert!(at("v1 = acc0 - v0") < at("if "), "{normal}");
     }
 
-    /// A carried state's cell loop under a condition is still the step's own update: the body has a reading.
+    /// A state's cell loop under a condition stores the step's own update: the body has a reading.
     #[test]
-    fn a_carried_states_cell_loop_under_a_condition_orders_nothing_within_its_step() {
+    fn a_states_cell_loop_under_a_condition_orders_nothing_within_its_step() {
         let normal = normalize_body(&body(
             "for c in 0..3:
   if c < 2:
@@ -1117,7 +1070,7 @@ Q[] = y",
       u = load U[c, i]
       own = load S[c - 1, i]
       next = add(own, u)
-      S[c, i] <- next seed 0
+      S[c, i] = next
 for r in 0..4:
   last = load S[2, r]
   out[r] = last",

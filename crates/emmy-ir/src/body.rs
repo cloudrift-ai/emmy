@@ -468,7 +468,7 @@ impl Body {
 
     // --- def-use readings -----------------------------------------------------------------------
 
-    /// Every accumulator and carried state this body defines, at any depth, each once, in structural order: the
+    /// Every accumulator this body defines, at any depth, each once, in structural order: the
     /// names a sibling must not reuse. A statement over the body binds fewer of them after it closes
     /// ([`Body::escaping_states`]); the readings that place, number and rename apart a scope read these.
     pub fn defined_states(&self) -> &[Name] {
@@ -477,7 +477,6 @@ impl Body {
             self.walk(&mut |here| {
                 let names = match &**here.stmt() {
                     Statement::Accum(a) => vec![a.name],
-                    Statement::Carry(c) => vec![c.name],
                     stmt => stmt.updates(),
                 };
                 for name in names {
@@ -510,8 +509,7 @@ impl Body {
 
     /// The accumulators a statement over this body still binds after it closes: this scope's own, and those of a
     /// nested loop that does not seed its own or of either branch of a conditional. A loop that seeds its
-    /// accumulators declares them beside itself, inside this body, so they end with it. Carried states are not
-    /// here: a carried state escapes every loop, and the renamer that reads this adds them itself.
+    /// accumulators declares them beside itself, inside this body, so they end with it.
     pub fn escaping_states(&self) -> HashSet<Name> {
         let mut out: HashSet<Name> = self
             .stmts()
@@ -768,10 +766,6 @@ impl Body {
         self.of_types(&[StatementType::Write])
     }
 
-    pub fn carries(&self) -> Vec<StmtRef> {
-        self.of_types(&[StatementType::Carry])
-    }
-
     pub fn accums(&self) -> Vec<StmtRef> {
         self.of_types(&[StatementType::Accum])
     }
@@ -962,7 +956,10 @@ pub struct Subroutine {
     pub axes: Axes,
     pub body: Body,
     pub result: Name,
-    /// The buffers the body reads, each once, in first appearance.
+    /// The value before the first step, where this is a recurrence: a subroutine over the parameters after the
+    /// step, the cell. The body reads the recurrence one step back through `Recur`.
+    pub seed: Option<Arc<Subroutine>>,
+    /// The buffers the body and the seed read, each once, in first appearance.
     pub buffers: Names,
     /// Whether this is the canonical form of its content: what a normal form calls.
     pub canonical: bool,
@@ -975,8 +972,14 @@ impl std::fmt::Debug for Subroutine {
 }
 
 impl Subroutine {
-    pub fn new(name: Name, axes: Axes, body: Body, result: Name) -> Result<Arc<Subroutine>> {
-        Subroutine::formed(name, axes, body, result, false)
+    pub fn new(
+        name: Name,
+        axes: Axes,
+        body: Body,
+        result: Name,
+        seed: Option<Arc<Subroutine>>,
+    ) -> Result<Arc<Subroutine>> {
+        Subroutine::formed(name, axes, body, result, seed, false)
     }
 
     /// A subroutine normalization formed: named by its content, its body in normal form.
@@ -985,8 +988,9 @@ impl Subroutine {
         axes: Axes,
         body: Body,
         result: Name,
+        seed: Option<Arc<Subroutine>>,
     ) -> Result<Arc<Subroutine>> {
-        Subroutine::formed(name, axes, body, result, true)
+        Subroutine::formed(name, axes, body, result, seed, true)
     }
 
     fn formed(
@@ -994,9 +998,10 @@ impl Subroutine {
         axes: Axes,
         body: Body,
         result: Name,
+        seed: Option<Arc<Subroutine>>,
         canonical: bool,
     ) -> Result<Arc<Subroutine>> {
-        if !body.carries().is_empty() || body.stmts().iter().any(|stmt| stmt.has_side_effects()) {
+        if body.stmts().iter().any(|stmt| stmt.has_side_effects()) {
             return Err(Error::Value("a fusion subroutine must be read-only".into()));
         }
         if !body.definitions().contains_key(&result) {
@@ -1004,10 +1009,35 @@ impl Subroutine {
                 "a fusion subroutine must define its result".into(),
             ));
         }
+        let stmts = body.iter_stmts();
+        for stmt in &stmts {
+            if let Statement::Recur(recur) = &**stmt {
+                if seed.is_none() {
+                    return Err(Error::Value("only a recurrence reads itself".into()));
+                }
+                if recur.args.len() != axes.len() {
+                    return Err(Error::Value(format!(
+                        "a recurrence of {} parameters is read at {}",
+                        axes.len(),
+                        recur.args.len()
+                    )));
+                }
+            }
+        }
+        if let Some(seed) = &seed {
+            let cell: Vec<_> = axes.iter().skip(1).map(|axis| &axis.extent).collect();
+            let seeded: Vec<_> = seed.axes.iter().map(|axis| &axis.extent).collect();
+            if axes.is_empty() || cell != seeded {
+                return Err(Error::Value(
+                    "a recurrence's seed is a subroutine over its cell: the parameters after the step".into(),
+                ));
+            }
+        }
         let buffers: Names = unique(
-            body.iter_stmts()
+            stmts
                 .iter()
-                .flat_map(|stmt| stmt.external_reads()),
+                .flat_map(|stmt| stmt.external_reads())
+                .chain(seed.iter().flat_map(|seed| seed.buffers.iter().copied())),
         )
         .into();
         Ok(Arc::new(Subroutine {
@@ -1015,9 +1045,15 @@ impl Subroutine {
             axes,
             body,
             result,
+            seed,
             buffers,
             canonical,
         }))
+    }
+
+    /// Whether this is a recurrence: a subroutine with a seed, which its body reads one step back.
+    pub fn is_recurrence(&self) -> bool {
+        self.seed.is_some()
     }
 
     pub fn params(&self) -> Vec<Name> {
@@ -1034,11 +1070,16 @@ impl Subroutine {
             .zip(buffers.iter().cloned())
             .collect();
         let body = self.body.rename_buffers(&mapping);
+        let seed = self
+            .seed
+            .as_ref()
+            .map(|seed| seed.with_buffers(seed.buffers.iter().map(|name| mapping[name]).collect()));
         Arc::new(Subroutine {
             name: self.name,
             axes: self.axes.clone(),
             body,
             result: self.result,
+            seed,
             buffers,
             canonical: false,
         })
@@ -1122,21 +1163,21 @@ mod tests {
         let given = body(
             "
       for i in 0..4:
-        state[] <- value seed 0
+        state[0] = value
         sum <- add(sum, value)
-      state[] <- value seed 0
+      state[0] = value
             ",
         );
         let child = inner(&given.stmts()[0]);
-        let (carry, accum) = (child.at(0), child.at(1));
-        assert_eq!(child.carries(), std::slice::from_ref(&carry));
+        let (write, accum) = (child.at(0), child.at(1));
+        assert_eq!(child.writes(), std::slice::from_ref(&write));
         assert_eq!(child.accums(), std::slice::from_ref(&accum));
         assert_eq!(
-            given.of_types(&[StatementType::Accum, StatementType::Carry]),
-            [carry, accum, given.at(1)]
+            given.of_types(&[StatementType::Accum, StatementType::Write]),
+            [write, accum, given.at(1)]
         );
-        assert_eq!(child.of_types(&[StatementType::Carry]), child.carries());
-        assert_eq!(strs(given.defined_states()), ["state", "sum"]);
+        assert_eq!(child.of_types(&[StatementType::Write]), child.writes());
+        assert_eq!(strs(given.defined_states()), ["sum"]);
     }
 
     #[test]
@@ -1388,9 +1429,6 @@ mod tests {
             "every NaN keys alike"
         );
         assert_eq!(nan.exact_hash(), again.exact_hash());
-        let seeded = parse_body("state[i] <- v seed -0.0").unwrap();
-        let other_seed = parse_body("state[i] <- v seed 0.0").unwrap();
-        assert_ne!(MemoKey(seeded), MemoKey(other_seed));
         let nan_literal = parse_body("let x = nan\nO[] = x").unwrap();
         let again = parse_body("let x = nan\nO[] = x").unwrap();
         assert_eq!(

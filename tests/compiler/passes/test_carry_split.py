@@ -18,14 +18,14 @@ import pytest
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Assign, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import carries_partition
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.tile._fromloop import State
 from emmy.compiler.pipeline.passes.tile._split import split_forks
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import requires_cuda
-from tests.compiler.ir.test_carried_state import N, _graph, _inputs, _reference, _step
+from tests.compiler.helpers import recurrent, requires_cuda
+from tests.compiler.ir.test_carried_state import N, _graph, _inputs, _reference, _step, _text
 
 STEPS = 8
 
@@ -45,8 +45,8 @@ def _run(graph, batch: int | None = None) -> dict[str, np.ndarray]:
 
 def _affine(tile: TileOp):
     """The affine reading of ``tile``'s step in the one state it carries."""
-    carry = tile.states[0].write
-    return tile.op.affine(carry.name, carry.cells, carry.value)
+    state = State(tile.states[0].write, tile.states[0].seed)
+    return tile.op.affine(state.name, state.cells, state.value)
 
 
 def _cut(graph, pins: dict) -> object:
@@ -95,9 +95,7 @@ def test_the_walk_is_offered_its_split_and_declines_it_by_default() -> None:
 
     assert [spelled_arm(forks, {"REDUCE@map.1/scan": v})[1] for v in offered] == [fork.knobs for fork in forks]
 
-    squared = _step("c, i, j", steps=STEPS).map(
-        lambda s: parse_body("kept = multiply(own, own)") if isinstance(s, Assign) and s.name == "kept" else s
-    )
+    squared = recurrent(_text("c, i, j", steps=STEPS).replace("multiply(own, decay)", "multiply(own, own)"), {"S": 0.0})
     graph = _graph(steps=STEPS)
     graph.nodes["out"].op = LoopOp(body=squared)
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
@@ -113,9 +111,9 @@ def test_a_coefficient_that_varies_with_the_kept_cell_offers_no_split() -> None:
     from emmy.compiler.ir.base import InputOp  # noqa: PLC0415
     from emmy.compiler.pipeline import Match  # noqa: PLC0415
 
-    per_column = _step("c, i, j", steps=STEPS).map(
-        lambda s: parse_body("dj = load D2[c, j]\nkept = multiply(own, dj)") if isinstance(s, Assign) and s.name == "kept" else s
-    )
+    text = _text("c, i, j", steps=STEPS)
+    indent = " " * (len(text.split("kept =")[0]) - len(text.split("kept =")[0].rstrip(" ")))
+    per_column = recurrent(text.replace("kept = multiply(own, decay)", f"dj = load D2[c, j]\n{indent}kept = multiply(own, dj)"), {"S": 0.0})
     graph = Graph()
     for name, shape in (("D", (STEPS,)), ("W", (N, N)), ("U", (STEPS, N, N)), ("D2", (STEPS, N))):
         graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)

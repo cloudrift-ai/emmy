@@ -376,14 +376,10 @@ impl Placer<'_> {
             .iter()
             .flat_map(|child| child.defined_states().to_vec())
             .collect();
-        // A block moves up only when nothing in it is an effect: a write, a carried update, or an ordered protocol
-        // (a barrier) that every thread must reach as often as it did.
+        // A block moves up only when nothing in it is an effect: a write, or an ordered protocol (a barrier) that
+        // every thread must reach as often as it did.
         let mut where_ = depth;
-        if !stmt.has_side_effects()
-            && !members
-                .iter()
-                .any(|m| matches!(**m, Statement::Carry(_)) || is_protocol(m))
-        {
+        if !stmt.has_side_effects() && !members.iter().any(|m| is_protocol(m)) {
             where_ = self.target(depth, &free_names(&built).into_iter().collect(), &marks);
         }
         self.settle(&exported, where_, &marks);

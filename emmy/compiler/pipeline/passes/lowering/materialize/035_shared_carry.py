@@ -38,7 +38,7 @@ from emmy.compiler.ir.stmt import (
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.types import value_dtypes
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, seed_index, shared_state
+from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, seed_index, seed_read, shared_state
 
 PATTERN = [Pattern("root", KernelOp)]
 _resolve = import_module("emmy.compiler.pipeline.passes.lowering.kernel.045_merge_select_loads")._resolve
@@ -74,7 +74,7 @@ def _resident(op, program, retained=frozenset()):
     if state is None:
         return None
     port, shape = state
-    written = {s.output for s in loop.body.iter() if isinstance(s, Write)}
+    written = {s.output for s in loop.body.iter() if isinstance(s, Write) and s.output != carry.name}
     tensor = op.outputs[port]
     kept = tuple(dim for dim, n in enumerate(tensor.shape) if n != 1)  # the dims a size-one coordinate pins to 0 hold no cell
     shared = "_carry"
@@ -85,7 +85,7 @@ def _resident(op, program, retained=frozenset()):
         return None
 
     # A store that does not read the step keeps the state the loop ends with: it is stored once, after the last step.
-    snapshots = tuple(s for s in loop.body.iter() if isinstance(s, Write))
+    snapshots = tuple(s for s in loop.body.iter() if isinstance(s, Write) and s.output != carry.name)
     final = tuple(s for s in snapshots if Var(loop.axis.name) not in s.index)
     if any(not _stores_state(op, loop, carry, s, tensor.dtype) for s in final):
         return None
@@ -93,8 +93,10 @@ def _resident(op, program, retained=frozenset()):
     def cells_of(index):
         return tuple(index[dim] for dim in kept[1 + len(batch) :])
 
-    untouched = _untouched(loop, carry, batch) if isinstance(carry.seed, str) else None
-    seed_dims = tuple(dim for dim, n in enumerate(op.inputs[carry.seed].shape) if n != 1) if untouched is not None else ()
+    start = seed_read(carry, carry.cell, "_carry_seed")
+    started = start.input if isinstance(start, Load) else None
+    untouched = _untouched(loop, carry, batch) if started is not None else None
+    seed_dims = tuple(dim for dim, n in enumerate(op.inputs[started].shape) if n != 1) if untouched is not None else ()
     named = [cell.name for cell in carry.cell if isinstance(cell, Var)]
 
     def seeded_cells(load):
@@ -120,7 +122,7 @@ def _resident(op, program, retained=frozenset()):
             if isinstance(stmt, Select) and len(stmt.branches) == 2 and stmt.branches[0].select == before:
                 held = defs.get(stmt.branches[0].value)
                 seed = defs.get(stmt.branches[1].value)
-                if held is not None and held.input == port and seed is not None and seed.input == carry.seed:
+                if held is not None and held.input == port and seed is not None and seed.input == started:
                     promoted = dtype_get(dtype_promote("add", [held.dtype.name, seed.dtype.name]))
                     if promoted == tensor.dtype:
                         if uses[seed.name] == 1:
@@ -128,7 +130,7 @@ def _resident(op, program, retained=frozenset()):
                         stmt = Assign(stmt.name, Var(held.name), dtype=promoted)
             if isinstance(stmt, Load) and stmt.input == port:
                 stmt = stmt.replace(input=shared, index=(parity, *cells_of(stmt.index)), dtype=tensor.dtype)
-            elif isinstance(stmt, Load) and stmt.input == carry.seed and (cells := seeded_cells(stmt)) is not None:
+            elif isinstance(stmt, Load) and stmt.input == started and (cells := seeded_cells(stmt)) is not None:
                 # The normal form reads the seed where no step has been. The state the block holds is the seed
                 # there, so the read is served from it: the row comes from shared memory, not global memory.
                 stmt = stmt.replace(input=shared, index=(parity, *cells), dtype=tensor.dtype)
@@ -165,10 +167,10 @@ def _resident(op, program, retained=frozenset()):
     step = Body((Loop(loop.axis, (*copying, *step, Sync())),))
     suffix = _cells(Var("_carry_cell"), shape)
     initial = (*(Var(name) for name in batch), *suffix)
-    if isinstance(carry.seed, str):
-        seed = Load(("_carry_seed",), carry.seed, seed_index(initial, op.inputs[carry.seed].shape), dtype=op.inputs[carry.seed].dtype)
+    if started is not None:
+        seed = Load(("_carry_seed",), started, seed_index(initial, op.inputs[started].shape), dtype=op.inputs[started].dtype)
     else:
-        seed = Let("_carry_seed", Literal(float(carry.seed)))
+        seed = start
     # A copy that follows the changed cells finds the unchanged ones in both buffers.
     seeded = tuple(Write(shared, (Literal(slot, "int"), *suffix), ("_carry_seed",), value_dtype=seed.dtype) for slot in range(1 + lagging))
     threads = Literal(tile.block_threads, "int")

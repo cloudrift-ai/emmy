@@ -15,12 +15,12 @@ from emmy.compiler.ir.kernel.ir import GMEM, FragmentApply, FragmentRepack, MmaS
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.schedule import Stage
 from emmy.compiler.ir.schedule.classic.schedule import classic_state_tile_keys
-from emmy.compiler.ir.stmt import Loop, Write, parse_body
+from emmy.compiler.ir.stmt import Loop, Write
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.lowering.kernel._resident import Unresident, resident_walk
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, requires_cuda, statements
+from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, statements
 
 _HEADS, _STEPS = 2, 3
 
@@ -37,7 +37,7 @@ _ATOMS = {
 
 def _graph(n: int = 32) -> Graph:
     """A delta rule over ``_STEPS`` tokens: ``S = clamp(g) * S + k (v - k S) / 16``, every step's state stored."""
-    body = parse_body(
+    body = recurrent(
         f"""
 for a0 in 0..{_STEPS}:
   for a1 in 0..{_HEADS}:
@@ -61,8 +61,9 @@ for a0 in 0..{_STEPS}:
         v9 = v1 * v8
         v10 = v7 + v9
         out[a0, a1, a2, a3] = v10
-        acc0[a0, a1, a2, a3] <- v10 seed s
-"""
+        acc0[a0, a1, a2, a3] = v10
+""",
+        {"acc0": "s"},
     )
     graph = Graph()
     shapes = {"g": (_HEADS, _STEPS), "k": (_HEADS, _STEPS, n), "s": (_HEADS, n, n), "v": (_HEADS, _STEPS, n)}
