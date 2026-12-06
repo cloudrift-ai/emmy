@@ -113,10 +113,19 @@ def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
 
     from emmy.compiler.pipeline.search.golden.restamp import restamp
 
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.ir.loop.assembly import definitions
+
+    def carries(kernel) -> bool:
+        ops = [node.op for node in Graph.from_wire(kernel.loop_ir).nodes.values() if isinstance(node.op, LoopOp)]
+        return any(target.seed is not None for op in ops for target in definitions(op.body))
+
     document = GoldenFile.load(Path(__file__).resolve().parents[4] / "emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json")
-    kernel = next(k for k in document.kernels if k.name == "k_74ddd76a8cb7")  # a kernel that carries a state
-    rows = [row for row in document.rows if row.kernel == kernel.ref and any("@" in key for key in row.knobs)]
-    assert rows and all(any(key.startswith("REDUCE@") for key in row.knobs) for row in rows)
+    keyed = {kernel.ref: [row for row in document.rows if row.kernel == kernel.ref and any("@" in key for key in row.knobs)] for kernel in document.kernels}
+    kernel = next(kernel for kernel in document.kernels if keyed[kernel.ref] and carries(kernel))
+    rows = keyed[kernel.ref]
+    assert all(any(key.startswith("REDUCE@") for key in row.knobs) for row in rows)
     fresh, report = restamp(replace(document, kernels=[kernel], routing=[], rows=rows))
     assert not report.dropped_keys and not report.respelled_rows, report.lines()
     assert [row.knobs for row in fresh.rows] == [row.knobs for row in rows]

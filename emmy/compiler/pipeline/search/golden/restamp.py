@@ -328,7 +328,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     for (index, bindings), kernels in groups.items():
         lifted = lift_targets(specialize_program(document.program(index), dict(bindings)), ctx)
         for kernel in kernels:
-            tile = lifted.get(wire_writes(kernel.loop_ir))
+            tile = lifted.get(_stored_writes(kernel))
             if tile is None:
                 fresh[kernel.ref] = None
                 report.dropped_kernels.append(f"{_label(kernel)}: no fresh kernel writes its outputs")
@@ -929,9 +929,22 @@ def _io(kernels: list[Kernel], inputs: frozenset[str], moved: frozenset[str] = f
 
 
 def _loaded(kernel: Kernel) -> frozenset[str]:
-    """The buffers a statement of ``kernel`` loads: a stored piece may declare an input its body no longer reads."""
+    """The buffers a statement of ``kernel`` loads: a stored piece may declare an input its body no longer reads. A
+    body the compiler no longer reads back loads what its kernel declares."""
     nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
-    return frozenset(name for node in nodes for name in LoopOp.from_wire(node["attrs"], "loop").body.buffers[0])
+    try:
+        return frozenset(name for node in nodes for name in LoopOp.from_wire(node["attrs"], "loop").body.buffers[0])
+    except ValueError:
+        return frozenset(kernel.loop_ir["inputs"])
+
+
+def _stored_writes(kernel: Kernel) -> frozenset[str]:
+    """The outputs ``kernel``'s stored body writes (:func:`wire_writes`); a body the compiler no longer reads back
+    writes what its kernel declares."""
+    try:
+        return wire_writes(kernel.loop_ir)
+    except ValueError:
+        return frozenset(kernel.loop_ir["outputs"])
 
 
 def _identity(kernel: Kernel) -> str | None:
