@@ -27,7 +27,16 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
-from emmy.compiler.ir.loop.assembly import Program, Splicer, UnfusableStmt, cut_subroutines, definitions, expand_calls
+from emmy.compiler.ir.loop.assembly import (
+    Program,
+    Splicer,
+    UnfusableStmt,
+    cut_subroutines,
+    definitions,
+    expand_calls,
+    recurrence,
+    stored_in_place,
+)
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Accum,
@@ -38,7 +47,6 @@ from emmy.compiler.ir.stmt import (
     Let,
     Load,
     Loop,
-    Recur,
     Select,
     Statement,
     Subroutine,
@@ -208,20 +216,28 @@ def outlined(tile: TileOp) -> Body:
     """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. It is computed from the
     kernel the lift took, which holds every operation, so one kernel offers the same seams however fusion built it."""
     body = tile.loop.body
-    return _outlined(body.exact_hash, body)
+    return _outlined(body.exact_hash, body)[0]
+
+
+def _recurrences(tile: TileOp) -> dict[str, Subroutine]:
+    """The seed of every recurrence ``tile``'s kernel runs, by the state :func:`outlined` stores it in."""
+    body = tile.loop.body
+    return _outlined(body.exact_hash, body)[1]
 
 
 @lru_cache(maxsize=256)
-def _outlined(exact: int, body: Body) -> Body:
+def _outlined(exact: int, body: Body) -> tuple[Body, dict[str, Subroutine]]:
     # ``exact`` keys the memo beside the body: two bodies that differ in a size hint alone are equal, and each
-    # keeps its own hint in the body outlined from it.
-    analysis = BodyAnalysis.from_body(body)
+    # keeps its own hint in the body outlined from it. A recurrence is outlined from its storing kernel: its state
+    # a buffer the step stores and reads one step back, so a value of the step is a subroutine like any other.
+    plain, seeds = stored_in_place(body)
+    analysis = BodyAnalysis.from_body(plain)
     roots = tuple(("kernel", write.output) for write, _ in analysis.writes)
     try:
         compact = Splicer(Program({"kernel": analysis}, {}, values=True), roots=roots).compact()
     except UnfusableStmt:
-        return body  # an ordered loop is stored as it runs: no value of it is a subroutine
-    return _stored_as_codes(_one_per_value(normalize_body(compact)))
+        return plain, seeds  # an ordered loop is stored as it runs: no value of it is a subroutine
+    return _stored_as_codes(_one_per_value(normalize_body(compact))), seeds
 
 
 def _stores(target: Subroutine, axes: tuple, args: tuple) -> Body:
@@ -527,11 +543,12 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     """Every seam of ``tile``'s kernel: the reductions of its body and the values it reads again, at any depth, and
     its output regions where it has several. A subroutine with no parameter that folds nothing is a scalar the kernel
     computes in passing, and one that only loads copies global memory: storing either removes no work. One that reads
-    a recurrence, or is one, runs inside the step, after the step before it, so its own kernel would run every step
-    ahead of the first. One the kernel only copies to its outputs is the kernel itself (:func:`_only_copied`)."""
+    a recurrence's state runs inside the step, after the step before it, so its own kernel would run every step ahead
+    of the first. One the kernel only copies to its outputs is the kernel itself (:func:`_only_copied`)."""
     if tile.loop is None:
         return ()
     body = outlined(tile)
+    states = set(_recurrences(tile))
     stored = _stored_whole(body)
     narrowed = _narrowed(body)
     offered = [
@@ -539,7 +556,7 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         for target in definitions(body)
         if target not in stored
         and (target.axes or _folds(target))
-        and not _recurs(target)
+        and not states & set(target.buffers)
         and not all(isinstance(stmt, Load) for stmt in target.body.iter())
         and not _only_copied(body, target, narrowed.get(target))
     ]
@@ -554,14 +571,6 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         for target in offered
     ]
     return (*found, *region_seams(tile))
-
-
-def _recurs(target: Subroutine) -> bool:
-    """Whether ``target`` is a recurrence or reads one, at any depth."""
-    return any(
-        called.seed is not None or any(isinstance(stmt, Recur) for stmt in called.body.iter())
-        for called in (target, *definitions(target.body))
-    )
 
 
 def _folds(target: Subroutine) -> bool:
@@ -586,9 +595,9 @@ def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
     outputs whose stores compute nothing in common with the other stores, each group a seam. ``store.<n>`` is the
     region of the kernel's ``n``-th output. A value two stores call keeps them in one region until a cut of the same
     decision stores it; then each reads the workspace and they part. A kernel that carries a state has no region."""
-    body = outlined(tile)
-    if any(target.seed is not None for target in definitions(body)):
+    if _recurrences(tile):
         return ()
+    body = outlined(tile)
     if cut:
         _, body = cut_subroutines(body, {target: f"_{at}" for at, target in enumerate(cut)})
     regions = _regions(body)
@@ -953,6 +962,10 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     units = tuple(sum(other.extent != 1 for other in held[:at]) for at, axis in enumerate(held) if axis.extent == 1)
     orders = workspace_orders(body, tuple(workspaces), units)
     pieces, rest = cut_subroutines(body, workspaces, orders)
+    if recurrences := _recurrences(tile):  # the rest stores each state: it runs the recurrence again
+        rest = normalize_body(expand_calls(rest))
+        for state, seed in recurrences.items():
+            rest = recurrence(rest, state, seed)
     known: dict[Subroutine, object] = {}
     narrowed = _narrowed(body)
     tensors = {
