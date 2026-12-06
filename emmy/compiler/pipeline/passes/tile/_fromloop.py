@@ -526,8 +526,6 @@ def scan_from_loop(loop: Loop, axes: tuple = (), levels: tuple = ()) -> tuple[Fo
     observed name. The rewritten stores ride the stream position after the node (the observed
     names are the fold's extra ``defines``), where boundary extraction claims them as ordinary
     ``OutputSpec``\\ s and reconstitution splices them back into the loop."""
-    if loop.carries:
-        raise ValueError(f"loop {loop.axis.name!r} carries a state under a reduction or beside another statement")
     loop = _stamp_axes(loop)
     scope = (*axes, loop.axis)
     edges, body = lift_body(loop.body, scope, levels)

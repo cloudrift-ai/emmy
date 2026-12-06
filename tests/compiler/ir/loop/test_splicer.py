@@ -16,8 +16,10 @@ from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Var, affine_node, affine_terms
 from emmy.compiler.ir.loop import Accum, Assign, Load, Loop, LoopOp, UnfusableStmt, Write, splice_graph, splice_loops
+from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.tensor import Tensor
+from tests.compiler.helpers import recurrent
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -909,18 +911,20 @@ def test_literal_producer_write_index():
 
 
 def test_a_seed_the_region_computes_is_stored_ahead_of_the_state_it_starts() -> None:
-    """A kernel that carries a state, the producer of its seed and a reader of the state it leaves: the merged body
-    stores the seed in loops of its own before the steps run, starts the state from that store, and the reader
-    reads the last step. No statement reads a seed, so the store is what orders the two."""
+    """A kernel that runs a recurrence, the producer of its seed and a reader of the state it leaves: the merged body
+    computes the seed where the recurrence reads it, and the reader reads the last step."""
     steps, n = 3, 4
     seed = _loop(
         f"for i in 0..{n}:\n  for j in 0..{n}:\n    for k in 0..{n}:\n      x = load X[i, k]\n      y = load X[j, k]\n"
         "      p = multiply(x, y)\n      dot <- add(dot, p)\n    seed[i, j] = dot"
     )
-    carrier = _loop(
-        f"for r in 0..{steps}:\n  for i in 0..{n}:\n    for j in 0..{n}:\n      for k in 0..{n}:\n        w = load W[r, i, k]\n"
-        "        other = load T[r - 1, k, j]\n        p = multiply(w, other)\n        mixed <- add(mixed, p)\n"
-        "      own = load T[r - 1, i, j]\n      next = add(own, mixed)\n      T[r, i, j] <- next seed seed\n      last[i, j] = next"
+    carrier = LoopOp(
+        body=recurrent(
+            f"for r in 0..{steps}:\n  for i in 0..{n}:\n    for j in 0..{n}:\n      for k in 0..{n}:\n        w = load W[r, i, k]\n"
+            "        other = load T[r - 1, k, j]\n        p = multiply(w, other)\n        mixed <- add(mixed, p)\n"
+            "      own = load T[r - 1, i, j]\n      next = add(own, mixed)\n      T[r, i, j] = next\n      last[i, j] = next",
+            {"T": "seed"},
+        )
     )
     reader = _loop(
         f"for i in 0..{n}:\n  for j in 0..{n}:\n    for k in 0..{n}:\n      t = load last[i, k]\n      u = load U[k, j]\n"
@@ -942,10 +946,7 @@ def test_a_seed_the_region_computes_is_stored_ahead_of_the_state_it_starts() -> 
 
     merged, external = splice_graph(graph)
 
-    (carry,) = merged.body.carries
-    store, carrying, _ = (stmt for stmt in merged.body if isinstance(stmt, Loop))
-    assert external == ["X", "W", "U"] and carry.seed == "seed" and carrying.carries
-    assert [write.output for write in LoopOp(body=(store,)).body.writes] == ["seed"]
+    assert external == ["X", "W", "U"] and len([target for target in definitions(merged.body) if target.seed is not None]) == 1
 
     from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 

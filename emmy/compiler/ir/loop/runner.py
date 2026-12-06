@@ -132,18 +132,26 @@ def _with_states(body: Body) -> tuple[Body, dict[str, tuple[int, ...]]]:
             return stmt.replace(index=shifted(stmt.index))
         return stmt
 
-    filled: list[Statement] = []
-    for name, seed in seeds.items():
-        at = tuple(Var(axis.name) for axis in seed.axes)
-        stmts: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(0, "int"), *at), (f"{name}__seed",)))
-        for axis in reversed(seed.axes):
-            stmts = (Loop(axis, stmts),)
-        filled.extend(stmts)
+    # The seed fills its slot ahead of the first statement that stores or reads the state.
+    stmts: list[Statement] = []
+    pending = dict(seeds)
+    for stmt in plain.map(own):
+        touched = {
+            found.input if isinstance(found, Load) else found.output for found in Body((stmt,)).iter() if isinstance(found, (Load, Write))
+        }
+        for name in [name for name in pending if name in touched]:
+            seed = pending.pop(name)
+            at = tuple(Var(axis.name) for axis in seed.axes)
+            fill: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(0, "int"), *at), (f"{name}__seed",)))
+            for axis in reversed(seed.axes):
+                fill = (Loop(axis, fill),)
+            stmts.extend(expand_calls(Body(fill)))
+        stmts.append(stmt)
     extents = {
         name: tuple(int(axis.extent.as_static()) + (1 if position == 0 else 0) for position, axis in enumerate(target.axes))
         for name, target in recurrences.items()
     }
-    return Body((*expand_calls(Body(tuple(filled))), *plain.map(own))), extents
+    return Body(tuple(stmts)), extents
 
 
 # ---------------------------------------------------------------------------

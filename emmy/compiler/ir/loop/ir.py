@@ -41,7 +41,7 @@ from frozendict import frozendict
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.body_op import BodyOp
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.expression import Literal, Var
+from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope  # noqa: F401 — public Loop IR aliases
 from emmy.compiler.ir.loop.assembly import definitions, expand_calls
 from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  # noqa: F401 — public Loop IR aliases
@@ -49,7 +49,6 @@ from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  #
     Assign,
     Body,
     Call,
-    Carry,
     Cond,
     Init,
     Let,
@@ -254,7 +253,6 @@ def _bind_symbolic_axes(loop: LoopOp, input_arrays: dict) -> dict[str, int]:
     body ``Load`` index. Each input array's actual shape is the source of
     truth; a symbolic axis seen at index position ``d`` of input ``buf``
     binds to ``input_arrays[buf].shape[d]``."""
-    from emmy.compiler.ir.expression import Var
 
     env: dict[str, int] = {}
     symbolic_axis_names = {ax.name for ax in loop.axes if not ax.extent.is_static}
@@ -331,7 +329,6 @@ def _validate(loop: LoopOp) -> None:
     # Walks the body and rejects an Accum that conflicts with an
     # earlier Accum sharing its name. ``target_ops`` is the running map.
     target_ops: dict[str, ElementwiseImpl] = {}
-    celled: dict[str, int] = {}  # carried states -> their rank
 
     def _walk(stmts: Body, defined: set[str]) -> set[str]:
         """Validate a body scope. Returns the set of ``Accum.name`` names
@@ -352,10 +349,6 @@ def _validate(loop: LoopOp) -> None:
         for stmt in stmts:
             if isinstance(stmt, Accum):
                 defined.add(stmt.name)
-            elif isinstance(stmt, Loop):
-                # A carried state is a buffer of the kernel's own, live across the loop that CARRIES it and after
-                # it — a step loads it before the nest that defines it.
-                celled.update({name: len(shape) for name, shape in stmt.carries.items()})
         exported_accs: set[str] = set()
         for stmt in stmts:
             if isinstance(stmt, Assign):
@@ -372,22 +365,7 @@ def _validate(loop: LoopOp) -> None:
                     raise ValueError(f"Load {stmt.name!r}: source {stmt.input!r} must be a non-empty string")
                 if stmt.name in defined:
                     raise ValueError(f"Load {stmt.name!r}: name already defined")
-                if stmt.input in celled and len(stmt.index) != 1 + celled[stmt.input]:
-                    raise ValueError(f"Load {stmt.name!r}: the state {stmt.input!r} is read at a step and {celled[stmt.input]} cell axes")
                 defined.add(stmt.name)
-            elif isinstance(stmt, Carry):
-                if stmt.value not in defined:
-                    raise ValueError(f"Carry {stmt.name!r}: value {stmt.value!r} not defined")
-                if stmt.name in exported_accs:
-                    raise ValueError(f"Carry {stmt.name!r}: one statement defines a carried state")
-                if stmt.name not in celled:
-                    raise ValueError(
-                        f"Carry {stmt.name!r}: no loop carries it at {tuple(str(e) for e in stmt.index)} — the first "
-                        "coordinate is the axis of the loop over the steps, around the statement"
-                    )
-                if any(not isinstance(entry, Var) and entry != Literal(0, "int") for entry in stmt.cell):
-                    raise ValueError(f"Carry {stmt.name!r}: a cell coordinate is a bare axis, or the 0 of a size-one axis")
-                exported_accs.add(stmt.name)
             elif isinstance(stmt, Accum):
                 for arg in sorted(stmt.value.free_vars()):
                     if arg not in defined and arg != stmt.name:
