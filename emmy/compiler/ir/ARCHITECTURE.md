@@ -209,8 +209,7 @@ kernel it produced went on to read.
   `lowering/cuda` (`008_flat_indices`, after which the body's optimization simplifies the index under the launch's
   ranges), a Loop IR body where the runner renders it. The code generators take such an index as it is given. The
   PTX compiler still flattens for the statements that keep one index per dimension: a paged access, a `Write`
-  under a Volta slab layout, the lane form of a `CpAsyncCopy`, the fragment statements and `TmaLoad`; the Loop
-  IR runner for a carried state.
+  under a Volta slab layout, the lane form of a `CpAsyncCopy`, the fragment statements and `TmaLoad`.
 
 Multi-output ABI order always comes from `Node.buffer_names()`: matcher population reorders a body-carrying op's
 input/output maps to the graph ports after body normalization, Loop execution returns outputs in that order,
@@ -289,7 +288,7 @@ and their buffers, expressions and free reads are its own, a name one of them de
 hidden. A term (`term`: a `RegStore`'s epilogue) keeps its statements' names private: a rename reaches only the
 coordinates its expressions read. An expression field that is also a `reads` field is read through: the names its
 expressions mention are names the statement reads (a `Load`'s index, a `Select`'s predicates, a `Cond`'s condition). A
-number where a name, a buffer or an expression is expected is plain data (a constant stride, a literal seed).
+number where an expression is expected is plain data (a constant stride).
 
 The shared statement types and the Kernel IR statement types are all declared, in one list. A statement type whose
 member the roles cannot give is a missing role, not a hand-written member; the shared statement types state three, which
@@ -461,26 +460,28 @@ stored `combine`). Commutativity
 is unused — split/reorder legality is a future cooperative-tier concern, recorded
 structurally when it returns.
 
-A recurrence's state is NOT a fold, and has a statement of its own. A fold's meaning is its op: ⊕ is a monoid, so
-its steps may run in any order, its seed is the op's identity, and the carrier is one scalar inside the loops over
-the cells. A carried state is the opposite on each count: its steps run in order, its step is any computation, its
-seed is named, and it has cells — a delta rule's step reads OTHER cells of its own state (`k @ S`), which needs the
-loop over the steps OUTSIDE the cells and the state kept across them. The state is a buffer of the kernel's own,
-neither an input nor an output, and the step is its first coordinate. `Carry` (`S[c, i, j] <- next`, with its
-`seed`) defines one cell at one step, and a `Load` reads the state as it reads any buffer. Inside the loop that
-carries it a load reads one step back (`v = load S[c - 1, k, j]`), at any cell: the seed on the first step, and what
-the last step that defined the cell left. After the loop a load reads the last step. No read of a step sees what that
-step defines, so the loads and the definition of one step are order-free. The state is carried by the loop its first
-coordinate names (`carried_cells`), which is therefore a reduce loop the free-axis order never sorts under the
-cells, and its shape is the loops over its cells. The Loop IR rendering keeps two slots of the cell shape and
-commits the second after each step; how many slots survive and where they are stored is a schedule's question, not
-the statement's. A loop that carries a state may stand inside the step of another: its state starts from its seed
-at every trip of the loop around it, and a seed that step computes is a buffer the kernel stores ahead of the inner
-loop; the Tile lift cuts such a loop out into a kernel of its own (`pipeline/passes/ARCHITECTURE.md`).
-The Tile lift takes the loop that carries a state as the kernel's serial axis: the term is one
-step, the `Carry` one of the kernel's stores, and a load of the state a slab (`ir/tile/ARCHITECTURE.md`).
-The classic schedule realizes the steps as launches in order over a state buffer, or, where the row's `STAGE` keeps
-the state in shared memory or registers, inside a CTA as a loop.
+A recurrence's state is NOT a fold: it is a subroutine with a seed. A fold's meaning is its op: ⊕ is a monoid, so its
+steps may run in any order, its seed is the op's identity, and the carrier is one scalar inside the loops over the
+cells. A carried state is the opposite on each count: its steps run in order, its step is any computation, its seed is
+named, and it has cells — a delta rule's step reads OTHER cells of its own state (`k @ S`), which needs the loop over
+the steps OUTSIDE the cells and the state kept across them. A recurrence spells that as a `Subroutine` whose first
+parameter is the step and the rest the cell, and whose body reads itself one step back with `Recur` (`v = recur(p0 - 1,
+k, p2)`), at any cell; its `seed` is a subroutine over the cells, the value before the first step (`sub S(...) -> v seed
+T[b]:`, the buffers the seed reads). A `Recur` names no target, so a subroutine never holds itself. The body around it
+reads the recurrence at a step with a `Call` like any subroutine. A stored kernel keeps each recurrence and its calls,
+and every other call expanded (`recurrence` in `loop/assembly` writes that form from a body that stores the state at its
+step and reads it one step back). Several states are one recurrence each, and a recurrence may be called from inside the
+step of another: its state starts from its seed at every call, and the Tile lift cuts it out into a kernel of its own
+(`pipeline/passes/ARCHITECTURE.md`).
+
+Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`): the one
+writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores the recurrence's value at its step
+and cell into a buffer the subroutine names, and a `Recur` becomes a load of that buffer one step back. The step is
+the buffer's first coordinate, its shape the loops over the cells. The seed comes back beside it, and the host
+runner, the lift and both storages read it from there. The Tile lift takes the loop of the step as the kernel's
+serial axis: the term is one step, the store into the state one of the kernel's stores, and a load of the state a
+slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes the steps as launches in order over a state buffer,
+or, where the row's `STAGE` keeps the state in shared memory or registers, inside a CTA as a loop.
 
 **A loop may walk a range.** A `Loop` states where its axis walks when that is not all of it: a start and an exclusive
 end (`axis::Range`), each over the coordinates around the loop and the symbolic dims, affine or a `min` / `max` of
@@ -655,7 +656,7 @@ names it recognizes the pair by canonical form (`Fold.fuse`), never by a stored 
 | `Load`                       | Body-form external read: `name = load(input)[index...]`. `input` matches the producing graph node's id.           |
 | `Assign`                     | The one scalar definition: `name = value`, `value` one operation over names and literals (`exp(x)`, `2 * x - y`: an affine region is one node), with an optional `dtype`. |
 | `Accum`                      | Reduce accumulator: `name = op(name, value)` inside a reduce `Loop`. Initialized to its op's identity. ``axes`` lists the reduction axis names — propagated through Sigma renames (including σ-splits via `Expression.free_vars()`); the escape-analysis helper derives cross-thread cooperativity from ``axes ∩ enclosing ThreadTile.axes``. |
-| `Carry`                      | One cell of a carried state at one step: `name[step, cell...] <- value`, holding `seed` before the first step. `name` is a buffer of the kernel's own, which a `Load` reads: one step back inside the loop that carries it, the last step after it. No op: a state folds nothing. |
+| `Recur`                      | A recurrence's read of itself at `args`: `name = recur(args)`, the step first. Before the first step it reads the recurrence's seed at the cell. It names no target: the subroutine whose body holds it. |
 | `Init`                       | Explicit `<dtype> name = identity;` seed at this scope (`name` + scalar `identity` + `dtype`). Used for a carried state's seed (one per component), emitted above the streaming `Loop`. Scope-bound (never hoisted); shadows a deeper same-named `Accum` init. |
 | `Let`                        | Pure binding of one `Expression` to a name: a scalar literal (the twisted carrier's injected `1`), a precomputed integer index, a `FlatIndex` offset. Scoped like an `Assign`; legal inside a stored `Lambda`. |
 | `Write`                      | Write an SSA value to output at `index`.                                                                          |
@@ -686,7 +687,7 @@ conversion rules live. `stamp_types` gives each `Load`, `Assign`, `Accum` and `W
 `explicit_conversions` then makes every operation take its operands at the dtype it computes at: natively at f16
 where the target has the operation there (`target.native_f16_ops`) and every operand is f16, over integers where
 every operand is one, else in f32 with the result converted once. A value read at another dtype gets a definition
-of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, a `Carry`, an
+of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, an
 `Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the
 buffer's element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number,
 it is converted once. A literal operand is spelled at its operation's dtype. A name the body only reads (an axis, a
@@ -786,20 +787,20 @@ normalization step calls, and `ir/` to no pipeline import.
 validation. A `KernelOp` takes `optimize_body`, the optimizing steps of the normal form without its canonical order
 and names: no identity reads a kernel body, and its listing keeps the order and the names its passes wrote.
 
-While it builds a region, fusion holds a compact body containing scalar `Call` statements. Each references one
-read-only `Subroutine` with explicit coordinate parameters and captured input buffers. A symbolic dim an index names
-is no coordinate, so the definition reads it free, as it reads a buffer. Fusion runs `prepare_body` on the compact
-body: ordering, placement and coordinate simplification operate on the calls, and on each shared definition once.
-Identical calls to the same definition share by argument structure without searching their bodies. Fusion then
-expands the calls with the demand reconstruction that built the region. Independent reductions with equal extents
-and reduction depths that walk the same range share axes (a reduce loop's range travels with it, read at the
-coordinates the reader binds); coordinate substitutions keep different arguments distinct. Terminal values also
-seed expansion, so a body without output writes expands too. The expanded body is the only form that leaves fusion,
-and a `LoopOp` formed from a body with calls expands them at construction: a stored kernel holds every operation and
-no call, so validation, executable identity, serialization and Tile IR lifting never meet one. A body with calls has
-a normal form of its own, each subroutine it calls canonical and named by its content (`s_<12 hex>`); it is the form
-a cut computes from a stored kernel and rewrites, never one a kernel stores. Placement then shares common producers
-across definitions, and operation clustering starts from that CSE form. Subroutine boundaries never limit fusion.
+While it builds a region, fusion holds a compact body containing scalar `Call` statements. Each references one read-only
+`Subroutine` with explicit coordinate parameters and captured input buffers. A symbolic dim an index names is no
+coordinate, so the definition reads it free, as it reads a buffer. Fusion runs `prepare_body` on the compact body:
+ordering, placement and coordinate simplification operate on the calls, and on each shared definition once. Identical
+calls to the same definition share by argument structure without searching their bodies. Fusion then expands the calls
+with the demand reconstruction that built the region. Independent reductions with equal extents and reduction depths
+that walk the same range share axes (a reduce loop's range travels with it, read at the coordinates the reader binds);
+coordinate substitutions keep different arguments distinct. Terminal values also seed expansion, so a body without
+output writes expands too. The expanded body is the only form that leaves fusion, and a `LoopOp` formed from a body with
+calls expands them at construction: a stored kernel holds every operation and no call but a recurrence's (a recurrence
+cannot be expanded: its steps are a loop). A body with calls has a normal form of its own, each subroutine it calls
+canonical and named by its content (`s_<12 hex>`); it is the form a cut computes from a stored kernel and rewrites, and
+the form a kernel with a recurrence stores. Placement then shares common producers across definitions, and operation
+clustering starts from that CSE form. Subroutine boundaries never limit fusion.
 
 - `topological_sort` — stable Kahn reorder so SSA defs precede their uses
   within each body (fixes splicer-produced use-before-def).
@@ -868,9 +869,8 @@ across definitions, and operation clustering starts from that CSE form. Subrouti
   share what their polyhedra both say. A comparison inside the value is true where the polyhedron implies it and
   false where it refutes it, however either is spelled. A pure value takes the simpler spelling at once. A load reads
   memory on every trip, so its index drops a guard (`p ? i : 0`, what a scatter's lowering writes so a read no branch
-  takes stays inside its buffer) only where the unguarded index is proved inside the buffer: that is known of a
-  carried state and of the buffer that seeds it, whose shape is the loops over the state's cells. A body states no
-  shape of another buffer, and a guard on one stays. A masked step and its unmasked twin are one body after this
+  takes stays inside its buffer) only where the unguarded index is proved inside the buffer. A body states no shape
+  of a buffer, and a guard on one stays. A masked step and its unmasked twin are one body after this
   step, so they have one schedule space.
 - `flatten_selects` — a select says each thing it tests once. A select that picks another select nothing else reads
   holds that select's branches, each under its own test; a branch that reads, where it holds, the cell the branch
@@ -878,9 +878,10 @@ across definitions, and operation clustering starts from that CSE form. Subrouti
   `s + 2` is a read of row `i`); two branches side by side that bind one value, the second under no test, are one.
   A scatter of a row into a matrix is lowered as a test on the row inside a test on the columns, each with its own
   copy of what stays: it becomes one select, the new cells under both tests, else the cell as it was.
-- `read_seeds` — a read of a carried state at a cell no earlier step defined is a read of the seed. A step that keeps
-  the state as it stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines
-  one row a step; a read at a row no earlier step reached is a load of the seed buffer, or the seed's number. A
+- the seed reading — a read of a recurrence at a cell no earlier step defined is a call of its seed. It runs on the
+  recurrence's storing kernel when the recurrence's subroutine is made canonical. A step that keeps the state as it
+  stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines one row a step;
+  a read at a row no earlier step reached is a call of the seed. A
   forward substitution reads its coefficients from the row it is about to define, so they are no part of its state
   and the step is affine in what is. Which copy of the value a kernel reads is where its bytes come from, and that is
   a lowering's to say: a kernel that keeps its state in shared memory serves such a read from the state it holds
@@ -919,31 +920,30 @@ across definitions, and operation clustering starts from that CSE form. Subrouti
   behind it, and a binding rebound later represents no other value. Division keeps its own rounding even when its
   denominator is invariant; reciprocal multiplication is not a normalization. Names are distinct across scopes when it
   runs, as the sequential renaming leaves them.
-- `merge_congruent_states` — two carried states whose seeds agree and whose updates compute one value once the states
+- `merge_congruent_states` — two accumulators whose seeds agree and whose updates compute one value once the states
   are assumed equal hold one value at every step, and are one state. `congruent_states` in the numbering finds them:
-  candidates are accumulators updated directly in a seeded loop and carried states, each defined by one statement;
+  candidates are accumulators updated directly in a seeded loop, each defined by one statement;
   groups start from the update's statement type, operation, dtype and scope, and split by their members' update
   numbers, every grouped state numbered by its group, until no group splits (optimistic value numbering; groups never
   come from names, and a body with no two candidates in one scope is not numbered again). Placement numbers the group
   alike (it takes the numbering that found the groups stable), so it merges the cones the members compute: the twin
   pivots and denominators of two online softmaxes over one row become one pair. A member then goes when nothing reads
-  it in its own scope but its update (a carried state, loaded one step back wherever the load sits, always
-  goes), its reads after the loop reading the group's first member. Two seeded reductions of one value, each read only
-  after the loop, are the simplest case.
-- `rename_ssa_sequential` — `Load` names become `in0, in1, …`, accumulator state becomes `acc0, …`, and
-  every other definition becomes `v0, v1, …`, in lexical definition order. Names stay globally unique while each
-  nested body tracks its own binders, so sibling scopes may reuse the same source spelling without collapsing. Scalar
-  accumulators bind beside their own reduction loop, without exporting a nested loop's private state into its
-  ancestors. Conditions and unseeded loops preserve the state they update, including an explicit enclosing seed.
-  Axis renames reach conditions, reduction metadata, and a `Window`'s parent as well as indices; a
-  reduction's axis tuple is canonicalized as a set. SSA values travel only through the rename channel, never `sigma`,
-  so indirect indices cannot be renamed twice. The order reads a scope lexically: two bindings of one name, which
-  motion can produce, keep their source order and a read binds the one before it (or the first, where none precedes:
-  a scope is order-free); an accumulator is read where it stands — ahead of its update the step before, behind it the
-  updated value — so the online softmax's rescale reads the old maximum beside the new one; a carried state orders
-  nothing within its step, since a load of it reads the step before wherever it sits, while the loop that carries the
-  state produces it and a load beside that loop follows it. A scope whose bindings and reads wait on each other has no
-  reading, and normalization refuses it.
+  it in its own scope but its update, its reads after the loop reading the group's first member. Two seeded
+  reductions of one value, each read only after the loop, are the simplest case. Two recurrences that compute one
+  value need no step of their own: a subroutine is named by its content, seed included, so they are one subroutine,
+  and their calls one value.
+- `rename_ssa_sequential` — `Load` names become `in0, in1, …`, accumulator state becomes `acc0, …`, and every other
+  definition becomes `v0, v1, …`, in lexical definition order. Names stay globally unique while each nested body tracks
+  its own binders, so sibling scopes may reuse the same source spelling without collapsing. Scalar accumulators bind
+  beside their own reduction loop, without exporting a nested loop's private state into its ancestors. Conditions and
+  unseeded loops preserve the state they update, including an explicit enclosing seed. Axis renames reach conditions,
+  reduction metadata, and a `Window`'s parent as well as indices; a reduction's axis tuple is canonicalized as a set.
+  SSA values travel only through the rename channel, never `sigma`, so indirect indices cannot be renamed twice. The
+  order reads a scope lexically: two bindings of one name, which motion can produce, keep their source order and a read
+  binds the one before it (or the first, where none precedes: a scope is order-free); an accumulator is read where it
+  stands — ahead of its update the step before, behind it the updated value — so the online softmax's rescale reads the
+  old maximum beside the new one. A scope whose bindings and reads wait on each other has no reading, and normalization
+  refuses it.
 - The driver repeats whole rounds until one leaves the body alone, takes the least by text of forms the rounds
   alternate between (the crate's `ARCHITECTURE.md` says which bodies do that), and refuses a body that does neither
   in eight.

@@ -20,13 +20,12 @@ use emmy_ir::dtype::DType;
 use emmy_ir::elementwise::Operation;
 use emmy_ir::expr::{Expr, Expression, SimplifyCtx};
 use emmy_ir::normalize::{inner_ctx, launch_ctx};
-use emmy_ir::protocol::shared::carried_cells;
 use emmy_ir::statement::{Accum, Assign, Cond, Grid, Init, Let, Loop, Select, Statement};
 use emmy_ir::text::statement_text;
 use emmy_ir::{Error, Name, Result};
 
 use self::coop::Threads;
-use self::memory::{Buffer, Carried, Elem};
+use self::memory::{Buffer, Elem};
 use crate::builder::Builder;
 use crate::inst::{
     Bank, Base, Inst, Module, Opcode, Operand, ParamDecl, Reg, Round, Shared, Space, Ty,
@@ -219,7 +218,6 @@ pub(crate) struct Lowerer {
     updated: HashSet<Name>,
     /// The products held back for the one add, subtract or accumulate that reads them: the type and the operands.
     products: HashMap<Name, (VTy, Operand, Operand)>,
-    carried: HashMap<Name, Carried>,
     /// What is decided of the threads of a block where the statement being lowered stands.
     threads: Threads,
     /// The value of a register as an expression over the thread index alone, where it is one.
@@ -296,7 +294,6 @@ pub(crate) fn lower(kernel: &Kernel, target: Target, precision: Precision) -> Re
         uses: HashMap::new(),
         updated: HashSet::new(),
         products: HashMap::new(),
-        carried: HashMap::new(),
         threads: Threads::new(threads as usize),
         by_thread: HashMap::new(),
         grid_depth: 0,
@@ -620,7 +617,6 @@ impl Lowerer {
             Statement::Grid(grid) => self.grid(stmt, grid, ctx),
             Statement::Loop(node) => self.loop_(stmt, node, ctx),
             Statement::Cond(cond) => self.cond(cond, rest, ctx),
-            Statement::Load(load) if self.carries(load.input) => self.carried_read(load),
             Statement::Load(load) => self.load(load, ctx),
             Statement::Write(write) => self.write(write, ctx),
             Statement::Assign(assign) => self.assign(assign, rest, ctx),
@@ -628,7 +624,6 @@ impl Lowerer {
             Statement::Select(select) => self.select(select, ctx),
             Statement::Accum(accum) => self.accum(accum, ctx),
             Statement::Init(init) => self.init_(init),
-            Statement::Carry(carry) => self.carry(carry),
             Statement::ZeroPrologue(zero) => self.zero_prologue(zero, ctx),
             Statement::Smem(smem) => self.smem(smem),
             Statement::CpAsyncCopy(copy) => self.cp_async(copy, ctx),
@@ -738,11 +733,6 @@ impl Lowerer {
         if node.seed {
             self.seed(&node.body)?;
         }
-        let carried: Vec<Name> = carried_cells(&node.axis.name, &node.body)
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        self.declare_carried(&carried, &node.body, ctx)?;
         let inner = inner_ctx(ctx, stmt);
         let mut uneven = false;
         let (walk, stride) = (node.walk(), node.stride());
@@ -808,7 +798,6 @@ impl Lowerer {
         self.threads.uneven -= usize::from(uneven);
         self.names.pop();
         done?;
-        self.commit_carried(&carried);
         self.b.close_loop(open)
     }
 

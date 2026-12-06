@@ -72,9 +72,8 @@ file imports what it uses by name; no child module takes its parent's imports.
   field's default is none. A test pins the digest of the declaration list, the names and field orders every stored text
   spells.
 - **Fields** (`field.rs`): one trait, `Field`, every field type implements: how it is visited and rewritten by role,
-  spelled on a declared statement type's header and read back by its `FieldType`. A number where a name is expected
-  (`NumOr<T>`, a carry's literal seed) is plain data. A record (`SelectBranch`, `FragmentArg`) is declared in the same
-  list with a layer of its own, a struct whose own fields play roles and a `Field` of the statement type that holds
+  spelled on a declared statement type's header and read back by its `FieldType`. A record (`SelectBranch`,
+  `FragmentArg`) is declared in the same list with a layer of its own, a struct whose own fields play roles and a `Field` of the statement type that holds
   it. Every closed set of spellings the crate branches on is an enum declared with `closed_set!` (one text per
   variant, `Display` and `FromStr` over them, a test pinning every text, since each is a stored spelling or identity
   material): the dtypes (`DType`, `dtype.rs`, with the promotion rule; the extension exports the set as `DTYPES` and a

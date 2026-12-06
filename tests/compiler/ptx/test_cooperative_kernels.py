@@ -1,5 +1,5 @@
 """Cooperative kernels compiled to PTX by the ``emmy-ptx`` crate and launched on a card: shared memory and barriers,
-warp shuffles, the tree reduction, vector access, atomic adds, async copies and carried states. Each is compared with
+warp shuffles, the tree reduction, vector access, atomic adds and async copies. Each is compared with
 NumPy bit for bit, the fold replayed in the kernel's order; only an atomic sum of arbitrary floats, whose order the
 card picks, is compared within a tolerance."""
 
@@ -328,45 +328,6 @@ def test_async_copies_stage_a_row_in_shared_memory(level, pooled):
     expected[:, :, 8:10] = staged[:, :, 2:4]
     expected[:, :, 10] = staged[:, :, 1]
     same_bits(out.reshape(ROWS, threads, 16), np.ascontiguousarray(expected[:, ::-1]))
-
-
-def test_a_carried_state_steps_through_its_loop(level):
-    """Two carried states over eight steps: one seeded with a constant and defined every step, one seeded from a
-    buffer and defined in the first four. A read sees what the step before left, in the loop and after it."""
-    n, steps = 1000, 8
-    a, seeds = floats(n * steps, np.float32), floats(2, np.float32, 1)
-    grid = f"Grid(axes=(i in 0..{n}), decode=(block_idx.x * 256 + thread_idx.x), block_threads=256):\n"
-    grid += f"    if block_idx.x * 256 + thread_idx.x < {n}:"
-    body = under(
-        grid,
-        f"""
-        for k in 0..{steps}:
-            f32 x = load a[i * {steps} + k]
-            f32 p = load s[k - 1, 0]
-            f32 q = load u[k - 1, 1]
-            f32 h = p * 0.5
-            f32 w = h + x
-            f32 v = q + w
-            f32 s[k, 0] <- w seed 0.25
-            if k < 4:
-                f32 u[k, 1] <- v seed seeds
-        f32 last = load s[{steps - 1}, 0]
-        f32 kept = load u[{steps - 1}, 1]
-        f32 o[i] = last
-        f32 g[i] = kept
-        """,
-        depth=2,
-    )
-    size = (np.float32, 1024)
-    out = launch.run(body, {"a": a, "seeds": seeds}, {"o": size, "g": size}, blocks=4, level=level)
-    rows = a.reshape(n, steps)
-    s, u = np.full(n, 0.25, np.float32), np.full(n, seeds[1], np.float32)
-    for k in range(steps):
-        w = s * np.float32(0.5) + rows[:, k]
-        s, u = w, (u + w if k < 4 else u)
-    same_bits(out["o"][:n], s)
-    same_bits(out["g"][:n], u)
-    assert not out["o"][n:].any() and not out["g"][n:].any()
 
 
 def test_a_staged_copy_is_loaded_again_into_its_registers(level):

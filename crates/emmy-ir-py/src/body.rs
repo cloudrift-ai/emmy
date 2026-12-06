@@ -589,17 +589,6 @@ impl PyBody {
     }
 
     #[getter]
-    fn carries<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let items: PyResult<Vec<Bound<'py, PyAny>>> = self
-            .body
-            .carries()
-            .iter()
-            .map(|here| wrap_ref(py, here))
-            .collect();
-        PyTuple::new(py, items?)
-    }
-
-    #[getter]
     fn accums<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let items: PyResult<Vec<Bound<'py, PyAny>>> = self
             .body
@@ -723,19 +712,32 @@ impl PySubroutine {
 #[pymethods]
 impl PySubroutine {
     #[new]
+    #[pyo3(signature = (name, axes, body, result, seed=None))]
     fn new(
         name: &str,
         axes: &Bound<'_, PyAny>,
         body: &Bound<'_, PyAny>,
         result: &str,
+        seed: Option<&Bound<'_, PySubroutine>>,
     ) -> PyResult<PySubroutine> {
         let (axes, _) = <emmy_ir::field::Axes as PyField>::from_py(axes)?;
         let body = PyBody::from_iterable(body)?;
-        let sub = Subroutine::new(name.into(), axes, body, result.into()).py()?;
+        let seed = seed.map(|seed| seed.get().sub.clone());
+        let sub = Subroutine::new(name.into(), axes, body, result.into(), seed).py()?;
         Ok(PySubroutine {
             sub,
             slots: slots(4),
         })
+    }
+
+    /// The value before the first step, where this is a recurrence: a subroutine over the cell.
+    #[getter]
+    fn seed<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PySubroutine>>> {
+        self.sub
+            .seed
+            .as_ref()
+            .map(|seed| PySubroutine::wrap(py, seed))
+            .transpose()
     }
 
     #[getter]
@@ -813,6 +815,10 @@ impl PySubroutine {
             this.axes(slf.py())?,
             this.body(slf.py())?,
             this.result(slf.py())?,
+            this.seed(slf.py())?.map_or_else(
+                || slf.py().None().into_bound(slf.py()),
+                |seed| seed.into_any(),
+            ),
         ];
         Ok((slf.get_type(), PyTuple::new(slf.py(), parts)?))
     }
@@ -848,6 +854,15 @@ pub fn normalize_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBo
         Ok(given) if given.get().body.ptr_eq(&normal) => Ok(given.clone()),
         _ => PyBody::wrap(body.py(), &normal),
     }
+}
+
+/// The canonical form of a subroutine: named by its content, its body in normal form.
+#[pyfunction]
+pub fn canonical_subroutine<'py>(
+    sub: &Bound<'py, PySubroutine>,
+) -> PyResult<Bound<'py, PySubroutine>> {
+    let canonical = emmy_ir::normalize::canonical_subroutine(&sub.get().sub).py()?;
+    PySubroutine::wrap(sub.py(), &canonical)
 }
 
 /// The optimizing half of the normal form, with the order and the names as they stand.
@@ -1089,6 +1104,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_body, m)?)?;
     m.add_function(wrap_pyfunction!(pretty_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_body, m)?)?;
+    m.add_function(wrap_pyfunction!(canonical_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(prove_steps, m)?)?;
     m.add_function(wrap_pyfunction!(optimize_body, m)?)?;
     m.add_function(wrap_pyfunction!(check_types, m)?)?;

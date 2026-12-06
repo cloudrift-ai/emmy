@@ -234,13 +234,10 @@ pub fn unranked() -> Key {
     Key::tuple([Key::Int(3), Key::str("")])
 }
 
-/// Where a sibling sorts first: blocks, then pure leaves, then what carries a state or has side effects — a `Carry`
-/// sorts after every pure leaf, so every `Pre` that reads the step before and every write of the step precede it,
-/// which the serial lift reads as the state's store after its loads; a block with side effects shares its category,
-/// and the type-name tie puts the carry ahead of such a block.
+/// Where a sibling sorts first: blocks, then pure leaves, then a block with side effects.
 pub(crate) fn sibling_category(stmt: &Statement) -> i64 {
     let block = !stmt.nested().is_empty();
-    if (block && stmt.has_side_effects()) || matches!(stmt, Statement::Carry(_)) {
+    if block && stmt.has_side_effects() {
         2
     } else {
         i64::from(!block)

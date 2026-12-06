@@ -6,8 +6,7 @@
 //! A role says what a field is to the rest of the compiler: `DEFINES` / `READS` / `UPDATES` / `LOCAL` for SSA names,
 //! `BUFFER_READ` / `BUFFER_WRITE` / `LOCAL_BUFFER` for buffers, `EXPRESSION`, `AXIS` and `AXIS_NAME`, `BODY` for a
 //! child body, `STMTS` for carried statements, `TERM` for the body of a pure term whose names are private,
-//! and `RECORD` for records whose own fields play roles. A number where a name, a buffer or an expression is expected
-//! is plain data ([`NumOr`]). A field with no role is plain data.
+//! and `RECORD` for records whose own fields play roles. A field with no role is plain data.
 
 /// The roles a field's values play, as a set.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -159,26 +158,6 @@ macro_rules! with_statement_types {
                     axes: Names [] = Names::from([]),
                     base: Option<Name> [READS] = None,
                 }
-                /// One cell of a CARRIED STATE at one step: `name[step, cell...] <- value`.
-                ///
-                /// A recurrence's state, which a fold is not: its steps run in order, its step is any computation, and it holds
-                /// `seed` before the first. So it has no op — an op would declare an algebra (a reorderable sum) the state does
-                /// not have. `name` is a buffer of the kernel's own, which this statement declares: neither an input nor an
-                /// output. Its first coordinate is the step, the axis of the loop that carries the state, and the rest are the
-                /// cell: an axis of a loop inside that one, or `0` where a dimension holds one cell. A `Load` reads the state
-                /// as it reads any buffer. Inside the carrying loop it reads one step back, `name[step - 1, cell...]`, at any
-                /// cell: the seed on the first step, and what the last step that defined the cell left, since a cell a step
-                /// skips keeps its value. So no read of a step sees what that step defines, the reads and the definition of
-                /// one step are order-free, and the loop over the steps sits OUTSIDE the loops over the cells, which is what
-                /// lets a step read OTHER cells of its own state (a delta rule's `k @ S`); a scalar `Accum` lives inside the
-                /// cell loops and cannot. After the loop a load reads the last step. One statement defines a state.
-                shared Carry {} {
-                    name: Name [BUFFER_WRITE | LOCAL_BUFFER],
-                    value: Name [READS],
-                    index: Exprs [EXPRESSION | READS] : Index,
-                    seed: NumOr<Name> [BUFFER_READ],
-                    dtype: Option<DType> [] = None,
-                }
                 /// Explicit accumulator / carried-state seed at this scope: `<dtype> <name> = <identity>;` — a scope-local
                 /// declaration.
                 ///
@@ -329,6 +308,16 @@ macro_rules! with_statement_types {
                 shared Call {DEPS_DEEP | CHECKED} {
                     name: Name [DEFINES],
                     target: SubroutineRef [],
+                    args: Exprs [EXPRESSION | READS] : Index,
+                }
+                /// A read of the recurrence whose body holds it: `name = recur(args)`, its value at `args`.
+                ///
+                /// A recurrence is a subroutine with a seed (`Subroutine::seed`): its first parameter is the step,
+                /// the rest are the cell, and its body reads it at the step before through this statement. Before
+                /// the first step (a step argument below zero) the value is the seed's at the cell. The statement
+                /// names no target, so a subroutine never holds itself.
+                shared Recur {PURE} {
+                    name: Name [DEFINES],
                     args: Exprs [EXPRESSION | READS] : Index,
                 }
                 /// Declare a per-block shared array of `dtype` elements.
@@ -1386,7 +1375,7 @@ use crate::dtype::DType;
 use crate::elementwise::ElementwiseOp;
 use crate::expr::Expression;
 use crate::field::{
-    Axes, AxisRef, Branches, Exprs, Float, FragmentArgs, Int2, Ints, Names, NumOr, Shape3, Stmts,
+    Axes, AxisRef, Branches, Exprs, Float, FragmentArgs, Int2, Ints, Names, Shape3, Stmts,
     SubroutineRef,
 };
 
@@ -1422,7 +1411,7 @@ mod tests {
         }
         assert_eq!(
             blake3::hash(listing.as_bytes()).to_hex().as_str(),
-            "4f52279d3e826f876fdec25be772a34b74286d86fc03da5d4fdfc34dd5b706d6",
+            "9a8e840235c415da873231297bb165765f17c3f194aa780e8872ea330bb373af",
             "{listing}"
         );
     }

@@ -11,18 +11,19 @@
 //!
 //! A pure value takes the simpler spelling at once: where nothing reads it, what it holds is nobody's. A load reads
 //! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer.
-//! That is known of a carried state and of the buffer that seeds it, whose shape is the loops over the state's
-//! cells; of another buffer a body knows no shape, and its guards stay.
+//! A read of a recurrence (a call of it, or the recurrence reading itself) drops one where the unguarded arguments are
+//! proved inside its parameters' loops; of a buffer, or another subroutine, a body knows no shape, and its guards stay.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::subroutines::RETURN;
 use super::{coordinates, inner_ctx, with_bodies};
 use crate::body::Body;
 use crate::expr::{
     Constraint, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
 };
-use crate::field::NumOr;
+use crate::field::Exprs;
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -79,7 +80,7 @@ pub fn simplify_under_demand(body: &Body) -> Result<Body> {
     scope(body, &Facts::default(), &SimplifyCtx::empty(), &extents)
 }
 
-/// The shape of every carried state of `body` and of the buffer that seeds it: the loops over the state's cells.
+/// The shape of every subroutine's storing kernel in `body`: the loops over its parameters.
 fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Extents) {
     for stmt in body.stmts() {
         match &**stmt {
@@ -88,25 +89,21 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Exte
                 cell_extents(&l.body, axes, out);
                 axes.pop();
             }
-            Statement::Carry(carry) => {
-                let cells: Vec<Option<i64>> = carry
+            Statement::Write(write) if write.output == Name::from(RETURN) => {
+                // A subroutine's storing kernel: the parameters' loops are the shape a read of it stays inside.
+                let cells: Vec<Option<i64>> = write
                     .index
                     .iter()
-                    .skip(1)
-                    .map(|cell| match cell.as_var() {
-                        Some(name) => axes
-                            .iter()
-                            .rev()
-                            .find(|(axis, _)| axis == name)
-                            .and_then(|(_, extent)| *extent),
-                        None => (cell.int_literal() == Some(0)).then_some(1),
+                    .map(|cell| {
+                        cell.as_var().and_then(|name| {
+                            axes.iter()
+                                .rev()
+                                .find(|(axis, _)| axis == name)
+                                .and_then(|(_, extent)| *extent)
+                        })
                     })
                     .collect();
-                if let NumOr::Value(seed) = &carry.seed {
-                    out.insert(*seed, cells.clone());
-                }
-                // A state's first coordinate is the step, which is no cell.
-                out.insert(carry.name, std::iter::once(None).chain(cells).collect());
+                out.insert(write.output, cells);
             }
             _ => {
                 for child in stmt.nested() {
@@ -181,17 +178,27 @@ fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {
     Ok(held)
 }
 
+/// Whether `stmt` is a value read only where its readers read it: a load, a pure definition, or a read of a
+/// recurrence. A call of another subroutine keeps its arguments: the cut stores its value for every reader.
+fn read_where_demanded(stmt: &Statement) -> bool {
+    match stmt {
+        Statement::Load(_)
+        | Statement::Recur(_)
+        | Statement::Assign(_)
+        | Statement::Let(_)
+        | Statement::Select(_) => true,
+        Statement::Call(call) => call.target.is_recurrence(),
+        _ => false,
+    }
+}
+
 /// Whether `l` folds and does nothing else: its statements are read where what it folds is read.
 fn folds(l: &Loop) -> bool {
     fn pure(body: &Body) -> bool {
         body.stmts().iter().all(|stmt| match &**stmt {
-            Statement::Load(_)
-            | Statement::Assign(_)
-            | Statement::Let(_)
-            | Statement::Select(_)
-            | Statement::Accum(_) => true,
+            Statement::Accum(_) => true,
             Statement::Loop(inner) => pure(&inner.body),
-            _ => false,
+            other => read_where_demanded(other),
         })
     }
     pure(&l.body)
@@ -247,10 +254,7 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
     let nothing = Facts::default();
     for stmt in body.stmts().iter().rev() {
         let read = match &**stmt {
-            Statement::Load(_)
-            | Statement::Assign(_)
-            | Statement::Let(_)
-            | Statement::Select(_) => shared(&demand, stmt),
+            here if read_where_demanded(here) => shared(&demand, stmt),
             Statement::Loop(l) if folds(l) => shared(&demand, stmt),
             _ => Some(nothing.clone()),
         };
@@ -280,14 +284,7 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         let folded = matches!(&**stmt, Statement::Loop(l) if folds(l));
-        let pure = folded
-            || matches!(
-                &**stmt,
-                Statement::Load(_)
-                    | Statement::Assign(_)
-                    | Statement::Let(_)
-                    | Statement::Select(_)
-            );
+        let pure = folded || read_where_demanded(stmt);
         let own = if pure {
             shared(&demand, stmt).unwrap_or_default()
         } else {
@@ -313,26 +310,42 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
     Ok(body.rebuilt(out))
 }
 
-/// `stmt` with its own expressions read under `facts`: a pure value whatever they give, a load's index only where
-/// the new index is proved inside the buffer.
+/// `stmt` with its own expressions read under `facts`: a pure value whatever they give; an index — a load's, or the
+/// arguments of a read of a subroutine, which its storing kernel reads from memory — only where the new index is
+/// proved inside the buffer, or inside the subroutine's parameters.
 fn under(
     stmt: &Arc<Statement>,
     facts: &Facts,
     ctx: &SimplifyCtx,
     extents: &Extents,
 ) -> Result<Arc<Statement>> {
-    let Statement::Load(load) = &**stmt else {
-        let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {
-            assume(expression, facts, ctx, class)
-        })?;
-        return Ok(if seen.same(stmt) { stmt.clone() } else { seen });
+    let (held_index, cells): (&Exprs, Vec<Option<i64>>) = match &**stmt {
+        Statement::Load(load) => match extents.get(&load.input) {
+            Some(cells) => (&load.index, cells.clone()),
+            None => return Ok(stmt.clone()),
+        },
+        Statement::Recur(recur) => match extents.get(&Name::from(RETURN)) {
+            Some(cells) => (&recur.args, cells.clone()),
+            None => return Ok(stmt.clone()),
+        },
+        Statement::Call(call) if call.target.is_recurrence() => (
+            &call.args,
+            call.target
+                .axes
+                .iter()
+                .map(|axis| axis.extent.as_static())
+                .collect(),
+        ),
+        _ => {
+            let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {
+                assume(expression, facts, ctx, class)
+            })?;
+            return Ok(if seen.same(stmt) { stmt.clone() } else { seen });
+        }
     };
-    let Some(cells) = extents.get(&load.input) else {
-        return Ok(stmt.clone());
-    };
-    let mut index = load.index.to_vec();
+    let mut index = held_index.to_vec();
     let mut changed = false;
-    for (position, held) in load.index.iter().enumerate() {
+    for (position, held) in held_index.iter().enumerate() {
         let seen = assume(held, facts, ctx, ExprClass::Index)?;
         let Some(extent) = cells.get(position).copied().flatten() else {
             continue;
@@ -346,13 +359,24 @@ fn under(
             changed = true;
         }
     }
-    Ok(if changed {
-        Arc::new(Statement::Load(Load {
-            index: index.into(),
-            ..load.clone()
-        }))
-    } else {
+    Ok(if !changed {
         stmt.clone()
+    } else {
+        match &**stmt {
+            Statement::Load(load) => Arc::new(Statement::Load(Load {
+                index: index.into(),
+                ..load.clone()
+            })),
+            Statement::Recur(recur) => Arc::new(Statement::Recur(Recur {
+                args: index.into(),
+                ..recur.clone()
+            })),
+            Statement::Call(call) => Arc::new(Statement::Call(Call {
+                args: index.into(),
+                ..call.clone()
+            })),
+            _ => unreachable!("only an index is read under its extents"),
+        }
     })
 }
 
@@ -365,31 +389,30 @@ mod tests {
         text(&simplify_under_demand(&body(source)).unwrap())
     }
 
-    /// A step that writes one row of its state where the row's cells hold, as a scatter's lowering spells it: every
-    /// index guarded by the branch it feeds.
+    /// The storing kernel of a recurrence whose step writes one row of its state where the row's cells hold, as a
+    /// scatter's lowering spells it: every argument guarded by the branch it feeds.
     const SCATTER: &str = "
 for s in 0..5:
   for i in 0..8:
     for j in 0..8:
-      near = load S[s - 1, s + 2, (i < s + 3 && s + 2 <= i ? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j : 0 : 0]
+      near = recur(s - 1, s + 2, (i < s + 3 && s + 2 <= i ? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j : 0 : 0)
       doubled = near + near
-      row = load S[s - 1, s + 2, i < s + 3 && s + 2 <= i ? j : 0]
-      old = load S[s - 1, i, j]
+      row = recur(s - 1, s + 2, i < s + 3 && s + 2 <= i ? j : 0)
+      old = recur(s - 1, i, j)
       inner = select:
         doubled when (i < s + 3 && s + 2 <= i ? j : 0) < s + 2
         row when true
       v = select:
         inner when i < s + 3 && s + 2 <= i
         old when true
-      S[s, i, j] <- v seed seeded
-      out[i, j] = v
+      _return[s, i, j] = v
 ";
 
     #[test]
     fn a_guard_the_branch_already_says_leaves_a_state_read_and_a_nested_test() {
         let seen = seen(SCATTER);
-        assert!(seen.contains("near = load S[s - 1, s + 2, j]"), "{seen}");
-        assert!(seen.contains("row = load S[s - 1, s + 2, j]"), "{seen}");
+        assert!(seen.contains("near = recur(s - 1, s + 2, j)"), "{seen}");
+        assert!(seen.contains("row = recur(s - 1, s + 2, j)"), "{seen}");
         assert!(seen.contains("doubled when j < s + 2"), "{seen}");
     }
 
@@ -402,11 +425,11 @@ for s in 0..5:
                 &format!("inner when {test}"),
             ));
             assert!(
-                seen.contains("near = load S[s - 1, s + 2, j]"),
+                seen.contains("near = recur(s - 1, s + 2, j)"),
                 "{test}: {seen}"
             );
             assert!(
-                seen.contains("row = load S[s - 1, s + 2, j]"),
+                seen.contains("row = recur(s - 1, s + 2, j)"),
                 "{test}: {seen}"
             );
         }
@@ -455,19 +478,43 @@ for s in 0..5:
 
     #[test]
     fn a_guard_stays_on_a_buffer_whose_shape_the_body_does_not_state() {
-        let seen = seen(&SCATTER.replace("near = load S[s - 1, ", "near = load other[s, "));
+        let seen = seen(
+            &SCATTER
+                .replace("near = recur(s - 1, ", "near = load other[s, ")
+                .replace(": 0 : 0)\n", ": 0 : 0]\n"),
+        );
         assert!(
             seen.contains("near = load other[s, s + 2, (i < s + 3"),
             "{seen}"
         );
     }
 
+    /// A call of a subroutine that is no recurrence keeps the guards of its arguments wherever its value is read: the
+    /// subroutine reads a buffer at them, and a cut stores its value for every reader.
+    #[test]
+    fn a_guard_stays_on_the_arguments_of_a_call() {
+        let seen = seen(
+            "
+sub row(p0 in 0..9) -> x:
+  x = load a[p0]
+for i in 0..16:
+  z = 0.0
+  v = call row[a](i < 9 ? i : 0)
+  w = select:
+    v when i < 9
+    z when true
+  out[i] = w
+",
+        );
+        assert!(seen.contains("call row[a](i < 9 ? i : 0)"), "{seen}");
+    }
+
     #[test]
     fn a_guard_stays_where_the_unguarded_index_may_leave_the_state() {
         // The guard keeps a column of nine inside a state of eight.
         let seen = seen(&SCATTER.replace(
-            "? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j : 0 : 0]",
-            "? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j + 1 : 0 : 0]",
+            "? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j : 0 : 0)",
+            "? j : 0) < s + 2 ? i < s + 3 && s + 2 <= i ? j + 1 : 0 : 0)",
         ));
         assert!(seen.contains("? j + 1 : 0"), "{seen}");
     }

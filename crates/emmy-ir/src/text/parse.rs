@@ -8,7 +8,7 @@ use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::ElementwiseOp;
 use crate::expr::{Expression, Num, Parser, TokenKind};
-use crate::field::{FieldType, Float, NumOr, Value, Values};
+use crate::field::{FieldType, Float, Value, Values};
 use crate::protocol::finished;
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -220,9 +220,28 @@ impl Line {
         }
         self.parser.require("->")?;
         let result = self.name()?;
+        let seed = if self.word("seed") {
+            let label = self.name()?;
+            let Some(seed) = subs.get(&label).cloned() else {
+                return Err(self.parser.error(&format!(
+                    "no subroutine {} is defined above",
+                    crate::expr::python_repr(&label)
+                )));
+            };
+            // The seed's buffers, as the recurrence binds them: one seed text serves every binding.
+            self.parser.require("[")?;
+            let buffers = self.names(Some("]"))?;
+            Some(if buffers[..] == seed.buffers[..] {
+                seed
+            } else {
+                seed.with_buffers(buffers.into())
+            })
+        } else {
+            None
+        };
         self.parser.require(":")?;
         let body = block(nested, subs)?;
-        let sub = Subroutine::new(name, axes.into(), body, result)?;
+        let sub = Subroutine::new(name, axes.into(), body, result, seed)?;
         self.end(sub)
     }
 
@@ -387,6 +406,15 @@ impl Line {
             return Err(self.parser.error("only a load binds several names"));
         };
         let name = *name;
+        if self.parser.at_word("recur", 0) && self.parser.at("(", 1) {
+            self.parser.index += 2;
+            let args = self.parser.expressions(")")?;
+            let recur = Recur {
+                name,
+                args: args.into(),
+            };
+            return self.end(Arc::new(Statement::Recur(recur)));
+        }
         if self.parser.at_word("call", 0) && !self.parser.at("(", 1) {
             self.parser.index += 1;
             let label = self.name()?;
@@ -525,10 +553,6 @@ impl Line {
                 }
                 self.typed(inner)
             }
-            FieldType::NumOr(inner) => match self.parser.number()? {
-                Some(lit) => Ok(Value::Number(lit.value)),
-                None => self.typed(inner),
-            },
             FieldType::Seq(inner) => {
                 self.parser.require("(")?;
                 let mut out = Vec::new();
@@ -611,30 +635,13 @@ impl Line {
         Ok((None, self.name()?))
     }
 
-    /// What follows `name[index]`: a carried state's next value, or a write.
+    /// What follows `name[index]`: a write.
     fn store(
         &mut self,
         dtype: Option<DType>,
         name: Name,
         index: crate::field::Exprs,
     ) -> Result<Statement> {
-        if self.parser.accept("<-") {
-            let value = self.name()?;
-            if !self.word("seed") {
-                return Err(self.parser.error("expected 'seed'"));
-            }
-            let seed = match self.parser.number()? {
-                Some(lit) => NumOr::Num(Num::Float(lit.value.as_f64())),
-                None => NumOr::Value(self.name()?),
-            };
-            return Ok(Statement::Carry(Carry {
-                name,
-                value,
-                index,
-                seed,
-                dtype,
-            }));
-        }
         let atomic = self.parser.accept("+=");
         if !atomic {
             self.parser.require("=")?;

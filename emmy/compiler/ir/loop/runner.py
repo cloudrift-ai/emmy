@@ -24,12 +24,16 @@ Module-level state:
 from __future__ import annotations
 
 import logging
+import math
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from emmy.compiler.ir.address import flat_accesses
+from emmy.compiler.ir.expression import Literal, Var
+from emmy.compiler.ir.loop.assembly import definitions, expand_calls, first_touch, stored_in_place
 from emmy.compiler.ir.loop.render import RenderCtx, render_body
+from emmy.compiler.ir.stmt import Body, Call, Loop, Statement, Write
 from emmy.compiler.ir.types import explicit_conversions
 
 if TYPE_CHECKING:
@@ -98,9 +102,33 @@ def render_loopop_cpp(
     sig_parts.extend(f"float* {name}" for name in output_names)
     params_text = ", ".join(sig_parts)
 
+    body, states = _with_states(loop.body)
+    lines = []
+    for name, extents in states.items():
+        # One slot ahead of the first step holds the seed: the read one step back from the first step finds it.
+        shapes[name], cell = extents, math.prod(extents[1:])
+        lines.append(f"    std::vector<float> {name}__slots({cell + math.prod(extents)});")
+        lines.append(f"    float* {name} = {name}__slots.data() + {cell};")
     # The reference computes every float in f32, so no operation is native at f16; every buffer is a float array.
-    body_text = "\n".join(render_body(flat_accesses(explicit_conversions(loop.body, {}, frozenset()), shapes), ctx))
+    lines.extend(render_body(flat_accesses(explicit_conversions(body, {}, frozenset()), shapes), ctx))
+    body_text = "\n".join(lines)
     return f'extern "C" void {fn_name}({params_text}) {{\n{body_text}\n}}\n'
+
+
+def _with_states(body: Body) -> tuple[Body, dict[str, tuple[int, ...]]]:
+    """``body``'s storing kernel (``stored_in_place``), with each state's seed stored at step ``-1`` ahead of the
+    first statement that stores or reads the state, and each state's extents."""
+    plain, seeds = stored_in_place(body)
+    stmts: list[Statement] = list(plain)
+    for name, seed in seeds.items():
+        first = first_touch(stmts, name)
+        at = tuple(Var(axis.name) for axis in seed.axes)
+        fill: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
+        for axis in reversed(seed.axes):
+            fill = (Loop(axis, fill),)
+        stmts[first:first] = expand_calls(Body(fill))
+    recurrences = {target.name: target for target in definitions(body) if target.seed is not None}
+    return Body(tuple(stmts)), {name: tuple(int(axis.extent.as_static()) for axis in recurrences[name].axes) for name in seeds}
 
 
 # ---------------------------------------------------------------------------

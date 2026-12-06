@@ -2,12 +2,13 @@
 
 A scalar ``Accum`` lives inside the loops over the cells, so a step sees only its own cell. A delta
 rule's step contracts over the previous state (``k @ S``), which needs the loop over the steps
-OUTSIDE the cells and the state kept across them. ``Carry`` spells that: the statement defines
-the next value of one cell, a load one step back sees what the previous step left at any cell, and the
-loop that carries it is read off the body.
+OUTSIDE the cells and the state kept across them. A recurrence spells that: a subroutine over the step and the
+cell whose body reads itself one step back (``recur``), any cell of it, with a seed before the first step.
 """
 
 from __future__ import annotations
+
+from textwrap import dedent
 
 import numpy as np
 import pytest
@@ -15,45 +16,46 @@ import pytest
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.stmt import Body, Load, Loop, Write, parse_body
+from emmy.compiler.ir.stmt import Body, Load, Loop, Write
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.wire import decode, encode
-from tests.compiler.helpers import requires_cuda
+from tests.compiler.helpers import recurrent, requires_cuda
 
 STEPS, N = 3, 4
 
 
-def _step(out_index: str, seed: float | str = 0.0, u_index: str = "c, i, j", steps: int = STEPS, stored: str = "own") -> Body:
-    """``S_c = decay_c * S_{c-1} + W @ S_{c-1} + U_c``, from ``seed``, storing each step the state it READ
-    (``own``) or the one it defined (``next``, the roll's store)."""
-    return parse_body(
-        f"""
+def _text(out_index: str, u_index: str = "c, i, j", steps: int = STEPS, stored: str = "own", cell: str = "") -> str:
+    """``S_c = decay_c * S_{c-1} + W @ S_{c-1} + U_c``, its state stored at each step and read one step back, storing
+    in ``out`` each step the state it READ (``own``) or the one it defined (``next``, the roll's store); ``cell``
+    names coordinates of the state ahead of its matrix."""
+    return f"""
         for c in 0..{steps}:
             decay = load D[c]
             for i in 0..{N}:
                 for j in 0..{N}:
                     for k in 0..{N}:
                         w = load W[i, k]
-                        other = load S[c - 1, k, j]
+                        other = load S[c - 1, {cell}k, j]
                         p = multiply(w, other)
                         mixed <- add(mixed, p)
                     u = load U[{u_index}]
-                    own = load S[c - 1, i, j]
+                    own = load S[c - 1, {cell}i, j]
                     kept = multiply(own, decay)
                     moved = add(kept, mixed)
                     next = add(moved, u)
-                    S[c, i, j] <- next seed {seed}
+                    S[c, {cell}i, j] = next
                     out[{out_index}] = {stored}
         """
-    )
 
 
-def _loops(body: Body) -> list[Loop]:
-    return [stmt for stmt in body.iter() if isinstance(stmt, Loop)]
+def _step(out_index: str, seed: float | str = 0.0, u_index: str = "c, i, j", steps: int = STEPS, stored: str = "own") -> Body:
+    """The step as a recurrence from ``seed``."""
+    return recurrent(_text(out_index, u_index, steps, stored), {"S": seed})
 
 
 def _inputs(seed: float | str = 0.0, batch: int | None = None, steps: int = STEPS) -> dict[str, np.ndarray]:
@@ -89,9 +91,7 @@ def test_a_step_reads_other_cells_of_its_own_state(step_major: bool) -> None:
     under the cells would hand a step cells the previous step has not stored yet."""
     op = LoopOp(body=_step("c, i, j" if step_major else "i, j, c"))
 
-    outer = op.body[0]
-    assert outer.is_reduce and list(outer.carries) == [carry.name for carry in op.body.carries]
-    assert not any(loop.carries for loop in _loops(outer.body))
+    assert len([target for target in definitions(op.body) if target.seed is not None]) == 1
 
     arrays = _inputs()
     got = np.asarray(execute_loop_op_cpp(op, arrays, {"out": (STEPS, N, N) if step_major else (N, N, STEPS)}))
@@ -123,8 +123,8 @@ def _batched_graph(batch: int = 2, steps: int = STEPS) -> Graph:
     graph = Graph()
     for name, shape in (("D", (steps,)), ("W", (N, N)), ("U", (batch, steps, N, N))):
         graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
-    step = _step("b, c, i, j", u_index="b, c, i, j", steps=steps)
-    body = parse_body(f"for b in 0..{batch}:\n" + "\n".join("    " + line for line in str(step).splitlines()))
+    step = _text("b, c, i, j", u_index="b, c, i, j", steps=steps, cell="b, ").strip("\n")
+    body = recurrent(f"for b in 0..{batch}:\n" + "\n".join("    " + line for line in step.splitlines()), {"S": 0.0})
     graph.add_node(LoopOp(body=body), ["D", "W", "U"], Tensor("out", (batch, steps, N, N), "f32"), node_id="out")
     graph.inputs, graph.outputs = ["D", "W", "U"], ["out"]
     return graph
@@ -170,31 +170,34 @@ def test_a_loop_around_the_carrying_one_adds_no_cell_the_state_already_names() -
                 old = load S[t - 1, b, r]
                 scale = load x[b, r]
                 new = multiply(old, scale)
-                S[t, b, r] <- new seed `S0`
+                S[t, b, r] = new
                 out[b, r] = new
     """
     graph = Graph()
     for name in ("x", "S0"):
         graph.add_node(InputOp(), [], Tensor(name, (2, 4), "f32"), node_id=name)
-    graph.add_node(LoopOp(body=parse_body(f"for b in 0..2:{step}")), ["x", "S0"], Tensor("out", (2, 4), "f32"), node_id="out")
-    (batch,) = (loop for loop in parse_body(f"for b in 0..2:{step}") if isinstance(loop, Loop))
+    body = recurrent(f"for b in 0..2:{step}", {"S": "S0"})
+    graph.add_node(LoopOp(body=body), ["x", "S0"], Tensor("out", (2, 4), "f32"), node_id="out")
 
-    tile = lift_loop_op(graph.nodes["out"].op, body=Body((batch,)))
+    tile = lift_loop_op(graph.nodes["out"].op)
 
     (state,) = tile.states
-    assert [str(entry) for entry in state.write.index] == ["t", "b", "r"]
+    assert len(state.write.index) == 3
 
 
 def _unit_seeded_graph() -> Graph:
-    """The step over a state with a size-one leading dim, started from a seed tensor of that shape: the
-    Loop IR spells that dim's coordinate 0 in every index over the state, as the Sinkhorn loop of
-    DeepSeek V4's hyper-connections does."""
+    """The step over a state with a size-one leading dim, started from a seed tensor of that shape, as the Sinkhorn
+    loop of DeepSeek V4's hyper-connections is."""
     graph = Graph()
     inputs = [("D", (STEPS,)), ("W", (N, N)), ("U", (STEPS, N, N)), ("S0", (1, N, N))]
     for name, shape in inputs:
         graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
     names = [name for name, _ in inputs]
-    step = LoopOp(body=parse_body(str(_step("c, i, j", "S0")).replace("S[c - 1, ", "S[c - 1, 0, ").replace("S[c, ", "S[c, 0, ")))
+    lines = _text("c, i, j", cell="z, ").splitlines()
+    at = next(index for index, line in enumerate(lines) if "for i in" in line)
+    indent = lines[at][: len(lines[at]) - len(lines[at].lstrip())]
+    text = "\n".join((*lines[:at], f"{indent}for z in 0..1:", *(f"    {line}" for line in lines[at:])))
+    step = LoopOp(body=recurrent(text, {"S": "S0"}))
     graph.add_node(step, names, Tensor("out", (STEPS, N, N), "f32"), node_id="out")
     graph.inputs, graph.outputs = names, ["out"]
     return graph
@@ -220,7 +223,7 @@ def test_the_serial_form_reads_a_seed_at_every_dim_the_seed_has() -> None:
 
 
 def test_a_state_the_term_stores_every_step_needs_no_port() -> None:
-    """The roll stores a rolled recurrence's state at every step beside its ``Carry``, so that output holds
+    """The roll stores a rolled recurrence's state at every step beside its own return, so that output holds
     every step: the lift adds no buffer for the state, and the serial form reads the output one step back,
     the seed before the first step. A step storing the state it READ keeps the port (the tests above)."""
     from importlib import import_module
@@ -242,26 +245,28 @@ def test_a_store_under_a_size_one_axis_is_still_the_states_own() -> None:
     """A size-one dim of the output is a ``0`` in the store, or an extent-one axis where the lift bound it back.
     Either way it holds one position and is no coordinate of the state, so the store still holds every step of the
     state and the kernel keeps no second buffer for it."""
-    from emmy.compiler.pipeline.passes.tile._fromloop import stored_states
+    from emmy.compiler.pipeline.passes.tile._fromloop import stored_form, stored_states
 
-    def stored(unit: str, head: str = "") -> set[str]:
-        (loop,) = parse_body(
-            f"""
-            for c in 0..{STEPS}:
-                {head}
-                for i in 0..{N}:
-                    for j in 0..{N}:
-                        own = load S[c - 1, i, j]
-                        next = multiply(own, 2.0)
-                        S[c, i, j] <- next seed 0
-                        out[c, {unit}, i, j] = next
-            """
-        )
-        return set(stored_states(loop, ()))
+    def stored(unit: str, head: str = "") -> bool:
+        """Whether the per-step store keeps the body's one state, which its recurrence names by its content."""
+        cells = f"""
+            for i in 0..{N}:
+                for j in 0..{N}:
+                    own = load S[c - 1, i, j]
+                    next = multiply(own, 2.0)
+                    S[c, i, j] = next
+                    out[c, {unit}, i, j] = next
+        """
+        nest = f"{head}\n" + "\n".join(f"    {line}" for line in cells.splitlines()) if head else cells
+        body = recurrent(f"for c in 0..{STEPS}:\n" + "\n".join(f"    {line}" for line in dedent(nest).splitlines()), {"S": 0.0})
+        plain, states = stored_form(body)
+        (loop,) = (stmt for stmt in plain if isinstance(stmt, Loop))
+        (state,) = states
+        return set(stored_states(loop, (), states)) == {state}
 
-    assert stored("0") == {"S"}
-    assert stored("_row", "for _row in 0..1:") == {"S"}
-    assert stored("b", "for b in 0..2:") == set(), "a coordinate of two positions the state does not have"
+    assert stored("0")
+    assert stored("_row", "for _row in 0..1:")
+    assert not stored("b", "for b in 0..2:"), "a coordinate of two positions the state does not have"
 
 
 def test_the_lift_carries_the_state_in_the_term() -> None:
@@ -274,18 +279,17 @@ def test_the_lift_carries_the_state_in_the_term() -> None:
     tile: TileOp = node.op
 
     assert tile.carries and [axis.extent.as_static() for axis in tile.place.serial] == [STEPS]
-    carry = tile.states[0].write
-    assert carry.seed == 0.0 and [tile.axis_of(cell).extent.as_static() for cell in carry.cells] == [N, N]
-    assert {axis.name for axis in tile.place.free} == set(carry.cells)
+    carry, seed = tile.states[0].write, tile.states[0].seed
+    cells = [entry.name for entry in carry.index[1:]]
+    assert str(seed.body).strip().endswith("0.0") and [tile.axis_of(cell).extent.as_static() for cell in cells] == [N, N]
+    assert {axis.name for axis in tile.place.free} == set(cells)
     (state,) = (tensor for tensor in node.outputs if tensor.name != "out")
     assert tuple(dim.as_static() for dim in state.shape) == (STEPS, N, N) and lifted.outputs == ["out"]
     assert not [load for load in loaded_buffers(tile.op) if load.input == state.name], "the term reads no buffer of the node"
     (mix,) = (site.node for site in tile.sites if site.node.axis is not None)
     assert mix.as_contraction() is not None and any(
-        slab is not None and slab.load.input == carry.name for slab in map(Fold.as_slab, mix.operands)
+        slab is not None and slab.load.input == carry.output for slab in map(Fold.as_slab, mix.operands)
     )
-    (carrying,) = (loop for loop in tile.loop_body if isinstance(loop, Loop))
-    assert list(carrying.carries) == [carry.name]
 
     arrays = _inputs()
     closed = LoopOp(body=tile.loop_body)
@@ -336,18 +340,19 @@ def _fold_then_read() -> LoopOp:
     """``S`` summed over the steps, then a tail loop reading what the last step left — the smallest
     body with one carrying loop and one loop that carries nothing."""
     return LoopOp(
-        body=parse_body(
+        body=recurrent(
             """
             for c in 0..3:
                 for i in 0..4:
                     u = load U[c, i]
                     own = load S[c - 1, i]
                     next = add(own, u)
-                    S[c, i] <- next seed 0
+                    S[c, i] = next
             for r in 0..4:
                 last = load S[2, r]
                 out[r] = last
-            """
+            """,
+            {"S": 0.0},
         )
     )
 
@@ -366,7 +371,7 @@ def test_a_state_carried_inside_the_step_of_another_starts_from_its_seed_at_ever
     outer step runs the inner steps again, from that step's slice of the seed, and reads the state they leave."""
     chunks, rows = 3, 3
     op = LoopOp(
-        body=parse_body(
+        body=recurrent(
             f"""
             for c in 0..{chunks}:
                 decay = load D[c]
@@ -380,7 +385,7 @@ def test_a_state_carried_inside_the_step_of_another_starts_from_its_seed_at_ever
                                 mixed <- add(mixed, p)
                             own = load T[r - 1, c, i, j]
                             next = add(own, mixed)
-                            T[r, c, i, j] <- next seed A
+                            T[r, c, i, j] = next
                 for i2 in 0..{N}:
                     for j2 in 0..{N}:
                         for k2 in 0..{N}:
@@ -391,9 +396,10 @@ def test_a_state_carried_inside_the_step_of_another_starts_from_its_seed_at_ever
                         own2 = load S[c - 1, i2, j2]
                         kept = multiply(own2, decay)
                         nxt = add(kept, m)
-                        S[c, i2, j2] <- nxt seed B
+                        S[c, i2, j2] = nxt
                         out[c, i2, j2] = nxt
-            """
+            """,
+            {"T": "A", "S": "B"},
         )
     )
     rng = np.random.default_rng(0)
@@ -419,24 +425,4 @@ def test_a_state_carried_inside_the_step_of_another_starts_from_its_seed_at_ever
 def test_a_carried_state_round_trips_the_wire() -> None:
     body = LoopOp(body=_step("c, i, j")).body
 
-    assert decode(encode(body)) == body
-
-
-_DEFINE = "S[c, i] <- u seed 0"
-
-
-@pytest.mark.parametrize(
-    ("stmts", "message"),
-    [
-        ((_DEFINE,), "no loop carries it"),  # no loop over the step it names stands around it
-        ((_DEFINE, "bad = exp(S)", "bad_out[c, i] = bad"), "'S' not defined"),  # a state is a buffer: a load reads a cell
-        ((_DEFINE, "bad = load S[c - 1, i, 0]", "bad_out[c, i] = bad"), "is read at a step and 1 cell axes"),
-        ((_DEFINE, _DEFINE), "one statement defines a carried state"),
-    ],
-)
-def test_validation_refuses(stmts: tuple[str, ...], message: str) -> None:
-    cell = "\n".join(("for i in 0..4:", "    u = load U[c, i]", *(f"    {stmt}" for stmt in stmts), "    out[c, i] = u"))
-    text = cell if message.startswith("no loop") else "for c in 0..3:\n" + "\n".join(f"    {line}" for line in cell.splitlines())
-
-    with pytest.raises(ValueError, match=message):
-        LoopOp(body=parse_body(text))
+    assert LoopOp(body=decode(encode(body))).body == body
