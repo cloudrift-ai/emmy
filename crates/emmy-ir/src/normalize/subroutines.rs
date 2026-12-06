@@ -100,9 +100,11 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     bound(&*formed(&spelled)?, &back)
 }
 
-/// The canonical `sub` with its buffers renamed by `names`: canonical too, and its seed with it.
+/// The canonical `sub` with its buffers renamed by `names`: canonical too, its seed with it, and every subroutine
+/// its body calls the canonical one of its new binding.
 fn bound(sub: &Subroutine, names: &HashMap<Name, Name>) -> Result<Arc<Subroutine>> {
     let renamed = sub.with_buffers(sub.buffers.iter().map(|name| names[name]).collect());
+    let body = canonical_calls(&renamed.body)?;
     let seed = sub
         .seed
         .as_ref()
@@ -111,7 +113,7 @@ fn bound(sub: &Subroutine, names: &HashMap<Name, Name>) -> Result<Arc<Subroutine
     interned(Arc::new(Subroutine {
         name: renamed.name,
         axes: renamed.axes.clone(),
-        body: renamed.body.clone(),
+        body,
         result: renamed.result,
         seed,
         buffers: renamed.buffers.clone(),
