@@ -10,7 +10,7 @@ from emmy.compiler.graph import Tensor
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import parse_body
+from emmy.compiler.ir.stmt import Write, parse_body
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline.passes.tile._row import _align_owned_sweeps, lift_kernel, reformed
@@ -340,3 +340,28 @@ def test_a_kernel_without_a_contraction_runs_an_axis_its_store_does_not_name_slo
     alone = lift_kernel(formed.source, shapes={})
     assert [axis.extent.as_static() for axis in formed.place.free] == [4, 8]
     assert [axis.name for axis in alone.place.free] == [axis.name for axis in formed.place.free]
+
+
+def test_a_row_bound_back_keeps_the_stores_of_a_region_that_never_reads_it() -> None:
+    """A row contraction beside a region that reads only flat buffers: the row binds into the first region's loads
+    and into every store, so the second region's stores read a coordinate no loop of its term binds. The lift binds
+    no row there and the kernel keeps both stores; with them dropped, the kernel and its one-output piece would be
+    one kernel by identity."""
+    body = parse_body(
+        """
+        for n in 0..8:
+          for k in 0..16:
+            x0 = load x[0, k]
+            w0v = load w0[k, n]
+            p0 = multiply(x0, w0v)
+            acc0 <- add(acc0, p0) over k
+          out0[0, n] = acc0
+        for j in 0..4:
+          y0 = load y[j]
+          y1 = multiply(y0, y0)
+          out1[0, j] = y1
+        """
+    )
+    shapes = {"x": (Dim(1), Dim(16)), "w0": (Dim(16), Dim(8)), "y": (Dim(4),), "out0": (Dim(1), Dim(8)), "out1": (Dim(1), Dim(4))}
+    tile = lift_kernel(LoopOp(body=body), shapes=shapes)
+    assert {write.output for write in tile.loop_body.iter_of_type(Write)} == {"out0", "out1"}

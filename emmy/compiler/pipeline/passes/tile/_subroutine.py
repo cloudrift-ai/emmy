@@ -173,11 +173,15 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
 
 def _indexes_only(target: Subroutine) -> bool:
     """Whether ``target``'s parameters, its calls expanded, are read only by load indices, each index reading them
-    alone: the free operand indices of a contraction, which its own coordinates are."""
+    with nothing but its own loops: the free operand indices of a contraction, which its own coordinates are. An
+    index may fold the reduction loop in (a flat operand's ``4 * k + n``), so the answer is the same for every
+    layout of the operands."""
+    body = expand_calls(target.body)
     names = {axis.name for axis in target.axes}
-    for stmt in expand_calls(target.body).iter():
+    own = names | {loop.axis.name for loop in body.iter_of_type(Loop)}
+    for stmt in body.iter():
         load = isinstance(stmt, Load)
-        if any(expression.free_vars() & names and not (load and expression.free_vars() <= names) for expression in stmt.expressions()):
+        if any(expression.free_vars() & names and not (load and expression.free_vars() <= own) for expression in stmt.expressions()):
             return False
     return True
 
