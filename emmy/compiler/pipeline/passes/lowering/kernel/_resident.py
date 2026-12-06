@@ -36,6 +36,7 @@ from emmy.compiler.ir.kernel.ir import (
     fragment_args,
 )
 from emmy.compiler.ir.stmt import Assign, Body, Let, Load, Loop
+from emmy.compiler.pipeline.passes.tile._fromloop import State, seed_buffer, seed_number
 
 from ._atom import _direct_operand, _residence
 
@@ -65,7 +66,8 @@ class _Blocks:
     def __init__(self, tile, atom, period: int, row_base, state: tuple[str, ...]):
         self.tile, self.atom, self.period, self.row_base, self.state = tile, atom, period, row_base, state
         self.carrying, self.batch = tile.resident_state.fold, tile.resident_state.batch
-        self.time, self.carry = tile.resident_state.time, tile.resident_state.carry
+        self.time = tile.resident_state.time
+        self.carry = State(tile.resident_state.carry, tile.resident_state.seed)
         self.carried = self.carry.name
         self.layout = atom.fragment_layout
         self.extents = {axis.name: axis.extent.as_static() for axis in (*tile.axes, *tile.place.free)}
@@ -100,13 +102,13 @@ class _Blocks:
         principle: seeding the fragments ahead of the loop does less work and ran 5 to 8% slower on an RTX 5090."""
         key = ("seeded", cb)
         if key not in self.memo:
-            seed = self.carry.seed
-            if isinstance(seed, str):
+            seed = seed_buffer(self.carry)
+            if seed is not None:
                 cells = (*(Var(b) for b in self.batch), Var(FRAG_COL), Var(FRAG_ROW))
                 seed = self.copied(((seed, _at_unit_dims(cells, self.tile.inputs[seed].shape)),), (GMEM,), None, cb)
                 kinds = (COORD, FRAG, FRAG)
             else:
-                seed, kinds = Literal(float(seed)), (COORD, FRAG, UNIFORM)
+                seed, kinds = Literal(seed_number(self.carry)), (COORD, FRAG, UNIFORM)
             name = self.fresh("s")
             first = BinaryExpression(">", Var(self.time), Literal(0, "int"))
             self.out.append(
@@ -278,7 +280,8 @@ def resident_walk(tile, atom, warps: int, period: int) -> Tile:
     ``warps`` warps a CTA, a narrow accumulator promoted every ``period`` atom steps."""
     if tile.resident_state is None:
         raise Unresident("one state of static shape, its rows and columns whole fragments")
-    fold, carry, step, batch, col, row, outputs = tile.resident_state
+    fold, store, seed, step, batch, col, row, outputs = tile.resident_state
+    carry = State(store, seed)
     extents = {axis.name: axis.extent.as_static() for axis in (*tile.axes, *tile.place.free)}
     widths = [extents[col], *(extents[spec.write.index[-2].name] for spec in outputs)]
     if extents[row] % atom.atom_m or any(width % atom.atom_n for width in widths):

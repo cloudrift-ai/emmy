@@ -17,6 +17,25 @@ import numpy as np
 import pytest
 
 
+def recurrent(body, seeds: Mapping[str, str | float]):
+    """``body`` — Loop IR text or a body that stores each state of ``seeds`` at its step and cell and reads it one
+    step back — with each state a recurrence (``recurrence``) from its seed: a buffer read at the cell, or a number."""
+    from emmy.compiler.ir.expression import Literal, Var
+    from emmy.compiler.ir.loop.analysis import BodyAnalysis
+    from emmy.compiler.ir.loop.assembly import recurrence
+    from emmy.compiler.ir.stmt import Assign, Body, Load, Subroutine, parse_body
+
+    body = parse_body(body) if isinstance(body, str) else body
+    for state, seed in seeds.items():
+        ((write, scope),) = ((write, scope) for write, scope in BodyAnalysis.from_body(body).writes if write.output == state)
+        axes = {axis.name: axis for axis in scope.enclosing}
+        cell = tuple(axes[entry.name] for entry in write.index[1:])
+        at = tuple(Var(axis.name) for axis in cell)
+        first = Load(("seed",), seed, at) if isinstance(seed, str) else Assign("seed", Literal(float(seed)))
+        body = recurrence(body, state, Subroutine("seed", cell, Body((first,)), "seed"))
+    return body
+
+
 def golden_lane(path: Path) -> tuple:
     """The marks of a node that reads the repository golden at ``path``. The default suite holds the RTX 5090's
     goldens alone; every other card's runs nightly under ``-m goldens``, because all of them together outlast the

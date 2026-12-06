@@ -68,6 +68,7 @@ from emmy.compiler.pipeline.passes.tile._fromloop import (
     carries,
     carrying_loops,
     seed_read,
+    state_port,
     stored_form,
     stored_states,
 )
@@ -576,7 +577,11 @@ def state_ports(tile: TileOp, prefix: str) -> tuple[Tensor, ...]:
     stored = {state for loop, above in carrying_loops(plain, states) for state in stored_states(loop, above, states)}
     (time,) = tile.place.serial
     return tuple(
-        Tensor(name=f"{prefix}__{write.output}", shape=(time.extent, *(tile.axis_of(cell.name).extent for cell in write.index[1:])), dtype=F32)
+        Tensor(
+            name=state_port(tile, write.output, prefix),
+            shape=(time.extent, *(tile.axis_of(cell.name).extent for cell in write.index[1:])),
+            dtype=F32,
+        )
         for write in (spec.write for spec in tile.states)
         if write.output not in stored
     )
@@ -826,7 +831,7 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
     if stores == "steps":
         kept = Write(output=starts[pairs], index=(where, *own), values=("_from",))
     else:
-        (kept,) = (stmt.replace(values=("_next",)) for stmt in loop.body.iter() if isinstance(stmt, Write))
+        (kept,) = (stmt.replace(values=("_next",)) for stmt in loop.body.iter() if isinstance(stmt, Write) and stmt.output != state)
     prefix_body = _nest(
         Body(
             (

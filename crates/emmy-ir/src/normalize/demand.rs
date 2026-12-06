@@ -17,12 +17,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::subroutines::RETURN;
 use super::{coordinates, inner_ctx, with_bodies};
 use crate::body::Body;
 use crate::expr::{
     Constraint, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
 };
-use crate::field::NumOr;
+use crate::field::{Exprs, NumOr};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -87,6 +88,22 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Exte
                 axes.push((l.axis.name, l.axis.extent.as_static()));
                 cell_extents(&l.body, axes, out);
                 axes.pop();
+            }
+            Statement::Write(write) if write.output == Name::from(RETURN) => {
+                // A subroutine's storing kernel: the parameters' loops are the shape a read of it stays inside.
+                let cells: Vec<Option<i64>> = write
+                    .index
+                    .iter()
+                    .map(|cell| {
+                        cell.as_var().and_then(|name| {
+                            axes.iter()
+                                .rev()
+                                .find(|(axis, _)| axis == name)
+                                .and_then(|(_, extent)| *extent)
+                        })
+                    })
+                    .collect();
+                out.insert(write.output, cells);
             }
             Statement::Carry(carry) => {
                 let cells: Vec<Option<i64>> = carry
@@ -186,6 +203,8 @@ fn folds(l: &Loop) -> bool {
     fn pure(body: &Body) -> bool {
         body.stmts().iter().all(|stmt| match &**stmt {
             Statement::Load(_)
+            | Statement::Recur(_)
+            | Statement::Call(_)
             | Statement::Assign(_)
             | Statement::Let(_)
             | Statement::Select(_)
@@ -248,6 +267,8 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
     for stmt in body.stmts().iter().rev() {
         let read = match &**stmt {
             Statement::Load(_)
+            | Statement::Recur(_)
+            | Statement::Call(_)
             | Statement::Assign(_)
             | Statement::Let(_)
             | Statement::Select(_) => shared(&demand, stmt),
@@ -284,6 +305,8 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
             || matches!(
                 &**stmt,
                 Statement::Load(_)
+                    | Statement::Recur(_)
+                    | Statement::Call(_)
                     | Statement::Assign(_)
                     | Statement::Let(_)
                     | Statement::Select(_)
@@ -313,26 +336,38 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
     Ok(body.rebuilt(out))
 }
 
-/// `stmt` with its own expressions read under `facts`: a pure value whatever they give, a load's index only where
-/// the new index is proved inside the buffer.
+/// `stmt` with its own expressions read under `facts`: a pure value whatever they give; an index — a load's, or the
+/// arguments of a read of a subroutine, which its storing kernel reads from memory — only where the new index is
+/// proved inside the buffer, or inside the subroutine's parameters.
 fn under(
     stmt: &Arc<Statement>,
     facts: &Facts,
     ctx: &SimplifyCtx,
     extents: &Extents,
 ) -> Result<Arc<Statement>> {
-    let Statement::Load(load) = &**stmt else {
-        let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {
-            assume(expression, facts, ctx, class)
-        })?;
-        return Ok(if seen.same(stmt) { stmt.clone() } else { seen });
+    let (held_index, cells): (&Exprs, Vec<Option<i64>>) = match &**stmt {
+        Statement::Load(load) => match extents.get(&load.input) {
+            Some(cells) => (&load.index, cells.clone()),
+            None => return Ok(stmt.clone()),
+        },
+        Statement::Recur(recur) => match extents.get(&Name::from(RETURN)) {
+            Some(cells) => (&recur.args, cells.clone()),
+            None => return Ok(stmt.clone()),
+        },
+        Statement::Call(call) => (
+            &call.args,
+            call.target.axes.iter().map(|axis| axis.extent.as_static()).collect(),
+        ),
+        _ => {
+            let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {
+                assume(expression, facts, ctx, class)
+            })?;
+            return Ok(if seen.same(stmt) { stmt.clone() } else { seen });
+        }
     };
-    let Some(cells) = extents.get(&load.input) else {
-        return Ok(stmt.clone());
-    };
-    let mut index = load.index.to_vec();
+    let mut index = held_index.to_vec();
     let mut changed = false;
-    for (position, held) in load.index.iter().enumerate() {
+    for (position, held) in held_index.iter().enumerate() {
         let seen = assume(held, facts, ctx, ExprClass::Index)?;
         let Some(extent) = cells.get(position).copied().flatten() else {
             continue;
@@ -346,13 +381,24 @@ fn under(
             changed = true;
         }
     }
-    Ok(if changed {
-        Arc::new(Statement::Load(Load {
-            index: index.into(),
-            ..load.clone()
-        }))
-    } else {
+    Ok(if !changed {
         stmt.clone()
+    } else {
+        match &**stmt {
+            Statement::Load(load) => Arc::new(Statement::Load(Load {
+                index: index.into(),
+                ..load.clone()
+            })),
+            Statement::Recur(recur) => Arc::new(Statement::Recur(Recur {
+                args: index.into(),
+                ..recur.clone()
+            })),
+            Statement::Call(call) => Arc::new(Statement::Call(Call {
+                args: index.into(),
+                ..call.clone()
+            })),
+            _ => unreachable!("only an index is read under its extents"),
+        }
     })
 }
 

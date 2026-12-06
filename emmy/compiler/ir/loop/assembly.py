@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from functools import cached_property
 from graphlib import TopologicalSorter
@@ -238,6 +238,34 @@ def in_step(args: tuple) -> tuple | None:
     return None
 
 
+def _steps_first(stmt: Statement, states: Collection[str]) -> Statement:
+    """``stmt``, where it is a nest of loops one in another around the store of a state, with the loop over the
+    steps the outermost: the steps run in order over every cell, each step after the one it reads."""
+    chain: list[Loop] = []
+    inner = stmt
+    while isinstance(inner, Loop):
+        chain.append(inner)
+        if len(inner.body) != 1 or not isinstance(inner.body[0], Loop):
+            break
+        inner = inner.body[0]
+    if len(chain) < 2:
+        return stmt
+    names = [loop.axis.name for loop in chain]
+    steps = {
+        found.index[0].name
+        for found in chain[-1].body.iter()
+        if isinstance(found, Write) and found.output in states and isinstance(found.index[0], Var)
+    }
+    first = [loop for loop in chain if loop.axis.name in steps]
+    if len(first) != 1 or names[0] in steps:
+        return stmt
+    order = [*first, *(loop for loop in chain if loop is not first[0])]
+    nest: Statement | Body = chain[-1].body
+    for loop in reversed(order):
+        nest = loop.replace(body=Body.coerce(nest) if not isinstance(nest, Loop) else Body((nest,)))
+    return nest
+
+
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     """``body`` with every recurrence it calls read from a state of its own, named as the recurrence: the
     recurrence's body runs where ``body`` calls it at plain coordinates and stores the state there, and every other
@@ -258,9 +286,9 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     _, rest = cut_subroutines(Body((*ahead, *body)), cuts, in_place=frozenset(cuts))
     # Each nest is expanded alone: the splicer shares a demand between scopes of one body, not between nests.
     parts = (*(Body((stmt,)) for stmt in rest[: len(ahead)]), Body(rest[len(ahead) :]))
-    return normalize_body(Body(tuple(stmt for part in parts for stmt in expand_calls(part)))), {
-        name: target.seed for target, name in cuts.items()
-    }
+    stored = normalize_body(Body(tuple(stmt for part in parts for stmt in expand_calls(part))))
+    # Normalization orders the loops of a nest its own way; the steps run outermost.
+    return Body(tuple(_steps_first(stmt, cuts.values()) for stmt in stored)), {name: target.seed for target, name in cuts.items()}
 
 
 def recurrence(body: Body, state: str, seed: Subroutine) -> Body:

@@ -646,6 +646,10 @@ class State(NamedTuple):
         return self.store.index[1:]
 
     @property
+    def cells(self) -> tuple[str, ...]:
+        return tuple(cell.name for cell in self.cell)
+
+    @property
     def value(self) -> str:
         return self.store.values[0]
 
@@ -689,6 +693,12 @@ def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
     if isinstance(stmt, Load):
         return Load(names=(name,), input=stmt.input, index=tuple(e.substitute(params) for e in stmt.index))
     return Let(name=name, value=stmt.value)
+
+
+def seed_buffer(state: State) -> str | None:
+    """The buffer ``state`` starts from, where its seed is one, read at the cell."""
+    body = state.seed.body
+    return body[0].input if len(body) == 1 and isinstance(body[0], Load) else None
 
 
 def seed_number(state: State) -> float | None:
@@ -956,7 +966,7 @@ def shared_state(op, program) -> tuple[str, tuple[int, ...]] | None:
     step and the owned batch cells, or ``None``: the port the lift added, or the output the term stores the
     state into itself. Its two padded copies are what shared storage holds (:func:`shared_state_bytes`)."""
     loop, carry, batch = program
-    written = {s.output for s in loop.body.iter() if isinstance(s, Write)}
+    written = {s.output for s in loop.body.iter() if isinstance(s, Write) and s.output != carry.name}
     ports = [name for name in op.outputs if name not in written]
     if not ports and carry.name in (stored := stored_states(loop, (), {carry.name: carry})):
         ports = [stored[carry.name][1].output]
@@ -973,6 +983,14 @@ def shared_state(op, program) -> tuple[str, tuple[int, ...]] | None:
 def shared_state_bytes(shape: tuple[int, ...], dtype) -> int:
     """Shared memory the two buffers of a state of ``shape`` take, each row padded by one column."""
     return 2 * prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes
+
+
+def state_port(tile: TileOp, state: str, prefix: str) -> str:
+    """The buffer the serial form keeps ``state`` of ``tile`` in, named under ``prefix`` by the state's place among
+    the kernel's states: a recurrence's name is its content's, which a piece that carries the same state with
+    another step does not share."""
+    (position,) = (index for index, spec in enumerate(tile.states) if spec.write.output == state)
+    return f"{prefix}__state{position}"
 
 
 def serial_form(tile: TileOp, prefix: str) -> TileOp:
@@ -1001,7 +1019,7 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
             cells = {cell.name: here for cell, here in zip(carry.cell, at, strict=True)}
             buffer, index = write.output, tuple(expression.substitute({time.name: previous, **cells}) for expression in write.index)
         else:
-            buffer, index = f"{prefix}__{load.input}", (previous, *at)
+            buffer, index = state_port(tile, load.input, prefix), (previous, *at)
         held, seed = f"{load.name}__prev", f"{load.name}__seed"
         seeded = seed_read(carry, at, seed)
         chosen = Select(name=load.name, branches=(SelectBranch(held, after_first), SelectBranch(seed, Literal(True, "bool"))))
@@ -1032,7 +1050,7 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
             return (spec,)
         if spec.write.output in stored:
             return ()
-        return (replace(spec, write=spec.write.replace(output=f"{prefix}__{spec.write.output}"), seed=None),)
+        return (replace(spec, write=spec.write.replace(output=state_port(tile, spec.write.output, prefix)), seed=None),)
 
     specs = tuple(kept for spec in tile.output_specs for kept in store(spec))
     return replace(tile, op=ported(tile.op), output_specs=specs, source=tile)
@@ -1060,8 +1078,10 @@ __all__ = [
     "owned_cells",
     "scheduled_form",
     "seed_index",
+    "seed_buffer",
     "seed_number",
     "seed_read",
+    "state_port",
     "serial_form",
     "states_of",
     "stored_form",

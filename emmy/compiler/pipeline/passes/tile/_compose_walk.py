@@ -192,7 +192,7 @@ def walks(loop: Statement, states: dict[str, State]) -> list[Walk]:
         started = Body(_cone(scope, offset))
         if len(sums) != 1 or any(load.input == carry.name for load in started.iter_of_type(Load)):
             continue  # a step that reads its state anywhere but in one sum over the rows above is no such map
-        writes = tuple(stmt for stmt in scope if isinstance(stmt, Write) and stmt.values == (carry.value,))
+        writes = tuple(stmt for stmt in scope if isinstance(stmt, Write) and stmt.values == (carry.value,) and stmt.output not in states)
         found.append(Walk(loop, tuple(nest), scope, carry, row, first, tuple(conditions), sums[0], tuple(offset), writes))
     return found
 

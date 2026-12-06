@@ -16,11 +16,11 @@ from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.kernel import KernelOp, Sync
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body, Carry, Cond, Load, Loop, Write, parse_body
+from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, Write, parse_body
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._fromloop import owned_cells
+from emmy.compiler.pipeline.passes.tile._fromloop import owned_cells, stored_form
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, requires_cuda, statements, text
+from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, statements, text
 
 shared = import_module("emmy.compiler.pipeline.passes.lowering.materialize.035_shared_carry")
 _PINS = {"PLACE": "fuse", "WORK": "t512", "REDUCE": "coop-t/n8/v4", "FAST_MATH": True}
@@ -50,12 +50,11 @@ def _body(n=40, *, masked=True, extra_reader=False, last=False):
                         old = load state[t - 1, b, r, c]
                         updated = add(old, sum)
                         {value}
-                        state[t, b, r, c] <- next seed `seed`
+                        state[t, b, r, c] = next
                         out[{"" if last else "t, "}b, r, c] = next{extra}
         """
     )
-    carry = next(stmt for stmt in body.iter() if isinstance(stmt, Carry))
-    return body, carry
+    return recurrent(body, {"state": "seed"})
 
 
 def _graph(dtype=F32, *, masked=True, n=40, last=False):
@@ -63,25 +62,24 @@ def _graph(dtype=F32, *, masked=True, n=40, last=False):
     graph = Graph()
     graph.add_node(InputOp(), [], Tensor("seed", (2, n, n), dtype), node_id="seed")
     out = Tensor("out", (2, n, n) if last else (3, 2, n, n), dtype)
-    graph.add_node(LoopOp(body=_body(n, masked=masked, last=last)[0]), ["seed"], out, node_id="out")
+    graph.add_node(LoopOp(body=_body(n, masked=masked, last=last)), ["seed"], out, node_id="out")
     graph.inputs, graph.outputs = ["seed"], ["out"]
     return graph
 
 
 def test_discarded_clamps_do_not_change_the_state_owner():
-    body, carry = _body()
-    assert owned_cells(body, carry) == ("b",)
-    body, carry = _body(extra_reader=True)
-    assert owned_cells(body, carry) == (), "an unmasked reader can observe the other batch"
+    plain, states = stored_form(_body())
+    assert owned_cells(plain, states["state"], states) == (states["state"].cells[0],)
+    plain, states = stored_form(_body(extra_reader=True))
+    assert owned_cells(plain, states["state"], states) == (), "an unmasked reader can observe the other batch"
 
 
 def test_shared_storage_serves_a_read_of_the_seed_from_the_state_it_holds():
     """The normal form reads the seed where no step has been: a step's coefficients come from the row it is about
     to define, which no earlier step touched. The state the block holds still is the seed there, so the kernel reads
     the seed buffer once, to fill that state, and every read of the step comes from shared memory."""
-    body, _ = _body()
-    step = [stmt for stmt in LoopOp(body=body).body.iter() if isinstance(stmt, Load)]
-    assert [load.input for load in step].count("seed") == 1, "the normal form spells the coefficient's row as the seed's"
+    plain, _ = stored_form(LoopOp(body=_body()).body)
+    assert [load.input for load in plain.loads].count("seed") == 1, "the normal form spells the coefficient's row as the seed's"
 
     with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
         _, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
