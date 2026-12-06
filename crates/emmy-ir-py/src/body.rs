@@ -856,6 +856,15 @@ pub fn normalize_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBo
     }
 }
 
+/// The canonical form of a subroutine: named by its content, its body in normal form.
+#[pyfunction]
+pub fn canonical_subroutine<'py>(
+    sub: &Bound<'py, PySubroutine>,
+) -> PyResult<Bound<'py, PySubroutine>> {
+    let canonical = emmy_ir::normalize::canonical_subroutine(&sub.get().sub).py()?;
+    PySubroutine::wrap(sub.py(), &canonical)
+}
+
 /// The optimizing half of the normal form, with the order and the names as they stand.
 #[pyfunction]
 pub fn optimize_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
@@ -1095,6 +1104,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_body, m)?)?;
     m.add_function(wrap_pyfunction!(pretty_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_body, m)?)?;
+    m.add_function(wrap_pyfunction!(canonical_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(prove_steps, m)?)?;
     m.add_function(wrap_pyfunction!(optimize_body, m)?)?;
     m.add_function(wrap_pyfunction!(check_types, m)?)?;

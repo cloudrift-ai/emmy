@@ -68,10 +68,13 @@ def _graph(dtype=F32, *, masked=True, n=40, last=False):
 
 
 def test_discarded_clamps_do_not_change_the_state_owner():
+    # A recurrence names its state by its content: the body's one state.
     plain, states = stored_form(_body())
-    assert owned_cells(plain, states["state"], states) == (states["state"].cells[0],)
+    (state,) = states.values()
+    assert owned_cells(plain, state, states) == (state.cells[0],)
     plain, states = stored_form(_body(extra_reader=True))
-    assert owned_cells(plain, states["state"], states) == (), "an unmasked reader can observe the other batch"
+    (state,) = states.values()
+    assert owned_cells(plain, state, states) == (), "an unmasked reader can observe the other batch"
 
 
 def test_shared_storage_serves_a_read_of_the_seed_from_the_state_it_holds():

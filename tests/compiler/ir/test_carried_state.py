@@ -247,7 +247,8 @@ def test_a_store_under_a_size_one_axis_is_still_the_states_own() -> None:
     state and the kernel keeps no second buffer for it."""
     from emmy.compiler.pipeline.passes.tile._fromloop import stored_form, stored_states
 
-    def stored(unit: str, head: str = "") -> set[str]:
+    def stored(unit: str, head: str = "") -> bool:
+        """Whether the per-step store keeps the body's one state, which its recurrence names by its content."""
         cells = f"""
             for i in 0..{N}:
                 for j in 0..{N}:
@@ -260,11 +261,12 @@ def test_a_store_under_a_size_one_axis_is_still_the_states_own() -> None:
         body = recurrent(f"for c in 0..{STEPS}:\n" + "\n".join(f"    {line}" for line in dedent(nest).splitlines()), {"S": 0.0})
         plain, states = stored_form(body)
         (loop,) = (stmt for stmt in plain if isinstance(stmt, Loop))
-        return set(stored_states(loop, (), states))
+        (state,) = states
+        return set(stored_states(loop, (), states)) == {state}
 
-    assert stored("0") == {"S"}
-    assert stored("_row", "for _row in 0..1:") == {"S"}
-    assert stored("b", "for b in 0..2:") == set(), "a coordinate of two positions the state does not have"
+    assert stored("0")
+    assert stored("_row", "for _row in 0..1:")
+    assert not stored("b", "for b in 0..2:"), "a coordinate of two positions the state does not have"
 
 
 def test_the_lift_carries_the_state_in_the_term() -> None:

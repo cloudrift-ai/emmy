@@ -39,6 +39,7 @@ _STEPS = (
     "normalize_lambda_body",
     "simplify_body",
     "prepare_body",
+    "canonical_subroutine",
 )
 
 

@@ -34,6 +34,7 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Subroutine,
     Write,
+    canonical_subroutine,
     normalize_body,
     prepare_body,
 )
@@ -292,20 +293,27 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     return _seeds_ahead(tuple(_steps_first(stmt, cuts.values()) for stmt in stored), seeds), seeds
 
 
+def first_touch(stmts: list[Statement], state: str) -> int | None:
+    """Where the first of ``stmts`` that stores or reads ``state``, at any depth, stands: what the state's seed must
+    stand ahead of."""
+    touched = (
+        {each.input if isinstance(each, Load) else each.output for each in Body((stmt,)).iter() if isinstance(each, (Load, Write))}
+        for stmt in stmts
+    )
+    return next((at for at, names in enumerate(touched) if state in names), None)
+
+
 def _seeds_ahead(stmts: tuple[Statement, ...], seeds: dict[str, Subroutine]) -> Body:
     """``stmts`` with the store of a buffer a state's seed reads ahead of the first statement that stores or reads
     the state. No statement of the storing kernel reads a seed, so normalization may have placed it after."""
-
-    def buffers(stmt: Statement, kind: type) -> set[str]:
-        found = Body((stmt,)).iter()
-        return {each.input if kind is Load else each.output for each in found if isinstance(each, kind)}
-
     out = list(stmts)
     for state, seed in seeds.items():
-        first = next((at for at, stmt in enumerate(out) if state in buffers(stmt, Load) | buffers(stmt, Write)), None)
+        first = first_touch(out, state)
         if first is None:
             continue
-        moved = [stmt for stmt in out[first:] if buffers(stmt, Write) & set(seed.buffers)]
+        moved = [
+            stmt for stmt in out[first:] if any(isinstance(each, Write) and each.output in seed.buffers for each in Body((stmt,)).iter())
+        ]
         if moved:
             out = [*out[:first], *moved, *(stmt for stmt in out[first:] if not any(stmt is each for each in moved))]
     return Body(tuple(out))
@@ -332,7 +340,8 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
     def own(stmt: Statement) -> Statement:
         return Recur(stmt.name, stmt.index) if isinstance(stmt, Load) and stmt.input == state else stmt
 
-    target = Subroutine(state, axes, *_in_order(expand_calls(outlined.body).map(own), outlined.result), seed)
+    # The splicer places a new demand ahead of what it emitted before; the canonical form restores the order.
+    target = canonical_subroutine(Subroutine(state, axes, expand_calls(outlined.body).map(own), outlined.result, seed))
     value = f"{write.values[0]}__steps"
 
     called = []
@@ -352,15 +361,6 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
     return body.map(call).pruned(())
 
 
-def _in_order(body: Body, result: str) -> tuple[Body, str]:
-    """A subroutine's ``body`` and its ``result`` with every statement after those it reads: the splicer places a
-    new demand ahead of what it emitted before, and normalization restores the order (and renames the values)."""
-    returned = "__returned"
-    stored = normalize_body(Body((*body, Write(returned, (Literal(0, "int"),), (result,)))))
-    (write,) = (stmt for stmt in stored if isinstance(stmt, Write) and stmt.output == returned)
-    return Body(tuple(stmt for stmt in stored if stmt is not write)), write.values[0]
-
-
 def _recurrences_expanded(body: Body) -> Body:
     """``body`` with each recurrence it calls holding its own calls expanded, one object per recurrence."""
     done: dict[Subroutine, Subroutine] = {}
@@ -371,7 +371,7 @@ def _recurrences_expanded(body: Body) -> Body:
             if inner is target.body:
                 done[target] = target
             else:
-                done[target] = Subroutine(target.name, target.axes, *_in_order(inner, target.result), target.seed)
+                done[target] = canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result, target.seed))
         return done[target]
 
     def visit(stmt: Statement) -> Statement:
