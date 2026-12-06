@@ -282,7 +282,11 @@ fn definition(sub: &Subroutine, out: &mut Vec<String>) -> Result<()> {
         .collect::<Result<Vec<_>>>()?
         .join(", ");
     let seed = match &sub.seed {
-        Some(seed) => format!(" seed {}", spell_stmt_name(&seed.name)?),
+        Some(seed) => format!(
+            " seed {}[{}]",
+            spell_stmt_name(&seed.name)?,
+            names(&seed.buffers)?
+        ),
         None => String::new(),
     };
     out.push(format!(

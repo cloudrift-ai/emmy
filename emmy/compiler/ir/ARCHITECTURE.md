@@ -460,19 +460,19 @@ stored `combine`). Commutativity
 is unused — split/reorder legality is a future cooperative-tier concern, recorded
 structurally when it returns.
 
-A recurrence's state is NOT a fold: it is a subroutine with a seed. A fold's meaning is its op: ⊕ is a monoid, so
-its steps may run in any order, its seed is the op's identity, and the carrier is one scalar inside the loops over
-the cells. A carried state is the opposite on each count: its steps run in order, its step is any computation, its
-seed is named, and it has cells — a delta rule's step reads OTHER cells of its own state (`k @ S`), which needs the
-loop over the steps OUTSIDE the cells and the state kept across them. A recurrence spells that as a `Subroutine`
-whose first parameter is the step and the rest the cell, and whose body reads itself one step back with `Recur`
-(`v = recur(p0 - 1, k, p2)`), at any cell; its `seed` is a subroutine over the cells, the value before the first
-step (`sub S(...) -> v seed T:`). A `Recur` names no target, so a subroutine never holds itself. The body around
-it reads the recurrence at a step with a `Call` like any subroutine. A stored kernel keeps each recurrence and its
-calls, and every other call expanded (`recurrence` in `loop/assembly` writes that form from a body that stores the
-state at its step and reads it one step back). Several states are one recurrence each, and a recurrence may be
-called from inside the step of another: its state starts from its seed at every call, and the Tile lift cuts it out
-into a kernel of its own (`pipeline/passes/ARCHITECTURE.md`).
+A recurrence's state is NOT a fold: it is a subroutine with a seed. A fold's meaning is its op: ⊕ is a monoid, so its
+steps may run in any order, its seed is the op's identity, and the carrier is one scalar inside the loops over the
+cells. A carried state is the opposite on each count: its steps run in order, its step is any computation, its seed is
+named, and it has cells — a delta rule's step reads OTHER cells of its own state (`k @ S`), which needs the loop over
+the steps OUTSIDE the cells and the state kept across them. A recurrence spells that as a `Subroutine` whose first
+parameter is the step and the rest the cell, and whose body reads itself one step back with `Recur` (`v = recur(p0 - 1,
+k, p2)`), at any cell; its `seed` is a subroutine over the cells, the value before the first step (`sub S(...) -> v seed
+T[b]:`, the buffers the seed reads). A `Recur` names no target, so a subroutine never holds itself. The body around it
+reads the recurrence at a step with a `Call` like any subroutine. A stored kernel keeps each recurrence and its calls,
+and every other call expanded (`recurrence` in `loop/assembly` writes that form from a body that stores the state at its
+step and reads it one step back). Several states are one recurrence each, and a recurrence may be called from inside the
+step of another: its state starts from its seed at every call, and the Tile lift cuts it out into a kernel of its own
+(`pipeline/passes/ARCHITECTURE.md`).
 
 Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`): the one
 writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores the recurrence's value at its step

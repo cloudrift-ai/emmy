@@ -322,7 +322,7 @@ for k in 0..3:
         format!(
             "sub {seed}(q in 0..8, r in 0..8) -> c:
   c = load start[q, r]
-sub {name}(t in 0..4, i in 0..8, j in 0..8) -> v seed {seed}:
+sub {name}(t in 0..4, i in 0..8, j in 0..8) -> v seed {seed}[start]:
   for k in 0..8:
     x = recur(t - 1, i, k)
     w = load W[t, k, j]
@@ -360,7 +360,9 @@ for a0 in 0..4:
         };
         assert_ne!(name(&normal), name(&spelled("walk", "zero", "max")));
         // Another seed is another recurrence.
-        let seeded = recurrence("walk", "zero", "add").replace("c = load start[q, r]", "c = 0.5");
+        let seeded = recurrence("walk", "zero", "add")
+            .replace("c = load start[q, r]", "c = 0.5")
+            .replace("seed zero[start]", "seed zero[]");
         let seeded = body_text(
             &normalize_body(&parse_body(&seeded.replace("[W, U, start]", "[W, U]")).unwrap())
                 .unwrap(),
@@ -369,12 +371,88 @@ for a0 in 0..4:
         assert_ne!(name(&normal), name(&seeded));
     }
 
+    /// Two recurrences of one step over `[W, U]`, one seeded from `W` and one from `U`: the seed's buffers are part
+    /// of the name, so they stay two, each with its own seed.
+    #[test]
+    fn a_recurrence_seeded_from_another_buffer_is_another_recurrence() {
+        let text = "sub sw(q in 0..8) -> c:
+  c = load W[0, q, 0]
+sub su(q in 0..8) -> c:
+  c = load U[0, q, 0]
+sub walk_w(t in 0..4, i in 0..8) -> v seed sw[W]:
+  x = recur(t - 1, i)
+  w = load W[t, i, 0]
+  u = load U[t, i, 0]
+  y = x * w
+  v = y + u
+sub walk_u(t in 0..4, i in 0..8) -> v seed su[U]:
+  x = recur(t - 1, i)
+  w = load W[t, i, 0]
+  u = load U[t, i, 0]
+  y = x * w
+  v = y + u
+for a0 in 0..4:
+  for a1 in 0..8:
+    p = call walk_w[W, U](a0, a1)
+    q = call walk_u[W, U](a0, a1)
+    d = p - q
+    out[a0, a1] = d";
+        let normal = normalize_body(&parse_body(text).unwrap()).unwrap();
+        let mut seeds = Vec::new();
+        normal.walk(&mut |here| {
+            if let Statement::Call(call) = &**here.stmt() {
+                seeds.push(call.target.seed.as_ref().unwrap().buffers.to_vec());
+            }
+        });
+        seeds.sort();
+        assert_eq!(
+            seeds,
+            [vec![Name::from("U")], vec![Name::from("W")]],
+            "{}",
+            body_text(&normal).unwrap()
+        );
+        let spelled = body_text(&normal).unwrap();
+        assert_eq!(
+            spelled,
+            body_text(&normalize_body(&parse_body(&spelled).unwrap()).unwrap()).unwrap()
+        );
+    }
+
+    /// Two recurrences that differ only in their names, called at the same arguments, are one recurrence and one
+    /// call: a recurrence is named by its content.
+    #[test]
+    fn twin_recurrences_are_one_call() {
+        let text = "sub sw(q in 0..8) -> c:
+  c = load W[0, q, 0]
+sub first(t in 0..4, i in 0..8) -> v seed sw[W]:
+  x = recur(t - 1, i)
+  w = load W[t, i, 0]
+  v = x * w
+sub second(s in 0..4, r in 0..8) -> h seed sw[W]:
+  g = recur(s - 1, r)
+  f = load W[s, r, 0]
+  h = g * f
+for a0 in 0..4:
+  for a1 in 0..8:
+    p = call first[W](a0, a1)
+    q = call second[W](a0, a1)
+    d = p + q
+    out[a0, a1] = d";
+        let normal = body_text(&normalize_body(&parse_body(text).unwrap()).unwrap()).unwrap();
+        assert_eq!(normal.matches(" = call ").count(), 1, "{normal}");
+        assert_eq!(
+            normal.matches("\nsub ").count() + usize::from(normal.starts_with("sub ")),
+            2,
+            "{normal}"
+        );
+    }
+
     #[test]
     fn a_recurrence_reads_its_seed_where_no_earlier_step_defined_the_cell() {
         // Row `t + 2` is defined at step `t` from the rows above it: a read of that row a step back is the seed.
         let text = "sub z(q in 0..8, r in 0..8) -> c:
   c = load start[q, r]
-sub walk(t in 0..5, i in 0..8, j in 0..8) -> v seed z:
+sub walk(t in 0..5, i in 0..8, j in 0..8) -> v seed z[start]:
   for k in 0..t + 2 of 8:
     c = recur(t - 1, t + 2, k)
     x = recur(t - 1, k, j)

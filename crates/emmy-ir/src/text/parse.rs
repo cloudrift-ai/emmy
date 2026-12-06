@@ -228,7 +228,14 @@ impl Line {
                     crate::expr::python_repr(&label)
                 )));
             };
-            Some(seed)
+            // The seed's buffers, as the recurrence binds them: one seed text serves every binding.
+            self.parser.require("[")?;
+            let buffers = self.names(Some("]"))?;
+            Some(if buffers[..] == seed.buffers[..] {
+                seed
+            } else {
+                seed.with_buffers(buffers.into())
+            })
         } else {
             None
         };

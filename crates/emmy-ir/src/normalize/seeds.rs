@@ -156,7 +156,7 @@ mod tests {
     const WALK: &str = "
 sub seeded(i in 0..8, j in 0..8) -> x:
   x = load T[i, j]
-sub S(s in 0..5, i in 0..8, j in 0..8) -> v seed seeded:
+sub S(s in 0..5, i in 0..8, j in 0..8) -> v seed seeded[T]:
   for k in 0..s + 2 of 8:
     c = recur(s - 1, s + 2, k)
     x = recur(s - 1, k, j)
