@@ -40,6 +40,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import Op, buffer_types
 from emmy.compiler.ir.expression import BinaryExpression, Interval, Literal, SimplifyCtx, Var
+from emmy.compiler.ir.loop.assembly import recurrence
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule import Placement, WarpSpec
 from emmy.compiler.ir.schedule.base import Schedule
@@ -827,20 +828,18 @@ class TileOp(Op):
         return tile_body(self)
 
     @cached_property
-    def loop_body(self) -> Body | None:
-        """The complete schedule-free Loop-IR body this kernel executes, derived from the term
-        — what the identity lattice digests. The closed program: ``Fold.lower`` with nothing bound
-        and the boundary stores handed in, so the term binds every free coordinate with its own
-        loops (their extents the placement's, handed in — a term carries none for the coordinates
-        it reads) and places each store after the term defining its value — the extents, the store
-        program (index spelling, ``atomicAdd``, width, output sweeps) and a cut child's typed seam
-        ``Load`` are all in the body. Schedule-free by construction: ``lower`` never reads the
-        classic schedule, and ``place`` stays out entirely — which coordinates the grid binds,
-        and in what order the source nest spelled them, is execution choice, not identity. A bare
-        reduction carries no ``Write`` — its grid-cell store is materializer glue derived from
-        ``place.grid``, so the empty store stream is itself derivable. Cached: the term and the
-        kernel-boundary fields are immutable across the schedule search. ``None`` for a
-        placeholder."""
+    def stored_body(self) -> Body | None:
+        """The complete schedule-free Loop-IR body this kernel executes, derived from the term, each state
+        (:attr:`states`) a buffer it stores at the step and the cell. The closed program: ``Fold.lower`` with nothing
+        bound and the boundary stores handed in, so the term binds every free coordinate with its own loops (their
+        extents the placement's, handed in — a term carries none for the coordinates it reads) and places each store
+        after the term defining its value — the extents, the store program (index spelling, ``atomicAdd``, width, output
+        sweeps) and a cut child's typed seam ``Load`` are all in the body. Schedule-free by construction: ``lower``
+        never reads the classic schedule, and ``place`` stays out entirely — which coordinates the grid binds, and in
+        what order the source nest spelled them, is execution choice, not identity. A bare reduction carries no
+        ``Write`` — its grid-cell store is materializer glue derived from ``place.grid``, so the empty store stream is
+        itself derivable. Cached: the term and the kernel-boundary fields are immutable across the schedule search.
+        ``None`` for a placeholder."""
         if self.op is None:
             return None
         # A grid axis only the stores read — a pointwise cell indexed by its coordinate, nothing
@@ -856,9 +855,15 @@ class TileOp(Op):
         # output sees the previous step's stores from every cell.
         for axis in reversed((*serial, *glue)):
             body = Body((Loop(axis=axis, body=body),))
-        # A state is a recurrence: what the kernel stores into it, a subroutine that reads itself one step back.
-        from emmy.compiler.ir.loop.assembly import recurrence  # noqa: PLC0415 — the loop IR builds on this module
+        return body
 
+    @cached_property
+    def loop_body(self) -> Body | None:
+        """:attr:`stored_body` with each state a recurrence: what the kernel stores into it, a subroutine that reads
+        itself one step back. What the identity lattice digests."""
+        body = self.stored_body
+        if body is None:
+            return None
         for spec in self.states:
             body = recurrence(body, spec.write.output, spec.seed)
         return body

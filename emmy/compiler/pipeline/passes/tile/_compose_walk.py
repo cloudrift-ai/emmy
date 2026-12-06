@@ -31,8 +31,8 @@ from dataclasses import dataclass
 
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, Var
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Load, Loop, Select, SelectBranch, Statement, Write, parse_body
-from emmy.compiler.pipeline.passes.tile._fromloop import State, carries, seed_number, seed_read, stored_form
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Statement, Write, parse_body
+from emmy.compiler.pipeline.passes.tile._fromloop import State, carries, seed_read
 
 # --- reading a walk ---------------------------------------------------------------------------------------------
 
@@ -267,9 +267,9 @@ def _one_value(walk: Walk, column: str) -> bool:
     return len(started) == 1 and isinstance(started[0], Load) and (started[0].input, started[0].index) == (read.input, at)
 
 
-def walk_of(body: Body) -> Walk | None:
-    """The reading of a kernel ``body`` that is one loop walking a matrix a row a step, or ``None``."""
-    body, states = stored_form(body)
+def walk_of(body: Body, states: dict[str, State]) -> Walk | None:
+    """The reading of a storing kernel ``body`` (``stored_form``) of ``states`` that is one loop walking a matrix a
+    row a step, or ``None``."""
     stmts = list(body)
     read = walks(stmts[0], states) if len(stmts) == 1 else []
     return read[0] if len(read) == 1 else None
@@ -281,8 +281,14 @@ def _reads_the_rows_above(walk: Walk, triangular: bool, column: str) -> bool:
     if walk.total.loop.range is None:
         return False
     start, end = walk.total.loop.range
-    whole = start == _int(0) or (triangular and seed_number(walk.carry) == 0.0 and _past(start, column) == 1)
+    whole = start == _int(0) or (triangular and _seed_number(walk.carry) == 0.0 and _past(start, column) == 1)
     return whole and _past(end, walk.step) == walk.first
+
+
+def _seed_number(carry: State) -> float | None:
+    """The number ``carry`` starts from, where its seed (``seed_read``) is one."""
+    seed = seed_read(carry, carry.cell, "seed")
+    return float(seed.value.value) if isinstance(seed, Let) and isinstance(seed.value, Literal) else None
 
 
 def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
@@ -304,7 +310,7 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
     axes = {Var(loop.axis.name) for loop in walk.nest}
     if not _reads_the_rows_above(walk, triangular, column) or not all(index in axes or isinstance(index, Literal) for index in write.index):
         raise ValueError("the step does not sum over every row above its own, or the kernel does not store its cells one for one")
-    seed, out = seed_number(walk.carry), write.output
+    seed, out = _seed_number(walk.carry), write.output
     merge = _one_value(walk, column)
     # Row ``r`` is the step ``r - first``'s, and a row no step defines keeps the seed.
     moved = {step: Var(row) - _int(first)} if first else {step: Var(row)}

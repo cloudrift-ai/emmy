@@ -65,11 +65,11 @@ from emmy.compiler.pipeline.passes.tile._fromloop import (
     State,
     as_recurrences,
     buffer_seed,
+    carried,
     carries,
     carrying_loops,
     seed_read,
     state_port,
-    stored_form,
     stored_states,
 )
 from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_nest, reformed
@@ -309,10 +309,10 @@ def _split_fork(match: Match | None, root: Node, key: str, cta: int, finalize: s
 
 
 def _carrying_body(tile: TileOp) -> tuple[Body, dict[str, State]] | None:
-    """The statements of ``tile``'s storing kernel (``stored_form``) the loop over its steps sits among, each
+    """The statements of ``tile``'s storing kernel (``carried``) the loop over its steps sits among, each
     size-one free loop outside it opened at its one coordinate, and its states; ``None`` under a free loop that holds
     more than one, whose nest the realizer does not rebuild."""
-    body, states = stored_form(tile.loop_body)
+    body, states = carried(tile)
     while not any(isinstance(stmt, Loop) and carries(stmt, states) for stmt in body):
         loops = [stmt for stmt in body if isinstance(stmt, Loop)]
         if len(loops) != 1 or loops[0].axis.extent != 1:
@@ -496,7 +496,7 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
 def _row_walk(tile: TileOp):
     """``tile``'s reading as a walk that defines one row of its one state a step and composes at one row a part
     (``_compose_walk``), or ``None``."""
-    if len(tile.states) != 1 or (walk := walk_of(tile.loop_body)) is None:
+    if len(tile.states) != 1 or (walk := walk_of(*carried(tile))) is None:
         return None
     try:
         composition(walk)
@@ -573,7 +573,7 @@ def state_ports(tile: TileOp, prefix: str) -> tuple[Tensor, ...]:
     (``stored_states``) has that output for its buffer and no port."""
     if not tile.states:
         return ()
-    plain, states = stored_form(tile.loop_body)
+    plain, states = carried(tile)
     stored = {state for loop, above in carrying_loops(plain, states) for state in stored_states(loop, above, states)}
     (time,) = tile.place.serial
     return tuple(

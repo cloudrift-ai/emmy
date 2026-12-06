@@ -22,6 +22,7 @@ from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Body
 from emmy.compiler.pipeline.passes.tile import _compose_walk as compose_walk
+from emmy.compiler.pipeline.passes.tile._fromloop import stored_form
 from tests.compiler.helpers import recurrent, requires_cuda
 
 
@@ -72,7 +73,7 @@ def _composed(graph: Graph) -> Graph:
     """``graph`` with its one kernel that carries a state replaced by the kernels of the composition of its steps,
     each buffer of theirs shaped as the walk's output."""
     (node,) = (node for node in _kernels(graph) if _carries(node.op))
-    walk = compose_walk.walk_of(node.op.body)
+    walk = compose_walk.walk_of(*stored_form(node.op.body))
     tensor = node.outputs[0]
     result = Graph()
     for node_id in graph.topological_order():
@@ -127,7 +128,7 @@ def _run(graph, arrays: dict[str, np.ndarray]) -> np.ndarray:
 def test_a_walk_is_read_as_a_map_on_the_row_it_writes() -> None:
     (node,) = _kernels(_walk_graph(2, 8))
 
-    walk = compose_walk.walk_of(node.op.body)
+    walk = compose_walk.walk_of(*stored_form(node.op.body))
 
     assert walk.first == 1 and len(walk.conditions) == 1 and len(walk.offset) == 1, "row s + 1, left of its diagonal"
     assert walk.total.coefficient.input == "a" and walk.total.state.input == walk.carry.name

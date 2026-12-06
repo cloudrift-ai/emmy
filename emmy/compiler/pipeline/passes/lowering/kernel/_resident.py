@@ -36,7 +36,7 @@ from emmy.compiler.ir.kernel.ir import (
     fragment_args,
 )
 from emmy.compiler.ir.stmt import Assign, Body, Let, Load, Loop
-from emmy.compiler.pipeline.passes.tile._fromloop import State, seed_buffer, seed_number
+from emmy.compiler.pipeline.passes.tile._fromloop import State, seed_read
 
 from ._atom import _direct_operand, _residence
 
@@ -102,13 +102,13 @@ class _Blocks:
         principle: seeding the fragments ahead of the loop does less work and ran 5 to 8% slower on an RTX 5090."""
         key = ("seeded", cb)
         if key not in self.memo:
-            seed = seed_buffer(self.carry)
-            if seed is not None:
+            start = seed_read(self.carry, self.carry.cell, "seed")
+            if isinstance(start, Load):
                 cells = (*(Var(b) for b in self.batch), Var(FRAG_COL), Var(FRAG_ROW))
-                seed = self.copied(((seed, _at_unit_dims(cells, self.tile.inputs[seed].shape)),), (GMEM,), None, cb)
+                seed = self.copied(((start.input, _at_unit_dims(cells, self.tile.inputs[start.input].shape)),), (GMEM,), None, cb)
                 kinds = (COORD, FRAG, FRAG)
             else:
-                seed, kinds = Literal(seed_number(self.carry)), (COORD, FRAG, UNIFORM)
+                seed, kinds = start.value, (COORD, FRAG, UNIFORM)
             name = self.fresh("s")
             first = BinaryExpression(">", Var(self.time), Literal(0, "int"))
             self.out.append(

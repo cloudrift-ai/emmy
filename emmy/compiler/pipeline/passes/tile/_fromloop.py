@@ -663,6 +663,11 @@ def stored_form(body: Body) -> tuple[Body, dict[str, State]]:
     return plain, states_of(plain, seeds)
 
 
+def carried(tile: TileOp) -> tuple[Body, dict[str, State]]:
+    """``tile``'s storing kernel (``TileOp.stored_body``) and its states, by name."""
+    return tile.stored_body, {spec.write.output: State(spec.write, spec.seed) for spec in tile.states}
+
+
 def as_recurrences(body: Body, seeds: dict[str, Subroutine]) -> Body:
     """``body``, a storing kernel of the states ``seeds`` names, with each a recurrence (``recurrence``)."""
     for state, seed in seeds.items():
@@ -691,18 +696,6 @@ def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
     if isinstance(stmt, Load):
         return Load(names=(name,), input=stmt.input, index=tuple(e.substitute(params) for e in stmt.index))
     return Let(name=name, value=stmt.value)
-
-
-def seed_buffer(state: State) -> str | None:
-    """The buffer ``state`` starts from, where its seed is one, read at the cell."""
-    body = state.seed.body
-    return body[0].input if len(body) == 1 and isinstance(body[0], Load) else None
-
-
-def seed_number(state: State) -> float | None:
-    """The number ``state`` starts from, where its seed is one."""
-    (stmt,) = state.seed.body
-    return float(stmt.value.value) if isinstance(stmt, (Assign, Let)) and isinstance(stmt.value, Literal) else None
 
 
 def carrying_loops(body: Body, states: dict[str, State], outer: tuple[Axis, ...] = ()) -> list[tuple[Loop, tuple[Axis, ...]]]:
@@ -931,10 +924,9 @@ def carried_program(op):
     where the loop is none shared storage can hold: several states, an atomic store, a per-step output off the
     state's own cells."""
     for source in op.source_chain():
-        body = getattr(source, "loop_body", None)
-        if body is None:
+        if not isinstance(source, TileOp) or source.op is None:
             continue
-        body, states = stored_form(body)
+        body, states = carried(source)
         loops = [s for s in body.iter() if isinstance(s, Loop) and carries(s, states)]
         if not loops:
             continue
@@ -1009,14 +1001,13 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
     # Spelled as the normal form spells it: the shared-memory storage finds the first step by this test.
     after_first = BinaryExpression("<", Literal(0, "int"), step)
     previous = TernaryExpression(after_first, step - Literal(1, "int"), Literal(0, "int"))
-    carries = {spec.write.output: State(spec.write, spec.seed) for spec in tile.states}
-    plain, states = stored_form(tile.loop_body)
+    plain, states = carried(tile)
     stored = {
         name: write for loop, above in carrying_loops(plain, states) for name, (_, write) in stored_states(loop, above, states).items()
     }
 
     def read(load: Load) -> tuple[Load, Statement, Select]:
-        carry, at = carries[load.input], load.index[1:]
+        carry, at = states[load.input], load.index[1:]
         if load.input in stored:
             write = stored[load.input]
             cells = {cell.name: here for cell, here in zip(carry.cell, at, strict=True) if isinstance(cell, Var)}
@@ -1034,7 +1025,7 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
     def ported(node: Fold) -> Fold:
         if id(node) not in done:
             slab = node.as_slab()
-            if slab is not None and slab.load.input in carries:
+            if slab is not None and slab.load.input in states:
                 held, seeded, chosen = read(slab.load)
                 edges = tuple(Fold.slab(stmt) for stmt in (held, seeded) if isinstance(stmt, Load))
                 body = Body(stmt for stmt in (seeded, chosen) if not isinstance(stmt, Load))
@@ -1042,7 +1033,7 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
                 done[id(node)] = Fold(operands=edges, lift=Lambda.closing(params, body, (slab.load.name,)))
             else:
                 operands = tuple(ported(edge) for edge in node.operands)
-                inline = [stmt for stmt in node.lift.body if isinstance(stmt, Load) and stmt.input in carries]
+                inline = [stmt for stmt in node.lift.body if isinstance(stmt, Load) and stmt.input in states]
                 body = node.lift.body.map(lambda stmt: read(stmt) if any(stmt is load for load in inline) else stmt)
                 changed = bool(inline) or any(new is not old for new, old in zip(operands, node.operands, strict=True))
                 lift = Lambda.closing(node.lift.params, body, node.lift.results) if inline else node.lift
@@ -1072,6 +1063,7 @@ def scheduled_form(tile: TileOp, prefix: str) -> TileOp:
 
 __all__ = [
     "State",
+    "carried",
     "as_recurrences",
     "buffer_seed",
     "carried_program",
@@ -1084,8 +1076,6 @@ __all__ = [
     "owned_cells",
     "scheduled_form",
     "seed_index",
-    "seed_buffer",
-    "seed_number",
     "seed_read",
     "state_port",
     "serial_form",

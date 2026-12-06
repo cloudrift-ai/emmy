@@ -38,7 +38,7 @@ from emmy.compiler.ir.stmt import (
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.types import value_dtypes
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, seed_buffer, seed_index, seed_number, shared_state
+from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, seed_index, seed_read, shared_state
 
 PATTERN = [Pattern("root", KernelOp)]
 _resolve = import_module("emmy.compiler.pipeline.passes.lowering.kernel.045_merge_select_loads")._resolve
@@ -93,7 +93,8 @@ def _resident(op, program, retained=frozenset()):
     def cells_of(index):
         return tuple(index[dim] for dim in kept[1 + len(batch) :])
 
-    started = seed_buffer(carry)
+    start = seed_read(carry, carry.cell, "_carry_seed")
+    started = start.input if isinstance(start, Load) else None
     untouched = _untouched(loop, carry, batch) if started is not None else None
     seed_dims = tuple(dim for dim, n in enumerate(op.inputs[started].shape) if n != 1) if untouched is not None else ()
     named = [cell.name for cell in carry.cell if isinstance(cell, Var)]
@@ -169,7 +170,7 @@ def _resident(op, program, retained=frozenset()):
     if started is not None:
         seed = Load(("_carry_seed",), started, seed_index(initial, op.inputs[started].shape), dtype=op.inputs[started].dtype)
     else:
-        seed = Let("_carry_seed", Literal(seed_number(carry)))
+        seed = start
     # A copy that follows the changed cells finds the unchanged ones in both buffers.
     seeded = tuple(Write(shared, (Literal(slot, "int"), *suffix), ("_carry_seed",), value_dtype=seed.dtype) for slot in range(1 + lagging))
     threads = Literal(tile.block_threads, "int")
