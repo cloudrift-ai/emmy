@@ -34,11 +34,11 @@ from emmy.compiler.ir.stmt import (
     Assign,
     Body,
     Call,
-    Carry,
     Init,
     Let,
     Load,
     Loop,
+    Recur,
     Select,
     Statement,
     Subroutine,
@@ -216,10 +216,9 @@ def _outlined(exact: int, body: Body) -> Body:
     # ``exact`` keys the memo beside the body: two bodies that differ in a size hint alone are equal, and each
     # keeps its own hint in the body outlined from it.
     analysis = BodyAnalysis.from_body(body)
-    states = {("kernel", carry.name): carry.name for carry, _ in analysis.carries}
     roots = tuple(("kernel", write.output) for write, _ in analysis.writes)
     try:
-        compact = Splicer(Program({"kernel": analysis}, {}, states, values=True), roots=roots).compact()
+        compact = Splicer(Program({"kernel": analysis}, {}, values=True), roots=roots).compact()
     except UnfusableStmt:
         return body  # an ordered loop is stored as it runs: no value of it is a subroutine
     return _stored_as_codes(_one_per_value(normalize_body(compact)))
@@ -528,12 +527,11 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     """Every seam of ``tile``'s kernel: the reductions of its body and the values it reads again, at any depth, and
     its output regions where it has several. A subroutine with no parameter that folds nothing is a scalar the kernel
     computes in passing, and one that only loads copies global memory: storing either removes no work. One that reads
-    a carried state runs inside the step, after the step before it, so its own kernel would run every step ahead of
-    the first. One the kernel only copies to its outputs is the kernel itself (:func:`_only_copied`)."""
+    a recurrence, or is one, runs inside the step, after the step before it, so its own kernel would run every step
+    ahead of the first. One the kernel only copies to its outputs is the kernel itself (:func:`_only_copied`)."""
     if tile.loop is None:
         return ()
     body = outlined(tile)
-    states = {carry.name for carry in body.iter_of_type(Carry)}
     stored = _stored_whole(body)
     narrowed = _narrowed(body)
     offered = [
@@ -541,7 +539,7 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         for target in definitions(body)
         if target not in stored
         and (target.axes or _folds(target))
-        and not states & set(target.buffers)
+        and not _recurs(target)
         and not all(isinstance(stmt, Load) for stmt in target.body.iter())
         and not _only_copied(body, target, narrowed.get(target))
     ]
@@ -556,6 +554,14 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         for target in offered
     ]
     return (*found, *region_seams(tile))
+
+
+def _recurs(target: Subroutine) -> bool:
+    """Whether ``target`` is a recurrence or reads one, at any depth."""
+    return any(
+        called.seed is not None or any(isinstance(stmt, Recur) for stmt in called.body.iter())
+        for called in (target, *definitions(target.body))
+    )
 
 
 def _folds(target: Subroutine) -> bool:
@@ -581,7 +587,7 @@ def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
     region of the kernel's ``n``-th output. A value two stores call keeps them in one region until a cut of the same
     decision stores it; then each reads the workspace and they part. A kernel that carries a state has no region."""
     body = outlined(tile)
-    if any(True for _ in body.iter_of_type(Carry)):
+    if any(target.seed is not None for target in definitions(body)):
         return ()
     if cut:
         _, body = cut_subroutines(body, {target: f"_{at}" for at, target in enumerate(cut)})

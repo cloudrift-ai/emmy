@@ -173,7 +173,7 @@ def cut_subroutines(
     rewritten: dict[Subroutine, Subroutine] = {}
     orders = orders or {}
     # A recurrence called at plain coordinates runs its steps there; one called only steps back, where it is read.
-    plain = {stmt.target for stmt in body.iter() if isinstance(stmt, Call) and in_step(stmt.args) == stmt.args}
+    plain = {stmt.target for stmt in body.iter() if isinstance(stmt, Call) and in_step(stmt.target, stmt.args) == stmt.args}
 
     def ordered(target: Subroutine, at: tuple) -> tuple:
         return tuple(at[position] for position in orders.get(target, range(len(at))) if position is not None)
@@ -188,7 +188,7 @@ def cut_subroutines(
         if not isinstance(stmt, Call):
             return stmt
         workspace = cuts.get(stmt.target)
-        at = in_step(stmt.args)
+        at = in_step(stmt.target, stmt.args)
         if workspace is not None and stmt.target in in_place and at == stmt.args:
             return (stmt.replace(target=over_workspaces(stmt.target)), Write(workspace, stored_at(stmt.target, at), (stmt.name,)))
         if workspace is not None and stmt.target in in_place - plain and at is not None:
@@ -226,16 +226,17 @@ def cut_subroutines(
     return {workspace: piece(target, workspace) for target, workspace in cuts.items() if target not in in_place}, rest
 
 
-def in_step(args: tuple) -> tuple | None:
-    """The coordinates a call of a recurrence at ``args`` runs its step at, where every argument is a coordinate of
-    its own, the step's maybe some steps back: the call reads what the step at those coordinates stores."""
+def in_step(target: Subroutine, args: tuple) -> tuple | None:
+    """The coordinates a call of the recurrence ``target`` at ``args`` runs its step at, where every argument is a
+    coordinate of its own (``0`` on a size-one axis), the step's maybe some steps back: the call reads what the step
+    at those coordinates stores."""
     step = args[0] if args else None
     if isinstance(step, BinaryExpression) and step.op == "-" and isinstance(step.right, Literal):
         step = step.left
     at = (step, *args[1:]) if step is not None else ()
-    if all(isinstance(arg, Var) for arg in at) and len({arg.name for arg in at}) == len(at):
-        return at
-    return None
+    names = [arg.name for arg in at if isinstance(arg, Var)]
+    unit = all(isinstance(arg, Var) or (arg == Literal(0, "int") and axis.extent == 1) for arg, axis in zip(at, target.axes))
+    return at if at and unit and len(set(names)) == len(names) else None
 
 
 def _steps_first(stmt: Statement, states: Collection[str]) -> Statement:
@@ -276,7 +277,7 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     cuts = {target: target.name for target in definitions(body) if target.seed is not None}
     if not cuts:
         return body, {}
-    called = {stmt.target for stmt in body.iter() if isinstance(stmt, Call) and in_step(stmt.args) is not None}
+    called = {stmt.target for stmt in body.iter() if isinstance(stmt, Call) and in_step(stmt.target, stmt.args) is not None}
     ahead = []
     for target in (target for target in cuts if target not in called):
         stmts: tuple[Statement, ...] = (Call(target.result, target, tuple(Var(axis.name) for axis in target.axes)),)
@@ -299,10 +300,15 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
     analysis = BodyAnalysis.from_body(body)
     ((write, scope),) = ((write, scope) for write, scope in analysis.writes if write.output == state)
     by_name = {axis.name: axis for axis in scope.enclosing}
-    if len(write.values) != 1 or not all(isinstance(entry, Var) and entry.name in by_name for entry in write.index):
+    if len(write.values) != 1 or not all(
+        (isinstance(entry, Var) and entry.name in by_name) or entry == Literal(0, "int") for entry in write.index
+    ):
         raise NotSupported(f"the state {state!r} is not stored one value per step and cell")
     outlined = Program({"root": analysis}, {}).subroutine("root", write.values[0])
-    axes = tuple(by_name[entry.name] for entry in write.index)
+    # A ``0`` is a size-one dim of the state: an axis of one position.
+    axes = tuple(
+        by_name[entry.name] if isinstance(entry, Var) else Axis(f"_unit{position}", 1) for position, entry in enumerate(write.index)
+    )
 
     def own(stmt: Statement) -> Statement:
         return Recur(stmt.name, stmt.index) if isinstance(stmt, Load) and stmt.input == state else stmt

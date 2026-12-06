@@ -647,7 +647,7 @@ class State(NamedTuple):
 
     @property
     def cells(self) -> tuple[str, ...]:
-        return tuple(cell.name for cell in self.cell)
+        return tuple(cell.name for cell in self.cell if isinstance(cell, Var))
 
     @property
     def value(self) -> str:
@@ -740,7 +740,7 @@ def stored_states(loop: Loop, outer: tuple[Axis, ...], states: dict[str, State])
         if value not in own:
             continue
         state = own[value]
-        cells = {cell.name for cell in state.cell}
+        cells = set(state.cells)
         names = [expression.name for expression in stmt.index if isinstance(expression, Var) and expression.name not in unit]
         plain = all(isinstance(expression, Var) or expression == Literal(0, "int") for expression in stmt.index)
         if plain and len(set(names)) == len(names) and set(names) == fixed | cells:
@@ -993,6 +993,11 @@ def state_port(tile: TileOp, state: str, prefix: str) -> str:
     return f"{prefix}__state{position}"
 
 
+def _cells(cell: tuple[Expression, ...], at: tuple[Expression, ...]) -> tuple[Expression, ...]:
+    """The entries of ``at`` at the cells of a state's store at ``cell``: those it spells by a coordinate."""
+    return tuple(here for entry, here in zip(cell, at, strict=True) if isinstance(entry, Var))
+
+
 def serial_form(tile: TileOp, prefix: str) -> TileOp:
     """A kernel that carries a state as the classic schedule realizes it: one launch per step, in order, each
     reading the previous launch's stores, with every state a buffer the kernel owns. The buffer keeps every step,
@@ -1016,10 +1021,11 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
         carry, at = carries[load.input], load.index[1:]
         if load.input in stored:
             write = stored[load.input]
-            cells = {cell.name: here for cell, here in zip(carry.cell, at, strict=True)}
+            cells = {cell.name: here for cell, here in zip(carry.cell, at, strict=True) if isinstance(cell, Var)}
             buffer, index = write.output, tuple(expression.substitute({time.name: previous, **cells}) for expression in write.index)
         else:
-            buffer, index = state_port(tile, load.input, prefix), (previous, *at)
+            # The port is indexed by the step and the cells: a size-one dim the state spells ``0`` has none.
+            buffer, index = state_port(tile, load.input, prefix), (previous, *_cells(carry.cell, at))
         held, seed = f"{load.name}__prev", f"{load.name}__seed"
         seeded = seed_read(carry, at, seed)
         chosen = Select(name=load.name, branches=(SelectBranch(held, after_first), SelectBranch(seed, Literal(True, "bool"))))
@@ -1050,7 +1056,9 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
             return (spec,)
         if spec.write.output in stored:
             return ()
-        return (replace(spec, write=spec.write.replace(output=state_port(tile, spec.write.output, prefix)), seed=None),)
+        port = state_port(tile, spec.write.output, prefix)
+        index = (spec.write.index[0], *_cells(spec.write.index[1:], spec.write.index[1:]))
+        return (replace(spec, write=spec.write.replace(output=port, index=index), seed=None),)
 
     specs = tuple(kept for spec in tile.output_specs for kept in store(spec))
     return replace(tile, op=ported(tile.op), output_specs=specs, source=tile)

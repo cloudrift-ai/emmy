@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from emmy.commands.trace import graph_from_code
+from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
@@ -49,8 +50,7 @@ def test_a_subroutine_that_reads_no_state_is_a_seam_of_the_kernel_that_carries_i
     """The two products of the chunk's own operands are the same at whichever step reads them, so each is a seam.
     The product with the state runs inside the step, after the step before it, and is none."""
     walk, seams = _walk(graph_from_code(_WALK)[0])
-    states = {spec.write.name for spec in walk.op.states}
-    assert len(seams) == 2 and not any(states & set(seam.target.buffers) for seam in seams)
+    assert len(seams) == 2 and not any(target.seed is not None for seam in seams for target in (seam.target, *definitions(seam.target.body)))
     steps = walk.op.place.serial[0].extent
     assert all(steps in [axis.extent for axis in seam.target.axes] for seam in seams), "each reads its chunk by the step"
 
@@ -61,7 +61,7 @@ def test_a_cut_computes_the_subroutine_ahead_of_the_loop_for_every_step() -> Non
     the buffer the state starts from among its inputs."""
     graph = graph_from_code(_WALK)[0]
     walk, seams = _walk(graph)
-    (seed,) = (spec.write.seed for spec in walk.op.states)
+    (seed,) = (buffer for spec in walk.op.states for buffer in spec.seed.buffers)
     with pinned_knobs(_cuts(walk, seams)):
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
     (keeps,) = (node for node in _tiles(cut) if node.op.carries)

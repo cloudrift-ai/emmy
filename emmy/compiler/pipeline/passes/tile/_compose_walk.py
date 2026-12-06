@@ -166,7 +166,7 @@ def walks(loop: Statement, states: dict[str, State]) -> list[Walk]:
         # The row a step defines is the cell coordinate its test pins a constant past the step; the rest of the test
         # says which cells of that row it writes.
         row, first, conditions = None, 0, []
-        cells = {cell.name for cell in carry.cell}
+        cells = set(carry.cells)
         for condition in _chain(select.branches[0].select, "&&"):
             pinned = (
                 []
@@ -250,11 +250,11 @@ def _left_of_diagonal(walk: Walk) -> str | None:
     if not walk.conditions:
         return None
     (condition,) = walk.conditions
-    held, rest = IntegerPolyhedron.of(condition, {walk.step, *(cell.name for cell in walk.carry.cell)})
-    for cell in walk.carry.cell:
-        low, high = held.range_of(cell.name, {walk.step})
-        if not rest and cell.name != walk.row and low is None and high is not None and _past(high, walk.step) == walk.first:
-            return cell.name
+    held, rest = IntegerPolyhedron.of(condition, {walk.step, *walk.carry.cells})
+    for cell in walk.carry.cells:
+        low, high = held.range_of(cell, {walk.step})
+        if not rest and cell != walk.row and low is None and high is not None and _past(high, walk.step) == walk.first:
+            return cell
     raise ValueError(f"a step that writes the cells where {condition} is not read")
 
 
@@ -297,7 +297,7 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
     (write,) = walk.writes
     step, row, first, total = walk.step, walk.row, walk.first, walk.total
     rows, summed, steps = walk.extent(row), total.loop.axis.name, walk.loop.axis.extent.as_static()
-    column = _left_of_diagonal(walk) or next(cell.name for cell in reversed(walk.carry.cell) if cell.name != row)
+    column = _left_of_diagonal(walk) or next(cell for cell in reversed(walk.carry.cells) if cell != row)
     triangular = bool(walk.conditions)
     if rows & (rows - 1) or walk.extent(column) != rows or first + steps > rows:
         raise ValueError(f"{rows} rows do not halve down to one row a part")

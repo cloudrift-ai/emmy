@@ -422,7 +422,7 @@ def _affine_state(tile: TileOp):
     if len(tile.states) != 1:
         return None
     carry = State(tile.states[0].write, tile.states[0].seed)
-    view = tile.op.affine(carry.name, tuple(cell.name for cell in carry.cell), carry.value)
+    view = tile.op.affine(carry.name, carry.cells, carry.value)
     return None if view is None else (carry, view)
 
 
@@ -445,7 +445,7 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
     carry, view = found
     (time,) = tile.place.serial
     if view.mixed is not None:
-        mixed, kept = (tile.axis_of(carry.cell[position].name).extent for position in (view.mixed, view.kept))
+        mixed, kept = (tile.axis_of(carry.cells[position]).extent for position in (view.mixed, view.kept))
         if not (mixed.is_static and kept.is_static) or kept.as_static() < mixed.as_static():
             return None
     (loop,) = (stmt for stmt in body if isinstance(stmt, Loop) and carries(stmt, states))
@@ -579,7 +579,7 @@ def state_ports(tile: TileOp, prefix: str) -> tuple[Tensor, ...]:
     return tuple(
         Tensor(
             name=state_port(tile, write.output, prefix),
-            shape=(time.extent, *(tile.axis_of(cell.name).extent for cell in write.index[1:])),
+            shape=(time.extent, *(tile.axis_of(cell.name).extent for cell in write.index[1:] if isinstance(cell, Var))),
             dtype=F32,
         )
         for write in (spec.write for spec in tile.states)
@@ -620,7 +620,7 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
     found = _affine_state(tile)
     assert found is not None, "the split offer fires on affine carried states only"
     carry, view = found
-    state, cells = carry.name, tuple(cell.name for cell in carry.cell)
+    state, cells = carry.name, carry.cells
     cell_axes = tuple(tile.axis_of(name) for name in cells)
     own = tuple(Var(name) for name in cells)
     (time,) = tile.place.serial

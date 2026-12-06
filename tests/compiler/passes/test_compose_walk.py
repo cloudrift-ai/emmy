@@ -19,9 +19,10 @@ from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body, parse_body
+from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.stmt import Body
 from emmy.compiler.pipeline.passes.tile import _compose_walk as compose_walk
-from tests.compiler.helpers import requires_cuda
+from tests.compiler.helpers import recurrent, requires_cuda
 
 
 def _walk_body(batch: int, rows: int, start: str | None = None, whole: bool = False) -> Body:
@@ -30,7 +31,8 @@ def _walk_body(batch: int, rows: int, start: str | None = None, whole: bool = Fa
     ``start`` where that names another buffer. A step writes the cells left of its row's diagonal, or (``whole``)
     its whole row."""
     summed, written = ("0..s + 1", "i == s + 1") if whole else ("j + 1..s + 1", "i == s + 1 && j < s + 1")
-    return parse_body(f"""
+    return recurrent(
+        f"""
 for s in 0..{rows - 1}:
   for b in 0..{batch}:
     for i in 0..{rows}:
@@ -46,9 +48,11 @@ for s in 0..{rows - 1}:
         v = select:
           new when {written}
           old when true
-        state[s, b, i, j] <- v seed 0.0
+        state[s, b, i, j] = v
         out[b, i, j] = v
-""")
+""",
+        {"state": 0.0},
+    )
 
 
 def _walk_graph(batch: int, rows: int, start: str | None = None, whole: bool = False) -> Graph:
@@ -67,7 +71,7 @@ def _walk_graph(batch: int, rows: int, start: str | None = None, whole: bool = F
 def _composed(graph: Graph) -> Graph:
     """``graph`` with its one kernel that carries a state replaced by the kernels of the composition of its steps,
     each buffer of theirs shaped as the walk's output."""
-    (node,) = (node for node in _kernels(graph) if node.op.body.carries)
+    (node,) = (node for node in _kernels(graph) if _carries(node.op))
     walk = compose_walk.walk_of(node.op.body)
     tensor = node.outputs[0]
     result = Graph()
@@ -101,6 +105,10 @@ def _inputs(batch: int, rows: int, names: tuple[str, ...] = ("a",)) -> dict[str,
     return {name: (rng.standard_normal((batch, rows, rows)) * 0.2).astype(np.float32) for name in names}
 
 
+def _carries(op: LoopOp) -> bool:
+    return any(target.seed is not None for target in definitions(op.body))
+
+
 def _kernels(graph) -> list:
     return [node for node in graph.nodes.values() if isinstance(node.op, LoopOp)]
 
@@ -118,9 +126,8 @@ def _run(graph, arrays: dict[str, np.ndarray]) -> np.ndarray:
 
 def test_a_walk_is_read_as_a_map_on_the_row_it_writes() -> None:
     (node,) = _kernels(_walk_graph(2, 8))
-    (loop,) = node.op.body
 
-    (walk,) = compose_walk.walks(loop)
+    walk = compose_walk.walk_of(node.op.body)
 
     assert walk.first == 1 and len(walk.conditions) == 1 and len(walk.offset) == 1, "row s + 1, left of its diagonal"
     assert walk.total.coefficient.input == "a" and walk.total.state.input == walk.carry.name
@@ -133,7 +140,7 @@ def test_the_composition_is_one_kernel_a_level_and_none_carries_a_state(rows: in
     graph = _composed(_walk_graph(2, rows))
 
     kernels = _kernels(graph)
-    assert len(kernels) == 1 + rows.bit_length() - 1 and not any(node.op.body.carries for node in kernels)
+    assert len(kernels) == 1 + rows.bit_length() - 1 and not any(_carries(node.op) for node in kernels)
     np.testing.assert_allclose(_run(graph, arrays), _row_loop(arrays["a"]), rtol=1e-4, atol=1e-5)
 
 
@@ -195,11 +202,11 @@ def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: in
     import torch  # noqa: PLC0415
 
     graph, module = _traced(rows)
-    assert sum(bool(node.op.body.carries) for node in _kernels(graph)) == 1
+    assert sum(bool(_carries(node.op)) for node in _kernels(graph)) == 1
 
     composed = _composed(graph)
 
-    assert not any(node.op.body.carries for node in _kernels(composed))
+    assert not any(_carries(node.op) for node in _kernels(composed))
     arrays = _inputs(3, rows)
     want = module(torch.from_numpy(arrays["a"].copy())).numpy()
     (out,) = composed.outputs
@@ -230,10 +237,11 @@ def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     """The step is no one matrix on every column, so the probe's split has nothing to offer; the fork offers the
     walk whole beside its steps composed as the rows they wrote, spelled as one step a part to every depth."""
     from emmy.compiler.pipeline import Match  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import State  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._split import split_forks  # noqa: PLC0415
 
     lifted, node, _ = _lifted(8)
-    carry = node.op.states[0].write
+    carry = State(node.op.states[0].write, node.op.states[0].seed)
     assert node.op.op.affine(carry.name, carry.cells, carry.value) is None
 
     forks = split_forks(Match(graph=lifted, root_node_id=node.id, rule=None), node)

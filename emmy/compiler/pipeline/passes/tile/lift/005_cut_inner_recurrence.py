@@ -33,7 +33,7 @@ _OUTER = "__outer"
 def rewrite(match: Match, root: Node) -> Graph:
     op: LoopOp = root.op
     recurrences = [target for target in definitions(op.body) if target.seed is not None]
-    called = {stmt.target for stmt in op.body.iter() if isinstance(stmt, Call) and in_step(stmt.args) is not None}
+    called = {stmt.target for stmt in op.body.iter() if isinstance(stmt, Call) and in_step(stmt.target, stmt.args) is not None}
     inners = [target for target in recurrences if target not in called]
     if not inners:
         raise RuleSkipped("no recurrence runs inside the step of another")
