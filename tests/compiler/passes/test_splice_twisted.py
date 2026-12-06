@@ -108,6 +108,15 @@ def test_readers_of_a_variance_join(cut_variance: bool) -> None:
     assert [recipe for piece in pieces for recipe in _recipes(piece.op)] == ["welford"], "the variance is computed once"
 
 
+def test_a_joined_piece_does_not_join_again() -> None:
+    """The joined piece stores the subroutine beside the region's output. The same pair joined in it would be the
+    piece itself beside a kernel that copies the subroutine out, a decision the cut pass would take without end."""
+    node = _two_readers()
+    (pair,) = (pair for pair in join_pairs(node.op, cuttable_seams(node.op)) if "u" in pair[0].target.buffers)
+    joined = next(piece for piece in _kernels(realize(node, pair, joins=(pair,))) if len(piece.op.output_specs) == 2)
+    assert not join_pairs(joined.op, cuttable_seams(joined.op))
+
+
 def test_a_joined_output_may_be_guarded_by_a_variance() -> None:
     """The guard's reduction joins the output's piece without being part of the seam that was cut."""
     tile = case_target_tile("fused/softmax-pair-join-sm70.json")

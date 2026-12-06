@@ -685,15 +685,20 @@ def join_pairs(tile: TileOp, seams) -> tuple[tuple[Seam, Seam], ...]:
     """The ``(subroutine, output region)`` pairs a joined cut may hand one piece: a region the subroutine's cut
     leaves, which does not read the subroutine and calls a seam the subroutine calls too. Joined, one kernel computes
     that value for both. In the GDN decode recurrence the recurrence output's producer and the new state's region
-    share the correction the state update subtracts."""
+    share the correction the state update subtracts. Where the kernel's other stores only copy the subroutine out
+    (:func:`_only_copied`), the joined piece is the kernel itself and the pair is no decision."""
     body = outlined(tile)
     offered = {seam.target for seam in seams if seam.target is not None}
+    outputs = tuple(dict.fromkeys(write.output for write in body.iter_of_type(Write)))
+    narrowed = _narrowed(body)
     pairs = []
     for producer in (seam for seam in seams if seam.target is not None):
         inside = set(definitions(producer.target.body))
         for region in region_seams(tile, (producer.target,)):
             within = set(definitions(_only(body, region.outputs)))
-            if producer.target not in within and (within & inside & offered):
+            others = _only(body, tuple(name for name in outputs if name not in region.outputs))
+            whole = _only_copied(others, producer.target, narrowed.get(producer.target))
+            if producer.target not in within and (within & inside & offered) and not whole:
                 pairs.append((producer, region))
     return tuple(pairs)
 
