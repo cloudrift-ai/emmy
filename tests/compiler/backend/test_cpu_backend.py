@@ -294,6 +294,41 @@ def test_nvfp4_weights_decode_inside_the_projection(cpu_tile, tmp_path):
     np.testing.assert_allclose(got.astype(np.float32), want.astype(np.float32), rtol=1e-2, atol=2e-3)
 
 
+@pytest.mark.skipif(__import__("platform").machine() not in ("arm64", "aarch64"), reason="the block decode is an AArch64 table lookup")
+@pytest.mark.parametrize("rows", [5, 1])
+def test_nvfp4_blocks_decode_by_table_lookup(rows, tmp_path, monkeypatch):
+    """On AArch64 an NVFP4 projection decodes each block of 16 weights with one table lookup, over symbolic rows (a
+    tiled projection) and over one static row (a row reduction). It computes the scalar decode's terms, so the outputs
+    differ from it only by the order of the sum: at most one f16 step."""
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.backend.cpu import codegen
+    from emmy.compiler.loader.binder import bind_inputs
+    from emmy.compiler.loader.synthesize import quantize_and_spell
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from emmy.compiler.trace.dynamic import build_torch_dynamic_shapes
+
+    code = f"import torch.nn as nn\nlin = nn.Linear(256, 64, bias=False).half()\nx = torch.randn({rows}, 256, dtype=torch.float16)\nlin(x)"
+    dynamic = build_torch_dynamic_shapes([("rows", "input", 0)]) if rows > 1 else None
+    graph, _, (module, args, kwargs) = graph_from_code(code, dynamic_shapes=dynamic)
+    checkpoint, *_ = quantize_and_spell(graph, (module, args, kwargs), tmp_path, scheme="nvfp4-w4a16")
+
+    def run():
+        with pinned_knobs({"CPU_TILE": "4x4"}):
+            cpu = CpuBackend(threads=4)
+            program = cpu.compile(graph)
+        (kernel,) = program.kernels.values()
+        (out,) = cpu.run(program, input_data=bind_inputs(program.graph, module, args, kwargs, checkpoint=checkpoint))[0].outputs.values()
+        return kernel, out
+
+    kernel, got = run()
+    assert kernel.plan.strategy == ("tiled projection" if rows > 1 else "row reduction")
+    assert "llvm.aarch64.neon.tbl1" in kernel.ir
+    monkeypatch.setattr(codegen, "_f4_chains", lambda *_: None)
+    scalar_kernel, want = run()
+    assert "llvm.aarch64.neon.tbl1" not in scalar_kernel.ir
+    np.testing.assert_allclose(got.astype(np.float32), want.astype(np.float32), rtol=2e-3, atol=1e-6)
+
+
 def test_a_lent_weight_is_read_in_place():
     """``alias_buffer`` points a constant at host memory the caller holds, as the serving runner will for each expert:
     the next run reads it in place, and swapping it back restores the first result."""
