@@ -7,6 +7,11 @@ total parameters and about 3B active. 29.90B parameters are FP8 e4m3 with dynami
 norms and the output head (0.64B) stay unquantized. Weights are 30.2 GiB and the 1.3x minimum-serving estimate is
 about 42 GB. Its native window is 40,960 tokens. It thinks by default and emits Hermes-style JSON tool calls.
 
+The goldens were refreshed on 2026-12-07 on main at `7d9bb167e`, after the cut rewrite (#1511) changed the cut pieces
+of the pre-attention programs. The static-width pre-attention programs got faster. The any-width pre-attention program
+got slower on both cards, so its whole-program row is left unmeasured: nothing slower was recorded. Until that program
+is recorded, the strict serving audit (`emmy eval golden`) fails on it and a strict boot has no evidence for it.
+
 ## 1 x NVIDIA RTX PRO 6000 Blackwell Workstation Edition
 
 Fit: 42 GB against 97,887 MiB. The recipe serves stock vLLM 0.32.0 (`vllm/vllm-openai:v0.32.0`), TP1, context
@@ -45,7 +50,7 @@ emmy bench experiments/Qwen3-30B-A3B-FP8/serving --filter benchmark.max_concurre
 
 ### Compiler golden
 
-`golden/rtxpro6000_ws_sm120.json`, traced from `serving-rtxpro6000-ws.env`: 9 programs, complete coverage, the FP8
+`golden/rtxpro6000_ws_sm120.json`, traced from `serving-rtxpro6000-ws.env`: 9 programs, 8 of them measured, the FP8
 weights kept coded in every program. The layers are homogeneous, so the pre-attention, post-attention and
 routed-expert programs at their decode width (16 rows), at any width (bound to 512 rows), and the expert slot
 programs stand for all 48 layers. Every target passes the correctness check against eager PyTorch; 9 kernels were
@@ -54,23 +59,24 @@ tuned (100 schedules each).
 | Target | Emmy | `torch.compile` | Ratio |
 | --- | ---: | ---: | ---: |
 | Routed expert, any width | 33.9 us | 27.8 us | 1.22x slower |
-| Pre-attention, 16 rows | 30.8 us | 28.3 us | 1.09x slower |
-| Pre-attention, any width | 66.1 us | 64.1 us | 1.03x |
+| Pre-attention, any width | 74.4 us, not recorded | 65 us | 1.14x slower |
 | Post-attention, any width | 39.9 us | 39.0 us | 1.02x |
 | Routed expert, 256 rows | 18.4 us | 20.8 us | 0.88x |
 | Expert slots | 14.0 us | 16.1 us | 0.87x |
 | Post-attention, 16 rows | 14.2 us | 19.7 us | 0.72x |
+| Pre-attention, 16 rows | 19.9 us | 29.3 us | 0.68x |
 | Routed expert, 1 row | 4.6 us | 7.0 us | 0.66x |
 | Routed expert, 16 rows | 7.8 us | 12.7 us | 0.61x |
 
-Two targets miss the on-par bar. Before tuning the any-width expert program was 23x slower and the any-width
-pre-attention program 9x, each from one kernel the schedule prior placed at 500 to 660 us; tuning replaced both.
-The remaining gaps are missing measurements; more tuning is the next step.
+Two targets miss the on-par bar, both at any width. The any-width pre-attention program was 66.1 us before the cut
+rewrite; one of its piece rows also got slower (2.9 us to 3.5 us after tuning) and is left unmeasured. The 16-row
+pre-attention program went from 30.8 us to 19.9 us. Before the first tuning the any-width expert program was 23x
+slower and the any-width pre-attention program 9x, each from one kernel the schedule prior placed at 500 to 660 us.
 
 ### Emmy serving
 
 Not qualified in this run, and not blocked. The card's compute capability is accepted, the architecture traces
-through the serving-twin path with the FP8 weights coded, and the golden is complete. The serving gate
+through the serving-twin path with the FP8 weights coded. The golden lacks one program's row (above). The serving gate
 (`emmy serve --runner generate` on the checkpoint), the fast-math comparison and the serving image were not run,
 and image publication was not authorized.
 
@@ -111,28 +117,29 @@ emmy bench experiments/Qwen3-30B-A3B-FP8/serving --filter 'deploy.gpu=*5090*'
 
 ### Compiler golden
 
-`golden/rtx5090_sm120.json`, traced from `serving-rtx5090.env`, the paged serving shape: 12 programs, complete
-coverage, the FP8 weights kept coded. The pre-attention, post-attention and routed-expert programs at the decode
+`golden/rtx5090_sm120.json`, traced from `serving-rtx5090.env`, the paged serving shape: 12 programs, 11 of them
+measured, the FP8 weights kept coded. The pre-attention, post-attention and routed-expert programs at the decode
 width (4 rows), the prefill width (64 rows) and any width, the routed expert at 1 and 256 rows, and the expert slot
 program stand for all 48 layers. Every target passes the correctness check against eager PyTorch.
 
 | Target | Emmy | `torch.compile` | Ratio |
 | --- | ---: | ---: | ---: |
-| Pre-attention, 64 rows | 42.1 us | 38.0 us | 1.11x slower |
-| Pre-attention, any width | 95.7 us | 93.7 us | 1.02x |
+| Pre-attention, any width | 99.5 us, not recorded | 93 us | 1.07x slower |
 | Routed expert, any width | 43.8 us | 43.1 us | 1.02x |
 | Routed expert, 256 rows | 26.3 us | 26.3 us | 1.00x |
 | Post-attention, any width | 61.4 us | 62.6 us | 0.98x |
 | Expert slots | 15.2 us | 17.7 us | 0.86x |
 | Post-attention, 64 rows | 23.2 us | 28.4 us | 0.82x |
 | Routed expert, 1 row | 4.7 us | 5.8 us | 0.82x |
-| Pre-attention, 4 rows | 23.0 us | 35.8 us | 0.64x |
+| Pre-attention, 64 rows | 30.3 us | 38.3 us | 0.79x |
+| Pre-attention, 4 rows | 22.9 us | 35.3 us | 0.65x |
 | Post-attention, 4 rows | 13.0 us | 20.4 us | 0.64x |
 | Routed expert, 64 rows | 11.1 us | 18.2 us | 0.61x |
 | Routed expert, 4 rows | 8.6 us | 15.3 us | 0.56x |
 
-One target misses the on-par bar, by 11%. The rows time experts whose weights are all on the card; no row times a
-paged expert.
+One target misses the on-par bar: the any-width pre-attention program, 95.7 us before the cut rewrite. The 64-row
+pre-attention program went from 42.1 us to 30.3 us. The rows time experts whose weights are all on the card; no row
+times a paged expert. The serving run above predates the refresh.
 
 ## Limitations
 
