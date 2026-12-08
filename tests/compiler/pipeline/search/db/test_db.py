@@ -179,7 +179,7 @@ def test_a_placement_knob_is_refused_as_a_measurement() -> None:
     measurement of one kernel; the in-kernel half of ``REDUCE`` is a schedule knob like any other."""
     db, ctx = _db("k"), _ctx(_5090)
     with pytest.raises(ValueError, match="placement knob"):
-        _record(db, ctx, "k", 1.0, knobs={"PLACE@map.1/inner": "cut"})
+        _record(db, ctx, "k", 1.0, knobs={"PLACE@s_0123456789ab": "cut"})
     with pytest.raises(ValueError, match="placement knob"):
         _record(db, ctx, "k", 1.0, knobs={"REDUCE": "g2k"})
     _record(db, ctx, "k", 1.0, knobs={"REDUCE": "coop"})
@@ -265,11 +265,14 @@ def test_a_file_written_under_another_version_is_re_created(tmp_path) -> None:
 
 def test_a_routing_row_holds_one_piece_per_position_and_a_later_splice_replaces_it() -> None:
     db = _db("p", "c1", "c2")
-    db.record_routing(RoutingRow(parent="p", arm={"PLACE@map.1/inner": "cut"}, children=("c1", "c2")))
-    assert list(db.iter_routing()) == [RoutingRow(parent="p", arm={"PLACE@map.1/inner": "cut"}, children=("c1", "c2"))]
-    db.record_routing(RoutingRow(parent="p", arm={"PLACE@map.1/inner": "cut"}, children=("c2",)))
+    db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut"}, children=("c1", "c2")))
+    assert list(db.iter_routing()) == [RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut"}, children=("c1", "c2"))]
+    db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut"}, children=("c2",)))
     db.record_routing(RoutingRow(parent="p", arm={"REDUCE": "g2k"}, children=("c1", "c2")))
-    assert [(r.arm, r.children) for r in db.iter_routing()] == [({"PLACE@map.1/inner": "cut"}, ("c2",)), ({"REDUCE": "g2k"}, ("c1", "c2"))]
+    assert [(r.arm, r.children) for r in db.iter_routing()] == [
+        ({"PLACE@s_0123456789ab": "cut"}, ("c2",)),
+        ({"REDUCE": "g2k"}, ("c1", "c2")),
+    ]
     with pytest.raises(ValueError, match="placement knobs only"):
         db.record_routing(RoutingRow(parent="p", arm={"WORK": "t16"}, children=("c1",)))
     with pytest.raises(sqlite3.IntegrityError):
@@ -283,7 +286,7 @@ def test_a_routing_row_whose_piece_is_its_parent_is_refused() -> None:
     db, ctx = _db("p", "c1"), _ctx(_5090)
     _record(db, ctx, "p", 100.0)
     with pytest.raises(ValueError, match="pieces include its parent"):
-        db.record_routing(RoutingRow(parent="p", arm={"PLACE@map.1/inner": "cut"}, children=("p", "c1")))
+        db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut"}, children=("p", "c1")))
     assert list(db.iter_routing()) == []
     assert db.best_per_op_time(ctx, "p", bindings={}) == 100.0
 
@@ -294,7 +297,7 @@ def test_best_per_op_time_prices_a_leaf_or_the_sum_of_its_pieces() -> None:
     db, ctx = _db("p", "c1", "c2", c1=("seq_len",)), _ctx(_5090)
     at = {"seq_len": 512}
     assert db.best_per_op_time(ctx, "p", bindings=at) is None
-    db.record_routing(RoutingRow(parent="p", arm={"PLACE@map.1/inner": "cut"}, children=("c1", "c2")))
+    db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut"}, children=("c1", "c2")))
     _record(db, ctx, "c1", 30.0, bindings=at)  # c1 kept the symbolic dim: benched at the parent's size
     assert db.best_per_op_time(ctx, "p", bindings=at) is None, "c2 has no row: the cut is unpriced"
     _record(db, ctx, "c2", 50.0)  # c2 went static: its bindings are {}
@@ -313,15 +316,15 @@ def test_a_nested_cut_prices_through_its_pieces_and_the_cut_piece_needs_no_row()
     exactly as its parent is, so the outer decision prices as the sum down the tree — all-or-nothing at
     every level."""
     db, ctx = _db("p", "c1", "c2", "d1", "d2"), _ctx(_5090)
-    db.record_routing(RoutingRow(parent="p", arm={"PLACE@map.1/inner": "cut"}, children=("c1", "c2")))
-    db.record_routing(RoutingRow(parent="c2", arm={"PLACE@map.1/twist": "cut"}, children=("d1", "d2")))
+    db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut"}, children=("c1", "c2")))
+    db.record_routing(RoutingRow(parent="c2", arm={"PLACE@store.1": "cut"}, children=("d1", "d2")))
     _record(db, ctx, "c1", 30.0)
     _record(db, ctx, "d1", 10.0)
     assert db.best_per_op_time(ctx, "p", bindings={}) is None, "d2 has no row: c2 is unpriced, so p's cut is"
     _record(db, ctx, "d2", 5.0)
     assert db.best_per_op_time(ctx, "c2", bindings={}) == 15.0
     assert db.best_per_op_time(ctx, "p", bindings={}) == 45.0
-    assert db.priced_arms(ctx, "p", bindings={}) == [({"PLACE@map.1/inner": "cut"}, 45.0)]
+    assert db.priced_arms(ctx, "p", bindings={}) == [({"PLACE@s_0123456789ab": "cut"}, 45.0)]
     assert _held(db, ctx, "c2", bindings={}, knobs=_ROW) is None, "the cut piece has no row of its own"
 
 
@@ -471,7 +474,7 @@ def test_a_forgotten_scope_takes_what_it_imported_and_leaves_what_a_bench_record
     the note that it was imported. The routing rows it stored go once no regime holds the scope any more — except a
     decision a bench here recorded, which stays measured whatever imports it again."""
     db, plain, fast = _db("p", "q", "c1", "c2"), _ctx(_5090), _ctx(_5090, fast_math=True)
-    cut, split = {"PLACE@map.1/inner": "cut"}, {"REDUCE": "g2k"}
+    cut, split = {"PLACE@s_0123456789ab": "cut"}, {"REDUCE": "g2k"}
     db.record_routing(RoutingRow("q", cut, ("c2",)))  # a bench here took this cut before any import
     for ctx in (plain, fast):
         db.record_routing(RoutingRow("p", cut, ("c1", "c2")), source="golden:a")
@@ -496,7 +499,7 @@ def test_an_evidence_digest_moves_with_what_a_compile_can_read() -> None:
     """A compile's picks depend on the rows of the kernels it read, the decisions stored on them and the pieces those
     reach, in its own regime — and on whether the regime holds any clean measurement at all."""
     db, ctx = _db("p", "c1", "c2", "other"), _ctx(_5090)
-    db.record_routing(RoutingRow("p", {"PLACE@map.1/inner": "cut"}, ("c1", "c2")))
+    db.record_routing(RoutingRow("p", {"PLACE@s_0123456789ab": "cut"}, ("c1", "c2")))
     _record(db, ctx, "c1", 30.0)
     before = db.evidence_digest(ctx, ["p"])
     _record(db, ctx, "other", 1.0)

@@ -72,7 +72,6 @@ from emmy.compiler.pipeline.passes.lowering.kernel._atom import (
 )
 from emmy.compiler.pipeline.passes.lowering.kernel._stage import sync_row_fill
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
-from emmy.compiler.pipeline.search.space import GUARD_REDUCTIONS
 
 _guard_reductions = import_module("emmy.compiler.pipeline.passes.lowering.kernel.090_guard_reductions")
 
@@ -956,11 +955,8 @@ def _tile_reduce_axis_transposed(
     assert not (stage is not None and stage.smem), "transposed coop cannot ride shared-row staging"
     *hoisted, rloop = op.lower(axes=ctx.sched.tile.axes)
     out_ax = _coalescing_axis(rloop, grid, ctx.inputs)
-    candidate = rloop
-    if GUARD_REDUCTIONS.narrow((True,))[0]:
-        guarded = _guard_reductions._guard(Body((*hoisted, rloop, *tail)), frozenset(ax.name for ax in (*grid, *ctx.serial)))
-        candidate = guarded[len(hoisted)]
-    stops = candidate.walk()[1]
+    guarded = _guard_reductions._guard(Body((*hoisted, rloop, *tail)), frozenset(ax.name for ax in (*grid, *ctx.serial)))
+    stops = guarded[len(hoisted)].walk()[1]
     predicate = stops.cond if isinstance(stops, TernaryExpression) else None
 
     def uniform_parts(expression):
@@ -1107,9 +1103,12 @@ def _register_copies(op: Fold, rloop, count: int, unit: int, stride: int, protec
     """``count`` copies of the reduce body, copy ``r`` reading ``r * unit`` positions on (:func:`_replicate`), for a
     loop that steps ``stride`` positions a trip. The copies are masked at the walk's end unless the walk is the whole
     of a static axis the stride divides; a twisted fold's masked tail clamps its pivot term to the pivot fold's
-    identity (:func:`_mask_streamed`)."""
+    identity (:func:`_mask_streamed`) where its monoid absorbs that score, which a maximum pivot's does (softmax).
+    Welford's counts every element it reads, so its tail is masked as a plain fold's: each state's own
+    accumulation folds its identity."""
     view = op.as_reduction()
-    stream_identity = (str(view.terms[0]), ElementwiseImpl("maximum").identity) if view.twisted else None
+    absorbed = view.twisted and op.twist.recipe.pivot == "maximum"
+    stream_identity = (str(view.terms[0]), ElementwiseImpl("maximum").identity) if absorbed else None
     axis = rloop.axis
     whole = rloop.range is None and axis.extent.is_static and axis.extent.as_static() % stride == 0
     end = None if count == 1 or whole else rloop.walk()[1]

@@ -53,7 +53,7 @@ def cone_stat_dtypes(pro: tuple, stats: tuple[str, ...], inputs) -> dict[str, ob
             tensor = inputs.get(stmt.input) if inputs else None
             env.update((name, tensor.dtype if tensor is not None else None) for name in stmt.names)
         elif isinstance(stmt, Assign):
-            env[stmt.name] = _promoted(stmt, env)
+            env[stmt.name] = assign_dtype(stmt, env)
         elif isinstance(stmt, (Init, Let)):
             env[stmt.name] = stmt.dtype
         else:
@@ -61,7 +61,7 @@ def cone_stat_dtypes(pro: tuple, stats: tuple[str, ...], inputs) -> dict[str, ob
     return {nm: dt for nm in stats if (dt := env.get(nm)) is not None}
 
 
-def _promoted(stmt: Assign, env: dict) -> object:
+def assign_dtype(stmt: Assign, env: dict) -> object:
     """The dtype ``stmt`` computes at: its stamp, else the promotion of its value's named operands, node by node;
     ``None`` while an operand is untyped."""
     if stmt.dtype is not None:
@@ -107,7 +107,7 @@ def edge_dtypes(edge, inputs, cache: dict[int, tuple] | None = None, scope: dict
         elif isinstance(stmt, Fold):
             env.update(zip(stmt.exposes, edge_dtypes(stmt, inputs, cache, env), strict=True))
         elif isinstance(stmt, Assign):
-            env[stmt.name] = _promoted(stmt, env)
+            env[stmt.name] = assign_dtype(stmt, env)
         elif isinstance(stmt, (Init, Let)):
             env[stmt.name] = stmt.dtype
         elif isinstance(stmt, Select):
@@ -650,7 +650,7 @@ def owns_outputs_it_cannot_bind(op, output_specs: tuple) -> bool:
     kernel around and lowers every reduce but one serially inside the projection.
 
     That combination is what the placement lane's full-projection cut is offered on
-    (``pipeline/passes/tile/_cut.full_projection_seams``): the ownership half says the
+    (``pipeline/passes/tile/_subroutine.full_projection_seams``): the ownership half says the
     pieces exist, the root half says the fused kernel cannot reach a tensor-core tier for more than
     one of its contractions. Where the outputs do not partition at all — one output over a whole
     tree, the ordinary fused kernel — there is no piece to hand anything to and the answer is

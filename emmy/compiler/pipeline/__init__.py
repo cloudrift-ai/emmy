@@ -41,7 +41,9 @@ LOOP_PASSES = [*TENSOR_PASSES, "loop/lowering", "loop/fusion"]
 # kernel. A pipeline that ends after ``tile/cut`` shows the cuts a kernel offers without scheduling any piece.
 TILE_LOWERING = ["tile/lift", "tile/cut", "tile/schedule"]
 TILE_PASSES = [*LOOP_PASSES, *TILE_LOWERING]
-KERNEL_PASSES = [*TILE_PASSES, "lowering/kernel"]
+# Materialization and the rules that can splice run before the kernel rewrites, so those run in a pass no rule splices
+# in: each visits a kernel once, in order.
+KERNEL_PASSES = [*TILE_PASSES, "lowering/materialize", "lowering/kernel"]
 CUDA_PASSES = [*KERNEL_PASSES, FINAL_LOWERING_PASS]
 # The lowering passes alone (``tile → kernel → cuda``): what a kernel body enters, never the Loop passes.
 LOWERING_PASSES = CUDA_PASSES[len(LOOP_PASSES) :]

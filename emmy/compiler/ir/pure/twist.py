@@ -30,7 +30,7 @@ not.
 from __future__ import annotations
 
 import emmy.emmy_ir as _ir
-from emmy.compiler.ir.expression import Var, apply
+from emmy.compiler.ir.expression import Literal, Var, apply
 from emmy.compiler.ir.pure._fields import MISSING, declare
 from emmy.compiler.ir.pure.lam import Lambda
 from emmy.compiler.ir.stmt import Assign, Body, Let, Statement
@@ -137,11 +137,12 @@ SOFTMAX = Recipe(
 # ``(sum, count, mean, M2)`` — the running mean beside the sum so the seed ``(0, 0, 0, 0)`` is a true
 # identity (a mean of nothing is any value, a sum over nothing divided by its count is not), the sum
 # kept so the pivot's readers keep their value. Chan's merge: ``δ = mean′ − mean``, ``mean +=
-# δ·n′/n``, ``M2 += M2′ + δ²·n·n′/(n + n′)``.
+# δ·n′/(n + n′)``, ``M2 += M2′ + δ²·n·n′/(n + n′)``, the divisor held at one or more so the seed is
+# an identity against itself too.
 WELFORD = Recipe(
     name="welford",
     base=("add", "add", "add", "add"),
-    lift=_lam(("s", "c"), (Let(name="one", value=1.0), Assign("sq", apply("multiply", "s", "s"))), "s", "one", "s", "sq"),
+    lift=_lam(("s",), (Let(name="one", value=1.0), Assign("sq", apply("multiply", "s", "s"))), "s", "one", "s", "sq"),
     psi=_lam(
         ("S", "n", "T", "W"),
         (Assign("mu", apply("divide", "T", "n")), Assign("Tmu", apply("multiply", "T", "mu")), Assign("M2", apply("subtract", "W", "Tmu"))),
@@ -163,12 +164,14 @@ WELFORD = Recipe(
         # one and averaging to itself.
         Channel(injection=_const("one", 1.0), name="n"),
         Channel(injection=_lam(("s",), (), "s"), name="mean"),
-        # The squared deviation from the mean, the mean being the pivot scaled by ``1/N`` — a scalar
-        # the tree reads like any operand; a single element deviates from its own mean by nothing.
+        # The squared deviation from the mean, the mean being the pivot over ``N``: ``N`` is no role of
+        # the lift, so it matches only the literal extent of the fold (``Fold::spelled``), in the one
+        # spelling normalization gives a division by a literal. Any other divisor or factor is no
+        # mean. A single element deviates from its own mean by nothing.
         Channel(
             pattern=_lam(
-                ("s", "g", "c"),
-                (Assign("d", apply("subtract", "s", apply("multiply", "g", "c"))), Assign("sq", apply("multiply", "d", "d"))),
+                ("s", "g", "N"),
+                (Assign("d", apply("subtract", "s", apply("divide", "g", "N"))), Assign("sq", apply("multiply", "d", "d"))),
                 "sq",
             ),
             injection=_const("zero", 0.0),
@@ -178,11 +181,13 @@ WELFORD = Recipe(
         ("g", "n", "m", "q", "g__o", "n__o", "m__o", "q__o"),
         (
             Assign("tn", apply("add", "n", "n__o")),
+            # Two empty partials (cooperating threads past a short extent) merge to the seed, never to ``0/0``.
+            Assign("dn", apply("maximum", "tn", Literal(1.0, "float"))),
             Assign("d", apply("subtract", "m__o", "m")),
-            Assign("w", apply("divide", "n__o", "tn")),
+            Assign("w", apply("divide", "n__o", "dn")),
             Assign("dw", apply("multiply", "d", "w")),
             Assign("nn", apply("multiply", "n", "n__o")),
-            Assign("r", apply("divide", "nn", "tn")),
+            Assign("r", apply("divide", "nn", "dn")),
             Assign("dd", apply("multiply", "d", "d")),
             Assign("corr", apply("multiply", "dd", "r")),
             Assign("q1", apply("add", "q", "q__o")),

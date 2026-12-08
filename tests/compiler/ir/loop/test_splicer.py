@@ -16,8 +16,10 @@ from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Var, affine_node, affine_terms
 from emmy.compiler.ir.loop import Accum, Assign, Load, Loop, LoopOp, UnfusableStmt, Write, splice_graph, splice_loops
+from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.tensor import Tensor
+from tests.compiler.helpers import recurrent
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -908,6 +910,53 @@ def test_literal_producer_write_index():
 # ---------------------------------------------------------------------------
 
 
+def test_a_seed_the_region_computes_is_stored_ahead_of_the_state_it_starts() -> None:
+    """A kernel that runs a recurrence, the producer of its seed and a reader of the state it leaves: the merged body
+    computes the seed where the recurrence reads it, and the reader reads the last step."""
+    steps, n = 3, 4
+    seed = _loop(
+        f"for i in 0..{n}:\n  for j in 0..{n}:\n    for k in 0..{n}:\n      x = load X[i, k]\n      y = load X[j, k]\n"
+        "      p = multiply(x, y)\n      dot <- add(dot, p)\n    seed[i, j] = dot"
+    )
+    carrier = LoopOp(
+        body=recurrent(
+            f"for r in 0..{steps}:\n  for i in 0..{n}:\n    for j in 0..{n}:\n      for k in 0..{n}:\n        w = load W[r, i, k]\n"
+            "        other = load T[r - 1, k, j]\n        p = multiply(w, other)\n        mixed <- add(mixed, p)\n"
+            "      own = load T[r - 1, i, j]\n      next = add(own, mixed)\n      T[r, i, j] = next\n      last[i, j] = next",
+            {"T": "seed"},
+        )
+    )
+    reader = _loop(
+        f"for i in 0..{n}:\n  for j in 0..{n}:\n    for k in 0..{n}:\n      t = load last[i, k]\n      u = load U[k, j]\n"
+        "      q = multiply(t, u)\n      m <- add(m, q)\n    out[i, j] = m"
+    )
+    rng = np.random.default_rng(0)
+    arrays = {
+        "X": rng.standard_normal((n, n)).astype(np.float32),
+        "W": (rng.standard_normal((steps, n, n)) * 0.3).astype(np.float32),
+        "U": rng.standard_normal((n, n)).astype(np.float32),
+    }
+    graph = Graph()
+    for name, array in arrays.items():
+        graph.add_node(InputOp(), [], Tensor(name, array.shape, "f32"), node_id=name)
+    graph.add_node(seed, ["X"], Tensor("seed", (n, n), "f32"), node_id="seed")
+    graph.add_node(carrier, ["W", "seed"], Tensor("last", (n, n), "f32"), node_id="last")
+    graph.add_node(reader, ["last", "U"], Tensor("out", (n, n), "f32"), node_id="out")
+    graph.inputs, graph.outputs = list(arrays), ["seed", "out"]
+
+    merged, external = splice_graph(graph)
+
+    assert external == ["X", "W", "U"] and len([target for target in definitions(merged.body) if target.seed is not None]) == 1
+
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+
+    _, got = execute_loop_op_cpp(merged, arrays, {"seed": (n, n), "out": (n, n)})
+    state = arrays["X"] @ arrays["X"].T
+    for step in range(steps):
+        state = state + arrays["W"][step] @ state
+    np.testing.assert_allclose(np.asarray(got), state @ arrays["U"], rtol=1e-4, atol=1e-5)
+
+
 def _affine_recurrence_chain(depth: int) -> tuple[dict[str, LoopOp], dict, tuple]:
     """A chain whose σs compose into exponentially many distinct bindings.
 
@@ -951,3 +1000,27 @@ def test_deep_affine_recurrence_raises_past_the_binding_ratio():
     loops, edges, roots = _affine_recurrence_chain(16)
     with pytest.raises(UnfusableStmt, match="bindings per source statement"):
         splice_loops(loops=loops, splice_edges=edges, roots=roots)
+
+
+_LAST = """
+for i in 0..8:
+    y = load P[i]
+    z = exp(y)
+    OUT[i] = z
+"""
+
+
+def test_a_store_over_itself_is_read_at_its_last_trip() -> None:
+    """A store under a loop its index does not name stores over itself every trip: its reader reads the last, over a
+    static or a symbolic number of trips."""
+    producer = _loop("for t in 0..4:\n    for i in 0..8:\n        x = load X[t, i]\n        P[i] = x\n")
+    assert "load X[3, a0]" in str(_splice_loop_ops(producer, _loop(_LAST), source="P").body)
+    producer = _loop("for t in 0..seq~16:\n    for i in 0..8:\n        x = load X[t, i]\n        P[i] = x\n")
+    assert "load X[seq - 1, a0]" in str(_splice_loop_ops(producer, _loop(_LAST), source="P").body)
+
+
+def test_a_store_over_itself_the_last_trip_may_skip_is_an_error() -> None:
+    """Under a guard the last trip may not store; no recurrence keeps its last state so, and the splice says so."""
+    producer = _loop("for t in 0..4:\n    for i in 0..8:\n        x = load X[t, i]\n        if t < 2:\n            P[i] = x\n")
+    with pytest.raises(RuntimeError, match="under a guard the last trip may skip"):
+        _splice_loop_ops(producer, _loop(_LAST), source="P")

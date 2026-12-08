@@ -1,15 +1,12 @@
 //! Memory: the buffers a kernel reaches (its parameters and its shared declarations), loads and stores of one
-//! element or of several at once, atomic adds, async copies into shared memory, the zeroing one kernel does for
-//! another, and the cells of a carried state.
-
-use std::collections::BTreeMap;
+//! element or of several at once, atomic adds, async copies into shared memory, and the zeroing one kernel does
+//! for another.
 
 use emmy_ir::body::Body;
 use emmy_ir::dtype::DType;
 use emmy_ir::elementwise::Operation;
 use emmy_ir::expr::{Builtin, Expr, Expression, Interval, Num, SimplifyCtx};
-use emmy_ir::field::NumOr;
-use emmy_ir::statement::{Carry, CpAsyncCopy, Load, Smem, Statement, Write, ZeroPrologue};
+use emmy_ir::statement::{CpAsyncCopy, Load, Smem, Statement, Write, ZeroPrologue};
 use emmy_ir::{Name, Result};
 
 use emmy_ir::fragment::volta_slab_index;
@@ -132,14 +129,6 @@ fn folded(index: &[Expression], extents: &[Expression]) -> Expression {
     flat
 }
 
-/// A carried state: its type, what every cell holds before the first step, and per cell the register a read sees
-/// and the register the step defines.
-pub(super) struct Carried {
-    ty: VTy,
-    seed: NumOr<Name>,
-    cells: BTreeMap<Vec<i64>, (Reg, Reg)>,
-}
-
 impl Lowerer {
     pub(super) fn buffer(&self, name: Name) -> Result<Buffer> {
         self.buffers
@@ -228,10 +217,10 @@ impl Lowerer {
 
     /// An error where the target is older than `sm`, which `what` needs.
     pub(super) fn needs(&self, sm: u32, what: &str) -> Result<()> {
-        if self.target.sm >= sm {
+        if self.target.sm() >= sm {
             return Ok(());
         }
-        Err(self.no_rule(format_args!("{what} on sm_{}", self.target.sm)))
+        Err(self.no_rule(format_args!("{what} on {}", self.target)))
     }
 
     // --- shared memory -----------------------------------------------------------------------------------
@@ -787,144 +776,6 @@ impl Lowerer {
         let operands = group.map(Operand::Int).into_iter().collect();
         self.b
             .emit(Inst::new(opcode, Ty::B32, Vec::new(), operands));
-        Ok(())
-    }
-
-    // --- carried states ----------------------------------------------------------------------------------
-
-    /// The cell of the carried state `name` an index of literals names.
-    fn cell_index(&self, name: Name, index: &[Expression]) -> Result<Vec<i64>> {
-        let literals: Option<Vec<i64>> = index.iter().map(Expression::int_literal).collect();
-        literals.ok_or_else(|| {
-            self.no_rule(format_args!(
-                "a cell of the carried state {name} at an index known only where the kernel runs"
-            ))
-        })
-    }
-
-    /// The registers of one cell of the carried state `name`: the one a read sees and the one a step defines,
-    /// both seeded where the cell is first met.
-    fn cell(&mut self, name: Name, index: &[Expression], ctx: &SimplifyCtx) -> Result<(Reg, Reg)> {
-        let key = self.cell_index(name, index)?;
-        let Some(state) = self.carried.get(&name) else {
-            return Err(self.refuse(format_args!("{name} is no carried state of a loop around")));
-        };
-        if let Some(cell) = state.cells.get(&key) {
-            return Ok(*cell);
-        }
-        let (ty, seed) = (state.ty, state.seed.clone());
-        let (now, next) = (self.b.state(ty.bank()), self.b.state(ty.bank()));
-        match seed {
-            NumOr::Num(value) => {
-                let constant = self.seed_constant(ty, value.as_f64())?;
-                self.b
-                    .emit(Inst::new(Opcode::Mov, ty.held(), vec![now], vec![constant]));
-            }
-            NumOr::Value(seeds) => {
-                let buffer = self.buffer(seeds)?;
-                if buffer.elem.ty != ty || buffer.elem.mem != ty.held() || !buffer.elem.has_value()
-                {
-                    let stored = buffer.elem.dtype;
-                    return Err(self.refuse(format_args!("{seeds} holds {stored}")));
-                }
-                let address = self.address(seeds, index, ctx)?;
-                self.b.emit(Inst::new(
-                    buffer.load(),
-                    ty.held(),
-                    vec![now],
-                    vec![address],
-                ));
-            }
-        }
-        self.b.emit(Inst::new(
-            Opcode::Mov,
-            ty.held(),
-            vec![next],
-            vec![now.into()],
-        ));
-        if let Some(state) = self.carried.get_mut(&name) {
-            state.cells.insert(key, (now, next));
-        }
-        Ok((now, next))
-    }
-
-    /// Seed, ahead of the loop that carries them, every cell of the states `names` that the loop's `body` defines
-    /// or reads.
-    pub(super) fn declare_carried(
-        &mut self,
-        names: &[Name],
-        body: &Body,
-        ctx: &SimplifyCtx,
-    ) -> Result<()> {
-        let stmts = body.iter_stmts();
-        for name in names {
-            let defined = stmts.iter().find_map(|stmt| match &**stmt {
-                Statement::Carry(carry) if carry.name == *name => Some(carry),
-                _ => None,
-            });
-            let Some(carry) = defined else { continue };
-            let state = Carried {
-                ty: self.vty(carry.dtype)?,
-                seed: carry.seed.clone(),
-                cells: BTreeMap::new(),
-            };
-            self.carried.insert(*name, state);
-            for stmt in &stmts {
-                match &**stmt {
-                    Statement::Carry(carry) if carry.name == *name => {
-                        self.cell(*name, carry.cell(), ctx)?;
-                    }
-                    Statement::Load(load) if load.input == *name => {
-                        self.cell(*name, &load.index[1..], ctx)?;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The end of a step of the loop that carries `names`: every cell a read sees takes what the step defined. A
-    /// cell the step skipped keeps its value.
-    pub(super) fn commit_carried(&mut self, names: &[Name]) {
-        for name in names {
-            let Some(state) = self.carried.get(name) else {
-                continue;
-            };
-            let ty = state.ty.held();
-            for (now, next) in state.cells.values() {
-                let step = Inst::new(Opcode::Mov, ty, vec![*now], vec![(*next).into()]);
-                self.b.emit(step);
-            }
-        }
-    }
-
-    /// The next value of one cell of a carried state, which reads see from the next step on.
-    pub(super) fn carry(&mut self, carry: &Carry) -> Result<()> {
-        let (_, next) = self.cell(carry.name, carry.cell(), &SimplifyCtx::empty())?;
-        let ty = self.carried[&carry.name].ty;
-        let val = self.lookup(carry.value)?;
-        if val.ty != ty {
-            let (value, held) = (carry.value, val.ty.text());
-            return Err(self.refuse(format_args!("{value} is {held}, not {}", ty.text())));
-        }
-        self.b
-            .emit(Inst::new(Opcode::Mov, ty.held(), vec![next], vec![val.op]));
-        Ok(())
-    }
-
-    /// Whether `name` is a carried state of a loop met so far.
-    pub(super) fn carries(&self, name: Name) -> bool {
-        self.carried.contains_key(&name)
-    }
-
-    /// A load of one cell of a carried state: what the step before left, the seed on the first. The cell is the
-    /// index past the step, which the register does not hold: it holds the step a read sees.
-    pub(super) fn carried_read(&mut self, load: &Load) -> Result<()> {
-        let (now, _) = self.cell(load.input, &load.index[1..], &SimplifyCtx::empty())?;
-        let ty = self.carried[&load.input].ty;
-        let val = self.named(Val::reg(now, ty));
-        self.bind(load.names[0], val);
         Ok(())
     }
 }

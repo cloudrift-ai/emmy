@@ -41,7 +41,6 @@ from emmy.compiler.ir.kernel.ir import VOLTA_B_CONGRUOUS, VOLTA_CROSSWISE, Fragm
 from emmy.compiler.ir.stmt import Body, Statement
 from emmy.compiler.pipeline import Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._siblings import Siblings
-from emmy.compiler.pipeline.search.space import PAIR_LDMATRIX
 
 PATTERN = [Pattern("root", KernelOp)]
 
@@ -51,17 +50,10 @@ _ATOM8 = 8
 
 def rewrite(root: Node) -> KernelOp | None:
     op: KernelOp = root.op
-    # Idempotence + override via the recorded PAIR_LDMATRIX policy knob (the
-    # 050_vectorize_loads pattern): only ``True`` is enumerated, so the autotuner
-    # never forks on it; ``EMMY_PAIR_LDMATRIX=0`` still pins ``False``.
-    if PAIR_LDMATRIX.name in op.knobs:
-        raise RuleSkipped("PAIR_LDMATRIX already decided (idempotence via knob)")
-    if not PAIR_LDMATRIX.narrow((True,))[0]:
-        return replace(op, body=op.body, knobs={**op.knobs, PAIR_LDMATRIX.name: False})
-    # Stamp the policy (True) even when nothing pairs — the realized config records that pairing
-    # was enabled, keeping a uniform knob set (the 050 convention).
     new_body, _ = _walk(op.body)
-    return replace(op, body=new_body, knobs={**op.knobs, PAIR_LDMATRIX.name: True})
+    if new_body == op.body:
+        raise RuleSkipped("no adjacent fragment loads to pair")
+    return replace(op, body=new_body)
 
 
 def _walk(body: Body) -> tuple[Body, bool]:

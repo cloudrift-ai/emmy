@@ -52,13 +52,6 @@ pub struct Shape3(pub i64, pub i64, pub i64);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Int2(pub i64, pub i64);
 
-/// A field that holds a number where a name, a buffer or an expression is expected: the number is plain data.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub enum NumOr<T> {
-    Num(Num),
-    Value(T),
-}
-
 /// A shared reduction body a `Call` names: compared by object, like Python's.
 #[derive(Clone, Debug)]
 pub struct SubroutineRef(pub Arc<crate::body::Subroutine>);
@@ -115,6 +108,11 @@ pub trait Rewriter {
     fn carried(&mut self, _roles: Roles, stmt: &Arc<Statement>) -> Arc<Statement> {
         stmt.clone()
     }
+    /// Whether a value this gives is kept where it equals the one it replaces: a copy, another object. A rebuild
+    /// otherwise keeps the old value, so a step that changed nothing changes no object.
+    fn copies(&self) -> bool {
+        false
+    }
 }
 
 // --- the text reader's values ---------------------------------------------------------------------
@@ -136,7 +134,6 @@ pub enum FieldType {
     Seq(Box<FieldType>),
     Tuple(Vec<FieldType>),
     Record(&'static str),
-    NumOr(Box<FieldType>),
 }
 
 /// A value the reader collected, typed by what it read.
@@ -252,7 +249,7 @@ fn rewrite_seq<T: Field>(items: &Arc<[T]>, roles: Roles, rewriter: &mut dyn Rewr
         .iter()
         .map(|item| item.rewrite(roles, rewriter))
         .collect();
-    if out.iter().zip(items.iter()).all(|(new, old)| new.same(old)) {
+    if !rewriter.copies() && out.iter().zip(items.iter()).all(|(new, old)| new.same(old)) {
         items.clone()
     } else {
         out.into()
@@ -705,53 +702,13 @@ impl Field for SubroutineRef {
     fn rewrite(&self, _roles: Roles, _rewriter: &mut dyn Rewriter) -> Self {
         self.clone()
     }
-    fn spell(&self, _out: &mut String) -> Result<()> {
-        Err(Error::Value(
-            "a subroutine is defined ahead of its calls, not on a header".into(),
-        ))
+    /// A header names the subroutine, as a call's text does; its definition stands ahead of its calls.
+    fn spell(&self, out: &mut String) -> Result<()> {
+        out.push_str(self.name.as_ref());
+        Ok(())
     }
     fn from_value(value: Value) -> Result<Self> {
         Err(value.mismatch("a subroutine"))
-    }
-}
-
-impl<T: Field> Field for NumOr<T> {
-    fn ty() -> FieldType {
-        FieldType::NumOr(Box::new(T::ty()))
-    }
-    fn visit(&self, roles: Roles, visitor: &mut dyn Visitor) {
-        match self {
-            NumOr::Value(value) => value.visit(roles, visitor),
-            NumOr::Num(number) => visitor.number(*number),
-        }
-    }
-    fn rewrite(&self, roles: Roles, rewriter: &mut dyn Rewriter) -> Self {
-        match self {
-            NumOr::Num(_) => self.clone(),
-            NumOr::Value(value) => NumOr::Value(value.rewrite(roles, rewriter)),
-        }
-    }
-    fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (NumOr::Num(a), NumOr::Num(b)) => a == b,
-            (NumOr::Value(a), NumOr::Value(b)) => a.same(b),
-            _ => false,
-        }
-    }
-    fn spell(&self, out: &mut String) -> Result<()> {
-        match self {
-            NumOr::Num(number) => {
-                out.push_str(&spell_number(number.as_f64()));
-                Ok(())
-            }
-            NumOr::Value(value) => value.spell(out),
-        }
-    }
-    fn from_value(value: Value) -> Result<Self> {
-        match value {
-            Value::Number(number) => Ok(NumOr::Num(number)),
-            other => Ok(NumOr::Value(T::from_value(other)?)),
-        }
     }
 }
 

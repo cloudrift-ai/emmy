@@ -199,21 +199,40 @@ impl Rewriter for WithBodies {
     }
 }
 
-struct MapExpressions<'a>(&'a mut dyn FnMut(&Expression) -> Expression);
+/// `f` on every expression a statement holds, a term's and a carried statement's included. `copied` keeps the
+/// statement `f` gave equal expressions for: they are other nodes ([`Statement::copy_expressions`]).
+struct MapExpressions<'a> {
+    f: &'a mut dyn FnMut(&Expression) -> Expression,
+    copied: bool,
+}
+
+impl MapExpressions<'_> {
+    fn statement(&mut self, stmt: &Arc<Statement>) -> Arc<Statement> {
+        let new = stmt.rewrite_fields(self);
+        if !self.copied && new.same(stmt) {
+            stmt.clone()
+        } else {
+            Arc::new(new)
+        }
+    }
+}
 
 impl Rewriter for MapExpressions<'_> {
     fn expression(&mut self, _roles: Roles, expression: &Expression) -> Expression {
-        (self.0)(expression)
+        (self.f)(expression)
     }
     fn body(&mut self, roles: Roles, body: &Body) -> Body {
         if roles.contains_any(TERM) {
-            body.map_each(&mut |stmt| Statement::map_expressions(stmt, self.0))
+            body.map_each(&mut |stmt| self.statement(stmt))
         } else {
             body.clone()
         }
     }
     fn carried(&mut self, _roles: Roles, stmt: &Arc<Statement>) -> Arc<Statement> {
-        Statement::map_expressions(stmt, self.0)
+        self.statement(stmt)
+    }
+    fn copies(&self) -> bool {
+        self.copied
     }
 }
 
@@ -610,12 +629,17 @@ impl Statement {
         this: &Arc<Statement>,
         f: &mut dyn FnMut(&Expression) -> Expression,
     ) -> Arc<Statement> {
-        let new = this.rewrite_fields(&mut MapExpressions(f));
-        if new.same(this) {
-            this.clone()
-        } else {
-            Arc::new(new)
-        }
+        MapExpressions { f, copied: false }.statement(this)
+    }
+
+    /// This statement over the expressions `f` gives, a statement of its own even where each is equal to the one
+    /// it replaces: a reader that tells a place by its node (`numbering::prove`) takes a copy of a node for another
+    /// place, which [`Statement::map_expressions`] reads as no change.
+    pub fn copy_expressions(
+        this: &Arc<Statement>,
+        f: &mut dyn FnMut(&Expression) -> Expression,
+    ) -> Arc<Statement> {
+        MapExpressions { f, copied: true }.statement(this)
     }
 
     /// This statement with its expressions replaced positionally, as `expressions` lists them; itself when none
@@ -936,7 +960,7 @@ mod tests {
     use super::*;
     use crate::axis::Dim;
     use crate::expr::parse::parse;
-    use crate::field::{Exprs, FieldType, Names, NumOr};
+    use crate::field::{Exprs, FieldType, Names};
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::{body, stmt_text, strs, text};
     use crate::text::parse_statement;
@@ -946,7 +970,6 @@ mod tests {
         "f32 x = load a[i]",
         "y = exp(x)",
         "s <- add(s, x)",
-        "c[i] <- x seed 0",
         "init f32 s = 0",
         "let n = i + 1",
         "out[i] = x",
@@ -955,6 +978,7 @@ mod tests {
         "for k in 0..n of 8 step 2:\n  x = load a[k]\n  s <- add(s, x)",
         "if i < 2:\n  out[] = x\nelse:\n  out[] = y",
         "sub row_sum(row in 0..4) -> s:\n  for k in 0..8:\n    x = load a[row, k]\n    s <- add(s, x)\nr = call row_sum[a](i)",
+        "x = recur(t - 1, i + 1)",
         "Smem(name=s, extents=(16, 16))",
         "Sync",
         "Tile(axes=(m in 0..4, n in 0..8), raster_axes=(m, n), raster_group=2):\n  x = load a[m, n]",
@@ -1103,31 +1127,12 @@ mod tests {
     }
 
     #[test]
-    fn a_number_in_a_role_field_is_plain_data() {
-        // A literal seed is no buffer.
-        let carry = statement("state[i] <- value seed 0.5");
-        assert!(carry.external_reads().is_empty());
-        let renamed = Statement::rename_buffers(&carry, &mapping(&[("0.5", "other")]));
-        assert!(Arc::ptr_eq(&renamed, &carry));
-        let Statement::Carry(fields) = &*carry else {
-            panic!("not a carry");
-        };
-        let seeded = Statement::Carry(Carry {
-            seed: NumOr::Value("init".into()),
-            ..fields.clone()
-        });
-        assert_eq!(strs(&seeded.external_reads()), ["init"]);
-    }
-
-    #[test]
     fn a_field_read_through_lists_each_name_once() {
         // The names an index or a predicate mentions are reads, listed in field order beside the names a field holds.
         let write = statement("out[i, i + gather] = value");
         assert_eq!(strs(&write.deps()), ["i", "gather", "value"]);
         let select = statement("picked = select:\n  x when i < 2\n  y when i >= 2");
         assert_eq!(strs(&select.deps()), ["x", "i", "y"]);
-        let carry = statement("state[i] <- value seed 0");
-        assert_eq!(strs(&carry.deps()), ["value", "i"]);
     }
 
     #[test]
@@ -1291,9 +1296,7 @@ mod tests {
     fn holds(ty: &FieldType, want: &dyn Fn(&FieldType) -> bool) -> bool {
         want(ty)
             || match ty {
-                FieldType::Opt(inner) | FieldType::Seq(inner) | FieldType::NumOr(inner) => {
-                    holds(inner, want)
-                }
+                FieldType::Opt(inner) | FieldType::Seq(inner) => holds(inner, want),
                 FieldType::Tuple(items) => items.iter().any(|item| holds(item, want)),
                 _ => false,
             }

@@ -18,14 +18,14 @@ import pytest
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Assign, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import carries_partition
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.tile._fromloop import State
 from emmy.compiler.pipeline.passes.tile._split import split_forks
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import requires_cuda
-from tests.compiler.ir.test_carried_state import N, _graph, _inputs, _reference, _step
+from tests.compiler.helpers import recurrent, requires_cuda
+from tests.compiler.ir.test_carried_state import N, _graph, _inputs, _reference, _step, _text
 
 STEPS = 8
 
@@ -45,8 +45,8 @@ def _run(graph, batch: int | None = None) -> dict[str, np.ndarray]:
 
 def _affine(tile: TileOp):
     """The affine reading of ``tile``'s step in the one state it carries."""
-    carry = tile.states[0].write
-    return tile.op.affine(carry.name, carry.cells, carry.value)
+    state = State(tile.states[0].write, tile.states[0].seed)
+    return tile.op.affine(state.name, state.cells, state.value)
 
 
 def _cut(graph, pins: dict) -> object:
@@ -72,7 +72,7 @@ def test_an_unmapped_carried_kernel_uses_ordered_cuda_launches() -> None:
     """The scalar fallback owns the same global state port as a classic schedule."""
     from emmy.compiler.ir.cuda import CudaOp  # noqa: PLC0415
 
-    graph = Pipeline.build(["tile/lift", "lowering/kernel", "lowering/cuda"]).run(_graph(steps=STEPS))
+    graph = Pipeline.build(["tile/lift", "lowering/materialize", "lowering/kernel", "lowering/cuda"]).run(_graph(steps=STEPS))
     (op,) = (node.op for node in graph.nodes.values() if isinstance(node.op, CudaOp))
     assert len(op.serial) == 1 and op.serial[0][1] == STEPS
     # The carried state is in registers: the kernel takes no local memory.
@@ -95,9 +95,7 @@ def test_the_walk_is_offered_its_split_and_declines_it_by_default() -> None:
 
     assert [spelled_arm(forks, {"REDUCE@map.1/scan": v})[1] for v in offered] == [fork.knobs for fork in forks]
 
-    squared = _step("c, i, j", steps=STEPS).map(
-        lambda s: parse_body("kept = multiply(own, own)") if isinstance(s, Assign) and s.name == "kept" else s
-    )
+    squared = recurrent(_text("c, i, j", steps=STEPS).replace("multiply(own, decay)", "multiply(own, own)"), {"S": 0.0})
     graph = _graph(steps=STEPS)
     graph.nodes["out"].op = LoopOp(body=squared)
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
@@ -113,9 +111,9 @@ def test_a_coefficient_that_varies_with_the_kept_cell_offers_no_split() -> None:
     from emmy.compiler.ir.base import InputOp  # noqa: PLC0415
     from emmy.compiler.pipeline import Match  # noqa: PLC0415
 
-    per_column = _step("c, i, j", steps=STEPS).map(
-        lambda s: parse_body("dj = load D2[c, j]\nkept = multiply(own, dj)") if isinstance(s, Assign) and s.name == "kept" else s
-    )
+    text = _text("c, i, j", steps=STEPS)
+    indent = " " * (len(text.split("kept =")[0]) - len(text.split("kept =")[0].rstrip(" ")))
+    per_column = recurrent(text.replace("kept = multiply(own, decay)", f"dj = load D2[c, j]\n{indent}kept = multiply(own, dj)"), {"S": 0.0})
     graph = Graph()
     for name, shape in (("D", (STEPS,)), ("W", (N, N)), ("U", (STEPS, N, N)), ("D2", (STEPS, N))):
         graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
@@ -267,8 +265,9 @@ m(torch.randn(1, 32, 2, 8), torch.randn(1, 32, 2, 8), torch.randn(1, 32, 2, 8), 
 def test_the_chunk_loop_of_the_gated_delta_rule_composes_and_matches_eager(pin: str) -> None:
     """The rule as the Gated DeltaNet wrapper traces it holds two recurrences. The chunk loop is affine: it
     stores a second value beside its state every step, under the batch's one coordinate, and three parts
-    of one step read their maps off the step. The row substitution multiplies two reads of its state, so
-    the pin that reaches both carrying sites decides nothing on it."""
+    of one step read their maps off the step. The row substitution defines one row of its state a step, which
+    is no one matrix on every column: its split is its own (``test_compose_walk``), so the pin names the chunk
+    loop's kernel."""
     import torch  # noqa: PLC0415
 
     from emmy.commands.trace import graph_from_code  # noqa: PLC0415
@@ -276,8 +275,11 @@ def test_the_chunk_loop_of_the_gated_delta_rule_composes_and_matches_eager(pin: 
     from tests.compiler.passes.test_roll_recurrence import _run as run_loops  # noqa: PLC0415
 
     graph, _, (module, _, _) = graph_from_code(_WRAPPED_RULE)
-    with pinned_knobs({SCAN: pin, "REDUCE": ""}):
-        graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(Pipeline.build(LOOP_PASSES).run(graph))
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(Pipeline.build(LOOP_PASSES).run(graph))
+    carrying = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
+    (chunks,) = (node.op.with_io(lifted, node).name for node in carrying if _affine(node.op) is not None)
+    with pinned_knobs({f"REDUCE@{chunks}": pin, "REDUCE": ""}):
+        graph = Pipeline.build(["tile/cut"], select=["cut"]).run(lifted)
     names = [node.id for node in graph.nodes.values() if isinstance(node.op, TileOp)]
     assert not any(name.endswith("__probe") for name in names)
     assert sum("__map" in name for name in names) == int(pin[3:] or 0) + 1
@@ -307,7 +309,7 @@ def test_a_store_of_another_value_without_the_step_offers_no_split() -> None:
 def test_an_unmapped_carried_kernel_matches_the_sequential_walk_on_the_gpu() -> None:
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
 
-    graph = Pipeline.build(["tile/lift", "lowering/kernel", "lowering/cuda"]).run(_graph(steps=STEPS))
+    graph = Pipeline.build(["tile/lift", "lowering/materialize", "lowering/kernel", "lowering/cuda"]).run(_graph(steps=STEPS))
     arrays = _inputs(steps=STEPS)
     result, _ = run_program(graph, arrays)
     want = _reference(arrays)

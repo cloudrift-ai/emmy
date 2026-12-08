@@ -129,6 +129,30 @@ def test_source_layout_golden_body_reads_source_storage() -> None:
     assert all(load.input != "w" for load in reads)
 
 
+def test_a_source_layout_piece_of_a_loop_kernel_stores_the_body_it_reads() -> None:
+    """A kernel the lift took from a Loop kernel holds that kernel, the body a cut rewrites and a kernel row stores.
+    Its source-layout piece reads another buffer, so it holds the body it was formed from: its row reads the source
+    storage and lifts again to the piece's own identity."""
+    from dataclasses import replace
+
+    from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
+
+    graph = _graph()
+    node = graph.nodes["y"]
+    node.op = replace(node.op, loop=LoopOp(body=node.op.op.lower(bound=frozenset(), stores=node.op.output_specs, axes=node.op.axes)))
+
+    def decide(point):
+        source = [option for option in point.options if set(option.knobs.values()) == {"source"}]
+        return source[0] if source else next(option for option in point.options if not _is_structural_option(option))
+
+    graph, _ = Run(Pipeline.build(["tile/cut"]), Context.from_target((7, 0))).resolve(graph, decide)
+    node = next(node for node in graph.nodes.values() if isinstance(node.op, TileOp))
+    piece = node.op.with_io(graph, node)
+    assert [load.input for load in piece.loop.body.loads if load.input.startswith("w")] == ["w__source"]
+    row = KernelDef(loop_ir=kernel_wire(piece), formed=True)
+    assert row.exact_identity == piece.identity_key(structural=False, with_io=True)
+
+
 def _two_readers() -> Graph:
     """Two kernels of one program reading the same transposed weight."""
     from dataclasses import replace
@@ -176,7 +200,9 @@ def test_a_weight_another_kernel_reads_folded_stays_folded() -> None:
 def _recorded_layout_after_cut(*, fixed_reader=False, source=None):
     from dataclasses import replace
 
+    from emmy.compiler.ir.stmt import Assign
     from emmy.compiler.pipeline.fork import leaf_knobs
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
     from emmy.compiler.pipeline.search.db import RoutingRow
     from emmy.compiler.pipeline.search.golden import GoldenFile
     from emmy.compiler.pipeline.search.golden.restamp import definition
@@ -186,7 +212,7 @@ def _recorded_layout_after_cut(*, fixed_reader=False, source=None):
     graph = _graph(grouped=True)
     root = graph.nodes["y"]
     x, weight, _ = root.op.op.operands
-    # Cutting the squared operand leaves two readers of w. A flat read cannot change storage layout.
+    # Cutting the sum over the squared operand leaves two readers of w. A flat read cannot change storage layout.
     index = "4 * k + (n + 1) % 4" if fixed_reader else "k, (n + 1) % 4"
     squared = projection(parse_body(f"wv2 = load w[{index}]"), parse_body("square = multiply(wv2, wv2)"))
     root.op = replace(root.op, op=contraction("k", x, (weight, "acc"), (squared, "acc2")))
@@ -196,9 +222,14 @@ def _recorded_layout_after_cut(*, fixed_reader=False, source=None):
     program = graph.to_wire()
     ctx = Context.from_target((7, 0))
     graph = Pipeline.build(["tile/lift"]).run(graph, ctx=ctx, db=None)
-    target = definition(graph.nodes["y"].op.with_io(graph, graph.nodes["y"]), traced=0, origins=("y",), ref=0)
+    lifted = graph.nodes["y"].op.with_io(graph, graph.nodes["y"])
+    target = definition(lifted, traced=0, origins=("y",), ref=0)
     taken = []
-    operand_cut = {"PLACE@map.1/inner.3/map": "cut"}  # the squared operand's cone
+    # Of the kernel's two reductions, the one over the squared operand: it squares before it multiplies.
+    (squared_sum,) = [
+        seam for seam in cuttable_seams(lifted) if seam.target is not None and len(list(seam.target.body.iter_of_type(Assign))) == 2
+    ]
+    operand_cut = {squared_sum.spelling: "cut"}
 
     def decide(point):
         if not taken:
@@ -346,6 +377,10 @@ def test_a_reader_still_to_cut_prices_a_layout_arm_by_the_cut_recorded_on_it() -
     computed = projection((operand,), parse_body(f"scaled = negative({', '.join(operand.exposes)})"))
     other.op = replace(other.op, op=contraction("k", computed, (weight, "acc")))
     ctx = Context.from_target((7, 0))
+    # A cut rewrites the Loop kernel a tile was lifted from, so both readers come from the lift.
+    for node in (graph.nodes["y"], other):
+        node.op = LoopOp(body=node.op.loop_body)
+    graph = Pipeline.build(["tile/lift"]).run(graph, ctx=ctx, db=None)
     # What a recording leaves: the second reader cut, its pieces in the source layout, every kernel measured.
     db = SearchDB()
     inventory = KernelInventory(on_routing=lambda parent, arm, pieces, _ids: record_routing(db, parent, arm, pieces))

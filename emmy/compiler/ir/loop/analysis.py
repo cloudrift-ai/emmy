@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression
-from emmy.compiler.ir.stmt import Accum, Body, Carry, Cond, Loop, Statement, Write
+from emmy.compiler.ir.stmt import Accum, Body, Cond, Loop, Statement, Write
 
 
 @dataclass(frozen=True)
@@ -93,7 +93,7 @@ class BodyAnalysis:
                         scopes[s.name] = scope
                 elif isinstance(s, Write):
                     writes.append((s, scope))
-                elif not isinstance(s, Carry):
+                else:
                     # Every other defining leaf — a load, an assignment, a selection, a call, a ``Let`` binding a
                     # literal or an index — binds its names at this scope; one it does not define reads as external.
                     for name in s.defines():

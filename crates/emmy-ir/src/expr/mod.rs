@@ -1428,9 +1428,11 @@ pub fn python_repr(text: &str) -> String {
 }
 
 pub mod parse;
+pub mod polyhedron;
 pub mod simplify;
 
 pub use parse::*;
+pub use polyhedron::{Affine, Constraint, IntegerPolyhedron};
 pub use simplify::*;
 
 #[cfg(test)]

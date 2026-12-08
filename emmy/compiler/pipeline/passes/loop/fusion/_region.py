@@ -7,11 +7,12 @@ from dataclasses import replace
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp, splice_graph
+from emmy.compiler.ir.loop.assembly import definitions, seed_buffers
 
 
 def carries_state(op: LoopOp) -> bool:
-    """Whether ``op`` holds a carried state — a recurrence rolled into one kernel."""
-    return bool(op.body.carries)
+    """Whether ``op`` holds a recurrence — rolled into one kernel."""
+    return any(target.seed is not None for target in definitions(op.body))
 
 
 def writes_in_place(node: Node) -> bool:
@@ -20,15 +21,29 @@ def writes_in_place(node: Node) -> bool:
     return any(tensor.alias is not None for tensor in node.outputs)
 
 
+def seeds_of(graph: Graph, region: set[str]) -> set[str]:
+    """The buffers of ``region`` that seed a recurrence of it. A recurrence's seed reads them and no statement of
+    the body does, so the splice has no reader to inline them into: the merged kernel stores the seed and starts
+    the recurrence from it."""
+    return {
+        name
+        for nid in region
+        if isinstance(graph.nodes[nid].op, LoopOp)
+        for name in seed_buffers(graph.nodes[nid].op.body)
+        if (producer := graph.producer(name)) is not None and producer.id in region
+    }
+
+
 def live_outputs_of(graph: Graph, region: set[str]) -> tuple[str, ...]:
-    """The region's buffers read outside it or exported by the graph, in topological order."""
-    graph_outputs = set(graph.outputs)
+    """The region's buffers read outside it, exported by the graph or seeding a carried state of the region
+    (:func:`seeds_of`), in topological order."""
+    kept = set(graph.outputs) | seeds_of(graph, region)
     live: list[str] = []
     for nid in graph.topological_order():
         if nid not in region:
             continue
         for buf in graph.nodes[nid].buffer_names():
-            if buf in graph_outputs or graph.buffer_users(buf) - region:
+            if buf in kept or graph.buffer_users(buf) - region:
                 live.append(buf)
     return tuple(live)
 

@@ -65,7 +65,7 @@ import math
 from dataclasses import dataclass
 
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var, affine_form
-from emmy.compiler.ir.loop.assembly import NotSupported, Program, Splicer, UnfusableStmt
+from emmy.compiler.ir.loop.assembly import NotSupported, Program, Splicer, UnfusableStmt, definitions
 from emmy.compiler.ir.loop.ir import Load, Loop, LoopOp, Write
 
 logger = logging.getLogger(__name__)
@@ -127,7 +127,8 @@ def splice_loops(
     if not roots:
         return None
     try:
-        body = Splicer(Program({tag: op.analyze() for tag, op in loops.items()}, splice_edges), roots=roots).run()
+        analyses = {tag: op.analyze() for tag, op in loops.items()}
+        body = Splicer(Program(analyses, splice_edges), roots=roots).run()
         return LoopOp(body=body)
     except (NotSupported, ValueError) as exc:
         # NotSupported = splicer hit an unsupported pattern (σ-solve, scope).
@@ -194,18 +195,17 @@ def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
     seen_external: set[str] = set()
 
     for node_id, op in loops.items():
+        # A Load is a splice edge if its source buf names another LoopOp node; every other buffer the op reads, a
+        # subroutine's included, is an external input. We key edges off the buf name (Load.source is the producing
+        # node's id), not a positional input index — so a single edge entry covers every Load that reads the same
+        # producer.
         for ld in op.body.loads:
-            inp = ld.input
-            # A Load is a splice edge if its source buf names another LoopOp node;
-            # otherwise it's an external input. We key edges off the buf name
-            # (Load.source is the producing node's id), not a positional input
-            # index — so a single edge entry covers every Load that reads the
-            # same producer.
-            input_producer = graph.producer(inp)
+            input_producer = graph.producer(ld.input)
             if input_producer is not None and input_producer.id in loops:
-                producer_id = input_producer.id
-                splice_edges[(node_id, inp)] = (producer_id, inp)
-            elif inp not in seen_external:
+                splice_edges[(node_id, ld.input)] = (input_producer.id, ld.input)
+        for inp in (*(ld.input for ld in op.body.loads), *(name for target in definitions(op.body) for name in target.buffers)):
+            input_producer = graph.producer(inp)
+            if (input_producer is None or input_producer.id not in loops) and inp not in seen_external:
                 seen_external.add(inp)
                 external_order.append(inp)
 

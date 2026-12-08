@@ -269,7 +269,7 @@ def test_sdpa_score_contraction_reaches_the_mma_tier(monkeypatch) -> None:
     The fused placement, unsplit reduction and carrier tier are pinned on this kernel alone: whether
     the tensor cores are OFFERED is the compiler's contract; the unmeasured greedy schedule is the
     prior's choice, and it moves with the program and with the live card's SM count."""
-    monkeypatch.setenv(config.knob_var("PLACE@map.1/twist"), "fuse")
+    monkeypatch.setenv(config.knob_var("PLACE"), "fuse")
     monkeypatch.setenv(config.knob_var("REDUCE@node_scaled_dot_product_attention"), "")  # no cross-CTA split
     monkeypatch.setenv(config.knob_var("TILE@map.1/twist"), "mma_m16n8k16_f16_f32/f1x2")
     graph, _, _ = graph_from_code(
@@ -320,41 +320,42 @@ def _sum_exp_shifted() -> str:
     )
 
 
-def _sum_x() -> str:
+def _sum_x(extent: int = 128) -> str:
     return _reduce_loop(
         """
         in0 = load x[a0, a1]
         acc0 <- add(acc0, in0)
-        """
+        """,
+        extent=extent,
     )
 
 
 def _mean_of_sum() -> str:
-    # ``1/N`` is a scalar input, as the frontend spells a constant in Loop IR: a zero-index load.
-    return listing(
-        """
-        inv_n = load inv_n[]
-        mean = multiply(acc0, inv_n)
-        """
-    )
+    return listing("mean = multiply(acc0, 0.0078125)")  # the literal ``1/128``, as a traced f32 mean spells it
 
 
-def _sum_sq_dev() -> str:
+def _sum_sq_dev(extent: int = 128) -> str:
     return _reduce_loop(
         """
         in1 = load x[a0, a1]
         v0 = subtract(in1, mean)
         v1 = multiply(v0, v0)
         acc1 <- add(acc1, v1)
-        """
+        """,
+        extent=extent,
     )
+
+
+def _variance(extent: int, mean: str) -> LoopOp:
+    """The two-pass variance of a row of ``extent`` elements, its mean spelled by the statements ``mean``."""
+    return _row(_sum_x(extent), listing(mean), _sum_sq_dev(extent))
 
 
 def test_welford_variance_pair_fuses_into_one_carrier() -> None:
     """The two-pass variance — a sum, its mean, then the sum of squared deviations from it — fuses
     by the Welford recipe into ONE fold carrying ``(sum, count, mean, M2)``: the pivot sits behind
-    the mean's projection, the ``1/N`` inside the deviation is a scalar operand the pattern binds
-    as an extra, and the count and running mean are states the two-pass form never had."""
+    the mean's projection, the mean is the sum over the literal extent, and the count and running
+    mean are states the two-pass form never had."""
     root, axes = _rewrite(_sum_x(), _mean_of_sum(), _sum_sq_dev())
     (fold,) = _twisted_folds(root)
     view = fold.as_reduction()
@@ -370,11 +371,57 @@ def test_welford_variance_pair_fuses_into_one_carrier() -> None:
     injected = {stmt.name: stmt.value.value for stmt in fold.injected.body if isinstance(stmt, Let)}
     assert injected[fold.injected.results[3]] == 0.0, "psi takes it to 0 — a lone element deviates from its own mean by nothing"
     lowered = fold.lower(axes=axes)
-    (loop,) = [stmt for stmt in lowered if isinstance(stmt, Loop)]  # ``1/N`` is hoisted ahead of it
+    (loop,) = [stmt for stmt in lowered if isinstance(stmt, Loop)]
     defined = {loop.axis.name, "a0", *view.states, *(name for stmt in lowered for name in stmt.defines())}
     for stmt in loop.body:
         assert set(stmt.deps()) <= defined, f"{stmt} reads a name not yet defined"
         defined |= set(stmt.defines())
+
+
+@pytest.mark.parametrize(
+    ("extent", "mean"),
+    [(128, "mean = divide(acc0, 128.0)"), (100, "mean = divide(acc0, 100.0)"), (1152, "mean = divide(acc0, 1152.0)")],
+    ids=["exact_reciprocal", "100", "1152"],
+)
+def test_welford_fuses_a_division_by_the_extent(extent: int, mean: str) -> None:
+    """A traced mean divides the sum by the literal extent. Normalization spells that as the product by the reciprocal
+    only where the reciprocal is exact, a power of two; any other extent stays a division, and both fuse."""
+    tile = lift_loop_op(_variance(extent, mean))
+    (fold,) = _twisted_folds(rewrite_twisted(tile.op, tile.axes))
+    assert fold.twist.recipe == WELFORD
+
+
+@pytest.mark.parametrize(
+    ("extent", "mean"),
+    [
+        (128, "w = load w[a0]\nmean = multiply(acc0, w)"),
+        (128, "w = load w[]\nmean = multiply(acc0, w)"),
+        (128, "mean = multiply(acc0, 0.5)"),
+        (128, "mean = multiply(acc0, 0.015625)"),
+        (100, "w = load w[a0]\nmean = divide(acc0, w)"),
+        (100, "w = load w[]\nmean = divide(acc0, w)"),
+        (100, "mean = divide(acc0, 50.0)"),
+        (100, "mean = divide(acc0, 128.0)"),
+        (100, "mean = multiply(acc0, 0.01)"),
+    ],
+    ids=[
+        "row_load_factor",
+        "scalar_load_factor",
+        "half",
+        "half_the_extent_factor",
+        "row_load_divisor",
+        "scalar_load_divisor",
+        "half_the_extent_divisor",
+        "another_extent",
+        "inexact_reciprocal",
+    ],
+)
+def test_welford_declines_a_mean_not_known_to_be_the_sum_over_the_extent(extent: int, mean: str) -> None:
+    """``Σ_k (x_k − g/d)²`` is the variance only where ``d`` is the number of elements: the carrier deviates from the
+    mean it counts itself and reads no ``d``, so any other divisor or factor is a wrong value. A load's value is not
+    known at the term, whatever the buffer is called. A product by a rounded reciprocal is no division by the extent."""
+    tile = lift_loop_op(_variance(extent, mean))
+    assert not _twisted_folds(rewrite_twisted(tile.op, tile.axes))
 
 
 def test_welford_declines_a_deviation_that_is_not_squared() -> None:
@@ -436,6 +483,14 @@ def test_twisted_folds_lowered_loop_is_well_formed() -> None:
     for stmt in loop.body:
         assert set(stmt.deps()) <= defined, f"{stmt} reads {sorted(set(stmt.deps()) - defined)} before definition"
         defined |= set(stmt.defines())
+
+
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_a_traced_layer_norm_of_a_width_that_is_no_power_of_two_fuses(dtype: str) -> None:
+    """``LayerNorm(1152)`` divides its sums by ``1152.0``: the variance pair is one Welford carrier."""
+    fused = _tile(f"torch.nn.LayerNorm(1152, dtype=torch.{dtype})(torch.randn(3, 1152, dtype=torch.{dtype}))")
+    (carrier,) = _twisted_folds(fused.op)
+    assert carrier.twist.recipe == WELFORD
 
 
 @pytest.mark.parametrize("spelling", ["reciprocal", "divide"])

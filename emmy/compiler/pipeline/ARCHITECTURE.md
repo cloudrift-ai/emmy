@@ -171,7 +171,7 @@ Everything in this table recurs on nearly every page below. The rest of the docu
 | `fork.py` | The `Fork` interface, `DeferredFork` (a leaf whose rewrite is built on expansion) and the lazy schedule tree (`_ScheduleTree` / `_ScheduleFork`) that `schedule.py` builds; `iter_leaves` / `leaf_for`, the walks `ForkPoint` wraps. |
 | `schedule.py` | The generic adapter from a semantic `ScheduleContext` and codec to lazy schedule Forks, including pool sampling. |
 | `knob.py` | The `Knob` descriptor system and the `EMMY_<KNOB>` env namespace (borrowing `config.knob_var` / `config.knob_raw`; `tuning_knob_items` is the tuning-knob view of a row). Holds NO concrete knob declarations. |
-| `search/space.py` | **The single home of concrete `Knob` declarations.** It declares schedule codec knobs and kernel-lowering policy knobs; the classic typed move catalogs live with the classic model under `ir/schedule`. Registration is construction (`Knob.__post_init__`), and `knob.registry()` imports `space.py` before answering. |
+| `search/space.py` | **The single home of concrete `Knob` declarations.** It declares the structural, schedule codec, pin-only and precision knobs; the classic typed move catalogs live with the classic model under `ir/schedule`. Registration is construction (`Knob.__post_init__`), and `knob.registry()` imports `space.py` before answering. |
 | `search/features.py` | The featurizers (`Featurizer`, the one feature row every prior reads; `stamps`, a kernel's `S_*` features computed from its body; `knob_features`, `tile_signature`, the `D_*` / `MMA_*` encodings) — kept beside `space.py` so the whole space (dimensions × values × encoding) is analyzable in one package. |
 | `search/db.py` | `SearchDB`, the persistent SQLite store (Part 6). |
 | `search/policy/greedy.py` | `greedy_decide` — the fork resolver `compile` / `run` / `serve` use: Part 3's hierarchy, one pick per fork. |
@@ -795,8 +795,8 @@ retirement is logged at WARNING with the rejection reason.
 predicted latency, which can rank a tile that fails `validate(ctx)` (smem / thread budget) first, and greedy
 benches nothing, so it cannot find out by trying. So when a deterministic compile leaves a node un-lowered, the
 strategy blocklists the `tile_identity` of the pick the resolve made at that node — read off the trace, never off
-the terminal node's own knob row, which a kernel-stage pass can stamp with a policy knob no schedule
-leaf spells — and re-resolves: `greedy_decide(blocked=…)` drops the matching leaf and picks the next-best. This is
+the terminal node's own knob row, which a later pass may stamp with a knob no schedule leaf spells — and
+re-resolves: `greedy_decide(blocked=…)` drops the matching leaf and picks the next-best. This is
 bounded by `_MAX_GREEDY_RETRIES`.
 When the retry budget runs out, or the retries have nothing left to block, with the node still un-lowered (a prior
 can rank many over-budget tiles above the first in-budget one), the strategy takes one last **emission-order resolve**
@@ -984,8 +984,7 @@ tables hold compilable kernels, the decisions that minted them, and measurements
 - **A knob row is a text column** (`db.row_text`: the knobs as strings, since a knob's value is its spelling, keys
   sorted), which is also its key. A `perf` row's `schedule` is the in-kernel choices a leaf kernel was measured
   with, never a placement knob: a `PLACE` key or a cross-CTA `REDUCE` half is refused as a measurement. A
-  `routing` or `taken` row's `arm` is the kernel-set decision a cut arm spells, with one key per seam actually cut
-  (the fork's other spellings of a seam resolved through the splice event's aliases).
+  `routing` or `taken` row's `arm` is the kernel-set decision a cut arm spells, with one key per seam actually cut.
 - **`routing`** — one row per PIECE of one decision on one parent, in the fragment's order: the parent's exact
   identity, the arm, the position and the piece's exact identity, resolved after the splice, when a piece's
   buffers are bound and its identity is the one the assembled route runs (`inventory.record_routing`, from the
@@ -1159,7 +1158,7 @@ compare by their effective regime, so recording fills an existing proposal while
 pin spelling. Recorded this way, a strict-evidence compile picks the same kernel set again from the file's rows alone
 (no tune DB, no prior). A routing row the unpinned cut pass does not take again is
 refused before anything is written, since the next restamp would drop it. A composed cut leaves its children open,
-so a cut pinned on one of them by its name (`PLACE@k_<hash>/<site>`) records as a later decision on that child. The pin
+so a cut pinned on one of them by its name (`PLACE@k_<hash>/<seam>`) records as a later decision on that child. The pin
 spells the child's own seams after its name, or none for its root-most seam (`PLACE@k_<hash>=cut`); the child's name
 is read off a dump or a first compile. The strict record needs rows for the pieces
 that cut mints — a piece's cross-CTA split fork refuses with none — so the child is benched first under the pin
@@ -1178,7 +1177,7 @@ names the kernel set it timed, by position in the file: `--record-greedy` the se
 decisions name and every kernel that ran; `--record` the row's target and every piece the file's decisions reach from
 it. That set is what a restamp holds the timing to, and what `--pin-route` pins for a timed row that benches as no
 pinned row. A route replays as pins on names: each recorded decision becomes a pin on its parent's name, computed
-from the parent's stored body — `PLACE@<parent>/<site>` for a cut (`PLACE@<parent>` for a seam spelled bare),
+from the parent's stored body — `PLACE@<parent>/<seam>` for a cut (a bare `PLACE` as `PLACE@<parent>`),
 `REDUCE@<parent>` for a split. A file stores
 one kernel per identity, so a re-record that reaches a stored kernel by another route leaves it the child of two
 decisions; the pin takes the route whose parent and children all lie in the timed set, never another route that
@@ -1212,18 +1211,26 @@ fresh identity (a stored one, or the fresh piece stored anew) while the decision
 keep it and its rows, whatever order the file lists them in (when none does, the decision replayed first keeps it,
 re-keyed), and a piece that only
 a decision outside the restamp's scope still reaches is carried through unchanged; a target no fresh kernel writes is
-dropped with its decisions and rows; a decision whose seams the fresh parent no longer offers is re-spelled when the
-nearest offered seams of the same kind, or a swap of two operands on its route, mint exactly its stored pieces (a seam
-address is an operand position, so a change of canonical operand order moves it while the computation stays; the
-pieces' identities, computed now from their stored bodies, are what the decision cut) — or, where the change
+dropped with its decisions and rows; a decision whose seams the fresh parent no longer offers is re-spelled when
+another cut of the fresh parent — subroutines that store the stored workspaces' dtypes and sizes, output regions that
+store the stored outputs — mints exactly its stored pieces (a seam key is its subroutine's content, so a change to how
+a value is written moves it while the computation stays; the pieces' identities, computed now from their stored
+bodies, are what the decision cut) — or, where the change
 re-keyed a piece too, pieces that read the same target inputs and write outputs of the same dtypes and sizes, one to
-one, at the seam that mints the most stored pieces again and at none on a tie between kernel sets (seams that mint
+one (a stored kernel the file holds for several places, the pieces of two projections of one shape or another
+program's target, has the buffer names of one of them, so it counts by what it writes), at the seam that mints the
+most stored pieces again and at none on a tie between kernel sets (seams that mint
 one kernel set are one re-spelling, the first taken); a seam a re-keyed parent still offers but whose pieces are
 neither the stored ones nor read and write as they do (a chain of single cuts peeling the projections off one kernel,
 in another order) is re-spelled the same way — and is otherwise dropped with its pieces' rows, as is a decision the
 fresh parent takes with another arm or that mints another number of pieces; a row whose kernel was re-keyed keeps its
 schedule and loses its measurement — a proposal,
-no evidence until a record run on the card measures it again. A whole-target latency is
+no evidence until a record run on the card measures it again. A row's schedule is spelled as the offer spells the
+kernel it builds (`ClassicScheduleCodec.canonical`: a value the kernel builder does not read takes the one the offer
+keeps), and a key no registered knob declares is dropped; both keep the measurement, since the kernel is the one
+measured. Rows on one measurement key — kernel, regime, sizes and schedule — are measurements of one kernel, whether
+a re-spelling put them there or the file already held them, and the one a DB import leaves standing stays (the row
+written last, a proposal never over a measurement). A whole-target latency is
 cleared exactly when a kernel of the set it names is re-keyed or dropped, whichever row carries it; one written before
 latencies named their set is filled once, with every kernel the file's decisions reach from its row's target, and
 `GoldenFile.dump` refuses a latency naming no kernel, so no file keeps that shape. Unchanged isolated kernel
@@ -1361,10 +1368,11 @@ against every hardware golden with no measurements in scope. A placement fork mu
 choose its recorded arm, at every fork of the golden's path to its kernel set; a recorded schedule must rank within
 the better half of its sampled pool. Tests split each golden's pools into slices of 16 — a placement slice walks with
 every decision of its golden in scope — drawing schedule rows with the same `EMMY_POOL_DRAW` as a greedy compile in
-the suite. A failure names the rows the prior cannot reproduce. A PR that changes a hardware golden refits both priors.
+the suite. A failure names the rows the prior cannot reproduce. A PR that changes a hardware golden, or turns the
+gate red with a compiler change, refits both priors; no nightly job does.
 A recipe golden is evidence for compiles, but neither training data nor gated: its rows reach the priors once promoted
-into the card's hardware golden. Never lower the tolerance or exempt a hardware golden. The [refit commands](../../../README.md#fit-the-priors) and
-[routine refresh workflow](../../../.github/ARCHITECTURE.md) document the two maintenance paths.
+into the card's hardware golden. Never lower the tolerance or exempt a hardware golden. The
+[refit commands](../../../README.md#fit-the-priors) are that refit.
 
 **Two datasets, two questions, one report.** `search/prior/report.py` assembles both into one serialisable schema
 (`--json`). With `--compare-to`, `eval prior` scores two weights on the same golden pools and compares their median
@@ -1372,7 +1380,7 @@ ranks group by group; changed coverage or a higher median in any group prevents 
 skips the separate reproduction walk. Without it, `--json` also carries one entry per pool of that walk: the prior's
 pick, the closest golden row and, when a golden row of the pool is exactly the pick, its time over the pool's best as
 `regret` (`unmeasured` in the table otherwise — the cost of a pick nobody measured is unknown until that schedule is
-recorded as an ordinary row). The nightly refresh posts those counts per space.
+recorded as an ordinary row).
 `emmy fit` writes the same summaries into its `metrics.json`, through the same
 `report.rank_metrics`. The report does not define the metrics:
 `search/metrics.py` owns every metric's definition, and `Prior.score_rows(group)` — the pool-shaped scoring surface,
@@ -1481,13 +1489,13 @@ operand, same-value cones become one shared object. No Tile IR classifier runs. 
 projection is a zero-axis term evaluated over its sweep axis, while its writes live as `OutputSpec`s at the `TileOp`
 boundary.
 
-`020_twisted` rewrites the exp-family composition over that canonical tree. The single `030_cut` pass reaches a
-fixpoint over three ordered domains: it offers the maximal tree and every semantically closed stored child-Fold seam
-through `PLACE`, then folded and source storage for eligible transposed constants through `LAYOUT`, then the unsplit
-tree beside every cross-CTA reduce split the head Fold admits. A selected cut writes the complete child state to
-workspaces; a selected split slices the same Fold and folds partial state tuples with its stored combine. Those pieces
-and a selected source-layout variant return fresh unmapped TileOps. `040_schedule` then enumerates schedules over each
-stored Fold tree only. Independent roots stay fused and combine only schedules with matching
+`020_twisted` rewrites the exp-family composition over that canonical tree. The single `030_cut` pass reaches a fixpoint
+over three ordered domains: it offers the maximal kernel and every seam of its outlined body through `PLACE`, then
+folded and source storage for eligible transposed constants through `LAYOUT`, then the unsplit tree beside every
+cross-CTA reduce split the head Fold admits. A selected cut stores a subroutine's value in a workspace and loads it
+where the kernel called it; a selected split slices the same Fold and folds partial state tuples with its stored
+combine. Those pieces and a selected source-layout variant return fresh unmapped TileOps. `040_schedule` then enumerates
+schedules over each stored Fold tree only. Independent roots stay fused and combine only schedules with matching
 physical output-axis tile widths and unit counts.
 
 The complete structural invariant is documented in
@@ -1538,14 +1546,13 @@ All declared in `search/space.py`; see [`passes/ARCHITECTURE.md`](passes/ARCHITE
 The "owning rule" for the schedule codecs is the tile scheduler (the `040_schedule` rule), whose recursive row
 enumerator spells each family exactly once, site-local, where a row becomes stored state.
 
-**`PLACE`** (STR structural fork, `fuse` or `cut`) — a stored Fold edge's kernel placement, addressed by the
-structural tree-path codec before classic sites exist. The maximal fused kernel and every semantically closed cut are
-siblings — closure counting the offer-time provider closure and dependent-seam composition `passes/ARCHITECTURE.md`
-describes. A cut is
+**`PLACE`** (STR structural fork, `fuse` or `cut`) — the kernel placement of a seam: a subroutine of the kernel's
+outlined body, addressed by its content (`PLACE@s_<12 hex>`), or an output region (`PLACE@store.<n>`), decided before
+classic sites exist. The maximal fused kernel and every cut are siblings (`passes/ARCHITECTURE.md`). A cut is
 consumed by the graph splice and therefore is not stamped on either fresh kernel; exact routing replay reads it from
 the structural decision trace. A pinned cut decides the one fork its pins name; the pieces it leaves are kernels of
 their own names, re-enter placement and take their own fork, which a kernel pin naming them
-(`PLACE@k_<hash>[/<site>]`), evidence or the prior decides. Bare `PLACE=cut` cuts the root-most seam of each kernel
+(`PLACE@k_<hash>[/<seam>]`), evidence or the prior decides. Bare `PLACE=cut` cuts the root-most seam of each kernel
 no cut minted, once, and never reaches a piece.
 
 **`WORK`** (STR codec) — the kernel-global **worker inventory**, spelled exactly once per row (step 7):
@@ -1607,7 +1614,7 @@ under those would hand every re-tune consumer the wrong kernel to rebuild. So th
 contractions and the LayerNorm statistic reduce now deploy off the prior; adding a LayerNorm-cone kind is what would
 let them be recorded.
 
-**`STAGE`** (STR codec, the tile schedule → `lowering/kernel/010_materialize`) — the operand-staging codec
+**`STAGE`** (STR codec, the tile schedule → `lowering/materialize/010_materialize`) — the operand-staging codec
 `d<depth>/smem|smem-async|smem-tma[/p<reg_depth>]` on the typed `Stage` schedule struct (composes with both
 fragments of the `TILE` knob): `d<depth>` the gmem→smem ring depth, `sync`/`cp.async`/TMA transport, `p<reg_depth>` the
 smem→register double-buffer (on a `wgmma` drain, which loads no fragments, the MMA groups left in flight).
@@ -1623,7 +1630,7 @@ carrying fold (bare when it is the row's only `STAGE` site), with three values:
 - empty — the state lives in global memory and each step is one ordered launch.
 - `d1/smem` — the state lives in two shared buffers, each row padded by one column, and the steps run inside one
   launch. The schedule offers it only when the state reads prove CTA ownership, both buffers fit the card's shared
-  memory, and the row runs a one-dimensional cooperative thread tile. `lowering/kernel/035_shared_carry` realizes it,
+  memory, and the row runs a one-dimensional cooperative thread tile. `lowering/materialize/035_shared_carry` realizes it,
   and rejects the row where the lowered kernel cannot hold the layout. A store that does not read the step — the
   state a rolled scan ends with — is written once under either storage. Shared storage is not a rule: with few
   independent batches and a large per-step grid it serializes the card (2 CTAs doing every row: 163 ms against
@@ -1648,13 +1655,14 @@ legal on a warp `TILE` over a resolved **TMA** `STAGE` within the thread budget 
 all, rather than silently degrading to uniform. Empty = uniform SIMT. Materialized as the staged K-loop's
 producer/compute band split (`_stage._producer_band_kloop`).
 
-**`RASTER`** (STR codec, the tile schedule → `lowering/kernel/010_materialize`) — the CTA launch-order
+**`RASTER`** (STR codec, the tile schedule → `lowering/materialize/010_materialize`) — the CTA launch-order
 codec (bare/root-global; the fifth schedule-fork level): `gm<G>` iterates `G` M block-tiles fastest per
 launch stripe so consecutive CTAs share the streamed B slab (L2 reuse — the flat order streams B from DRAM once per
 M-row: `A + C + B×2` measured on the 4090's `mlp_gate_up`, 503.6 vs cuBLAS's 365.8 MB); `gn<G>` is the transpose
 (A streamed); empty = the flat N-fastest row-major order. Changes
 no per-CTA work, layout, or schedule — only the block-id decode (`ir/kernel` `Tile`'s render, `Tile.raster_axes` the
-`grid_tile` eligibility). The fixed 2-D contraction domain is `('', 'gm8', 'gn4', 'gn8')`; the schedule restriction
+`grid_tile` eligibility), and only where the tiled grid spans the grouped side in more than one block: with one block
+there the decode renders the flat order. The fixed 2-D contraction domain is `('', 'gm8', 'gn4', 'gn8')`; the schedule restriction
 keeps `gn4` and `gn8` out unless an exact `RASTER` parameter selects one. Wall-time effect is small and shape-dependent
 (±2–4% measured), so golden evidence arbitrates per shape.
 
@@ -1698,7 +1706,7 @@ one preorder integer id; every consumer operand position gets a distinct `(consu
 when two edges reach the same producer. The strict codec spells kernel choices as bare `WORK` / `RASTER`. `TILE`,
 `REDUCE`, and `STAGE` are also
 bare when their family has one applicable consumer node; only an ambiguous family carries the site's route
-(`TILE@map.1/twist.1/inner`, the placement grammar). `STAGE` is one
+(`TILE@map.1/twist.1/inner`). `STAGE` is one
 transport decision shared by the applicable operand edges at that consumer. Empty direct values remain explicit, so
 every leaf has the same key vocabulary.
 
@@ -1710,10 +1718,9 @@ never migrated. `tuning_knob_items` renders keys as stored and all decode paths 
 
 - `BINMASK` parsing accepts a binary string (`"101"` = bits 0 and 2), the keywords `"all"` / `"none"`, or a decimal /
   `0x`-hex int clamped to the candidate width.
-- `tuning_knob_items` leaves `BOOL` knobs out of the tuning-knob view — they are treated as markers saying that a
-  pass ran.
-- `HOIST_COMPUTE` and `PAD_SMEM` are BOOL autotune forks emitted in a fixed order, with the greedy default first
-  (inline-fuse and pad-on respectively); both honor their `EMMY_*` pin.
+- `tuning_knob_items` leaves `BOOL` knobs out of the tuning-knob view: a `BOOL` a row carries is a decision of its
+  regime (`FAST_EXP`, …), not a schedule choice. No pass stamps a marker knob; a kernel-lowering peephole that always
+  runs stops where it changes nothing.
 - The alignment padding for a masked-K MMA block is **not** a fork. It is written onto the `Source` at staging as an
   intrinsic property, because it is almost always a win, and a greedy compile deploys it without needing a measurement.
 
@@ -1730,7 +1737,7 @@ of algebraic rewrites they may apply are documented there too.
 | `frontend/optimization/`  | `compose_indexmaps`: collapse chains of single-source / single-consumer `IndexMapOp` into one coord_map, so trivial layout kernels don't block fusion. |
 | `loop/lowering/`           | `lower_*` rules wrap each surviving tensor primitive in a single-op `LoopOp`; an additive scan writes its accumulator after every ordered scan-axis update. |
 | `loop/fusion/`            | `merge_loop_ops` first rolls every unrolled recurrence its regions hold into one kernel that carries its state (`passes/ARCHITECTURE.md`), then maximally splices each Loop region without consulting Tile IR or schedule support. Non-reconvergent consumers become ports of one multi-output `LoopOp`; one shared splicer worklist deduplicates their common producers. Only semantic splice legality stops a merge. |
-| `tile/{lift,cut,schedule}/` | `010_lift` forms each kernel through `lift_kernel`, the formation cut and split pieces share: it re-fuses free axes a fused reshape split (`p → f/Q, q → f%Q`, kept only when every access folds clean), so split and unsplit spellings of one contraction converge to one kernel identity, then converts the complete inner loop nest to a canonically factored Fold tree; `020_twisted` rewrites the exp family; `030_cut` reaches a fixpoint over stored-edge cuts, constant layouts, then cross-CTA splits; `040_schedule` schedules each stored tree. |
+| `tile/{lift,cut,schedule}/` | `005_cut_inner_recurrence` cuts a recurrence out of the step of another, into a kernel that carries it for every outer step, so one loop carries a kernel's states; `010_lift` forms each kernel through `lift_kernel`, the formation cut and split pieces share: it re-fuses free axes a fused reshape split (`p → f/Q, q → f%Q`, kept only when every access folds clean), so split and unsplit spellings of one contraction converge to one kernel identity, then converts the complete inner loop nest to a canonically factored Fold tree; `020_twisted` rewrites the exp family; `030_cut` reaches a fixpoint over stored-edge cuts, constant layouts, then cross-CTA splits; `040_schedule` schedules each stored tree. |
 | `lowering/kernel/`        | `010_materialize` lowers the selected schedule through `_factor.factorize`, followed by the Kernel IR peepholes. See [`passes/lowering/kernel/ARCHITECTURE.md`](passes/lowering/kernel/ARCHITECTURE.md). |
 | `lowering/cuda/`          | `delegate_zero_init` (first) moves an atomic accumulator's per-launch zero-init off the runtime memset and into a dataflow-predecessor kernel as a `ZeroPrologue` stmt (every thread of the grid writes a stride of zero words ahead of the kernel's own work; stream order guarantees happen-before) — one CUDA-graph MEMSET node saved per site; the capture's first launch and symbolic-shaped accumulators keep their memset, and the slab planner starts the buffer's live interval at the delegating launch (`CudaOp.zero_prologues`). `lower_kernelop` then compiles the kernel to PTX with the Kernel IR to PTX compiler (`ir/kernel/ptx.py`, the `emmy-ptx` crate) and mutates the node's op to `CudaOp` in place; a refusal of the compiler is an error. |
 

@@ -101,7 +101,8 @@ whose values its sites offer where it names them. `ClassicScheduleContext` is th
 that problem. Everything a schedule choice cannot change is derived from the tile and the target and memoized on the
 term it derives from — a contraction's `ContractionFacts` on the Fold root (`TileOp.contractions`), the packed operand
 readings, the placement and the three site relations the binder dictates (`shared_roots`, `chain_pairs`,
-`nested_tiles`) on the TileOp, and a node choice's supports on the site that offers it. The compatibility rules —
+`nested_tiles`) on the TileOp, and a node choice's supports on the problem, in one table every problem narrowed from
+it shares (a support reads no row; a draw narrows one root to every golden row of its card). The compatibility rules —
 worker inventory, physical-axis agreement, fragment seams, the shared-root, chain and nested-tile rules — are stated
 in `refusals` beside the
 per-choice ones, as one function of a pick and a RELATION: what a prefix has decided that those rules read (the
@@ -197,23 +198,43 @@ used to be offered, ranked first, and refused at materialize; the row that coope
 And a chain binds only in the binder's
 untiled arm, so the context refuses a partitioned chain member beside an output-tiled root: there the fill evaluates
 the cone per cell, statistic included, and the member's partition would realize as nothing — an unreproducible pin
-rather than a refusal. And the binder lowers a `TILE` below a kernel root (a node the binder builds the kernel
-around, `ops.kernel_roots`) only inside a root it output-tiles, that is, lowers through the tier that tiles its
+rather than a refusal. And the binder lowers a `TILE` below a reduce only inside a kernel root it output-tiles (a
+node the binder builds the kernel around, `ops.kernel_roots`), that is, lowers through the tier that tiles its
 `(m, n)` output — and even there only where that tier folds the nested site: the chunked carrier's score, under the
-tensor-core tier. Any other root lowers its subtree serially, and an output-tiled one evaluates any other nested site
-per cell in its fill; either would drop the tile. So the context refuses a tiled site below a root unless the root
-folds it (`nested_tiles` records which pairs it does) and takes a tensor-core tile, checked at whichever site of the
-pair is decided second. The NVFP4 scale — the maximum over each 16-element NVFP4 scale group of the gate/up
+tensor-core tier. Any other root lowers its subtree serially, an output-tiled one evaluates any other nested site per
+cell in its fill, and a reduce the binder does not build around (a norm statistic beside the root that recomputes the
+root's product) is lowered serially whole; each would drop the tile. So a site below a reduce that does not fold it
+offers the untiled plan alone (`nested_tiles` records which pairs fold), and a folded score takes a tile only while its
+root takes a tensor-core one, checked at whichever site of the pair is decided second. The NVFP4 scale — the maximum over each 16-element NVFP4 scale group of the gate/up
 contraction's output — used to be offered such rows, the prior ranked one tiled variant after another first, and the
 greedy compile spent a whole resolve (one pipeline pass over the whole program under the current blocklist) on each
 refusal at materialize until its retry budget ran out. The rows that tiled a contraction nested under an output-tiled
 root were accepted and built without the tile, so their measurements belonged to another schedule (the Qwen3.8 NVFP4
 gdn16 recurrence piece stamped two nested tiles and a TMA stage, and ran serial per-cell loops).
 
-A site below a kernel root takes no `STAGE` either (`nested_sites`): the binder reads a transport only at the root it
+A site below a reduce takes no `STAGE` either (`nested_sites`): the binder reads a transport only at the root it
 builds around, and the chunk tier stages its score's operands through the carrier's own. A score's stage used to be
 offered, and every value built the same kernel. That also exempts a warp-group score from the rule that a `wgmma`
 tile needs a shared-memory stage: its descriptors read the carrier's slabs.
+
+Every value a site offers is one the kernel builder reads, so two rows of one kernel never spell one schedule twice.
+Where the builder reads only part of a value, the offer keeps one spelling of it and refuses the rest:
+
+- A chunk score's tile spells the score's own cell at an f32 accumulator and, on an `mma.sync` cell, no K chunk
+  (`chunk_score_tile`, checked at the fragment seam): the tier runs the score at f32 on the carrier's cell, or on a
+  warp-group score's own instruction, and covers its whole contraction in one pass.
+- An output-sweep width (`output_sweep_works`) beside a reduce the binder builds around: the binder spreads a sweep
+  across `WORK` threads only on its unpartitioned arm, and a register fold claims no inventory, so the width beside it
+  went unread. A map's register strip keeps the arm.
+- A grouped `RASTER` on a tile with one block along the side it groups (`gm` the M blocks, `gn` the N blocks): the
+  block decode renders the flat order, so a support offers an orientation only where its placed tile spans that side
+  in more than one block.
+- A ring deeper than its stream (`shallowest_stage`): a static K loop keeps `min(depth, chunks)` slots, one below two
+  chunks, so the offer keeps the shallowest depth the builder builds alike — the same slab width (the scalar resolver
+  narrows its chunk to honor a depth) and, on the chunk tier, the same answer to whether the ring is a single slot.
+
+`ClassicScheduleCodec.canonical` maps a row spelled before such a rule to the row the offer spells for the kernel it
+builds; `golden restamp` applies it to every stored row.
 
 A CHUNKED carrier's seam is stricter than an ordinary consumer's. The ordinary need tolerates an untiled producer;
 this one is built on the fragment, since the chunk's score IS the producer's tile — so the producer must be
@@ -347,7 +368,7 @@ Both layouts use the same reduction choice, codec and materializer. The worker c
 count.
 
 The structural cut phase runs before any schedule is composed. The single `030_cut` pass reaches a fixpoint over two
-ordered domains: stored-Fold-edge placement first, then cross-CTA reduction splitting. Every successful choice and
+ordered domains: seam placement first, then cross-CTA reduction splitting. Every successful choice and
 fresh piece re-enters the same rule. `030_cut` presents its restricted structural frontier through a schedule context;
 `040_schedule` supplies a `ClassicScheduleContext`. Both passes use the same generic `schedule` traversal.
 

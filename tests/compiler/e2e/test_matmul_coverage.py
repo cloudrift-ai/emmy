@@ -330,28 +330,29 @@ def test_scalar_matmul_stages_through_pipeline(monkeypatch) -> None:
     scalar gmem→smem ring — ``depth`` is honored, the K-chunk sized so ``depth`` slots fit 48 KiB);
     a ``sync`` pin resolves on Volta, where neither asynchronous transport is available. The stamped
     ``knobs`` codec is the resolved spelling, so a pin always names the pipeline the kernel actually
-    has."""
+    has. K is two chunks long: a ring deeper than its K loop has chunks builds the shallower one, so the codec
+    refuses that spelling."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
 
     monkeypatch.setenv("EMMY_TILE", "f2x2")
     monkeypatch.setenv("EMMY_WORK", "t16x16")
     monkeypatch.setenv("EMMY_REDUCE", "")  # serial K: the subject is stage resolution, not the split fork
     monkeypatch.setenv("EMMY_STAGE", "d2/smem-tma")
-    out = Pipeline.build(TILE_PASSES).run(_scalar_stage_graph(), ctx=Context.from_target((9, 0)))
+    out = Pipeline.build(TILE_PASSES).run(_scalar_stage_graph(K=256), ctx=Context.from_target((9, 0)))
     tile_op = next(n.op for n in out.nodes.values() if isinstance(n.op, TileOp))
     # ``STAGE`` is keyed to the exact operand edge; ``family_value`` reads the one site here.
     assert family_value(tile_op.knobs, "STAGE") == "d2/smem-tma", tile_op.knobs  # resolved at the pinned depth
     stage = _node_stage(tile_op)
     assert stage is not None and stage.transport == "smem-tma", stage
     assert stage.depth == 2, stage  # the scalar ring honors the pinned depth (slots fit 48 KiB)
-    assert stage.bk_elems == 64, stage  # derived depth-aware fit-to-smem K-chunk (K=64 divides)
+    assert stage.bk_elems == 128, stage  # derived fit-to-smem K-chunk: two chunks of K=256
 
     monkeypatch.setenv("EMMY_STAGE", "d2/smem")
-    out = Pipeline.build(TILE_PASSES).run(_scalar_stage_graph(), ctx=Context.from_target((7, 0)))
+    out = Pipeline.build(TILE_PASSES).run(_scalar_stage_graph(K=256), ctx=Context.from_target((7, 0)))
     tile_op = next(n.op for n in out.nodes.values() if isinstance(n.op, TileOp))
     stage = _node_stage(tile_op)
     assert stage is not None and stage.transport == "smem" and stage.depth == 2, stage
-    kernels = _lowered_kernels(_scalar_stage_graph(), cc=(7, 0))
+    kernels = _lowered_kernels(_scalar_stage_graph(K=256), cc=(7, 0))
     assert statements(kernels, Smem) and not statements(kernels, CpAsyncCopy, TmaLoad)
 
 
@@ -380,7 +381,7 @@ def test_scalar_masked_n_stage_pin_refuses(monkeypatch) -> None:
     for stage in ("d1/smem-async", "d2/smem-async", "d2/smem-tma"):
         monkeypatch.setenv("EMMY_STAGE", stage)
         with pytest.raises(ValueError, match="does not resolve"):
-            Pipeline.build(TILE_PASSES).run(_scalar_stage_graph(M=64, N=48, K=64), ctx=Context.from_target((9, 0)))
+            Pipeline.build(TILE_PASSES).run(_scalar_stage_graph(M=64, N=48, K=256), ctx=Context.from_target((9, 0)))
 
 
 def test_tma_stage_pin_refuses_below_sm90(monkeypatch) -> None:
@@ -393,11 +394,11 @@ def test_tma_stage_pin_refuses_below_sm90(monkeypatch) -> None:
     monkeypatch.setenv("EMMY_REDUCE", "")
     monkeypatch.setenv("EMMY_STAGE", "d2/smem-tma")
     with pytest.raises(ValueError, match="requires sm_90"):
-        Pipeline.build(TILE_PASSES).run(_scalar_stage_graph(), ctx=Context.from_target((8, 9)))
+        Pipeline.build(TILE_PASSES).run(_scalar_stage_graph(K=256), ctx=Context.from_target((8, 9)))
 
     # Control: cp.async is unaffected by the gate — a d2/smem-async pin still rings at sm_89.
     monkeypatch.setenv("EMMY_STAGE", "d2/smem-async")
-    out = Pipeline.build(TILE_PASSES).run(_scalar_stage_graph(), ctx=Context.from_target((8, 9)))
+    out = Pipeline.build(TILE_PASSES).run(_scalar_stage_graph(K=256), ctx=Context.from_target((8, 9)))
     tile_op = next(n.op for n in out.nodes.values() if isinstance(n.op, TileOp))
     stage = _node_stage(tile_op)
     assert stage is not None and stage.transport == "smem-async", stage

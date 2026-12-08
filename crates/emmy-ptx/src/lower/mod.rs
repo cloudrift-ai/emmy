@@ -20,13 +20,12 @@ use emmy_ir::dtype::DType;
 use emmy_ir::elementwise::Operation;
 use emmy_ir::expr::{Expr, Expression, SimplifyCtx};
 use emmy_ir::normalize::{inner_ctx, launch_ctx};
-use emmy_ir::protocol::shared::carried_cells;
 use emmy_ir::statement::{Accum, Assign, Cond, Grid, Init, Let, Loop, Select, Statement};
 use emmy_ir::text::statement_text;
 use emmy_ir::{Error, Name, Result};
 
 use self::coop::Threads;
-use self::memory::{Buffer, Carried, Elem};
+use self::memory::{Buffer, Elem};
 use crate::builder::Builder;
 use crate::inst::{
     Bank, Base, Inst, Module, Opcode, Operand, ParamDecl, Reg, Round, Shared, Space, Ty,
@@ -219,7 +218,6 @@ pub(crate) struct Lowerer {
     updated: HashSet<Name>,
     /// The products held back for the one add, subtract or accumulate that reads them: the type and the operands.
     products: HashMap<Name, (VTy, Operand, Operand)>,
-    carried: HashMap<Name, Carried>,
     /// What is decided of the threads of a block where the statement being lowered stands.
     threads: Threads,
     /// The value of a register as an expression over the thread index alone, where it is one.
@@ -296,7 +294,6 @@ pub(crate) fn lower(kernel: &Kernel, target: Target, precision: Precision) -> Re
         uses: HashMap::new(),
         updated: HashSet::new(),
         products: HashMap::new(),
-        carried: HashMap::new(),
         threads: Threads::new(threads as usize),
         by_thread: HashMap::new(),
         grid_depth: 0,
@@ -316,14 +313,14 @@ pub(crate) fn lower(kernel: &Kernel, target: Target, precision: Precision) -> Re
         lowerer.declare_pool(kernel.body)?;
     }
     // A kernel waits for the grid launched ahead of it before it reaches any memory that grid may write.
-    if target.sm >= SM_HOPPER {
+    if target.sm() >= SM_HOPPER {
         let wait = Inst::new(Opcode::GridWait, Ty::Pred, Vec::new(), Vec::new());
         lowerer.b.emit(wait);
     }
     let params = lowerer.parameters(kernel)?;
     lowerer.body(kernel.body, &SimplifyCtx::empty())?;
     let mut code = lowerer.b.finish()?;
-    code.items = bf16::legalize(code.items, &mut code.registers, target.sm);
+    code.items = bf16::legalize(code.items, &mut code.registers, target.sm());
     Ok(Module {
         version: lowerer.version,
         target: target.text(lowerer.arch_specific),
@@ -350,7 +347,7 @@ impl Lowerer {
     /// An error where the target lacks the instruction `needs` describes; the module's version is raised to the
     /// one that names it, and its target is the arch-specific one where the instruction is of that set alone.
     fn requires(&mut self, needs: &Needs) -> Result<()> {
-        let (what, sm) = (needs.what, self.target.sm);
+        let (what, sm) = (needs.what, self.target.sm());
         if !needs.sm.contains(&sm) {
             let suffix = if needs.arch_specific { "a" } else { "" };
             let (first, last) = (needs.sm.start(), needs.sm.end());
@@ -359,7 +356,8 @@ impl Lowerer {
                 last if last / 10 == first / 10 => format!("sm_{first}{suffix}"),
                 last => format!("sm_{first}{suffix} to sm_{last}{suffix}"),
             };
-            return Err(self.no_rule(format_args!("{what} on sm_{sm}, which needs {has}")));
+            let target = self.target;
+            return Err(self.no_rule(format_args!("{what} on {target}, which needs {has}")));
         }
         self.arch_specific |= needs.arch_specific;
         self.version = self.version.max(needs.version);
@@ -619,7 +617,6 @@ impl Lowerer {
             Statement::Grid(grid) => self.grid(stmt, grid, ctx),
             Statement::Loop(node) => self.loop_(stmt, node, ctx),
             Statement::Cond(cond) => self.cond(cond, rest, ctx),
-            Statement::Load(load) if self.carries(load.input) => self.carried_read(load),
             Statement::Load(load) => self.load(load, ctx),
             Statement::Write(write) => self.write(write, ctx),
             Statement::Assign(assign) => self.assign(assign, rest, ctx),
@@ -627,7 +624,6 @@ impl Lowerer {
             Statement::Select(select) => self.select(select, ctx),
             Statement::Accum(accum) => self.accum(accum, ctx),
             Statement::Init(init) => self.init_(init),
-            Statement::Carry(carry) => self.carry(carry),
             Statement::ZeroPrologue(zero) => self.zero_prologue(zero, ctx),
             Statement::Smem(smem) => self.smem(smem),
             Statement::CpAsyncCopy(copy) => self.cp_async(copy, ctx),
@@ -737,11 +733,6 @@ impl Lowerer {
         if node.seed {
             self.seed(&node.body)?;
         }
-        let carried: Vec<Name> = carried_cells(&node.axis.name, &node.body)
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        self.declare_carried(&carried, &node.body, ctx)?;
         let inner = inner_ctx(ctx, stmt);
         let mut uneven = false;
         let (walk, stride) = (node.walk(), node.stride());
@@ -807,7 +798,6 @@ impl Lowerer {
         self.threads.uneven -= usize::from(uneven);
         self.names.pop();
         done?;
-        self.commit_carried(&carried);
         self.b.close_loop(open)
     }
 

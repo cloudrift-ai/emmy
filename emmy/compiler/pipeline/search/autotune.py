@@ -83,7 +83,7 @@ def kernel_set(graph, ctx, db=None, take: dict | None = None) -> KernelSet:
     lowered in place."""
     from emmy.compiler.pipeline import TILE_PASSES, Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.fork import leaf_knobs  # noqa: PLC0415
-    from emmy.compiler.pipeline.passes.tile._cut import PIECE  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import PIECE  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import Run, _structural_domain  # noqa: PLC0415
     from emmy.compiler.pipeline.search.inventory import KernelInventory  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS  # noqa: PLC0415

@@ -19,14 +19,9 @@ jobs:
     outputs:
       updated: ${{ steps.commit.outcome == 'success' }}
     env:
-      # The prior and discovery jobs may land their files on main while this job measures; any other move stops the push.
-      TOLERATED_PATHS: >-
-        emmy/compiler/pipeline/search/prior/weights/schedule.json
-        emmy/compiler/pipeline/search/prior/weights/placement.json
-        emmy/compiler/pipeline/search/golden/records/*.json
-        emmy/compiler/pipeline/search/candidates/records/*.json
-        recipes/*/recipe.yaml
-        recipes/*/DISCOVERY.md
+      # The timings only order the tests, so a merge during the run is rebased over: a test it changed keeps a stale
+      # row until the next night. Only a change to the file itself stops the push.
+      GUARDED_PATHS: tests/durations_cpu.json
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,96 +59,6 @@ jobs:
           private-key: ${{ secrets.EXPERIMENT_APP_PRIVATE_KEY }}
           message: "tests: refresh CPU durations"
           paths: tests/durations_cpu.json
-
-  prior:
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        space: [schedule, placement]
-    runs-on:
-      group: ubuntu-runners
-    timeout-minutes: 180
-    permissions:
-      contents: read
-    # Each leg fills the output named after its space; the other stays empty and does not overwrite it.
-    outputs:
-      schedule: ${{ steps.summary.outputs.schedule }}
-      placement: ${{ steps.summary.outputs.placement }}
-    env:
-      SPACE: ${{ matrix.space }}
-      WEIGHTS: emmy/compiler/pipeline/search/prior/weights/${{ matrix.space }}.json
-      # The duration and discovery jobs may land their files on main while this job fits; any other move stops the push.
-      TOLERATED_PATHS: >-
-        tests/durations_cpu.json
-        emmy/compiler/pipeline/search/golden/records/*.json
-        emmy/compiler/pipeline/search/candidates/records/*.json
-        recipes/*/recipe.yaml
-        recipes/*/DISCOVERY.md
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-emmy
-
-      - name: Export the hardware goldens
-        run: |
-          ./venv/bin/emmy db import --db _data/ci-prior.db --fresh --repository
-          ./venv/bin/emmy db export --db _data/ci-prior.db _data/ci-prior --space "$SPACE"
-
-      - name: Fit candidate prior
-        run: ./venv/bin/emmy fit _data/ci-prior _data/candidate.json --folds 0 --out _data/fit
-
-      - name: Compare prior ranks
-        id: compare
-        run: |
-          ./venv/bin/emmy eval prior _data/ci-prior --offline-file "$WEIGHTS" \
-            --compare-to _data/candidate.json --min-rank-improvement 0.05 --json _data/decision.json
-          echo "updated=$(jq -r .comparison.qualified _data/decision.json)" >> "$GITHUB_OUTPUT"
-
-      - name: Verify improved prior
-        if: steps.compare.outputs.updated == 'true'
-        run: |
-          cp _data/candidate.json "$WEIGHTS"
-          EMMY_GOLDEN_FILE= ./venv/bin/pytest tests/compiler/pipeline/search/prior/test_reproduction.py \
-            -k "$SPACE" -q -p no:randomly -n auto --dist=loadgroup
-
-      # The weights this leg leaves on main: each pool re-decided with no measurement in scope, the pick's regret
-      # read off the golden row that is the pick.
-      - name: Evaluate the prior's picks
-        timeout-minutes: 120
-        run: ./venv/bin/emmy eval prior _data/ci-prior --offline-file "$WEIGHTS" --json _data/eval.json
-
-      - name: Commit improved prior to main
-        if: steps.compare.outputs.updated == 'true' && github.ref == 'refs/heads/main'
-        id: commit
-        uses: ./.github/actions/push-to-main
-        with:
-          app-id: ${{ secrets.EXPERIMENT_APP_ID }}
-          private-key: ${{ secrets.EXPERIMENT_APP_PRIVATE_KEY }}
-          message: "compiler: refresh ${{ matrix.space }} prior"
-          paths: ${{ env.WEIGHTS }}
-
-      # Runs after a failed or timed-out step too, so the message carries what the leg finished.
-      - name: Summarize the comparison
-        id: summary
-        if: always()
-        env:
-          COMMITTED: ${{ steps.commit.outcome }}
-        run: |
-          summary="No comparison finished"
-          if [ -f _data/decision.json ]; then
-            summary=$(jq -r .comparison.message _data/decision.json)
-          fi
-          if [ "$COMMITTED" = success ]; then
-            summary="Updated the weights on main; $summary"
-          fi
-          if [ -f _data/eval.json ]; then
-            summary="$summary. $(jq -r -f .github/workflows/scripts/prior_picks.jq _data/eval.json)"
-          fi
-          echo "$SPACE=$summary" >> "$GITHUB_OUTPUT"
 
   gaps:
     runs-on:
@@ -224,8 +129,6 @@ jobs:
       # The other jobs may land their files on main while this one measures; any other move stops the push.
       TOLERATED_PATHS: >-
         tests/durations_cpu.json
-        emmy/compiler/pipeline/search/prior/weights/schedule.json
-        emmy/compiler/pipeline/search/prior/weights/placement.json
         emmy/compiler/pipeline/search/candidates/records/*.json
         recipes/*/recipe.yaml
         recipes/*/DISCOVERY.md
@@ -367,8 +270,6 @@ jobs:
       # realized under one compiler are never dropped from under another.
       TOLERATED_PATHS: >-
         tests/durations_cpu.json
-        emmy/compiler/pipeline/search/prior/weights/schedule.json
-        emmy/compiler/pipeline/search/prior/weights/placement.json
         emmy/compiler/pipeline/search/golden/records/*.json
         recipes/*/recipe.yaml
         recipes/*/DISCOVERY.md
@@ -669,7 +570,7 @@ jobs:
 
   notify:
     name: Notify Discord
-    needs: [durations, prior, gaps, goldens, fill, candidates, discover]
+    needs: [durations, gaps, goldens, fill, candidates, discover]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -680,9 +581,6 @@ jobs:
       WORKFLOW_KIND: nightly
       DURATIONS_RESULT: ${{ needs.durations.result }}
       DURATIONS_UPDATED: ${{ needs.durations.outputs.updated }}
-      PRIOR_RESULT: ${{ needs.prior.result }}
-      SCHEDULE_PRIOR: ${{ needs.prior.outputs.schedule }}
-      PLACEMENT_PRIOR: ${{ needs.prior.outputs.placement }}
       GAPS_RESULT: ${{ needs.gaps.result }}
       GOLDENS_RESULT: ${{ needs.goldens.result }}
       FILL_RESULT: ${{ needs.fill.result }}

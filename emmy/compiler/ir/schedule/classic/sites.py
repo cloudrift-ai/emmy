@@ -46,6 +46,7 @@ from .refusals import (
     _FragmentAgreement,
     _multi_fold_direct_refusal,
     _needs_fill,
+    _nested_refusal,
     _paired_budget_refusal,
     _plan_node_refusal,
     _reduction_domain,
@@ -60,6 +61,7 @@ from .refusals import (
     _wgmma_slab_refusal,
     fill_stage_moves,
     fill_tma_moves,
+    shallowest_stage,
 )
 from .schedule import (
     ClassicSchedule,
@@ -154,7 +156,8 @@ class _LocalSupport:
     work: Work | None = None
     axes: tuple[_AxisAgreement, ...] = ()
     fragments: tuple[_FragmentAgreement, ...] = ()
-    raster_eligible: bool = False
+    #: The orientations of a grouped ``RASTER`` that reorder this choice's CTAs (``m``, ``n``).
+    rasters: frozenset[str] = frozenset()
     producer_eligible: bool = True
 
     def __post_init__(self) -> None:
@@ -198,10 +201,19 @@ def local_support(
     ):
         return None  # the fill tier's own transports, direct included, are the only ones a fill choice takes
 
-    def resolve(stage: Stage) -> ResolvedStage | None:
-        return _resolve_stage(tile_op, target, fold, node.tile, geometry, stage, tile_op.contractions[site])
+    return _contraction_support(tile_op, site, node, edges, geometry, stage_resolver(tile_op, target, site, node, geometry))
 
-    return _contraction_support(tile_op, site, node, edges, geometry, resolve)
+
+def stage_resolver(tile_op, target, site: NodeId, node: NodeSchedule, geometry=None) -> Callable[[Stage], ResolvedStage | None]:
+    """How a transport resolves at one contraction site under one node choice on ``target``: the resolver a support's
+    staging and its depth rule (:func:`~.refusals.shallowest_stage`) read."""
+    fold = tile_op.sites[site].node
+    placed = tile_op.grid_sched.placed(fold, node.tile) if geometry is None else geometry
+
+    def resolve(stage: Stage) -> ResolvedStage | None:
+        return _resolve_stage(tile_op, target, fold, node.tile, placed, stage, tile_op.contractions[site])
+
+    return resolve
 
 
 def stored_support(tile_op, site: NodeId, node: NodeSchedule, edges: Mapping[EdgeSite, EdgeSchedule]) -> _LocalSupport | None:
@@ -254,6 +266,8 @@ def _contraction_support(tile_op, site: NodeId, node: NodeSchedule, edges, geome
         resolved_stage = resolve(stage)
         if resolved_stage is None or resolved_stage.choice != stage:
             return None
+        if shallowest_stage(stage, resolved_stage, facts.k_axis, fold.chunked(), resolve) != stage:
+            return None
     if isinstance(geometry, PlacedTile) and _paired_budget_refusal(fold, facts.producer, geometry, resolved_stage) is not None:
         return None
     return _LocalSupport(
@@ -270,13 +284,26 @@ def _contraction_support(tile_op, site: NodeId, node: NodeSchedule, edges, geome
             if isinstance(geometry, PlacedTile)
             else ()
         ),
-        raster_eligible=node.tile.is_tiled and view.as_contraction() is not None,
+        rasters=_reorders(geometry) if node.tile.is_tiled and view.as_contraction() is not None else frozenset(),
         # A producer band splits the staged K-loop's phases across warp bands, which only the
         # contraction tier's skeleton drives; the chunk tier runs every warp through one uniform
         # ring, where an aux band decoding onto warp 0 would re-issue its elected TMA arrive.
         # TMA copies beside a compute fill (a packed weight's scales, a computed activation)
         # run as two groups of one uniform loop, which has no band split either.
         producer_eligible=not fold.chunked() and not (stage.transport == "smem-tma" and _needs_fill(tile_op, fold, node.tile)),
+    )
+
+
+def _reorders(geometry) -> frozenset[str]:
+    """The orientations of a grouped ``RASTER`` that reorder the CTAs of a tile placed as ``geometry``: ``gm<G>`` groups
+    its M blocks and ``gn<G>`` its N blocks, and a side the tile spans in one block has nothing to group (the block
+    decode then renders the flat order)."""
+    if not isinstance(geometry, PlacedTile):
+        return frozenset()
+    return frozenset(
+        orient
+        for orient, side in zip("mn", geometry.mn, strict=True)
+        if not side.axis.extent.is_static or side.axis.extent.as_static() > side.tile
     )
 
 
@@ -311,7 +338,8 @@ def _intrinsic_support(tile_op, site: NodeId, node: NodeSchedule, edges: Mapping
         work = derive_inventory((node.tile,), coop=node.reduce.coop if isinstance(node, ReductionSchedule) else 1)
     except ValueError:
         return None
-    return _LocalSupport(node, edges, work=work, raster_eligible=node.tile.is_tiled and tile_op.views[site].as_contraction() is not None)
+    contraction = node.tile.is_tiled and tile_op.views[site].as_contraction() is not None
+    return _LocalSupport(node, edges, work=work, rasters=frozenset("mn") if contraction else frozenset())
 
 
 @dataclass(frozen=True, eq=False)
@@ -362,13 +390,15 @@ class _Choice:
         tile = self.site.problem.tile
         return self.site.id in tile.contractions and _plan_refused(tile, self.site.problem.target, self.site.id, self.node, self.geometry)
 
-    @cached_method
     def support(self, edges: Mapping[EdgeSite, EdgeSchedule]) -> _LocalSupport | None:
-        """This choice with one transport on every incident edge, resolved — once per edge pick."""
+        """This choice with one transport on every incident edge, resolved — once per edge pick, for the problem
+        and every problem narrowed from it (:meth:`ClassicProblem.derived`)."""
         if self.plan_refused:
             return None
-        return local_support(
-            self.site.problem.tile, self.site.problem.target, self.site.id, self.node, edges, geometry=self.geometry, plan_checked=True
+        problem = self.site.problem
+        return problem.derived(
+            ("support", self.site.id, self.node, edges),
+            lambda: local_support(problem.tile, problem.target, self.site.id, self.node, edges, geometry=self.geometry, plan_checked=True),
         )
 
     @cached_property
@@ -485,14 +515,26 @@ class ClassicNodeSite(Site[ClassicSchedule]):
             # A hand-pinned tile is an authored choice past the precision policy; a followed row is not.
             followed = self.id in tile.family_sites["TILE"] and self.problem.followed(classic_node_key(tile, "TILE", self.id))
             atoms = self.problem.policy_atoms(self.id) if followed else self.problem.atoms_of(self.id)
-            swept = _swept_root_refusal(tile, node)
+            untiled = _swept_root_refusal(tile, node) or _nested_refusal(tile, self.id)
+            if untiled and (named := self._named("TILE")):  # every spelling but the empty one tiles
+                note_pin_refusal(classic_node_key(tile, "TILE", self.id), named, untiled)
 
             def refusal(plan: Tile) -> str | None:
-                return (swept if plan.is_tiled else None) or _contraction_plan_refusal(node, facts, atoms, plan)
+                return (untiled if plan.is_tiled else None) or _contraction_plan_refusal(node, facts, atoms, plan)
+
+            def catalog() -> Iterator[Tile]:
+                yield from self.problem.derived(
+                    ("plans", self.id),
+                    lambda: tuple(
+                        plan
+                        for plan in _contraction_plans(node, facts, self.problem.catalog_atoms(self.id))
+                        if not (untiled and plan.is_tiled)
+                    ),
+                )
 
             plans = self._select_plans(
                 self._named("TILE"),
-                (plan for plan in _contraction_plans(node, facts, self.problem.catalog_atoms(self.id)) if not (swept and plan.is_tiled)),
+                catalog(),
                 allowed=lambda plan: refusal(plan) is None,
                 work=self.problem.work,
                 why=refusal,
@@ -536,6 +578,9 @@ class ClassicNodeSite(Site[ClassicSchedule]):
         )
 
     def _placed_ok(self, choice: NodeSchedule) -> bool:
+        return self.problem.derived(("placed", self.id, choice), lambda: self._placement_ok(choice))
+
+    def _placement_ok(self, choice: NodeSchedule) -> bool:
         tile, node = self.problem.tile, self.node
         geometry = tile.grid_sched.placed(node, choice.tile)
         if choice.tile.is_tiled and not isinstance(geometry, PlacedTile):
@@ -575,7 +620,12 @@ class ClassicNodeSite(Site[ClassicSchedule]):
         tile, target, node = self.problem.tile, self.problem.target, self.node
         if self.id not in tile.contractions or self.id in tile.nested_sites:
             return {choice: (Stage.direct(),) for choice in self.nodes}
-        return {choice: _stage_candidates(tile, target, node, choice, paged=self.problem.paged) for choice in self.nodes}
+        return {
+            choice: self.problem.derived(
+                ("stages", self.id, choice), lambda choice=choice: _stage_candidates(tile, target, node, choice, paged=self.problem.paged)
+            )
+            for choice in self.nodes
+        }
 
     @cached_property
     def edges(self) -> tuple[EdgeSchedule, ...]:
@@ -784,7 +834,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         # sweep can be split across workers (``_factor`` distributes it through ``_lane_close``).
         # This widens only the worker inventory; the grid stays the cell count.
         tile = self.problem.tile
-        return set(output_sweep_works(tile, None))
+        return set(output_sweep_works(tile))
 
     def _works(self) -> tuple[Work, ...]:
         def catalog() -> tuple[Work, ...]:
@@ -882,9 +932,20 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
     #: True for a hand pin, which is wrong wherever it is published; ``with_row`` turns it off, since
     #: a row a descent follows is answered by an empty site and the caller re-decides.
     loud_pins: bool = True
+    #: What :meth:`derived` has derived so far. :meth:`with_row` hands the same table to the problem it narrows to.
+    _derived: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "row", frozendict({str(key): str(value) for key, value in self.row.items()}))
+
+    def derived[T](self, key: tuple, derive: Callable[[], T]) -> T:
+        """``derive()``, once for this problem and every problem narrowed from it. ``key`` names a derivation that
+        reads the tile and the card, never the row — a node choice's supports, its placement, its transports, a
+        site's plan catalog — so a narrowed problem reads its root's: a draw narrows one root to every golden row
+        of the card (``PoolSample.draw``)."""
+        if key not in self._derived:
+            self._derived[key] = derive()
+        return self._derived[key]
 
     def strict(self, key: str) -> bool:
         """Whether a named value at ``key`` the site cannot take empties the site (else the site

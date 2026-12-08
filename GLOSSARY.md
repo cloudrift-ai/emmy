@@ -61,6 +61,16 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   this way, so two spellings of the same sum are one kernel. An **affine region** is the part of an expression the
   form covers: the sum with its differences, negations and literal scales, down to the names, literals and other
   operations it reads, which the normal form spells as one node of a definition.
+- **Integer polyhedron** — The integer points a conjunction of affine comparisons over loop coordinates holds at
+  (`i < s + 3 && s + 2 <= i && j < i`), and the type that holds such a condition (`IntegerPolyhedron`, beside the
+  affine form in the `emmy-ir` crate and in `ir.expression`). It is built a constraint at a time, each scaled to its
+  smallest integer coefficients where that is exact and held once: a tighter bound takes the place of the looser, a
+  bound that meets the opposite one makes the equality they are, and a contradiction leaves no point. A coordinate
+  is an axis a loop binds; a comparison that reads a loaded value is no constraint, since the value may be a float.
+  The normal form spells a condition from its polyhedron, and a pass asks it what a condition says (the range of a
+  coordinate, what a coordinate is pinned to, whether another comparison follows or cannot hold) and never reads how
+  the condition is spelled. It answers exactly or not at all, and a test that is not affine in the coordinates is no
+  part of it.
 - **Graph** — A representation of a program as nodes connected by data-flow edges. A node usually represents an
   operation; an edge means that one operation uses a value produced by another.
 - **Node** — One item in a graph. In Emmy, it stores an operation, the names of the input buffers it reads (usually
@@ -74,21 +84,28 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   loader stores (`<w>`, folded) or from the checkpoint's own layout with its reads reversed (`<w>__source`, source).
 - **Multi-output node (MIMO)** — One graph node or kernel that writes several output buffers. Independent terminal
   branches may fuse into one MIMO kernel while retaining one output port per observable value.
-- **Output-owning cut** — A placement cut whose piece writes one of the kernel's OWN output buffers rather than a
-  workspace. Offered where independent branches own the outputs, including when the pieces use the same grid.
+- **Seam** — A place a kernel can be cut. A stored Loop kernel holds every operation and no call; the cut computes
+  from it the body with each seam a call of a subroutine. A subroutine is one: a reduction, a value read at more
+  coordinates than it is computed over, or a value the kernel both stores and reads. A piece stores its value in a
+  workspace that every call then loads. It is spelled by the subroutine's content, `PLACE@s_<12 hex>`, so a key does
+  not move when the rest of the kernel changes. An output region is the other kind (see Output-owning cut).
+- **Output-owning cut** — A placement cut whose piece writes some of the kernel's OWN output buffers rather than a
+  workspace: the cut of an output region, spelled `PLACE@store.<n>`. Outputs whose stores share a statement or a
+  pointwise value are one region. Offered including when the pieces use the same grid.
   It can separate fused sibling producers again; each piece may also bind a store's sweep axis that the fused
   kernel could not bind across all its stores.
 - **Full-projection cut** — A composed placement decision selecting each contraction, each reduce evaluated once
-  ahead of an output sweep (the row's statistic), and each output, using seams the placement fork already offers.
+  ahead of an output sweep (the row's statistic), and each output region, using seams the placement fork already
+  offers.
   Its workspace producers can fuse again and separate through output-owning cuts.
   Offered where every output has one producing branch and some
   branch is not about a single reduce: the compiler then builds the kernel around one reduce and runs the rest
   serially inside it, where none reaches a tensor-core tier, while no axis rides every store's sweep path, so the
   launch has nothing to spread over either.
 - **Joined cut** — A placement cut whose one piece both produces a workspace value and writes an output-owning
-  region of the same kernel. Offered when the two cones compute a shared value (a reduce) and neither contains the
-  other; spelled by one key naming both sites, `PLACE@<workspace seam>+<region seam>=cut`. The GDN decode recurrence
-  reads its state in one kernel this way.
+  region of the same kernel. Offered when the region does not call the subroutine and both call a third seam;
+  spelled by one key naming both, `PLACE@<subroutine>+store.<n>=cut`. The GDN decode recurrence reads its state in
+  one kernel this way.
 - **Output equivalence cluster** — A single-owner chain of same-dtype copies that preserves every element's flat
   address while changing only shape. With one terminal live output, the splicer may retarget the computed source's
   `Write` across the cluster instead of reconstructing its computation at the copies' loads.
@@ -144,19 +161,22 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   `Fold` keeps the range of the axis it binds. A kernel tier covers an axis from zero to a number of trips, so the
   schedule and the kernel lowering read a range as the **masked form** of the kernel: the walk from zero with each
   folded value selected against its seed past the end (`TileOp.masked`).
-- **Carried state** — A recurrence's state. In Loop IR it is a buffer of the kernel's own whose first coordinate is the
-  step: `Carry` (`S[step, cell] <- value seed …`) defines one cell at one step and names the seed, and a `Load` reads
-  it as it reads any buffer, one step back inside the loop that carries it (`S[step - 1, cell]`, the seed on the first
-  step) and the last step after it. The loop that carries it is the one its first coordinate names, outside the loops
-  over its cells; its steps are ordered and its step is any computation, so it has no op. In Tile IR the kernel's
-  term is one step and the loop that carries the state is the kernel's serial axis: the `Carry` rides among the
-  kernel's stores, and a slab over a load of the state is how the step reads it at any cell.
-  A step affine in the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan`
-  where the step has a reduction of its own): a probe reads each part's affine map off two walks from known seeds, a
-  prefix carries the state across the parts, and the walk
-  runs every part from its start. A part of one step reads its map off the step with no probe. The parts' maps can
-  first be composed pairwise, each composition a matrix product kernel over half the maps (`g<n>k<p>`, `p`
-  compositions).
+- **Carried state** — A recurrence's state. In Loop IR a recurrence is a subroutine with a seed: its first parameter is
+  the step and the rest the cell, its body reads itself one step back (`recur(step - 1, cell)`, at any cell), and its
+  seed, a subroutine over the cells, is the value before the first step. The body around it calls it at a step. Its
+  steps are ordered and its step is any computation, so it has no op. Its storing kernel stores it into a buffer whose
+  first coordinate is the step, outside the loops over its cells, and reads that buffer one step back. In Tile IR the
+  kernel's term is one step and the loop of the step is the kernel's serial axis: the store into the state rides among
+  the kernel's stores, and a slab over a load of the state is how the step reads it at any cell. A step may call another
+  recurrence, started from its seed at every call; the Tile lift cuts that inner recurrence out into its own kernel. A
+  step affine in the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan` where the
+  step has a reduction of its own): a probe reads each part's affine map off two walks from known seeds, a prefix
+  carries the state across the parts, and the walk runs every part from its start. A part of one step reads its map off
+  the step with no probe. The parts' maps can first be composed pairwise, each composition a matrix product kernel over
+  half the maps (`g<n>k<p>`, `p` compositions). A step that defines one row of the state from the rows above (a forward
+  substitution) is such a map with no one matrix for every kept cell, since it writes the cells left of its row's
+  diagonal. Its split composes the steps as the rows they wrote, one step a part to every depth (`g<steps>k<depth>`): no
+  probe, no prefix, and no kernel that carries a state.
 - **Componentwise / twisted combine** — The two shapes a stored fold combine takes: one independent ⊕ per state (a
   planar fold — sum, max — built by `Lambda.componentwise` and read back by `Lambda.components`), or a componentwise
   monoid conjugated by a bijection (a twist) such as the exp/LSE family behind online softmax, stated by a twist
@@ -201,9 +221,9 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Closure** — The property that a term is closed over its enclosing iteration axes: it reads only those axes,
   never a data value, since values arrive through operand edges (`Fold` formation states it). Alpha-equivalent terms
   over equal axes denote one value; over different axes they are one function with distinct values.
-- **Route** — The spelling a structural knob key addresses a node of the fold tree by: from the root, each departure
+- **Route** — The spelling a scoped schedule key addresses a node of the fold tree by: from the root, each departure
   names the node stood on and the 1-based stored operand taken (`map.1`), and the last segment names the kind of the
-  node arrived at — `PLACE@map.1/twist.1/inner.2/map`, `TILE@map.1/twist.1/inner`. Kinds are the term's derived
+  node arrived at — `TILE@map.1/twist.1/inner`. Kinds are the term's derived
   readings (`map`, `reduce`, `inner`, `twist`, `scan`); a bare family name is sugar for its one site. A carried
   state has a route too, though no node is the state: `map.1/scan`, where a row spells its storage
   (`STAGE@map.1/scan`).
@@ -233,10 +253,11 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Thread** — One GPU worker executing a kernel. Threads are organized into blocks.
 - **Block / cooperative thread array (CTA)** — A group of GPU threads that can cooperate using fast shared memory
   and synchronization.
-- **Warp** — A small group of GPU threads — 32 on current NVIDIA hardware — that execute instructions together.
+- **Warp** — A small group of GPU threads — 32 on current NVIDIA hardware — that execute instructions together. An
+  AMD card calls it a wave, of 64 threads on the Instinct cards.
 - **Grid** — All thread blocks launched for one kernel call.
 - **Shared memory** — Fast memory shared by threads in one block. It is limited in size and must be managed
-  explicitly.
+  explicitly. An AMD card calls it local memory.
 - **Global memory** — The GPU's large main memory. It has much higher capacity than shared memory but is generally
   slower to access.
 - **Register** — Very fast storage private to one GPU thread.
@@ -339,9 +360,9 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Pin** — A forced tuning choice. A hand pin comes from the environment (`EMMY_STAGE=d2/smem-async`, `EMMY_KNOBS`,
   `emmy run --ab`) and is how a row is measured rather than chosen: a pinned benchmark measures the forced configuration
   rather than the one the compiler would have picked. A pin is bare (`TILE`, every kernel), scoped to a site
-  (`PLACE@map.1/inner`), or scoped to a kernel by its name (`TILE@k_3f2a1b9c04de`, every kernel of that name; a
-  `PLACE` kernel pin may add a site after a slash). A kernel never carries pins of its own: a measured row reaches it
-  only as evidence at its forks.
+  (`TILE@map.1/inner`) or a seam (`PLACE@s_5f848d94b6da`), or scoped to a kernel by its name (`TILE@k_3f2a1b9c04de`,
+  every kernel of that name; a `PLACE` kernel pin may add a seam after a slash). A kernel never carries pins of its own:
+  a measured row reaches it only as evidence at its forks.
 - **Schedule key** — The name a schedule choice is stored under when one kernel contains more than one step that takes
   the same kind of choice. Written plain, `TILE` refers to the kernel's main step. Where a kernel has several — the
   fused norm→linear kernel folds both its statistic and its contraction — the name carries a suffix identifying the
@@ -350,7 +371,7 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   use. A plain name PINNED on a kernel that has several such steps asks for one of them: one step carries the value
   and every other declines the choice. That is what a row measured under a plain pin recorded, so it is what the
   enumeration, the restamp and the evidence pick all read it as. (In the code, these names are produced by
-  walking the kernel's stored Fold tree, which is why the source calls the machinery the tree-path codec.)
+  walking the kernel's stored Fold tree.)
 - **Realize** — A recorded configuration *realizes* when the compiler, at the point where it makes that choice, offers
   a candidate matching the recording. A configuration that realizes nowhere cannot be deployed, however good the
   measurement stored with it.
@@ -398,13 +419,14 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   evidence, prior training data, held to the fresh lowering by the default suite — only while its recipe is
   `maintained`; any other recipe's golden is evidence only where a command names it.
 - **Restamp** — The rewrite of a golden onto the fresh lowering of its own programs (`emmy golden restamp`): every
-  kernel takes the body a fresh lowering gives it, every decision is taken again on the fresh parent (a cut whose seam
-  addresses moved is re-spelled at the seams that mint its stored pieces, or most of them where a piece was re-keyed
-  too), a row whose kernel was re-keyed — the stored body and the fresh one compute different exact identities — keeps
-  its schedule and loses its measurement, a kernel no fresh kernel writes is dropped with its rows. A golden the restamp
-  leaves unchanged is current; `emmy golden check` and the suite ask exactly that. Given a PTX baseline
-  (`--ptx-baseline`, written by `emmy golden realize --ptx` before the change), the restamp decides each time by the
-  code: a row keeps its measurement exactly when its kernel compiles to the same bytes.
+  kernel takes the body a fresh lowering gives it, every decision is taken again on the fresh parent (a cut recorded
+  under a key the fresh parent does not offer is re-spelled at the seams that mint its stored pieces, or pieces that
+  read and write what the stored ones did where a piece was re-keyed too), a row whose kernel was re-keyed — the stored
+  body and the fresh one compute different exact identities — keeps its schedule and loses its measurement, a kernel no
+  fresh kernel writes is dropped with its rows. A golden the restamp leaves unchanged is current; `emmy golden check`
+  and the suite ask exactly that. Given a PTX baseline (`--ptx-baseline`, written by `emmy golden realize --ptx` before
+  the change), the restamp decides each time by the code: a row keeps its measurement exactly when its kernel compiles
+  to the same bytes.
 - **Evidence** — A compatible recorded measurement used to select between candidates: a tune database row — a
   `run --bench` writes its rows there, and a golden file's rows are imported there before a compile picks. A row is
   evidence for the kernel whose exact identity it is keyed by. All are read by one rule.

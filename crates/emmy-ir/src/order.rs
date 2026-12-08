@@ -1,5 +1,5 @@
 //! Dependency order for statement bodies: the constraints every sibling order must respect (a definition ahead of
-//! its reads, a buffer's write ahead of the reads and writes that follow it, a carried state's updates in sequence,
+//! its reads, a buffer's write ahead of the reads and writes that follow it, an accumulator's updates in sequence,
 //! a barrier pinned relative to every sibling), and the stable dependency sort that runs ahead of normalization.
 
 use std::collections::{HashMap, HashSet};
@@ -10,7 +10,7 @@ use crate::Result;
 use crate::body::{Body, free_ssa, loop_parts, ordered_sibling_defs};
 use crate::statement::Statement;
 
-/// The buffers a statement reads and writes and the carried states it updates, over its whole subtree.
+/// The buffers a statement reads and writes and the accumulators it updates, over its whole subtree.
 fn resources(stmt: &Statement) -> (HashSet<Name>, HashSet<Name>, HashSet<Name>) {
     let nested = stmt.nested();
     let members: Vec<Arc<Statement>> = if nested.is_empty() {
@@ -24,14 +24,8 @@ fn resources(stmt: &Statement) -> (HashSet<Name>, HashSet<Name>, HashSet<Name>) 
     for member in &members {
         reads.extend(member.external_reads());
         writes.extend(member.external_writes());
-        match &**member {
-            Statement::Accum(a) => {
-                state.insert(a.name);
-            }
-            Statement::Carry(c) => {
-                state.insert(c.name);
-            }
-            _ => {}
+        if let Statement::Accum(a) = &**member {
+            state.insert(a.name);
         }
     }
     if let Statement::Init(init) = stmt {
@@ -52,9 +46,7 @@ pub fn is_protocol(stmt: &Statement) -> bool {
 /// Dependency and, when requested, effect predecessors for one lexical scope. A name bound more than once in the
 /// scope reads lexically: its bindings keep their source order, a read binds the definition before it, or the first one
 /// when none precedes it (a scope is order-free), and precedes every later binding of the name. An accumulator is read
-/// where it stands: ahead of its update the step before, behind it the updated value. A state carried through `Carry`
-/// orders nothing inside the loop that carries it: a load reads the step before wherever it sits. The statement that
-/// holds that loop produces the state, and a load of the state beside it follows it.
+/// where it stands: ahead of its update the step before, behind it the updated value.
 pub fn ordering_constraints(body: &Body, effects: bool) -> Vec<HashSet<usize>> {
     ordering_constraints_within(body, effects, &HashSet::new())
 }
@@ -67,14 +59,9 @@ pub fn ordering_constraints_within(
     outer: &HashSet<Name>,
 ) -> Vec<HashSet<usize>> {
     let stmts = body.stmts();
-    let states = carried_states(body);
     let defs_uses: Vec<(Vec<Name>, HashSet<Name>)> = stmts
         .iter()
-        .map(|stmt| {
-            let mut uses = free_ssa(stmt);
-            uses.extend(state_loads(stmt, &states));
-            (ordered_sibling_defs(stmt), uses)
-        })
+        .map(|stmt| (ordered_sibling_defs(stmt), free_ssa(stmt)))
         .collect();
     let mut definitions: HashMap<&Name, Vec<usize>> = HashMap::new();
     for (index, (defines, _)) in defs_uses.iter().enumerate() {
@@ -82,8 +69,8 @@ pub fn ordering_constraints_within(
             definitions.entry(name).or_default().push(index);
         }
     }
-    // How each name's sites define it: every site an accumulator's update, every site a carried state's next value, or
-    // bindings (a producer among them: the loop that folds or carries the name).
+    // How each name's sites define it: every site an accumulator's update, or bindings (a producer among them: the
+    // loop that folds the name).
     let site_kinds: Vec<HashMap<Name, Site>> = stmts.iter().map(|stmt| site_kinds(stmt)).collect();
     let kinds: HashMap<&Name, Site> = definitions
         .iter()
@@ -103,14 +90,7 @@ pub fn ordering_constraints_within(
             (*name, kind)
         })
         .collect();
-    // A carried state orders nothing inside the loop that carries it: a load reads the step before, whichever side
-    // of the update it sits on. The loop that carries the state produces it, and its readers follow that loop.
-    let sites_of = |name: &Name| {
-        if kinds.get(name) == Some(&Site::Carry) {
-            return &[][..];
-        }
-        definitions.get(name).map_or(&[][..], |v| &v[..])
-    };
+    let sites_of = |name: &Name| definitions.get(name).map_or(&[][..], |v| &v[..]);
     // A read binds the update or binding before it. Ahead of every one: an accumulator reads the step before, a binding
     // that reads its own name reads the name outside the scope, and any other read binds the first binding (a scope
     // is order-free).
@@ -160,8 +140,7 @@ pub fn ordering_constraints_within(
         let mut readers: HashMap<Name, HashSet<usize>> = HashMap::new();
         let mut last_state: HashMap<Name, usize> = HashMap::new();
         for (index, (reads, writes, state)) in accesses.iter().enumerate() {
-            // A carried state is ordered above, as a state: its update is no write a load stands ahead of or behind.
-            for name in reads.iter().filter(|name| !states.contains(*name)) {
+            for name in reads {
                 if let Some(&writer) = last_write.get(name) {
                     incoming[index].insert(writer);
                 }
@@ -169,7 +148,7 @@ pub fn ordering_constraints_within(
                     readers.entry(*name).or_default().insert(index);
                 }
             }
-            for name in writes.iter().filter(|name| !states.contains(*name)) {
+            for name in writes {
                 if let Some(&writer) = last_write.get(name) {
                     incoming[index].insert(writer);
                 }
@@ -209,19 +188,17 @@ pub fn ordering_constraints_within(
     incoming
 }
 
-/// How a sibling statement defines a name: as a binding or a producer, which its readers follow; as an update of an
-/// accumulator, read where it stands; or as the next value of a carried state within its step, which orders nothing.
+/// How a sibling statement defines a name: as a binding or a producer, which its readers follow; or as an update of
+/// an accumulator, read where it stands.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Site {
     Binding,
     Accumulator,
-    Carry,
 }
 
-/// How `stmt` defines each name it exposes, in one walk of its subtree. A leaf `Accum` or `Carry`, or a block holding
-/// one, is the update it holds, unless the block holds the loops that fold the accumulator (the loops on the path to
-/// it bind every one of its axes, or any loop when it names none) or the loop that carries the state — that block
-/// produces the value and its readers follow it. A statement that updates a name in place is an update too. A fold whose outer axis is bound outside the block is an update of the
+/// How `stmt` defines each name it exposes, in one walk of its subtree. A leaf `Accum`, or a block holding one, is
+/// the update it holds, unless the block holds the loops that fold the accumulator (the loops on the path to it bind
+/// every one of its axes, or any loop when it names none) — that block produces the value and its readers follow it. A statement that updates a name in place is an update too. A fold whose outer axis is bound outside the block is an update of the
 /// block's scope, whatever loops the block holds. A name the walk meets no update of is a binding.
 pub(crate) fn site_kinds(stmt: &Statement) -> HashMap<Name, Site> {
     fn walk(
@@ -246,9 +223,6 @@ pub(crate) fn site_kinds(stmt: &Statement) -> HashMap<Name, Site> {
                     },
                 );
             }
-            Statement::Carry(c) => {
-                kinds.insert(c.name, Site::Carry);
-            }
             _ => {
                 // An update in place is read where it stands, as an accumulator's update is.
                 for name in stmt.updates() {
@@ -262,42 +236,12 @@ pub(crate) fn site_kinds(stmt: &Statement) -> HashMap<Name, Site> {
                         walk(child, &inner, under_loop || is_loop, kinds);
                     }
                 }
-                if let Statement::Loop(l) = stmt {
-                    for (state, _) in l.carries() {
-                        kinds.insert(state, Site::Binding);
-                    }
-                }
             }
         }
     }
     let mut kinds = HashMap::new();
     walk(stmt, &HashSet::new(), false, &mut kinds);
     kinds
-}
-
-/// The carried states `body` defines, at any depth.
-fn carried_states(body: &Body) -> HashSet<Name> {
-    let named = |here: &crate::body::StmtRef| match &**here.stmt() {
-        Statement::Carry(c) => Some(c.name),
-        _ => None,
-    };
-    body.carries().iter().filter_map(named).collect()
-}
-
-/// The states of `states` a load of `stmt`'s subtree reads.
-fn state_loads(stmt: &Arc<Statement>, states: &HashSet<Name>) -> Vec<Name> {
-    if states.is_empty() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    Body::new(vec![stmt.clone()]).walk(&mut |here| {
-        if let Statement::Load(load) = &**here.stmt()
-            && states.contains(&load.input)
-        {
-            out.push(load.input);
-        }
-    });
-    out
 }
 
 /// Stable recursive dependency sort used before structural normalization. A name bound twice in one scope, which

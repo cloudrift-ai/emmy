@@ -21,6 +21,7 @@ import time
 import pytest
 
 from emmy.compiler.backend.base import BenchmarkResult
+from emmy.compiler.graph import Graph
 from tests.compiler.helpers import requires_cuda
 
 
@@ -288,13 +289,13 @@ def test_run_job_run_inputs_executes_before_bench(monkeypatch) -> None:
     monkeypatch.setattr(backend_mod, "CudaBackend", _FakeBackend)
     monkeypatch.setattr(program_mod, "benchmark_program", _fake_bench)
 
-    req = {"graph": "G", "torch_spec": None, "run_inputs": {"x": [0.0]}, "kwargs": {"warmup": 1, "num_iters": 2}}
+    req = {"graph": Graph(), "torch_spec": None, "run_inputs": {"x": [0.0]}, "kwargs": {"warmup": 1, "num_iters": 2}}
     resp = asyncio.run(_run_job(req))
     assert resp["run_outputs"] == {"n0": [1.0]}
     assert [c[0] for c in calls] == ["run", "bench"]
 
     calls.clear()
-    resp = asyncio.run(_run_job({"graph": "G", "torch_spec": None, "run_inputs": None, "kwargs": {}}))
+    resp = asyncio.run(_run_job({"graph": Graph(), "torch_spec": None, "run_inputs": None, "kwargs": {}}))
     assert resp["run_outputs"] is None
     assert [c[0] for c in calls] == ["bench"]
 
@@ -327,11 +328,51 @@ def test_run_job_caches_run_inputs_by_key(monkeypatch) -> None:
     monkeypatch.setattr(worker_mod, "_RUN_INPUTS_CACHE", {})
 
     inputs = {"x": [0.0]}
-    asyncio.run(_run_job({"graph": "G", "torch_spec": None, "run_inputs": inputs, "run_inputs_key": "K", "kwargs": {}}))
-    asyncio.run(_run_job({"graph": "G", "torch_spec": None, "run_inputs": None, "run_inputs_key": "K", "kwargs": {}}))
+    asyncio.run(_run_job({"graph": Graph(), "torch_spec": None, "run_inputs": inputs, "run_inputs_key": "K", "kwargs": {}}))
+    asyncio.run(_run_job({"graph": Graph(), "torch_spec": None, "run_inputs": None, "run_inputs_key": "K", "kwargs": {}}))
     assert seen_inputs == [inputs, inputs]  # second job ran on the cached set
     with pytest.raises(InputsCacheMissError):
-        asyncio.run(_run_job({"graph": "G", "torch_spec": None, "run_inputs": None, "run_inputs_key": "OTHER", "kwargs": {}}))
+        asyncio.run(_run_job({"graph": Graph(), "torch_spec": None, "run_inputs": None, "run_inputs_key": "OTHER", "kwargs": {}}))
+
+
+@pytest.mark.parametrize("pinned_layout", ["source", "folded"])
+def test_run_job_binds_a_weight_the_pinned_row_reads_in_the_other_layout(monkeypatch, pinned_layout) -> None:
+    """A pinned row replays the greedy lowering's inputs. When the row reads a weight in the other layout than the
+    greedy (``w__source`` beside ``w``), that weight is bound from the greedy's, transposed, never left unbound: an
+    unbound weight runs as zeros and the row's output reads 0."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    import emmy.compiler.backend.cuda.backend as backend_mod
+    import emmy.compiler.backend.cuda.program as program_mod
+    from emmy.compiler.backend.cuda._bench_worker import _run_job
+    from emmy.compiler.graph import Tensor
+    from emmy.compiler.ir.base import ConstantOp
+    from emmy.compiler.ir.frontend.ir import TransposeOp
+
+    seen: list = []
+
+    class _FakeBackend:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        def run(self, graph, *, input_data=None, taps=()):
+            seen.append(input_data)
+            return SimpleNamespace(outputs={}), None
+
+    monkeypatch.setattr(backend_mod, "CudaBackend", _FakeBackend)
+    monkeypatch.setattr(program_mod, "benchmark_program", lambda graph, **kwargs: SimpleNamespace(captured=True))
+
+    source = np.arange(32, dtype=np.float32).reshape(4, 8)  # the checkpoint's storage; the folded layout is its transpose
+    folded = ConstantOp(name="w", load_ops=(TransposeOp((-2, -1)),), source_path="w", source_shape=(4, 8))
+    layouts = {"folded": ("w", folded, (8, 4), source.T), "source": ("w__source", ConstantOp(name="w", source_path="w"), (4, 8), source)}
+    name, op, shape, want = layouts[pinned_layout]
+    greedy_name, _, _, greedy_value = layouts["folded" if pinned_layout == "source" else "source"]
+    pinned = Graph()
+    pinned.add_node(op, [], Tensor(name, shape, "f32"), node_id=name)
+    asyncio.run(_run_job({"graph": pinned, "torch_spec": None, "run_inputs": {greedy_name: greedy_value}, "kwargs": {}}))
+    np.testing.assert_array_equal(seen[0][name], want)
 
 
 def test_benchmark_pinned_isolated_async_ships_inputs_once_and_retries_on_miss() -> None:

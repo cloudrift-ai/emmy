@@ -1,5 +1,5 @@
 //! One test per cooperative rule: shared memory, barriers, warp shuffles, the tree reduction, vector access, atomic
-//! adds, async copies and carried states. Each compares the instruction list a body in the text form gives, and
+//! adds and async copies. Each compares the instruction list a body in the text form gives, and
 //! ptxas assembles the printed kernel at `-O0` and at its default level wherever it is installed.
 
 use crate::inst::Module;
@@ -30,11 +30,6 @@ const SUMS: Params = &[
     ("o", Output, Some(F32)),
     ("n", Output, Some(I32)),
     ("m", Output, Some(I64)),
-];
-const SEEDED: Params = &[
-    ("a", Input, Some(F32)),
-    ("o", Output, Some(F32)),
-    ("s0", Input, Some(F32)),
 ];
 
 /// A kernel of one block of `threads` threads a row `r`, one thread an element `t` of it, with the statements of a
@@ -905,72 +900,6 @@ fn an_async_copy_with_a_lane_offset_adds_the_thread_place_to_its_tile() {
     );
 }
 
-/// Each cell of a carried state is the register a read sees and the register a step defines, both seeded ahead
-/// of the loop that carries it: with a constant, or from the cell's element of a buffer. A read copies the
-/// first, a definition moves into the second, and the end of every trip moves the second into the first, so a
-/// cell a trip skipped keeps its value. A read after the loop sees the last step's.
-#[test]
-fn a_carried_state_is_two_registers_a_cell() {
-    let module = row_module(
-        "
-        for k in 0..8:
-            f32 x = load a[t * 8 + k]
-            f32 p = load s[k - 1, 0]
-            f32 q = load u[k - 1, 1]
-            f32 w = p + x
-            f32 v = q + w
-            f32 s[k, 0] <- w seed 0.25
-            if k < 4:
-                f32 u[k, 1] <- v seed s0
-        f32 last = load s[7, 0]
-        f32 kept = load u[7, 1]
-        f32 both = last + kept
-        f32 o[t] = both
-        ",
-        SEEDED,
-        64,
-        &[],
-    );
-    assert_eq!(
-        row_code(&module),
-        [
-            "mov.f32 %f0, 0f3E800000",
-            "mov.f32 %f1, %f0",
-            "ld.global.nc.f32 %f2, [%rd2+4]",
-            "mov.f32 %f3, %f2",
-            "mul.wide.s32 %rd3, %r1, 32",
-            "add.s64 %rd4, %rd0, %rd3",
-            "mov.u64 %rd5, 0",
-            "mov.u32 %r2, 0",
-            "L1:",
-            "shl.b64 %rd6, %rd5, 2",
-            "add.s64 %rd7, %rd4, %rd6",
-            "ld.global.nc.f32 %f4, [%rd7]",
-            "mov.f32 %f5, %f0",
-            "mov.f32 %f6, %f2",
-            "add.rn.f32 %f7, %f5, %f4",
-            "add.rn.f32 %f8, %f6, %f7",
-            "mov.f32 %f1, %f7",
-            "setp.lt.s32 %p0, %r2, 4",
-            "@!%p0 bra L2",
-            "mov.f32 %f3, %f8",
-            "L2:",
-            "mov.f32 %f0, %f1",
-            "mov.f32 %f2, %f3",
-            "add.s64 %rd5, %rd5, 1",
-            "add.s32 %r2, %r2, 1",
-            "setp.lt.s32 %p1, %r2, 8",
-            "@%p1 bra L1",
-            "mov.f32 %f9, %f0",
-            "mov.f32 %f10, %f2",
-            "add.rn.f32 %f11, %f9, %f10",
-            "mul.wide.s32 %rd8, %r1, 4",
-            "add.s64 %rd9, %rd1, %rd8",
-            "st.global.f32 [%rd9], %f11",
-        ]
-    );
-}
-
 /// A load marked as a staged copy defines no name: it is the same vector access into the registers the first
 /// load of those names made, so a read on either side of it reads the copy staged last.
 #[test]
@@ -1097,9 +1026,9 @@ fn the_cooperative_forms_follow_the_target() {
         f32 o[t] += acc
         ";
     for sm in [80, 90] {
-        row_kernel(statements, A_O, 64, &[], Target { sm }).unwrap();
+        row_kernel(statements, A_O, 64, &[], Target::Sm(sm)).unwrap();
     }
-    let message = row_kernel(statements, A_O, 64, &[], Target { sm: 75 })
+    let message = row_kernel(statements, A_O, 64, &[], Target::Sm(75))
         .unwrap_err()
         .to_string();
     assert!(
@@ -1205,8 +1134,8 @@ fn a_barrier_some_threads_do_not_reach_is_refused() {
 /// tensor core reads, a shared buffer the interface gives no place,
 /// a state that is none or of another type, a tree reduction whose slots the thread index does not decide or
 /// threads share other than by warp, an access with no vector form or no alignment proven (a shared array is
-/// aligned to its elements unless its declaration says more), an atomic add or an async copy with no instruction,
-/// and a cell of a carried state at an index known only where the kernel runs.
+/// aligned to its elements unless its declaration says more), and an atomic add or an async copy
+/// with no instruction.
 #[test]
 fn a_cooperative_statement_outside_its_rule_is_an_error_that_names_it() {
     let slab = "
@@ -1315,18 +1244,6 @@ fn a_cooperative_statement_outside_its_rule_is_an_error_that_names_it() {
         (
             "CpAsyncCopy(smem=s, smem_index=(t * 4), src=a, src_index=(t * 4), nbytes=16, swizzle=V70A)",
             "no PTX rule for a slab of s laid out as V70A",
-        ),
-        (
-            "for k in 0..8:\n            for j in 0..2:\n                f32 st[k, j] <- acc seed 0",
-            "no PTX rule for a cell of the carried state st at an index known only where the kernel runs",
-        ),
-        (
-            "for k in 0..8:\n            f16 st[k, 0] <- acc seed 0",
-            "acc is f32, not f16",
-        ),
-        (
-            "for k in 0..8:\n            f32 st[k, 0] <- acc seed halves",
-            "halves holds f16",
         ),
     ] {
         let message = row_refusal(&format!("{slab}\n        {statements}"), A_O, &[]);

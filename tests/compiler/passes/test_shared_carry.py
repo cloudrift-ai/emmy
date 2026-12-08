@@ -16,14 +16,17 @@ from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.kernel import KernelOp, Sync
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body, Carry, Cond, Load, Loop, Write, parse_body
+from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, Write, parse_body
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._fromloop import owned_cells
+from emmy.compiler.pipeline.passes.tile._fromloop import owned_cells, stored_form
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, requires_cuda, statements, text
+from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, statements, text
 
-shared = import_module("emmy.compiler.pipeline.passes.lowering.kernel.035_shared_carry")
+shared = import_module("emmy.compiler.pipeline.passes.lowering.materialize.035_shared_carry")
 _PINS = {"PLACE": "fuse", "WORK": "t512", "REDUCE": "coop-t/n8/v4", "FAST_MATH": True}
+#: Where a row spells the state's storage: at the carrying fold. The step stages an operand too, masked or not: the
+#: normal form reads a masked step's operands as the unmasked step does, so both have the two stage sites.
+_SCAN = "STAGE@map.1/scan"
 
 
 def _body(n=40, *, masked=True, extra_reader=False, last=False):
@@ -47,12 +50,11 @@ def _body(n=40, *, masked=True, extra_reader=False, last=False):
                         old = load state[t - 1, b, r, c]
                         updated = add(old, sum)
                         {value}
-                        state[t, b, r, c] <- next seed `seed`
+                        state[t, b, r, c] = next
                         out[{"" if last else "t, "}b, r, c] = next{extra}
         """
     )
-    carry = next(stmt for stmt in body.iter() if isinstance(stmt, Carry))
-    return body, carry
+    return recurrent(body, {"state": "seed"})
 
 
 def _graph(dtype=F32, *, masked=True, n=40, last=False):
@@ -60,16 +62,31 @@ def _graph(dtype=F32, *, masked=True, n=40, last=False):
     graph = Graph()
     graph.add_node(InputOp(), [], Tensor("seed", (2, n, n), dtype), node_id="seed")
     out = Tensor("out", (2, n, n) if last else (3, 2, n, n), dtype)
-    graph.add_node(LoopOp(body=_body(n, masked=masked, last=last)[0]), ["seed"], out, node_id="out")
+    graph.add_node(LoopOp(body=_body(n, masked=masked, last=last)), ["seed"], out, node_id="out")
     graph.inputs, graph.outputs = ["seed"], ["out"]
     return graph
 
 
 def test_discarded_clamps_do_not_change_the_state_owner():
-    body, carry = _body()
-    assert owned_cells(body, carry) == ("b",)
-    body, carry = _body(extra_reader=True)
-    assert owned_cells(body, carry) == (), "an unmasked reader can observe the other batch"
+    # A recurrence names its state by its content: the body's one state.
+    plain, states = stored_form(_body())
+    (state,) = states.values()
+    assert owned_cells(plain, state, states) == (state.cells[0],)
+    plain, states = stored_form(_body(extra_reader=True))
+    (state,) = states.values()
+    assert owned_cells(plain, state, states) == (), "an unmasked reader can observe the other batch"
+
+
+def test_shared_storage_serves_a_read_of_the_seed_from_the_state_it_holds():
+    """The normal form reads the seed where no step has been: a step's coefficients come from the row it is about
+    to define, which no earlier step touched. The state the block holds still is the seed there, so the kernel reads
+    the seed buffer once, to fill that state, and every read of the step comes from shared memory."""
+    plain, _ = stored_form(LoopOp(body=_body()).body)
+    assert [load.input for load in plain.loads].count("seed") == 1, "the normal form spells the coefficient's row as the seed's"
+
+    with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
+        _, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
+    assert [load.input for load in statements(kernels, Load)].count("seed") == 1
 
 
 def test_shared_storage_keeps_the_ordered_loop_inside_one_launch():
@@ -78,7 +95,7 @@ def test_shared_storage_keeps_the_ordered_loop_inside_one_launch():
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     assert not op.serial
     assert op.arg_order == ("seed", "out")
-    assert op.knobs["STAGE"] == "d1/smem"
+    assert op.knobs[_SCAN] == "d1/smem"
     (kernel,) = kernels.values()
     assert "_carry_copy" in text(kernel)
     assert "__acc" not in text(kernel)
@@ -99,7 +116,7 @@ def test_shared_storage_requires_room_for_both_states_and_the_combine():
     target = replace(Context.from_target((7, 0)), max_dynamic_smem=10000)
     compiled = Pipeline.build(CUDA_PASSES).run(_graph(), ctx=target)
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
-    assert op.serial and op.knobs["STAGE"] == "", "the schedule offers no shared storage the card has no room for"
+    assert op.serial and op.knobs[_SCAN] == "", "the schedule offers no shared storage the card has no room for"
 
 
 def test_recorded_shared_storage_is_picked_again_without_a_pin(tmp_path):
@@ -123,11 +140,11 @@ def test_recorded_shared_storage_is_picked_again_without_a_pin(tmp_path):
             reference_backend="same-input-greedy",
         )
     measured = GoldenFile.load(path)
-    assert measured.rows[-1].knobs["STAGE"] == "d1/smem"
+    assert measured.rows[-1].knobs[_SCAN] == "d1/smem"
     with sole_evidence([measured]), config.strict_evidence_override(True):
         replay = Pipeline.build(CUDA_PASSES).run(target.program({}), ctx=Context.from_target((7, 0), gpu_name=card), db=None)
     [op] = [n.op for n in replay.nodes.values() if isinstance(n.op, CudaOp)]
-    assert op.knobs["STAGE"] == "d1/smem" and not op.serial
+    assert op.knobs[_SCAN] == "d1/smem" and not op.serial
 
 
 def _selected_stores() -> Body:
@@ -251,7 +268,7 @@ def test_ordered_launches_store_a_scan_s_last_state_at_the_last_launch_alone():
         compiled, kernels = compile_with_kernels(_graph(last=True), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     (kernel,) = kernels.values()
-    assert op.serial and op.knobs["STAGE"] == ""
+    assert op.serial and op.knobs[_SCAN] == ""
     guarded = {id(store) for cond in statements(kernel, Cond) if "2 == " in str(cond.cond) for store in cond.nested()[0].iter()}
     stores = [store for store in statements(kernel, Write) if store.output == "out"]
     assert stores and all(id(store) in guarded for store in stores)
@@ -264,7 +281,7 @@ def test_shared_storage_stores_a_scan_s_last_state_once_and_copies_only_the_row_
         compiled, kernels = compile_with_kernels(_graph(last=True), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     (kernel,) = kernels.values()
-    assert not op.serial and op.arg_order == ("seed", "out") and op.knobs["STAGE"] == "d1/smem"
+    assert not op.serial and op.arg_order == ("seed", "out") and op.knobs[_SCAN] == "d1/smem"
     (steps,) = (loop for loop in statements(kernel, Loop) if loop.axis.name == "a0")
     assert not [store for store in steps.body.iter() if isinstance(store, Write) and store.output == "out"]
     (closing,) = (loop for loop in statements(kernel, Loop) if loop.axis.name == "_carry_last")
@@ -281,11 +298,21 @@ def test_a_scan_that_keeps_its_last_state_matches_the_last_step_of_one_that_keep
     outputs = []
     for last in (False, True):
         # A row every card since Volta realizes, so the storage under test is the one compiled.
-        # The unmasked step stages an operand too, so its row spells the state's storage at the carrying fold.
-        key = "STAGE" if masked else "STAGE@map.1/scan"
-        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "coop-t/v2", key: storage}):
+        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "coop-t/v2", _SCAN: storage}):
             compiled = Pipeline.build(CUDA_PASSES).run(_graph(masked=masked, last=last), ctx=Context.probe())
         (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
-        assert op.knobs[key] == storage
+        assert op.knobs[_SCAN] == storage
         outputs.append(CudaBackend().run(compiled, input_data={"seed": array})[0].outputs["out"])
     np.testing.assert_array_equal(outputs[0][2], outputs[1])
+
+
+@pytest.mark.parametrize("spelled", ["i < s + 3 && s + 2 <= i", "s + 2 == i", "i - s == 2", "s + 3 > i && i >= s + 2"])
+def test_a_row_range_is_read_from_a_test_however_the_test_is_spelled(spelled):
+    """The lowering once read a row range from two bounds alone, and walked every row when the normal form wrote
+    them as the equality they are. It asks the test's integer polyhedron, which answers the same for each spelling."""
+    from emmy.compiler.ir.expression import parse
+
+    shared = import_module("emmy.compiler.pipeline.passes.lowering.materialize.035_shared_carry")
+    low, high = shared._bounds(parse(spelled), "i", {"s"})
+    assert (str(low), str(high)) == ("s + 2", "s + 3")
+    assert shared._bounds(parse(spelled), "i", set()) == (None, None), "a bound over a name the reader does not allow"

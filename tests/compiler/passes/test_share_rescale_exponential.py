@@ -156,14 +156,16 @@ def test_the_factors_are_the_two_exponentials_bits_on_the_host(advance) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _compile(graph: Graph, pins: dict, *, shared: bool, passes: list[str]) -> Graph:
-    """``graph`` through ``passes`` under ``pins``, with or without the rewrite, for the card it runs on."""
+def _compile(graph: Graph, pins: dict, *, shared: bool, passes: list[str], cap: tuple[int, int] | None = None) -> Graph:
+    """``graph`` through ``passes`` under ``pins``, with or without the rewrite, for the card of capability ``cap``
+    (the one it runs on when none is named), in the regime ``pins`` spell."""
     pipeline = Pipeline.build(passes)
     if not shared:
         for pass_ in pipeline.passes:
             pass_.rules = [r for r in pass_.rules if r.name != "083_share_rescale_exponential"]
     with pinned_knobs(pins):
-        return pipeline.run(graph.copy(), ctx=Context.probe(), db=None)
+        ctx = Context.probe() if cap is None else Context.from_target(cap)
+        return pipeline.run(graph.copy(), ctx=ctx, db=None)
 
 
 def _exponentials(kernels) -> int:
@@ -179,14 +181,20 @@ def _exponentials(kernels) -> int:
     return count
 
 
+def _compiled(graph: Graph, pins: dict, *, passes: list[str] = CUDA_PASSES, cap: tuple[int, int] | None = None) -> dict[bool, Graph]:
+    """``graph`` compiled with and without the rewrite; the rewrite has taken a factor pair."""
+    with recording_kernels() as kernels_of:
+        compiled = {shared: _compile(graph, pins, shared=shared, passes=passes, cap=cap) for shared in (True, False)}
+    exps = {shared: _exponentials(kernels_of(g)) for shared, g in compiled.items()}
+    assert exps[True] < exps[False], f"the rewrite took no factor pair: {exps}"
+    return compiled
+
+
 def _both(graph: Graph, pins: dict, feeds: list[dict], *, passes: list[str] = CUDA_PASSES) -> None:
     """Run ``graph`` with and without the rewrite on every feed: the same bits out."""
     from emmy.compiler.backend.cuda.backend import CudaBackend
 
-    with recording_kernels() as kernels_of:
-        compiled = {shared: _compile(graph, pins, shared=shared, passes=passes) for shared in (True, False)}
-    exps = {shared: _exponentials(kernels_of(g)) for shared, g in compiled.items()}
-    assert exps[True] < exps[False], f"the rewrite took no factor pair: {exps}"
+    compiled = _compiled(graph, pins, passes=passes)
     backend = CudaBackend()
     for feed in feeds:
         out = {shared: backend.run(g, input_data=dict(feed))[0].outputs for shared, g in compiled.items()}
@@ -221,7 +229,7 @@ def test_the_factors_are_the_two_exponentials_bits_on_the_device(pins) -> None:
     factors = Tensor("F", (2, n), F32)
     graph.add_node(KernelOp(body=body, inputs=io, outputs={"F": factors}), list(io), factors, node_id="F")
     graph.inputs, graph.outputs = list(io), ["F"]
-    _both(graph, pins, [{"G": g, "GO": g_o}], passes=["lowering/kernel", FINAL_LOWERING_PASS])
+    _both(graph, pins, [{"G": g, "GO": g_o}], passes=["lowering/materialize", "lowering/kernel", FINAL_LOWERING_PASS])
 
 
 def _partition_merge(count: int) -> Graph:
@@ -263,16 +271,36 @@ def test_a_partition_merge_keeps_every_bit(fast_math, reduce, work) -> None:
         states = np.abs(rng.normal(size=(3, count, 8))).astype(np.float32) + 0.5
         states[0] = rng.choice(_PIVOTS, size=(count, 8))
         feeds.append({"x": states})
-    pins = {"WORK": work, "REDUCE": reduce, "RASTER": "", "PLACE": "fuse", "LOOPIFY": "0", "FAST_MATH": fast_math, "FAST_EXP": False}
+    pins = {"WORK": work, "REDUCE": reduce, "RASTER": "", "PLACE": "fuse", "FAST_MATH": fast_math, "FAST_EXP": False}
     _both(_partition_merge(count), pins, feeds)
+
+
+_STREAMED = [
+    "combine-softmax-serial",
+    "combine-softmax-coop-warp",
+    "combine-softmax-coop-hier",
+    "combine-softmax-ilp",
+    "attention-coop-warp",
+]
+
+
+def _streamed_pins(case, fast_math: bool) -> dict:
+    """The case's own pins, its kernel kept whole as the case measured it: with no evidence the placement prior may
+    cut the softmax's statistic into a kernel of its own, a two-pass softmax with no rescale factor to share."""
+    return {"PLACE": "fuse", **pin_of(case, case.row), "FAST_MATH": fast_math, "FAST_EXP": False}
+
+
+@pytest.mark.parametrize("cap", [(7, 0), (8, 9)], ids=["sm70", "sm89"])
+@pytest.mark.parametrize("case", _STREAMED)
+def test_a_streamed_softmax_takes_a_factor_pair_on_every_card(case, cap) -> None:
+    """The count is a property of the lowered kernel, so it holds with no card: the rewrite leaves fewer exponentials."""
+    case = load_case(CASES_DIR / f"reduce/{case}.json")
+    _compiled(case.program(), _streamed_pins(case, False), cap=cap)
 
 
 @requires_cuda
 @pytest.mark.parametrize("fast_math", [False, True])
-@pytest.mark.parametrize(
-    "case",
-    ["combine-softmax-serial", "combine-softmax-coop-warp", "combine-softmax-coop-hier", "combine-softmax-ilp", "attention-coop-warp"],
-)
+@pytest.mark.parametrize("case", _STREAMED)
 def test_a_streamed_softmax_keeps_every_bit(fast_math, case) -> None:
     """The per-element fold and the cooperative merges, over rows that hold every kind of value."""
     case = load_case(CASES_DIR / f"reduce/{case}.json")
@@ -287,4 +315,4 @@ def test_a_streamed_softmax_keeps_every_bit(fast_math, case) -> None:
             values[mask] = rng.choice(_PIVOTS, size=int(mask.sum()))
             feed[name] = values.astype(program.buffer(name).dtype.np)
         feeds.append(feed)
-    _both(program, {**pin_of(case, case.row), "FAST_MATH": fast_math, "FAST_EXP": False}, feeds)
+    _both(program, _streamed_pins(case, fast_math), feeds)

@@ -4,14 +4,15 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use crate::body::{Body, MemoKey};
+use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression};
+use crate::field::SubroutineRef;
 use crate::memo::{BODY_MEMO_WEIGHT, Memo};
 use crate::normalize::canonical::affine_terms;
 use crate::normalize::normalize_body;
 use crate::numbering::{Chains, digest, digest_apart, hex};
-use crate::statement::{Accum, Assign, Statement};
+use crate::statement::{Accum, Assign, Call, Statement};
 use crate::{Name, Result};
 
 /// What an identity was computed under: the clustered reading or the exact one, and each buffer's color.
@@ -54,6 +55,28 @@ fn canonicalize_op_clusters(body: &Body) -> Body {
                         value,
                         op,
                         ..a.clone()
+                    }))
+                }
+            }
+            // A call's operations are its subroutine's: the clustered subroutine is another content, which the
+            // normal form names.
+            Statement::Call(call) => {
+                let body = canonicalize_op_clusters(&call.target.body);
+                if body.ptr_eq(&call.target.body) {
+                    stmt.clone()
+                } else {
+                    let target = &call.target;
+                    let clustered = Subroutine::new(
+                        target.name,
+                        target.axes.clone(),
+                        body,
+                        target.result,
+                        target.seed.clone(),
+                    )
+                    .expect("a clustered subroutine reads and defines what it did");
+                    Arc::new(Statement::Call(Call {
+                        target: SubroutineRef(clustered),
+                        ..call.clone()
                     }))
                 }
             }
@@ -142,14 +165,18 @@ pub fn canonicalize_identity(
     })
 }
 
+/// The keys of [`identity_apart`] met in this process, by the exact form of the normal form they key.
+pub fn apart_identities() -> &'static Memo<MemoKey, String> {
+    static MEMO: OnceLock<Memo<MemoKey, String>> = OnceLock::new();
+    MEMO.get_or_init(|| Memo::weighted(BODY_MEMO_WEIGHT, |key, _| key.0.statement_count() as u64))
+}
+
 /// The key `body` shares with the same computation at other offsets, bounds and static extents: its exact identity
 /// with the integer of every affine coordinate expression and every static loop extent left out (`digest_apart`).
 /// Bodies with one such key are candidates for the copies of one step, which `numbering::prove` decides. It is no
 /// kernel's identity: nothing is keyed by it and nothing stores it.
 pub fn identity_apart(body: &Body) -> Result<String> {
-    static MEMO: OnceLock<Memo<MemoKey, String>> = OnceLock::new();
-    let memo = MEMO
-        .get_or_init(|| Memo::weighted(BODY_MEMO_WEIGHT, |key, _| key.0.statement_count() as u64));
+    let memo = apart_identities();
     let stmts = normalize_body(body)?;
     memo.get_or_try_insert(&MemoKey(stmts.clone()), || {
         Ok(hex(digest_apart(&stmts, None, Chains::Flat).0))

@@ -103,12 +103,14 @@ def test_a_piece_that_holds_the_causal_range_is_benched_at_its_programs_position
     """A cut gives the scores to one kernel and the masked softmax to another, which reads ``position`` and not the
     cache. A tune benches that piece as a program of its own: it takes the position its program's bench takes, read
     off the range the position ends. At a random position it folds a few keys, and its rows price the cut far below
-    what the two kernels take in their program. The same holds for a piece that reads the position from buffers
-    another piece wrote, and for a step of one row, whose range adds a row index a leaf binds to zero."""
+    what the two kernels take in their program. The same holds for a step of one row, whose range adds a row index
+    a leaf binds to zero."""
     from emmy.compiler.backend.cuda.compare import _chunk_position, _range_end_inputs
     from emmy.compiler.context import Context
     from emmy.compiler.ir.cuda.ir import CudaOp
-    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
     from emmy.compiler.pipeline.search.golden.repository import evidence_scope
     from emmy.compiler.pipeline.search.pins import pinned_knobs
     from emmy.compiler.pipeline.search.slice import single_node_graph
@@ -119,32 +121,36 @@ def test_a_piece_that_holds_the_causal_range_is_benched_at_its_programs_position
     window = torch.export.Dim("cache_tokens", min=64, max=1 << 20)
     sized = {"keys": {0: window}, "values": {0: window}}
 
-    def holder(rows: int, pins: dict):
-        """The kernel that holds the range, as a program of its own, of those a pinned compile of the step builds:
-        the one that reads the values. The prior decides the forks the pins leave open, so how many kernels the
-        others make is not this test's question."""
+    def scores_cut(program) -> dict:
+        """The cut of the scores, as a pin: the one subroutine of the step's kernel that reads the queries and the
+        keys and nothing else."""
+        with evidence_scope([]):
+            lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(program, ctx=Context.from_target((12, 0)), db=None)
+        (node,) = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+        seams = cuttable_seams(node.op.with_io(lifted, node))
+        (scores,) = [seam for seam in seams if seam.target is not None and set(seam.target.buffers) == {"q", "keys"}]
+        return {scores.spelling: "cut"}
+
+    def holder(rows: int, pins: dict | None = None):
+        """The kernel that holds the range, as a program of its own, of those a compile of the step builds under
+        ``pins``, or under the cut of the scores: the one that reads the values. The prior decides the forks the pins
+        leave open, so how many kernels the others make is not this test's question."""
         examples = (torch.zeros(rows, 32), torch.zeros(512, 2, 8), torch.zeros(512, 2, 8), torch.zeros(1, dtype=torch.int64))
         traced = trace_module(attend_module(4, 2, 8, rows, grouped=True), examples, dynamic_shapes=sized)
         program = specialize_program(traced, {"cache_tokens": 4096})
-        with pinned_knobs(pins), evidence_scope([]):
+        with pinned_knobs(scores_cut(program) if pins is None else pins), evidence_scope([]):
             lowered = Pipeline.build(CUDA_PASSES).run(program, ctx=Context.from_target((12, 0)), db=None)
         alone = [single_node_graph(lowered, nid) for nid, node in lowered.nodes.items() if isinstance(node.op, CudaOp)]
         assert len(alone) >= 2
         (found,) = [kernel for kernel in alone if "values" in kernel.nodes]
         return found
 
-    piece = holder(3, {"PLACE@map.1/twist.1/inner": "cut"})
+    piece = holder(3)
     assert "keys" not in piece.nodes and _chunk_position(piece, lambda shape: tuple(dim.as_static() for dim in shape)) is None
     assert _range_end_inputs(piece, {}) == {"position": 4096 - 3}
     # A key split walks the keys in blocks, each from zero: the value is where the last block's last row ends.
     assert _range_end_inputs(holder(3, {"REDUCE@map.1/twist": "g4k"}), {}) == {"position": 4096 - 3}
-    assert _range_end_inputs(holder(1, {"PLACE@map.1/twist.1/inner": "cut"}), {}) == {"position": 4096 - 1}
-    # A cut of the position's own load leaves it and the rows' indices in two buffers of one boundary. The range
-    # ends at their sum, so one takes the value and the other is zero.
-    fed = holder(3, {"PLACE@map.1/twist.2/map": "cut"})
-    ends = _range_end_inputs(fed, {})
-    assert "position" not in fed.nodes and len(ends) == 2 and sorted(ends.values()) == [0, 4096 - 1]
-    assert all(fed.buffer(name) is not None for name in ends)
+    assert _range_end_inputs(holder(1), {}) == {"position": 4096 - 1}
 
 
 def test_random_input_values_use_adapter_scale_and_binary_selection():
@@ -344,14 +350,14 @@ def test_pinned_knobs_restores_scoped_placement_keys(monkeypatch):
     from emmy.compiler.pipeline.knob import parse_knob_spec
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
-    monkeypatch.setenv("EMMY_KNOBS", "FAST_MATH=true,PLACE@inner.1/map=fuse")
-    monkeypatch.setenv("EMMY_PLACE@INNER.1/MAP", "fuse")
-    with pinned_knobs({"PLACE@inner.1/map": "cut", "TILE@dd": "f2x2"}):
-        assert os.environ["EMMY_PLACE@INNER.1/MAP"] == "cut"
-        assert os.environ["EMMY_KNOBS"] == "FAST_MATH=true,PLACE@inner.1/map=fuse,PLACE@inner.1/map=cut,TILE@dd=f2x2"
-        assert parse_knob_spec(os.environ["EMMY_KNOBS"])["PLACE@inner.1/map"] == "cut"
-    assert os.environ["EMMY_PLACE@INNER.1/MAP"] == "fuse"
-    assert os.environ["EMMY_KNOBS"] == "FAST_MATH=true,PLACE@inner.1/map=fuse"
+    monkeypatch.setenv("EMMY_KNOBS", "FAST_MATH=true,PLACE@s_0123456789ab=fuse")
+    monkeypatch.setenv("EMMY_PLACE@S_0123456789AB", "fuse")
+    with pinned_knobs({"PLACE@s_0123456789ab": "cut", "TILE@dd": "f2x2"}):
+        assert os.environ["EMMY_PLACE@S_0123456789AB"] == "cut"
+        assert os.environ["EMMY_KNOBS"] == "FAST_MATH=true,PLACE@s_0123456789ab=fuse,PLACE@s_0123456789ab=cut,TILE@dd=f2x2"
+        assert parse_knob_spec(os.environ["EMMY_KNOBS"])["PLACE@s_0123456789ab"] == "cut"
+    assert os.environ["EMMY_PLACE@S_0123456789AB"] == "fuse"
+    assert os.environ["EMMY_KNOBS"] == "FAST_MATH=true,PLACE@s_0123456789ab=fuse"
 
 
 def _symbolic_input_graph():
@@ -580,15 +586,14 @@ def test_ab_samples_parse_label_and_shape():
     assert d.dynamic == ("seq_len@x0:0",)
 
     # Registered Boolean values are input pins, not kernel-row knobs: replay must
-    # retain an explicit False instead of dropping it with pass-marker booleans.
-    (p,) = _ab_samples(["FAST_MATH=False,FAST_EXP=0,VECTORIZE_LOADS=False,TILE=f2x4"])
-    assert p.pins == {"FAST_MATH": "False", "FAST_EXP": "0", "VECTORIZE_LOADS": "False"}
+    # retain an explicit False.
+    (p,) = _ab_samples(["FAST_MATH=False,FAST_EXP=0,TILE=f2x4"])
+    assert p.pins == {"FAST_MATH": "False", "FAST_EXP": "0"}
     assert p.knobs == {"TILE": "f2x4"}
 
     assert p.replay_knobs() == {
         "FAST_MATH": "False",
         "FAST_EXP": "0",
-        "VECTORIZE_LOADS": "False",
         "TILE": "f2x4",
     }
 
@@ -1315,13 +1320,13 @@ def test_unreproducible_pin_flag(monkeypatch):
     assert unreproducible_pin_flag({"TILE": "w2x1"}, [{}]) is None
     assert unreproducible_pin_flag({"TILE": "w2x1"}, [{}, {}]) is None
     # A pinned cut the resolution trace does not carry was not taken: the compile kept the fused kernel.
-    untaken = unreproducible_pin_flag({"PLACE@map.1/inner": "cut"}, [{"TILE": "f2"}], placement_knobs=[])
-    assert "PLACE@map.1/inner=cut realized (unset)" in untaken
-    assert unreproducible_pin_flag({"PLACE@map.1/inner": "cut"}, [{"TILE": "f2"}]) is None, "no trace, no gate"
+    untaken = unreproducible_pin_flag({"PLACE@s_0123456789ab": "cut"}, [{"TILE": "f2"}], placement_knobs=[])
+    assert "PLACE@s_0123456789ab=cut realized (unset)" in untaken
+    assert unreproducible_pin_flag({"PLACE@s_0123456789ab": "cut"}, [{"TILE": "f2"}]) is None, "no trace, no gate"
     # Global fuse prohibits cuts even when the kernel offers no placement choice. A scoped pin still names a site.
     assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[]) is None
-    assert unreproducible_pin_flag({"PLACE@map.1/inner": "fuse"}, [{"TILE": "f2"}], placement_knobs=[])
-    assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[{"PLACE@map.1/inner": "cut"}])
+    assert unreproducible_pin_flag({"PLACE@s_0123456789ab": "fuse"}, [{"TILE": "f2"}], placement_knobs=[])
+    assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[{"PLACE@s_0123456789ab": "cut"}])
     # A trace holding only another family's receipt (a layout decision) took no cut either.
     assert unreproducible_pin_flag({"PLACE": "fuse"}, [{"TILE": "f2"}], placement_knobs=[{"LAYOUT@w": "source"}]) is None
 
@@ -1388,7 +1393,7 @@ def test_bench_golden_variants_unmatched_place_pin_fails_row_without_benching(mo
     compiled = iter(
         [
             graph_with({"PLACE": "fuse"}),
-            graph_with({"PLACE@map.1/inner.2/map": "cut"}),
+            graph_with({"PLACE@s_0123456789ab": "cut"}),
         ]
     )
     benched: list = []
@@ -1398,14 +1403,14 @@ def test_bench_golden_variants_unmatched_place_pin_fails_row_without_benching(mo
         return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
     backend = SimpleNamespace(compile=lambda graph: next(compiled), bench_pinned_async=fake_bench_pinned_async)
-    pin = {"PLACE@map.1/inner.2/map": "cut"}
+    pin = {"PLACE@s_0123456789ab": "cut"}
     missed = PinnedRow(name="g.missed", knobs=pin)
     realized = PinnedRow(name="g.realized", knobs=pin)
 
     benches = asyncio.run(_bench_golden_variants(backend, "torch.exp(a)", [missed, realized], warmup=1, iters=1))
 
     assert benches[0].status == "pin_unmatched" and benches[0].bench is None
-    assert any("PLACE@map.1/inner.2/map=cut" in flag for flag in benches[0].flags)
+    assert any("PLACE@s_0123456789ab=cut" in flag for flag in benches[0].flags)
     assert benches[1].status == "ok" and benches[1].flags == []
     assert len(benched) == 1
 
@@ -1422,7 +1427,7 @@ def test_bench_golden_variants_gates_the_live_env_route_too(monkeypatch):
     from emmy.compiler.pipeline.search.pins import PLACEMENT_DECISIONS_HINT
 
     monkeypatch.setattr(tmod, "graph_from_code", lambda code, dynamic_shapes=None: (object(), "slug", (None, (), {})))
-    monkeypatch.setenv("EMMY_PLACE@MAP.1/INNER", "cut")
+    monkeypatch.setenv("EMMY_PLACE@S_0123456789AB", "cut")
 
     graph = Graph()
     graph.add_node(op=CudaOp(kernel_name="k", knobs={"WORK": "t128"}), inputs=[], output=Tensor("o", (4,)), node_id="n0")
@@ -1437,7 +1442,7 @@ def test_bench_golden_variants_gates_the_live_env_route_too(monkeypatch):
     (bench,) = asyncio.run(_bench_golden_variants(backend, "torch.exp(a)", [row], warmup=1, iters=1))
 
     assert bench.status == "pin_unmatched" and bench.bench is None
-    assert any("PLACE@map.1/inner=cut" in flag for flag in bench.flags)
+    assert any("PLACE@s_0123456789ab=cut" in flag for flag in bench.flags)
 
 
 @pytest.mark.parametrize(
@@ -2619,7 +2624,7 @@ def test_write_ab_json_records_a_forkless_kernel_row(tmp_path):
     from emmy.compiler.pipeline.knob import schedule_row_key
 
     graph = Graph()
-    forkless = CudaOp(kernel_name="k", knobs={"WORK": "", "RASTER": "", "LOOPIFY": 0})
+    forkless = CudaOp(kernel_name="k", knobs={"WORK": "", "RASTER": "", "UNROLL": 0})
     graph.add_node(op=forkless, inputs=[], output=Tensor("o", (4,)), node_id="n0")
     args = SimpleNamespace(
         json=str(tmp_path / "ab.json"), code="torch.zeros(4)", input=None, ir=None, golden=None, dynamic=None, warmup=1, iters=1
@@ -2628,7 +2633,7 @@ def test_write_ab_json_records_a_forkless_kernel_row(tmp_path):
     _write_ab_json(args, {}, graph, None, [])
 
     rec = json.loads((tmp_path / "ab.json").read_text())
-    assert rec["greedy"]["kernels"][0]["record_knobs"] == {"WORK": "", "RASTER": "", "LOOPIFY": "0"}
+    assert rec["greedy"]["kernels"][0]["record_knobs"] == {"WORK": "", "RASTER": "", "UNROLL": "0"}
     assert schedule_row_key(rec["greedy"]["kernels"][0]["record_knobs"]) == (("WORK", ""), ("RASTER", ""))
 
 

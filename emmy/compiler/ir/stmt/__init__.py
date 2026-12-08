@@ -22,7 +22,7 @@ Body = _ir.Body
 Accum = _ir.Accum
 Assign = _ir.Assign
 Call = _ir.Call
-Carry = _ir.Carry
+Recur = _ir.Recur
 Cond = _ir.Cond
 Init = _ir.Init
 Let = _ir.Let
@@ -37,6 +37,7 @@ ZeroPrologue = _ir.ZeroPrologue
 parse_body = _ir.parse_body
 pretty_body = _ir.pretty_body
 normalize_body = _ir.normalize_body
+canonical_subroutine = _ir.canonical_subroutine
 prove_steps = _ir.prove_steps
 optimize_body = _ir.optimize_body
 check_types = _ir.check_types
@@ -63,7 +64,7 @@ __all__ = [
     "Assign",
     "Body",
     "Call",
-    "Carry",
+    "Recur",
     "Cond",
     "Identity",
     "Init",
@@ -84,6 +85,7 @@ __all__ = [
     "one_operation_per_definition",
     "free_names",
     "normalize_body",
+    "canonical_subroutine",
     "normalize_lambda_body",
     "optimize_body",
     "prove_steps",

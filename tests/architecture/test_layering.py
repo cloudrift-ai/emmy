@@ -39,6 +39,7 @@ _STEPS = (
     "normalize_lambda_body",
     "simplify_body",
     "prepare_body",
+    "canonical_subroutine",
 )
 
 
@@ -199,7 +200,7 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     """The statement module's interface is this list. A name added here is a decision, not a convenience."""
     import emmy.compiler.ir.stmt as stmt
 
-    statement_types = ["Statement", "Load", "Assign", "Accum", "Carry", "Init", "Let", "Write", "Select", "SelectBranch"]
+    statement_types = ["Statement", "Load", "Assign", "Accum", "Recur", "Init", "Let", "Write", "Select", "SelectBranch"]
     statement_types += ["ZeroPrologue", "Loop", "Cond"]
     containers = ["Body", "Identity", "OutputSpec"]
     functions = ["canonicalize_identity", "free_names", "exposed_defines"]
@@ -304,8 +305,10 @@ _ALLOWED_CALL_NAMES = frozenset({"classify_fragment_epilogue"})
 
 
 def _kernel_pass_files() -> list[pathlib.Path]:
-    assert _KERNEL_DIR.is_dir(), f"lowering/kernel/ not found at {_KERNEL_DIR}"
-    return sorted(_KERNEL_DIR.glob("*.py"))
+    """The kernel lowering's modules: ``lowering/materialize/`` and ``lowering/kernel/``."""
+    dirs = (_KERNEL_DIR.parent / "materialize", _KERNEL_DIR)
+    assert all(d.is_dir() for d in dirs), f"kernel lowering not found at {dirs}"
+    return sorted(py for d in dirs for py in d.glob("*.py"))
 
 
 def test_lowering_kernel_does_not_import_enumeration() -> None:

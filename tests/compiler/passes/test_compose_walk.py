@@ -1,0 +1,324 @@
+"""The steps of a walk composed as maps on the rows they write: the split of a carried state whose step defines one
+row of it.
+
+A kernel that carries a matrix and defines a row of it a step is a chain of affine maps. At one row a part a part
+walks nothing, so the composition is one kernel that holds what every row starts from and one kernel a level that
+composes neighbour parts, none carrying a state. Each kernel is checked against the row loop NumPy or PyTorch runs,
+off the GPU through the Loop IR runner and on a card through the pipeline.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from emmy.compiler.dtype import F32
+from emmy.compiler.graph import Graph, Tensor
+from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+from emmy.compiler.ir.stmt import Body
+from emmy.compiler.pipeline.passes.tile import _compose_walk as compose_walk
+from emmy.compiler.pipeline.passes.tile._fromloop import stored_form
+from tests.compiler.helpers import recurrent, requires_cuda
+
+
+def _walk_body(batch: int, rows: int, start: str | None = None, whole: bool = False) -> Body:
+    """A forward substitution over ``rows`` rows as one kernel that carries its state, with the coefficients read
+    from the input and the sum over the rows that hold a value. A row starts from its own coefficients, or from
+    ``start`` where that names another buffer. A step writes the cells left of its row's diagonal, or (``whole``)
+    its whole row."""
+    summed, written = ("0..s + 1", "i == s + 1") if whole else ("j + 1..s + 1", "i == s + 1 && j < s + 1")
+    return recurrent(
+        f"""
+for s in 0..{rows - 1}:
+  for b in 0..{batch}:
+    for i in 0..{rows}:
+      for j in 0..{rows}:
+        for k in {summed} of {rows}:
+          c = load a[b, s + 1, k]
+          x = load state[s - 1, b, k, j]
+          p = c * x
+          acc <- add(acc, p) over k
+        own = load {start or "a"}[b, s + 1, j]
+        new = acc + own
+        old = load state[s - 1, b, i, j]
+        v = select:
+          new when {written}
+          old when true
+        state[s, b, i, j] = v
+        out[b, i, j] = v
+""",
+        {"state": 0.0},
+    )
+
+
+def _walk_graph(batch: int, rows: int, start: str | None = None, whole: bool = False) -> Graph:
+    """The graph of :func:`_walk_body`: its inputs and the one kernel."""
+    graph = Graph()
+    names = ["a", *([start] if start else [])]
+    for name in names:
+        graph.add_node(InputOp(), [], Tensor(name, (batch, rows, rows), F32), node_id=name)
+    op = LoopOp(body=_walk_body(batch, rows, start=start, whole=whole))
+    out = Tensor("out", (batch, rows, rows), F32)
+    graph.add_node(replace(op, outputs={"out": out}), list(op.inputs), outputs=(out,), node_id="out")
+    graph.inputs, graph.outputs = names, ["out"]
+    return graph
+
+
+def _composed(graph: Graph) -> Graph:
+    """``graph`` with its one kernel that carries a state replaced by the kernels of the composition of its steps,
+    each buffer of theirs shaped as the walk's output."""
+    (node,) = (node for node in _kernels(graph) if _carries(node.op))
+    walk = compose_walk.walk_of(*stored_form(node.op.body))
+    tensor = node.outputs[0]
+    result = Graph()
+    for node_id in graph.topological_order():
+        other = graph.nodes[node_id]
+        if other is not node:
+            result.add_node(other.op, list(other.inputs), outputs=tuple(other.outputs), node_id=node_id)
+            continue
+        for body, stores in compose_walk.composition(walk):
+            op = LoopOp(body=body)
+            tensors = tuple(replace(tensor, name=name) for name in stores)
+            result.add_node(replace(op, outputs={t.name: t for t in tensors}), list(op.inputs), outputs=tensors, node_id=stores[0])
+    result.inputs, result.outputs = list(graph.inputs), list(graph.outputs)
+    return result
+
+
+def _row_loop(coefficients: np.ndarray, start: np.ndarray | None = None, whole: bool = False) -> np.ndarray:
+    """The walk NumPy runs: row ``i`` is what it starts from plus its coefficients times the rows above, at the
+    cells left of its diagonal or (``whole``) at every cell."""
+    start = coefficients if start is None else start
+    rows = coefficients.shape[-1]
+    state = np.zeros(coefficients.shape, np.float64)
+    for i in range(1, rows):
+        cells = rows if whole else i
+        state[..., i, :cells] = start[..., i, :cells] + (coefficients[..., i, :i, None] * state[..., :i, :cells]).sum(-2)
+    return state
+
+
+def _inputs(batch: int, rows: int, names: tuple[str, ...] = ("a",)) -> dict[str, np.ndarray]:
+    rng = np.random.default_rng(0)
+    return {name: (rng.standard_normal((batch, rows, rows)) * 0.2).astype(np.float32) for name in names}
+
+
+def _carries(op: LoopOp) -> bool:
+    return any(target.seed is not None for target in definitions(op.body))
+
+
+def _kernels(graph) -> list:
+    return [node for node in graph.nodes.values() if isinstance(node.op, LoopOp)]
+
+
+def _run(graph, arrays: dict[str, np.ndarray]) -> np.ndarray:
+    arrays = dict(arrays)
+    for node_id in graph.topological_order():
+        node = graph.nodes[node_id]
+        if isinstance(node.op, LoopOp):
+            shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
+            result = execute_loop_op_cpp(node.op, arrays, shapes)
+            arrays.update(zip(node.op.outputs, result if isinstance(result, tuple) else (result,), strict=True))
+    return arrays["out"]
+
+
+def test_a_walk_is_read_as_a_map_on_the_row_it_writes() -> None:
+    (node,) = _kernels(_walk_graph(2, 8))
+
+    walk = compose_walk.walk_of(*stored_form(node.op.body))
+
+    assert walk.first == 1 and len(walk.conditions) == 1 and len(walk.offset) == 1, "row s + 1, left of its diagonal"
+    assert walk.total.coefficient.input == "a" and walk.total.state.input == walk.carry.name
+
+
+@pytest.mark.parametrize("rows", [8, 16, 64])
+def test_the_composition_is_one_kernel_a_level_and_none_carries_a_state(rows: int) -> None:
+    arrays = _inputs(2, rows)
+
+    graph = _composed(_walk_graph(2, rows))
+
+    kernels = _kernels(graph)
+    assert len(kernels) == 1 + rows.bit_length() - 1 and not any(_carries(node.op) for node in kernels)
+    np.testing.assert_allclose(_run(graph, arrays), _row_loop(arrays["a"]), rtol=1e-4, atol=1e-5)
+
+
+def test_a_matrix_and_what_its_rows_start_from_are_two_buffers_where_they_are_two_values() -> None:
+    """A row that starts from its own coefficients gives a part's matrix and its start the same numbers, so one
+    buffer holds both. A row that starts from another buffer does not: the first kernel stores both, and each level
+    but the last composes both."""
+    arrays = _inputs(2, 16, ("a", "b"))
+
+    graph = _composed(_walk_graph(2, 16, start="b"))
+
+    assert [len(node.outputs) for node in _kernels(graph)] == [2, 2, 2, 2, 1]
+    np.testing.assert_allclose(_run(graph, arrays), _row_loop(arrays["a"], arrays["b"]), rtol=1e-4, atol=1e-5)
+
+
+def test_a_step_that_writes_its_whole_row_composes_over_every_column() -> None:
+    arrays = _inputs(2, 16)
+
+    graph = _composed(_walk_graph(2, 16, whole=True))
+
+    np.testing.assert_allclose(_run(graph, arrays), _row_loop(arrays["a"], whole=True), rtol=1e-4, atol=1e-5)
+
+
+def test_rows_that_do_not_halve_down_to_one_are_refused() -> None:
+    with pytest.raises(ValueError, match="do not halve"):
+        _composed(_walk_graph(2, 12))
+
+
+_ROW_LOOP = """
+import torch, torch.nn as nn
+class RowLoop(nn.Module):
+    # a model's forward substitution: the rows are defined in place, each from its own cells and the rows above
+    def forward(self, a):
+        a = a.tril(-1)
+        for i in range(1, {rows}):
+            row = a[..., i, :i].clone()
+            sub = a[..., :i, :i].clone()
+            a[..., i, :i] = row + (row.unsqueeze(-1) * sub).sum(-2)
+        return a
+m = RowLoop()
+m(torch.randn({batch}, {rows}, {rows}) * 0.1)
+"""
+
+
+def _traced(rows: int, batch: str = "3"):
+    from emmy.commands.trace import graph_from_code  # noqa: PLC0415
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(_ROW_LOOP.format(rows=rows, batch=batch))
+    return Pipeline.build(LOOP_PASSES).run(graph), module
+
+
+@pytest.mark.parametrize("rows", [8, 16])
+def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: int) -> None:
+    """The traced loop reads its coefficients from the row of its state it is about to define, seeds the state from
+    a buffer, and leaves its first and last rows to the kernels beside it. The normal form gives its step one
+    select, the seed reading makes it a map on the rows above, and the composition starts from the seed wherever no
+    step writes."""
+    import torch  # noqa: PLC0415
+
+    graph, module = _traced(rows)
+    assert sum(bool(_carries(node.op)) for node in _kernels(graph)) == 1
+
+    composed = _composed(graph)
+
+    assert not any(_carries(node.op) for node in _kernels(composed))
+    arrays = _inputs(3, rows)
+    want = module(torch.from_numpy(arrays["a"].copy())).numpy()
+    (out,) = composed.outputs
+    got = dict(arrays)
+    for node_id in composed.topological_order():
+        node = composed.nodes[node_id]
+        if isinstance(node.op, LoopOp):
+            shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
+            result = execute_loop_op_cpp(node.op, got, shapes)
+            got.update(zip(node.op.outputs, result if isinstance(result, tuple) else (result,), strict=True))
+    np.testing.assert_allclose(got[out].reshape(want.shape), want, rtol=1e-4, atol=1e-5)
+
+
+SCAN = "REDUCE@map.1/scan"  # the site of the state the traced row loop carries
+
+
+def _lifted(rows: int):
+    from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
+    from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
+
+    graph, module = _traced(rows)
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
+    (node,) = (n for n in lifted.nodes.values() if isinstance(n.op, TileOp) and n.op.carries)
+    return lifted, node, module
+
+
+def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
+    """The step is no one matrix on every column, so the probe's split has nothing to offer; the fork offers the
+    walk whole beside its steps composed as the rows they wrote, spelled as one step a part to every depth."""
+    from emmy.compiler.pipeline import Match  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import State  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._split import split_forks  # noqa: PLC0415
+
+    lifted, node, _ = _lifted(8)
+    carry = State(node.op.states[0].write, node.op.states[0].seed)
+    assert node.op.op.affine(carry.name, carry.cells, carry.value) is None
+
+    forks = split_forks(Match(graph=lifted, root_node_id=node.id, rule=None), node)
+
+    assert [fork.knobs for fork in forks] == [{SCAN: ""}, {SCAN: "g5k3"}]
+
+
+@pytest.mark.parametrize(("rows", "pin", "batch"), [(8, "g5k3", "3"), (16, "g13k4", "3"), (8, "g5k3", "1, 3, 1")])
+def test_the_split_of_a_traced_row_loop_leaves_no_kernel_that_carries_a_state(rows: int, pin: str, batch: str) -> None:
+    """A model's matrix has size-one dimensions among its batch (one sequence, one chunk): the pieces index every
+    buffer as the walk's own store does."""
+    import torch  # noqa: PLC0415
+
+    from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
+    from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, module = _traced(rows, batch)
+    with pinned_knobs({SCAN: pin}):
+        cut = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(graph)
+
+    tiles = [node for node in cut.nodes.values() if isinstance(node.op, TileOp)]
+    assert not any(node.op.carries for node in tiles)
+    shape = (*(int(size) for size in batch.split(",")), rows, rows)
+    arrays = {"a": _inputs(int(np.prod(shape[:-2])), rows)["a"].reshape(shape)}
+    want = module(torch.from_numpy(arrays["a"].copy())).numpy()
+    got = dict(arrays)
+    for node_id in cut.topological_order():
+        node = cut.nodes[node_id]
+        if isinstance(node.op, TileOp):
+            loop = LoopOp(body=node.op.loop_body)
+            shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
+            result = execute_loop_op_cpp(loop, got, shapes)
+            got.update(zip(loop.outputs, result if isinstance(result, tuple) else (result,), strict=True))
+    (out,) = cut.outputs
+    np.testing.assert_allclose(got[out].reshape(want.shape), want, rtol=1e-4, atol=1e-5)
+
+
+def test_a_pin_that_names_another_width_of_a_row_walk_is_refused() -> None:
+    from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _ = _traced(8)
+    with pinned_knobs({SCAN: "g5k1"}), pytest.raises(ValueError, match="one step a part, to every depth"):
+        Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(graph)
+
+
+@requires_cuda
+def test_the_composition_matches_the_row_loop_on_the_gpu() -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline import LOWERING_PASSES, Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    arrays = _inputs(4, 32)
+    graph = _composed(_walk_graph(4, 32))
+    with pinned_knobs({"FAST_MATH": False}):
+        result, _ = run_program(Pipeline.build(LOWERING_PASSES).run(graph), arrays)
+
+    np.testing.assert_allclose(np.asarray(result.outputs["out"]).reshape(arrays["a"].shape), _row_loop(arrays["a"]), rtol=1e-4, atol=1e-5)
+
+
+@requires_cuda
+def test_the_split_of_a_traced_row_loop_matches_pytorch_on_the_gpu() -> None:
+    """The arm through the whole pipeline: the fork takes it under the pin, its pieces are scheduled and lowered like
+    any kernel, and the program computes what the model does."""
+    import torch  # noqa: PLC0415
+
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline import LOWERING_PASSES, Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, module = _traced(16)
+    arrays = _inputs(3, 16)
+    with pinned_knobs({"FAST_MATH": False, SCAN: "g13k4"}):
+        result, _ = run_program(Pipeline.build(LOWERING_PASSES).run(graph), arrays)
+
+    want = module(torch.from_numpy(arrays["a"].copy())).numpy()
+    (out,) = graph.outputs
+    np.testing.assert_allclose(np.asarray(result.outputs[out]).reshape(want.shape), want, rtol=1e-4, atol=1e-5)

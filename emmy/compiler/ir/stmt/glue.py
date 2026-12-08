@@ -14,6 +14,8 @@ from emmy.compiler.ir.expression import Expression
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.wire import register
 
+Subroutine = _ir.Subroutine
+
 Statement = _ir.Statement
 Body = _ir.Body
 register(Body)
@@ -73,6 +75,10 @@ class OutputSpec:
     # The store's guard: it runs only where ``when`` holds. A scatter pointed past the end of its
     # buffer stores nothing (``045_lower_scatter``); the guard reads the same values the index does.
     when: Expression | None = None
+    # Where the store is a recurrence's state, written at the step and the cell: the recurrence's seed, a
+    # subroutine over the cell that a read of the state before the first step finds. The term reads the state one
+    # step back as it reads any buffer.
+    seed: Subroutine | None = None
 
     def stmt(self) -> Statement:
         """The store as it stands in a statement stream: the write, under its guard when it has one."""

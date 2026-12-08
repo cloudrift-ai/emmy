@@ -150,7 +150,6 @@ class Candidate:
         option: Op | Graph,
         *,
         knobs: dict | None = None,
-        aliases: dict | None = None,
         output: dict[str, str] | None = None,
     ) -> tuple[str, ...] | None:
         """Apply mode (called by ``Run.resolve`` for a decided fork and
@@ -176,8 +175,7 @@ class Candidate:
         knob merge, which is idempotent for rules that already merged
         manually). Knobs are NOT merged forward on the ``Graph`` path —
         fragment kernels are kernels of their own. The selected
-        fork's delta instead rides ``SpliceEvent.knobs`` (with the fork's
-        ``aliases``) for strategies that need the consumed parent's route identity.
+        fork's delta instead rides ``SpliceEvent.knobs`` for strategies that need the consumed parent's route identity.
         ``output`` is the fork's redirect map when it carries one
         (:attr:`~emmy.compiler.pipeline.fork.DeferredFork.output`): it becomes the match's
         output here, whether the fork's fragment was built in this process or on a worker.
@@ -206,6 +204,8 @@ class Candidate:
         else:
             assert isinstance(option, Graph), f"expected Graph or Op; got {type(option).__name__}"
             pass_ = match.rule.pass_
+            if pass_ is not None and not pass_.splices:
+                raise RuntimeError(f"{pass_.name} takes no splice, and {match.rule.name} spliced at {match.root_node_id}")
             pass_name = pass_.name if pass_ is not None else ""
             strategies = self.run.pipeline.strategies
             event = SpliceEvent(
@@ -215,7 +215,6 @@ class Candidate:
                 pass_name=pass_name,
                 graph=self.graph,
                 knobs=dict(knobs or {}),
-                aliases=dict(aliases or {}),
             )
             for strat in strategies:
                 strat.on_splice(event)

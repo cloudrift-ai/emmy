@@ -72,9 +72,8 @@ file imports what it uses by name; no child module takes its parent's imports.
   field's default is none. A test pins the digest of the declaration list, the names and field orders every stored text
   spells.
 - **Fields** (`field.rs`): one trait, `Field`, every field type implements: how it is visited and rewritten by role,
-  spelled on a declared statement type's header and read back by its `FieldType`. A number where a name is expected
-  (`NumOr<T>`, a carry's literal seed) is plain data. A record (`SelectBranch`, `FragmentArg`) is declared in the same
-  list with a layer of its own, a struct whose own fields play roles and a `Field` of the statement type that holds
+  spelled on a declared statement type's header and read back by its `FieldType`. A record (`SelectBranch`,
+  `FragmentArg`) is declared in the same list with a layer of its own, a struct whose own fields play roles and a `Field` of the statement type that holds
   it. Every closed set of spellings the crate branches on is an enum declared with `closed_set!` (one text per
   variant, `Display` and `FromStr` over them, a test pinning every text, since each is a stored spelling or identity
   material): the dtypes (`DType`, `dtype.rs`, with the promotion rule; the extension exports the set as `DTYPES` and a
@@ -159,6 +158,10 @@ two sides enter the digest in content order (an operand's whole value, its numbe
 once to learn the order on state rolled back, once in it, so a parameter or buffer first met inside the node takes the
 index the content gives it. Two loads of one buffer that tie on rank order the normal form by their names, and the
 identity stays the same whatever the buffers are called.
+Under the numbering with integers apart the order reads an integer taken apart as one mark first, whatever it is,
+so the copies of one step lay their sides alike; the integer added to a choice between coordinates (`c ? i : 0`)
+is taken apart as an affine form's is. The proof tells a place by its expression node, so it first gives every place
+a node of its own (`Statement::copy_expressions`, which keeps an equal expression as another object).
 
 ## Kernel IR bodies
 
@@ -213,28 +216,32 @@ of two over a dividend the ranges prove non-negative as a shift and a mask, the 
 
 ## Memos
 
-What a process remembers across bodies is three `memo::Memo`s, the normal forms and the optimized forms
-(`normal_forms`, `optimized_forms` in the normalization driver) and the identities (`identities` in `identity.rs`),
-each bounded by the weight its entries hold between them: an entry weighs the statements of the bodies it holds,
-`BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of statements and a bound by entry count let a
-process that lowers many goldens hold gigabytes of normal forms. The caches are `quick_cache`'s: evicting by its one
-policy (S3-FIFO), sharded so no lock is held across a computation, and one asker computes a missing value while a
-second asker of the same key waits for it (no normalization step recurses into `normalize_body`). A memo's key is the
-body's exact form, `body::MemoKey`: equal when the statements are and so is everything body equality leaves out, every
-axis's hint and window, every expression's literals and every number a field holds by their bits (a signed zero keys
-apart from zero, every NaN alike, as the digest keys them), with a hash computed once and kept with the body by one
-walk of the subtree; no key is a printed text. A body also keeps the one normal form it was given (`normal_form`,
-`remember_normal_form`, `is_normal`, `mark_normal` in `body.rs`), so a body normalized twice costs one lookup and a
-protocol rewrite that keeps a normal form says so through that API. A normal form also enters `normal_forms` under its
-own form, since it is its own normal form: a body built again equal to one, which passes do often, reads it back
-instead of taking a round to learn it is final. It keeps, the same way, whether every scope of it is in dependency
-order (`is_sorted`, `mark_sorted`): the dependency sort's result and the canonical order's are, so the sort leaves
-such a body alone without working out its constraints. The extension's wrapper tables (a body's statement wrappers, a
-subroutine's, a term's and a recipe's one Python object) are not bounded, since a live object keeps its one wrapper.
-A purge of their dead entries walks the whole table, so the next one waits for as many inserts as the last left
-entries alive, never fewer than 1,024: an insert costs a constant share of the walks. (A purge due whenever the size
-was a multiple of 1,024 walked the table on every insert that reused a dead object's address, which a body made and
-dropped in a loop does every time: building one body took milliseconds once a few hundred thousand were alive.)
+What a process remembers across bodies is four `memo::Memo`s, the normal forms and the optimized forms
+(`normal_forms`, `optimized_forms` in the normalization driver) and the identities and the keys apart (`identities`,
+`apart_identities` in `identity.rs`), each bounded by the weight its entries hold between them: an entry weighs the
+statements of the bodies it holds, `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of
+statements and a bound by entry count let a process that lowers many goldens hold gigabytes of normal forms. The
+caches are `quick_cache`'s: evicting by its one policy (S3-FIFO), sharded so no lock is held across a computation, and
+one asker computes a missing value while a second asker of the same key waits for it (no normalization step recurses
+into `normalize_body`). A memo's key is the body's exact form, `body::MemoKey`: equal when the statements are and so
+is everything body equality leaves out, every axis's hint and window, every expression's literals and every number a
+field holds by their bits (a signed zero keys apart from zero, every NaN alike, as the digest keys them), with a hash
+computed once and kept with the body by one walk of the subtree; no key is a printed text. A body also keeps the one
+normal form it was given (`normal_form`, `remember_normal_form`, `is_normal`, `mark_normal` in `body.rs`), so a body
+normalized twice costs one lookup and a protocol rewrite that keeps a normal form says so through that API. A normal
+form also enters `normal_forms` under its own form, since it is its own normal form: a body built again equal to one,
+which passes do often, reads it back instead of taking a round to learn it is final. It keeps, the same way, whether
+every scope of it is in dependency order (`is_sorted`, `mark_sorted`): the dependency sort's result and the canonical
+order's are, so the sort leaves such a body alone without working out its constraints. The extension's wrapper tables
+(a body's statement wrappers, a subroutine's, a term's and a recipe's one Python object) are not bounded, since a live
+object keeps its one wrapper. A purge of their dead entries walks the whole table, so the next one waits for as many
+inserts as the last left entries alive, never fewer than 1,024: an insert costs a constant share of the walks. (A
+purge due whenever the size was a multiple of 1,024 walked the table on every insert that reused a dead object's
+address, which a body made and dropped in a loop does every time: building one body took milliseconds once a few
+hundred thousand were alive.) `memo::clear_all` empties the four memos, and the extension's `clear_memos` does that
+and purges the wrapper tables of what only the memos kept alive. Nothing but time is lost, and only where a body comes
+back: the test suite calls it after every test, since a memo filled to its bound keeps its bodies and their statement
+wrappers in the worker to the end of the session.
 
 The canonical order decides what the digest leaves open, and the lift of a body into terms reads that order: sibling
 regions are addressed by position in every recorded cut decision, and a product's operand order is its orientation

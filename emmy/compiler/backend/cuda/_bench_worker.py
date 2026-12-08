@@ -131,7 +131,12 @@ async def _run_job(req: dict) -> dict:
                 # One pre-bench execution on the caller's inputs — the pinned-row
                 # wrong-answer gate's measurement side (outputs cross back as ndarrays;
                 # ``CudaBackend.run`` resolves symbolic output shapes from the inputs).
+                # The inputs are the greedy lowering's: a weight this row reads in the
+                # other layout is bound from them, never left unbound.
                 from emmy.compiler.backend.cuda.backend import CudaBackend
+                from emmy.compiler.pipeline.passes.tile._layout import layout_inputs
+
+                run_inputs = layout_inputs(req["graph"], run_inputs)
 
                 run_result, _ = CudaBackend(bench_compile_timeout_s=60.0, bench_run_timeout_s=60.0).run(req["graph"], input_data=run_inputs)
                 run_outputs = run_result.outputs

@@ -1,20 +1,16 @@
-"""Kernel-IR lowering passes: schedule materialization + post-materialize codegen.
+"""Kernel-IR lowering passes: post-materialize codegen.
 
-``010_materialize`` binds a scheduled :class:`~emmy.compiler.ir.tile.TileOp`
-to hardware by mapping its ``schedule.grid`` axes onto the thread grid — wrapping
-the per-cell body in a :class:`Tile`. The step is algebra-generic — a kernel's
-fold rides inside the per-cell body and materializes through its carrier — so
-further kernel kinds reuse it once their schedules are enumerated.
+``lowering/materialize`` binds a scheduled :class:`~emmy.compiler.ir.tile.TileOp` to hardware first
+(``010_materialize``), stamps dtypes (``030_stamp_types``) and moves a carried state to shared memory
+(``035_shared_carry``): the rules that can splice. No rule here splices, so each visits a kernel once, in order.
 
-The remaining rules are ``KernelOp`` → ``KernelOp`` codegen-quality passes that
+The rules are ``KernelOp`` → ``KernelOp`` codegen-quality passes that
 walk the materialized body of statements, which is optimized (every ``KernelOp`` takes the optimizing
 steps of the normal form at construction and keeps its order and names); they are independent of the tile IR
 (they only read/rewrite the kernel-IR ``Load`` / ``Assign`` / ``Write`` / ``Sync``
 vocabulary), so they were restored from the demolished pipeline ahead of the
 tile-tier rebuild:
 
-- ``030_stamp_types`` — stamp Load/Assign/Write dtypes (so the next two read
-  them off the IR; overflow-prone fp16 squares promote to f32).
 - ``045_merge_select_loads`` — compute a coordinate select's two isomorphic branches once, each
   load reading at the selected index (RoPE's rotate-half partner).
 - ``047_reuse_lane_loads`` — unroll short lane-strided loops, so a cooperative row stays in
@@ -36,3 +32,6 @@ The tile-tier kernel passes (mma fragment lowering, register-tile split, smem
 staging, fp16 K-window packing) stay demolished — they consume tile structures
 the current materializer doesn't produce and belong to the tile rebuild.
 """
+
+#: No rule here splices, so the pass's scan runs once (:attr:`~emmy.compiler.pipeline.pipeline.Pass.splices`).
+SPLICES = False

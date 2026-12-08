@@ -53,7 +53,6 @@ impl Scope<'_> {
                 }
                 Statement::Assign(_)
                 | Statement::Accum(_)
-                | Statement::Carry(_)
                 | Statement::Init(_)
                 | Statement::Let(_) => {
                     if let (Some(name), Some(dtype)) = (stmt.name(), stmt.dtype()) {
@@ -98,7 +97,6 @@ impl Scope<'_> {
             }
             Statement::Assign(assign) => self.value(&assign.value, declared(assign.dtype)?)?,
             Statement::Accum(accum) => self.operand(&accum.value, declared(accum.dtype)?)?,
-            Statement::Carry(carry) => self.name(&carry.value, declared(carry.dtype)?)?,
             Statement::Let(binding) => {
                 // An index with no dtype is an integer whose width the flat-index step decides.
                 if binding.dtype.is_none() && binding.value.as_literal().is_some() {

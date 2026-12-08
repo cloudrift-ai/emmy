@@ -70,7 +70,7 @@ def test_ilp_merge_keeps_the_streaming_accumulator_dtype(op, dtype, masked):
     loop = parse_body("\n".join(["for k in 0..2:", *(f"    {line}" for line in step)]))
     body = Body((*loop, *combine_tail(fold, reg=2, coop=1, lane=None)))
     kernel = KernelOp(body=body, inputs={"x": Tensor("x", (4,), F16)})
-    stamped = import_module("emmy.compiler.pipeline.passes.lowering.kernel.030_stamp_types").rewrite(
+    stamped = import_module("emmy.compiler.pipeline.passes.lowering.materialize.030_stamp_types").rewrite(
         Node(id="out", op=kernel, inputs=["x"], outputs=())
     )
     accumulators = [stmt for stmt in stamped.body.iter() if isinstance(stmt, Accum)]
@@ -90,9 +90,30 @@ def test_an_integer_state_combines_across_threads_at_its_own_dtype():
     loop = parse_body("for k in 0..256:\n    a = load x[k]\n    acc <- maximum(acc, a)")
     body = Body((*loop, *combine_tail(fold, reg=1, coop=256, lane=Axis("t", 256))))
     kernel = KernelOp(body=body, inputs={"x": Tensor("x", (256,), I64)})
-    stamped = import_module("emmy.compiler.pipeline.passes.lowering.kernel.030_stamp_types").rewrite(
+    stamped = import_module("emmy.compiler.pipeline.passes.lowering.materialize.030_stamp_types").rewrite(
         Node(id="out", op=kernel, inputs=["x"], outputs=())
     )
     combines = [stmt for stmt in stamped.body.iter() if isinstance(stmt, (WarpShuffle, TreeHalve, Smem))]
     assert {type(stmt) for stmt in combines} == {WarpShuffle, TreeHalve, Smem}
     assert {stmt.dtype for stmt in combines} == {I64}
+
+
+def test_a_masked_copy_of_a_welford_fold_leaves_every_state_where_it_was() -> None:
+    """Softmax absorbs a score clamped to its pivot's identity; no element is absent from a variance, which counts
+    it. A Welford copy past the walk's end folds the identity of each state's own accumulation instead."""
+    from emmy.compiler.ir.stmt import Init, Loop
+    from tests.compiler.passes.test_twisted_rewrite import _mean_of_sum, _rewrite, _sum_sq_dev, _sum_x, _twisted_folds
+
+    root, axes = _rewrite(_sum_x(), _mean_of_sum(), _sum_sq_dev())
+    (fold,) = _twisted_folds(root)
+    sched = SimpleNamespace(
+        get=lambda *_: None, tile=SimpleNamespace(axes=axes), axis_of=lambda name: next(a for a in axes if a.name == name)
+    )
+    ctx = Ctx(grid=(axes[0],), inputs={}, output="o", sched=sched)
+
+    # 128 threads, two chains each, over 128 elements: the second chain of every thread is past the end.
+    _state, body, _close, _lane = _tile_reduce_axis(fold, ((fold, Reduce.of(coop=128, reg=2)),), ctx, tail=(), out_val="acc1")
+
+    (loop,) = [stmt for stmt in body if isinstance(stmt, Loop)]
+    clamps = {stmt.name: stmt.identity for stmt in loop.body if isinstance(stmt, Init)}
+    assert clamps == {f"{state}__r1__id": 0.0 for state in fold.as_reduction().states}

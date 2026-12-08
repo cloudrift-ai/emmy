@@ -44,6 +44,12 @@ pub fn launch_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> Option<SimplifyCtx> {
     })
 }
 
+/// Whether a name is an integer coordinate under `ctx`: an axis in scope, which is what it holds a range of. A
+/// condition's integer polyhedron is read over these.
+pub(crate) fn coordinates(ctx: &SimplifyCtx) -> impl Fn(Name) -> bool + '_ {
+    |name| ctx.ranges.contains_key(&name)
+}
+
 /// `ctx` inside `stmt`'s child bodies: under the ranges of the axes it binds for them. A loop that walks a range
 /// binds its axis to that range, with the comparisons it states.
 pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
@@ -124,13 +130,9 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
 
 /// The normal form, computed afresh.
 pub fn normalize_uncached(body: &Body) -> Result<Body> {
-    // The normal form holds every operation: a call is storage sharing inside fusion, which expands it.
-    if !body.of_types(&[StatementType::Call]).is_empty() {
-        return Err(Error::Value(
-            "a body that holds a subroutine call has no normal form; fusion expands its calls"
-                .into(),
-        ));
-    }
+    // A call is one value of the body, and what it calls is canonical before the body is ordered: the order and the
+    // digests read a subroutine by its name, which is its content.
+    let body = &canonical_calls(body)?;
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
     let mut stmts = rename_ssa_sequential(&topological_sort(body)?);
@@ -179,10 +181,17 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         } else {
             stmts.clone()
         };
-        let simplified = canonicalize_expressions(
-            &drop_unread_values(&simplify_body(&inline_literals(&merged))?),
-            &[],
-        )?;
+        let mut simplified = simplify_body(&inline_literals(&merged))?;
+        if canonical_loops {
+            // What a Loop IR body says of its selects, each once: a value under the tests it is read under, and a
+            // select of a select as one. Each reads a test off its integer polyhedron, so none waits on its spelling.
+            let told = flatten_selects(&simplify_under_demand(&simplified)?)?;
+            if told != simplified {
+                simplified = simplify_body(&told)?;
+            }
+        }
+        let simplified =
+            canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
         if placed.as_ref() == Some(&simplified) {
             return Ok(simplified);
         }
@@ -243,22 +252,30 @@ pub mod axes;
 pub mod canonical;
 pub mod congruent;
 pub mod definitions;
+pub mod demand;
 pub mod fold;
 pub mod place;
 pub mod ranges;
+pub mod seeds;
+pub mod selects;
 pub mod siblings;
 pub mod simplify;
+pub mod subroutines;
 pub mod ties;
 
 pub use axes::*;
 pub use canonical::*;
 pub use congruent::*;
 pub use definitions::*;
+pub use demand::*;
 pub use fold::*;
 pub use place::*;
 pub use ranges::*;
+pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;
+pub(crate) use subroutines::canonical_calls;
+pub use subroutines::canonical_subroutine;
 
 #[cfg(test)]
 mod tests {
@@ -269,24 +286,267 @@ mod tests {
     use crate::text::{body_text, parse_body};
 
     #[test]
-    fn a_body_that_holds_a_call_has_no_normal_form() {
-        let given = parse_body(
-            "sub project(row in 0..3, col in 0..8) -> sum:
+    fn a_normal_form_holds_its_calls_and_names_each_subroutine_by_content() {
+        let text = |name: &str, row: &str| {
+            format!(
+                "sub {name}({row} in 0..3, col in 0..8) -> sum:
   for k in 0..16:
-    xv = load x[row, k]
+    xv = load x[{row}, k]
     wv = load weight[col, k]
     product = multiply(xv, wv)
     sum <- add(sum, product) over k
 for k in 0..3:
   for c in 0..8:
-    left = call project[x, weight](k, c)
-    right = call project[x, weight](k, (c + 4) % 8)
+    left = call {name}[x, weight](k, c)
+    right = call {name}[x, weight](k, (c + 4) % 8)
     value = add(left, right)
-    out[k, c] = value",
+    out[k, c] = value"
+            )
+        };
+        let normal = normalize_body(&parse_body(&text("project", "row")).unwrap()).unwrap();
+        let spelled = body_text(&normal).unwrap();
+        assert!(spelled.starts_with("sub s_"), "{spelled}");
+        assert!(spelled.contains("(p0 in 0..3, p1 in 0..8)"), "{spelled}");
+        // The spelling of the subroutine and of its parameters decides nothing, and the form reads back as itself.
+        let other = normalize_body(&parse_body(&text("dot", "r")).unwrap()).unwrap();
+        assert_eq!(spelled, body_text(&other).unwrap());
+        let again = normalize_body(&parse_body(&spelled).unwrap()).unwrap();
+        assert_eq!(spelled, body_text(&again).unwrap());
+        // One object per content: the calls of two bodies agree by object.
+        assert_eq!(normal, other);
+        assert_eq!(normal, again);
+    }
+
+    /// A delta-rule-like recurrence: each step reads the whole state a step back, from a seed buffer before the first.
+    fn recurrence(name: &str, seed: &str, op: &str) -> String {
+        format!(
+            "sub {seed}(q in 0..8, r in 0..8) -> c:
+  c = load start[q, r]
+sub {name}(t in 0..4, i in 0..8, j in 0..8) -> v seed {seed}[start]:
+  for k in 0..8:
+    x = recur(t - 1, i, k)
+    w = load W[t, k, j]
+    y = x * w
+    acc <- {op}(acc, y) over k
+  u = load U[t, i, j]
+  v = acc + u
+for a0 in 0..4:
+  for a1 in 0..8:
+    for a2 in 0..8:
+      v0 = call {name}[W, U, start](a0, a1, a2)
+      out[a1, a2] = v0"
+        )
+    }
+
+    #[test]
+    fn a_recurrence_is_named_by_its_content_and_its_seed() {
+        let spelled = |name: &str, seed: &str, op: &str| {
+            body_text(&normalize_body(&parse_body(&recurrence(name, seed, op)).unwrap()).unwrap())
+                .unwrap()
+        };
+        let normal = spelled("walk", "zero", "add");
+        assert!(normal.contains("-> v2 seed s_"), "{normal}");
+        assert!(normal.contains("= recur(p0 - 1, p1, a"), "{normal}");
+        // The spellings of the recurrence and its seed decide nothing, and the form reads back as itself.
+        assert_eq!(normal, spelled("other", "first", "add"));
+        let again = body_text(&normalize_body(&parse_body(&normal).unwrap()).unwrap()).unwrap();
+        assert_eq!(normal, again);
+        // Another step is another recurrence.
+        let name = |text: &str| {
+            text.lines()
+                .find(|line| line.contains(" seed "))
+                .unwrap()
+                .to_string()
+        };
+        assert_ne!(name(&normal), name(&spelled("walk", "zero", "max")));
+        // Another seed is another recurrence.
+        let seeded = recurrence("walk", "zero", "add")
+            .replace("c = load start[q, r]", "c = 0.5")
+            .replace("seed zero[start]", "seed zero[]");
+        let seeded = body_text(
+            &normalize_body(&parse_body(&seeded.replace("[W, U, start]", "[W, U]")).unwrap())
+                .unwrap(),
         )
         .unwrap();
-        let error = normalize_body(&given).unwrap_err().to_string();
-        assert!(error.contains("no normal form"), "{error}");
+        assert_ne!(name(&normal), name(&seeded));
+    }
+
+    /// Two recurrences of one step over `[W, U]`, one seeded from `W` and one from `U`: the seed's buffers are part
+    /// of the name, so they stay two, each with its own seed.
+    #[test]
+    fn a_recurrence_seeded_from_another_buffer_is_another_recurrence() {
+        let text = "sub sw(q in 0..8) -> c:
+  c = load W[0, q, 0]
+sub su(q in 0..8) -> c:
+  c = load U[0, q, 0]
+sub walk_w(t in 0..4, i in 0..8) -> v seed sw[W]:
+  x = recur(t - 1, i)
+  w = load W[t, i, 0]
+  u = load U[t, i, 0]
+  y = x * w
+  v = y + u
+sub walk_u(t in 0..4, i in 0..8) -> v seed su[U]:
+  x = recur(t - 1, i)
+  w = load W[t, i, 0]
+  u = load U[t, i, 0]
+  y = x * w
+  v = y + u
+for a0 in 0..4:
+  for a1 in 0..8:
+    p = call walk_w[W, U](a0, a1)
+    q = call walk_u[W, U](a0, a1)
+    d = p - q
+    out[a0, a1] = d";
+        let normal = normalize_body(&parse_body(text).unwrap()).unwrap();
+        let mut seeds = Vec::new();
+        normal.walk(&mut |here| {
+            if let Statement::Call(call) = &**here.stmt() {
+                seeds.push(call.target.seed.as_ref().unwrap().buffers.to_vec());
+            }
+        });
+        seeds.sort();
+        assert_eq!(
+            seeds,
+            [vec![Name::from("U")], vec![Name::from("W")]],
+            "{}",
+            body_text(&normal).unwrap()
+        );
+        let spelled = body_text(&normal).unwrap();
+        assert_eq!(
+            spelled,
+            body_text(&normalize_body(&parse_body(&spelled).unwrap()).unwrap()).unwrap()
+        );
+    }
+
+    /// Two recurrences that differ only in their names, called at the same arguments, are one recurrence and one
+    /// call: a recurrence is named by its content.
+    #[test]
+    fn twin_recurrences_are_one_call() {
+        let text = "sub sw(q in 0..8) -> c:
+  c = load W[0, q, 0]
+sub first(t in 0..4, i in 0..8) -> v seed sw[W]:
+  x = recur(t - 1, i)
+  w = load W[t, i, 0]
+  v = x * w
+sub second(s in 0..4, r in 0..8) -> h seed sw[W]:
+  g = recur(s - 1, r)
+  f = load W[s, r, 0]
+  h = g * f
+for a0 in 0..4:
+  for a1 in 0..8:
+    p = call first[W](a0, a1)
+    q = call second[W](a0, a1)
+    d = p + q
+    out[a0, a1] = d";
+        let normal = body_text(&normalize_body(&parse_body(text).unwrap()).unwrap()).unwrap();
+        assert_eq!(normal.matches(" = call ").count(), 1, "{normal}");
+        assert_eq!(
+            normal.matches("\nsub ").count() + usize::from(normal.starts_with("sub ")),
+            2,
+            "{normal}"
+        );
+    }
+
+    /// A recurrence stays in a stored kernel: the identity of a body calling it does not move with the names of the
+    /// buffers it reads, even where the order its body's statements sort into would.
+    #[test]
+    fn a_recurrence_keeps_its_identity_under_any_spelling_of_its_buffers() {
+        let text = "sub z(q in 0..4, r in 0..4) -> c:
+  let f32 c = 0.0
+sub walk(t in 0..2, i in 0..4, j in 0..4) -> v seed z[]:
+  for k in 0..2:
+    x = load A[0, 2 * t + k, i]
+    y = load B[0, 2 * t + k, j]
+    m = x * y
+    acc <- add(acc, m) over k
+  old = recur(t - 1, i, j)
+  v = acc + old
+for a0 in 0..2:
+  for a1 in 0..4:
+    for a2 in 0..4:
+      v0 = call walk[A, B](a0, a1, a2)
+      out[a0, a1, a2] = v0";
+        let key = |a: &str, b: &str| {
+            let spelled = text
+                .replace("A[", &format!("{a}["))
+                .replace("B[", &format!("{b}["))
+                .replace("[A, B]", &format!("[{a}, {b}]"));
+            crate::identity::canonicalize_identity(&parse_body(&spelled).unwrap(), false, None)
+                .unwrap()
+                .key
+        };
+        assert_eq!(key("k", "v"), key("v", "k"));
+    }
+
+    #[test]
+    fn a_recurrence_reads_its_seed_where_no_earlier_step_defined_the_cell() {
+        // Row `t + 2` is defined at step `t` from the rows above it: a read of that row a step back is the seed.
+        let text = "sub z(q in 0..8, r in 0..8) -> c:
+  c = load start[q, r]
+sub walk(t in 0..5, i in 0..8, j in 0..8) -> v seed z[start]:
+  for k in 0..t + 2 of 8:
+    c = recur(t - 1, t + 2, k)
+    x = recur(t - 1, k, j)
+    p = c * x
+    acc <- add(acc, p) over k
+  own = recur(t - 1, t + 2, j)
+  new = acc + own
+  old = recur(t - 1, i, j)
+  v = select:
+    new when t + 2 == i && j < t + 2
+    old when true
+for a0 in 0..5:
+  for a1 in 0..8:
+    for a2 in 0..8:
+      v0 = call walk[start](a0, a1, a2)
+      out[a1, a2] = v0";
+        let seen = body_text(&normalize_body(&parse_body(text).unwrap()).unwrap()).unwrap();
+        let seed = seen
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .split('(')
+            .next()
+            .unwrap();
+        assert_eq!(
+            seen.matches(&format!("call {seed}[start](p0 + 2, "))
+                .count(),
+            2,
+            "{seen}"
+        );
+        // The rows above may have been defined, and the cell a step keeps is any cell: both stay reads a step back.
+        assert_eq!(seen.matches("recur(p0 - 1, ").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn stores_of_different_rank_order_the_free_loops_they_agree_on() {
+        // Both stores carry `i` ahead of `j`, at different depths from the right: the loop over `i` is outermost
+        // however the body was spelled, and whatever it computes.
+        let spelled = |outer: &str, inner: &str, extents: (i64, i64)| {
+            format!(
+                "for {outer} in 0..{}:
+  for {inner} in 0..{}:
+    x = load a[i, j]
+    y = exp(x)
+    row[i, j] = y
+    for k in 0..3:
+      z = load b[i, j, k]
+      cube[i, j, k] = z",
+                extents.0, extents.1
+            )
+        };
+        let rows_first = normalize_body(&parse_body(&spelled("i", "j", (4, 32))).unwrap()).unwrap();
+        let columns_first =
+            normalize_body(&parse_body(&spelled("j", "i", (32, 4))).unwrap()).unwrap();
+        let text = body_text(&rows_first).unwrap();
+        assert!(
+            text.starts_with("for a0 in 0..4:\n  for a1 in 0..32:"),
+            "{text}"
+        );
+        assert_eq!(text, body_text(&columns_first).unwrap());
     }
 
     #[test]
@@ -439,36 +699,6 @@ for k in 0..3:
         out[i] = v
             ",
         )
-    }
-
-    #[test]
-    fn a_carry_sorts_after_every_pure_leaf() {
-        // A load of the state reads the step before and a `Carry` writes the step's state; neither orders the other
-        // by data flow, so where the carry's value is a load the order alone decides. The state's store ahead of its
-        // load is what the lift refuses; the carry sorts after every pure leaf.
-        let normal = crate::text::body_text(
-            &normalize_uncached(&testing::body(
-                "
-        for a0 in 0..8:
-          for a1 in 0..4:
-            in0 = load U[a0, a1]
-            acc0[a0, a1] <- in0 seed 0
-            v2 = load acc0[a0 - 1, a1]
-            out[a0, a1] = v2
-                ",
-            ))
-            .unwrap(),
-        )
-        .unwrap();
-        let lines: Vec<&str> = normal.lines().map(str::trim).collect();
-        assert!(
-            lines.last().unwrap().starts_with("acc0[a0, a1] <-"),
-            "{normal}"
-        );
-        assert!(
-            lines.iter().position(|l| l.starts_with("out[")).unwrap() < lines.len() - 1,
-            "{normal}"
-        );
     }
 
     #[test]

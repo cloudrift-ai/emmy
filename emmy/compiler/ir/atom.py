@@ -31,6 +31,7 @@ featurizer through the knob layer, not this module).
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass
 
 from emmy.compiler.dtype import BF16, F8E4M3, F8E5M2, F16, F32, DataType, F4E2M1x2
@@ -39,6 +40,13 @@ from emmy.emmy_ir import fragment_table
 # Canonical dtype token → the PTX instruction's dtype field, where they differ. The mma wrapper
 # names (``emmy_mma_m16n8k32_e4m3_f32``) and the atom-name convention both spell the PTX token.
 _PTX_DTYPE: dict[str, str] = {"f8e4m3": "e4m3", "f8e5m2": "e5m2", "f4e2m1x2": "e2m1", "f32": "tf32"}
+
+
+@functools.cache
+def _fragment_registers(layout: str, role: str, dtype: str) -> int:
+    """The registers a lane holds of one fragment — the length of its row of the lane-to-element table, which
+    depends on nothing else, so it is asked of the table once."""
+    return len(fragment_table(layout, role, dtype).registers)
 
 
 @dataclass(frozen=True)
@@ -80,7 +88,7 @@ class AtomKind:
         through a shared-memory descriptor and holds none."""
         if self.is_wgmma and role == "b":
             return 0
-        return len(fragment_table(self.fragment_layout, role, self.operand_dtype(role).name).registers)
+        return _fragment_registers(self.fragment_layout, role, self.operand_dtype(role).name)
 
     @property
     def accumulator_registers_per_lane(self) -> int:

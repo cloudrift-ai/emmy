@@ -8,7 +8,7 @@ use crate::axis::{Axis, spell_axis, spell_ranged_axis, spell_window};
 use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::expr::Expression;
-use crate::field::{NumOr, spell_number};
+use crate::field::spell_number;
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
@@ -100,20 +100,6 @@ pub fn lines(stmt: &Statement, indent: &str, out: &mut Vec<String>) -> Result<()
                 over
             )
         }
-        Statement::Carry(s) => {
-            let seed = match &s.seed {
-                NumOr::Num(n) => spell_number(n.as_f64()),
-                NumOr::Value(name) => spell_stmt_name(name)?,
-            };
-            format!(
-                "{}{}{} <- {} seed {}",
-                typed(&s.dtype),
-                spell_stmt_name(&s.name)?,
-                index(&s.index)?,
-                spell_stmt_name(&s.value)?,
-                seed
-            )
-        }
         Statement::Write(s) => {
             let value = if s.values.len() > 1 {
                 format!("({})", names(&s.values)?)
@@ -180,6 +166,15 @@ pub fn lines(stmt: &Statement, indent: &str, out: &mut Vec<String>) -> Result<()
                 body_lines(&s.else_body, &inner, out)?;
             }
             return Ok(());
+        }
+        Statement::Recur(s) => {
+            let args = s
+                .args
+                .iter()
+                .map(|a| a.try_text())
+                .collect::<Result<Vec<_>>>()?
+                .join(", ");
+            format!("{} = recur({})", spell_stmt_name(&s.name)?, args)
         }
         Statement::Call(s) => {
             let args = s
@@ -286,16 +281,25 @@ fn definition(sub: &Subroutine, out: &mut Vec<String>) -> Result<()> {
         .map(|axis| spell_axis(axis, None))
         .collect::<Result<Vec<_>>>()?
         .join(", ");
+    let seed = match &sub.seed {
+        Some(seed) => format!(
+            " seed {}[{}]",
+            spell_stmt_name(&seed.name)?,
+            names(&seed.buffers)?
+        ),
+        None => String::new(),
+    };
     out.push(format!(
-        "sub {}({}) -> {}:",
+        "sub {}({}) -> {}{}:",
         spell_stmt_name(&sub.name)?,
         axes,
-        spell_stmt_name(&sub.result)?
+        spell_stmt_name(&sub.result)?,
+        seed
     ));
     body_lines(&sub.body, INDENT, out)
 }
 
-fn definition_text(sub: &Subroutine) -> Result<Vec<String>> {
+pub(crate) fn definition_text(sub: &Subroutine) -> Result<Vec<String>> {
     let mut out = Vec::new();
     definition(sub, &mut out)?;
     Ok(out)
@@ -308,20 +312,28 @@ fn subroutines(body: &Body, found: &mut Vec<Arc<Subroutine>>) -> Result<()> {
         let Statement::Call(call) = &**here.stmt() else {
             continue;
         };
-        let target = &call.target.0;
-        subroutines(&target.body, found)?;
-        match found.iter().find(|sub| sub.name == target.name) {
-            None => found.push(target.clone()),
-            Some(first) if Arc::ptr_eq(first, target) => {}
-            Some(first) => {
-                if definition_text(&first.with_buffers(target.buffers.clone()))?
-                    != definition_text(target)?
-                {
-                    return Err(Error::Value(format!(
-                        "two subroutines are named {}: a body's text defines a name once",
-                        crate::expr::python_repr(&first.name)
-                    )));
-                }
+        defined(&call.target.0, found)?;
+    }
+    Ok(())
+}
+
+/// `target` among the subroutines `found`, after its seed and the subroutines its body calls.
+fn defined(target: &Arc<Subroutine>, found: &mut Vec<Arc<Subroutine>>) -> Result<()> {
+    if let Some(seed) = &target.seed {
+        defined(seed, found)?;
+    }
+    subroutines(&target.body, found)?;
+    match found.iter().find(|sub| sub.name == target.name) {
+        None => found.push(target.clone()),
+        Some(first) if Arc::ptr_eq(first, target) => {}
+        Some(first) => {
+            if definition_text(&first.with_buffers(target.buffers.clone()))?
+                != definition_text(target)?
+            {
+                return Err(Error::Value(format!(
+                    "two subroutines are named {}: a body's text defines a name once",
+                    crate::expr::python_repr(&first.name)
+                )));
             }
         }
     }

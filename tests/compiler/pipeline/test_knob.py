@@ -506,11 +506,6 @@ def test_is_off_value(monkeypatch):
     assert not is_off_value("NOSUCH", "")
 
 
-def test_integer_off_values_use_the_registered_parser():
-    assert is_off_value("LOOPIFY", "0x0")
-    assert not is_off_value("LOOPIFY", "0x4")
-
-
 def test_exact_site_featurizes_consistently():
     row = {
         "TILE@map.1/inner": "mma_m16n8k16_f16_f32/f2x2/k2",
@@ -759,7 +754,8 @@ def test_a_kernel_pin_names_one_kernel_by_its_name(monkeypatch):
     assert knob_mod.kernel_pin("REDUCE", "k_0123456789ac") is None
     assert knob_mod.kernel_pin("REDUCE", "k_0123456789") is None
     assert (
-        knob_mod.kernel_scoped("REDUCE@k_0123456789ab") and knob_mod.pinned_kernel("PLACE@k_0123456789ab/map.1/inner") == "k_0123456789ab"
+        knob_mod.kernel_scoped("REDUCE@k_0123456789ab")
+        and knob_mod.pinned_kernel("PLACE@k_0123456789ab/s_ba9876543210") == "k_0123456789ab"
     )
     assert knob_mod.family_pins("REDUCE") == (("REDUCE", "coop"),)
     assert pin_row("k_0123456789ab", split_consumed=True) == {"REDUCE": "coop-t"}
@@ -783,6 +779,6 @@ def test_a_kernel_scoped_place_pin_is_not_realized_by_a_sibling_seam():
     """Placement receipts name seams, so ``PLACE@k_<hash>`` is never read as a bare PLACE pin."""
     from emmy.compiler.pipeline.search.pins import unreproducible_pin_flag
 
-    receipts = [{"PLACE@map.1/inner": "cut"}]
-    assert unreproducible_pin_flag({"PLACE@map.1/inner": "cut"}, [{}], placement_knobs=receipts) is None
+    receipts = [{"PLACE@s_0123456789ab": "cut"}]
+    assert unreproducible_pin_flag({"PLACE@s_0123456789ab": "cut"}, [{}], placement_knobs=receipts) is None
     assert unreproducible_pin_flag({"PLACE@k_0000000000ab": "cut"}, [{}], placement_knobs=receipts) is not None

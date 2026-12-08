@@ -306,7 +306,8 @@ the step that follows a change to the golden. It logs the groups still under the
 fills, and `--json PATH` writes them with the kernel, regime and sizes a tune runs at: the list
 `.github/candidates-fill/recipe.yaml` tunes from. It warns of a candidate faster than its golden's row. A card nothing
 was measured on gets no file. `check`, `restamp` and `realize` are the
-`emmy golden` subcommands over the candidate files, every repository candidate file where no path is named.
+`emmy golden` subcommands over the candidate files, every repository candidate file where no path is named, the PTX
+baseline (`realize --ptx DIR`, `restamp --ptx-baseline DIR [--jobs N]`) included.
 
 `emmy golden realize PATH… [--drop] [--jobs N] [--json PATH] [--ptx DIR]` compiles every row that has a schedule under it — the
 row's kernel as the whole program, its regime and schedule pinned, the file the compile's golden evidence, at the file's
@@ -385,8 +386,8 @@ evidence for the greedy row. The selected realization's input regime is publishe
 pin, so its rows read as live measurements. A schedule or routing row deploys only where it is the fastest measured
 row for its kernel.
 Embedded Loop IR stores stable algebra rather than derived structural stamps. Registered
-Boolean values in an explicit `--ab` row remain input pins, so false values are not dropped with kernel pass markers
-and the JSON record identifies the inputs that were compiled. A scoped schedule-key OFF beside a non-OFF bare family
+Boolean values in an explicit `--ab` row remain input pins, so the JSON record identifies the inputs that were
+compiled. A scoped schedule-key OFF beside a non-OFF bare family
 pin also remains explicit as the exact-site exception to that bare pin. A failed row with
 no realized graph reports the precision lane requested by those parsed input pins, including explicit false
 overrides, rather than defaulting every failure to the standard lane. `run --golden PATH` replays it through the
@@ -1146,8 +1147,7 @@ way. `emmy eval prior --rank-only --json PATH` writes the same golden rank repor
 skipping that walk. `emmy eval prior DATASET --offline-file CURRENT --compare-to CANDIDATE --json PATH` scores both
 weights over the same golden pools and writes their summaries and a comparison decision to one report. It requires a
 5% lower median golden rank in at least one GPU/tier/pool-size group, no higher median in any group, and unchanged
-coverage. `--min-rank-improvement` changes the threshold. The nightly CI optimization workflow uses this mode before
-running the reproduction gate for a candidate it would commit.
+coverage. `--min-rank-improvement` changes the threshold.
 
 ## Experiments
 

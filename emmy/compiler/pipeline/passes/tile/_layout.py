@@ -7,6 +7,9 @@ from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import replace
 
+import numpy as np
+
+from emmy.compiler.dim import as_static
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.frontend.ir import TransposeOp
@@ -65,6 +68,19 @@ def settled_layouts(layouts: Mapping[str, str]):
         _SETTLED.reset(token)
 
 
+def layout_inputs(graph: Graph, inputs: Mapping[str, object]) -> dict:
+    """``inputs``, bound for another lowering of the same program, with each weight ``graph`` reads in the layout
+    ``inputs`` does not hold bound from the one it does: ``name + SOURCE_SUFFIX`` is ``name`` transposed. A pinned row
+    replays the greedy run's inputs, and its layout decision need not be the greedy's."""
+    out = dict(inputs)
+    for name, _op in graph.loadable_constants():
+        twin = name.removesuffix(SOURCE_SUFFIX) if name.endswith(SOURCE_SUFFIX) else f"{name}{SOURCE_SUFFIX}"
+        if name not in out and twin in out:
+            shape = tuple(as_static(dim) for dim in graph.buffer(name).shape)
+            out[name] = np.ascontiguousarray(np.asarray(out[twin]).reshape(shape[::-1]).T)
+    return out
+
+
 def _source_fragment(graph: Graph, root: Node, names: tuple[str, ...]) -> Graph:
     source = {name: f"{name}{SOURCE_SUFFIX}" for name in names}
     fragment = Graph()
@@ -85,7 +101,11 @@ def _source_fragment(graph: Graph, root: Node, names: tuple[str, ...]) -> Graph:
             fragment.add_node(InputOp(), [], existing, node_id=raw)
         else:
             fragment.add_node(op, [], Tensor(raw, shape, folded.output.dtype), node_id=raw)
-    piece = reformed(replace(tile, op=_edit(tile.op, source), source=None, layout_decided=(*tile.layout_decided, *names)), shapes)
+    piece = reformed(
+        replace(tile, op=_edit(tile.op, source), source=None, loop=None, layout_decided=(*tile.layout_decided, *names)), shapes
+    )
+    # The parent's Loop kernel reads the folded layout: the piece's is the one it was formed from, or none.
+    piece = replace(piece, loop=piece.source)
     inputs = [source.get(name, name) for name in root.inputs]
     return add_output_piece(fragment, root, piece, inputs, suffix=_LAYOUT)
 

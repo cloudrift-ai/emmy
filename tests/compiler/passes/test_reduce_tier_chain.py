@@ -194,13 +194,6 @@ def test_lane_varying_demand_does_not_guard_a_collective() -> None:
         assert any(isinstance(stmt, TreeHalve) for stmt in bound.body)
 
 
-def test_disabling_coordinate_guards_keeps_the_collective_unconditional(monkeypatch) -> None:
-    monkeypatch.setenv("EMMY_GUARD_REDUCTIONS", "0")
-    bound = _transposed_masked("m < 3")
-    assert any(isinstance(stmt, TreeHalve) for stmt in bound.body)
-    assert next(stmt for stmt in bound.body if _strided(stmt)).seed
-
-
 def _two_member_root() -> tuple[Fold, Fold, Fold]:
     """Two members: ``red_b`` folds ``y`` scaled by ``mid = acc · scale``, the cone over ``red_a``'s
     state and the shared provider — so the second member closes over the first."""

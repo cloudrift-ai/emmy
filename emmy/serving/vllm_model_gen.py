@@ -463,6 +463,7 @@ def _build_fork_attention(vllm_config, runner, n_layers, prefix):
                 )
             )
         _fork_fp16_projections(layers)
+        _fork_one_pass_norms(layers)
         return layers
 
     from vllm.models.deepseek_v4.nvidia.model import DeepseekV4Attention
@@ -560,6 +561,24 @@ def _fork_fp16_projections(layers):
             and not getattr(layer, "disable_tp_for_ba_proj", True)
         ):
             layer.sm70_qwen38_fp16_fused_input = True
+
+
+def _fork_one_pass_norms(layers):
+    """Run each hosted Gated DeltaNet layer's gated output norm as one kernel at every width. The fork's exact fusion
+    (``VLLM_SM70_RMSNORM_GATED_EXACT``) takes a decode step's rows; the fork compiles the wider steps, which run eager
+    here, about eight kernels, so they take the norm's own one-pass kernel, float32 inside as the eager form is."""
+    from vllm.model_executor.layers.layernorm import RMSNormGated, _sm70_gated_norm_shape_supported
+
+    for layer in layers:
+        norm = getattr(layer, "norm", None)
+        if not isinstance(norm, RMSNormGated):
+            continue
+
+        def forward(x, z=None, norm=norm, narrow=norm._forward_method):
+            supported = _sm70_gated_norm_shape_supported(x, z, norm.weight)
+            return (narrow if supported else norm.forward_cuda)(x, z)
+
+        norm._forward_method = forward
 
 
 def _build_fork_ple(vllm_config, runner, n_layers, prefix):
@@ -1121,8 +1140,8 @@ class EmmyGenModel(nn.Module, SupportsPP, SupportsMRoPE):
             mixer = self.fork_attn[layer]
             if isinstance(mixer, MambaBase):
                 # A Gated DeltaNet layer writes its output into the buffer it is handed, as the fork's layer calls it:
-                # on a decode step, the post twin's own input.
-                attn_out = self.runner.decode_input("post", layer, x)
+                # the post program's own input.
+                attn_out = self.runner.seam_input("post", layer, x)
                 attn_out = torch.empty_like(x) if attn_out is None else attn_out
                 mixer(hidden_states=x, output=attn_out)
             else:

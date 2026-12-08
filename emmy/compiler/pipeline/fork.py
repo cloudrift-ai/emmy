@@ -104,9 +104,6 @@ class DeferredFork(Fork):
     materialize: Callable[[], Op | Graph]
     knobs: dict = field(default_factory=dict)
     structural: bool = False
-    #: Other spellings of a key of ``knobs``, each mapped to the key it names — the occurrences of
-    #: one clustered value, whose cut is one decision under any of them.
-    aliases: dict = field(default_factory=dict)
     #: What ``Match.output`` becomes when this arm is spliced: each buffer of the kernel the arm's
     #: fragment replaces, mapped to the fragment output that takes it over. Set where the arm is
     #: enumerated and applied by the engine, so an arm built on a forked worker — whose builder's

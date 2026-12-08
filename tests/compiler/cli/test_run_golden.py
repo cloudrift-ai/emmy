@@ -409,7 +409,7 @@ def test_record_latency_of_a_named_piece_row_is_the_greedy_picks(monkeypatch):
         bench=BenchmarkResult(time_ms=2.5928),
         flags=[],
         sample=PinnedRow(
-            name="mm.k_feb4e08efa86", knobs={"WORK": "t64"}, pins={"FAST_MATH": False}, route={"PLACE@k_171ea40cee11/map.1/inner": "cut"}
+            name="mm.k_feb4e08efa86", knobs={"WORK": "t64"}, pins={"FAST_MATH": False}, route={"PLACE@k_171ea40cee11/s_0123456789ab": "cut"}
         ),
     )
     args = SimpleNamespace(golden="working.json", realization="mm.k_feb4e08efa86")
@@ -591,18 +591,18 @@ def test_an_env_pin_that_did_not_realize_is_flagged_like_an_ab_pin(monkeypatch):
 
     # A scheduled pin against the unscheduled per-cell tier: absent, not contradicted.
     monkeypatch.setenv("EMMY_TILE", "mma_m8n8k4_f16_f32/f4x4/k8")
-    flag = run_mod.env_pin_refusal([{"LOOPIFY": "0"}])
+    flag = run_mod.env_pin_refusal([{"UNROLL": 0}])
     assert flag is not None
     assert "TILE" in flag
     monkeypatch.delenv("EMMY_TILE")
 
     # Placement is consumed before CUDA emission, so its realized side comes from the
     # greedy resolution trace rather than a kernel knob stamp.
-    monkeypatch.setenv("EMMY_PLACE@MAP.1/INNER.2/MAP", "cut")
+    monkeypatch.setenv("EMMY_PLACE@S_0123456789AB", "cut")
     flag = run_mod.env_pin_refusal(realized, [{"PLACE": "fuse"}])
     assert flag is not None
-    assert "PLACE@map.1/inner.2/map=cut" in flag
-    assert run_mod.env_pin_refusal(realized, [{"PLACE@map.1/inner.2/map": "cut"}]) is None
+    assert "PLACE@s_0123456789ab=cut" in flag
+    assert run_mod.env_pin_refusal(realized, [{"PLACE@s_0123456789ab": "cut"}]) is None
 
 
 def test_a_greedy_pick_whose_env_pin_did_not_realize_is_never_recorded(monkeypatch):

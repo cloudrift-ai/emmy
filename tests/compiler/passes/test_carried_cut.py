@@ -1,4 +1,4 @@
-"""``tile/cut/030_cut`` on a kernel that carries a state: a cone that reads no state is a seam."""
+"""``tile/cut/030_cut`` on a kernel that carries a state: a subroutine that reads no state is a seam."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ import pytest
 import torch
 
 from emmy.commands.trace import graph_from_code
+from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._cut import _buffer_reads, cuttable_seams
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda
 
@@ -45,22 +46,24 @@ def _cuts(walk, seams) -> dict[str, str]:
     return {f"PLACE@{walk.op.name}" + (f"/{site}" if site else ""): "cut" for site in sites}
 
 
-def test_a_cone_that_reads_no_state_is_a_seam_of_the_kernel_that_carries_it() -> None:
+def test_a_subroutine_that_reads_no_state_is_a_seam_of_the_kernel_that_carries_it() -> None:
     """The two products of the chunk's own operands are the same at whichever step reads them, so each is a seam.
     The product with the state runs inside the step, after the step before it, and is none."""
     walk, seams = _walk(graph_from_code(_WALK)[0])
-    states = {spec.write.name for spec in walk.op.states}
-    assert len(seams) == 2 and not any(states & _buffer_reads(seam.node) for seam in seams)
-    assert all(walk.op.place.serial[0].name in seam.node.free_axes for seam in seams), "each reads its chunk by the step"
+    assert len(seams) == 2 and not any(
+        target.seed is not None for seam in seams for target in (seam.target, *definitions(seam.target.body))
+    )
+    steps = walk.op.place.serial[0].extent
+    assert all(steps in [axis.extent for axis in seam.target.axes] for seam in seams), "each reads its chunk by the step"
 
 
-def test_a_cut_computes_the_cone_ahead_of_the_loop_for_every_step() -> None:
-    """The kernel of a cone that reads no state carries nothing and has no serial axis: it computes every step's
+def test_a_cut_computes_the_subroutine_ahead_of_the_loop_for_every_step() -> None:
+    """The kernel of a subroutine that reads no state carries nothing and has no serial axis: it computes every step's
     cells ahead, the step a coordinate of its workspace. The kernel that keeps the state reads them back, and keeps
     the buffer the state starts from among its inputs."""
     graph = graph_from_code(_WALK)[0]
     walk, seams = _walk(graph)
-    (seed,) = (spec.write.seed for spec in walk.op.states)
+    (seed,) = (buffer for spec in walk.op.states for buffer in spec.seed.buffers)
     with pinned_knobs(_cuts(walk, seams)):
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
     (keeps,) = (node for node in _tiles(cut) if node.op.carries)
@@ -97,7 +100,7 @@ def test_the_cut_kernels_match_eager_on_the_gpu() -> None:
         _, fused = compile_with_kernels(graph)
     with pinned_knobs({**_cuts(walk, seams), "FAST_MATH": "off"}):
         compiled, kernels = compile_with_kernels(graph)
-    assert len(kernels) == len(fused) + 1, "the two cones are one kernel ahead of the walk"
+    assert len(kernels) == len(fused) + 1, "the two subroutines are one kernel ahead of the walk"
     result, _ = CudaBackend().run(compiled, input_data={name: tensor.numpy() for name, tensor in zip(_NAMES, example, strict=True)})
     with torch.no_grad():
         exact = module.double()(*(tensor.double() for tensor in example))

@@ -43,6 +43,10 @@ emmy candidates realize --drop             # drop the rows the compiler no longe
   a tune DB copied back from the golden's card, it also tops each group up from the rows that DB measured.
 - A restamp leaves a row whose kernel changed with its schedule and no time. The next build drops it: a candidate is
   a measurement. Its group is then short, and a tune refills it.
+- When the golden was restamped by the code (`refresh-golden`, the PTX baseline), restamp the candidate file the same
+  way: `emmy candidates realize --ptx <baseline-dir>` on the tree before the change, `emmy candidates restamp
+  --ptx-baseline <baseline-dir>` on the tree after it, both from the same working directory. A row then keeps its
+  time exactly when its code did not change.
 - When main rewrites a stored spelling by a text edit (a knob retired, a format changed), apply the same edit to the
   candidate files, then build. Read the PR that made the change for the exact rule; do not guess one. A rewrite that
   drops a knob where main respelled it files a measurement under the wrong schedule.

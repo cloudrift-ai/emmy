@@ -86,12 +86,11 @@ class Knob:
     # means the knob is always stamped by its pass and is never auto-filled.
     off: Any = _UNSET
     # An **unfeatured** knob: it must never enter the online-prior feature vector
-    # (``knob_features`` skips it). Two families qualify: a name that decides nothing about the compiled
-    # kernel (the retired ``LOOPIFY``, which stored rows still carry), and a *meta / umbrella* pin that
-    # gates which forks are OFFERED without being a kernel property itself (``FAST_MATH`` — the realized
-    # fork is already fully identified by the knobs it enables, e.g. the ``TILE`` codec's atom token).
-    # Either way the value cannot disambiguate kernels, and letting it perturb the features would split
-    # one perf class into spurious variants.
+    # (``knob_features`` skips it). A *meta / umbrella* pin qualifies: it gates which forks are OFFERED
+    # without being a kernel property itself (``FAST_MATH`` — the realized fork is already fully
+    # identified by the knobs it enables, e.g. the ``TILE`` codec's atom token). Its value cannot
+    # disambiguate kernels, and letting it perturb the features would split one perf class into
+    # spurious variants.
     unfeatured: bool = False
 
     def __post_init__(self) -> None:
@@ -420,7 +419,7 @@ def apply_knobs_env(raw: str | None = None) -> dict[str, str]:
 
 #: The scope prefix of a KERNEL pin, ``FAMILY@k_<hash>``: the family's pin for every kernel of that name — a
 #: kernel's name is its exact identity (:func:`~emmy.compiler.wire.kernel_name`) — where a bare pin reaches every
-#: kernel. A ``PLACE`` kernel pin may name a site of that kernel after a ``/`` (``PLACE@k_<hash>/<site>``).
+#: kernel. A ``PLACE`` kernel pin may name a seam of that kernel after a ``/`` (``PLACE@k_<hash>/<seam>``).
 KERNEL_SCOPE = "k_"
 
 
@@ -563,7 +562,8 @@ def knob_sort_key(name: str) -> tuple[int, str]:
 def tuning_knob_items(knobs: dict) -> list[tuple[str, str]]:
     """The filtered, canonically-ordered ``(name, str(value))`` tuning knobs —
     the tuning-knob view, as items so callers can
-    build aligned columns. Marker booleans are dropped; the rest is sorted by :func:`knob_sort_key`. The unified
+    build aligned columns. A boolean knob is a regime pin, not a tuning knob, and is dropped; the rest is sorted by
+    :func:`knob_sort_key`. The unified
     ``TILE`` output-fragment knob is one column for both the scalar and warp tiers
     (the value self-describes), so there are no tier-foreign OFF knobs to hide.
 
@@ -573,8 +573,6 @@ def tuning_knob_items(knobs: dict) -> list[tuple[str, str]]:
     for k, v in knobs.items():
         knob = get(k)
         if knob is not None and knob.type is KnobType.BOOL:
-            continue
-        if knob is None and isinstance(v, bool):
             continue
         rendered.append((k, str(v)))
     return sorted(rendered, key=lambda kv: knob_sort_key(kv[0]))

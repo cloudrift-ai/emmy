@@ -93,7 +93,7 @@ def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_o
     learn either, and a golden row recorded in shared storage lands on that row, not on the global one of its
     schedule; one that spells no storage was measured in global storage and lands there."""
     from emmy.compiler.pipeline.search.dataset import GoldenRow, KernelDef, regime_of
-    from tests.compiler.passes.test_shared_carry import _PINS
+    from tests.compiler.passes.test_shared_carry import _PINS, _SCAN
     from tests.compiler.passes.test_shared_carry import _graph as carried_state_graph
 
     graph = carried_state_graph()
@@ -102,9 +102,9 @@ def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_o
     schedule = {k: v for k, v in _PINS.items() if k in ("WORK", "REDUCE")}
     with pinned_knobs({"FAST_MATH": True}):
         file_side = enumerate_graph(graph, ctx, prefer=schedule)
-    arms = {str(row["STAGE"]) for row in file_side.rows if all(str(row.get(k)) == v for k, v in schedule.items())}
+    arms = {str(row[_SCAN]) for row in file_side.rows if all(str(row.get(k)) == v for k, v in schedule.items())}
     assert arms == {"", "d1/smem"}
-    shared, legacy = GoldenRow({**schedule, "STAGE": "d1/smem"}, 1.0, "golden:a"), GoldenRow(dict(schedule), 1.05, "golden:b")
+    shared, legacy = GoldenRow({**schedule, _SCAN: "d1/smem"}, 1.0, "golden:a"), GoldenRow(dict(schedule), 1.05, "golden:b")
     pool = GoldenPool(CARDS[(7, 0)], (7, 0), regime_of(False, {"FAST_MATH": True}), kernel, {}, (shared, legacy))
     db_side = enumerate_pool(pool, pool_context(pool))
     assert [tile_signature(r) for r in db_side.rows] == [tile_signature(r) for r in file_side.rows]
@@ -164,7 +164,8 @@ def test_the_placement_space_is_one_pool_per_fork_with_the_golden_arm_marked(tmp
     db = tuned_db(None, (_CUT,), source="golden:case")
     pools = placement_pools(db, golden_pools(db)[0])
     [parent] = [pool for pool in pools if pool.rows]
-    assert len(pools) == 3 and [row.knobs for row in parent.rows] == [{"PLACE": "cut"}]
+    [cut] = [row.knobs for row in parent.rows]
+    assert len(pools) == 3 and len(cut) == 1 and set(cut.values()) == {"cut"}
 
     dataset = export_dataset(db, source="test", pool_sample=0, seed=0, space="placement")
     [group] = [group for group in dataset.golden if group.tier == "place"]
@@ -183,7 +184,7 @@ def test_the_placement_space_is_one_pool_per_fork_with_the_golden_arm_marked(tmp
 def test_symbolic_placement_fork_exports_in_the_dynamic_tier():
     """A recorded symbolic cut must export with the same regime its arm features carry."""
     golden = GoldenFile.load(Path(__file__).parents[5] / "recipes" / "DeepSeek-V4-Flash-0731" / "golden" / "v100_sm70.json")
-    target = "k_2e9258d74428"  # a symbolic fused linear and matmul reduction, cut by its recorded route
+    target = "k_f05458509c34"  # a symbolic kernel, cut at three seams by its recorded route
     row = next(row for row in golden.rows if any(golden.kernel(route.parent).name == target for route in golden.path_to(row.kernel)))
     db = SearchDB()
     import_rows(db, regime_context(golden, row.pins), golden, [row], source="golden:case")
@@ -197,18 +198,44 @@ def test_symbolic_placement_fork_exports_in_the_dynamic_tier():
 
 
 def test_a_static_piece_under_a_symbolic_root_exports_in_its_own_regime():
-    """A cut recorded on a symbolic attention kernel leaves a piece with no symbolic axis (the row statistic over
-    the static head dimension); the fork on that piece is a static-regime group, whatever its root's regime, and the
-    group's tier agrees with the rows it packs."""
-    golden = GoldenFile.load(Path(__file__).parents[5] / "recipes" / "Qwen3.8-27B-NVFP4-NVIDIA" / "golden" / "rtx5090_sm120.json")
-    target = "k_22b2aab5f40b"  # a symbolic attention kernel whose recorded cut leaves a static piece
-    rows = [row for row in golden.rows if any(golden.kernel(route.parent).name == target for route in golden.path_to(row.kernel))]
-    assert rows
-    db = SearchDB()
-    import_rows(db, regime_context(golden, rows[0].pins), golden, rows, source="golden:case")
-    pools = [pool for pool in placement_pools(db, golden_pools(db)[0]) if pool.kernel.name == target]
+    """A cut recorded on a symbolic kernel leaves a piece with no symbolic axis (a statistic of a weight, computed
+    once for every row); the fork on that piece is a static-regime group, whatever its root's regime, and the group's
+    tier agrees with the rows it packs."""
+    from emmy.compiler.dim import Dim
+    from emmy.compiler.graph import Graph, Tensor
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.ir.stmt import parse_body
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import Pipeline
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
+    from emmy.compiler.pipeline.search.dataset import GoldenRow, KernelDef, regime_of
 
-    groups, _skipped = build_placement_groups(pools)
+    body = """
+for m in 0..seq_len:
+  for n in 0..64:
+    for k in 0..256:
+      wv = load w[n, k]
+      sq = multiply(wv, wv)
+      acc <- add(acc, sq) over k
+    xv = load x[m, n]
+    o = multiply(xv, acc)
+    out[m, n] = o
+"""
+    rows = Dim("seq_len", hint=512)
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("w", (64, 256), "f32"), node_id="w")
+    graph.add_node(InputOp(), [], Tensor("x", (rows, 64), "f32"), node_id="x")
+    graph.add_node(LoopOp(body=parse_body(body)), ["w", "x"], Tensor("out", (rows, 64), "f32"), node_id="out")
+    graph.inputs, graph.outputs = ["w", "x"], ["out"]
+    lifted = Pipeline.build(["tile/lift"]).run(graph.copy(), ctx=Context.from_target((12, 0)))
+    [node] = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    [seam] = cuttable_seams(node.op.with_io(lifted, node))
+    kernel = KernelDef(loop_ir=graph.to_wire(), formed=True)
+    regime = regime_of(False, {"FAST_MATH": True})
+    pool = GoldenPool(GPU_5090, (12, 0), regime, kernel, {"seq_len": 512}, (GoldenRow({seam.spelling: "cut"}, 1.0, "golden:a"),))
+
+    groups, _skipped = build_placement_groups([pool])
 
     assert groups and all((group.tier == "dyn") == group.dynamic for group in groups)
     assert {group.tier == "dyn" for group in groups} == {True, False}
@@ -334,7 +361,8 @@ def test_a_cut_a_golden_took_is_the_label_with_no_piece_measured():
     assert import_rows(db, ctx, case.document, [replace(row, measurements=None) for row in case.rows], source="golden:case") == 0
     pools, _dropped = golden_pools(db)
     [parent] = placement_pools(db, pools)
-    assert pools == [] and (parent.gpu, [row.knobs for row in parent.rows]) == (CARDS[case.compute_cap], [{"PLACE": "cut"}])
+    [cut] = [row.knobs for row in parent.rows]
+    assert pools == [] and parent.gpu == CARDS[case.compute_cap] and len(cut) == 1 and set(cut.values()) == {"cut"}
 
 
 def test_a_pool_of_a_kernel_formed_from_no_loop_op_is_skipped_by_name():
@@ -350,14 +378,14 @@ def test_a_pool_of_a_kernel_formed_from_no_loop_op_is_skipped_by_name():
 def test_a_several_seam_cut_is_walked_one_seam_at_a_time():
     """A golden that cut a kernel at several seams, one of them on a piece of its own, is in the placement space the
     sequence of single cuts a deploy with no recorded route takes: at the kernel's fork the single seams carving a piece of the
-    recorded kernel set are positive, the deepest first; the fork of the piece each cut leaves to cut is the next, with
-    the seams still to cut positive; the last such piece is a piece of the set and stays whole. No arm cuts several seams at once,
-    and the reproduction gate grades every fork on the way."""
+    recorded kernel set are positive; the fork of the piece each cut leaves to cut is the next, with the seams still to
+    cut positive; the last such piece is a piece of the set and stays whole. No arm cuts several seams at once, and the
+    reproduction gate grades every fork on the way."""
     from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement, reproduction_rate
     from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, walk_placement
 
     golden = GoldenFile.load(Path(__file__).parents[5] / "recipes" / "DeepSeek-V4-Flash-0731" / "golden" / "v100_sm70.json")
-    target = "k_2e9258d74428"  # cut at three seams by its recorded route
+    target = "k_f05458509c34"  # cut at three seams by its recorded route
     row = next(row for row in golden.rows if any(golden.kernel(route.parent).name == target for route in golden.path_to(row.kernel)))
     db = SearchDB()
     import_rows(db, regime_context(golden, row.pins), golden, [row], source="golden:case")
@@ -369,11 +397,9 @@ def test_a_several_seam_cut_is_walked_one_seam_at_a_time():
 
     assert unmatched == [] and [fork.tier for fork in forks] == ["place"] * 4
     assert all(" " not in label for fork in forks for label in fork.labels), "no arm cuts several seams at once"
-    first, *rest = forks
-    assert len(first.positives) == 2 and first.pick == first.positives[0]
-    assert first.labels[first.pick].count("/") > first.labels[first.positives[1]].count("/"), "the deepest seam first"
-    # The second fork reaches the set either way: each of its two arms carves a recorded kernel and leaves one to cut.
-    assert [len(fork.positives) for fork in rest] == [2, 1, 1] and rest[-1].labels[rest[-1].pick] == "fuse"
+    # One seam a fork on the way to the set, then the last piece stays whole.
+    assert all(fork.positives and fork.pick == fork.positives[0] for fork in forks)
+    assert all(fork.labels[fork.pick] != "fuse" for fork in forks[:-1]) and forks[-1].labels[forks[-1].pick] == "fuse"
     assert reproduction_rate([verdict for verdict in reproduce_placement(pools, None) if verdict.pool is parent]) == 1.0
 
 
@@ -384,14 +410,16 @@ def test_a_piece_reached_through_its_parents_pool_carries_the_next_recorded_cut(
     and labels the same fork "fuse" — two labels on one feature row, which no prior reproduces both of. That held only
     while the normal form had one fixed point for the piece's body: with two (the sibling reductions merged in one loop
     or kept apart by a value between them), the two programs lifted to trees whose seams carved different halves. The
-    RTX 5090 golden's `gdn2rows` linear piece is cut three times this way."""
+    RTX 5090 golden cuts a piece three times this way."""
     from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement, reproduction_rate
     from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, walk_placement
 
     golden = GoldenFile.load(Path(__file__).parents[5] / "emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json")
-    # The piece, and the pieces its successive cuts left to cut further, each a kernel of its own name.
-    piece, *deeper_names = ("k_bc9aac9c5ba2", "k_8f724e47ecf1", "k_5cbc5e5dc53e", "k_0b9ebbcae797", "k_a6f722502dca")
+    piece = "k_fc4af1065e31"
     [ref] = [kernel.ref for kernel in golden.kernels if kernel.name == piece]
+    # The pieces its successive cuts left to cut further, each a kernel of its own name.
+    cut = {route.parent for route in golden.routing if "cut" in route.arm.values()}
+    deeper_names = {golden.kernel(below).name for below in golden.kernel_set(ref) if below in cut and below != ref}
     rows = [row for row in golden.rows if row.kernel in golden.kernel_set(ref)]
     db = SearchDB()
     import_rows(db, regime_context(golden, rows[0].pins), golden, rows, source="golden:case")
@@ -411,10 +439,9 @@ def test_a_piece_reached_through_its_parents_pool_carries_the_next_recorded_cut(
 
 
 def test_a_composed_route_is_no_arm_of_the_walk():
-    """A pinned compile consumed three seams, one nested in another, as one decision; the walk never offers that
-    arm. Its single seams carving a piece of the recorded kernel set are the positives, and where no single seam
-    reaches the rest of that set the kernel is counted out by name rather than labelled with a route no deploy
-    can take."""
+    """A pinned compile consumed three seams as one decision; the walk never offers that arm. Where no single seam
+    reaches the kernel set it left (two of its pieces are the producers of two seams, spliced into one kernel), the
+    kernel is counted out by name rather than labelled with a route no deploy can take."""
     from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, walk_placement
 
     db = tuned_db(None, ("attention/rmsnorm-qk-sdpa-composed-cut.json",), source="golden:case")
@@ -424,10 +451,8 @@ def test_a_composed_route_is_no_arm_of_the_walk():
 
     forks, unmatched = walk_placement(parent, pool_context(parent), placement_decisions(pools, parent), own=True)
 
-    first = forks[0]
-    assert first.tier == "place" and len(first.labels) == 9 and all(" " not in label for label in first.labels)
-    assert len(first.positives) == 4 and first.labels[first.pick].count("/") == max(label.count("/") for label in first.labels)
-    assert len(unmatched) == 1, "the rest of the recorded set is out of reach one seam at a time"
+    assert unmatched == [parent.kernel.exact_identity[:12]], "the recorded set is out of reach one seam at a time"
+    assert [fork.tier for fork in forks] == ["split"], "no placement fork is labelled"
 
 
 def test_constants_follow_the_input_names_of_the_kernel_copy_the_db_keeps(tmp_path):

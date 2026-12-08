@@ -40,6 +40,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import Op, buffer_types
 from emmy.compiler.ir.expression import BinaryExpression, Interval, Literal, SimplifyCtx, Var
+from emmy.compiler.ir.loop.assembly import recurrence
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule import Placement, WarpSpec
 from emmy.compiler.ir.schedule.base import Schedule
@@ -51,7 +52,7 @@ from emmy.compiler.ir.schedule.views import (
     NodeId,
     contraction_facts,
 )
-from emmy.compiler.ir.stmt import Body, Carry, Cond, Load, Loop, OutputSpec, Statement, Write
+from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
 from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, refused_roots
@@ -145,7 +146,7 @@ def promoted_sweep(op, output_specs: tuple[OutputSpec, ...], *, free: tuple[Axis
     candidate piece, to decide whether peeling an output off a multi-output kernel would give that
     piece a grid pair the fused kernel cannot have. And the full-projection cut reads its refusal
     from the other side: a reduce this will not bind past is one that cut hands its own kernel
-    (both in ``tile/_cut.py``).
+    (both in ``tile/_subroutine.py``).
     """
     if not output_specs:
         return set()
@@ -225,7 +226,7 @@ def _sweep_specs(loop: Loop, outer: tuple) -> tuple[list, list[OutputSpec]] | No
     tail: list[OutputSpec] = []
     while inner:
         last = inner[-1]
-        if isinstance(last, (Write, Carry)):
+        if isinstance(last, Write):
             tail.insert(0, OutputSpec(write=inner.pop(), sweep=path))
             continue
         if guarded_store(last) is not None:
@@ -258,7 +259,7 @@ def extract_output_specs(stmts) -> tuple[tuple[Statement, ...], tuple[OutputSpec
     stores: list[OutputSpec] = []
     while rest:
         last = rest[-1]
-        if isinstance(last, (Write, Carry)):  # a carried state's update is the kernel's store into its own buffer
+        if isinstance(last, Write):  # a recurrence's state is the kernel's store into its own buffer
             stores.insert(0, OutputSpec(write=rest.pop()))
             continue
         if guarded_store(last) is not None:
@@ -301,8 +302,9 @@ class ResidentState(NamedTuple):
 
     #: The step: the kernel's term.
     fold: Fold
-    #: The state's update, and the axis of the steps.
-    carry: Carry
+    #: The state's store, at the step and the cell, its seed, and the axis of the steps.
+    carry: Write
+    seed: Subroutine
     time: str
     #: The cells a block holds one position of, ahead of the state's matrix.
     batch: tuple[str, ...]
@@ -327,7 +329,7 @@ class TileOp(Op):
     placeholder node) plus the schedule fields — not a pre-lowered body. The per-cell loop-IR
     body is generated at materialize time by ``op.lower()``, and a bare reduction / contraction's
     output ``Write`` is glue generated there too (from ``place.grid`` + the graph node's output
-    buffer; see ``lowering/kernel/010_materialize``). ``inputs`` / ``outputs`` come from the base
+    buffer; see ``lowering/materialize/010_materialize``). ``inputs`` / ``outputs`` come from the base
     :meth:`Op.with_io` (graph edges) — no body walk.
 
     Schedule fields (all defaulted, so a fresh / placeholder node is well-formed):
@@ -376,6 +378,9 @@ class TileOp(Op):
     # flag past "declined" is safe because the partition receipt is an explicit pool-key term of
     # the schedule memo — a receipt-bearing twin can never serve a receipt-free one.
     split_consumed: bool = False
+    # The Loop kernel this tile was lifted from, with the calls of its subroutines: the body a placement cut
+    # rewrites. ``None`` on a tile no Loop kernel stands behind (a split's piece), which offers no seam.
+    loop: object | None = field(default=None, compare=False, repr=False)
 
     @cached_property
     def name(self) -> str:
@@ -490,7 +495,7 @@ class TileOp(Op):
     def states(self) -> tuple[OutputSpec, ...]:
         """The stores of this kernel into a carried state of its own, one per state: the term is one step, the state
         a buffer the kernel keeps for itself, and a slab of the term reads it one step back."""
-        return tuple(spec for spec in self.output_specs if isinstance(spec.write, Carry))
+        return tuple(spec for spec in self.output_specs if spec.seed is not None)
 
     @cached_property
     def carries(self) -> bool:
@@ -521,7 +526,7 @@ class TileOp(Op):
         if len(states) != 1 or any(not axis.extent.is_static for axis in (*carrying.axes, *carrying.place.free)):
             return None
         carry, (time,) = states[0].write, carrying.place.serial
-        cells = carry.cells
+        cells = tuple(cell.name for cell in carry.index[1:])
         if len(cells) < 2 or any(axis.extent.as_static() != 1 for axis in carrying.place.free if axis.name not in cells):
             return None
         *batch, col, row = cells
@@ -536,7 +541,7 @@ class TileOp(Op):
             return None
         if any(extent[name] % 8 for name in (col, *(c.name for c, _ in matrices))):
             return None
-        return ResidentState(carrying.op, carry, time.name, tuple(batch), col, row, outputs)
+        return ResidentState(carrying.op, carry, states[0].seed, time.name, tuple(batch), col, row, outputs)
 
     @cached_property
     def _carrying(self) -> TileOp | None:
@@ -784,27 +789,30 @@ class TileOp(Op):
 
     @cached_property
     def nested_tiles(self) -> frozendict[tuple[NodeId, NodeId], bool]:
-        """The ``(root, site)`` pairs of a kernel root (``ops.kernel_roots``) and a site below it that can
-        take a ``TILE``, each with whether the root folds that site: a chunked root folds its score
-        (``ContractionFacts.need``). The binder lowers such a tile only there, and only when the root
-        takes the tensor-core tier. A root it does not output-tile lowers its subtree serially, and an
-        output-tiled one evaluates any other nested site per cell in its fill, so either would drop the
-        tile; the binder refuses the row instead. The classic compatibility rules
-        (``refusals._relation_refusal``) apply this binder rule at the offer."""
+        """The ``(reduce, site)`` pairs of a reduce and a site below it that can take a ``TILE``, each with
+        whether the reduce folds that site: a chunked root folds its score (``ContractionFacts.need``). The
+        binder lowers such a tile only there, and only when the root takes the tensor-core tier. Anything
+        else below a reduce is evaluated once per step of that reduce's loop: a root it does not output-tile
+        lowers its subtree serially, an output-tiled one evaluates its cone per cell in its fill, and a reduce
+        the binder does not build around (a norm statistic beside the root, a fold the projection reads) is
+        lowered serially whole — so a tile there is dropped. A kernel root (``ops.kernel_roots``) is never
+        such a site. The classic compatibility rules (``refusals._relation_refusal``) apply this binder rule
+        at the offer."""
         if not isinstance(self.op, Fold):
             return frozendict()
-        roots = [self._node_ids[id(root)] for root in kernel_roots(self.op) if id(root) in self._node_ids]
+        roots = {self._node_ids[id(root)] for root in kernel_roots(self.op) if id(root) in self._node_ids}
         return frozendict(
-            ((root, site), self.views[root].chunked() and root in self.contractions and self.contractions[root].need == site)
-            for root in roots
+            ((reduce, site), self.views[reduce].chunked() and reduce in self.contractions and self.contractions[reduce].need == site)
+            for reduce in self.node_sites
+            if self.views[reduce].axis is not None
             for site in self.family_sites["TILE"]
-            if self.sites[site].under(self.sites[root])
+            if site not in roots and self.sites[site].under(self.sites[reduce])
         )
 
     @cached_property
     def nested_sites(self) -> frozenset[NodeId]:
-        """The sites below a kernel root (:attr:`nested_tiles`). None takes a transport of its own: the binder
-        reads one only at the root it builds around, and the chunk tier stages its score's operands through the
+        """The sites below a reduce (:attr:`nested_tiles`). None takes a transport of its own: the binder reads
+        one only at the root it builds around, and the chunk tier stages its score's operands through the
         carrier's."""
         return frozenset(site for _, site in self.nested_tiles)
 
@@ -820,20 +828,18 @@ class TileOp(Op):
         return tile_body(self)
 
     @cached_property
-    def loop_body(self) -> Body | None:
-        """The complete schedule-free Loop-IR body this kernel executes, derived from the term
-        — what the identity lattice digests. The closed program: ``Fold.lower`` with nothing bound
-        and the boundary stores handed in, so the term binds every free coordinate with its own
-        loops (their extents the placement's, handed in — a term carries none for the coordinates
-        it reads) and places each store after the term defining its value — the extents, the store
-        program (index spelling, ``atomicAdd``, width, output sweeps) and a cut child's typed seam
-        ``Load`` are all in the body. Schedule-free by construction: ``lower`` never reads the
-        classic schedule, and ``place`` stays out entirely — which coordinates the grid binds,
-        and in what order the source nest spelled them, is execution choice, not identity. A bare
-        reduction carries no ``Write`` — its grid-cell store is materializer glue derived from
-        ``place.grid``, so the empty store stream is itself derivable. Cached: the term and the
-        kernel-boundary fields are immutable across the schedule search. ``None`` for a
-        placeholder."""
+    def stored_body(self) -> Body | None:
+        """The complete schedule-free Loop-IR body this kernel executes, derived from the term, each state
+        (:attr:`states`) a buffer it stores at the step and the cell. The closed program: ``Fold.lower`` with nothing
+        bound and the boundary stores handed in, so the term binds every free coordinate with its own loops (their
+        extents the placement's, handed in — a term carries none for the coordinates it reads) and places each store
+        after the term defining its value — the extents, the store program (index spelling, ``atomicAdd``, width, output
+        sweeps) and a cut child's typed seam ``Load`` are all in the body. Schedule-free by construction: ``lower``
+        never reads the classic schedule, and ``place`` stays out entirely — which coordinates the grid binds, and in
+        what order the source nest spelled them, is execution choice, not identity. A bare reduction carries no
+        ``Write`` — its grid-cell store is materializer glue derived from ``place.grid``, so the empty store stream is
+        itself derivable. Cached: the term and the kernel-boundary fields are immutable across the schedule search.
+        ``None`` for a placeholder."""
         if self.op is None:
             return None
         # A grid axis only the stores read — a pointwise cell indexed by its coordinate, nothing
@@ -849,6 +855,17 @@ class TileOp(Op):
         # output sees the previous step's stores from every cell.
         for axis in reversed((*serial, *glue)):
             body = Body((Loop(axis=axis, body=body),))
+        return body
+
+    @cached_property
+    def loop_body(self) -> Body | None:
+        """:attr:`stored_body` with each state a recurrence: what the kernel stores into it, a subroutine that reads
+        itself one step back. What the identity lattice digests."""
+        body = self.stored_body
+        if body is None:
+            return None
+        for spec in self.states:
+            body = recurrence(body, spec.write.output, spec.seed)
         return body
 
     @property

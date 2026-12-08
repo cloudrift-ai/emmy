@@ -40,18 +40,52 @@ from emmy.compiler.pipeline.search.space import precision_pins
 from emmy.compiler.wire import kernel_tile
 from tests.compiler.helpers import inventory_document
 
-_CUT = {"PLACE@inner.1/map": "cut"}
+
+def _seam_key(tile, what: str) -> str:
+    """The ``PLACE`` key of one seam of ``tile``, a kernel that holds an RMS norm, named by what it stores: the
+    normalized value, which alone reads the norm's weight (``normalized``), the norm's statistic, a reduction
+    (``statistic``), or the scale of a row between them (``scale``)."""
+    from emmy.compiler.ir.stmt import Accum  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
+
+    def stores(target) -> str:
+        if isinstance(target.body.definitions[target.result], Accum):
+            return "statistic"
+        return "normalized" if "wn" in target.buffers else "scale"
+
+    [seam] = [seam for seam in cuttable_seams(tile) if seam.target is not None and stores(seam.target) == what]
+    return seam.spelling
+
+
+@functools.cache
+def _cut(what: str = "normalized") -> dict[str, str]:
+    """The cut of one seam of the norm-into-matmul kernel (see ``_seam_key``), as a pin: by default the normalized
+    value the matmul reads, which leaves the norm as one piece and the matmul as the other."""
+    from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
+
+    with pinned_knobs({"FAST_MATH": False}):
+        lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(_norm_matmul_graph(), ctx=Context.from_target((8, 9)), db=None)
+    [node] = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    return {_seam_key(node.op.with_io(lifted, node), what): "cut"}
+
+
+def _statistic_cut(pieces) -> dict[str, str]:
+    """The cut of the norm's statistic as a pin on the one of ``pieces`` that still holds it as a seam."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
+
+    [piece] = [piece for piece in pieces if cuttable_seams(piece)]
+    return {f"PLACE@{piece.name}/{_seam_key(piece, 'statistic').partition('@')[2]}": "cut"}
 
 
 @functools.cache
 def _split(cap=(8, 9)) -> dict[str, str]:
-    """The residual matmul's cross-CTA split, pinned on the piece ``_CUT`` leaves on graph node ``y``: the route a
+    """The residual matmul's cross-CTA split, pinned on the piece ``_cut()`` leaves on graph node ``y``: the route a
     recorded golden replays is the test's input, not the prior's pick."""
     from unittest import mock  # noqa: PLC0415
 
     from emmy.compiler.pipeline.search.policy import greedy as policy  # noqa: PLC0415
 
-    with evidence_scope([]), pinned_knobs({"FAST_MATH": False, **_CUT}), mock.patch.object(policy, "_load_placement_prior", lambda: None):
+    with evidence_scope([]), pinned_knobs({"FAST_MATH": False, **_cut()}), mock.patch.object(policy, "_load_placement_prior", lambda: None):
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(_norm_matmul_graph(), ctx=Context.from_target(cap), db=None)
     return {f"REDUCE@{cut.nodes['y'].op.name}": "g2k"}
 
@@ -148,8 +182,8 @@ def _working_placement_route(path, cap=(8, 9), gpu_name=None) -> GoldenFile:
     [row] = document.rows
     document = replace(document, rows=[replace(row, name="working.route", pins={"FAST_MATH": False})])
     document.dump(path, overwrite=True)
-    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **_CUT, **_split(cap)}, cap, gpu_name)
-    assert taken and taken[0][1] == _CUT
+    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **_cut(), **_split(cap)}, cap, gpu_name)
+    assert taken and taken[0][1] == _cut()
     record_greedy_pick(
         path,
         "working.route",
@@ -170,9 +204,9 @@ def _cut_piece(document: GoldenFile):
 
 
 def _routed_cut(document: GoldenFile) -> dict[str, str]:
-    """``_CUT`` as a recorded route replays it: a pin on the document's target, by its name."""
+    """``_cut()`` as a recorded route replays it: a pin on the document's target, by its name."""
     [target] = document.targets()
-    return {f"PLACE@{target.name}/{key.partition('@')[2]}": value for key, value in _CUT.items()}
+    return {f"PLACE@{target.name}/{key.partition('@')[2]}": value for key, value in _cut().items()}
 
 
 def _piece_name(document: GoldenFile) -> str:
@@ -292,7 +326,7 @@ def test_kernel_selector_reconstructs_only_the_exact_derived_piece(tmp_path, cap
     from tests.compiler.realization import helpers as corpus
 
     path = tmp_path / "working.json"
-    document = corpus.load_case(corpus.CASES_DIR / "attention/rmsnorm-qk-sdpa-stat-cut.json").document
+    document = corpus.load_case(corpus.CASES_DIR / "attention/rmsnorm-qk-sdpa-stat-b-cut.json").document
     [kernel] = [kernel for kernel in document.kernels if not kernel.formed]
     assert any(row.kernel == kernel.ref for row in document.rows)
     if corruption == "missing_route":
@@ -323,7 +357,7 @@ def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
     from emmy.compiler.pipeline.pipeline import Run
     from tests.compiler.realization import helpers as corpus
 
-    document = corpus.load_case(corpus.CASES_DIR / "attention/rmsnorm-qk-sdpa-stat-cut.json").document
+    document = corpus.load_case(corpus.CASES_DIR / "attention/rmsnorm-qk-sdpa-stat-b-cut.json").document
     [kernel] = [kernel for kernel in document.kernels if not kernel.formed]
     path = tmp_path / "working.json"
     document.dump(path)
@@ -412,9 +446,9 @@ def test_kernel_row_selector_disambiguates_only_with_explicit_pins(tmp_path, mon
         assert selection.rows == [other]
         assert selected_decisions(args, selection) == {"PLACE": "fuse", **other.knobs}
     # Boolean and integer storage spellings must compare through the knob codec.
-    selection = replace(selection, rows=[replace(other, knobs={"VECTORIZE_LOADS": False, "LOOPIFY": 0})])
-    with pinned_knobs({"VECTORIZE_LOADS": "off", "LOOPIFY": "0"}):
-        assert selected_decisions(args, selection)["VECTORIZE_LOADS"] is False
+    selection = replace(selection, rows=[replace(other, knobs={"FAST_EXP": False, "UNROLL": 0})])
+    with pinned_knobs({"FAST_EXP": "off", "UNROLL": "0"}):
+        assert selected_decisions(args, selection)["FAST_EXP"] is False
 
 
 @pytest.mark.parametrize("flags", [["--record"], ["--record-greedy"]])
@@ -726,14 +760,14 @@ def test_recorded_regime_is_published_whole_and_a_hand_pin_against_it_is_refused
     pin that contradicts it is refused, because under the pinned regime none of the selected rows is evidence."""
     from emmy.commands.compile import selected_regime
 
-    pins = {"FAST_MATH": umbrella, "VECTORIZE_LOADS": False}
+    pins = {"FAST_MATH": umbrella, "UNROLL": 0}
     expected = precision_pins({"FAST_MATH": umbrella})
     if override:
         pins[override] = expected[override] = not umbrella
     row = Row(name="recorded", kernel=0, pins=dict(pins))
     selection = GoldenSelection(document=GoldenFile(compute_cap=(8, 9), rows=[row]))
     published = selected_regime(selection)
-    assert published == {**expected, "VECTORIZE_LOADS": False}
+    assert published == {**expected, "UNROLL": 0}
     with pinned_knobs(published):
         assert Context.from_target((8, 9)).precision_pins() == expected
     assert row.pins == pins, "publication must not rewrite the stored row's exact matching pins"
@@ -1217,11 +1251,11 @@ def test_recorded_greedy_pick_is_picked_again_under_strict_evidence(tmp_path, ca
     [row] = document.rows
     document = replace(document, rows=[replace(row, name="working.route", pins={"FAST_MATH": False})])
     document.dump(path)
-    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **_CUT}, cap, card)
+    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **_cut()}, cap, card)
     rows = _picked(picked)
     # The routing row's cut first; the pieces may take further kernel-set decisions of their own (a cross-CTA split
     # of the residual), each recorded as a routing row of its own kernel.
-    assert len(rows) >= 2 and taken[0][1] == _CUT
+    assert len(rows) >= 2 and taken[0][1] == _cut()
 
     written = record_greedy_pick(
         path,
@@ -1254,7 +1288,7 @@ def test_recorded_composed_pick_is_picked_again_under_strict_evidence(tmp_path, 
     [row] = document.rows
     document = replace(document, rows=[replace(row, name="working.route", pins={"FAST_MATH": False})])
     document.dump(path)
-    both = {**_CUT, "PLACE@inner.1/map.3/map": "cut"}
+    both = {**_cut(), **_cut("scale")}
     picked, taken = _compile_pinned(document, {"FAST_MATH": False, **both})
     rows = _picked(picked)
     assert len(rows) >= 3 and taken[0][1] == both, "one composed decision minting at least two pieces"
@@ -1286,9 +1320,9 @@ def test_record_replays_a_cut_pinned_on_a_cut_piece(tmp_path, monkeypatch):
     [row] = document.rows
     document = replace(document, rows=[replace(row, name="working.route", pins={"FAST_MATH": False})])
     document.dump(path)
-    both = {**_CUT, "PLACE@inner.1/map.3/map": "cut"}
+    both = {**_cut(), **_cut("scale")}
     _, [(_, _, pieces)] = _compile_pinned(document, {"FAST_MATH": False, **both})
-    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **both, f"PLACE@{pieces[0].name}/map.1/reduce": "cut"})
+    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **both, **_statistic_cut(pieces)})
     assert len(taken) == 2, "the pin on the piece cuts it again as a decision of its own"
 
     record_greedy_pick(
@@ -1304,12 +1338,15 @@ def test_record_replays_a_cut_pinned_on_a_cut_piece(tmp_path, monkeypatch):
     with sole_evidence([reloaded]), pinned_knobs({"FAST_MATH": False}), config.strict_evidence_override(True):
         again = Pipeline.build(CUDA_PASSES).run(target.program({}), ctx=Context.from_target((8, 9)), db=None)
     assert _picked(again) == _picked(picked)
-    assert reloaded.routing[1].arm == {"PLACE": "cut"}, "the child has one site, so its recorded cut is bare"
+    [scoped] = _statistic_cut(pieces)
+    assert reloaded.routing[1].arm == {f"PLACE@{scoped.partition('/')[2]}": "cut"}, (
+        "the routing row's parent is the kernel, its arm the seam"
+    )
     samples = [golden_row(reloaded, row) for row in reloaded.rows if row.measured]
     route = selected_decisions(SimpleNamespace(pin_route=True), GoldenSelection(pinned=samples))
     with sole_evidence([reloaded]), pinned_knobs({"FAST_MATH": False, **route}), config.strict_evidence_override(True):
         pinned = Pipeline.build(CUDA_PASSES).run(target.program({}), ctx=Context.from_target((8, 9)), db=None)
-    assert _picked(pinned) == _picked(picked), "--pin-route must apply the bare cut to its recorded child"
+    assert _picked(pinned) == _picked(picked), "--pin-route must apply the piece's cut to its recorded child"
     assert (
         unreproducible_pin_flag(route, [{}], placement_knobs=_placement_knob_dicts(pinned), applied_place_pins=_applied_place_pins(pinned))
         is None
@@ -1321,9 +1358,9 @@ def _branching_route_document():
     from emmy.compiler.pipeline.search.golden.restamp import definition
 
     document = inventory_document(_norm_matmul_graph(), (8, 9))
-    both = {**_CUT, "PLACE@inner.1/map.3/map": "cut"}
+    both = {**_cut(), **_cut("scale")}
     _, [(_, _, pieces)] = _compile_pinned(document, {"FAST_MATH": False, **both})
-    _, taken = _compile_pinned(document, {"FAST_MATH": False, **both, f"PLACE@{pieces[0].name}/map.1/reduce": "cut", **_split()})
+    _, taken = _compile_pinned(document, {"FAST_MATH": False, **both, **_statistic_cut(pieces), **_split()})
     for parent, arm, pieces in taken:
         stored = document.add_kernel(definition(parent))
         children = [document.add_kernel(definition(piece)) for piece in pieces]
@@ -1384,7 +1421,7 @@ def test_record_replays_conflicting_route_alternatives_separately(monkeypatch):
     from emmy.compiler.pipeline.search.golden.restamp import definition
 
     document = _branching_route_document()
-    _, taken = _compile_pinned(document, {"FAST_MATH": False, **_CUT, **_split()})
+    _, taken = _compile_pinned(document, {"FAST_MATH": False, **_cut(), **_split()})
     parent, arm, pieces = taken[0]
     stored = document.add_kernel(definition(parent))
     children = [document.add_kernel(definition(piece)) for piece in pieces]
@@ -1474,7 +1511,7 @@ def test_run_records_the_greedy_pick_of_an_embedded_golden(monkeypatch, tmp_path
 
     assert not recorded["benches"] and recorded["iso"].status == "ok", "the knob-less seed is no pinned comparison"
     document = GoldenFile.load(path)
-    assert document.routing[0].arm == _CUT and len(document.routing) == 2, "the cut, then the residual's cross-CTA split"
+    assert document.routing[0].arm == _cut() and len(document.routing) == 2, "the cut, then the residual's cross-CTA split"
     assert re.fullmatch(r"g\d+[ak]", next(iter(document.routing[1].arm.values())))
     measured = [row for row in document.rows if row.measured]
     assert len(measured) >= 2 and len(document.rows) == len(before.rows)
@@ -1501,8 +1538,8 @@ def test_bench_routing_rows_let_strict_evidence_take_a_nested_cut(monkeypatch, t
 
     monkeypatch.setenv("EMMY_FAST_MATH", "0")
     document = inventory_document(_norm_matmul_graph(), (8, 9))
-    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **_CUT, **_split()})
-    assert len(taken) == 2 and taken[0][1] == _CUT, "the cut, then the split of one of its pieces"
+    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **_cut(), **_split()})
+    assert len(taken) == 2 and taken[0][1] == _cut(), "the cut, then the split of one of its pieces"
     ctx = Context.from_target((8, 9))
     db_path = tmp_path / "autotune.db"
     assert record_bench_perf(db_path, ctx, picked, _timed(picked)) == len(_cuda_nodes(picked))
@@ -1531,7 +1568,7 @@ def test_bench_routing_skips_a_decision_whose_piece_nothing_measured(tmp_path):
     from emmy.compiler.pipeline.search.inventory import record_measured_routing
 
     document = inventory_document(_norm_matmul_graph(), (8, 9))
-    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **_CUT, **_split()})
+    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **_cut(), **_split()})
     measured = {identity for identity, _ in _picked(picked)}
     split_piece = taken[1][2][0].identity_key(structural=False, with_io=True)
     db = SearchDB(tmp_path / "autotune.db")
@@ -1712,7 +1749,7 @@ def _bench_fresh_seed(
     )
     args.warmup = warmup
     selection = resolve_golden_arg(args, explicit=not whole_file)
-    monkeypatch.setattr(compile_module, "selected_decisions", lambda _args, _selection: {**_CUT, **_split()})
+    monkeypatch.setattr(compile_module, "selected_decisions", lambda _args, _selection: {**_cut(), **_split()})
 
     class FakeBackend(_TimedBackend):
         async def benchmark_compare_async(self, graph, **kwargs):
@@ -1762,7 +1799,7 @@ def test_run_bench_records_the_greedy_compiles_routing_rows(monkeypatch, tmp_pat
         arms = [route.arm for route in db.iter_routing()]
     finally:
         db.close()
-    assert len(arms) == 2 and _CUT in arms, "the cut and the split of its piece"
+    assert len(arms) == 2 and _cut() in arms, "the cut and the split of its piece"
 
 
 @pytest.mark.parametrize("mode", ["record", "opt-out", "substandard", "accuracy", "scaled-accuracy", "timing"])
@@ -1796,7 +1833,7 @@ def test_whole_file_bench_records_fresh_route_only_after_a_valid_measurement(mon
                     Pipeline.build(CUDA_PASSES).run(target.program({}), ctx=ctx, db=db)
             else:
                 arms = [route.arm for route in db.iter_routing()]
-                assert len(arms) == 2 and _CUT in arms
+                assert len(arms) == 2 and _cut() in arms
                 replay = Pipeline.build(CUDA_PASSES).run(target.program({}), ctx=ctx, db=db)
                 assert len(_cuda_nodes(replay)) == 3, "the measured norm and the matmul's partial/final kernels"
     finally:
@@ -1811,7 +1848,7 @@ def test_record_greedy_benches_no_seed_row_without_a_schedule(monkeypatch, tmp_p
     path, _db_path, benched = _bench_fresh_seed(monkeypatch, tmp_path, record_greedy=True)
     assert benched == [], "the proposal is no pinned comparison"
     document = GoldenFile.load(path)
-    assert len(document.routing) == 2 and document.routing[0].arm == _CUT
+    assert len(document.routing) == 2 and document.routing[0].arm == _cut()
     assert any(row.measured for row in document.rows)
 
 
@@ -1840,11 +1877,11 @@ def test_a_kernel_bench_records_a_pieces_own_decision_for_its_parent(monkeypatch
     [row] = document.rows
     document = replace(document, rows=[replace(row, name="working.route", pins={"FAST_MATH": False})])
     document.dump(path, overwrite=True)
-    nested, taken = _compile_pinned(document, {"FAST_MATH": False, **_CUT, **_split()})
-    assert len(taken) == 2 and taken[0][1] == _CUT, "the cut, then the split of one of its pieces"
+    nested, taken = _compile_pinned(document, {"FAST_MATH": False, **_cut(), **_split()})
+    assert len(taken) == 2 and taken[0][1] == _cut(), "the cut, then the split of one of its pieces"
     split_parent, split_arm, _ = taken[1]
     # The golden records the cut alone, and keeps no row on the piece the split is taken on: nothing prices that piece.
-    cut, cut_taken = _compile_pinned(document, {"FAST_MATH": False, **_CUT})
+    cut, cut_taken = _compile_pinned(document, {"FAST_MATH": False, **_cut()})
     assert len(cut_taken) == 1
     record_greedy_pick(
         path,
@@ -2032,16 +2069,17 @@ def test_pin_route_pins_the_decisions_the_named_rows_agree_on(monkeypatch):
     from emmy.commands.compile import selected_decisions
 
     monkeypatch.delenv("EMMY_KNOBS", raising=False)
-    cut = SimpleNamespace(route=_CUT)
-    split = SimpleNamespace(route={**_CUT, "REDUCE": "g2k"})
-    fused = SimpleNamespace(route={"PLACE@inner.1/map": "fuse"})
-    assert selected_decisions(SimpleNamespace(pin_route=True), GoldenSelection(pinned=[cut, split])) == {**_CUT, "REDUCE": "g2k"}
+    seam = "PLACE@s_0123456789ab"
+    cut = SimpleNamespace(route={seam: "cut"})
+    split = SimpleNamespace(route={seam: "cut", "REDUCE": "g2k"})
+    fused = SimpleNamespace(route={seam: "fuse"})
+    assert selected_decisions(SimpleNamespace(pin_route=True), GoldenSelection(pinned=[cut, split])) == {seam: "cut", "REDUCE": "g2k"}
     assert selected_decisions(SimpleNamespace(), GoldenSelection(pinned=[cut, split])) == {}
     assert selected_decisions(SimpleNamespace(pin_route=True), GoldenSelection(pinned=[cut, fused])) == {}
     assert selected_decisions(SimpleNamespace(pin_route=True), GoldenSelection(pinned=[SimpleNamespace(route={})])) == {}
-    monkeypatch.setenv("EMMY_KNOBS", "PLACE@inner.1/map=cut")
-    assert selected_decisions(SimpleNamespace(pin_route=True), GoldenSelection(pinned=[cut])) == _CUT
-    monkeypatch.setenv("EMMY_KNOBS", "PLACE@inner.1/map=fuse")
+    monkeypatch.setenv("EMMY_KNOBS", f"{seam}=cut")
+    assert selected_decisions(SimpleNamespace(pin_route=True), GoldenSelection(pinned=[cut])) == {seam: "cut"}
+    monkeypatch.setenv("EMMY_KNOBS", f"{seam}=fuse")
     assert _exit_code(lambda: selected_decisions(SimpleNamespace(pin_route=True), GoldenSelection(pinned=[cut])))
 
 
@@ -2054,11 +2092,11 @@ def test_a_recorded_route_pins_each_decision_on_its_parents_name(bare: bool) -> 
 
     names = {ref: f"k_{n:012x}" for n, ref in enumerate(("root", "second", "producer", "producer_second", "nested", "final"))}
     path = [
-        SimpleNamespace(parent="root", arm={"PLACE@map.1/map": "cut"}, children=("second",)),
-        SimpleNamespace(parent="second", arm={"PLACE@map.2/inner": "cut"}, children=("producer",)),
-        SimpleNamespace(parent="producer", arm={"PLACE@map.1/reduce": "cut"}, children=("producer_second",)),
-        SimpleNamespace(parent="producer_second", arm={"PLACE@map.2/inner": "cut"}, children=("nested",)),
-        SimpleNamespace(parent="nested", arm={"PLACE@map.3/inner": "cut"}, children=("final",)),
+        SimpleNamespace(parent="root", arm={"PLACE@s_0123456789ab": "cut"}, children=("second",)),
+        SimpleNamespace(parent="second", arm={"PLACE@s_123456789abc": "cut"}, children=("producer",)),
+        SimpleNamespace(parent="producer", arm={"PLACE@store.2": "cut"}, children=("producer_second",)),
+        SimpleNamespace(parent="producer_second", arm={"PLACE@s_123456789abc": "cut"}, children=("nested",)),
+        SimpleNamespace(parent="nested", arm={"PLACE@s_23456789abcd.2": "cut"}, children=("final",)),
     ]
     if bare:
         for decision in path:
@@ -2093,10 +2131,11 @@ def test_ab_rows_compile_under_the_pinned_route(monkeypatch):
     from emmy.commands.run import _ab_samples
 
     monkeypatch.delenv("EMMY_KNOBS", raising=False)
-    selection = GoldenSelection(pinned=[PinnedRow(name="r", pins={"FAST_MATH": False}, route=_CUT)])
+    cut = {"PLACE@s_0123456789ab": "cut"}
+    selection = GoldenSelection(pinned=[PinnedRow(name="r", pins={"FAST_MATH": False}, route=cut)])
     args = SimpleNamespace(pin_route=True)
     (ab,) = _ab_samples(["REDUCE=g8k"], route=selected_decisions(args, selection))
-    assert ab.replay_knobs() == {**_CUT, "REDUCE": "g8k"}
+    assert ab.replay_knobs() == {**cut, "REDUCE": "g8k"}
     args.pin_route = False
     (ab,) = _ab_samples(["REDUCE=g8k"], route=selected_decisions(args, selection))
     assert ab.replay_knobs() == {"REDUCE": "g8k"}
@@ -2105,10 +2144,10 @@ def test_ab_rows_compile_under_the_pinned_route(monkeypatch):
 @pytest.mark.parametrize(
     ("proposed", "realized"),
     [
-        ({}, {"LOOPIFY": "0"}),
-        ({"LOOPIFY": "0x0"}, {"LOOPIFY": "0"}),
-        ({"LOOPIFY": "0x4"}, {"LOOPIFY": 4}),
-        ({"VECTORIZE_LOADS": "off"}, {"VECTORIZE_LOADS": False}),
+        ({}, {}),
+        ({"UNROLL": "0x0"}, {"UNROLL": "0"}),
+        ({"UNROLL": "0x4"}, {"UNROLL": 4}),
+        ({"FAST_EXP": "off"}, {"FAST_EXP": False}),
     ],
 )
 def test_record_replaces_a_proposal_with_explicit_off_defaults(proposed, realized):
@@ -2130,7 +2169,7 @@ def test_record_replaces_a_proposal_with_explicit_off_defaults(proposed, realize
     assert merged.measurements == recorded.measurements and merged.knobs == recorded.knobs
 
 
-@pytest.mark.parametrize("decision", [{"LOOPIFY": "4"}, {"STAGE": "d1/smem"}, {"VECTORIZE_LOADS": True}])
+@pytest.mark.parametrize("decision", [{"UNROLL": "4"}, {"STAGE": "d1/smem"}, {"FAST_EXP": True}])
 def test_record_does_not_conflate_later_decisions(decision):
     proposal = Row(name="proposed", kernel=0, knobs={"WORK": "t256"})
     document = GoldenFile(compute_cap=(8, 9), rows=[proposal])

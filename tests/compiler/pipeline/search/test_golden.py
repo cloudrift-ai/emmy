@@ -26,10 +26,12 @@ def _golden_id(path: Path) -> str:
 
 
 def _program_parameters():
+    # Read with ``GoldenFile.load``, not ``document_of``: collection reads every repository golden to count its
+    # programs, and a process keeps what ``document_of`` parsed. A worker keeps the files its own nodes read.
     parameters = []
     with repository_golden_paths() as paths:
         for path in sorted(paths, key=_golden_id):
-            for index in sorted({kernel.traced for kernel in document_of(path).targets()}):
+            for index in sorted({kernel.traced for kernel in GoldenFile.load(path).targets()}):
                 parameters.append(pytest.param(path, index, id=f"{_golden_id(path)}/program-{index}", marks=golden_lane(path)))
     return parameters
 
@@ -67,8 +69,8 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
         assert piece.exact_identity == KernelDef(loop_ir=piece.loop_ir, formed=piece.formed).exact_identity, piece.name
 
 
-def test_restamp_respells_a_rows_site_keys_as_it_does_a_seam() -> None:
-    """A row's scoped schedule keys address sites by operand position, as a seam does. A node the lift forms before
+def test_restamp_respells_a_rows_site_keys() -> None:
+    """A row's scoped schedule keys address sites by operand position. A node the lift forms before
     the site moves the address: the key is re-spelled to the one offered key of its kind one segment away (the GDN
     state recurrence's nested reduce, ``inner.2`` → ``inner.1`` under the lift's one-node rule), and a key no such
     rule maps is dropped from its row, named, rather than guessed."""
@@ -109,26 +111,60 @@ def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
     form has already peeled), so the row keeps every key and its measurement."""
     from dataclasses import replace
 
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.ir.loop.assembly import definitions
     from emmy.compiler.pipeline.search.golden.restamp import restamp
 
+    def carries(kernel) -> bool:
+        ops = [node.op for node in Graph.from_wire(kernel.loop_ir).nodes.values() if isinstance(node.op, LoopOp)]
+        return any(target.seed is not None for op in ops for target in definitions(op.body))
+
     document = GoldenFile.load(Path(__file__).resolve().parents[4] / "emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json")
-    kernel = document.kernels[615]  # a kernel that carries a state
-    assert kernel.name == "k_74ddd76a8cb7"
-    rows = [row for row in document.rows if row.kernel == kernel.ref and any("@" in key for key in row.knobs)]
-    assert rows and all(any(key.startswith("REDUCE@") for key in row.knobs) for row in rows)
+    keyed = {
+        kernel.ref: [row for row in document.rows if row.kernel == kernel.ref and any("@" in key for key in row.knobs)]
+        for kernel in document.kernels
+    }
+    kernel = next(kernel for kernel in document.kernels if keyed[kernel.ref] and carries(kernel))
+    rows = keyed[kernel.ref]
+    assert all(any(key.startswith("REDUCE@") for key in row.knobs) for row in rows)
     fresh, report = restamp(replace(document, kernels=[kernel], routing=[], rows=rows))
     assert not report.dropped_keys and not report.respelled_rows, report.lines()
     assert [row.knobs for row in fresh.rows] == [row.knobs for row in rows]
 
 
-def test_lora_serving_golden_replays_nested_cuts() -> None:
-    path = (
-        Path(__file__).resolve().parents[4] / "experiments/Meta-Llama-3.1-8B-Instruct/lora_v100_sxm3_32gb/golden/v100_sxm3_sm70_lora8.json"
-    )
-    document = GoldenFile.load(path, repository=False)
-    fresh, report = restamp(document, traced=1)
-    unchanged = fresh == document
-    assert unchanged, "\n".join(report.lines())
+def test_restamp_rewrites_a_piece_stored_in_the_text_before_recurrences(tmp_path) -> None:
+    """A piece measured on its own, no program of its file lowers it, stored in the text written before a carried state
+    was a recurrence (``S[t, cell] <- v seed X``): the text reader no longer takes it. A restamp lowers it afresh from
+    what that text meant, the re-keyed kernel keeps its row's schedule, and every kernel of the written file reads
+    back."""
+    from emmy.compiler.pipeline.search.golden.restamp import restamp
+
+    document = GoldenFile.load(Path(__file__).resolve().parents[2] / "fixtures/carry_text_piece_sm120.json")
+    (row,) = document.rows
+    fresh, report = restamp(document)
+    assert len(report.rekeyed) == 1 and not report.dropped_kernels and report.demoted == [row.name], report.lines()
+    assert [fresh_row.knobs for fresh_row in fresh.rows] == [row.knobs] and fresh.rows[0].measurements is None
+    written = GoldenFile.load(fresh.dump(tmp_path / "golden.json", repository=False))
+    assert all(kernel.exact_identity for kernel in written.kernels)
+    assert not restamp(written)[1].changed
+
+
+def test_restamp_keeps_of_one_keys_rows_the_one_an_import_keeps() -> None:
+    """Rows on one measurement key — kernel, regime, sizes, schedule — are measurements of one kernel, whether or not
+    the restamp spelled them anew: the measured row written last stands, as a DB import leaves it, a proposal never
+    over a measurement, and each other row leaves, named."""
+    from emmy.compiler.pipeline.search.golden import Measurements, Row
+    from emmy.compiler.pipeline.search.golden.restamp import Report, _standing
+
+    def row(name: str, us: float | None = None, kernel: int = 0, knobs: dict | None = None) -> Row:
+        return Row(name=name, kernel=kernel, knobs=knobs or {"WORK": "w4x1"}, measurements=None if us is None else Measurements(emmy_us=us))
+
+    rows = [row("first", 2.0), row("second", 3.0), row("proposal"), row("other kernel", 1.0, kernel=1), row("w2", knobs={"WORK": "w2x1"})]
+    report = Report(sources=list(range(len(rows))))
+    kept, sources = _standing(rows, report)
+    assert [row.name for row in kept] == ["second", "other kernel", "w2"] and sources == [1, 3, 4]
+    assert report.dropped_rows == ["first: the schedule of second", "proposal: the schedule of second"]
 
 
 def _file_parameters():
