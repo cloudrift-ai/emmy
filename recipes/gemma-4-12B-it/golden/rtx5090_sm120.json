@@ -13753,14 +13753,14 @@
   {"parent":26,"arm":{"PLACE@s_4dfe944d6025":"cut","PLACE@s_aceb207f18b5":"cut","PLACE@s_3cf0b9a7f849":"cut","PLACE@s_11e739e0c057":"cut","PLACE@s_acf53e238d86":"cut"},"children":[27,28,29,30,31,32]},
   {"parent":138,"arm":{"PLACE@s_f0757ed82032":"cut"},"children":[139,173]},
   {"parent":173,"arm":{"PLACE@s_2a7039debc10.1":"cut","PLACE@s_2a7039debc10.2":"cut"},"children":[140,176]},
-  {"parent":176,"arm":{"PLACE@store.1":"cut"},"children":[174,177]},
+  {"parent":176,"arm":{"PLACE@store.3":"cut"},"children":[174,177]},
   {"parent":177,"arm":{"PLACE@s_cafa0837dc90":"cut"},"children":[175,172]},
   {"parent":97,"arm":{"PLACE@s_3f3734c9de43":"cut"},"children":[178,180]},
   {"parent":180,"arm":{"PLACE@s_77bb70085034.2":"cut","PLACE@s_77bb70085034.1":"cut"},"children":[200,181]},
   {"parent":181,"arm":{"PLACE@store.3":"cut"},"children":[179,201]},
   {"parent":178,"arm":{"PLACE@s_b2f89edb251b":"cut"},"children":[98,99]},
   {"parent":106,"arm":{"PLACE@s_e94477ae265e.2":"cut","PLACE@s_e94477ae265e.1":"cut"},"children":[183,186]},
-  {"parent":186,"arm":{"PLACE@store.1":"cut"},"children":[184,187]},
+  {"parent":186,"arm":{"PLACE@store.3":"cut"},"children":[184,187]},
   {"parent":187,"arm":{"PLACE@s_edc8fe2156be":"cut"},"children":[188,182]},
   {"parent":188,"arm":{"REDUCE@map.1/reduce":"g16k"},"children":[185,189]},
   {"parent":141,"arm":{"PLACE@s_f0757ed82032":"cut","PLACE@s_e771f4c45445":"cut","PLACE@s_a96aff2d3f2f":"cut","PLACE@s_b27732bdfba2":"cut","PLACE@s_01bba703c8cb":"cut","PLACE@store.1":"cut"},"children":[139,142,143,144,145,146]},
@@ -13784,7 +13784,7 @@
   {"parent":155,"arm":{"PLACE@s_4b1fa2b92a42.2":"cut","PLACE@s_4b1fa2b92a42.1":"cut"},"children":[199,198]},
   {"parent":9,"arm":{"PLACE@s_b8d9e04c5647":"cut","PLACE@s_1a57d32b11f6":"cut","PLACE@s_c4bfeb6407e8":"cut","PLACE@s_31eed64ee286":"cut"},"children":[10,11,12,13,14]},
   {"parent":15,"arm":{"PLACE@s_19cd14626ff9":"cut","PLACE@s_27fd3f10a3e8":"cut","PLACE@s_7ce9ed204171":"cut","PLACE@s_f900e83cdfdc":"cut"},"children":[16,11,12,13,14]},
-  {"parent":91,"arm":{"PLACE@s_53e8b42613f3":"cut","PLACE@s_36e0b0108f22":"cut","PLACE@s_9739d7342efe":"cut","PLACE@s_33b35d73ab09":"cut","PLACE@s_f72cc2fa5bf1":"cut","PLACE@store.1":"cut"},"children":[90,92,93,95,94,96]}
+  {"parent":91,"arm":{"PLACE@s_53e8b42613f3":"cut","PLACE@s_9739d7342efe":"cut","PLACE@s_36e0b0108f22":"cut","PLACE@s_33b35d73ab09":"cut","PLACE@s_f72cc2fa5bf1":"cut","PLACE@store.3":"cut"},"children":[90,92,93,95,94,96]}
  ],
  "rows": [
   {"name":"post-sym.k_linear_mean_reduce_218276.dynamic.c94b10be4fb0",

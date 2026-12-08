@@ -10637,9 +10637,9 @@
  ],
  "routing": [
   {"parent":12,"arm":{"PLACE@s_5d4d3026b2ce":"cut"},"children":[14,15]},
-  {"parent":15,"arm":{"PLACE@store.3":"cut"},"children":[16,17]},
+  {"parent":15,"arm":{"PLACE@store.1":"cut"},"children":[16,17]},
   {"parent":13,"arm":{"PLACE@s_fd6a92a13e80":"cut"},"children":[18,19]},
-  {"parent":19,"arm":{"PLACE@store.3":"cut"},"children":[20,21]}
+  {"parent":19,"arm":{"PLACE@store.2":"cut"},"children":[20,21]}
  ],
  "rows": [
   {"name":"gdn16-dense-linear.k_cumsum_reduce.m16",
