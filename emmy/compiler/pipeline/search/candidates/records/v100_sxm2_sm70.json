@@ -163978,8 +163978,6 @@
   {"parent":42,"arm":{"PLACE@s_fe50fd2e536c":"cut","PLACE@s_ba23a5d93d47":"cut","PLACE@s_6a89eaf1fb2d":"cut","PLACE@store.3":"cut"},"children":[84,85,86,87,88]},
   {"parent":93,"arm":{"LAYOUT@linear_3_wt":"source"},"children":[107]},
   {"parent":116,"arm":{"LAYOUT@linear_2_wt":"source"},"children":[123]},
-  {"parent":131,"arm":{"REDUCE@map.1/scan":"g64k6"},"children":[132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153]},
-  {"parent":157,"arm":{"REDUCE@map.1/scan":"g32k5"},"children":[158,159,160,161,162,163,164,165,166,167,168,169,170]},
   {"parent":187,"arm":{"PLACE":"cut"},"children":[191,192]},
   {"parent":188,"arm":{"PLACE":"cut"},"children":[193,194]},
   {"parent":189,"arm":{"PLACE":"cut"},"children":[195,196]},
@@ -164677,9 +164675,7 @@
   {"parent":692,"arm":{"PLACE@s_24ad8b468f71":"cut"},"children":[694,695]},
   {"parent":694,"arm":{"REDUCE":"g32k"},"children":[2039,2040]},
   {"parent":695,"arm":{"PLACE@s_8a691bfa8470":"cut"},"children":[2041,2042]},
-  {"parent":705,"arm":{"PLACE@s_21622fb7756d":"cut"},"children":[707,708]},
   {"parent":707,"arm":{"REDUCE":"g32k"},"children":[2043,2044]},
-  {"parent":708,"arm":{"PLACE@s_7a9ae2f76637":"cut"},"children":[2045,2046]},
   {"parent":663,"arm":{"PLACE@s_51978741b889":"cut"},"children":[665,666]},
   {"parent":665,"arm":{"REDUCE":"g32k"},"children":[2049,2050]},
   {"parent":666,"arm":{"PLACE@s_47b6f9b101bb":"cut"},"children":[2047,2048]},
@@ -164830,7 +164826,12 @@
   {"parent":2245,"arm":{"PLACE@s_17f177a1e5fb":"cut"},"children":[2135,2249]},
   {"parent":2249,"arm":{"PLACE@s_d8ffb06ed2c8":"cut"},"children":[2248,1728]},
   {"parent":2243,"arm":{"PLACE@s_d8ffb06ed2c8":"cut"},"children":[2248,1664]},
-  {"parent":1664,"arm":{"REDUCE":"g16k"},"children":[2250,2251]}
+  {"parent":1664,"arm":{"REDUCE":"g16k"},"children":[2250,2251]},
+  {"parent":131,"arm":{"REDUCE@map.1/scan":"g64k6"},"children":[132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153]},
+  {"parent":157,"arm":{"REDUCE@map.1/scan":"g32k5"},"children":[158,159,160,161,162,163,164,165,166,167,168,169,170]},
+  {"parent":237,"arm":{"REDUCE@map.1/scan":"g2k1"},"children":[238,239,240,241,242,243,244]},
+  {"parent":705,"arm":{"PLACE@s_21622fb7756d":"cut"},"children":[707,708]},
+  {"parent":708,"arm":{"PLACE@s_7a9ae2f76637":"cut"},"children":[2045,2046]}
  ],
  "rows": [
   {"name":"linear.down.h4096.dynM.c0",

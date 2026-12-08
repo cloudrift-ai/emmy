@@ -153,10 +153,17 @@ reads each file's resident pages straight onto the device and the rest straight 
 declares both to the pager with the page count, page size, slots and resident count, and lends the pager's tables to
 both programs as they load (runtime `ARCHITECTURE.md`, "Cached generation"). The host therefore holds only the experts
 off the device, once, and the device holds the resident experts and the slots once; the trunk, the KV cache and the
-Gated DeltaNet state stay where they are. A prefill chunk lists more experts than the slots hold, and reads the misses
-past them in place over the link. That read is the cost of a wide chunk: a 1,024-row Qwen3.6 chunk reaches nearly
-every expert, and its expert programs take 16 to 29 ms a layer on an RTX 5090, by the host and the NUMA node its pinned
-pages are on, against 1.8 ms on resident pages.
+Gated DeltaNet state stay where they are. A narrow prefill chunk may list
+more experts than the slots hold, and reads the misses past them in place over the link.
+
+**A grouped chunk stages its experts.** It reaches nearly every expert, so its programs declare no slots for the
+expert inputs and run no paging program. The runtime copies every expert of a layer off the device, whole, ahead of
+the launch that reads it, with the copy engine on a stream of its own while the launches of the layer before run
+(runtime `ARCHITECTURE.md`, "Staged pages"). The list of copies is fixed, so a captured graph records it; nothing
+waits for the router. A layer's two expert launches read one weight each and the staging memory holds two launches'
+weights, one layer's experts off the device, which come out of the budget's resident ones
+(`config.gen_expert_stage`). A chunk leaves the slots as decode left them. A budget with no room for the staging
+memory keeps the grouped chunks on the slots, reading the misses in place.
 A golden's traced program does not keep the paging, and a paged operand takes no TMA schedule, so a tune or record of
 a paged expert twin names its four inputs (`emmy run --golden ... --paged w_gate_up --paged w_down --paged
 w_gate_up_scale --paged w_down_scale`); rows timed without it are schedules the export never offers. The budget is fixed at preparation: a reused pack keeps the slots and resident experts
