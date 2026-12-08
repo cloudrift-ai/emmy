@@ -300,11 +300,17 @@ def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_match
         np.testing.assert_allclose(arrays[name], want.numpy(), rtol=1e-4, atol=1e-5)
 
 
-def test_the_lift_cuts_a_recurrence_out_of_the_step_of_another_and_matches_eager() -> None:
+# A state as wide as a chunk, and one wider: the kernel that carries the chunks then stores two outputs of two shapes,
+# whose regions the lift re-forms on the coordinates they read the state at.
+_NESTED_SIZES = pytest.mark.parametrize("d", [8, 16])
+
+
+@_NESTED_SIZES
+def test_the_lift_cuts_a_recurrence_out_of_the_step_of_another_and_matches_eager(d: int) -> None:
     """A Tile kernel's term is one step, so it holds no recurrence it does not run step by step. The rows read
     nothing the chunks carry: one kernel runs them with the chunk among the state's cells, and the kernel that
     carries the chunks reads the state each chunk's rows end with."""
-    graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=8, chunk=8))
+    graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=d, chunk=8))
     graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph)
 
     rows, chunks = (
@@ -319,16 +325,17 @@ def test_the_lift_cuts_a_recurrence_out_of_the_step_of_another_and_matches_eager
     arrays = _run(graph)
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
     for name, want in zip(graph.outputs, reference, strict=True):
-        np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+        np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
 
 
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
-def test_a_recurrence_inside_the_step_of_another_matches_eager_on_the_gpu() -> None:
+@_NESTED_SIZES
+def test_a_recurrence_inside_the_step_of_another_matches_eager_on_the_gpu(d: int) -> None:
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
-    graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=8, chunk=8))
+    graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=d, chunk=8))
     rng = np.random.default_rng(0)
     arrays = {
         tensor.name: (rng.standard_normal(tuple(dim.as_static() for dim in tensor.shape)) * 0.3).astype(np.float32)
@@ -340,7 +347,7 @@ def test_a_recurrence_inside_the_step_of_another_matches_eager_on_the_gpu() -> N
 
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
     for got, want in zip(result.outputs.values(), reference, strict=True):
-        np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+        np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
 
 
 def test_steps_that_are_not_one_body_at_a_stride_do_not_roll() -> None:

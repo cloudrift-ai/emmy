@@ -31,7 +31,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, output_regions
 from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
-from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._fromloop import as_recurrences, lift_loop_op
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
 from emmy.compiler.structural import form
 
@@ -139,6 +139,8 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None) -> TileOp:
     paired = _paired_by_loads(tile)
     if paired is not tile:
         body = paired.op.lower(bound=frozenset(), stores=paired.output_specs, axes=paired.axes)
+        # The lowered term stores its states; the lift reads a state off a recurrence.
+        body = as_recurrences(body, {spec.write.output: spec.seed for spec in paired.states})
         try:
             again = lift_loop_op(replace(loop, body=body))
             again.op.lower(bound=frozenset(), stores=again.output_specs, axes=again.axes)

@@ -760,7 +760,9 @@ each cell of the state's sweep over `v` folds its own column's correction again;
 state the `(h, v)` grid. A joined piece can pair regions with different loop shapes: `o` over `(h // 3, h % 3, v)` beside
 the state over `(h, k, v)` re-spells the state's `h` as `3·g + j`. A read that already coincides is never broken: a QKV
 projection whose q column and token are both 4096 long reads `hidden[t, ·]` alike in every region and keeps its
-spelling. Fused QKV projections whose regions each swept their own token coordinate share one after the rule.
+spelling. Fused QKV projections whose regions each swept their own token coordinate share one after the rule. A kernel
+that carries a state is lifted again with each state a recurrence: the lowered term only stores a state, and the lift
+reads a state off a recurrence.
 
 A piece is first formed from its closed nest, where `Fold.lower` picks the loop order and the grid follows it. The
 lift orients a single-product contraction with a computed operand by that order: two slabs orient by layout, while a
