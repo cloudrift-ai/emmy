@@ -127,14 +127,33 @@ def fed(found: Collection[Subroutine]) -> set[Subroutine]:
 
 
 def in_steps(body: Body) -> set[Subroutine]:
-    """The recurrences ``body`` runs step by step: every call of one is at one step of its own (``in_step``), and no
-    other recurrence reads it. Any other is run over its cells ahead of what reads it."""
-    at: dict[Subroutine, list] = {}
+    """The recurrences ``body`` runs step by step: the calls of one stand at one step of its own (``in_step``), every
+    other call of it reads a step back from there, at any cell, and no other recurrence reads it. Any other is run
+    over its cells ahead of what reads it."""
+    calls: dict[Subroutine, list[Call]] = {}
     for stmt in body.iter():
         if isinstance(stmt, Call) and stmt.target.seed is not None:
-            at.setdefault(stmt.target, []).append(in_step(stmt.target, stmt.args))
-    one = {target for target, found in at.items() if found[0] is not None and all(each == found[0] for each in found)}
-    return one - fed(recurrences(body))
+            calls.setdefault(stmt.target, []).append(stmt)
+
+    def one(target: Subroutine) -> bool:
+        runs = {call.args for call in calls[target] if in_step(target, call.args) == call.args}
+        if not runs:
+            # Its step runs where it is read: every read is of one step, at one cell.
+            return None not in (found := {in_step(target, call.args) for call in calls[target]}) and len(found) == 1
+        step = next(iter(runs))[0]
+
+        def earlier(at) -> bool:
+            return (
+                isinstance(at, BinaryExpression)
+                and at.op == "-"
+                and at.left == step
+                and isinstance(at.right, Literal)
+                and at.right.value > 0
+            )
+
+        return len(runs) == 1 and all(call.args in runs or earlier(call.args[0]) for call in calls[target])
+
+    return {target for target in calls if one(target)} - fed(recurrences(body))
 
 
 def seed_buffers(body: Body) -> set[str]:

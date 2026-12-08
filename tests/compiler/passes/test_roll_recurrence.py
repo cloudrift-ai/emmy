@@ -19,9 +19,9 @@ from emmy.compiler.context import Context
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.loop.assembly import definitions, in_steps
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Call, Loop
+from emmy.compiler.ir.stmt import Call, Loop, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
@@ -239,6 +239,38 @@ class Inverse(nn.Module):
 m = Inverse()
 m(torch.randn(2, {n}, {n}) * 0.1)
 """
+
+
+_STORING = """\
+sub zero(p0 in 0..4, p1 in 0..4) -> v0:
+  let f32 v0 = 0.0
+sub state(p0 in 0..3, p1 in 0..4, p2 in 0..4) -> v3 seed zero[]:
+  in0 = load k[p0, p1, p2]
+  v1 = recur(p0 - 1, p1, p2)
+  v3 = in0 + v1
+for a0 in 0..3:
+  for a1 in 0..4:
+    for a2 in 0..4:
+      v0 = call state[k](a0, a1, a2)
+      states[a0, a1, a2] = v0
+    for a3 in 0..4:
+      for a4 in 0..4:
+        v1 = call state[k](a0 - 1, a4, a3)
+        in0 = load q[a0, a1, a4]
+        v2 = in0 * v1
+        acc0 <- add(acc0, v2) over a4
+      kept[a0, a1, a3] = acc0
+"""
+
+
+def test_a_kernel_that_stores_a_state_and_reads_it_a_step_back_runs_it_step_by_step() -> None:
+    """A recurrence's storing kernel: the state stored at its step, and a value that reads the state one step back at
+    another cell. The kernel runs the recurrence step by step, so the lift cuts nothing out of it. A read at the
+    step's own other cells, or at a step of the reader's choice, is of a state the kernel has not stored there."""
+    body = parse_body(_STORING)
+    assert [target.name for target in in_steps(body)] == ["state"]
+    assert not in_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(a0, a4, a3)")))
+    assert not in_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(2, a4, a3)")))
 
 
 def test_a_recurrence_whose_states_only_the_next_step_reads_is_read_at_its_last_step_alone() -> None:
