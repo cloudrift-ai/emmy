@@ -36,7 +36,7 @@ from collections import Counter
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from itertools import combinations, islice, product
+from itertools import combinations, product
 from math import prod
 from pathlib import Path
 
@@ -58,7 +58,7 @@ from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._fromloop import buffer_seed, scheduled_form
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
-from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_spelling, realize, region_seams, stored_as
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
 from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, row_text
@@ -654,7 +654,7 @@ def carried(
 
 
 #: The most cuts of a parent the restamp realizes to find the one a stored route took.
-RESPELL_TRIES = 64
+RESPELL_TRIES = 256
 
 
 def _respelled(
@@ -668,10 +668,14 @@ def _respelled(
 
     The stored pieces say which cuts can be theirs. Each workspace they write is one subroutine cut, of that dtype and
     size; each piece that stores outputs of the parent beside another is an output region, of those outputs; a piece
-    that stores both is the two joined. Every such cut is realized, :data:`RESPELL_TRIES` at most, and the one whose
+    that stores both is the two joined. Such cuts are realized, :data:`RESPELL_TRIES` at most, and the one whose
     pieces have the stored identities is the route. Where the change also re-keyed a piece, a cut whose pieces
     :func:`_stands_for` the stored ones stands for the decision; a workspace no subroutine stores at the stored dtype
-    any more counts by its size."""
+    any more counts by its size.
+
+    The seams the route still names are tried first, since a name is its content's, and the subroutines of each
+    workspace are found one workspace at a time, the rest as the best cut so far has them: the pieces of a cut mostly
+    stand apart, and a cut of ten seams has more combinations than can be realized."""
     route = path[-1]
     tile = tiles.get(parent.exact_identity)
     if tile is None or tile.loop is None:
@@ -685,33 +689,27 @@ def _respelled(
     stores = {seam: (dtype, _size(shape)) for seam, (dtype, shape) in stored_as(tile, seams).items()}
     sizes = {name: (str(tensor.dtype), _size(tensor.shape)) for name, tensor in tile.outputs.items()}
 
-    workspaces: Counter = Counter()  # what the cut subroutines store, by dtype and size
-    # Per piece storing the parent's outputs: their dtypes and sizes, their names, the workspaces beside.
-    owned: list[tuple[tuple, frozenset[str], tuple]] = []
-    # A route of output regions alone stores no workspace: every write of its pieces is an output of the parent, under
-    # whatever names the file holds a piece by (a piece held once for several places has those of one of them).
-    regions = all(key.partition("@")[2].startswith("store.") for key in route.arm if family_of(key) == "PLACE")
-    for kernel in stored:
-        mine = [(name, entry, regions or name in kept) for name, entry in _written(kernel).items()]
-        beside = tuple(entry for _, entry, parents in mine if not parents)
-        workspaces.update(beside)
-        if any(parents for _, _, parents in mine):
-            names = frozenset(name for name, _, parents in mine if parents)
-            owned.append((tuple(sorted(entry for _, entry, parents in mine if parents)), names, beside))
+    # A piece held once for several places has the buffer names of one of them, so a write the parent does not name can
+    # be its output all the same. The route stores one workspace per subroutine it cuts: the writes beyond those are
+    # outputs, of an output's dtype and size no named write covers where one is, and each such reading is tried.
+    named = {half for key in route.arm for half in joined_halves(key)}
+    written = [(name, entry) for kernel in stored for name, entry in _written(kernel).items()]
+    missing = Counter(sizes.values()) - Counter(entry for name, entry in written if name in kept)
+    others = [item for item in written if item[0] not in kept]
+    covering = [item for item in others if missing[item[1]]]
+    unnamed = max(len(others) - sum(key.partition("@")[2].startswith("s_") for key in named), 0)
+    readings = [
+        kept | {name for name, _ in (*picked, *[item for item in others if item not in covering][: unnamed - len(picked)])}
+        for picked in combinations(covering, min(unnamed, len(covering), sum(missing.values())))
+        if not Counter(entry for _, entry in picked) - missing
+    ]
     held = [seam for seam in seams if seam.target is not None]
-    # A workspace no subroutine stores at its dtype is one whose dtype the compiler moved: the subroutines of its size.
-    offered = {
-        entry: [seam for seam in held if stores[seam] == entry] or [seam for seam in held if stores[seam][1] == entry[1]]
-        for entry in workspaces
-    }
 
     def some(held: list, count: int):
-        """Every ``count`` of ``held``, or all of it where a stored cut kept one value in more workspaces than the
-        kernel has subroutines of it: a subroutine is stored once, whoever reads it."""
-        return combinations(held, min(count, len(held)))
-
-    cuts = product(*(some(offered[entry], count) for entry, count in workspaces.items()))
-    sized = frozenset(entry[1] for entry in workspaces if not any(stores[seam] == entry for seam in held))
+        """Every ``count`` of ``held``, the ones with most seams the route still names first, or all of it where a
+        stored cut kept one value in more workspaces than the kernel has subroutines of it: a subroutine is stored
+        once, whoever reads it."""
+        return sorted(combinations(held, min(count, len(held))), key=lambda picked: -sum(seam.spelling in named for seam in picked))
 
     def minted(chosen: tuple, joins: tuple) -> tuple[int, bool, bool]:
         try:
@@ -722,51 +720,82 @@ def _respelled(
         same = sum((want & Counter(kernel.exact_identity for kernel in fresh)).values())
         return same, _stands_for(stored, fresh, inputs, shared), _stands_for(stored, fresh, inputs, shared, sized)
 
-    def tries():
-        """Every cut the stored pieces can be: the subroutines of their workspaces, the output regions those cuts
-        leave, and every way the pieces that store outputs beside workspaces take the subroutines of those."""
-        for groups in cuts:
-            cut = tuple(seam for group in groups for seam in group)
-            listed = region_seams(tile, tuple(seam.target for seam in cut))
-            # Regions of one dtype and size are told apart by name where the stored piece kept the parent's.
-            alike = [
-                sorted(
-                    (seam for seam in listed if tuple(sorted(sizes[name] for name in seam.outputs)) == signature),
-                    key=lambda seam: frozenset(seam.outputs) != names,
-                )
-                or [None]
-                for signature, names, _ in owned
+    def tries(groups):
+        """Every cut the stored pieces can be with the subroutines ``groups`` for their workspaces: the output regions
+        that cut leaves, and every way the pieces that store outputs beside workspaces take the subroutines of those."""
+        cut = tuple(seam for group in groups for seam in group)
+        listed = region_seams(tile, tuple(seam.target for seam in cut))
+        # Regions of one dtype and size are told apart by name where the stored piece kept the parent's.
+        alike = [
+            sorted(
+                (seam for seam in listed if tuple(sorted(sizes[name] for name in seam.outputs)) == signature),
+                key=lambda seam: frozenset(seam.outputs) != names,
+            )
+            or [None]
+            for signature, names, _ in owned
+        ]
+        for found in product(*alike):
+            if len({id(region) for region in found if region is not None}) < sum(region is not None for region in found):
+                continue
+            alone = [
+                seam for seam in listed if any(seam is region and not beside for region, (_, _, beside) in zip(found, owned, strict=True))
             ]
-            for found in product(*alike):
-                if len({id(region) for region in found if region is not None}) < sum(region is not None for region in found):
-                    continue
-                alone = [
-                    seam
-                    for seam in listed
-                    if any(seam is region and not beside for region, (_, _, beside) in zip(found, owned, strict=True))
+            if len(owned) > 1 and all(region is not None for region in found):
+                alone = alone[:-1]  # the last region is the rest: handing every output away mints the same pieces
+            taken = [
+                [
+                    tuple((seam, region) for picked in choice for seam in picked)
+                    for choice in product(
+                        *(some([seam for seam in cut if stores[seam] == entry], count) for entry, count in Counter(beside).items())
+                    )
                 ]
-                if len(owned) > 1 and all(region is not None for region in found):
-                    alone = alone[:-1]  # the last region is the rest: handing every output away mints the same pieces
-                taken = [
-                    [
-                        tuple((seam, region) for picked in choice for seam in picked)
-                        for choice in product(
-                            *(some([seam for seam in cut if stores[seam] == entry], count) for entry, count in Counter(beside).items())
-                        )
-                    ]
-                    for region, (_, _, beside) in zip(found, owned, strict=True)
-                    if region is not None and beside
-                ]
-                for choice in product(*taken):
-                    yield cut, alone, tuple(pair for part in choice for pair in part)
+                for region, (_, _, beside) in zip(found, owned, strict=True)
+                if region is not None and beside
+            ]
+            for choice in product(*taken):
+                joins = tuple(pair for part in choice for pair in part)
+                yield tuple(dict.fromkeys((*cut, *alone, *(region for _, region in joins)))), joins
 
     best: tuple = ((0, False, False), (), ())
-    for stored_seams, alone, joins in islice(tries(), RESPELL_TRIES):
-        chosen = tuple(dict.fromkeys((*stored_seams, *alone, *(region for _, region in joins))))
-        if chosen and (found := minted(chosen, joins)) > best[0]:
-            best = (found, chosen, joins)
-        if best[0][0] == len(stored):
-            break
+    realized: set = set()
+
+    def take(groups) -> bool:
+        """Realize the cuts of ``groups`` not realized yet; whether one is the best so far."""
+        nonlocal best
+        better = False
+        for chosen, joins in tries(groups):
+            if not chosen or (chosen, joins) in realized or len(realized) == RESPELL_TRIES or best[0][0] == len(stored):
+                continue
+            realized.add((chosen, joins))
+            if (found := minted(chosen, joins)) > best[0]:
+                best, better = (found, chosen, joins), True
+        return better
+
+    for outputs in readings:
+        workspaces: Counter = Counter()  # what the cut subroutines store, by dtype and size
+        # Per piece storing the parent's outputs: their dtypes and sizes, their names, the workspaces beside.
+        owned: list[tuple[tuple, frozenset[str], tuple]] = []
+        for kernel in stored:
+            mine = [(name, entry, name in outputs) for name, entry in _written(kernel).items()]
+            beside = tuple(entry for _, entry, parents in mine if not parents)
+            workspaces.update(beside)
+            if any(parents for _, _, parents in mine):
+                names = frozenset(name for name, _, parents in mine if parents)
+                owned.append((tuple(sorted(entry for _, entry, parents in mine if parents)), names, beside))
+        # A workspace no subroutine stores at its dtype is one whose dtype the compiler moved: the subroutines of its size.
+        sized = frozenset(entry[1] for entry in workspaces if not any(stores[seam] == entry for seam in held))
+        choices = [
+            some([seam for seam in held if stores[seam] == entry] or [seam for seam in held if stores[seam][1] == entry[1]], count)
+            for entry, count in workspaces.items()
+        ]
+        groups = [options[0] for options in choices]
+        improved = take(groups) or True
+        while improved:
+            improved = False
+            for at, options in enumerate(choices):
+                for option in options:
+                    if take(trial := [*groups[:at], option, *groups[at + 1 :]]):
+                        groups, improved = trial, True
     (same, alike, sized_alike), chosen, joins = best
     if not chosen or not (same == len(stored) or alike or sized_alike):
         return None
