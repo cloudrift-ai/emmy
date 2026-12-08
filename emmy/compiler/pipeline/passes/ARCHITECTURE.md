@@ -208,6 +208,8 @@ beside subroutines, they are the regions of the body once those subroutines are 
 share can separate their outputs. Of exactly two regions, cutting either leaves the same two pieces, so the pass offers
 one arm, the first region's. A kernel that carries a state offers no region. A piece's grid follows `TileOp`'s
 `promoted_sweep`; separating stores whose axes differ can expose the `(m, n)` pair that a contraction's schedule needs.
+A piece stored over a buffer another kernel writes (`Tensor.alias`) keeps that buffer as an input, though its body never
+loads it: the edge is what orders the piece after the buffer's producer and keeps the producer read.
 
 A JOINED cut hands one piece a subroutine's workspace and an output region of the same kernel (`join_pairs`). The region
 is one the kernel has once the subroutine is stored. It is offered where the region does not call the subroutine and
