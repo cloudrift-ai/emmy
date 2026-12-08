@@ -580,14 +580,11 @@ def _folds(target: Subroutine) -> bool:
 
 
 def _listed(tile: TileOp) -> dict[str, int]:
-    """Where the body the kernel's identity is computed from first names each buffer. Two subroutines of one content
-    differ by the buffers they read, and two output regions by the buffers they store: each is numbered by this, which
-    neither a buffer's name nor the graph around the kernel moves."""
-    listed: dict[str, int] = {}
-    for stmt in tile.loop_body.iter():
-        if isinstance(stmt, (Load, Write)):
-            listed.setdefault(stmt.input if isinstance(stmt, Load) else stmt.output, len(listed))
-    return listed
+    """The role each buffer fills in the kernel's exact identity (:meth:`Op.canonical_buffers`). Two subroutines of
+    one content differ by the buffers they read, and two output regions by the buffers they store: each is numbered
+    by this, so one seam name means one cut on every kernel of that identity, whatever its buffers are called and
+    whatever order the body stores them in."""
+    return {name: at for at, name in enumerate(tile.canonical_buffers())}
 
 
 def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:

@@ -273,6 +273,36 @@ def test_an_output_region_cut_leaves_single_output_pieces_that_promote() -> None
     assert widths == {(128, 256), (32, 128)}, "each piece binds its OWN store's width, not the other's"
 
 
+def test_an_output_region_is_numbered_by_the_role_its_buffer_fills_not_by_its_name() -> None:
+    """Two kernels of one identity name one cut by one seam: ``store.<n>`` is the region of the buffer that fills
+    the ``n``-th output role of the identity, whatever the buffers are called. A cut piece's outputs are workspaces
+    named by a digest of its parent, so one piece reached from two targets stores its values in another order from
+    each; numbered by that order, one name meant two cuts, and the two targets' records wrote decisions that
+    contradict each other on one kernel (the RTX 5090 golden's k_cfbd82666734)."""
+
+    def kernel(names: tuple[str, str, str]) -> TileOp:
+        body = "for m in 0..16:\n" + "".join(
+            f"""
+  for k in 0..128:
+    v{row} = load x[{row}, 128 * m + k]
+    sq{row} = multiply(v{row}, v{row})
+    acc{row} <- add(acc{row}, sq{row}) over k
+  {name}[m] = acc{row}
+"""
+            for row, name in enumerate(names)
+        )
+        return _lifted(body, {"x": (3, 2048)}, {name: (16,) for name in sorted(names)})[1].op
+
+    one, other = kernel(("b", "c", "a")), kernel(("a", "b", "c"))
+    assert one.identity_key(structural=False, with_io=True) == other.identity_key(structural=False, with_io=True)
+
+    def rows(tile: TileOp, names: tuple[str, str, str]) -> dict[str, int]:
+        return {seam.spelling: names.index(seam.outputs[0]) for seam in cuttable_seams(tile) if seam.outputs}
+
+    assert len(rows(one, ("b", "c", "a"))) == 3
+    assert rows(one, ("b", "c", "a")) == rows(other, ("a", "b", "c"))
+
+
 def test_peeling_all_but_one_output_leaves_every_piece_single_output() -> None:
     """Three outputs on three widths: peeling TWO of them in one decision has to leave the sibling
     holding the third, not nothing. The serving post blocks that emit codes, block scales and a mean
@@ -296,7 +326,7 @@ def test_peeling_all_but_one_output_leaves_every_piece_single_output() -> None:
         {out: (8, width) for out, width in widths.items()},
     )
     regions = [seam for seam in cuttable_seams(root.op) if seam.outputs]
-    assert [seam.outputs for seam in regions] == [("wide",), ("mid",), ("narrow",)], "each store shares nothing: a region each"
+    assert sorted(seam.outputs for seam in regions) == [("mid",), ("narrow",), ("wide",)], "each store shares nothing: a region each"
 
     fragment = realize(root, tuple(regions[:2]))
     pieces = _piece_ops(fragment)
