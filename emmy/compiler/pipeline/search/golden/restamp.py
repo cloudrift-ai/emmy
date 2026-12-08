@@ -211,8 +211,9 @@ def _replay(
         )
         try:
             graph, _ = Run(pipeline=pipeline, ctx=ctx).resolve(program, decide)
-        except _NotTaken:
-            pass  # the refused route and everything under it stay out of the output: not taken
+        except (_NotTaken, ValueError):
+            pass  # the refused route and everything under it stay out of the output: not taken. A stored spelling
+            # that now names seams the cut cannot build together is refused the same way.
     return graph, out
 
 
@@ -428,10 +429,20 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             root = fresh[path[0].parent]
             # A seam a re-keyed parent still offers can name another sibling now (a chain of single cuts peeling the
             # projections off one kernel, in another order), so a spelling whose pieces are neither the stored ones
-            # nor read and write as they do is re-spelled like a lost one.
+            # nor read and write as they do is re-spelled like a lost one. So is one whose parent kept its identity
+            # while its pieces did not: a cut of one kernel at one seam mints one set of pieces, so the name moved.
             stored = [document.kernel(ref) for ref in route.children]
+            wanted = Counter(_identity(kernel) or "" for kernel in stored)
             misnamed = same and not _stands_for(stored, kernels, frozenset(root.loop_ir["inputs"]), shared)
-            if (not same or misnamed) and (found := _respelled(document, root, path, fresh[route.parent], tiles, ctx)):
+            moved = (
+                same
+                and _identity(document.kernel(route.parent)) == fresh[route.parent].exact_identity
+                and Counter(kernel.exact_identity for kernel in kernels) != wanted
+            )
+            found = _respelled(document, root, path, fresh[route.parent], tiles, ctx) if not same or misnamed or moved else None
+            if found and moved and not misnamed and Counter(kernel.exact_identity for kernel in found[1]) != wanted:
+                found = None  # no cut of the parent mints the stored pieces: the stored spelling stands
+            if found:
                 respelled, kernels = found
                 report.respelled.append(f"{_label(document.kernel(route.parent))} {dict(route.arm)} -> {dict(respelled.arm)}")
                 routing[index] = respelled
