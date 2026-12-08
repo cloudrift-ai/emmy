@@ -338,6 +338,37 @@ def test_a_cut_piece_written_in_place_still_follows_the_kernel_that_writes_its_b
     assert all(node.output.alias is None or node.output.alias in node.inputs for node in pieces)
 
 
+_TWO_STATES_WRITTEN_BACK = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    # two states of other extents, each written back at the one row both index by the same value
+    def forward(self, state, state_next, history, history_next):
+        at = torch.arange(1)
+        return state.index_copy(0, at, state_next), history.index_copy(0, at, history_next)
+m = M()
+m(torch.randn(1, 6, 4), torch.randn(1, 6, 4), torch.randn(1, 10), torch.randn(1, 10))
+"""
+
+
+def test_two_stores_fused_whole_sweep_side_by_side_under_the_value_they_share() -> None:
+    """Two write-backs no path joins are one kernel, and both index by one value. Lowered whole, each store sweeps
+    its own extent beside the other: the shared value is evaluated over neither sweep, so it nests no store under
+    the other's loop."""
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.stmt import Write
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from tests.compiler.helpers import compile_with_kernels, statements
+
+    graph, _, _ = graph_from_code(_TWO_STATES_WRITTEN_BACK)
+    with pinned_knobs({"PLACE": "fuse"}):
+        _, kernels = compile_with_kernels(graph, ctx=Context.from_target((12, 0)))
+    (kernel,) = kernels.values()
+    assert len({write.output for write in statements(kernel, Write)}) == 2
+    for loop in statements(kernel, Loop):
+        assert len({write.output for write in loop.body.iter_of_type(Write)}) < 2, "one store's sweep holds the other's"
+
+
 @pytest.mark.parametrize("code", [_BESIDE_A_RUNNING_SUM, _BESIDE_A_RECURRENCE])
 def test_a_running_sum_or_a_recurrence_parts_the_loops_on_its_two_sides(code: str) -> None:
     """A kernel that keeps a running sum or carries a state is in no region, and a path through it joins the loop
