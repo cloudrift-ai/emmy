@@ -162,10 +162,13 @@ end, which the tune DB refuses to store. Where the kernel does more with the val
 and another reads) the piece is another kernel and the seam stays offered.
 
 A seam is spelled by its subroutine's name, `PLACE@s_<12 hex>`: the digest of the subroutine's content, its buffers
-placeholders and its size hints left out, as a kernel's identity leaves them out. Subroutines of one content that read
-different buffers take `.<n>`, numbered by where the body the kernel's identity is computed from first names those
-buffers, which neither a buffer's name nor the graph around the kernel moves. A key therefore stays put when another
-part of the kernel changes, and one value has one key.
+placeholders and its size hints left out, as a kernel's identity leaves them out. The content is formed over stand-ins
+for the buffers, in the order the identity of the subroutine's storing kernel ranks them, because a normal form orders
+what commutes by name: two projections of one shape are one content whichever weight's name sorts first. Subroutines
+of one content that read different buffers take `.<n>`, numbered by the roles those buffers fill in the kernel's
+exact identity (`canonical_buffers`), which neither a buffer's name nor the graph around the kernel moves. A key
+therefore stays put when another part of the kernel changes, one value has one key, and two kernels of one identity
+offer the same keys.
 
 **The cut** (`realize`) leaves one piece per subroutine: the subroutine under a loop over its parameters, storing its
 value in a workspace. Every call of it becomes a load of the workspace at the call's arguments, in the rest of the
@@ -197,12 +200,14 @@ fragment's rows and columns.
 what only they read: no workspace is written. Outputs belong to one region where their stores share a statement outside
 a call, or call the same pointwise subroutine, directly or through another pointwise one. A reduction or a scalar two
 stores call does not join them: each piece computes it, or a cut beside the regions stores it for both. A region is
-spelled `PLACE@store.<n>`, `n` the place of its first output in the kernel's output order, and a kernel with one region
-offers none. The regions belong to the decision (`region_seams`): cut beside subroutines, they are the regions of the
-body once those subroutines are stored, so storing a value two stores share can separate their outputs. Of exactly two
-regions, cutting either leaves the same two pieces, so the pass offers one arm, the first region's. A kernel that
-carries a state offers no region. A piece's grid follows `TileOp`'s `promoted_sweep`; separating stores whose axes
-differ can expose the `(m, n)` pair that a contraction's schedule needs.
+spelled `PLACE@store.<n>`, `n` the place of its first output among the roles the kernel's exact identity names
+(`canonical_buffers`), and a kernel with one region offers none. The number follows no buffer name and no store order: a
+cut piece's outputs are workspaces named after its parent, so one piece reached from two targets stores them in another
+order from each, and one name has to mean one cut on both. The regions belong to the decision (`region_seams`): cut
+beside subroutines, they are the regions of the body once those subroutines are stored, so storing a value two stores
+share can separate their outputs. Of exactly two regions, cutting either leaves the same two pieces, so the pass offers
+one arm, the first region's. A kernel that carries a state offers no region. A piece's grid follows `TileOp`'s
+`promoted_sweep`; separating stores whose axes differ can expose the `(m, n)` pair that a contraction's schedule needs.
 
 A JOINED cut hands one piece a subroutine's workspace and an output region of the same kernel (`join_pairs`). The region
 is one the kernel has once the subroutine is stored. It is offered where the region does not call the subroutine and

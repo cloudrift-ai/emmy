@@ -1054,7 +1054,7 @@
  ],
  "routing": [
   {"parent":0,"arm":{"PLACE@s_20d27875f820":"cut","PLACE@s_3ee8a7098c93":"cut"},"children":[1,2,3]},
-  {"parent":3,"arm":{"PLACE@s_da467aec2700.1":"cut","PLACE@s_da467aec2700.2":"cut","PLACE@s_fd334572459d":"cut","PLACE@store.1":"cut","PLACE@store.2":"cut","PLACE@store.3":"cut","PLACE@store.6":"cut"},"children":[4,5,6,7,8,9]},
+  {"parent":3,"arm":{"PLACE@s_da467aec2700.1":"cut","PLACE@s_da467aec2700.2":"cut","PLACE@s_651d1f090f15":"cut","PLACE@store.1":"cut","PLACE@store.2":"cut","PLACE@store.3":"cut","PLACE@store.4":"cut"},"children":[4,5,6,7,8,9]},
   {"parent":7,"arm":{"PLACE@s_8a8b25a4cf7f":"cut"},"children":[10,11]},
   {"parent":11,"arm":{"PLACE@store.1":"cut"},"children":[12,13]}
  ],

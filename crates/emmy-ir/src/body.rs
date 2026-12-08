@@ -961,8 +961,9 @@ pub struct Subroutine {
     pub seed: Option<Arc<Subroutine>>,
     /// The buffers the body and the seed read, each once, in first appearance.
     pub buffers: Names,
-    /// Whether this is the canonical form of its content: what a normal form calls.
-    pub canonical: bool,
+    /// The digest of its content where this is the canonical form of it, what a normal form calls: its definition
+    /// with the buffers as placeholders.
+    pub canonical: Option<Arc<str>>,
 }
 
 impl std::fmt::Debug for Subroutine {
@@ -979,7 +980,7 @@ impl Subroutine {
         result: Name,
         seed: Option<Arc<Subroutine>>,
     ) -> Result<Arc<Subroutine>> {
-        Subroutine::formed(name, axes, body, result, seed, false)
+        Subroutine::formed(name, axes, body, result, seed, None)
     }
 
     /// A subroutine normalization formed: named by its content, its body in normal form.
@@ -989,8 +990,9 @@ impl Subroutine {
         body: Body,
         result: Name,
         seed: Option<Arc<Subroutine>>,
+        content: Arc<str>,
     ) -> Result<Arc<Subroutine>> {
-        Subroutine::formed(name, axes, body, result, seed, true)
+        Subroutine::formed(name, axes, body, result, seed, Some(content))
     }
 
     fn formed(
@@ -999,7 +1001,7 @@ impl Subroutine {
         body: Body,
         result: Name,
         seed: Option<Arc<Subroutine>>,
-        canonical: bool,
+        canonical: Option<Arc<str>>,
     ) -> Result<Arc<Subroutine>> {
         if body.stmts().iter().any(|stmt| stmt.has_side_effects()) {
             return Err(Error::Value("a fusion subroutine must be read-only".into()));
@@ -1060,8 +1062,8 @@ impl Subroutine {
         self.axes.iter().map(|axis| axis.name).collect()
     }
 
-    /// Rebind the captured buffers once for all calls sharing this definition. A body's canonical order can read a
-    /// buffer's spelling, so the result is canonical only once normalization has formed it again.
+    /// Rebind the captured buffers once for all calls sharing this definition. A canonical form reads no buffer's
+    /// spelling, so bound to other buffers, each to its own, it is the canonical subroutine of that binding.
     pub fn with_buffers(&self, buffers: Names) -> Arc<Subroutine> {
         let mapping: HashMap<Name, Name> = self
             .buffers
@@ -1074,15 +1076,21 @@ impl Subroutine {
             .seed
             .as_ref()
             .map(|seed| seed.with_buffers(seed.buffers.iter().map(|name| mapping[name]).collect()));
-        Arc::new(Subroutine {
+        let distinct = buffers.iter().collect::<HashSet<_>>().len() == buffers.len();
+        let renamed = Arc::new(Subroutine {
             name: self.name,
             axes: self.axes.clone(),
             body,
             result: self.result,
             seed,
             buffers,
-            canonical: false,
-        })
+            canonical: self.canonical.clone().filter(|_| distinct),
+        });
+        if renamed.canonical.is_some() {
+            crate::normalize::subroutines::interned(renamed)
+        } else {
+            renamed
+        }
     }
 }
 

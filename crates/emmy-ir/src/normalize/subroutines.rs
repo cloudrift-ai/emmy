@@ -1,12 +1,15 @@
 //! The subroutines of a normal form. A body's normal form holds its calls, and each subroutine it calls is canonical
 //! itself: named by its content, its parameters `p0..`, its body in normal form, and one object per content and
-//! buffer binding, so two calls of one subroutine agree by object wherever they were built.
+//! buffer binding, so two calls of one subroutine agree by object wherever they were built. A canonical subroutine
+//! bound to other buffers is the canonical one of that binding (`Subroutine::with_buffers`).
 //!
 //! A subroutine's content is the kernel that stores it: its body under loops over its parameters, with one store of
 //! its result at those parameters. That kernel's normal form is the subroutine's, with the parameter loops taken
 //! off. Its name is the digest of that form's text with the buffers as placeholders, so one definition bound to
 //! other buffers keeps its name, and the form a subroutine takes depends on the subroutine alone: two spellings the
-//! normal form leaves apart are two subroutines.
+//! normal form leaves apart are two subroutines. A normal form orders what commutes by name, so the form is taken
+//! over stand-ins for the buffers, in the order the identity of the storing kernel ranks them: neither the form nor
+//! the name moves with what the buffers are called.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -66,15 +69,20 @@ pub(crate) fn canonical_calls(body: &Body) -> Result<Body> {
 
 /// The canonical form of `sub`: itself when it is one.
 pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-    if sub.canonical {
+    if sub.canonical.is_some() {
         return Ok(sub.clone());
     }
-    if !sub.is_recurrence() {
-        return interned(formed(sub)?);
-    }
-    // A recurrence stays in a stored kernel, so the form it takes must not move with the names of the buffers it
-    // reads: it is formed over stand-ins, one per buffer in the order the identity of its storing kernel ranks them,
-    // and bound back.
+    // The subroutines it calls are formed first, so each is formed once however deep it lies.
+    let sub = &Subroutine::new(
+        sub.name,
+        sub.axes.clone(),
+        canonical_calls(&sub.body)?,
+        sub.result,
+        sub.seed.clone(),
+    )?;
+    // Formed over stand-ins, one per buffer in the order the identity of its storing kernel ranks them, and bound
+    // back: one kernel offers the same seams whatever its buffers are called, and a recurrence, which stays in a
+    // stored kernel, keeps one form.
     let identity = canonicalize_identity(&storing(sub)?, false, None)?;
     let mut ranked: Vec<Name> = identity
         .arguments
@@ -97,28 +105,8 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         .map(|(name, stand_in)| (*stand_in, *name))
         .collect();
     let spelled = sub.with_buffers(sub.buffers.iter().map(|name| stand_ins[name]).collect());
-    bound(&*formed(&spelled)?, &back)
-}
-
-/// The canonical `sub` with its buffers renamed by `names`: canonical too, its seed with it, and every subroutine
-/// its body calls the canonical one of its new binding.
-fn bound(sub: &Subroutine, names: &HashMap<Name, Name>) -> Result<Arc<Subroutine>> {
-    let renamed = sub.with_buffers(sub.buffers.iter().map(|name| names[name]).collect());
-    let body = canonical_calls(&renamed.body)?;
-    let seed = sub
-        .seed
-        .as_ref()
-        .map(|seed| bound(seed, names))
-        .transpose()?;
-    interned(Arc::new(Subroutine {
-        name: renamed.name,
-        axes: renamed.axes.clone(),
-        body,
-        result: renamed.result,
-        seed,
-        buffers: renamed.buffers.clone(),
-        canonical: true,
-    }))
+    let formed = formed(&spelled)?;
+    Ok(formed.with_buffers(formed.buffers.iter().map(|name| back[name]).collect()))
 }
 
 /// The kernel that stores `sub`: its body under loops over its parameters, with one store of its result at them, in
@@ -211,25 +199,23 @@ fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     // kernel offers the same seams whatever size its program was hinted at. The table still tells two hints apart.
     let key = digest(&without_hints(&text));
     let name = Name::from(format!("s_{}", &key[..NAME_DIGITS]).as_str());
-    Subroutine::canonical(name, axes, body, store.values[0], seed)
+    let content = Arc::from(digest(&text).as_str());
+    Subroutine::canonical(name, axes, body, store.values[0], seed, content).map(interned)
 }
 
 /// The one object of `canonical`'s content and buffer binding.
-fn interned(canonical: Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-    let placeholders: Names = (0..canonical.buffers.len())
-        .map(|position| Name::from(format!("_b{position}").as_str()))
-        .collect();
-    let text = definition_text(&canonical.with_buffers(placeholders))?.join("\n");
+pub(crate) fn interned(canonical: Arc<Subroutine>) -> Arc<Subroutine> {
+    let content = canonical.canonical.as_deref().unwrap_or_default();
     let mut table = table().lock().unwrap();
-    let slot = (digest(&text), canonical.buffers.clone());
+    let slot = (content.to_string(), canonical.buffers.clone());
     if let Some(known) = table.get(&slot).and_then(Weak::upgrade) {
-        return Ok(known);
+        return known;
     }
     if table.len() >= 4096 && table.len().is_power_of_two() {
         table.retain(|_, held| held.strong_count() > 0);
     }
     table.insert(slot, Arc::downgrade(&canonical));
-    Ok(canonical)
+    canonical
 }
 
 fn digest(text: &str) -> String {

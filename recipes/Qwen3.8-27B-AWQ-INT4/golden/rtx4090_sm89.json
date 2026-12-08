@@ -12192,9 +12192,9 @@
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":2,"arm":{"PLACE@s_7c7886620fd5":"cut"},"children":[14,15]},
-  {"parent":15,"arm":{"PLACE@store.5":"cut"},"children":[16,17]},
-  {"parent":16,"arm":{"PLACE@store.5":"cut"},"children":[18,19]}
+  {"parent":2,"arm":{"PLACE@s_c339da1e87b9":"cut"},"children":[14,15]},
+  {"parent":15,"arm":{"PLACE@store.3":"cut"},"children":[16,17]},
+  {"parent":16,"arm":{"PLACE@store.2":"cut"},"children":[18,19]}
  ],
  "rows": [
   {"name":"gdn1-dense-linear@ct-int4.k_conv1d_linear_mean_reduce_4e2757.m1",
