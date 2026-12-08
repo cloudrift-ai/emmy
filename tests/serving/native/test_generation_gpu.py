@@ -244,7 +244,7 @@ def test_cached_qwen3_5_carries_state_across_steps_and_resets(tmp_path, monkeypa
         asyncio.run(check())
 
 
-@pytest.mark.parametrize(("experts_gpu", "prefill_size"), [(None, 2), (4, 2), (1, 2), (None, 8), (4, 8), (1, 8)])
+@pytest.mark.parametrize(("experts_gpu", "prefill_size"), [(None, 2), (4, 2), (1, 2), (None, 8), (4, 8), (1, 8), (7, 8)])
 def test_cached_qwen3_5_moe_routes_like_transformers(tmp_path, monkeypatch, experts_gpu, prefill_size):
     """Native MoE's gate on a tiny Qwen3.5-MoE whose two full-attention layers each carry eight
     routed experts (two per token) and the gated shared expert: every logit matches transformers'
@@ -254,8 +254,10 @@ def test_cached_qwen3_5_moe_routes_like_transformers(tmp_path, monkeypatch, expe
     first; an eight-row chunk's picks outnumber the blocks they fill, so it runs its experts in blocks of one
     expert. The device holds every expert, or four or one of them per layer: then the pager
     moves the experts the router picks into the slots, and with one slot the other picks are read
-    in place from host memory. The experts are wide, so they dominate the worker's memory, and the
-    host holds them once: the heap keeps no copy, and the load's peak never passes through one.
+    in place from host memory. With seven the eight-row chunk stages its experts: two are resident, two
+    slots serve decode and the six off the device are copied ahead of each expert launch. The experts
+    are wide, so they dominate the worker's memory, and the host holds them once: the heap keeps no
+    copy, and the load's peak never passes through one.
 
     The layers are attention only: without evidence a Gated DeltaNet layer's kernels take minutes
     to compile (the dense Qwen3.5 gate above), and a MoE layer's routed half is the same programs

@@ -910,6 +910,7 @@ def _program(
     traced=None,
     drafter=None,
     images=None,
+    chunks=(),
 ):
     """One program of ``kind``: ``decode``, the one-token step at ``rows == 1``; ``prefill``, a chunk of ``rows``
     prompt tokens that writes the cache and the carried state and ends at its last row's logits and greedy token, the
@@ -949,6 +950,7 @@ def _program(
     from emmy.serving.gen_runner import EMBED_PAGE_ROWS, embed_gather_graph, trace_split
 
     cfg = decoder.config
+    routed_layers = sum(bool(moe_block_parts(layer.mlp)) for layer in decoder.layers)
     prefill, verify = kind == "prefill", kind == "verify"
     drafts = drafter.drafts if verify else 0
     # The step's position and the tokens it embeds, which the host uploads: the prompt's while it lasts, then the
@@ -1021,6 +1023,18 @@ def _program(
         listed = k * (drafter.drafts + 1 if drafter is not None else 1)
         paging = config.gen_expert_slots(gate.num_experts, listed) if paged else None
         paged = paging is not None
+        slots, resident = paging or (None, None)
+
+        def grouped(rows):
+            return expert_blocks(gate.num_experts, rows, k) if hasattr(expert, "blocks") else None
+
+        grouping = grouped(n)
+        # A chunk wide enough to group its experts reads nearly every one, so it stages them where the budget has room
+        # for the staging memory: it declares no slots for inputs decode holds in some.
+        stages = paged and any(map(grouped, chunks))
+        stage = config.gen_expert_stage(gate.num_experts, listed, routed_layers) if stages else None
+        if stage is not None:
+            slots, resident = 0 if prefill and grouping else slots, stage
         names = ["w_gate_up", "w_down", *(f"{name}_scale" for name in coded)]
         inputs = [f"{home}.{name}" for name in names]
         for weight, name in zip(inputs, names, strict=True):
@@ -1036,7 +1050,7 @@ def _program(
             values = partial(_host, t) if read is None else partial(lambda read, name: _host(read()[1][name]), read, name)
             step.buffer(weight, shape, dtype, role="input" if paged else "constant", data=None if paged else values)
             if paged:
-                step.pages[weight] = (partial(lambda values, d: numpy_storage(values(), d), values, dtype), paging[1])
+                step.pages[weight] = (partial(lambda values, d: numpy_storage(values(), d), values, dtype), resident)
         # One row's picks are a ``[k]`` selector, a chunk's ``[rows, k]``.
         picks = (k,) if n == 1 else (n, k)
         scores = step.buffer(f"{label}.scores", (n, k))
@@ -1054,9 +1068,8 @@ def _program(
         )
         # The trace sees the weights' values, whatever stores them: the model dtype at the codes' shape.
         values = (torch.zeros(tensors[name].shape, dtype=td) for name in ("w_gate_up", "w_down"))
-        declared = tuple((name, 0, 1, paging[0]) for name in names) if paged else ()
+        declared = tuple((name, 0, 1, slots) for name in names) if paged else ()
         index = partial(torch.zeros, dtype=torch.int64)
-        grouping = expert_blocks(gate.num_experts, n, k) if hasattr(expert, "blocks") else None
         if grouping is None:
             # Each pick's partial, which the combine weighs by its score.
             produced = (*picks, h)
@@ -1566,17 +1579,18 @@ def _steps(
             traced,
             drafter,
             images,
+            prefill_sizes,
         )
 
-    # Decode first: the plugin builds a wrapper's twins narrowest first, and the first to decide a weight's layout
-    # settles it for the rest; it builds the programs that keep a verify step's states last.
-    programs = {"decode": program("decode", 1, decode_width)}
     # The chunk widths, widest first: the prefill chunk and its quarters above the plugin's chunk, then the plugin's
     # chunk and the decode width below it, so the tail of a prompt that no longer fills a chunk is taken at the next
     # narrower one before the runtime's chunk rule runs it a token at a time (a prompt of 255 tokens with carried state
     # and 64-row chunks alone ran its last 63 tokens as 63 steps). The plugin's widths are its recorded twins.
     widths = (*native_prefill_widths(prefill_size, prefill_bucket), prefill_bucket, decode_width)
     prefill_sizes = sorted({n for n in widths if 1 < n <= prefill_size}, reverse=True)
+    # Decode first: the plugin builds a wrapper's twins narrowest first, and the first to decide a weight's layout
+    # settles it for the rest; it builds the programs that keep a verify step's states last.
+    programs = {"decode": program("decode", 1, decode_width)}
     for n in prefill_sizes:
         programs[f"prefill{n}"] = program("prefill", n, n)
     if drafter is not None:

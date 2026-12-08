@@ -315,7 +315,8 @@ def gen_experts_gpu() -> int | None:
     native export, holds in device memory at once (default: all). Below the layer's expert count the
     experts are paged (:func:`paged_split`): most of the budget is resident experts that never leave the
     device, the rest are slots the other experts, in pinned host memory, move through ahead of each step's
-    expert launches, with the same programs, the same schedules and the same tokens. See
+    expert launches, and, in a native export with wide chunks, the memory they are staged in
+    (:func:`gen_expert_stage`), with the same programs, the same schedules and the same tokens. See
     `serving/ARCHITECTURE.md` and `serving/native/ARCHITECTURE.md`."""
     raw = _str(GEN_EXPERTS_GPU)
     budget = int(raw) if raw else None
@@ -358,6 +359,20 @@ def gen_expert_slots(experts: int, picks: int) -> tuple[int, int] | None:
     :func:`gen_experts_gpu`, or ``None`` when the device holds every one. ``picks`` is the most one decode launch lists:
     one token's, or a verify step's rows' together."""
     return paged_split(gen_experts_gpu(), experts, picks)
+
+
+def gen_expert_stage(experts: int, picks: int, layers: int) -> int | None:
+    """The resident experts of a layer of ``experts`` when native's wide prefill chunks stage the rest: copy a layer's
+    experts off the device whole, ahead of the launches that read them, into staging memory the ``layers`` paged
+    layers share. A layer's two expert launches read one weight each, and the staging memory holds two launches'
+    weights, so it is one layer's experts off the device and comes out of the resident ones; nothing checks that split
+    of the launches, and one reading both weights would take two layers' experts. ``None`` where the budget
+    has no room for it: a chunk then reads the pages past the slots in place."""
+    paging = gen_expert_slots(experts, picks)
+    if paging is None:
+        return None
+    spare = layers * paging[1] - experts
+    return spare // (layers - 1) if spare >= 0 else None
 
 
 def gen_embed_slots(pages: int) -> tuple[int, int] | None:

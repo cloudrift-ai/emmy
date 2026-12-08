@@ -447,6 +447,37 @@ def test_the_expert_budget_pages_a_layer_only_below_its_expert_count(monkeypatch
         config.gen_expert_slots(8, 2)
 
 
+def test_wide_chunks_staging_memory_comes_out_of_the_resident_experts(monkeypatch):
+    """The layers' resident experts, their slots and one layer's staged experts together fit the budget of every layer,
+    and one more resident expert a layer would not; without the room nothing is staged."""
+    from emmy import config
+
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "128")
+    assert config.gen_expert_stage(256, 24, 40) == 100
+    for resident, fits in ((100, True), (101, False)):
+        assert (40 * (resident + 24) + (256 - resident) <= 40 * 128) is fits
+    for budget, resident in (("5", None), ("6", 0), ("7", 2), ("8", None)):
+        monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", budget)
+        assert config.gen_expert_stage(8, 2, 2) == resident
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "7")
+    assert config.gen_expert_stage(8, 2, 1) is None
+
+
+def test_a_grouped_chunk_stages_the_experts_decode_holds_in_slots(monkeypatch):
+    """An eight-row chunk groups its experts, so its program declares no slots for them, where the budget has
+    room for the staging memory; below that it reads them through decode's slots."""
+    import torch
+
+    from emmy.serving.native.prepare import trace_programs
+
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "7")
+    traced = trace_programs(qwen3_5_moe_model().to(torch.bfloat16), prefill_size=8, decode_width=1)
+    assert traced["experts8-native"].hints.get("cuda.paged_buffers") == (("w_gate_up", 0, 1, 0), ("w_down", 0, 1, 0))
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", "4")
+    traced = trace_programs(qwen3_5_moe_model().to(torch.bfloat16), prefill_size=8, decode_width=1)
+    assert traced["experts8-native"].hints.get("cuda.paged_buffers") == (("w_gate_up", 0, 1, 2), ("w_down", 0, 1, 2))
+
+
 def test_a_drafted_export_slots_every_pick_of_its_verify_step(tmp_path, monkeypatch):
     """The slots hold every page one decode launch lists, so no verify step reads an expert in place over the link: one
     row's two picks without a drafter, the three verify rows' six with one, from the same budget of seven. The
