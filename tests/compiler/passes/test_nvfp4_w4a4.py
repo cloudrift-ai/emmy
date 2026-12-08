@@ -254,26 +254,25 @@ def _bound_contractions(tmp_path):
 
 
 def _edge_readings(tile, con):
-    """``(activation, weight)`` — each operand edge's packed k-block reading, or ``None`` where the
+    """``(activation, *weights)`` — each operand edge's packed k-block reading, or ``None`` where the
     edge does not read as one."""
     from emmy.compiler.ir.schedule.packing import match_packed_kblock_b, operand_statements
 
-    return tuple(match_packed_kblock_b(operand_statements(e), con.axis, tile.inputs) for e in con.operands[:2])
+    return tuple(match_packed_kblock_b(operand_statements(e), con.axis, tile.inputs) for e in con.operands)
 
 
 def test_the_marked_matmul_binds_one_contraction_per_linear_over_plain_operand_edges(tmp_path):
-    """The half of the block-scaled atom's staging need that holds today: one fold per marked
-    linear, one channel, both operands plain operand edges, and the WEIGHT edge reading as a
-    packed-pair decode chain over 16-element blocks."""
+    """The half of the block-scaled atom's staging need that holds today: the marked linears are one
+    kernel (no path joins them) and one fold over the activation they share, a channel per linear,
+    every operand a plain operand edge, and each WEIGHT edge reading as a packed-pair decode chain
+    over 16-element blocks."""
     from emmy.compiler.ir.pure.fold import Fold
 
-    bound = _bound_contractions(tmp_path)
-    assert bound, "no marked matmul bound as a contraction"
-    for tile, con in bound:
-        assert len(con.combine.results) == 1
-        edges = con.operands
-        assert all(isinstance(e, Fold) and e.axis is None for e in edges), "both operands must be plain operand edges"
-        weight = _edge_readings(tile, con)[1]
+    ((tile, con),) = _bound_contractions(tmp_path)
+    edges = con.operands
+    assert len(con.combine.results) == len(edges) - 1 == 3, "one channel per marked linear over the one activation"
+    assert all(isinstance(e, Fold) and e.axis is None for e in edges), "every operand must be a plain operand edge"
+    for weight in _edge_readings(tile, con)[1:]:
         assert weight is not None, "the weight edge must read as a packed decode chain"
         assert weight.block == 16
 

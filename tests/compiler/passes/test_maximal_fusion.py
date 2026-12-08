@@ -284,6 +284,60 @@ def test_loops_no_path_joins_are_one_kernel() -> None:
         np.testing.assert_allclose(got.reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
+_WRITTEN_IN_PLACE_SIDE_BY_SIDE = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    # two fresh buffers, each written in place by its own scatter
+    def forward(self, a, b, at, rows):
+        return (a + 1.0).index_copy(0, at, rows), (b * 2.0).index_copy(0, at, rows)
+m = M()
+m(torch.randn(6, 4), torch.randn(6, 4), torch.tensor([1, 4]), torch.randn(2, 4))
+"""
+
+
+def _cut_kernels(code: str, pins: dict[str, str]) -> list:
+    """The kernel nodes of ``code`` after fusion and the cut pass under ``pins``."""
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    graph, _, _ = graph_from_code(code)
+    with pinned_knobs(pins):
+        cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph, ctx=Context.from_target((12, 0)))
+    return [node for node in cut.nodes.values() if isinstance(node.op, TileOp)]
+
+
+def test_a_cut_hands_each_loop_beside_another_back_as_the_kernel_it_is_alone() -> None:
+    """Fusion merges the loops no path joins, and whether one kernel pays is a measured decision: the merged kernel
+    offers an output region per loop (``PLACE@store.<n>``), and the cut leaves the kernel each loop forms alone, so
+    a row measured on that kernel prices the piece."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
+    from emmy.compiler.wire import kernel_name
+
+    (merged,) = _cut_kernels(_SIDE_BY_SIDE, {"PLACE": "fuse"})
+    assert [seam.spelling for seam in cuttable_seams(merged.op) if seam.outputs] == ["PLACE@store.1", "PLACE@store.2"]
+    alone = [
+        *_cut_kernels("x, w = torch.randn(8, 64), torch.randn(64, 48); x @ w", {"PLACE": "fuse"}),
+        *_cut_kernels("y = torch.randn(4, 32); torch.relu(y).sum(-1, keepdim=True)", {"PLACE": "fuse"}),
+    ]
+    pieces = _cut_kernels(_SIDE_BY_SIDE, {"PLACE@store.1": "cut"})
+    assert sorted(kernel_name(node.op) for node in pieces) == sorted(kernel_name(node.op) for node in alone) and len(pieces) == 2
+
+
+def test_a_cut_piece_written_in_place_still_follows_the_kernel_that_writes_its_buffer() -> None:
+    """Two scatters side by side are one kernel, each stored over a buffer another kernel writes. A piece's body
+    never loads the buffer it is stored over, and the piece still reads it: without that edge nothing orders the
+    piece after the buffer's producer, and the producer is dropped as unread."""
+    whole = _cut_kernels(_WRITTEN_IN_PLACE_SIDE_BY_SIDE, {"PLACE": "fuse"})
+    assert sorted(len(node.outputs) for node in whole) == [2, 2]
+    pieces = _cut_kernels(_WRITTEN_IN_PLACE_SIDE_BY_SIDE, {"PLACE@store.1": "cut"})
+    written_over = {node.output.alias for node in pieces} - {None}
+    assert len(pieces) == 4 and len(written_over) == 2
+    assert written_over <= {node.id for node in pieces}
+    assert all(node.output.alias is None or node.output.alias in node.inputs for node in pieces)
+
+
 @pytest.mark.parametrize("code", [_BESIDE_A_RUNNING_SUM, _BESIDE_A_RECURRENCE])
 def test_a_running_sum_or_a_recurrence_parts_the_loops_on_its_two_sides(code: str) -> None:
     """A kernel that keeps a running sum or carries a state is in no region, and a path through it joins the loop
