@@ -32,8 +32,8 @@ from emmy import config
 from emmy.compiler.pipeline.search.golden.repository import hardware_golden_paths
 from tests.compiler.helpers import golden_lane
 
-#: The fraction of a slice's pools whose recorded decision the shipped prior must re-decide, in either space. The
-#: CatBoost priors re-decide every one: each slice of the 2026-10-01 refit reproduces all of its pools.
+#: The fraction of a slice's pools whose recorded decision the shipped prior must re-decide, in either space: every
+#: one. The slices the priors miss a pool of are listed in ``KNOWN_MISSES``.
 TOLERANCE = 1.0
 #: Pools per node: enough for the tolerance to mean something, few enough that a schedule node — a draw per pool,
 #: seconds each — stays a few minutes on a CI runner, which is several times slower than a dev box.
