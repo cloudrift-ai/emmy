@@ -196,7 +196,7 @@
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@s_044ef81d254c.1":"cut","PLACE@s_044ef81d254c.2":"cut","PLACE@s_5f848d94b6da.2":"cut"},"children":[3,1,2]}
+  {"parent":0,"arm":{"PLACE@s_5f848d94b6da.2":"cut","PLACE@s_93ae4a9363cd.2":"cut","PLACE@s_93ae4a9363cd.1":"cut"},"children":[3,1,2]}
  ],
  "rows": [
   {"name":"k_sdpa_rms_norm_reduce_64db54.4c3336ca44eb.k_8b010813255a",
