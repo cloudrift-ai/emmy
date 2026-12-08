@@ -85,7 +85,7 @@ JOIN = "+"
 class Seam:
     """One place a kernel can be cut: a subroutine whose value a piece stores (``target``), or the outputs a piece
     takes with what only they read (``outputs``). ``spelling`` is its ``PLACE`` key: the subroutine's name, which is
-    its content's, or ``store.<n>`` for the region of the kernel's ``n``-th store."""
+    its content's, or ``store.<n>`` for the region of the kernel's ``n``-th output, in the order of :func:`_listed`."""
 
     spelling: str
     target: Subroutine | None = None

@@ -197,12 +197,14 @@ fragment's rows and columns.
 what only they read: no workspace is written. Outputs belong to one region where their stores share a statement outside
 a call, or call the same pointwise subroutine, directly or through another pointwise one. A reduction or a scalar two
 stores call does not join them: each piece computes it, or a cut beside the regions stores it for both. A region is
-spelled `PLACE@store.<n>`, `n` the place of its first output in the kernel's output order, and a kernel with one region
-offers none. The regions belong to the decision (`region_seams`): cut beside subroutines, they are the regions of the
-body once those subroutines are stored, so storing a value two stores share can separate their outputs. Of exactly two
-regions, cutting either leaves the same two pieces, so the pass offers one arm, the first region's. A kernel that
-carries a state offers no region. A piece's grid follows `TileOp`'s `promoted_sweep`; separating stores whose axes
-differ can expose the `(m, n)` pair that a contraction's schedule needs.
+spelled `PLACE@store.<n>`, `n` the place of its first output among the roles the kernel's exact identity names
+(`canonical_buffers`), and a kernel with one region offers none. The number follows no buffer name and no store order: a
+cut piece's outputs are workspaces named after its parent, so one piece reached from two targets stores them in another
+order from each, and one name has to mean one cut on both. The regions belong to the decision (`region_seams`): cut
+beside subroutines, they are the regions of the body once those subroutines are stored, so storing a value two stores
+share can separate their outputs. Of exactly two regions, cutting either leaves the same two pieces, so the pass offers
+one arm, the first region's. A kernel that carries a state offers no region. A piece's grid follows `TileOp`'s
+`promoted_sweep`; separating stores whose axes differ can expose the `(m, n)` pair that a contraction's schedule needs.
 
 A JOINED cut hands one piece a subroutine's workspace and an output region of the same kernel (`join_pairs`). The region
 is one the kernel has once the subroutine is stored. It is offered where the region does not call the subroutine and
