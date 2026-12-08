@@ -94,54 +94,13 @@ def _pools(path: Path, space: str) -> list:
 
 _PLACEMENT = "the placement prior misses a cut or split fork it trained on"
 _SCHEDULE = "the schedule prior misses a pool it trained on"
-KNOWN_MISSES: dict[tuple[str, str, int], str] = {
-    ("a100_sm80.json", "placement", 30): _PLACEMENT,
-    ("a100_sm80.json", "schedule", 11): _SCHEDULE,
-    ("a100_sm80.json", "schedule", 35): _SCHEDULE,
-    ("a100_sm80.json", "schedule", 38): _SCHEDULE,
-    ("h100_sm90.json", "placement", 4): _PLACEMENT,
-    ("h100_sm90.json", "schedule", 19): _SCHEDULE,
-    ("h100_sm90.json", "schedule", 59): _SCHEDULE,
-    ("rtx4090_sm89.json", "placement", 0): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 6): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 8): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 58): _PLACEMENT,
-    ("rtx4090_sm89.json", "schedule", 66): _SCHEDULE,
-    ("rtx5090_sm120.json", "placement", 1): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 20): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 8): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 10): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 18): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 39): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 69): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 87): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 92): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 112): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 122): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 123): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 125): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 130): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "schedule", 33): _SCHEDULE,
-    ("rtxpro6000_se_sm120.json", "schedule", 64): _SCHEDULE,
-    ("rtxpro6000_se_sm120.json", "schedule", 78): _SCHEDULE,
-    ("v100_sxm2_sm70.json", "placement", 10): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 22): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 64): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 126): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "schedule", 85): _SCHEDULE,
-}
-
-
-#: The gate is off until the refit. The cut became a rewrite of a kernel's Loop body at its subroutines and every
-#: hardware golden was restamped onto it, so the shipped priors were fit on decisions and kernels the goldens no
-#: longer hold. The refit comes once, after the cards record the restamped rows again; it drops this and brings
-#: ``KNOWN_MISSES`` up to date. No node runs meanwhile: a pass or a miss against stale priors says nothing.
-REFIT_PENDING = "the priors are refit once the cards record the restamped goldens again"
+KNOWN_MISSES: dict[tuple[str, str, int], str] = {}
 
 
 def _marks(path: Path, space: str, k: int) -> tuple:
     group = pytest.mark.xdist_group(f"prior_gate_{path.stem}_{space}_{k % GROUPS[space]}")
-    return (*golden_lane(path), group, pytest.mark.xfail(reason=REFIT_PENDING, run=False))
+    reason = KNOWN_MISSES.get((path.name, space, k))
+    return (*golden_lane(path), group) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
 
 
 def _parameters():
