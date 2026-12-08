@@ -91,10 +91,11 @@ def test_an_unrolled_delta_rule_rolls_into_one_kernel_that_carries_its_state() -
     # Every input is read at a step-relative offset.
     assert all(step.name in load.index[1].free_vars() for load in state.body.loads)
     (store,) = rolled.outputs
-    # Each consumer reads ONE stored step: nothing re-derives an earlier state.
-    readers = [node.op for node in graph.nodes.values() if isinstance(node.op, LoopOp) and store in node.inputs]
-    reads = sorted(load.index[0].value for op in readers for load in op.body.loads if load.input == store)
-    assert reads == [0, 1, 2] and all(len(op.body.accums) == 1 for op in readers)
+    # The chunks' outputs are one kernel (no path joins them), and each reads ONE stored step: nothing re-derives an
+    # earlier state.
+    (reader,) = [node.op for node in graph.nodes.values() if isinstance(node.op, LoopOp) and store in node.inputs]
+    reads = sorted(load.index[0].value for load in reader.body.loads if load.input == store)
+    assert reads == [0, 1, 2] and len(reader.body.accums) == 3
 
 
 def test_a_step_with_a_float_offset_rolls() -> None:

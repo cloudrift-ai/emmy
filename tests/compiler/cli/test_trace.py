@@ -378,21 +378,18 @@ def test_trace_serializes_gather_target_with_a_torch_reference_mapping(tmp_path)
 
 
 def test_trace_inventory_stores_identical_kernels_once(tmp_path) -> None:
-    """Two occurrences of one kernel are one kernel: the same identity, so the same rows decide both."""
-    graph = Graph()
-    graph.add_node(InputOp(), [], Tensor("x0", (16,)), node_id="x0")
-    graph.add_node(InputOp(), [], Tensor("x1", (16,)), node_id="x1")
-    graph.add_node(ElementwiseOp("relu"), ["x0"], Tensor("y0", (16,)), node_id="y0")
-    graph.add_node(ElementwiseOp("relu"), ["x1"], Tensor("y1", (16,)), node_id="y1")
-    graph.inputs, graph.outputs = ["x0", "x1"], ["y0", "y1"]
+    """Two occurrences of one kernel are one kernel: the same identity, so the same rows decide both. A running sum
+    stands between the two, which keeps them two kernels: side by side they would fuse into one."""
+    graph = trace_inline_code("torch.relu(torch.cumsum(torch.relu(torch.randn(16)), 0))")["graph"]
 
     path = tmp_path / "working.json"
     result = write_trace_inventory(graph, path, ctx=_TARGET_CTX)
     document = GoldenFile.load(path)
 
-    assert result.target_count == 1
-    assert len(document.kernels) == len(document.rows) == 1
-    assert document.kernels[0].origins in {("y0",), ("y1",)}
+    # The rectifier, once, and the running sum.
+    assert result.target_count == 2
+    assert len(document.kernels) == len(document.rows) == 2
+    assert sorted(kernel.origins for kernel in document.kernels) in ([("cumsum",), ("relu",)], [("cumsum",), ("relu_1",)])
 
 
 def test_trace_inventory_embeds_loop_ir_when_frontend_provenance_is_missing(monkeypatch, tmp_path) -> None:

@@ -321,7 +321,8 @@ disagrees with. Neither this nor the import check has a list of expected failure
 red until `emmy golden restamp` rewrites the file, which needs no card (the `refresh-golden` skill is the flow; rows of
 a re-keyed kernel keep their schedule and lose their microseconds until a record run on the card measures them again).
 Never re-record a row to make a red node green: a re-keyed kernel is a change in the lowering, and re-recording
-enshrines it. The realization corpus's staleness test is the same restamp (see
+enshrines it. The one list is `tests/stale_goldens.py`: the nodes a stack of PRs in flight re-keyed, which only that
+stack adds to and its last PR restamps and empties. The realization corpus's staleness test is the same restamp (see
 `tests/compiler/realization/ARCHITECTURE.md`). Every test that reads the repository goldens one node per file or
 program marks its node through `golden_lane`: the RTX 5090's goldens stay on the default lane, every other card's
 carry the off-lane `goldens` marker and run in the nightly refresh, since all six full hardware goldens together

@@ -16,6 +16,7 @@ import torch
 import yaml
 
 from emmy import gpu
+from tests import stale_goldens
 
 # Cross-process GPU lock for CUDA tests. Set on conftest import so every
 # xdist worker (and any subprocess it spawns) coordinates on the same
@@ -416,6 +417,12 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if marker in item.keywords:
                 item.add_marker(skip)
+
+    # The nodes a change re-keyed and a later PR of its stack restamps: exact ids, strict, so a node that comes back
+    # green fails until its id leaves the registry.
+    for item in items:
+        if item.nodeid in stale_goldens.NODE_IDS:
+            item.add_marker(pytest.mark.xfail(reason=stale_goldens.REASON, strict=True))
 
     # Pin every CUDA-touching item to an xdist_group so each chain lands
     # on one worker and runs sequentially — ``cuda`` for in-process device
