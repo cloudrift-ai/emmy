@@ -688,8 +688,11 @@ def _respelled(
     workspaces: Counter = Counter()  # what the cut subroutines store, by dtype and size
     # Per piece storing the parent's outputs: their dtypes and sizes, their names, the workspaces beside.
     owned: list[tuple[tuple, frozenset[str], tuple]] = []
+    # A route of output regions alone stores no workspace: every write of its pieces is an output of the parent, under
+    # whatever names the file holds a piece by (a piece held once for several places has those of one of them).
+    regions = all(key.partition("@")[2].startswith("store.") for key in route.arm if family_of(key) == "PLACE")
     for kernel in stored:
-        mine = [(name, entry, name in kept) for name, entry in _written(kernel).items()]
+        mine = [(name, entry, regions or name in kept) for name, entry in _written(kernel).items()]
         beside = tuple(entry for _, entry, parents in mine if not parents)
         workspaces.update(beside)
         if any(parents for _, _, parents in mine):
