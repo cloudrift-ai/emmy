@@ -473,9 +473,9 @@ and every other call expanded (`recurrence` in `loop/assembly` writes that form 
 step and reads it one step back). Several states are one recurrence each, and a recurrence may be called from inside the
 step of another: its state starts from its seed at every call. A fused kernel holds every recurrence of its region:
 one a reader calls at any step, one called from another's step or seed, a seed a producer computes (`recurrences`
-lists them in dependency order). The Tile lift cuts out each one the kernel does not run step by step (`in_steps`: every
-call of it stands at one step of its own, and no other recurrence reads it) into the kernel of its steps
-(`pipeline/passes/ARCHITECTURE.md`).
+lists them in dependency order). The Tile lift cuts out each one the kernel does not run step by step (`in_steps`: its
+calls stand at one step of its own or read a step back from it, and no other recurrence reads it) into the kernel of
+its steps (`pipeline/passes/ARCHITECTURE.md`).
 
 Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`): the one
 writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores the recurrence's value at its step
