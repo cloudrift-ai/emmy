@@ -638,22 +638,41 @@ def test_a_seam_the_re_keyed_parent_still_offers_but_that_cuts_other_pieces_is_r
     assert {fresh.kernel(ref).exact_identity for ref in route.children} == {document.kernel(ref).exact_identity for ref in route.children}
 
 
-def test_a_seam_whose_parent_kept_its_identity_and_whose_pieces_did_not_is_re_spelled() -> None:
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["named-here", "named-elsewhere"])
+def test_a_seam_whose_parent_kept_its_identity_and_whose_pieces_did_not_is_re_spelled(elsewhere: bool) -> None:
     """A cut of one kernel at one seam mints one set of pieces. So when the parent is the stored kernel and the
     stored spelling mints other pieces, the name moved: the region is numbered another way. Three projections of one
     input by one weight are three regions that read and write alike, so the pieces of any one stand for those of any
     other and only their identities say which cut the route took. The route is re-spelled at that cut, its pieces
-    kept."""
+    kept. A piece the file holds once for several places names its outputs as another place does (``elsewhere``): a
+    route of regions alone stores no workspace, so those are outputs of the parent all the same."""
+    import json
+
     code = (
         "(lambda x, w: (lambda h: (h @ w, torch.relu(h) @ w, torch.tanh(h) @ w))(x * torch.rsqrt((x * x).mean(-1, keepdim=True))))"
         "(torch.randn(4, 64, dtype=torch.float16), torch.randn(64, 32, dtype=torch.float16))"
     )
     document = inventory_document(_traced(code), (12, 0))
-    _, recorded, other = (seam.spelling for seam in _target_seams(document) if seam.outputs)
+    regions = {seam.spelling: seam.outputs for seam in _target_seams(document) if seam.outputs}
+    _, recorded, other = regions
     document, route = _routed(document, {recorded: "cut"})
     [target] = document.targets()
     assert _pieces_minted(target, {other: "cut"}) != _pieces_minted(target, {recorded: "cut"})
-    fresh, report = restamp(replace(document, routing=[replace(route, arm={other: "cut"})]))
+
+    def held(kernel):
+        wire = json.dumps(kernel.loop_ir)
+        for (name,) in regions.values():
+            wire = wire.replace(f'"{name}"', f'"{name}_there"').replace(f"{name}[", f"{name}_there[")
+        return replace(kernel, loop_ir=json.loads(wire))
+
+    there = {ref: held(document.kernel(ref)) for ref in route.children} if elsewhere else {}
+    assert all(there[ref].exact_identity == document.kernel(ref).exact_identity for ref in there), "a name is no identity"
+    moved = replace(
+        document,
+        kernels=[there.get(kernel.ref, kernel) for kernel in document.kernels],
+        routing=[replace(route, arm={other: "cut"})],
+    )
+    fresh, report = restamp(moved)
     assert report.respelled == [f"{document.kernel(route.parent).name} { {other: 'cut'} } -> { {recorded: 'cut'} }"]
     assert not report.dropped_routes and not report.rekeyed and fresh.routing == document.routing
 
