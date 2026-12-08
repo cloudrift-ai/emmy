@@ -31,10 +31,8 @@ measurement kept; of the rows on one measurement key stands the one a DB import 
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Mapping
-from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from itertools import combinations, product
 from math import prod
@@ -44,19 +42,15 @@ from emmy.compiler import pipeline
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Node
-from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import Literal, Var
-from emmy.compiler.ir.loop.assembly import NotSupported, recurrence
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
-from emmy.compiler.ir.stmt import Assign, Body, Loop, Subroutine, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
-from emmy.compiler.pipeline.passes.tile._fromloop import buffer_seed, scheduled_form
+from emmy.compiler.pipeline.passes.tile._fromloop import scheduled_form
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
@@ -328,20 +322,6 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         added.append(kernel.with_ref(ref))
         return ref
 
-    # A kernel no program of the file lowers (a piece measured on its own) is its own program: one the text reader no
-    # longer takes is lowered afresh from what that text meant, or dropped with its rows.
-    routed = {ref for route in document.routing for ref in (route.parent, *route.children)}
-    for kernel in document.kernels if traced is None else ():
-        if kernel.ref in scope | others | routed or kernel.traced is not None or _reads_back(kernel):
-            continue
-        scope.add(kernel.ref)
-        tile = _program(kernel, ctx)
-        if tile is None:
-            fresh[kernel.ref] = None
-            report.dropped_kernels.append(f"{_label(kernel)}: its stored text says no kernel the compiler lowers")
-            continue
-        fresh[kernel.ref] = _rekeyed(kernel, definition(tile), report)
-        tiles[tile.identity_key(structural=False, with_io=True)] = tile
     report.kernels = len(scope)
 
     groups: dict[tuple, list[Kernel]] = {}
@@ -350,7 +330,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     for (index, bindings), kernels in groups.items():
         lifted = lift_targets(specialize_program(document.program(index), dict(bindings)), ctx)
         for kernel in kernels:
-            tile = lifted.get(_stored_writes(kernel))
+            tile = lifted.get(wire_writes(kernel.loop_ir))
             if tile is None:
                 fresh[kernel.ref] = None
                 report.dropped_kernels.append(f"{_label(kernel)}: no fresh kernel writes its outputs")
@@ -993,75 +973,9 @@ def _io(kernels: list[Kernel], inputs: frozenset[str], moved: frozenset[str] = f
 
 
 def _loaded(kernel: Kernel) -> frozenset[str]:
-    """The buffers a statement of ``kernel`` loads: a stored piece may declare an input its body no longer reads. A
-    body the reader no longer takes loads what its kernel declares."""
-    if not _reads_back(kernel):
-        return frozenset(kernel.loop_ir["inputs"])
+    """The buffers a statement of ``kernel`` loads: a stored piece may declare an input its body no longer reads."""
     nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
     return frozenset(name for node in nodes for name in LoopOp.from_wire(node["attrs"], "loop").body.buffers[0])
-
-
-def _stored_writes(kernel: Kernel) -> frozenset[str]:
-    """The outputs ``kernel``'s stored body writes (:func:`wire_writes`); a body the reader no longer takes writes
-    what its kernel declares."""
-    return wire_writes(kernel.loop_ir) if _reads_back(kernel) else frozenset(kernel.loop_ir["outputs"])
-
-
-def _reads_back(kernel: Kernel) -> bool:
-    """Whether the text reader still takes every stored body of ``kernel``: a format the compiler dropped is a stale
-    kernel, which a restamp re-keys from what its kernel declares."""
-    for node in kernel.loop_ir["nodes"]:
-        if wire_class(node["op"]) is LoopOp:
-            text = node["attrs"]["body"]
-            try:
-                parse_body(text if isinstance(text, str) else "\n".join(text))
-            except ValueError:
-                return False
-    return True
-
-
-#: A line of the text before a carried state was a recurrence: the state ``S`` stores ``v`` at the step and the cell,
-#: starting from the buffer or number ``X`` (``S[t, cell] <- v seed X``).
-_CARRY = re.compile(r"^(\s*)(\w+)\[(.*)\] <- (\w+) seed (\S+)$")
-
-
-def _program(kernel: Kernel, ctx: Context) -> TileOp | None:
-    """The kernel ``kernel``'s stored program lowers to now, read in the text written before a carried state was a
-    recurrence: each state a buffer the step stores, read one step back, and a recurrence with its seed; ``None``
-    where the text says something else or lowers to no kernel writing what ``kernel`` declares."""
-    wire = deepcopy(kernel.loop_ir)
-    for node in wire["nodes"]:
-        if wire_class(node["op"]) is not LoopOp:
-            continue
-        text = node["attrs"]["body"]
-        lines, seeds = [], {}
-        for line in text.split("\n") if isinstance(text, str) else text:
-            if (carry := _CARRY.match(line)) is None:
-                lines.append(line)
-                continue
-            indent, state, index, value, seed = carry.groups()
-            lines.append(f"{indent}{state}[{index}] = {value}")
-            seeds[state] = seed
-        try:
-            body = parse_body("\n".join(lines))
-            loops = {stmt.axis.name: stmt.axis for stmt in body.iter() if isinstance(stmt, Loop)}
-            for state, seed in seeds.items():
-                (write,) = (stmt for stmt in body.iter() if isinstance(stmt, Write) and stmt.output == state)
-                cell = tuple(loops[e.name] if isinstance(e, Var) else Axis(f"_unit{at}", 1) for at, e in enumerate(write.index[1:]))
-                start = (
-                    buffer_seed(seed, cell)
-                    if seed.isidentifier()
-                    else Subroutine("seed", cell, Body((Assign("seed", Literal(float(seed))),)), "seed")
-                )
-                body = recurrence(body, state, start)
-        except (ValueError, KeyError, NotSupported):
-            return None
-        node["attrs"]["body"] = str(body)
-    try:
-        lifted = lift_targets(Graph.from_wire(wire), ctx)
-    except (ValueError, NotSupported):
-        return None
-    return lifted.get(frozenset(kernel.loop_ir["outputs"]))
 
 
 def _identity(kernel: Kernel) -> str | None:
