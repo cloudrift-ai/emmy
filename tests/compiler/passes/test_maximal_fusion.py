@@ -6,7 +6,7 @@ import pytest
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.frontend.ir import LinearOp
-from emmy.compiler.ir.loop import Assign, Loop, LoopOp
+from emmy.compiler.ir.loop import Assign, Loop, LoopOp, observes_running_accumulator
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from tests.compiler.helpers import golden_lane
@@ -102,8 +102,9 @@ def test_a_reduction_reading_at_a_symbolic_dim_fuses(kind: str) -> None:
     x = np.random.default_rng(0).standard_normal((5, 8)).astype(np.float32)
     backend = NumpyBackend()
     fused = Pipeline.build(LOOP_PASSES).run(_reduction_reading_at_a_symbolic_dim(kind))
-    assert [node.id for node in fused.nodes.values() if isinstance(node.op, LoopOp) and node.id != "heads"] == ["y"]
-    assert any("num_tokens" in index.free_vars() for load in fused.nodes["y"].op.body.loads for index in load.index)
+    # The exported ``heads`` is a loop beside the reduction, so the one kernel stores both.
+    (kernel,) = [node for node in fused.nodes.values() if isinstance(node.op, LoopOp)]
+    assert any("num_tokens" in index.free_vars() for load in kernel.op.body.loads for index in load.index)
     bound = specialize_program(fused, {"num_tokens": len(x)})
     got = backend.run(backend.compile(bound), input_data={"x": x})[0].outputs["y"]
     want = (x[-1:] if kind == "last_row" else x[None]) ** 2
@@ -227,7 +228,80 @@ def test_a_chain_the_roller_does_not_roll_is_an_error_not_a_smaller_region():
         Pipeline.build(["loop/fusion"]).run(graph)
 
 
-@pytest.mark.parametrize("code", [_delta(1, 6, 4, 2), _SINKHORN.format(iters=3, n=2, r=3, c=3)])
+_SIDE_BY_SIDE = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    # a projection, and a reduction of other inputs at other extents: no path joins the two
+    def forward(self, x, w, y):
+        return x @ w, torch.relu(y).sum(-1, keepdim=True)
+m = M()
+m(torch.randn(8, 64), torch.randn(64, 48), torch.randn(4, 32))
+"""
+
+_BESIDE_A_RUNNING_SUM = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    def forward(self, x, y):
+        return torch.relu(torch.cumsum(torch.tanh(x), 0)), torch.sin(y)
+m = M()
+m(torch.randn(8, 4), torch.randn(6))
+"""
+
+_BESIDE_A_RECURRENCE = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    def forward(self, scores, y):
+        x = torch.softmax(scores, dim=-1)
+        for _ in range(3):
+            x = x / x.sum(-1, keepdim=True)
+            x = x / x.sum(-2, keepdim=True)
+        return torch.tanh(x), torch.sin(y)
+m = M()
+m(torch.randn(2, 3, 3), torch.randn(6))
+"""
+
+
+def _fused_beside_eager(code: str):
+    """``code`` fused, and each graph output run through the fused kernels beside eager's."""
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.backend.numpy import NumpyBackend
+
+    graph, _, (module, args, _) = graph_from_code(code)
+    fused = Pipeline.build(LOOP_PASSES).run(graph)
+    backend = NumpyBackend()
+    inputs = {name: arg.numpy() for name, arg in zip(graph.inputs, args, strict=True)}
+    got = backend.run(backend.compile(fused), input_data=inputs)[0].outputs
+    return fused, [(got[name], want.numpy()) for name, want in zip(fused.outputs, module(*args), strict=True)]
+
+
+def test_loops_no_path_joins_are_one_kernel() -> None:
+    """Two loops that share no input and feed nothing to each other have nothing between them, so they are one
+    region and one kernel, whatever their extents. A cut offers each output region back (``030_cut``)."""
+    fused, outputs = _fused_beside_eager(_SIDE_BY_SIDE)
+    (kernel,) = [node for node in fused.nodes.values() if isinstance(node.op, LoopOp)]
+    assert set(kernel.inputs) == {"x", "w", "y"} and len(kernel.outputs) == 2
+    for got, want in outputs:
+        np.testing.assert_allclose(got.reshape(want.shape), want, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize("code", [_BESIDE_A_RUNNING_SUM, _BESIDE_A_RECURRENCE])
+def test_a_running_sum_or_a_recurrence_parts_the_loops_on_its_two_sides(code: str) -> None:
+    """A kernel that keeps a running sum or carries a state is in no region, and a path through it joins the loop
+    that feeds it to the loop that reads it: those two stay two kernels. The loop beside them is as deep in the
+    graph as the first, and is one kernel with it."""
+    from emmy.compiler.pipeline.passes.loop.fusion._region import carries_state
+
+    fused, outputs = _fused_beside_eager(code)
+    after, beside = (fused.producer(name) for name in fused.outputs)
+    (between,) = [fused.producer(name) for name in after.inputs]
+    assert carries_state(between.op) or observes_running_accumulator(between.op)
+    assert [fused.producer(name).id for name in between.inputs] == [beside.id] and beside.id != after.id
+    assert sum(isinstance(node.op, LoopOp) for node in fused.nodes.values()) == 3
+    for got, want in outputs:
+        np.testing.assert_allclose(got.reshape(want.shape), want, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize("code", [_delta(1, 6, 4, 2), _SINKHORN.format(iters=3, n=2, r=3, c=3), _SIDE_BY_SIDE, _BESIDE_A_RECURRENCE])
 def test_the_kernel_set_does_not_depend_on_the_order_the_producers_are_visited_in(code: str) -> None:
     """Fusion decides its regions from the graph before it merges any, so the kernels are the same
     whatever order the producers are visited in. Topological order breaks ties by node id: renaming
@@ -253,7 +327,6 @@ def _unexplained_boundaries(graph: Graph) -> list[tuple[str, str]]:
     carried state, no running-accumulator output), none of them writes a packed buffer, and none
     writes in place or produces the buffer a kernel writes over, and the consumer is not stored over a
     buffer the producer computes from. Such an edge is a region fusion declined, whatever the reason."""
-    from emmy.compiler.ir.loop import observes_running_accumulator
     from emmy.compiler.pipeline.passes.loop.fusion._region import carries_state, writes_in_place
 
     nodes = graph.nodes

@@ -227,11 +227,12 @@ def test_a_shared_activation_reaches_its_matmuls_as_packed_codes(tmp_path):
     codes = [t.name for node in lowered.nodes.values() if isinstance(node.op, LoopOp) for t in node.outputs if t.dtype.logical_elems == 2]
     assert len(codes) == 1, f"the activation's packed codes must materialize exactly once, got {codes}"
     readers = [
-        nid
-        for nid, node in lowered.nodes.items()
+        node
+        for node in lowered.nodes.values()
         if isinstance(node.op, LoopOp) and any(isinstance(s, Load) and s.input == codes[0] for s in node.op.body.iter())
     ]
-    assert len(readers) == 3, f"each marked linear must read the shared codes, got {readers}"
+    # No path joins the three linears, so they are one kernel that stores three outputs.
+    assert [len(node.outputs) for node in readers] == [3], f"each marked linear must read the shared codes, got {readers}"
 
 
 def _bound_contractions(tmp_path):
@@ -350,7 +351,8 @@ def test_the_block_scaled_cell_runs_and_holds_its_declared_tolerance(tmp_path):
 @pytest.mark.parametrize("consumers", [1, 3])
 def test_the_quantized_activation_survives_loop_fusion_whatever_its_consumer_count(tmp_path, consumers):
     """The packed activation buffer is a fusion boundary: the merge leaves it standing whether one
-    linear reads it or three, so both reach the block-scaled cell with the codes in memory.
+    linear reads it or three, so both reach the block-scaled cell with the codes in memory. The
+    three linears are one kernel: no path joins them.
 
     Structural and deliberately GPU-free — the shape this pins is decided in the loop dialect,
     long before a kernel exists.
@@ -375,8 +377,8 @@ def test_the_quantized_activation_survives_loop_fusion_whatever_its_consumer_cou
     # the only packed buffer any kernel COMPUTES, so a surviving LoopOp output is exactly the boundary.
     codes = [t.name for node in lowered.nodes.values() if isinstance(node.op, LoopOp) for t in node.outputs if t.dtype.logical_elems > 1]
     assert len(codes) == 1, f"expected one computed packed buffer, got {codes} among {sorted(lowered.nodes)}"
-    readers = [nid for nid, node in lowered.nodes.items() if codes[0] in node.inputs]
-    assert len(readers) == consumers, f"every linear should read the one materialized codes buffer, got {readers}"
+    readers = [node for node in lowered.nodes.values() if codes[0] in node.inputs]
+    assert [len(node.outputs) for node in readers] == [consumers], f"one kernel should read the materialized codes buffer, got {readers}"
 
 
 def _w4a4_gate_up_down(tmp_path, *, m, k):
@@ -521,12 +523,12 @@ def test_the_two_channel_block_scaled_cell_runs_and_holds_the_declared_tolerance
 
 
 def _fp4_tma_program(tmp_path, channels, *, m, k):
-    """Stored activation codes under the block-scaled cell: two linears reading one quantized
-    activation, each its own single-channel contraction, or the fused gate/up pair's two channels.
+    """Stored activation codes under the block-scaled cell: a linear reading a quantized
+    activation, a single-channel contraction, or the fused gate/up pair's two channels.
     Both keep the activation encode in a kernel of its own, so every operand of the cell is a
     stored buffer."""
     if channels == 1:
-        return _w4a4_shared_linears(tmp_path, ("q", "kp"), m=m, n=128, k=k, norm=False), 0.5
+        return _w4a4_shared_linears(tmp_path, ("q",), m=m, n=128, k=k, norm=False), 0.5
     return _w4a4_gate_times_up(tmp_path, m=m, n=128, k=k), 0.02
 
 
