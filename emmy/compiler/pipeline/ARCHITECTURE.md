@@ -1215,7 +1215,9 @@ dropped with its decisions and rows; a decision whose seams the fresh parent no 
 another cut of the fresh parent — subroutines that store the stored workspaces' dtypes and sizes, output regions that
 store the stored outputs — mints exactly its stored pieces (a seam key is its subroutine's content, so a change to how
 a value is written moves it while the computation stays; the pieces' identities, computed now from their stored
-bodies, are what the decision cut) — or, where the change
+bodies, are what the decision cut; a cut of many seams is found one workspace at a time, the seams the decision still
+names tried first; and a decision stores one workspace per subroutine it cuts, so a write of its pieces beyond those is
+an output, whatever the piece calls it) — or, where the change
 re-keyed a piece too, pieces that read the same target inputs and write outputs of the same dtypes and sizes, one to
 one (a stored kernel the file holds for several places, the pieces of two projections of one shape or another
 program's target, has the buffer names of one of them, so it counts by what it writes), at the seam that mints the

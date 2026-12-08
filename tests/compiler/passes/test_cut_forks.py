@@ -708,6 +708,56 @@ def test_a_piece_stored_for_two_cuts_is_re_spelled_by_what_it_writes() -> None:
     assert not report.dropped_routes and fresh.routing[-1] == route
 
 
+_TWO_PROJECTIONS = (
+    "(lambda x, wq, wk, gq, gk: (lambda h: ((h @ wq) * gq, (h @ wk) + gk))(x * torch.rsqrt((x * x).mean(-1, keepdim=True))))"
+    "(torch.randn(4, 64, dtype=torch.float16), torch.randn(64, 32, dtype=torch.float16),"
+    " torch.randn(64, 32, dtype=torch.float16), torch.randn(32, dtype=torch.float16), torch.randn(32, dtype=torch.float16))"
+)
+
+
+def test_a_cut_of_two_moved_seams_is_re_spelled_at_both() -> None:
+    """A change to how subroutines are named moves every key of an arm at once. The arm is found again whole: each
+    stored workspace takes the subroutine that stores it, and the cut that mints the stored pieces is the decision."""
+    document = inventory_document(_traced(_TWO_PROJECTIONS), (12, 0))
+    arm = {seam.spelling: "cut" for seam in _target_seams(document) if _reduces(seam) and len(seam.target.params) == 2}
+    assert len(arm) == 2
+    document, route = _routed(document, arm)
+    stale = {_STALE: "cut", "PLACE@s_ba9876543210": "cut"}
+    fresh, report = restamp(replace(document, routing=[replace(route, arm=stale)]))
+    assert not report.dropped_routes and not report.rekeyed and fresh == document
+    assert len(report.respelled) == 1
+
+
+def test_a_moved_seam_is_re_spelled_when_its_pieces_name_the_outputs_as_another_place_does() -> None:
+    """A piece the file holds once for several places has the buffer names of one of them, so the parent's outputs
+    can go by other names in it. The arm cuts one subroutine and so stores one workspace: the piece's other writes
+    are outputs of the parent, and the moved seam is found by the pieces' identities all the same."""
+    import json
+
+    document = inventory_document(_traced(_TWO_PROJECTIONS), (12, 0))
+    [target] = document.targets()
+    recorded, _ = sorted(seam.spelling for seam in _target_seams(document) if _reduces(seam) and len(seam.target.params) == 2)
+    document, route = _routed(document, {recorded: "cut"})
+
+    def held(kernel):
+        wire = json.dumps(kernel.loop_ir)
+        for name in target.loop_ir["outputs"]:
+            wire = wire.replace(f'"{name}"', f'"{name}_there"').replace(f"{name}[", f"{name}_there[")
+        return replace(kernel, loop_ir=json.loads(wire))
+
+    there = {ref: held(document.kernel(ref)) for ref in route.children}
+    assert all(there[ref].exact_identity == document.kernel(ref).exact_identity for ref in there), "a name is no identity"
+    assert any(there[ref] != document.kernel(ref) for ref in there)
+    moved = replace(
+        document,
+        kernels=[there.get(kernel.ref, kernel) for kernel in document.kernels],
+        routing=[replace(route, arm={_STALE: "cut"})],
+    )
+    fresh, report = restamp(moved)
+    assert report.respelled == [f"{document.kernel(route.parent).name} { {_STALE: 'cut'} } -> { {recorded: 'cut'} }"]
+    assert not report.dropped_routes and not report.rekeyed and fresh.routing == document.routing
+
+
 def test_a_target_stored_as_another_programs_piece_stays_the_target_when_the_cut_mints_another_kernel() -> None:
     """One stored kernel can be one program's target and the piece of another program's cut. When the fresh cut mints
     a piece of another identity, the decision points at that piece and the target keeps its own body, so a restamp of
