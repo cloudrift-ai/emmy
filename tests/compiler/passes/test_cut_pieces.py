@@ -303,6 +303,40 @@ def test_an_output_region_is_numbered_by_the_role_its_buffer_fills_not_by_its_na
     assert rows(one, ("b", "c", "a")) == rows(other, ("a", "b", "c"))
 
 
+def test_a_subroutine_seam_is_named_alike_whatever_its_buffers_are_called() -> None:
+    """Two kernels of one identity offer one set of subroutine seams. A subroutine is named by its content, and the
+    form of that content orders what commutes by name: formed over the buffers' own names, a projection whose weight
+    sorts after its other operand took another name than its sibling, so the kernel that reads ``v_a`` offered a seam
+    the one that reads ``q_a`` did not, and a decision recorded on one named no seam of the other (the A100 golden's
+    k_6051f232685b)."""
+
+    def kernel(weights: tuple[str, str]) -> TileOp:
+        body = "for m in 0..16:\n" + "".join(
+            f"""
+  for n{at} in 0..8:
+    for k in 0..128:
+      v{at} = load r[m, k]
+      w{at} = load {weight}[k, n{at}]
+      p{at} = multiply(v{at}, w{at})
+      acc{at} <- add(acc{at}, p{at}) over k
+    sq{at} = multiply(acc{at}, acc{at})
+    out{at}[m, n{at}] = sq{at}
+"""
+            for at, weight in enumerate(weights)
+        )
+        return _lifted(body, {"r": (16, 128), **{weight: (128, 8) for weight in weights}}, {"out0": (16, 8), "out1": (16, 8)})[1].op
+
+    one, other = kernel(("k_a", "q_a")), kernel(("k_a", "v_a"))
+    assert one.identity_key(structural=False, with_io=True) == other.identity_key(structural=False, with_io=True)
+
+    def roles(tile: TileOp) -> dict[str, tuple[int, ...]]:
+        listed = tile.canonical_buffers()
+        return {seam.spelling: tuple(sorted(map(listed.index, seam.target.buffers))) for seam in cuttable_seams(tile) if seam.target}
+
+    assert len(roles(one)) == 2
+    assert roles(one) == roles(other)
+
+
 def test_peeling_all_but_one_output_leaves_every_piece_single_output() -> None:
     """Three outputs on three widths: peeling TWO of them in one decision has to leave the sibling
     holding the third, not nothing. The serving post blocks that emit codes, block scales and a mean
