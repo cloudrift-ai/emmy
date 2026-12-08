@@ -642,7 +642,14 @@ same such nodes — and the same packed producers — lie upstream of both and a
 upstream boundaries are what keep a region convex, so the merged kernel never depends on a node that depends on it.
 Equal boundaries alone part two loops of which only one reads past a scan, though nothing lies between them, so two
 regions a loop edge joins then merge whenever the union stays convex — every node on a path between its members joins
-it too — and no member reads past a stop of its own (`_joined`). One rewrite splices one region: non-reconvergent consumers become output ports of one multi-output `LoopOp`, and all
+it too — and no member reads past a stop of its own (`_joined`). Where no edge joins two loops any more, the loops no
+path joins merge by their depth in the graph (`_by_depth`): the most kernels on a path into a loop, counting every
+loop before it and every other node that reads anything. A path from one loop to another adds to the depth, so the
+loops of one depth are convex together and no two of the merged kernels need each other's outputs. Loops that only
+sit side by side — a router's two fills, two state write-backs, projections of one stored activation — are then one
+kernel, and `030_cut` offers each output region back. Regions of different extents share no outer loop, so the kernel
+lifted whole is one thread block that sweeps each output in turn; evidence decides between that and the cut. One
+rewrite splices one region: non-reconvergent consumers become output ports of one multi-output `LoopOp`, and all
 terminal Writes seed one splicer worklist, whose shared binding table emits an equal upstream demand once across every
 port. The partition is a function of the graph alone, so the kernel set is the same whatever order the producers are
 visited in — what a walk that grew a region from each producer and shrank it on a refusal could not promise. A

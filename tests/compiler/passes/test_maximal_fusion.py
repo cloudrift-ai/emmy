@@ -301,6 +301,37 @@ def test_a_running_sum_or_a_recurrence_parts_the_loops_on_its_two_sides(code: st
         np.testing.assert_allclose(got.reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
+def test_a_loop_that_reads_nothing_is_still_a_kernel_on_the_path_to_its_reader() -> None:
+    """A fill reads no buffer, and a store written over it reads only it and a graph input. The fill is the buffer
+    the store lands in, so it is a stop, and the two are not loops side by side: the fill is one kernel deep, the
+    store two."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("src", (3,)), node_id="src")
+    fill = LoopOp(
+        body=parse_body(
+            """
+            for i in 0..8:
+                one = 1.0
+                base[i] = one
+            """
+        ),
+    )
+    graph.add_node(fill, [], Tensor("base", (8,)), node_id="base")
+    store = LoopOp(
+        body=parse_body(
+            """
+            for i in 0..3:
+                v = load src[i]
+                out[i] = v
+            """
+        ),
+    )
+    graph.add_node(store, ["src", "base"], Tensor("out", (8,), alias="base"), node_id="out")
+    graph.inputs, graph.outputs = ["src"], ["out"]
+    fused = Pipeline.build(["loop/fusion"]).run(graph)
+    assert sorted(nid for nid, node in fused.nodes.items() if isinstance(node.op, LoopOp)) == ["base", "out"]
+
+
 @pytest.mark.parametrize("code", [_delta(1, 6, 4, 2), _SINKHORN.format(iters=3, n=2, r=3, c=3), _SIDE_BY_SIDE, _BESIDE_A_RECURRENCE])
 def test_the_kernel_set_does_not_depend_on_the_order_the_producers_are_visited_in(code: str) -> None:
     """Fusion decides its regions from the graph before it merges any, so the kernels are the same

@@ -230,7 +230,7 @@ def _by_depth(graph: Graph, order: list[str], fusable: set[str], clash: dict[str
     levels: dict[int, list[set[str]]] = {}
     for nid in order:
         producers = [graph.producer(name) for name in graph.nodes[nid].inputs]
-        depth[nid] = max((depth[producer.id] + (nid in fusable and bool(producer.inputs)) for producer in producers), default=0)
+        depth[nid] = max((depth[p.id] + (nid in fusable and (p.id in fusable or bool(p.inputs))) for p in producers), default=0)
         if nid in fusable:
             level = levels.setdefault(depth[nid], [])
             into = next((held for held in level if not _apart(clash, held, {nid})), None)
