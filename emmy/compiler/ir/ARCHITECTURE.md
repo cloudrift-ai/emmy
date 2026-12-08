@@ -471,7 +471,10 @@ T[b]:`, the buffers the seed reads). A `Recur` names no target, so a subroutine 
 reads the recurrence at a step with a `Call` like any subroutine. A stored kernel keeps each recurrence and its calls,
 and every other call expanded (`recurrence` in `loop/assembly` writes that form from a body that stores the state at its
 step and reads it one step back). Several states are one recurrence each, and a recurrence may be called from inside the
-step of another: its state starts from its seed at every call, and the Tile lift cuts it out into a kernel of its own
+step of another: its state starts from its seed at every call. A fused kernel holds every recurrence of its region:
+one a reader calls at any step, one called from another's step or seed, a seed a producer computes (`recurrences`
+lists them in dependency order). The Tile lift cuts out each one the kernel does not run step by step (`in_steps`: every
+call of it stands at one step of its own, and no other recurrence reads it) into the kernel of its steps
 (`pipeline/passes/ARCHITECTURE.md`).
 
 Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`): the one
@@ -1100,8 +1103,10 @@ every per-column statistic.
 
 A `Write` that observes an `Accum` inside that accumulator's own reduce scope is an ordered prefix output. The
 splicer refuses that shape whether it is the merged root or a producer edge: dependency reconstruction would freshen
-the reduce loop and move the `Write` after it, changing every prefix value into the final reduction. Such an
-effectful inner loop is not valid input to total lift.
+the reduce loop and move the `Write` after it, changing every prefix value into the final reduction. No Loop pass
+writes it: a running sum is a recurrence over its own axis, its step the sum one step back plus the element
+(`025_lower_scan`), which the splicer inlines and calls as any recurrence. Only the Tile lift writes the observed
+form, for a running sum the kernel calls at its own steps alone (`running_sums`).
 
 Before splicing, `loop/lowering/090_spell_store_rounding` turns a public store that narrows an `Accum` into an ordinary
 typed `copy` statement. A decomposition may route that accumulator through one transient, shape-only buffer before a

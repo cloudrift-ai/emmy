@@ -124,13 +124,14 @@ domain and choices are described in [`ir/schedule/ARCHITECTURE.md`](../schedule/
 1. recursively lift nested reductions in place;
 2. remove the current loop's `Accum` statements from its step body;
 3. build the `lift`, `init`, and `combine` directly from those accumulators;
-4. a per-step `Write` over the carried state (the `025_lower_scan` shape) peels into an observer — the fold gains
-   `observe` with fresh `<state>__obs` results, and the store, rewritten to read the observed name, rides the stream
-   position after the node, where output-spec extraction claims it as an ordinary boundary write;
+4. a per-step `Write` over the carried state (the shape `running_sums` reads a running sum's recurrence back to) peels
+   into an observer — the fold gains `observe` with fresh `<state>__obs` results, and the store, rewritten to read the
+   observed name, rides the stream position after the node, where output-spec extraction claims it as an ordinary
+   boundary write;
 5. the loop of a recurrence's step, in its storing kernel, is peeled with the parallel loops, as the kernel's serial
    axis: its body lifts as any step does, each store into the state a store the boundary extracts beside the writes,
-   each load of the state a slab. A recurrence called inside that step is cut out before the lift, into a kernel that
-   carries it for every outer step (`tile/lift/005_cut_recurrences`), so one loop carries a kernel's states.
+   each load of the state a slab. A recurrence the kernel does not run step by step is cut out before the lift, into
+   the kernel of its own steps (`tile/lift/005_cut_recurrences`), so one loop carries a kernel's states.
 
 There is no SDPA matching, byte-identity recognition gate, softmax pairing, fused view, or raw-loop fallback at this
 boundary. Unsupported non-canonical Loop IR fails loudly. Kernel placement is a later fork over this complete tree.

@@ -98,20 +98,26 @@ kernel's serial axis (`Placement.serial`) and its body as the term, one step, wi
 kernel's stores. The classic schedule's fork realizes that kernel over a state buffer (`serial_form`): the state a
 buffer the node owns and keeps every step of, a load of the state a load of that buffer one launch back (the seed at the
 first), and the store into the state a store of its value at this step. The step's own algebra is untouched, so a
-contraction over the previous state is a contraction whose B slab is that buffer. A term is one step, so it holds no
-loop that carries a state: a recurrence inside the step of another is cut out ahead of the lift
-(`tile/lift/005_cut_recurrences`), at the seam of its last state, as `030_cut` cuts any value of a step that reads
-no state. One kernel stores its seed for every outer step, one carries its state with the outer step among the cells and
-stores the state each outer step's loop ends with, and the outer kernel reads that back. The cut is taken, not offered:
-one launch that runs both loops has no row yet. An inner recurrence that reads the outer state has no such cut, and the
-lift refuses it. The runner launches one kernel's steps to completion before the next kernel's first, so two pieces that
-read the state could not interleave step by step: `030_cut` cuts out of such a kernel only a cone that reads no state,
-which a kernel ahead of the loop computes for every step (below). Where the state lives is the row's `STAGE` at the
-state's route (`map.1/scan`), a site of the same schedule. Register storage realizes the ordered axis inside a CTA when
-every state read stays within its warp's rows. Shared storage does when the complete state belongs to one CTA per
-independent batch and fits the card's shared-memory limit; kernel lowering realizes it, keeping the scheduled reduction
-order and requested snapshots while moving the ordered axis into the CTA. Global storage, one launch per step, is the
-third value.
+contraction over the previous state is a contraction whose B slab is that buffer. A term is one step under one outermost
+loop, and a fused Loop kernel may hold more than that: a recurrence inside the step of another, one a reader calls at a
+step of its choice, one that feeds another, a seed a producer computes. What the kernel does not run step by step is cut
+out ahead of the lift (`tile/lift/005_cut_recurrences`), as `030_cut` cuts any subroutine. A recurrence the kernel does
+not call at one step of its own (`in_steps`) becomes the kernel of its steps, which stores every step, or the last alone
+where nothing reads another; the rest reads the stored steps back, and the seed before the first. A seed that is neither
+a buffer nor a number is stored over its cells by a kernel ahead of the loop. A recurrence inside a step carries the
+outer step among its cells. A piece's step holds what it reads of the kernel's other values in place, as fusion wrote
+it, and `030_cut` offers each of them back. The cut is taken, not offered: a recurrence has no inline arm, and one
+launch that runs two loops over steps has no row yet. An inner recurrence that reads the outer state has no such cut,
+and the lift refuses it. A running sum is a recurrence over its own axis (`025_lower_scan`), so it fuses as any other;
+the lift reads one the kernel calls only at its own steps back as an ordered reduction (`running_sums`), the scan it has
+always scheduled, and cuts one another recurrence reads. The runner launches one kernel's steps to completion before the
+next kernel's first, so two pieces that read the state could not interleave step by step: `030_cut` cuts out of such a
+kernel only a cone that reads no state, which a kernel ahead of the loop computes for every step (below). Where the
+state lives is the row's `STAGE` at the state's route (`map.1/scan`), a site of the same schedule. Register storage
+realizes the ordered axis inside a CTA when every state read stays within its warp's rows. Shared storage does when the
+complete state belongs to one CTA per independent batch and fits the card's shared-memory limit; kernel lowering
+realizes it, keeping the scheduled reduction order and requested snapshots while moving the ordered axis into the CTA.
+Global storage, one launch per step, is the third value.
 
 `020_twisted` first applies the general exp-family Fold rewrite described at the boundary below. The single `030_cut`
 pass runs to a fixpoint over three ordered domains: the placement of the kernel's subroutines, the layout of a
@@ -638,25 +644,25 @@ requires. Materializing the fused product instead does not merely cost bytes; it
 consumer's index, and a reading that cannot prove k-block invariance declines.
 
 There is one fusion pass and one fixpoint, and the graph decides every region before any is merged
-(`010_merge_loop_ops.regions`). Some nodes no region holds: a kernel that carries a state, an ordered prefix output
-(a scan, whose Write observes a running accumulator) and any op that is not a loop. Two loops share a region when the
-same such nodes — and the same packed producers — lie upstream of both and a chain of loop edges joins them; equal
-upstream boundaries are what keep a region convex, so the merged kernel never depends on a node that depends on it.
-Equal boundaries alone part two loops of which only one reads past a scan, though nothing lies between them, so two
-regions a loop edge joins then merge whenever the union stays convex — every node on a path between its members joins
-it too — and no member reads past a stop of its own (`_joined`). Where no edge joins two loops any more, the loops no
-path joins merge by their depth in the graph (`_by_depth`): the most kernels on a path into a loop, counting every
-loop before it and every other node that reads anything. A path from one loop to another adds to the depth, so the
-loops of one depth are convex together and no two of the merged kernels need each other's outputs. Loops that only
-sit side by side — a router's two fills, two state write-backs, projections of one stored activation — are then one
-kernel, and `030_cut` offers each output region back. Regions of different extents share no outer loop, so the kernel
-lifted whole is one thread block that sweeps each output in turn; evidence decides between that and the cut. One
-rewrite splices one region: non-reconvergent consumers become output ports of one multi-output `LoopOp`, and all
-terminal Writes seed one splicer worklist, whose shared binding table emits an equal upstream demand once across every
-port. The partition is a function of the graph alone, so the kernel set is the same whatever order the producers are
-visited in — what a walk that grew a region from each producer and shrank it on a refusal could not promise. A
-region the splicer cannot build is an error (`ir/ARCHITECTURE.md`, the construction bound), never a smaller region.
-That maximal result is final: no later placement rule cuts it apart.
+(`010_merge_loop_ops.regions`). No region holds an op that is not a loop, and nothing else is left out: a kernel that
+holds a recurrence is a member of its region like any other, and so is a running sum, a recurrence over its own axis.
+Two loops share a region when the same nodes that are no loops — and the same packed producers — lie upstream of both
+and a chain of loop edges joins them; equal upstream boundaries are what keep a region convex, so the merged kernel
+never depends on a node that depends on it. Equal boundaries alone part two loops of which only one reads past such a
+node, though nothing lies between them, so two regions a loop edge joins then merge whenever the union stays convex —
+every node on a path between its members joins it too — and no member reads past a stop of its own (`_joined`). Where no
+edge joins two loops any more, the loops no path joins merge by their depth in the graph (`_by_depth`): the most kernels
+on a path into a loop, counting every loop before it and every other node that reads anything. A path from one loop to
+another adds to the depth, so the loops of one depth are convex together and no two of the merged kernels need each
+other's outputs. Loops that only sit side by side — a router's two fills, two state write-backs, projections of one
+stored activation — are then one kernel, and `030_cut` offers each output region back. Regions of different extents
+share no outer loop, so the kernel lifted whole is one thread block that sweeps each output in turn; evidence decides
+between that and the cut. One rewrite splices one region: non-reconvergent consumers become output ports of one
+multi-output `LoopOp`, and all terminal Writes seed one splicer worklist, whose shared binding table emits an equal
+upstream demand once across every port. The partition is a function of the graph alone, so the kernel set is the same
+whatever order the producers are visited in — what a walk that grew a region from each producer and shrank it on a
+refusal could not promise. A region the splicer cannot build is an error (`ir/ARCHITECTURE.md`, the construction bound),
+never a smaller region. That maximal result is final: no later placement rule cuts it apart.
 
 **Measured evidence this rule is spending.** Dropping the work-growth cap and the merge-ordering pass is a deliberate
 trade: both existed because of a measurement, and neither measurement has been retaken. A merge that splices a compute
@@ -815,14 +821,13 @@ chain `f_j(f_{j−1}(… f_1(0)))` as its own operand cone, so the state is re-d
 `O(j)`. No cut repairs that — a cut materializes within one target, and chunk `j+1`'s target recomputes what chunk
 `j`'s stored.
 
-The merge rule rolls it where it would have inlined it (`loop/fusion/_recurrence`, entered from
-`010_merge_loop_ops`): before it splices any region it rolls the recurrences the regions hold, the largest first,
-and the regions it splices are those of the graph the rolls leave, since a kernel that carries a state is in no
-region. A roll is a splice with more asked of its nodes, in three parts kept apart: the ways to read part of a
-region as a recurrence, the proof of one, and the kernel written. The readings are held to the proof largest first,
-by the nodes their steps hold, and the first that is proved is written: a short recurrence that shares a state with
-a long one, a softmax's own division ahead of a Sinkhorn's row step, would otherwise be taken first and leave the
-long one a step short.
+The merge rule rolls it where it would have inlined it (`loop/fusion/_recurrence`, entered from `010_merge_loop_ops`):
+before it splices any region it rolls the recurrences the regions hold, the largest first, and the regions it splices
+are those of the graph the rolls leave. A roll is a splice with more asked of its nodes, in three parts kept apart: the
+ways to read part of a region as a recurrence, the proof of one, and the kernel written. The readings are held to the
+proof largest first, by the nodes their steps hold, and the first that is proved is written: a short recurrence that
+shares a state with a long one, a softmax's own division ahead of a Sinkhorn's row step, would otherwise be taken first
+and leave the long one a step short.
 
 **The readings.** The copies of a step are nodes of one region, what fusion would splice into one kernel, so a region is
 where they are looked for. The states are a chain of its nodes that store one tensor type and have one body once the
@@ -864,9 +869,17 @@ the storing kernel stores ahead of the inner loop, once per outer step and with 
 that stays apart from one that moves even where one expression node spells both, and lays the sides of a commutative
 operation alike in every step before it pairs them.
 
-What the roll leaves unrolled, fusion splices whole, up to the splicer's construction bound. A kernel that carries a
-state is a fusion region of its own (`carries_state`): the splice inlines a store into its readers, and a state is
-stored once per step.
+What the roll leaves unrolled, fusion splices whole, up to the splicer's construction bound.
+
+**A region across a stored edge.** A rolled kernel stores its states, and its neighbours read and feed those stores.
+The region holds them all, and the splice reads each stored edge as what it computes (`closed_over`): a reader of a
+state's stored steps is a call of the recurrence at that step, or at its last where the store kept the last alone; a
+buffer a recurrence's step or seed reads from a member is the member's value, inline in the step; a recurrence that
+feeds another is called from the other's step. The merged kernel holds every recurrence of the region and no store of
+a state. Storing is the cut's work at the lift (above): which recurrences become kernels of their own steps follows
+from how the merged kernel reads them, and which of a step's other values are stored is `030_cut`'s fork, decided by
+evidence. A step that holds its producer inline recomputes a value that reads no state once per cell of the state
+until a cut stores it, so a fused arm of such a kernel is slow by construction and the seams are what make it fast.
 
 ## Kernel boundaries after maximal fusion
 
