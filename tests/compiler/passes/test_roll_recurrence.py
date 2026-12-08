@@ -1,8 +1,9 @@
-"""An unrolled recurrence rolls into one kernel that carries its state, where fusion would have inlined it.
+"""An unrolled recurrence rolls into one recurrence, which fuses with its producers and its readers into one kernel.
 
 A chunked delta rule traces as a Python loop, so fused whole, chunk ``j``'s consumer re-derives every
 earlier state. The fusion stage reads the chain of states instead: one step between two of them, the
-steps one body at a stride, and replaces them with one kernel that carries the state.
+steps one body at a stride, and replaces them with a recurrence. A recurrence is a value like any other, so the
+kernel that holds it merges with what it reads and what reads it; the lift cuts it back into the kernel of its steps.
 The numerics are checked against eager PyTorch. Steps that are not one body at a stride, and chains
 that re-derive no state when fused whole, stay available for ordinary fusion.
 """
@@ -20,9 +21,10 @@ from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Loop
+from emmy.compiler.ir.stmt import Call, Loop
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
 from tests.compiler.helpers import compile_with_kernels, requires_cuda, statements, text
 
 _DELTA = """
@@ -58,6 +60,20 @@ def _carriers(graph) -> list[LoopOp]:
     return [node.op for node in graph.nodes.values() if isinstance(node.op, LoopOp) and _recurrences(node.op.body)]
 
 
+def _kernels(graph) -> list[LoopOp]:
+    return [node.op for node in graph.nodes.values() if isinstance(node.op, LoopOp)]
+
+
+def _lifted(graph):
+    """``graph`` through fusion and the lift: every recurrence a Tile kernel does not run step by step cut out."""
+    return Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph)
+
+
+def _steps_read(kernel: LoopOp) -> list[int]:
+    """The steps of its recurrences ``kernel`` reads outside them, each a literal."""
+    return sorted({stmt.args[0].value for stmt in kernel.body.iter() if isinstance(stmt, Call) and stmt.target.seed is not None})
+
+
 @pytest.mark.parametrize(
     ("expression", "want"),
     [
@@ -79,23 +95,20 @@ def test_a_chain_that_re_derives_no_state_fuses_without_carried_state(expression
     np.testing.assert_allclose(got, want(x), rtol=1e-6, atol=1e-6)
 
 
-def test_an_unrolled_delta_rule_rolls_into_one_kernel_that_carries_its_state() -> None:
+def test_an_unrolled_delta_rule_rolls_into_one_kernel_that_holds_its_recurrence() -> None:
     graph, _, _ = graph_from_code(_delta())
     graph = Pipeline.build(LOOP_PASSES).run(graph)
 
-    (rolled,) = _carriers(graph)
+    # The recurrence and the chunks' outputs that read it are one kernel: a stored edge is no boundary.
+    (rolled,) = _kernels(graph)
     (state,) = _recurrences(rolled.body)
     # Four chunks: the last chunk's state is never read, so three steps are carried.
     step = state.axes[0]
     assert step.extent.as_static() == 3
     # Every input is read at a step-relative offset.
     assert all(step.name in load.index[1].free_vars() for load in state.body.loads)
-    (store,) = rolled.outputs
-    # The chunks' outputs are one kernel (no path joins them), and each reads ONE stored step: nothing re-derives an
-    # earlier state.
-    (reader,) = [node.op for node in graph.nodes.values() if isinstance(node.op, LoopOp) and store in node.inputs]
-    reads = sorted(load.index[0].value for load in reader.body.loads if load.input == store)
-    assert reads == [0, 1, 2] and len(reader.body.accums) == 3
+    # Each chunk's output reads ONE step of the recurrence: nothing re-derives an earlier state.
+    assert _steps_read(rolled) == [0, 1, 2] and len(rolled.outputs) == 4
 
 
 def test_a_step_with_a_float_offset_rolls() -> None:
@@ -108,11 +121,12 @@ def test_a_step_with_a_float_offset_rolls() -> None:
     assert len(_carriers(graph)) == 1
 
 
-def _run(graph) -> dict[str, np.ndarray]:
+def _run(graph, given: dict[str, np.ndarray] | None = None) -> dict[str, np.ndarray]:
+    """Every buffer of ``graph``, its Tile kernels run as Loop IR, from ``given`` inputs or random ones."""
     rng = np.random.default_rng(0)
-    arrays: dict[str, np.ndarray] = {}
+    arrays: dict[str, np.ndarray] = dict(given or {})
     for node in graph.nodes.values():
-        if isinstance(node.op, InputOp | ConstantOp):
+        if isinstance(node.op, InputOp | ConstantOp) and node.outputs[0].name not in arrays:
             tensor = node.outputs[0]
             shape = tuple(dim.as_static() for dim in tensor.shape)
             fill = rng.standard_normal(shape) * 0.5 if isinstance(node.op, InputOp) else np.full(shape, node.op.value)
@@ -129,21 +143,17 @@ def _run(graph) -> dict[str, np.ndarray]:
     return arrays
 
 
-def _chunks(arrays: dict[str, np.ndarray]) -> np.ndarray:
-    names = sorted((name for name in arrays if name.startswith("matmul")), key=lambda name: int(name.split("_")[1]) if "_" in name else 0)
-    return np.concatenate([arrays[name] for name in names], axis=1)
-
-
 @pytest.mark.parametrize(("b", "t", "d", "chunk"), [(1, 6, 4, 2), (2, 16, 8, 4)])
 def test_the_rolled_kernel_matches_eager(b: int, t: int, d: int, chunk: int) -> None:
     graph, _, (module, _, _) = graph_from_code(_delta(b, t, d, chunk))
-    graph = Pipeline.build(["tile/lift"], select=["lift"]).run(Pipeline.build(LOOP_PASSES).run(graph))
+    graph = _lifted(graph)
     assert sum(node.op.carries for node in graph.nodes.values() if isinstance(node.op, TileOp)) == 1
 
     arrays = _run(graph)
 
     reference = torch.cat(module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g"))), 1).numpy()
-    np.testing.assert_allclose(_chunks(arrays), reference, rtol=1e-4, atol=1e-5)
+    chunks = np.concatenate([arrays[name] for name in graph.outputs], axis=1)
+    np.testing.assert_allclose(chunks, reference, rtol=1e-4, atol=1e-5)
 
 
 _SINKHORN = """
@@ -178,9 +188,10 @@ m(torch.randn({t}, {d}))
 
 
 def _lifted_output(code: str, *inputs: str) -> tuple[np.ndarray, np.ndarray]:
-    """The program's output through the rolled kernel, run as Loop IR after the lift, beside eager."""
+    """The program's output through the kernel that carries its recurrence, run as Loop IR after the lift, beside
+    eager."""
     graph, _, (module, _, _) = graph_from_code(code)
-    graph = Pipeline.build(["tile/lift"], select=["lift"]).run(Pipeline.build(LOOP_PASSES).run(graph))
+    graph = _lifted(graph)
     assert sum(node.op.carries for node in graph.nodes.values() if isinstance(node.op, TileOp)) == 1
     arrays = _run(graph)
     reference = module(*(torch.from_numpy(arrays[name]) for name in inputs)).numpy()
@@ -189,8 +200,8 @@ def _lifted_output(code: str, *inputs: str) -> tuple[np.ndarray, np.ndarray]:
 
 
 def test_a_recurrence_from_a_traced_state_with_alternating_steps_rolls_and_matches_eager() -> None:
-    """Sinkhorn: the state is the softmax rather than zeros, so the seed is a buffer the rolled
-    kernel reads before its first step, and a row step and a column step alternate, so the step
+    """Sinkhorn: the state is the softmax rather than zeros, so the seed is the softmax the kernel
+    computes before its first step, and a row step and a column step alternate, so the step
     the chain repeats is two states long. Unrolled and fused, every step would re-derive every
     earlier one through two reductions: the binding blowup the splicer's cap was written for."""
     graph, _, _ = graph_from_code(_SINKHORN.format(iters=4, n=2, r=3, c=3))
@@ -230,15 +241,16 @@ m(torch.randn(2, {n}, {n}) * 0.1)
 """
 
 
-def test_a_scan_whose_states_only_the_next_step_reads_stores_the_last_one_alone() -> None:
-    """Nothing reads a row substitution's state but the next row's, so the rolled kernel's store has the
-    state's shape, with no step axis: each step stores over the last one's."""
+def test_a_recurrence_whose_states_only_the_next_step_reads_is_read_at_its_last_step_alone() -> None:
+    """Nothing reads a row substitution's state but the next row's, so the kernel reads the recurrence at its last
+    step alone, and its seed is the value its producer computes: the producer, the rows and the reader are one
+    kernel."""
     graph, _, _ = graph_from_code(_INVERSE.format(n=8))
-    rolled = Pipeline.build(LOOP_PASSES).run(graph)
-    ((scan, store),) = ((node.op, node.outputs) for node in rolled.nodes.values() if node.op in _carriers(rolled))
-    (state,) = _recurrences(scan.body)
-    assert state.axes[0].extent.as_static() > 2, "the rows between the first step's and the reader's roll"
-    assert [tuple(dim.as_static() for dim in tensor.shape) for tensor in store] == [(2, 8, 8)]
+    (kernel,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
+    (state,) = _recurrences(kernel.body)
+    steps = state.axes[0].extent.as_static()
+    assert steps > 2, "the rows between the first step's and the reader's roll"
+    assert _steps_read(kernel) == [steps - 1] and set(state.seed.buffers) == {"a"}
 
     got, reference = _lifted_output(_INVERSE.format(n=8), "a")
     np.testing.assert_allclose(got, reference, rtol=1e-4, atol=1e-5)
@@ -277,7 +289,7 @@ def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_match
     and their seed the value the chunk starts them from."""
     graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=8, chunk=8))
     graph = Pipeline.build(LOOP_PASSES).run(graph)
-    (rolled,) = _carriers(graph)
+    (rolled,) = _kernels(graph)
     chunks, rows = sorted(_recurrences(rolled.body), key=lambda target: len(target.axes))
     assert (chunks.axes[0].extent.as_static(), rows.axes[0].extent.as_static()) == (4, 5), "every chunk a step, and the rows between"
     assert rows.axes[1].extent.as_static() == 4 and not set(rows.seed.buffers) & set(rolled.outputs), "the rows are a value of the chunk"
@@ -309,10 +321,10 @@ _NESTED_SIZES = pytest.mark.parametrize("d", [8, 16])
 @_NESTED_SIZES
 def test_the_lift_cuts_a_recurrence_out_of_the_step_of_another_and_matches_eager(d: int) -> None:
     """A Tile kernel's term is one step, so it holds no recurrence it does not run step by step. The rows read
-    nothing the chunks carry: one kernel runs them with the chunk among the state's cells, and the kernel that
-    carries the chunks reads the state each chunk's rows end with."""
+    nothing the chunks carry: one kernel runs them with the chunk among the state's cells, the kernel that
+    carries the chunks reads the state each chunk's rows end with, and the kernel of the outputs reads both."""
     graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=d, chunk=8))
-    graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph)
+    graph = _lifted(graph)
 
     rows, chunks = (
         node.op for node_id in graph.topological_order() if isinstance((node := graph.nodes[node_id]).op, TileOp) and node.op.carries
@@ -403,30 +415,39 @@ m(torch.randn(1, 16, 2, 8), torch.randn(1, 16, 2, 8), torch.randn(1, 16, 2, 8), 
 
 def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() -> None:
     """Qwen3.5's own chunk rule. Its step contracts over the previous state (``k_cumdecay @ S``),
-    its zero state enters the first step through a broadcast that belongs to the step, and it keeps
-    a second buffer per step (``v_new``) beside the state. Run as Loop IR, where a carrier executes
-    as it is spelled."""
-    graph, _, (module, _, _) = graph_from_code(_GATED_DELTA_RULE)
-    graph = Pipeline.build(LOOP_PASSES).run(graph)
+    its zero state enters the first step through a broadcast that belongs to the step, it keeps
+    a second value per step (``v_new``) beside the state, and it reads a running sum of the decays. The decays'
+    sum, the rows of each chunk's substitution, the chunks' state and the outputs that read them are one kernel.
+    Run as Loop IR, where a recurrence executes as it is spelled, and again after the lift cut it into the
+    kernels of its steps."""
+    code = _GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2")
+    graph, _, (module, _, _) = graph_from_code(code)
+    fused = Pipeline.build(LOOP_PASSES).run(graph)
 
-    (rolled,) = _carriers(graph)
-    assert len(rolled.outputs) == 2
+    (rolled,) = _kernels(fused)
+    decays, chunks, rows = sorted(_recurrences(rolled.body), key=lambda target: len(target.axes))
+    assert [target.axes[0].extent.as_static() for target in (decays, chunks, rows)] == [8, 3, 5]
 
     rng = np.random.default_rng(0)
     arrays: dict[str, np.ndarray] = {}
-    for node_id in graph.topological_order():
-        node = graph.nodes[node_id]
-        shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
+    for node in fused.nodes.values():
         if isinstance(node.op, InputOp | ConstantOp):
-            (shape,) = shapes.values()
+            shape = tuple(dim.as_static() for dim in node.outputs[0].shape)
             fill = rng.random(shape) if isinstance(node.op, InputOp) else np.full(shape, node.op.value)
             arrays[node.outputs[0].name] = fill.astype(np.float32)
-        elif isinstance(node.op, LoopOp):
-            result = execute_loop_op_cpp(node.op, arrays, shapes)
-            arrays.update(zip(node.op.outputs, result if isinstance(result, tuple) else (result,), strict=True))
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "beta"))).numpy()
-    (out,) = graph.outputs
-    np.testing.assert_allclose(arrays[out].reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
+    (out,) = fused.outputs
+    got = execute_loop_op_cpp(rolled, arrays, {out: reference.shape})
+    np.testing.assert_allclose(np.asarray(got).reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
+
+    lifted = Pipeline.build(["tile/lift"]).run(fused)
+    tiles = [node.op for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    serial = sorted(axis.extent.as_static() for tile in tiles for axis in tile.place.serial)
+    assert serial == [3, 5], "the rows and the chunks run step by step; the decays' sum is one ordered reduction"
+    # A step holds what it reads of the kernel's other values in place, and each is a seam: whether it is stored
+    # once or computed again by every cell of every step is the cut's choice.
+    assert all(cuttable_seams(tile) for tile in tiles if tile.carries)
+    np.testing.assert_allclose(_run(lifted, arrays)[out].reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
 
 
 def test_the_rolled_kernel_lowers_to_one_launch_per_step() -> None:

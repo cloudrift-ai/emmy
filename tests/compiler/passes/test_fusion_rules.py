@@ -520,7 +520,7 @@ def test_contraction_epilogue_body_has_add():
 
 
 # ===================================================================
-# A scan downstream: the ordered loop leaves, the region keeps fusing
+# A scan downstream: the running sum joins the region
 # ===================================================================
 
 
@@ -536,15 +536,15 @@ def _make_contraction_then_scan():
     return g
 
 
-def test_scan_leaves_the_region_it_cannot_join():
-    """A scan writes its running accumulator, so no merged body preserves its order and the
-    splicer refuses it. The refusal names that one loop: everything upstream still fuses, and
-    only the scan stands alone. Abandoning the whole region instead shatters every op before it
-    into its own kernel — a contraction then materializes its broadcast operands to memory."""
-    kernels = _kernel_nodes(_fuse(_make_contraction_then_scan()))
-    assert len(kernels) == 2, [n.id for n in kernels]
-    contraction = next(k for k in kernels if _has_update(k.op.body) and "multiply" in _assign_fns(k.op.body))
-    assert "exp" in _assign_fns(contraction.op.body)
+def test_a_scan_joins_the_region_that_feeds_it():
+    """A scan is a recurrence over its axis: each step adds its input to the step before. A recurrence is a value
+    like any other, so the contraction and the pointwise op upstream are the value its step adds, and the whole
+    chain is one kernel."""
+    from emmy.compiler.ir.loop.assembly import recurrences
+
+    (kernel,) = _kernel_nodes(_fuse(_make_contraction_then_scan()))
+    (running,) = recurrences(kernel.op.body)
+    assert _has_update(running.body) and {"multiply", "exp"} <= set(_assign_fns(running.body))
 
 
 def test_contraction_then_scan_correctness():

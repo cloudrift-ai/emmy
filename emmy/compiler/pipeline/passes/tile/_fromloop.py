@@ -10,6 +10,7 @@ epilogue — so the bilinear reading is canonical by construction. There is no r
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from itertools import count
@@ -18,9 +19,10 @@ from typing import NamedTuple
 
 from emmy.compiler.dtype import F32
 from emmy.compiler.ir.axis import Axis
+from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, TernaryExpression, Var, apply
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import recurrence, stored_in_place
+from emmy.compiler.ir.loop.assembly import definitions, in_step, recurrence, stored_in_place
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
 from emmy.compiler.ir.sigma import Sigma
@@ -28,15 +30,18 @@ from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
     Body,
+    Call,
     Init,
     Let,
     Load,
     Loop,
+    Recur,
     Select,
     SelectBranch,
     Statement,
     Subroutine,
     Write,
+    normalize_body,
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
 from emmy.compiler.ir.tile.ir import guarded_store
@@ -652,9 +657,124 @@ class State(NamedTuple):
         return self.store.values[0]
 
 
+class NotOneSerialAxis(ValueError):
+    """A kernel's recurrences do not run under one outermost loop over their steps."""
+
+
+def _added(target: Subroutine) -> Subroutine | None:
+    """What each step of the recurrence ``target`` adds, where it is a running sum: a step is a sum, one term of it
+    the step before at its own cell, from zero."""
+    lagged = [stmt for stmt in target.body.iter() if isinstance(stmt, Recur)]
+    last, zero = target.body[-1], target.seed.body[0]
+    if len(lagged) != 1 or not isinstance(last, Assign) or last.name != target.result or not isinstance(zero, (Assign, Let)):
+        return None
+    before = Var(lagged[0].name)
+    # One step back at its own cell: a size-one axis of the cell reads its one position.
+    at = in_step(target, lagged[0].args)
+    own = at is not None and all(arg == Var(axis.name) or axis.extent == 1 for arg, axis in zip(at, target.axes, strict=True))
+    one_back = lagged[0].args[0] == BinaryExpression("-", Var(target.params[0]), Literal(1, "int"))
+    if not own or not one_back or zero.value not in (Literal(0.0), Literal(0, "int")):
+        return None
+
+    def rest(value: Expression) -> Expression | None:
+        """``value`` less its term ``before``; ``None`` where it is not a sum with that one term."""
+        if not isinstance(value, BinaryExpression) or value.op not in ("+", "-"):
+            return None
+        left, right = value.left, value.right
+        if value.op == "+" and before.name in right.free_vars():
+            left, right = right, left
+        if before.name in right.free_vars():
+            return None
+        other = right if value.op == "+" else BinaryExpression("*", Literal(-1.0), right)
+        if left == before:
+            return other
+        return None if (inner := rest(left)) is None else BinaryExpression(value.op, inner, right)
+
+    added = rest(last.value)
+    reads = sum(before.name in stmt.deps() for stmt in target.body.iter())
+    if added is None or reads != 1:
+        return None
+    steps = tuple(stmt for stmt in target.body[:-1] if not isinstance(stmt, Recur))
+    return Subroutine(f"{target.name}__added", target.axes, Body((*steps, last.replace(value=added))), target.result)
+
+
+def _steps_innermost(body: Body, steps: Collection[str]) -> Body:
+    """``body`` with, in every nest of loops one in another, the loops over ``steps`` the innermost: a running sum
+    is reduced over its steps inside the loops over its cells."""
+    out: list[Statement] = []
+    for stmt in body:
+        if not isinstance(stmt, Loop):
+            out.append(stmt)
+            continue
+        chain = [stmt]
+        while len(chain[-1].body) == 1 and isinstance(chain[-1].body[0], Loop):
+            chain.append(chain[-1].body[0])
+        nest = _steps_innermost(chain[-1].body, steps)
+        if all(loop.range is None and not loop.is_reduce for loop in chain):
+            chain.sort(key=lambda loop: loop.axis.name in steps)
+        for loop in reversed(chain):
+            nest = Body((loop.replace(body=nest),))
+        out.extend(nest)
+    return Body(tuple(out))
+
+
+def _as_reductions(stmts: Body, added: dict[Subroutine, Subroutine], innermost: str | None, apart: set[Subroutine]) -> Body:
+    """``stmts`` with every call of a sum of ``added`` the accumulator of the loop over its steps: the value the step
+    adds stands where the call stood, its names and loops the call's own and its parameters the call's coordinates.
+    ``apart`` takes each sum a call of which does not stand right under the loop over its steps."""
+    out: list[Statement] = []
+    for stmt in stmts:
+        if isinstance(stmt, Loop):
+            out.append(stmt.replace(body=_as_reductions(stmt.body, added, stmt.axis.name, apart)))
+        elif isinstance(stmt, Call) and stmt.target in added:
+            if stmt.args[0].name != innermost:
+                apart.add(stmt.target)
+            step, own = added[stmt.target], _suffixed(f"__{stmt.name}")
+            params = {own(param): arg for param, arg in zip(step.params, stmt.args, strict=True)}
+            out.extend(each.rename(own).substitute(params) for each in step.body)
+            out.append(Accum(name=stmt.name, value=own(step.result), op=ElementwiseImpl("add"), axes=(stmt.args[0].name,)))
+        else:
+            out.append(stmt)
+    return Body(tuple(out))
+
+
+def _suffixed(suffix: str):
+    return lambda name: f"{name}{suffix}"
+
+
+def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
+    """``body`` with each running sum it calls read as one ordered reduction over its steps, and the sums read so.
+    A running sum is a recurrence whose step adds a value to the step before at its own cell, from zero
+    (``025_lower_scan`` writes one, and fusion merges it with its producer and readers). Where ``body`` calls it
+    only at its own steps, in a loop over them no other recurrence steps in, the call is the accumulator of that
+    loop, observed at every step: the scan the lift reads as an observed fold (``scan_from_loop``). A sum called
+    any other way stays a recurrence."""
+    calls: dict[Subroutine, list[Call]] = {}
+    for stmt in body.iter():
+        if isinstance(stmt, Call) and stmt.target.seed is not None:
+            calls.setdefault(stmt.target, []).append(stmt)
+    added = {target: found for target in calls if (found := _added(target)) is not None}
+    while added:
+        plain = {target for target in added if all(in_step(target, call.args) == call.args for call in calls[target])}
+        others = [(target, in_step(target, call.args)) for target, found in calls.items() if target not in plain for call in found]
+        stepped = {at[0].name for _, at in others if at is not None and isinstance(at[0], Var)}
+        sums = {target: added[target] for target in plain if not any(call.args[0].name in stepped for call in calls[target])}
+        steps = {call.args[0].name for target in sums for call in calls[target]}
+        apart: set[Subroutine] = set()
+        summed = _as_reductions(_steps_innermost(body, steps), sums, None, apart)
+        if not apart:
+            return (normalize_body(summed), frozenset(sums)) if sums else (body, frozenset())
+        added = {target: found for target, found in sums.items() if target not in apart}
+    return body, frozenset()
+
+
 def stored_form(body: Body) -> tuple[Body, dict[str, State]]:
-    """``body``'s storing kernel (``stored_in_place``) and its states, by name."""
-    plain, seeds = stored_in_place(body)
+    """``body``'s storing kernel (``stored_in_place``) and its states, by name. A running sum is no state: it is
+    the ordered reduction over its steps (``running_sums``)."""
+    summed, sums = running_sums(body)
+    if sums and any(target.seed is not None for target in definitions(summed)):
+        raise NotOneSerialAxis("a running sum and a recurrence are the steps of two loops")
+    plain, seeds = stored_in_place(summed)
     return plain, {write.output: State(write, seeds[write.output]) for write in plain.writes if write.output in seeds}
 
 
@@ -792,13 +912,20 @@ def lift_loop_op(op: LoopOp, *, body: Body | None = None) -> TileOp:
         return _lift_loop_op(op, body)
 
 
-def _lift_loop_op(op: LoopOp, body) -> TileOp:
-    plain, states = stored_form(op.body if body is None else Body.coerce(body))
+def peeled_steps(body: Body) -> tuple[dict[str, State], list, list, list]:
+    """The storing kernel of ``body`` peeled (``_peel``): its states, its placement axes, the one among them that is
+    the steps of every state, and what is left under them."""
+    plain, states = stored_form(body)
     free, serial, cell = _peel(plain, states)
     if len(serial) > 1:
-        raise ValueError(f"one loop is the steps of a kernel's states, not {[axis.name for axis in serial]}")
+        raise NotOneSerialAxis(f"one loop is the steps of a kernel's states, not {[axis.name for axis in serial]}")
     if states and (not serial or free.index(serial[0]) or any(state.step != serial[0].name for state in states.values())):
-        raise ValueError("a recurrence's steps are not the kernel's outermost loop")
+        raise NotOneSerialAxis("a recurrence's steps are not the kernel's outermost loop")
+    return states, free, serial, cell
+
+
+def _lift_loop_op(op: LoopOp, body) -> TileOp:
+    states, free, serial, cell = peeled_steps(op.body if body is None else Body.coerce(body))
     edges, stmts = lift_body(cell, tuple(free))
     split = extract_output_specs(stmts)
     if split is None:

@@ -21,8 +21,9 @@ from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Body
+from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.passes.tile import _compose_walk as compose_walk
-from emmy.compiler.pipeline.passes.tile._fromloop import stored_form
+from emmy.compiler.pipeline.passes.tile._fromloop import carried, stored_form
 from tests.compiler.helpers import recurrent, requires_cuda
 
 
@@ -72,8 +73,8 @@ def _walk_graph(batch: int, rows: int, start: str | None = None, whole: bool = F
 def _composed(graph: Graph) -> Graph:
     """``graph`` with its one kernel that carries a state replaced by the kernels of the composition of its steps,
     each buffer of theirs shaped as the walk's output."""
-    (node,) = (node for node in _kernels(graph) if _carries(node.op))
-    walk = compose_walk.walk_of(*stored_form(node.op.body))
+    (node,) = (node for node in graph.nodes.values() if _carries(node.op))
+    walk = compose_walk.walk_of(*(carried(node.op) if isinstance(node.op, TileOp) else stored_form(node.op.body)))
     tensor = node.outputs[0]
     result = Graph()
     for node_id in graph.topological_order():
@@ -106,23 +107,27 @@ def _inputs(batch: int, rows: int, names: tuple[str, ...] = ("a",)) -> dict[str,
     return {name: (rng.standard_normal((batch, rows, rows)) * 0.2).astype(np.float32) for name in names}
 
 
-def _carries(op: LoopOp) -> bool:
-    return any(target.seed is not None for target in definitions(op.body))
+def _carries(op) -> bool:
+    if isinstance(op, TileOp):
+        return op.carries
+    return isinstance(op, LoopOp) and any(target.seed is not None for target in definitions(op.body))
 
 
 def _kernels(graph) -> list:
-    return [node for node in graph.nodes.values() if isinstance(node.op, LoopOp)]
+    return [node for node in graph.nodes.values() if isinstance(node.op, LoopOp | TileOp)]
 
 
-def _run(graph, arrays: dict[str, np.ndarray]) -> np.ndarray:
+def _run(graph, arrays: dict[str, np.ndarray], out: str = "out") -> np.ndarray:
+    """The buffer ``out`` of ``graph``, every kernel run as Loop IR."""
     arrays = dict(arrays)
     for node_id in graph.topological_order():
         node = graph.nodes[node_id]
-        if isinstance(node.op, LoopOp):
+        if isinstance(node.op, LoopOp | TileOp):
+            loop = LoopOp(body=node.op.loop_body) if isinstance(node.op, TileOp) else node.op
             shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
-            result = execute_loop_op_cpp(node.op, arrays, shapes)
-            arrays.update(zip(node.op.outputs, result if isinstance(result, tuple) else (result,), strict=True))
-    return arrays["out"]
+            result = execute_loop_op_cpp(loop, arrays, shapes)
+            arrays.update(zip(loop.outputs, result if isinstance(result, tuple) else (result,), strict=True))
+    return arrays[out]
 
 
 def test_a_walk_is_read_as_a_map_on_the_row_it_writes() -> None:
@@ -187,11 +192,42 @@ m(torch.randn({batch}, {rows}, {rows}) * 0.1)
 
 
 def _traced(rows: int, batch: str = "3"):
+    """The traced row loop as fusion leaves it — one kernel that holds the recurrence with what it starts from and
+    what reads it — and the model."""
     from emmy.commands.trace import graph_from_code  # noqa: PLC0415
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline  # noqa: PLC0415
 
     graph, _, (module, _, _) = graph_from_code(_ROW_LOOP.format(rows=rows, batch=batch))
     return Pipeline.build(LOOP_PASSES).run(graph), module
+
+
+SCAN = "REDUCE@map.1/scan"  # the site of the state the traced row loop carries
+_TO_THE_CUT = {"select": ["cut_recurrences", "lift", "cut"]}
+
+
+def _coefficients_stored(graph) -> dict[str, str]:
+    """The pin that stores what the traced loop's step reads beside its state. The lift cuts the recurrence into the
+    kernel of its steps, whose step computes its coefficients where it reads them; with them stored, the step reads
+    two buffers and is the walk the split composes."""
+    from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
+
+    lifted = Pipeline.build(["tile/lift"], select=_TO_THE_CUT["select"][:2]).run(graph)
+    (node,) = (node for node in lifted.nodes.values() if _carries(node.op))
+    return {seam.spelling: "cut" for seam in cuttable_seams(node.op)}
+
+
+def _walk(rows: int, batch: str = "3"):
+    """The traced row loop through the lift and the cut that stores its coefficients, its steps not split: the
+    graph, the kernel that walks the rows, and the model."""
+    from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, module = _traced(rows, batch)
+    with pinned_knobs({**_coefficients_stored(graph), SCAN: ""}):
+        cut = Pipeline.build(["tile/lift", "tile/cut"], **_TO_THE_CUT).run(graph)
+    (node,) = (node for node in cut.nodes.values() if _carries(node.op))
+    return cut, node, module
 
 
 @pytest.mark.parametrize("rows", [8, 16])
@@ -202,36 +238,15 @@ def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: in
     step writes."""
     import torch  # noqa: PLC0415
 
-    graph, module = _traced(rows)
-    assert sum(bool(_carries(node.op)) for node in _kernels(graph)) == 1
+    walked, _, module = _walk(rows)
 
-    composed = _composed(graph)
+    composed = _composed(walked)
 
     assert not any(_carries(node.op) for node in _kernels(composed))
     arrays = _inputs(3, rows)
     want = module(torch.from_numpy(arrays["a"].copy())).numpy()
     (out,) = composed.outputs
-    got = dict(arrays)
-    for node_id in composed.topological_order():
-        node = composed.nodes[node_id]
-        if isinstance(node.op, LoopOp):
-            shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
-            result = execute_loop_op_cpp(node.op, got, shapes)
-            got.update(zip(node.op.outputs, result if isinstance(result, tuple) else (result,), strict=True))
-    np.testing.assert_allclose(got[out].reshape(want.shape), want, rtol=1e-4, atol=1e-5)
-
-
-SCAN = "REDUCE@map.1/scan"  # the site of the state the traced row loop carries
-
-
-def _lifted(rows: int):
-    from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
-    from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
-
-    graph, module = _traced(rows)
-    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
-    (node,) = (n for n in lifted.nodes.values() if isinstance(n.op, TileOp) and n.op.carries)
-    return lifted, node, module
+    np.testing.assert_allclose(_run(composed, arrays, out).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
 def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
@@ -241,11 +256,12 @@ def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     from emmy.compiler.pipeline.passes.tile._fromloop import State  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._split import split_forks  # noqa: PLC0415
 
-    lifted, node, _ = _lifted(8)
+    cut, node, _ = _walk(8)
     carry = State(node.op.states[0].write, node.op.states[0].seed)
     assert node.op.op.affine(carry.name, carry.cells, carry.value) is None
 
-    forks = split_forks(Match(graph=lifted, root_node_id=node.id, rule=None), node)
+    undecided = replace(node, op=replace(node.op, split_consumed=False))
+    forks = split_forks(Match(graph=cut, root_node_id=node.id, rule=None), undecided)
 
     assert [fork.knobs for fork in forks] == [{SCAN: ""}, {SCAN: "g5k3"}]
 
@@ -256,29 +272,19 @@ def test_the_split_of_a_traced_row_loop_leaves_no_kernel_that_carries_a_state(ro
     buffer as the walk's own store does."""
     import torch  # noqa: PLC0415
 
-    from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, module = _traced(rows, batch)
-    with pinned_knobs({SCAN: pin}):
-        cut = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(graph)
+    with pinned_knobs({**_coefficients_stored(graph), SCAN: pin}):
+        cut = Pipeline.build(["tile/lift", "tile/cut"], **_TO_THE_CUT).run(graph)
 
-    tiles = [node for node in cut.nodes.values() if isinstance(node.op, TileOp)]
-    assert not any(node.op.carries for node in tiles)
+    assert not any(_carries(node.op) for node in _kernels(cut))
     shape = (*(int(size) for size in batch.split(",")), rows, rows)
     arrays = {"a": _inputs(int(np.prod(shape[:-2])), rows)["a"].reshape(shape)}
     want = module(torch.from_numpy(arrays["a"].copy())).numpy()
-    got = dict(arrays)
-    for node_id in cut.topological_order():
-        node = cut.nodes[node_id]
-        if isinstance(node.op, TileOp):
-            loop = LoopOp(body=node.op.loop_body)
-            shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
-            result = execute_loop_op_cpp(loop, got, shapes)
-            got.update(zip(loop.outputs, result if isinstance(result, tuple) else (result,), strict=True))
     (out,) = cut.outputs
-    np.testing.assert_allclose(got[out].reshape(want.shape), want, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(_run(cut, arrays, out).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
 def test_a_pin_that_names_another_width_of_a_row_walk_is_refused() -> None:
@@ -286,8 +292,8 @@ def test_a_pin_that_names_another_width_of_a_row_walk_is_refused() -> None:
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, _ = _traced(8)
-    with pinned_knobs({SCAN: "g5k1"}), pytest.raises(ValueError, match="one step a part, to every depth"):
-        Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(graph)
+    with pinned_knobs({**_coefficients_stored(graph), SCAN: "g5k1"}), pytest.raises(ValueError, match="one step a part, to every depth"):
+        Pipeline.build(["tile/lift", "tile/cut"], **_TO_THE_CUT).run(graph)
 
 
 @requires_cuda
@@ -316,7 +322,7 @@ def test_the_split_of_a_traced_row_loop_matches_pytorch_on_the_gpu() -> None:
 
     graph, module = _traced(16)
     arrays = _inputs(3, 16)
-    with pinned_knobs({"FAST_MATH": False, SCAN: "g13k4"}):
+    with pinned_knobs({"FAST_MATH": False, **_coefficients_stored(graph), SCAN: "g13k4"}):
         result, _ = run_program(Pipeline.build(LOWERING_PASSES).run(graph), arrays)
 
     want = module(torch.from_numpy(arrays["a"].copy())).numpy()

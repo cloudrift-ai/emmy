@@ -19,10 +19,12 @@ from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import Literal
 from emmy.compiler.ir.loop import Accum, Assign, LoopOp, Write
+from emmy.compiler.ir.loop.assembly import recurrences
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp, ScanOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.knob import family_value
+from emmy.compiler.pipeline.passes.tile._fromloop import running_sums
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, statements
 
@@ -192,7 +194,9 @@ def test_scan_sum_lifts_and_preserves_prefix_values():
     result = _compile(make_graph())
     launches = _loop_nodes(result)
     assert len(launches) == 1
-    assert any(accum.op.name == "add" for accum in launches[0].op.body.accums)
+    # The running sum is a recurrence over the scan axis; the lowered kernel folds it in order.
+    (running,) = recurrences(launches[0].op.body)
+    assert running.axes[0].extent.as_static() == 4
     _assert_pipeline_preserves_semantics(make_graph, {"x": np.arange(8, dtype=np.float32).reshape(2, 4)}, rtol=0, atol=0)
 
     _, kernels = compile_with_kernels(make_graph(), ctx=Context.from_target((8, 9)))
@@ -203,7 +207,9 @@ def test_scan_sum_lifts_and_preserves_prefix_values():
 
 
 def test_scan_after_pointwise_keeps_the_write_inside_its_reduce_loop():
-    """Fusion must not rebuild an ordered prefix as one full reduce plus an output sweep."""
+    """Fusion merges an ordered prefix with its producer, and never rebuilds it as one full reduce plus an output
+    sweep: the merged kernel holds the running sum as a recurrence, and the lift reads it back as one ordered
+    reduction that stores every step."""
 
     def make_graph():
         graph = Graph()
@@ -215,9 +221,10 @@ def test_scan_after_pointwise_keeps_the_write_inside_its_reduce_loop():
         return graph
 
     result = _compile(make_graph())
-    launches = _loop_nodes(result)
-    assert len(launches) == 2, "the pointwise producer stays materialized across the ordered scan boundary"
-    scan = next(node.op for node in launches if node.id == "out")
+    (fused,) = _loop_nodes(result)
+    (running,) = recurrences(fused.op.body)
+    assert running.buffers == ("x",), "the pointwise producer is a value of the step"
+    scan = LoopOp(body=running_sums(fused.op.body)[0])
     reduce_loop = next(loop for loop in scan.body.iter() if getattr(loop, "axis", None) and loop.axis.name in scan.reduce_axis_names)
     assert any(isinstance(stmt, Accum) for stmt in reduce_loop.body)
     assert any(isinstance(stmt, Write) for stmt in reduce_loop.body)

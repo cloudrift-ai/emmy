@@ -100,7 +100,7 @@ buffer the node owns and keeps every step of, a load of the state a load of that
 first), and the store into the state a store of its value at this step. The step's own algebra is untouched, so a
 contraction over the previous state is a contraction whose B slab is that buffer. A term is one step, so it holds no
 loop that carries a state: a recurrence inside the step of another is cut out ahead of the lift
-(`tile/lift/005_cut_inner_recurrence`), at the seam of its last state, as `030_cut` cuts any value of a step that reads
+(`tile/lift/005_cut_recurrences`), at the seam of its last state, as `030_cut` cuts any value of a step that reads
 no state. One kernel stores its seed for every outer step, one carries its state with the outer step among the cells and
 stores the state each outer step's loop ends with, and the outer kernel reads that back. The cut is taken, not offered:
 one launch that runs both loops has no row yet. An inner recurrence that reads the outer state has no such cut, and the
