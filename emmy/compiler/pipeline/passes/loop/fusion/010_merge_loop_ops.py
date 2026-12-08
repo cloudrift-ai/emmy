@@ -68,8 +68,9 @@ def regions(graph: Graph) -> dict[str, frozenset[str]]:
     chain of loop edges joins them. Equal boundaries are what keep a region convex: a path between
     two members through a node outside would put that node, or a boundary past it, upstream of one
     member and not the other, so the merged kernel never depends on a node that depends on it. Two regions a loop
-    edge joins then merge while their union stays convex (:func:`_joined`). Last, regions no path joins merge, by
-    their depth in the graph (:func:`_by_depth`): loops that only sit side by side are one kernel.
+    edge joins then merge while their union stays convex (:func:`_joined`). Where no edge joins two loops any more,
+    the loops no path joins merge, by their depth in the graph (:func:`_by_depth`): loops that only sit side by side
+    are one kernel.
 
     A cut materializes every buffer crossing it, so a loop whose every reader sits in one other region
     joins it: stored where it is, its value is read once, at whatever shape it happens to have — a
@@ -130,7 +131,7 @@ def regions(graph: Graph) -> dict[str, frozenset[str]]:
                 held[region_of[nid]].discard(nid)
                 held[target].add(nid)
                 region_of[nid] = target
-    # A member released from between two others may leave them unconnected: until the last step a region is one chain.
+    # A member released from between two others may leave them unconnected: a region an edge joins is one chain.
     member = dict(region_of)
     for nid in fusable:
         member[nid] = nid
@@ -141,7 +142,9 @@ def regions(graph: Graph) -> dict[str, frozenset[str]]:
     grouped: dict[str, set[str]] = {}
     for nid in fusable:
         grouped.setdefault(find(nid), set()).add(nid)
-    groups = _by_depth(graph, order, clash, _joined(graph, order, fusable, stops, clash, downstream, list(grouped.values())))
+    groups = _joined(graph, order, fusable, stops, clash, downstream, list(grouped.values()))
+    if all(len(members) == 1 for members in groups):
+        groups = _by_depth(graph, order, fusable, clash)
     return {nid: frozenset(members) for members in groups for nid in members}
 
 
@@ -218,35 +221,20 @@ def _joined(
     return [members for members in groups if members]
 
 
-def _by_depth(graph: Graph, order: list[str], clash: dict[str, set[str]], groups: list[set[str]]) -> list[set[str]]:
-    """``groups`` with those of one depth merged, short of two that clash (:func:`_clashes`). A group's depth is the
-    most kernels on a path into it: every group before it, and every other node that reads anything. A path from
-    one group to another adds to the depth, so no path joins two groups of one depth: their union is convex, and no
-    two merged kernels need each other's outputs."""
-    group_of = {nid: index for index, members in enumerate(groups) for nid in members}
-    depth: dict[int | str, int] = {}
-    for _ in order:
-        settled = True
-        for nid in order:
-            here = group_of.get(nid, nid)
-            for name in graph.nodes[nid].inputs:
-                producer = graph.producer(name)
-                above = group_of.get(producer.id, producer.id)
-                reached = depth.get(above, 0) + (nid in group_of and bool(producer.inputs))
-                if above != here and reached > depth.get(here, 0):
-                    depth[here], settled = reached, False
-        if settled:
-            break
-    else:
-        raise ValueError("fusion regions read one another")
+def _by_depth(graph: Graph, order: list[str], fusable: set[str], clash: dict[str, set[str]]) -> list[set[str]]:
+    """The loops grouped by depth, short of two that clash (:func:`_clashes`). A loop's depth is the most kernels on a
+    path into it: every loop before it, and every other node that reads anything. A path from one loop to another
+    adds to the depth, so no path joins two loops of one depth: their union is convex, and no two of the merged
+    kernels need each other's outputs."""
+    depth: dict[str, int] = {}
     levels: dict[int, list[set[str]]] = {}
-    for index, members in enumerate(groups):
-        level = levels.setdefault(depth.get(index, 0), [])
-        into = next((held for held in level if not _apart(clash, held, members)), None)
-        if into is None:
-            level.append(members)
-        else:
-            into |= members
+    for nid in order:
+        producers = [graph.producer(name) for name in graph.nodes[nid].inputs]
+        depth[nid] = max((depth[producer.id] + (nid in fusable and bool(producer.inputs)) for producer in producers), default=0)
+        if nid in fusable:
+            level = levels.setdefault(depth[nid], [])
+            into = next((held for held in level if not _apart(clash, held, {nid})), None)
+            level.append({nid}) if into is None else into.add(nid)
     return [members for level in levels.values() for members in level]
 
 
