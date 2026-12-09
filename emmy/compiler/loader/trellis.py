@@ -87,25 +87,8 @@ class _Builder:
         return self.ew(op, (src,), shape, dtype, suffix)
 
     def range(self, stop: int, suffix: str) -> str:
-        # Reconstruction ranges are static lookup tables, not runtime work.
-        # Keep the Range only inside a source-free constant record, evaluated
-        # once by the binder; no Range enters the executable graph or needs a
-        # lowering path.
-        source = Graph()
-        source_id = source.add_node(
-            op=RangeOp(stop=stop, dtype="i32"),
-            inputs=[],
-            output=Tensor("value", (stop,), "i32"),
-            node_id="value",
-        )
-        source.outputs = [source_id]
         return self.graph.add_node(
-            op=ConstantOp(
-                name=f"{self.prefix}_{suffix}",
-                source_graph=source,
-                source_shape=(stop,),
-                source_dtype="i32",
-            ),
+            op=RangeOp(stop=stop, dtype="i32"),
             inputs=[],
             output=Tensor(f"{self.prefix}_{suffix}", (stop,), "i32"),
         )

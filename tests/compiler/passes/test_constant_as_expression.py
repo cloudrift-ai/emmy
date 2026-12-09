@@ -65,7 +65,9 @@ def _program(build: Callable[[Graph], str], *, load_ops: tuple = (), over: tuple
     if value.dtype.name == "bool":
         graph.add_node(InputOp(), [], Tensor("x", over, "f32"), node_id="x")
         zero = graph.add_node(ConstantOp(name="zero", value=0.0), [], Tensor("zero", (1,), "f32"), node_id="zero")
-        graph.add_node(ElementwiseOp(op="where"), [read, "x", broadcast_to(graph, zero, over).id], Tensor("out", over, "f32"), node_id="out")
+        graph.add_node(
+            ElementwiseOp(op="where"), [read, "x", broadcast_to(graph, zero, over).id], Tensor("out", over, "f32"), node_id="out"
+        )
     else:
         graph.add_node(InputOp(), [], Tensor("x", over, value.dtype), node_id="x")
         graph.add_node(ElementwiseOp(op="add"), ["x", read], Tensor("out", over, value.dtype), node_id="out")
@@ -100,7 +102,9 @@ def _assert_host_matches_reference(graph: Graph) -> None:
 
 def test_a_strided_range_is_the_coordinate_times_its_step():
     """The nibble shifts of a packed int4 weight, ``[0, 4, ..., 28]`` along one axis of a view."""
-    graph = _program(lambda r: _with(r, "multiply", _sequence(r, 8, "i32"), 4, "shifts"), load_ops=(ReshapeOp(shape=(1, 8, 1)),), over=(3, 8, 2))
+    graph = _program(
+        lambda r: _with(r, "multiply", _sequence(r, 8, "i32"), 4, "shifts"), load_ops=(ReshapeOp(shape=(1, 8, 1)),), over=(3, 8, 2)
+    )
     assert "let i32 v0 = 4 * a1" in _expression(graph)
     _assert_host_matches_reference(graph)
 
@@ -199,11 +203,20 @@ def test_a_checkpoint_tensor_is_never_read():
     """A constant bound at load is left alone whatever its values turn out to be, alone or as a leaf of a record:
     one program serves other weights."""
     graph = Graph()
-    graph.add_node(ConstantOp(name="positions", source_path="m.positions", source_shape=(8,), source_dtype="i64"), [], Tensor("positions", (8,), "i64"))
+    graph.add_node(
+        ConstantOp(name="positions", source_path="m.positions", source_shape=(8,), source_dtype="i64"), [], Tensor("positions", (8,), "i64")
+    )
     record = Graph()
-    leaf = record.add_node(ConstantOp(name="base", source_path="m.base", source_shape=(8,), source_dtype="i64"), [], Tensor("base", (8,), "i64"))
+    leaf = record.add_node(
+        ConstantOp(name="base", source_path="m.base", source_shape=(8,), source_dtype="i64"), [], Tensor("base", (8,), "i64")
+    )
     record.outputs = [record.add_node(ElementwiseOp(op="add"), [leaf, _sequence(record, 8)], Tensor("sum", (8,), "i64"), node_id="sum")]
-    graph.add_node(ConstantOp(name="moved", source_graph=record, source_shape=(8,), source_dtype="i64"), [], Tensor("moved", (8,), "i64"), node_id="moved")
+    graph.add_node(
+        ConstantOp(name="moved", source_graph=record, source_shape=(8,), source_dtype="i64"),
+        [],
+        Tensor("moved", (8,), "i64"),
+        node_id="moved",
+    )
     graph.outputs = ["positions", "moved"]
 
     assert {type(node.op) for node in Pipeline.build(TENSOR_PASSES).run(graph).nodes.values()} == {ConstantOp}

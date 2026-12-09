@@ -465,17 +465,16 @@ def _assert_factored_linear_close(graph, got, weight):
 def test_spell_trellis_builds_generic_cone(tmp_path):
     from emmy.compiler.ir.base import ConstantOp
     from emmy.compiler.ir.frontend.ir import MatmulOp
-    from emmy.compiler.ir.tensor.ir import BitcastOp, GatherOp, IndexMapOp
+    from emmy.compiler.ir.tensor.ir import BitcastOp, GatherOp, IndexMapOp, RangeOp
 
     g, _ref = _spelled_exl3(tmp_path)
     consts = {nn.op.source_path: nn for nn in g.nodes.values() if isinstance(nn.op, ConstantOp) and nn.op.source_path is not None}
     assert set(consts) == {"layer.trellis", "layer.suh", "layer.svh"}
     assert consts["layer.trellis"].output.dtype.name == "i16" and consts["layer.trellis"].op.source_dtype == "i16"
     assert consts["layer.suh"].output.dtype.name == "f16"
-    # Static coordinate tables are source-free generated constants. Packed-word
-    # indices are address expressions, not runtime Range kernels.
-    generated = [nn.op for nn in g.nodes.values() if isinstance(nn.op, ConstantOp) and nn.op.source_graph is not None]
-    assert generated
+    # Static coordinate tables are computed from ranges; the fold turns each into a generated constant. Packed-word
+    # indices are address expressions, not kernels over a range.
+    assert any(isinstance(nn.op, RangeOp) for nn in g.nodes.values())
     assert any(isinstance(nn.op, BitcastOp) for nn in g.nodes.values())
     assert sum(isinstance(nn.op, GatherOp) for nn in g.nodes.values()) == 1
     direct_maps = {
@@ -695,7 +694,7 @@ def test_input_spelling_reaches_cuda_source_without_format_ir():
         for name, spec in plan.weights.items()
         if name.startswith("w_decoded_") and spec.generated is not None and spec.generated[1] == (256,)
     }
-    assert set(index_tables) == {"w_decoded_shift_step", "w_decoded_tile_step"}
+    assert set(index_tables) == {"w_decoded_tile_step"}  # the step counter is a coordinate, the tile order a table
     assert any(spec.generated is not None and spec.generated[1] == (128, 128) for spec in plan.weights.values())
     from emmy.serving.gen_runner import _bind_plan_constants
 
@@ -954,7 +953,7 @@ def test_storage_expanding_checkpoint_trunk_compiles_plans_and_rebinds(tmp_path)
     assert any(weight.generated is not None for weight in plan.weights.values())
     for table in ("bit_start", "word_idx", "next_word"):
         assert f"p_w_{table}" not in plan.weights
-    assert {"p_w_shift_step", "p_w_tile_step"} <= set(plan.weights)
+    assert "p_w_tile_step" in plan.weights and "p_w_shift_step" not in plan.weights  # a table, and a coordinate
     assert any(spec.generated is not None and spec.generated[1] == (128, 128) for spec in plan.weights.values())
 
     sources = _plan_sources(plan, torch.nn.Module(), F16, str(tmp_path), {})
@@ -1096,13 +1095,10 @@ def test_exl3_twin_carries_decoded_weights(tmp_path):
     torch = pytest.importorskip("torch")
 
     from emmy.commands.compile import _trace_model
-    from emmy.compiler.ir.base import ConstantOp
     from emmy.compiler.loader.binder import bind_constants_from_module
 
     _config, ref_sd = _tiny_exl3_checkpoint(tmp_path)
     graph, (wrapper, _args, _kws) = _trace_model(str(tmp_path), None, 16)
-    records = [op for _nid, op in graph.loadable_constants() if isinstance(op, ConstantOp) and op.source_graph is not None]
-    assert records  # static coordinate tables are explicit bind-time generated constants
     coded = [op for _nid, op in graph.loadable_constants() if op.source_path and op.source_path.endswith(".trellis")]
     assert len(coded) == 7  # q,k,v,o + gate,up,down
     params = dict(wrapper.named_parameters())
