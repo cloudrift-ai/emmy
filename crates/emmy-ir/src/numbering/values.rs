@@ -130,6 +130,10 @@ pub enum Chains {
     Kept,
 }
 
+/// Each subroutine called, by object and by the stand-ins of its buffers: itself bound to them, and the text of the
+/// definitions under it ([`Context::call_text`]).
+type Definitions = HashMap<(usize, Vec<Name>), (Arc<Subroutine>, Option<String>)>;
+
 struct Context<'a> {
     out: Numbering,
     resource_key: &'a dyn Fn(&Name) -> Key,
@@ -144,9 +148,7 @@ struct Context<'a> {
     depths_of: HashMap<Param, Vec<usize>>,
     /// The number of each shared key a shell's text spelled ([`Context::spelling`]).
     shared: HashMap<Param, Number>,
-    /// Each subroutine called, by object and by the stand-ins of its buffers: itself bound to them, and the text of
-    /// the definitions under it ([`Context::call_text`]).
-    definitions: HashMap<(usize, Vec<Name>), (Arc<Subroutine>, Option<String>)>,
+    definitions: Definitions,
     /// Whether the integer a coordinate expression adds is a parameter of its own ([`value_numbers_apart`]).
     apart: bool,
 }
