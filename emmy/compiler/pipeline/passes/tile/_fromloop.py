@@ -744,7 +744,9 @@ def _local(step: Subroutine) -> frozenset[str]:
     name it reads is the kernel's, a symbolic size among them."""
     inner = [stmt for stmt in step.body.iter()]
     return frozenset(step.params).union(
-        *(stmt.defines() for stmt in inner), *(stmt.local_decls() for stmt in inner), (stmt.axis.name for stmt in inner if isinstance(stmt, Loop))
+        *(stmt.defines() for stmt in inner),
+        *(stmt.local_decls() for stmt in inner),
+        (stmt.axis.name for stmt in inner if isinstance(stmt, Loop)),
     )
 
 
