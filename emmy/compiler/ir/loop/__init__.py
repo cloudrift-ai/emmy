@@ -20,7 +20,7 @@ from emmy.compiler.ir.loop.ir import (
     Statement,
     Write,
 )
-from emmy.compiler.ir.loop.splicer import UnfusableStmt, closed_over, splice_graph, splice_loops
+from emmy.compiler.ir.loop.splicer import UnfusableStmt, splice_graph, splice_loops
 from emmy.compiler.ir.sigma import Sigma
 
 __all__ = [
@@ -41,7 +41,6 @@ __all__ = [
     "iter_body",
     "map_body",
     "UnfusableStmt",
-    "closed_over",
     "splice_graph",
     "splice_loops",
 ]

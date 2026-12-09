@@ -131,7 +131,7 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
 
 /// The kernel that stores `sub`: its body under loops over its parameters, with one store of its result at them, in
 /// normal form.
-fn storing(sub: &Subroutine) -> Result<Body> {
+pub(crate) fn storing(sub: &Subroutine) -> Result<Body> {
     let at: Exprs = sub
         .axes
         .iter()
@@ -263,7 +263,7 @@ fn without_hints(text: &str) -> String {
 
 /// The statements of the storing kernel with the loops around its store taken off, the loops in `around` and the
 /// store returned.
-fn unnest(
+pub(crate) fn unnest(
     body: &Body,
     flat: &mut Vec<Arc<Statement>>,
     around: &mut Vec<Arc<crate::axis::Axis>>,

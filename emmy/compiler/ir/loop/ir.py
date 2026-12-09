@@ -34,7 +34,8 @@ Free-function companions (used by passes that work on raw
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
+from functools import lru_cache
 
 from frozendict import frozendict
 
@@ -43,7 +44,7 @@ from emmy.compiler.ir.body_op import BodyOp
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope  # noqa: F401 — public Loop IR aliases
-from emmy.compiler.ir.loop.assembly import definitions, expand_calls
+from emmy.compiler.ir.loop.assembly import definitions, expand_calls, written_out
 from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  # noqa: F401 — public Loop IR aliases
     Accum,
     Assign,
@@ -87,6 +88,13 @@ class LoopOp(BodyOp):
     """
 
     wire_tag = "loop"
+    #: The form is fusion's, and a wire kernel is read back written out.
+    wire_skip = BodyOp.wire_skip | {"joined"}
+
+    #: The body fusion formed this kernel with, and the region it joined, each loop a subroutine and each load of
+    #: another loop's buffer a call (``form`` reads it): the pair, so a body rewritten since is known to have left
+    #: its region behind.
+    joined: tuple[Body, Body] | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         body = Body.coerce(self.body)
@@ -102,6 +110,21 @@ class LoopOp(BodyOp):
         where no earlier step defined the cell (``normalize::seeds``), and that call expands like any other."""
         body = normalize_body(body)
         return normalize_body(expand_calls(body)) if any(target.seed is None for target in definitions(body)) else body
+
+    @property
+    def form(self) -> Body:
+        """The kernel as fusion wrote it: each loop of its region a subroutine, and a subroutine kept only where
+        it names repeated work (a recurrence, a value two places read, a value a loop repeats). Every other call
+        is written out where it is read. ``body`` is the same kernel with every call written out but a
+        recurrence's, which is what a lift and the host runner read. A kernel no fusion formed, or one whose body
+        was rewritten since, is its body."""
+        if self.joined is None or self.joined[0] != self.body:
+            return self.body
+        return _form(self.joined[1].exact_hash, self.joined[1])
+
+    def pretty_body(self) -> str:
+        """The listing of the kernel's form, its subroutines ahead of it."""
+        return "\n".join(pretty_body(self.form, "    "))
 
     def rename_buffers(self, rename: dict[str, str]) -> LoopOp:
         """Return this canonical LoopOp with only external buffer names changed.
@@ -125,6 +148,8 @@ class LoopOp(BodyOp):
         for f in fields(self):
             object.__setattr__(clone, f.name, getattr(self, f.name))
         object.__setattr__(clone, "body", self.body.rename_buffers(rename))
+        if self.joined is not None:
+            object.__setattr__(clone, "joined", tuple(body.rename_buffers(rename) for body in self.joined))
         object.__setattr__(clone, "inputs", rename_io(self.inputs))
         object.__setattr__(clone, "outputs", rename_io(self.outputs))
         return clone
@@ -241,6 +266,12 @@ class LoopOp(BodyOp):
                 candidate_shapes.append(tuple(dims))
             shapes[output] = tuple(max(dims) for dims in zip(*candidate_shapes, strict=True))
         return shapes
+
+
+@lru_cache(maxsize=64)
+def _form(exact: int, joined: Body) -> Body:
+    # ``exact`` keys the memo beside the body: two bodies that differ in a size hint alone are equal.
+    return written_out(joined)
 
 
 # ---------------------------------------------------------------------------

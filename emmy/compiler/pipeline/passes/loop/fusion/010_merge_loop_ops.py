@@ -11,7 +11,7 @@ state re-derived wherever the next step reads it. A roll is a splice with more a
 (``_recurrence.roll``), so the rule asks for it first: before it splices any region it rolls the recurrences the
 regions hold, each into one recurrence. A kernel that holds a recurrence is a member of its region like any other:
 the splice reads a store of a recurrence's steps as a call of the recurrence, and a buffer a recurrence reads as the
-value its producer computes (``closed_over``). Which values of the merged kernel are stored, the states among
+value its producer computes (``Program.closed``). Which values of the merged kernel are stored, the states among
 them, is the cut's choice at the lift.
 """
 

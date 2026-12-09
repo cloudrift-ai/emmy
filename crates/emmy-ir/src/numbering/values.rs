@@ -34,15 +34,21 @@ pub struct Numbering {
     /// The integers taken apart ([`value_numbers_apart`]), in the order they were met: a parameter names one by
     /// its place in this list.
     pub sites: Vec<Site>,
+    /// The subroutines the calls taken apart name ([`value_numbers_apart`]): a site that is a call holds its
+    /// place in this list as its value.
+    pub callees: Vec<Arc<Subroutine>>,
     pub(super) trees: std::sync::Mutex<HashMap<usize, Vec<Number>>>,
 }
 
 /// One integer [`value_numbers_apart`] took apart: the node that holds it — the affine coordinate expression that
-/// adds it, or the axis of the loop whose static extent it is — and its value.
+/// adds it, or the axis of the loop whose static extent it is — and its value. A call is taken apart the same
+/// way (`callee`): the statement is its place, and its value names the subroutine it calls
+/// ([`Numbering::callees`]), which two copies of one step may each have their own of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Site {
     pub place: usize,
     pub extent: bool,
+    pub callee: bool,
     pub value: i64,
 }
 
@@ -233,11 +239,29 @@ impl Context<'_> {
         self.out.sites.push(Site {
             place,
             extent,
+            callee: false,
             value,
         });
         Param::new(Key::tuple([
             Key::tag(Tag::Expr),
             Key::tuple([Key::str(OFFSET), Key::Int(value), Key::Int(at)]),
+        ]))
+    }
+
+    /// The parameter a call taken apart is: the subroutine it names, as a site of its own.
+    fn callee_site(&mut self, place: usize, target: &Arc<Subroutine>) -> Param {
+        let at = self.out.sites.len() as i64;
+        let value = self.out.callees.len() as i64;
+        self.out.callees.push(target.clone());
+        self.out.sites.push(Site {
+            place,
+            extent: false,
+            callee: true,
+            value,
+        });
+        Param::new(Key::tuple([
+            Key::tag(Tag::Expr),
+            Key::tuple([Key::str(OFFSET), Key::Int(0), Key::Int(at)]),
         ]))
     }
 
@@ -602,6 +626,13 @@ impl Context<'_> {
         }
     }
 
+    /// The text of a call's shell with integers apart: what its subroutine is once the integers of its storing
+    /// kernel are left out ([`family`]), over the buffers it reads as they are named, and how many arguments it
+    /// takes. Two copies of one step read the same buffers.
+    fn family_text(&mut self, call: &Call) -> String {
+        format!("call {:?}/{}", family(&call.target.0), call.args.len())
+    }
+
     /// The text of a call's shell, `names` its buffers' stand-ins: the definitions under its target, printed once in
     /// a numbering for each binding of them, then the call.
     fn call_text(&mut self, call: &Call, names: &HashMap<Name, Name>) -> String {
@@ -919,8 +950,21 @@ impl Context<'_> {
         let marker = Expression::var("$expr");
         let shell = Statement::map_expressions(&shell, &mut |_| marker.clone());
         let shell = Statement::rename(&shell, &names);
-        let text = match &*shell {
-            Statement::Call(call) => self.call_text(call, &names),
+        let text = match (&*shell, &**stmt) {
+            // With integers apart a call of a subroutine with no seed is keyed by what the subroutine is once its
+            // own integers are left out, and the subroutine is a site: the copies of one step may each call their
+            // own copy of one subroutine at a stride. Only a canonical subroutine is read so: its form is known,
+            // where one a body was just built with would be formed here, with every subroutine under it.
+            (Statement::Call(call), Statement::Call(given))
+                if self.apart
+                    && !call.target.is_recurrence()
+                    && call.recur.is_none()
+                    && given.target.canonical.is_some() =>
+            {
+                params.push(self.callee_site(Arc::as_ptr(stmt) as usize, &given.target.0));
+                self.family_text(given)
+            }
+            (Statement::Call(call), _) => self.call_text(call, &names),
             _ => structural_text(&Statement::rename_buffers(&shell, &names)),
         };
         let text = spelled_out(&text, &spellings);
@@ -1340,6 +1384,20 @@ pub(super) fn numbered(
     };
     context.visit(body);
     context.out
+}
+
+/// What `sub` is once the integers of its coordinates and extents are left out: the tree of its storing kernel
+/// under the apart numbering. Two subroutines that are one body at a stride agree in it.
+pub(crate) fn family(sub: &Arc<Subroutine>) -> Option<Number> {
+    let stored = crate::normalize::subroutines::storing(sub).ok()?;
+    let numbering = value_numbers_apart(&stored, &super::spelled_key, Chains::Flat);
+    Some(super::scope_tree_apart(
+        &numbering,
+        &stored,
+        &|_, _| Key::None,
+        &mut super::Effects::new(),
+        &mut Vec::new(),
+    ))
 }
 
 /// The stand-in name for the `index`th spelling a shell replaces an operand's name with: a bounded set, which the

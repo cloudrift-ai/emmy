@@ -67,7 +67,6 @@ from dataclasses import dataclass, replace
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var, affine_form
 from emmy.compiler.ir.loop.assembly import NotSupported, Program, Splicer, UnfusableStmt, definitions
 from emmy.compiler.ir.loop.ir import Load, Loop, LoopOp, Write
-from emmy.compiler.ir.stmt import Call
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +94,8 @@ def splice_loops(
     splice_edges: dict[tuple[str, str], tuple[str, str]],
     *,
     roots: tuple[tuple[str, str], ...] | None = None,
+    close: bool = False,
+    whole: bool = False,
 ) -> LoopOp | None:
     """Splice a DAG of ``LoopOp``s into one merged kernel.
 
@@ -109,7 +110,10 @@ def splice_loops(
     Writes as ``(loop_tag, output_buffer)`` pairs. When omitted, every Write
     of the unique loop that never appears as a splice target is selected.
     Returns ``None`` if roots cannot be derived or any splice edge hits an
-    unsupported pattern.
+    unsupported pattern. With ``close`` a recurrence one of the loops holds reads
+    what the others store as calls of their values (``Program.closes``). With
+    ``whole`` the kernel keeps no form beside its body (``LoopOp.form``): a step
+    the roll compares with the next one is read written out alone.
     """
     if roots is None:
         target_tags = {tag for tag, _out in splice_edges.values()}
@@ -122,8 +126,13 @@ def splice_loops(
         return None
     try:
         analyses = {tag: op.analyze() for tag, op in loops.items()}
-        body = Splicer(Program(analyses, splice_edges, joined=True), roots=roots).run()
-        return LoopOp(body=body)
+        merged = LoopOp(body=Splicer(Program(analyses, splice_edges, joined=True, closes=close), roots=roots).run())
+        if whole:
+            return merged
+        # The kernel keeps the region it joined beside the body a lift reads: its form is read off it, and there a
+        # recurrence calls what its other readers call.
+        region = Splicer(Program(analyses, splice_edges, joined=True, closes=close, keeps=True), roots=roots).run()
+        return replace(merged, joined=(merged.body, region))
     except (NotSupported, ValueError) as exc:
         # NotSupported = splicer hit an unsupported pattern (σ-solve, scope).
         # ValueError = LoopOp construction validation rejected the emitted body.
@@ -136,7 +145,7 @@ def splice_loops(
         return None
 
 
-def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
+def splice_graph(graph, *, close: bool = False, whole: bool = False) -> tuple[LoopOp, list[str]] | None:
     """Splice a subgraph of ``LoopOp`` nodes into one merged kernel.
 
     Each ``LoopOp`` node in ``graph`` becomes a registered loop tagged
@@ -185,7 +194,7 @@ def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
             return None
         roots.append((root_node.id, output))
     splice_edges, external_order = _edges(graph, loops)
-    merged = splice_loops(loops=loops, splice_edges=splice_edges, roots=tuple(roots))
+    merged = splice_loops(loops=loops, splice_edges=splice_edges, roots=tuple(roots), close=close, whole=whole)
     if merged is None:
         return None
     return merged, external_order
@@ -206,24 +215,6 @@ def _edges(graph, loops: dict[str, LoopOp]) -> tuple[dict[tuple[str, str], tuple
             elif inp not in external_order:
                 external_order.append(inp)
     return splice_edges, external_order
-
-
-def closed_over(graph, node_id: str, op: LoopOp) -> LoopOp:
-    """``op``, a loop that joins the loops of ``graph`` as ``node_id``, with each recurrence it holds closed over them:
-    a load of a buffer one of those loops stores, in a recurrence's body or its seed, becomes that loop's stored value
-    (``Program.closed``). The loops are to be one kernel, which keeps no buffer between them, and the splice reads a
-    subroutine as a value it calls, never a body it reconstructs. The loops of ``graph`` are closed already, so a
-    recurrence a stored value reads is too."""
-    loops = {node.id: node.op for node in graph.nodes.values() if isinstance(node.op, LoopOp)} | {node_id: op}
-    edges, _ = _edges(graph, loops)
-    if not any((node_id, name) in edges for target in definitions(op.body) for name in target.buffers):
-        return op
-    program = Program({tag: each.analyze() for tag, each in loops.items()}, edges)
-
-    def closed(stmt):
-        return stmt.replace(target=program.closed(node_id, stmt.target)) if isinstance(stmt, Call) else stmt
-
-    return replace(op, body=op.body.map(closed))
 
 
 def _output_equivalence_clusters(graph, loop_nodes: dict[str, object]) -> tuple[_OutputEquivalenceCluster, ...]:

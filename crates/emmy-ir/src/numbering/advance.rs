@@ -13,10 +13,12 @@ use super::{
 };
 use crate::Name;
 use crate::axis::{Axis, Dim};
-use crate::body::Body;
+use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression};
-use crate::statement::{Loop, Statement};
+use crate::field::SubroutineRef;
+use crate::normalize::subroutines::{storing, unnest};
+use crate::statement::{Call, Loop, Statement};
 
 /// What [`prove`] found: the first body, how far each of its integers moves per step, and how many of the bodies
 /// it holds for.
@@ -30,7 +32,13 @@ pub struct Proved {
     pub steps: usize,
     /// Why the body after those is no such step, where there is one.
     pub stopped: Option<String>,
+    /// The calls of `step` whose subroutine is another one in each body, by the call's place: the subroutine each
+    /// body calls there, and the proof that those are one subroutine at a stride.
+    families: HashMap<usize, (Vec<Arc<Subroutine>>, Proved)>,
 }
+
+/// The parameter a family of subroutines takes its place in the walk by, ahead of its own.
+const MEMBER: &str = "_member";
 
 /// Where the first body stands in the walk [`Proved::at`] spells: a step number, the axis of the loop that walks,
 /// or a coordinate expression that reads the given value at the first body (a walk that starts past zero, or over
@@ -88,15 +96,28 @@ impl Read<'_> {
         }
     }
 
-    /// The tree with every integer keyed by the value `value` gives its site.
+    /// The tree with every integer keyed by the value `value` gives its site. A call's subroutine is no integer:
+    /// its family is in the call's own key, and which member a body calls is proved apart.
     fn valued(&self, value: &dyn Fn(i64) -> i64) -> Number {
         scope_tree_apart(
             &self.numbering,
             self.body,
-            &|site, _| Key::Int(value(site)),
+            &|site, _| {
+                if self.numbering.sites[site as usize].callee {
+                    Key::None
+                } else {
+                    Key::Int(value(site))
+                }
+            },
             &mut Effects::new(),
             &mut Vec::new(),
         )
+    }
+
+    /// The subroutine the call at `site` names, where the site is a call.
+    fn callee(&self, site: i64) -> Option<&Arc<Subroutine>> {
+        let at = &self.numbering.sites[site as usize];
+        at.callee.then(|| &self.numbering.callees[at.value as usize])
     }
 }
 
@@ -114,6 +135,12 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
         .iter()
         .map(|site| vec![first.numbering.sites[*site as usize].value])
         .collect();
+    // The subroutine each call of the first body names, and the one every later body calls in its place.
+    let mut called: Vec<Option<Vec<Arc<Subroutine>>>> = first
+        .sites
+        .iter()
+        .map(|site| first.callee(*site).map(|target| vec![target.clone()]))
+        .collect();
     let mut steps = 1;
     let mut stopped = None;
     for (index, body) in bodies.iter().enumerate().skip(1) {
@@ -128,7 +155,13 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
                 .iter()
                 .map(|site| other.numbering.sites[*site as usize].value)
                 .collect();
-            let off = values.iter().zip(&its).find_map(|(held, value)| {
+            let calls = called.iter().zip(&other.sites);
+            let off = values.iter().zip(&its).zip(calls).find_map(|((held, value), (call, site))| {
+                // A call is paired with a call: which subroutine each names is proved once every body is read.
+                if call.is_some() || other.callee(*site).is_some() {
+                    return (call.is_some() != other.callee(*site).is_some())
+                        .then(|| format!("step {index} calls a subroutine where the first reads a coordinate"));
+                }
                 let delta = if index == 1 {
                     value - held[0]
                 } else {
@@ -165,10 +198,57 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
             stopped = Some(why);
             break;
         }
-        for (held, site) in values.iter_mut().zip(&other.sites) {
+        for ((held, call), site) in values.iter_mut().zip(&mut called).zip(&other.sites) {
             held.push(other.numbering.sites[*site as usize].value);
+            if let (Some(call), Some(target)) = (call, other.callee(*site)) {
+                call.push(target.clone());
+            }
         }
         steps += 1;
+    }
+    // Where the bodies call other subroutines in one place, those are one subroutine at a stride too, as far as
+    // they are: the bodies past that are no such step.
+    let mut families = HashMap::new();
+    for (site, targets) in first.sites.iter().zip(&called) {
+        let Some(targets) = targets else { continue };
+        let targets = &targets[..steps.min(targets.len())];
+        if targets.iter().all(|target| Arc::ptr_eq(target, &targets[0])) {
+            continue;
+        }
+        let stored: std::result::Result<Vec<Body>, String> = targets
+            .iter()
+            .map(|target| storing(target).map_err(|err| err.to_string()))
+            .collect();
+        let alike = targets.iter().all(|target| {
+            !target.is_open()
+                && target.axes.len() == targets[0].axes.len()
+                && target
+                    .axes
+                    .iter()
+                    .zip(targets[0].axes.iter())
+                    .all(|(mine, theirs)| mine.extent == theirs.extent)
+        });
+        let family = match (alike, stored) {
+            (true, Ok(stored)) => prove(&stored),
+            _ => Err("the subroutines a call names are over other cells".to_string()),
+        };
+        match family {
+            Ok(family) => {
+                if family.steps < steps {
+                    steps = family.steps;
+                    stopped = Some(format!(
+                        "step {steps} calls a subroutine that is no such step: {}",
+                        family.stopped.clone().unwrap_or_default()
+                    ));
+                }
+                let place = first.numbering.sites[*site as usize].place;
+                families.insert(place, (targets.to_vec(), family));
+            }
+            Err(why) => {
+                steps = 1;
+                stopped = Some(format!("step 1 calls another subroutine: {why}"));
+            }
+        }
     }
     if steps < 2 {
         return Err(stopped.unwrap_or_default());
@@ -177,13 +257,16 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
         vec![(0, false, 0, 0); first.numbering.sites.len()];
     for (site, held) in first.sites.iter().zip(&values) {
         let at = &first.numbering.sites[*site as usize];
-        moves[*site as usize] = (at.place, at.extent, held[0], held[1] - held[0]);
+        if !at.callee {
+            moves[*site as usize] = (at.place, at.extent, held[0], held[1] - held[0]);
+        }
     }
     Ok(Proved {
         step,
         moves,
         steps,
         stopped,
+        families,
     })
 }
 
@@ -235,8 +318,36 @@ impl Proved {
             }
         }
         let mut refused = None;
-        let body = self.step.map(&mut |stmt| {
-            let stmt = Statement::map_expressions(stmt, &mut |e| moved(e, &places, &add));
+        let body = self.step.map(&mut |given| {
+            let stmt = Statement::map_expressions(given, &mut |e| moved(e, &places, &add));
+            // A call whose subroutine is another one at each step calls the family at the step.
+            if let (Some((targets, family)), Statement::Call(call)) =
+                (self.families.get(&(Arc::as_ptr(given) as usize)), &*stmt)
+            {
+                let called = match by {
+                    By::Step(step) => targets
+                        .get(*step as usize)
+                        .cloned()
+                        .ok_or_else(|| format!("no subroutine is called at step {step}"))
+                        .map(|target| (target, call.args.to_vec())),
+                    _ => family.member(&targets[0], steps).map(|target| {
+                        let mut args = vec![add(1)];
+                        args.extend(call.args.iter().cloned());
+                        (target, args)
+                    }),
+                };
+                return match called {
+                    Ok((target, args)) => Some(vec![Arc::new(Statement::Call(Call {
+                        target: SubroutineRef(target),
+                        args: args.into(),
+                        ..call.clone()
+                    }))]),
+                    Err(why) => {
+                        refused = Some(why);
+                        Some(vec![stmt])
+                    }
+                };
+            }
             let Statement::Loop(l) = &*stmt else {
                 return Some(vec![stmt]);
             };
@@ -276,6 +387,32 @@ impl Proved {
             Some(why) => Err(why),
             None => Ok(body),
         }
+    }
+
+    /// The subroutine this proof's bodies are the storing kernels of, at any of `steps` steps: `first`, the
+    /// subroutine of the first body, with the step as a parameter ahead of its own.
+    fn member(&self, first: &Arc<Subroutine>, steps: usize) -> std::result::Result<Arc<Subroutine>, String> {
+        let stored = self.at(&By::Axis(Name::from(MEMBER)), steps)?;
+        let (mut flat, mut around) = (Vec::new(), Vec::new());
+        let store = unnest(&stored, &mut flat, &mut around)
+            .map_err(|err| err.to_string())?
+            .ok_or("a subroutine's storing kernel lost its store")?;
+        // The parameters in the order the store names them, each the loop it was bound by.
+        let mut axes = vec![Axis::new(MEMBER, Dim::static_(steps as i64), None)];
+        for (cell, given) in store.index.iter().zip(first.axes.iter()) {
+            axes.push(match cell.as_var() {
+                Some(bound) => around
+                    .iter()
+                    .find(|axis| axis.name == *bound)
+                    .cloned()
+                    .ok_or("a subroutine is stored at a name no loop binds")?,
+                None => given.clone(),
+            });
+        }
+        // The body that takes the call is a normal form when it leaves: the subroutine it calls is canonical now.
+        Subroutine::new(first.name, axes.into(), Body::new(flat), store.values[0], None)
+            .and_then(|family| crate::normalize::canonical_subroutine(&family))
+            .map_err(|err| err.to_string())
     }
 }
 

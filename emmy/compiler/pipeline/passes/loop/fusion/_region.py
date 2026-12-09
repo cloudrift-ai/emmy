@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.loop import LoopOp, closed_over, splice_graph
+from emmy.compiler.ir.loop import LoopOp, splice_graph
 from emmy.compiler.ir.loop.assembly import definitions
 
 
@@ -37,8 +37,8 @@ def live_outputs_of(graph: Graph, region: set[str], kept: Collection[str] = ()) 
 
 def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...], *, close: bool = False) -> LoopOp | None:
     """Splice one maximal region, sharing equal upstream demands across roots. With ``close`` a recurrence of the
-    region reads what the region's other loops store as their values (``closed_over``), as a kernel that keeps no
-    buffer between its loops must; without, it loads the buffers ``live_outputs`` keeps."""
+    region reads what the region's other loops store as calls of their values, as a kernel that keeps no buffer
+    between its loops must; without, it loads the buffers ``live_outputs`` keeps."""
     order = [nid for nid in graph.topological_order() if nid in region]
     sub = Graph()
     external: list[str] = []
@@ -54,11 +54,12 @@ def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str,
         sub.add_node(InputOp(), [], ext_t, node_id=ext_id)
     for nid in order:
         node = graph.nodes[nid]
-        op = closed_over(sub, nid, node.op) if close and isinstance(node.op, LoopOp) else node.op
-        sub.add_node(op, list(node.inputs), outputs=node.outputs, node_id=nid)
+        sub.add_node(node.op, list(node.inputs), outputs=node.outputs, node_id=nid)
     sub.outputs = list(live_outputs)
 
-    result = splice_graph(sub)
+    # A region closed is the kernel fusion leaves. One left open is a step the roll compares with the next one,
+    # statement by statement: it is written out whole.
+    result = splice_graph(sub, close=close, whole=not close)
     return result[0] if result is not None else None
 
 

@@ -125,7 +125,9 @@ def test_the_chunk_rule_written_by_hand_matches_eager(chunk: int, tokens: int) -
     assert len(targets) == 10 and len(str(body).splitlines()) == 151
 
     rng = np.random.default_rng(0)
-    arrays = {name: rng.random((1, tokens, 2, 8) if name in "qkv" else (1, tokens, 2)).astype(np.float32) for name in ("q", "k", "v", "g", "beta")}
+    arrays = {
+        name: rng.random((1, tokens, 2, 8) if name in "qkv" else (1, tokens, 2)).astype(np.float32) for name in ("q", "k", "v", "g", "beta")
+    }
     arrays["g"] = -arrays["g"]
     reference, _ = torch_chunk_gated_delta_rule(
         *(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "beta")), chunk_size=chunk, use_qk_l2norm_in_kernel=True

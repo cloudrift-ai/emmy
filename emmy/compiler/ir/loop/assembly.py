@@ -108,39 +108,40 @@ def definitions(body: Body) -> tuple[Subroutine, ...]:
     return tuple(out)
 
 
-def read_through(body: Body) -> Body:
+def read_through(body: Body, only: Collection[Subroutine] | None = None) -> tuple[Body, set[Subroutine]]:
     """``body`` with each call that names the recurrence its target reads (``Call.recur``) a call of the target
     closed over that recurrence: the target's reads of the recurrence a step back are calls of it, and so are those
     of the values of a step the target calls. A value of a step is then a value like any other, which expands where
-    it is read."""
+    it is read. With ``only``, the calls of those targets alone, in ``body`` and in the subroutines it calls. Returns
+    the closed targets too."""
     closed: dict[tuple[Subroutine, Subroutine | None], Subroutine] = {}
+    made: set[Subroutine] = set()
 
     def over(target: Subroutine, recurrence: Subroutine | None) -> Subroutine:
         key = (target, recurrence)
         if key not in closed:
             # A recurrence's own step keeps its reads of itself, and the values of a step it calls keep theirs.
             inner = None if target.seed is not None else recurrence
-
-            def read(stmt: Statement) -> Statement:
-                if isinstance(stmt, Recur) and inner is not None:
-                    return Call(stmt.name, inner, stmt.args)
-                if isinstance(stmt, Call):
-                    bound = stmt.recur if stmt.recur is not None else inner if stmt.target.open else None
-                    found = over(stmt.target, bound)
-                    return stmt if found is stmt.target and stmt.recur is None else Call(stmt.name, found, stmt.args)
-                return stmt
-
-            stmts = target.body.map(read)
+            stmts = target.body.map(lambda stmt: read(stmt, inner))
             closed[key] = target if stmts == target.body else Subroutine(target.name, target.axes, stmts, target.result, target.seed)
+            if inner is not None:
+                made.add(closed[key])
         return closed[key]
 
-    def read(stmt: Statement) -> Statement:
+    def read(stmt: Statement, inner: Subroutine | None = None) -> Statement:
+        if isinstance(stmt, Recur) and inner is not None:
+            return Call(stmt.name, inner, stmt.args)
         if not isinstance(stmt, Call):
             return stmt
-        found = over(stmt.target, stmt.recur)
+        bound = stmt.recur if stmt.recur is not None else inner if stmt.target.open else None
+        if bound is not None and only is not None and stmt.target not in only:
+            # A value of a step that stays a subroutine keeps the recurrence its call names.
+            found = over(stmt.target, None)
+            return stmt if found is stmt.target and bound is stmt.recur else Call(stmt.name, found, stmt.args, bound)
+        found = over(stmt.target, bound)
         return stmt if found is stmt.target and stmt.recur is None else Call(stmt.name, found, stmt.args)
 
-    return body.map(read)
+    return body.map(read), made
 
 
 def recurrences(*bodies: Body) -> tuple[Subroutine, ...]:
@@ -219,14 +220,128 @@ def reduction_depths(body: Body, inputs: dict[str, int], calls: dict[Subroutine,
     return {name: memo[id(stmt)] for name, stmt in body.definitions.items()}
 
 
-def expand_calls(body: Body) -> Body:
-    """``body`` with every subroutine call expanded, through shared demands and reduction-axis unification.
-    The calls are simplified and placed first, so equal calls are one demand. A call of a recurrence stays: a value
-    that reads itself has no expansion. The calls its body holds are expanded."""
+def reached(body: Body) -> tuple[Subroutine, ...]:
+    """Every subroutine ``body`` reaches: the ones it calls (``definitions``), and the seeds of the recurrences
+    among them with what those call."""
+    out: list[Subroutine] = []
+
+    def visit(stmts: Body) -> None:
+        for target in definitions(stmts):
+            if target not in out:
+                out.append(target)
+                if target.seed is not None and target.seed not in out:
+                    visit(target.seed.body)
+                    out.append(target.seed)
+
+    visit(body)
+    return tuple(out)
+
+
+def repeated(body: Body) -> set[Subroutine]:
+    """The subroutines of ``body`` that name repeated work, and so stay subroutines: a recurrence and its seed, a
+    value two places read, and a value a loop repeats and placement cannot hoist (its call reads an inner
+    coordinate and not an outer one). A subroutine that computes nothing (a load, a constant, a copy, another
+    subroutine's value at other coordinates) names no work.
+
+    Every other subroutine is written out where it is read, so what it calls is read there: the rule follows a call
+    through the subroutines that go, from the kernel down, and counts the places a value is read at in what stays.
+    A subroutine that stays is such a place: its parameters are coordinates around its body, since its value is
+    computed at each of its cells."""
+
+    def works(target: Subroutine) -> bool:
+        """Whether ``target`` computes anything: it folds, selects, or applies an operation."""
+        return any(
+            isinstance(stmt, (Accum, Select)) or (isinstance(stmt, Assign) and not isinstance(stmt.value, (Var, Literal)))
+            for stmt in target.body.iter()
+        )
+
+    # Callers ahead of what they call: a recurrence ahead of its seed.
+    order: list[Subroutine] = []
+    seen: set[Subroutine] = set()
+
+    def reach(target: Subroutine) -> None:
+        if target not in seen:
+            seen.add(target)
+            for callee in (*definitions(target.body), *(() if target.seed is None else (target.seed,))):
+                reach(callee)
+            order.append(target)
+
+    for target in definitions(body):
+        reach(target)
+    order.reverse()
+    stay = {each for target in order if target.seed is not None for each in (target, target.seed)}
+    #: Per subroutine, the places it is read at: the body that stays (``None`` for the kernel's own) and the
+    #: arguments there, with the coordinates around the read, outermost first.
+    read_at: dict[Subroutine, dict[tuple, tuple[str, ...]]] = {}
+
+    def walk(place: Subroutine | None, stmts: Body, around: tuple[str, ...], passed: dict[str, Expression], apart: str) -> None:
+        """The calls of ``stmts``, a body written out in ``place`` under ``around`` with its parameters ``passed``;
+        its own loops are spelled ``apart`` from the loops of every other body written out there."""
+        for stmt in stmts:
+            if isinstance(stmt, Loop):
+                inner = {**passed, stmt.axis.name: Var(f"{stmt.axis.name}{apart}")}
+                walk(place, stmt.body, (*around, f"{stmt.axis.name}{apart}"), inner, apart)
+            elif isinstance(stmt, Call):
+                args = tuple(arg.substitute(passed) for arg in stmt.args)
+                read_at.setdefault(stmt.target, {})[(place, args)] = around
+            else:
+                for nested in stmt.nested():
+                    walk(place, nested, around, passed, apart)
+
+    walk(None, body, (), {}, "")
+    for index, target in enumerate(order):
+        found = read_at.get(target, {})
+        if target not in stay and works(target) and found:
+            if len(found) > 1:
+                stay.add(target)
+            else:
+                (((_, args), around),) = found.items()
+                read = {name for arg in args for name in arg.free_vars()}
+                # Placement hoists the call out of the loops inside the innermost one it reads.
+                depth = max((at for at, name in enumerate(around) if name in read), default=-1)
+                if not read.issuperset(around[: depth + 1]):
+                    stay.add(target)
+        if target in stay:
+            walk(target, target.body, tuple(target.params), {}, "")
+        else:
+            # Written out where it is read: what it calls is read there, at the coordinates it passes on.
+            for (place, args), around in found.items():
+                walk(place, target.body, around, dict(zip(target.params, args, strict=True)), f"__{index}")
+    return stay
+
+
+def written_out(body: Body) -> Body:
+    """``body`` with every call that names no repeated work written out where it is read (``repeated`` says which
+    stay), in normal form. Writing a call out can leave another with one reader, so the rule is read again until it
+    names nothing more to write out."""
     if not definitions(body):
         return body
-    body = _recurrences_expanded(prepare_body(read_through(body)))
-    targets = tuple(target for target in definitions(body) if target.seed is None)
+    given = body
+    for rounds in range(64):
+        stay = repeated(body)
+        gone = frozenset(target for target in reached(body) if target not in stay)
+        if not gone:
+            # A kernel that keeps no subroutine is every call written out at once: its form does not follow the
+            # order the rule reached it in.
+            flat = rounds > 1 and all(target.seed is not None for target in definitions(body))
+            return normalize_body(expand_calls(given)) if flat else body
+        body = normalize_body(expand_calls(body, gone))
+    left = sorted(target.name for target in reached(body) if target not in repeated(body))
+    raise RuntimeError(f"writing out the calls that name no repeated work did not settle: {left} are left\n{body}")
+
+
+def expand_calls(body: Body, only: Collection[Subroutine] | None = None) -> Body:
+    """``body`` with every subroutine call expanded, through shared demands and reduction-axis unification.
+    The calls are simplified and placed first, so equal calls are one demand. A call of a recurrence stays: a value
+    that reads itself has no expansion. The calls its body holds are expanded. With ``only``, the calls of those
+    subroutines alone are expanded, in ``body`` and in every subroutine that stays."""
+    if not definitions(body):
+        return body
+    body, closed = read_through(body, only)
+    if only is not None:
+        only = frozenset(only) | closed
+    body, only = _inner_expanded(prepare_body(body), only)
+    targets = tuple(target for target in definitions(body) if target.seed is None and (only is None or target in only))
     if not targets:
         return body
     tags = {target: f"sub{index}" for index, target in enumerate(targets)}
@@ -499,30 +614,39 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
     return body.map(call).pruned(())
 
 
-def _recurrences_expanded(body: Body) -> Body:
-    """``body`` with each recurrence it calls holding its own calls expanded, one object per recurrence: where the
-    body calls it, and where a subroutine the body calls does."""
+def _inner_expanded(body: Body, only: Collection[Subroutine] | None = None) -> tuple[Body, frozenset[Subroutine] | None]:
+    """``body`` with each subroutine that stays holding its own calls expanded, one object per subroutine: a
+    recurrence and its seed, and with ``only`` every subroutine outside it. Where the body calls one, where a
+    subroutine it calls does, and where a call names one as the recurrence its target reads. Returns ``only`` too,
+    as the body now holds it: a subroutine of it that calls one that stays is another object."""
     done: dict[Subroutine, Subroutine] = {}
 
-    def expanded(target: Subroutine) -> Subroutine:
+    def expanded(target: Subroutine, seeds: bool = False) -> Subroutine:
         if target not in done:
-            # A recurrence's own calls are expanded; another subroutine keeps its calls, of expanded recurrences.
-            inner = expand_calls(target.body) if target.seed is not None else target.body.map(visit)
-            if inner is target.body or inner == target.body:
+            # What stays has its own calls expanded; what is expanded keeps its calls, of what stays.
+            stays = seeds or target.seed is not None or (only is not None and target not in only)
+            if stays and only is not None and not only.intersection(reached(target.body)):
+                inner = target.body  # it calls nothing that is expanded: it stays as it stands
+            else:
+                inner = expand_calls(target.body, only) if stays else target.body.map(visit)
+            seed = None if target.seed is None else expanded(target.seed, seeds=True)
+            if (inner is target.body or inner == target.body) and seed is target.seed:
                 done[target] = target
             elif target.seed is not None:
-                done[target] = canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result, target.seed))
+                done[target] = canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result, seed))
             else:
                 done[target] = Subroutine(target.name, target.axes, inner, target.result)
         return done[target]
 
     def visit(stmt: Statement) -> Statement:
-        if isinstance(stmt, Call):
-            target = expanded(stmt.target)
-            return stmt if target is stmt.target else stmt.replace(target=target)
-        return stmt
+        if not isinstance(stmt, Call):
+            return stmt
+        target = expanded(stmt.target)
+        bound = None if stmt.recur is None else expanded(stmt.recur)
+        return stmt if target is stmt.target and bound is stmt.recur else Call(stmt.name, target, stmt.args, bound)
 
-    return body.map(visit)
+    body = body.map(visit)
+    return body, None if only is None else frozenset(done.get(target, target) for target in only)
 
 
 @dataclass(frozen=True)
@@ -537,6 +661,13 @@ class Program:
     #: Whether a loop's stored value is a subroutine over the cells it is stored at, and a load of the buffer a call
     #: of it: a region joined, with nothing written out where it is read.
     joined: bool = False
+    #: Whether a recurrence reads what the region's other loops store as calls of their values (``closed``), as a
+    #: kernel that keeps no buffer between its loops must. Without, it loads the buffers the roots keep: the step
+    #: of a roll, whose recurrences are closed over the walk once the steps are proved one.
+    closes: bool = False
+    #: Whether a recurrence closed over the region keeps the calls it reads the other loops through, where it
+    #: would have them written out: the region a kernel's form is read off (``written_out``).
+    keeps: bool = False
 
     @cached_method
     def shared_values(self, tag: str) -> frozenset[str]:
@@ -627,6 +758,9 @@ class Program:
             return Call(name, value, tuple(sigma.apply(Var(param)) for param in value.params))
 
         seed = None if target.seed is None else self.closed(origin, target.seed)
+        if self.keeps:
+            # The region as the kernel's form reads it: the recurrence calls the subroutine its other readers call.
+            return Subroutine(target.name, target.axes, target.body.map(read), target.result, seed)
         return canonical_subroutine(Subroutine(target.name, target.axes, expand_calls(target.body.map(read)), target.result, seed))
 
     @cached_property
@@ -716,8 +850,9 @@ class Splicer(BodyBuilder):
         return body
 
     def run(self) -> Body:
-        # Calls are storage sharing while the region is built: the body that leaves holds every operation.
-        return expand_calls(self.compact())
+        # A region joined leaves as it is: the kernel it forms writes every call out, and keeps the form that
+        # writes out only the calls that name no repeated work (``written_out``).
+        return self.compact() if self.program.joined else expand_calls(self.compact())
 
     # -- Seed: every selected root Write, with its value queued -------------
 
@@ -862,6 +997,10 @@ class Splicer(BodyBuilder):
             self.insert(Assign(name=d.bound_as, value=Var(value)), d.demand_scope)
         elif isinstance(stmt, (Assign, Select, Let, Recur, Call)):
             # A ``Let`` is a pure binding like an ``Assign``: the twisted carrier's injected literal, an index bound once.
+            if isinstance(stmt, Call) and self.program.closes and stmt.target.seed is not None:
+                # A recurrence is a value of its arguments over the kernel's inputs: what it loads of another loop
+                # of the region is a call of the value stored there.
+                stmt = stmt.replace(target=self.program.closed(d.origin, stmt.target))
             self._resolve_plain(stmt, d)
         else:
             raise NotSupported(f"_resolve: unsupported stmt type {type(stmt).__name__} for {d.name!r} in loop {d.origin!r}")
