@@ -1,5 +1,29 @@
 # Qwen3.6-35B-A3B-FP8 discovery
 
+## The gate waits on the Gated DeltaNet twins (2026-12-08)
+
+One RTX 5090 rented on CloudRift for about 11 hours (EPYC 7542 guest, 7 vCPUs on one NUMA node, PCIe Gen4 x16).
+Nothing was timed. After the cut rewrite (#1500-#1514) the golden was still current, but 51 of its 104 traced
+programs refused strict evidence at a cut fork, so the strict export of the pack refuses and the bar cells stay
+unmeasured.
+
+A record run on the card filled 48 of the 142 missing measurements; 94 are still missing. A plain bench of the 51
+programs put kernel-set arms into the tune DB for 45 of them, and importing the RTX 5090 hardware golden's rows
+unblocked the 64-row Gated DeltaNet twin. What stays open:
+
+- **The Gated DeltaNet family cannot be recorded.** Its 4-row twin lowers to a kernel set holding one loop nest of
+  about 10^13 iterations, the recurrence computed again for each output. Its bench never finishes and grows the host
+  process to 35 GB. A strict record compiles every width of the family, so this one twin blocks every Gated DeltaNet
+  row from 1 to 1,024 rows. The 256- and 1,024-row twins also fail on the card: one schedule the search tries lowers
+  to a four-dim index on a scalar buffer. Both are cut and lowering problems for the compiler, not a record step.
+- **The nightly fill recipe pins root rows to fusion (`PLACE=fuse`).** On this golden that pin refuses strict
+  evidence; without it the roots record.
+- **27 other rows failed in the one pass run:** 21 refusals at a schedule or cut fork whose sibling widths were not
+  recorded yet, 3 expert rows that name a paged buffer their program does not have, and one 1,024-row prologue piece
+  over the GPU bench budget.
+
+The gate runs again on a later rental, once the Gated DeltaNet twins record.
+
 ## The first token follows the host's in-place read rate (2026-11-29)
 
 Two RTX 5090s rented for about three hours. The strict 1,024-row pack of #1484's tree on two hosts; the same protocol
