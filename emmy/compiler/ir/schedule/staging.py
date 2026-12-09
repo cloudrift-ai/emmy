@@ -590,11 +590,13 @@ def resolve_warp_stage(
             if role == "b" and t.dtype.nbytes == 1 and t.dtype.logical_elems == 1 and b_nbytes == 2:
                 b_nbytes = 1  # fp8-B under a 16-bit atom: byte slab, convert at the drain
                 continue
-            if t.dtype.nbytes == 4 and atom.operand_dtype(role).nbytes == 2:
+            if t.dtype.nbytes == 4 and atom.operand_dtype(role).nbytes == 2 and not atom.is_wgmma:
                 # f32 operand under a 16-bit atom: f32 slab, convert at the gather drain —
                 # ``ldmatrix`` has no f32 form, so the drain gathers the slab element by element
                 # and converts each one (the same staged path the fp8 byte slab takes; the
                 # typing pass names both element types and the code generator emits the convert).
+                # ``wgmma`` is excluded: its descriptors feed 16-bit geometry and its drain never
+                # emits a converting fragment load.
                 if role == "a":
                     a_nbytes = 4
                 else:

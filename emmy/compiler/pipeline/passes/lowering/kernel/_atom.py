@@ -1790,7 +1790,7 @@ def _staged(ops: _AtomOps, cells, offset, mn: tuple[Side, Side]):
                 axes=ops.axes,
                 b_atoms=ops.b_atoms(mn),
                 pads=ops.slab_pads(),
-                elems=ops.slab_elems(),
+                elems=ops.fill_elems(),
             )
         common = dict(slab_dtype=elem, cta=cta)
         if stage.transport == "smem-tma":
@@ -2173,6 +2173,13 @@ class _MmaOps(_AtomOps):
             out.append(t.dtype if t is not None and (t.dtype.nbytes == 1 or (t.dtype.nbytes == 4 and dt.nbytes == 2)) else dt)
         return tuple(out)
 
+    def fill_elems(self) -> tuple:
+        """The compute-fill's slab element dtypes: the atom's operand dtype, always. The staged
+        storage forms above belong to the copied transports the resolver admits; the compute fill
+        converts on store per cell, and its copy classification (``copied_b``) must read the same
+        dtype the fill checks use."""
+        return (self.tile.atom.operand_dtype("a"), self.tile.atom.operand_dtype("b"))
+
     def carried_drain(self, operands, mn):
         """The drain as ``slot -> (steps, loads(step, suffix), mmas(suffix))`` for a K loop that
         double-buffers the fragments across chunk boundaries (``STAGE`` ``/p2`` on a cp.async ring,
@@ -2190,7 +2197,7 @@ class _MmaOps(_AtomOps):
             ki="_ki",
             swizzles=tuple(getattr(op, "swizzle", "NONE") for op in operands),
             trans=tuple(getattr(op, "trans", False) for op in operands),
-            byte_slabs=tuple((getattr(op, "elem_bytes", None) or self.tile.atom.operand_dtype("a").nbytes) != self.tile.atom.operand_dtype("a").nbytes for op in operands),
+            byte_slabs=tuple((getattr(op, "elem_bytes", None) or self.tile.atom.operand_dtype("a").nbytes) != self.tile.atom.operand_dtype("a").nbytes or (getattr(op, "elem_bytes", None) or 2) == 1 for op in operands),
             pads=tuple(getattr(op, "pad_cols", 0) for op in operands),
             frag_ns=self.frag_ns,
             parts=True,
@@ -2240,7 +2247,7 @@ class _MmaOps(_AtomOps):
             reg_depth=self.stage.reg_depth,
             swizzles=tuple(getattr(op, "swizzle", "NONE") for op in operands),
             trans=tuple(getattr(op, "trans", False) for op in operands),
-            byte_slabs=tuple((getattr(op, "elem_bytes", None) or self.tile.atom.operand_dtype("a").nbytes) != self.tile.atom.operand_dtype("a").nbytes for op in operands),
+            byte_slabs=tuple((getattr(op, "elem_bytes", None) or self.tile.atom.operand_dtype("a").nbytes) != self.tile.atom.operand_dtype("a").nbytes or (getattr(op, "elem_bytes", None) or 2) == 1 for op in operands),
             pads=tuple(getattr(op, "pad_cols", 0) for op in operands),
             frag_ns=self.frag_ns,
             scales=tuple(self._drain_scale(op) for op in operands),
@@ -2574,6 +2581,12 @@ class _MmaOps(_AtomOps):
 
 class _ScalarOps(_AtomOps):
     """Scalar fma atom — plain ``Load``\\ s + an ``fma`` cell, the replicated-``epilogue`` sink."""
+
+    def fill_elems(self) -> tuple:
+        """The compute fill stages each gmem operand at its OWN dtype (the mixed fp32-A x fp16-B
+        fill is this tier's shape), so its fill dtypes are its slab dtypes — no storage-form
+        widening exists here."""
+        return self.slab_elems()
 
     def slab_elem(self):
         """The slab element dtype — the gmem operand's own dtype (fp32 SGEMM stages fp32)."""
