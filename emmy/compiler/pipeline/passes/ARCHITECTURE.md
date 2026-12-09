@@ -81,6 +81,16 @@ The scheme may choose different generic algebra, but it may not mint a scheme-sp
 `ConstantOp` (`source_graph`) before Loop IR. It deliberately leaves storage-decode cones expanded so compressed
 device storage is preserved, and leaves layout-only cones to the target-specific `050`/`060` load-layout policy.
 
+A folded buffer hides what an index or a mask is: a kernel that loads `[0, 4, 8, ...]` cannot see what one that
+computes `4 * coordinate` sees, and the integer polyhedron reads a comparison of loaded values as no constraint. So
+a `RangeOp` alone never folds, and `frontend/optimization/003_constant_as_expression` reads the values of every
+constant the program itself fixes (a record computed from literals and `RangeOp`s alone) and replaces a structured
+one by tensor operations over a `RangeOp`: an integer sequence `start + step * i` along one axis, equal blocks of
+one (`i / block`), or a mask that compares two coordinates. It answers to three rules and no knob. A checkpoint
+tensor is never read: its values are bound at load, and one program serves other weights. A form is kept only where
+the reference evaluation of its operations gives every value of the constant. And a form costs no more than the
+load it replaces, so a table of real computation stays a buffer.
+
 The boundary is structural, not a naming guideline. Lowering, shared statement and tile dialects, backends, and search
 may contain canonical dtypes, generic ops, and graph algebra. They may NEVER contain a checkpoint format's custom op,
 statement, helper, pass branch, schedule feature, environment gate, comment, or name. A new format belongs in the
