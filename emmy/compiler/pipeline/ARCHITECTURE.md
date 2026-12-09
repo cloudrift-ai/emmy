@@ -1362,16 +1362,18 @@ lands in the record.
 over a dataset `emmy db export` wrote — its golden pools or its measured pools — and scores them with the shipped
 prior of the dataset's space, or with the artifact `--offline-file` names. Beside the ranks it re-decides every pool
 with no measurement in scope (`prior/reproduce.py`: the greedy tile lowering against the closest golden row; the cut
-pass with the placement prior deciding against the golden's arm) — the deploy-faithful check the reproduction gate in
-`make test` asserts a rate on, per slice of a repository golden's pools.
+pass with the placement prior deciding against the golden's arm) — the deploy-faithful check the reproduction gate
+asserts a rate on, per slice of a repository golden's pools.
 
 **The reproduction gate.** `tests/compiler/pipeline/search/prior/test_reproduction.py` checks both shipped priors
 against every hardware golden with no measurements in scope. A placement fork must
 choose its recorded arm, at every fork of the golden's path to its kernel set; a recorded schedule must rank within
 the better half of its sampled pool. Tests split each golden's pools into slices of 16 — a placement slice walks with
 every decision of its golden in scope — drawing schedule rows with the same `EMMY_POOL_DRAW` as a greedy compile in
-the suite. A failure names the rows the prior cannot reproduce. A PR that changes a hardware golden, or turns the
-gate red with a compiler change, refits both priors; no nightly job does.
+the suite. A failure names the rows the prior cannot reproduce. The whole gate costs hours of CPU and runs off the PR
+lane, under the `goldens` marker; `make test` holds a proxy of it, the RTX 5090's smallest placement pools that carry a
+recorded decision, which is where a change to the prior's inputs shows first. A PR that changes a hardware golden, or
+turns the gate or its proxy red with a compiler change, refits both priors; no nightly job does.
 A recipe golden is evidence for compiles, but neither training data nor gated: its rows reach the priors once promoted
 into the card's hardware golden. Never lower the tolerance or exempt a hardware golden. The
 [refit commands](../../../README.md#fit-the-priors) are that refit.

@@ -413,10 +413,13 @@ Then update the documentation:
 Then run the gates, in this order, after every edit above is in:
 
 22. **Keep the prior reproduction gate green.** The priors train on the hardware goldens, and the gate holds them to
-    those alone. A PR that changes a hardware golden, or changes the compiler so the gate goes red, refits both priors
-    (README, "Fit the priors") and commits the weights: no nightly job refits them. A recipe golden bears on neither:
-    its rows reach the priors once promoted into the card's hardware golden, which is a hardware golden change. Never
-    lower the tolerance.
+    those alone. `make test` holds a proxy of it, a few hundred of the RTX 5090's placement pools; the whole gate runs
+    nightly under the `goldens` marker. A PR that changes a hardware golden or the weights runs the whole gate itself
+    (`./venv/bin/pytest tests/compiler/pipeline/search/prior/test_reproduction.py -m goldens -n auto
+    --dist=loadgroup`, hours of CPU). A PR that changes a hardware golden, or changes the compiler so the gate or its
+    proxy goes red, refits both priors (README, "Fit the priors") and commits the weights: no nightly job refits them.
+    A recipe golden bears on neither: its rows reach the priors once promoted into the card's hardware golden, which is
+    a hardware golden change. Never lower the tolerance.
 23. **Run the full suite**: `make test` — fix any failures. If a realization case comes back stale, `make
     test-corpus-regen` applies the fix; if a repository golden stops being the fresh lowering, `emmy golden restamp`
     applies that one (the `refresh-golden` skill). If golden rows go red, name the change that did it in the PR body —

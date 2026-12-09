@@ -235,9 +235,12 @@ xdist hands each worker one unit at a time, a group or a test without one, and a
 next. It orders its queue by unit size, so the groups go out first. On a worker the hook puts the tests without a
 group longest first, by recorded cost, so a long test does not start last and run alone at the end. It adds no group:
 pytest-xdist joins every group name on a test into one, so a second group would move a test out of the group its
-module gave it. `test_durations.py` checks on every `make test` worker that the order took effect. The order is worth
-little today: on the CI run of 2026-12-03 the test phase took 31.1 minutes where an even split of the work over the
-eight workers is 30.0, and the prior reproduction gate's longest chain alone is 29.8.
+module gave it. `test_durations.py` checks on every `make test` worker that the order took effect.
+
+The prior reproduction gate runs under the `goldens` marker, off the PR lane: on the CI run of 2026-12-08 its RTX 5090
+nodes alone were 164 of the test phase's 284 CPU-minutes, and its longest chain set the phase's 43 minutes. `make
+test` holds its proxy instead, four nodes of about a minute on a dev box. Off the `goldens` lane the gate's module
+counts no pools at collection, where the count took a minute and a half of every worker.
 
 The groups do more than route CUDA work: the prior reproduction gate's groups bound how many workers build a
 hardware golden's pools, minutes each on a CI runner. pytest-xdist carries a

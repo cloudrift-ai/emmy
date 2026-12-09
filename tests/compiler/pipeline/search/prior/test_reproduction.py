@@ -1,7 +1,19 @@
 """The reproduction gate on the shipped priors: with no measurement in scope, the priors must reproduce what the
 hardware goldens record — the set they are fit on — at one tolerance, in both spaces: a placement fork's arm
-exactly, a schedule row within the top ``SCHEDULE_TOP`` of its pool as the prior orders it. Every hardware golden
-runs in ``make test``, its pools in slices of ``SLICE`` so the work spreads over
+exactly, a schedule row within the top ``SCHEDULE_TOP`` of its pool as the prior orders it.
+
+The whole gate runs off the PR lane, under the ``goldens`` marker (the nightly refresh, or ``pytest -m goldens``):
+every hardware golden's pools cost hours of CPU, most of it walking the placement forks of the few largest fused
+kernels. ``make test`` holds a proxy of it instead (``test_the_shipped_placement_prior_reproduces_a_proxy``): the
+RTX 5090's ``PROXY_POOLS`` smallest placement pools that carry a recorded decision, about 2% of the gate's work. Those
+are where a change to the prior's inputs shows. Measured when the proxy was cut (2026-12-08): each of the six
+placement weights before the shipped one misses 84 to 105 of them on today's compiler, and of the one-column changes to
+the fork features that move any pool of the whole gate, the proxy sees every one that moves ten pools, 93% of those
+that move five and 76% of all. A change that moves a pool or two of the larger kernels, or a schedule verdict,
+reaches only the nightly run; the schedule half is not proxied, because those six weights move at most four of its
+1,546 pools.
+
+The gate runs its pools in slices of ``SLICE`` so the work spreads over
 the xdist workers: one node is one slice of one golden in one space, and holds the tolerance over that slice. A slice
 takes every ``n``-th pool, ``n`` the golden's slice count, not a contiguous run: the export orders the pools heaviest
 first (the decisions with the longest arms), and a placement pool costs what realizing every arm of every fork on its
@@ -29,8 +41,7 @@ from pathlib import Path
 import pytest
 
 from emmy import config
-from emmy.compiler.pipeline.search.golden.repository import hardware_golden_paths
-from tests.compiler.helpers import golden_lane
+from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR, hardware_golden_paths
 
 #: The fraction of a slice's pools whose recorded decision the shipped prior must re-decide, in either space: every
 #: one. The slices the priors miss a pool of are listed in ``KNOWN_MISSES``.
@@ -273,7 +284,7 @@ KNOWN_MISSES: dict[tuple[str, str, int], str] = {
 def _marks(path: Path, space: str, k: int) -> tuple:
     group = pytest.mark.xdist_group(f"prior_gate_{path.stem}_{space}_{k % GROUPS[space]}")
     reason = KNOWN_MISSES.get((path.name, space, k))
-    return (*golden_lane(path), group) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
+    return (pytest.mark.goldens, group) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
 
 
 def _parameters():
@@ -298,7 +309,19 @@ def _slices(count: int) -> int:
     return -(-count // SLICE)
 
 
-@pytest.mark.parametrize(("path", "space", "k"), _parameters())
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """The gate's slices, counted only where the ``goldens`` marker is selected: the count builds every hardware
+    golden's pools, a minute and a half of every worker's collection, and off that lane every node is skipped anyway.
+    There it is one node, which the root ``conftest.py`` skips with the marker's own reason."""
+    if metafunc.definition.name != "test_the_shipped_priors_reproduce_the_goldens":
+        return
+    if "goldens" in (metafunc.config.getoption("-m") or ""):
+        parameters = _parameters()
+    else:
+        parameters = [pytest.param(None, None, None, id="every-hardware-golden", marks=pytest.mark.goldens)]
+    metafunc.parametrize(("path", "space", "k"), parameters)
+
+
 def test_the_shipped_priors_reproduce_the_goldens(path: Path, space: str, k: int) -> None:
     from emmy.compiler.pipeline.search.prior import OfflinePrior
     from emmy.compiler.pipeline.search.prior.offline import default_file
@@ -321,4 +344,108 @@ def test_the_shipped_priors_reproduce_the_goldens(path: Path, space: str, k: int
     assert rate >= TOLERANCE, (
         f"{path.name} {space}, slice {k}: {sum(v.ok for v in judged)}/{len(judged)} reproduced, "
         f"below {TOLERANCE:.2f}; refit both priors in this PR (README, 'Fit the priors'):\n  " + "\n  ".join(missed)
+    )
+
+
+#: The golden the PR lane holds its proxy of the gate on: the one golden ``make test`` holds.
+PROXY_GOLDEN = _RECORDS_DIR / "rtx5090_sm120.json"
+#: How many of its placement pools the proxy walks: the smallest by stored body among those that carry a recorded
+#: kernel-set decision. The forks of a pool the golden kept whole hardly move when the prior's inputs do; the walk
+#: cost grows with the kernel, and the largest tenth of the pools takes nine tenths of the gate's time.
+PROXY_POOLS = 400
+#: The nodes the proxy's pools are dealt over, so they walk on that many workers side by side.
+PROXY_NODES = 4
+#: The proxy's pools the shipped placement prior does not reproduce today: its known misses, and the pools whose walk
+#: raises. The set of pools that do not reproduce must be exactly these: a pool that starts to reproduce is dropped
+#: from here, a new one refits the priors (README, "Fit the priors"), never joins the list to make a node green.
+PROXY_MISSES: frozenset[str] = frozenset(
+    {
+        "k_2d78739377d0",
+        "k_4664f6a33376 [FAST_MATH]",
+        "k_52c76c2f767b [FAST_MATH]",
+        "k_54d90bc3e319 [FAST_MATH]",
+        "k_58a3a0e82529 [FAST_MATH]",
+        "k_74b20eab1f6d [FAST_MATH]",
+        "k_78cce5547670 [FAST_MATH]",
+        "k_86e6f7d1603a [FAST_MATH]",
+        "k_ac4b7ab43224 num_tokens=512",
+        "k_b82ca5932074 num_tokens=512 [FAST_MATH]",
+        "k_c3c4b1c34d9a [FAST_MATH]",
+        "k_c52c4c3c82a8",
+        "k_d30c869784ce num_tokens=512 [FAST_MATH]",
+        "k_faf06007c212",
+    }
+)
+
+
+def _proxy_label(pool) -> str:
+    """A pool's name in ``PROXY_MISSES``: its kernel and sizes, and the regime where it is not the stock one, since
+    the golden's pools of one kernel at one set of sizes can differ in that alone."""
+    return f"{pool.name} [{pool.regime}]" if pool.regime else pool.name
+
+
+def _proxy_selection(placement: list) -> list:
+    """The proxy's pools, in a stable order: the ``PROXY_POOLS`` smallest formed pools with a recorded decision, by
+    the size of the kernel's stored Loop IR."""
+    import json
+
+    decided = [pool for pool in placement if pool.rows and pool.kernel.formed]
+    decided.sort(key=lambda pool: (len(json.dumps(pool.kernel.loop_ir, sort_keys=True)), _proxy_label(pool)))
+    return decided[:PROXY_POOLS]
+
+
+def _proxy_build(node: int) -> tuple[list, list, list[str]]:
+    """One node's share of the proxy's pools, each with the constant inputs its program binds, the golden's decided
+    pools (the decisions in the walk's scope) and the label of every pool of the proxy. Only the shared pools' own
+    programs bind their constants: binding them for the whole golden is most of the build."""
+    from emmy.compiler.pipeline.search.db import knobs_json
+    from emmy.compiler.pipeline.search.db.export import golden_pools, placement_pools
+    from emmy.compiler.pipeline.search.golden.evidence import import_constants
+
+    db, document, source = _imported(PROXY_GOLDEN)
+    pools, _dropped = golden_pools(db)
+    selection = _proxy_selection(placement_pools(db, pools))
+    share = selection[node::PROXY_NODES]
+    identity = document.identities()
+    wanted = {pool.kernel.exact_identity for pool in share}
+
+    def root(row):
+        path = document.path_to(row.kernel)
+        return path[0].parent if path else row.kernel
+
+    import_constants(db, document, [row for row in document.rows if identity.get(root(row)) in wanted], source=source)
+    placement = placement_pools(db, pools)
+    keys = {(pool.kernel.exact_identity, pool.regime, knobs_json(pool.bindings)) for pool in share}
+    share = [pool for pool in placement if (pool.kernel.exact_identity, pool.regime, knobs_json(pool.bindings)) in keys]
+    return share, [pool for pool in placement if pool.rows], [_proxy_label(pool) for pool in selection]
+
+
+@pytest.mark.parametrize("node", [pytest.param(node, id=f"{PROXY_GOLDEN.name}/proxy/{node}") for node in range(PROXY_NODES)])
+def test_the_shipped_placement_prior_reproduces_a_proxy(node: int) -> None:
+    """The PR lane's share of the gate: one node's pools of the proxy, walked as the gate walks them, with the whole
+    golden's decisions in scope. A pool reproduces when the prior takes a recorded arm at every fork of its walk; a
+    walk that raises does not reproduce."""
+    from emmy.compiler.pipeline.search.prior import OfflinePrior
+    from emmy.compiler.pipeline.search.prior.offline import default_file
+    from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement
+
+    # Built on a forked process, as the gate builds its pools: the build lifts every kernel of the golden.
+    with ProcessPoolExecutor(1, mp_context=get_context("fork")) as process:
+        share, decided, selection = process.submit(_proxy_build, node).result()
+    stale = sorted(PROXY_MISSES - set(selection))
+    assert not stale, f"PROXY_MISSES names pools the proxy no longer holds: {stale}"
+    verdicts = reproduce_placement(share, OfflinePrior(path=str(default_file("placement"))), among=decided)
+    missed = {_proxy_label(v.pool): f"{v.error}" if v.error else f"{v.found} -> {v.golden}" for v in verdicts if not v.ok}
+    expected = PROXY_MISSES & {_proxy_label(pool) for pool in share}
+    new = sorted(set(missed) - expected)
+    fixed = sorted(expected - set(missed))
+    assert not new and not fixed, (
+        f"{PROXY_GOLDEN.name} proxy node {node}, {len(share)} pools: "
+        + (
+            f"{len(new)} no longer reproduced; refit both priors (README, 'Fit the priors'):\n  "
+            + "\n  ".join(f"{label}: {missed[label]}" for label in new)
+            if new
+            else ""
+        )
+        + (f"\n{len(fixed)} reproduced now; drop them from PROXY_MISSES:\n  " + "\n  ".join(fixed) if fixed else "")
     )
