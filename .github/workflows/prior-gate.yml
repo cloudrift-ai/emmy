@@ -9,9 +9,6 @@ on:
     # are on main.
     - cron: "13 14 * * *"
   workflow_dispatch:
-  # TEMPORARY: a test run from this branch, which dispatch cannot start before the file is on main. Remove before merge.
-  push:
-    branches: [feature/nightly-prior-refit]
 
 concurrency:
   group: prior-gate
