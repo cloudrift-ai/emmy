@@ -185,7 +185,8 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         if canonical_loops {
             // What a Loop IR body says of its selects, each once: a value under the tests it is read under, and a
             // select of a select as one. Each reads a test off its integer polyhedron, so none waits on its spelling.
-            let told = flatten_selects(&simplify_under_demand(&simplified)?)?;
+            let told =
+                merge_select_branches(&flatten_selects(&simplify_under_demand(&simplified)?)?)?;
             if told != simplified {
                 simplified = simplify_body(&told)?;
             }

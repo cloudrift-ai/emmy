@@ -198,7 +198,8 @@ for s in 0..5:
 
     #[test]
     fn a_recurrence_whose_step_keeps_no_cell_as_it_stands_is_left_alone() {
+        // The read of the cell as it stood is read by nothing now, and is gone: the three others stay.
         let (kept, seen) = recurs(&WALK.replace("old when true", "new when true"));
-        assert_eq!(kept, 4, "{seen}");
+        assert_eq!(kept, 3, "{seen}");
     }
 }

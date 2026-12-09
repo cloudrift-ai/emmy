@@ -6,18 +6,31 @@
 //!   says the row is `s + 2`, a read of row `s + 2` is a read of row `i`.
 //! - Two branches side by side that bind one value, the second under no test, are one.
 //!
+//! - A branch no point reaches is gone, and the last branch that one reaches holds wherever it is read.
+//!
 //! A scatter of a row into a matrix is lowered as a test on the row inside a test on the columns, each with its own
 //! copy of what stays. After this step it is one select: the new cells under both tests, else the cell as it was.
 //! What a test says is read off its integer polyhedron, however the test is spelled; the canonical spelling of the
 //! joined test is the canonical order's (`canonical::condition_canonical`).
+//!
+//! The merge ([`merge_select_branches`]) is the fourth thing a select says once. A Python loop over chunks leaves
+//! the tracer unrolled: one copy of the chunk's work per chunk, each branch of a select that tests the chunk. The
+//! branches whose tests pin one coordinate to successive values, and that are one body with every integer moving by
+//! one amount from each to the next, are that body at the coordinate: the select keeps one branch for them, and the
+//! work is written once however many chunks there are.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{coordinates, inner_ctx, read_counts, with_bodies};
+use super::{
+    canonicalize_expressions, coordinates, drop_unread_values, inner_ctx, read_counts, simplify_body,
+    with_bodies,
+};
+use crate::axis::Axis;
 use crate::body::Body;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, IntegerPolyhedron, SimplifyCtx};
+use crate::numbering::{By, prove};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -130,8 +143,129 @@ fn one_select(
     }
     Ok(Select {
         name: select.name,
-        branches: branches.into(),
+        branches: reached(&branches, ctx).into(),
     })
+}
+
+/// What a branch's test leaves of one coordinate, where the test is a bound on that coordinate alone: the
+/// coordinate and the values a point the branch takes holds it at.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Taken {
+    coordinate: Name,
+    lo: i128,
+    hi: i128,
+}
+
+/// The values of one coordinate a test holds for, where it is bounds on that coordinate alone and on nothing else.
+fn bounds(test: &Expression, ctx: &SimplifyCtx) -> Option<Taken> {
+    let (held, rest) = IntegerPolyhedron::of(test, &coordinates(ctx));
+    if !rest.is_empty() || held.is_empty() || held.constraints().is_empty() {
+        return None;
+    }
+    let mut taken: Option<Taken> = None;
+    for constraint in held.constraints() {
+        let mut terms = constraint.sum.terms.iter();
+        let (Some((name, coefficient)), None) = (terms.next(), terms.next()) else {
+            return None;
+        };
+        let range = ctx.ranges.get(name)?;
+        let here = taken.get_or_insert(Taken {
+            coordinate: *name,
+            lo: range.lo,
+            hi: range.hi,
+        });
+        if here.coordinate != *name {
+            return None;
+        }
+        // `c * name + k` is zero, or at least zero.
+        let k = i128::from(constraint.sum.constant);
+        match (*coefficient, constraint.equality) {
+            (1, true) => (here.lo, here.hi) = (here.lo.max(-k), here.hi.min(-k)),
+            (1, false) => here.lo = here.lo.max(-k),
+            (-1, false) => here.hi = here.hi.min(k),
+            _ => return None,
+        }
+    }
+    taken
+}
+
+/// Per branch, the values of one coordinate its points hold (`None` where its test says something else), and
+/// whether any point reaches it. A test that bounds one coordinate takes those values from the branches after it,
+/// where what it leaves is still one range.
+fn reach(branches: &[SelectBranch], ctx: &SimplifyCtx) -> Vec<(Option<Taken>, bool)> {
+    reach_all(branches, ctx).0
+}
+
+/// [`reach`], and whether no point is left past the last branch.
+fn reach_all(branches: &[SelectBranch], ctx: &SimplifyCtx) -> (Vec<(Option<Taken>, bool)>, bool) {
+    let mut left: HashMap<Name, (i128, i128)> = HashMap::new();
+    let mut none_left = false;
+    // Whether every test so far bounded one coordinate: what is left of it is then what a branch under no test
+    // takes.
+    let mut bounded = true;
+    let mut out = Vec::with_capacity(branches.len());
+    for branch in branches {
+        if none_left {
+            out.push((None, false));
+            continue;
+        }
+        if is_true(&branch.select) {
+            let rest = match (bounded, left.iter().next()) {
+                (true, Some((coordinate, (lo, hi)))) if left.len() == 1 => Some(Taken {
+                    coordinate: *coordinate,
+                    lo: *lo,
+                    hi: *hi,
+                }),
+                _ => None,
+            };
+            out.push((rest, true));
+            none_left = true;
+            continue;
+        }
+        let Some(mut taken) = bounds(&branch.select, ctx) else {
+            out.push((None, true));
+            bounded = false;
+            continue;
+        };
+        let (lo, hi) = *left
+            .entry(taken.coordinate)
+            .or_insert_with(|| {
+                let range = &ctx.ranges[&taken.coordinate];
+                (range.lo, range.hi)
+            });
+        (taken.lo, taken.hi) = (taken.lo.max(lo), taken.hi.min(hi));
+        if taken.lo > taken.hi {
+            out.push((Some(taken), false));
+            continue;
+        }
+        // What is left is one range where the branch took its low end or its high end.
+        if taken.lo == lo {
+            left.insert(taken.coordinate, (taken.hi + 1, hi));
+        } else if taken.hi == hi {
+            left.insert(taken.coordinate, (lo, taken.lo - 1));
+        } else {
+            bounded = false;
+        }
+        none_left = taken.lo == lo && taken.hi == hi;
+        out.push((Some(taken), true));
+    }
+    (out, none_left)
+}
+
+/// `branches` without those no point reaches, the last of the rest under no test where it takes every point left.
+fn reached(branches: &[SelectBranch], ctx: &SimplifyCtx) -> Vec<SelectBranch> {
+    let (reach, none_left) = reach_all(branches, ctx);
+    let mut kept: Vec<SelectBranch> = branches
+        .iter()
+        .zip(&reach)
+        .filter(|(_, (_, reached))| *reached)
+        .map(|(branch, _)| branch.clone())
+        .collect();
+    // No point lies past the last branch kept: it takes every point that reaches it.
+    if none_left && let Some(last) = kept.last_mut() {
+        last.select = Expression::literal(crate::expr::Num::Bool(true), crate::expr::LitType::Bool);
+    }
+    kept
 }
 
 /// A read of one cell: a load of a buffer, or a recurrence's read of itself at its arguments.
@@ -176,6 +310,425 @@ fn same_cell(
         }
     }
     Ok(true)
+}
+
+// --- branches at a stride --------------------------------------------------------------------------------------
+
+/// The store a branch's work is read through while it is proved: no body holds it.
+const BRANCH: &str = "_branch";
+
+/// A select with the scope it stands in: the ranges of the axes around it and those axes, outermost first.
+struct Site {
+    select: Select,
+    ctx: SimplifyCtx,
+    around: Vec<Arc<Axis>>,
+}
+
+/// `body` with the branches of a select that are one body at a stride of the coordinate their tests pin written
+/// once, as that body at the coordinate. The tests pin successive values of the coordinate (`1 == c`, `2 == c`), or
+/// successive ranges of one width (`c < 8`, `c < 16`), and then the body is at the quotient. A branch that is
+/// another body stays a branch.
+pub fn merge_select_branches(body: &Body) -> Result<Body> {
+    let mut current = body.clone();
+    // Each merge takes a select's branches away, so the merges end; the bound is a guard.
+    for _ in 0..64 {
+        match merged_once(&current)? {
+            Some(next) => current = drop_unread_values(&next),
+            None => break,
+        }
+    }
+    Ok(current)
+}
+
+fn sites(body: &Body, ctx: &SimplifyCtx, around: &mut Vec<Arc<Axis>>, out: &mut Vec<Site>) {
+    for stmt in body.stmts() {
+        match &**stmt {
+            Statement::Select(select) if select.branches.len() > 1 => out.push(Site {
+                select: select.clone(),
+                ctx: ctx.clone(),
+                around: around.clone(),
+            }),
+            Statement::Loop(l) => {
+                around.push(l.axis.clone());
+                sites(&l.body, &inner_ctx(ctx, stmt), around, out);
+                around.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Every name `body` defines, at any depth, or `None` where two statements define one name: the merge reads a
+/// statement by the name it defines.
+fn defined(body: &Body) -> Option<HashSet<Name>> {
+    let mut names = HashSet::new();
+    let mut held: HashMap<Name, usize> = HashMap::new();
+    for stmt in body.iter_stmts() {
+        for name in stmt.defines() {
+            // A reduction defines its name once however many statements fold into it.
+            let folds = matches!(&*stmt, Statement::Accum(_));
+            let count = held.entry(name).or_insert(0);
+            if !folds {
+                *count += 1;
+            }
+            if *count > 1 {
+                return None;
+            }
+            names.insert(name);
+        }
+    }
+    Some(names)
+}
+
+fn merged_once(root: &Body) -> Result<Option<Body>> {
+    let mut found = Vec::new();
+    sites(root, &SimplifyCtx::empty(), &mut Vec::new(), &mut found);
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let Some(names) = defined(root) else {
+        return Ok(None);
+    };
+    for site in &found {
+        if let Some(merged) = merged_at(root, site, &names)? {
+            return Ok(Some(merged));
+        }
+    }
+    Ok(None)
+}
+
+/// The branches of `site`'s select that may be copies: a run of branches side by side whose tests each bound one
+/// coordinate, the same one, to ranges of one width that start at multiples of it.
+fn copies(site: &Site) -> Vec<(usize, Taken)> {
+    let reach = reach(&site.select.branches, &site.ctx);
+    let mut best: Vec<(usize, Taken)> = Vec::new();
+    let mut run: Vec<(usize, Taken)> = Vec::new();
+    let around = |name: &Name| site.around.iter().any(|axis| axis.name == *name);
+    for (position, (taken, reached)) in reach.iter().enumerate() {
+        let fits = |taken: &Taken| {
+            let width = taken.hi - taken.lo + 1;
+            around(&taken.coordinate)
+                && taken.lo % width == 0
+                && run.first().is_none_or(|(_, first)| {
+                    first.coordinate == taken.coordinate && first.hi - first.lo + 1 == width
+                })
+        };
+        match taken {
+            Some(taken) if *reached && fits(taken) => run.push((position, *taken)),
+            _ => {
+                if run.len() > best.len() {
+                    best = std::mem::take(&mut run);
+                }
+                run.clear();
+                if let Some(taken) = taken
+                    && *reached
+                    && around(&taken.coordinate)
+                    && taken.lo % (taken.hi - taken.lo + 1) == 0
+                {
+                    run.push((position, *taken));
+                }
+            }
+        }
+    }
+    if run.len() > best.len() {
+        best = run;
+    }
+    best.sort_by_key(|(_, taken)| taken.lo);
+    best
+}
+
+fn merged_at(root: &Body, site: &Site, names: &HashSet<Name>) -> Result<Option<Body>> {
+    let copies = copies(site);
+    if copies.len() < 2 {
+        return Ok(None);
+    }
+    let coordinate = copies[0].1.coordinate;
+    let width = copies[0].1.hi - copies[0].1.lo + 1;
+    // Each copy as a body of its own: what its branch reads, at the values its test pins.
+    let mut slices = Vec::with_capacity(copies.len());
+    for (position, taken) in &copies {
+        let value = site.select.branches[*position].value;
+        let Some(slice) = slice(root, site, value, coordinate, taken.lo, width)? else {
+            return Ok(None);
+        };
+        slices.push(slice);
+    }
+    // The longest run of copies at successive values that are one body at a stride, from the lowest value.
+    let mut start = 0;
+    while start + 1 < copies.len() {
+        let mut end = start + 1;
+        while end < copies.len() && copies[end].1.lo == copies[end - 1].1.hi + 1 {
+            end += 1;
+        }
+        if end - start >= 2
+            && let Ok(proved) = prove(&slices[start..end])
+        {
+            let count = proved.steps;
+            let walked = digit(coordinate, "/", width)?;
+            let first = (copies[start].1.lo / width) as i64;
+            if let Ok(moved) = proved.at(&By::From(walked, first), count)
+                && let Some(merged) = grafted(
+                    root,
+                    site,
+                    &moved,
+                    &copies[start..start + count],
+                    names,
+                )?
+            {
+                return Ok(Some(merged));
+            }
+        }
+        start += 1;
+    }
+    Ok(None)
+}
+
+/// The body that computes `value`, a branch of `site`'s select, and stores it where the select stands: `root` cut
+/// to what the value reads, with `coordinate` at the values the branch's test pins (`low` where it pins one value,
+/// `low` past the coordinate's place in its range of `width` otherwise), simplified.
+fn slice(
+    root: &Body,
+    site: &Site,
+    value: Name,
+    coordinate: Name,
+    low: i128,
+    width: i128,
+) -> Result<Option<Body>> {
+    let at: crate::field::Exprs = site
+        .around
+        .iter()
+        .map(|axis| Expression::var(&axis.name))
+        .collect();
+    let probe = root.map(&mut |stmt| match &**stmt {
+        Statement::Write(_) => None,
+        Statement::Select(select) if select.name == site.select.name => {
+            Some(vec![Arc::new(Statement::Write(Write {
+                output: Name::from(BRANCH),
+                index: at.clone(),
+                values: Arc::from([value]),
+                value_dtype: None,
+                atomic: false,
+                swizzle: Name::from("NONE"),
+            }))])
+        }
+        _ => Some(vec![stmt.clone()]),
+    });
+    let cut = probe.pruned(&[])?;
+    let pinned = if width == 1 {
+        Expression::int(low as i64)
+    } else {
+        Expression::binary(
+            Operation::Add,
+            digit(coordinate, "%", width)?,
+            Expression::int(low as i64),
+        )
+    };
+    let sigma = HashMap::from([(coordinate, pinned)]);
+    let Some(pinned) = under(&cut, coordinate, &mut |inside| {
+        inside.map(&mut |stmt| Some(vec![Statement::substitute(stmt, &sigma)]))
+    }) else {
+        return Ok(None);
+    };
+    // The copies are compared as the normal form spells them: simplified, each sum in its one spelling.
+    Ok(Some(canonicalize_expressions(
+        &simplify_body(&pinned)?,
+        &[],
+        true,
+    )?))
+}
+
+/// `coordinate`'s quotient by `width` (`/`) or its place in a range of that width (`%`), as an index spells them;
+/// the coordinate itself where the width is one.
+fn digit(coordinate: Name, op: &str, width: i128) -> Result<Expression> {
+    if width == 1 {
+        return Ok(Expression::var(&coordinate));
+    }
+    crate::expr::parse(&format!("_c {op} {width}"))
+        .map(|spelled| spelled.substitute(&HashMap::from([(Name::from("_c"), Expression::var(&coordinate))])))
+}
+
+/// Whether `body` holds the store of a branch, at any depth.
+fn stores_branch(body: &Body) -> bool {
+    body.iter_stmts()
+        .iter()
+        .any(|stmt| matches!(&**stmt, Statement::Write(write) if write.output == Name::from(BRANCH)))
+}
+
+/// `body` with `f` on the body of the loop over `coordinate` that holds the branch's store; `None` where no such
+/// loop does.
+fn under(body: &Body, coordinate: Name, f: &mut dyn FnMut(&Body) -> Body) -> Option<Body> {
+    let mut out = Vec::with_capacity(body.len());
+    let mut found = false;
+    for stmt in body.stmts() {
+        match &**stmt {
+            Statement::Loop(l) if stores_branch(&l.body) => {
+                let inner = if l.axis.name == coordinate {
+                    f(&l.body)
+                } else {
+                    under(&l.body, coordinate, f)?
+                };
+                found = true;
+                out.push(with_bodies(stmt, vec![inner]));
+            }
+            _ => out.push(stmt.clone()),
+        }
+    }
+    found.then(|| Body::new(out))
+}
+
+/// `root` with the branches `copies` of `site`'s select one branch: `moved`, the first copy's body with its
+/// integers at the coordinate, written beside the statements it was cut from under names of its own, and read by
+/// the branch that replaces the copies.
+fn grafted(
+    root: &Body,
+    site: &Site,
+    moved: &Body,
+    copies: &[(usize, Taken)],
+    names: &HashSet<Name>,
+) -> Result<Option<Body>> {
+    let coordinate = copies[0].1.coordinate;
+    // Names of its own: a suffix no name of the body ends with.
+    let own: Vec<Name> = moved
+        .iter_stmts()
+        .iter()
+        .flat_map(|stmt| stmt.defines())
+        .collect();
+    let Some(suffix) = (0..).map(|n| format!("__m{n}")).take(1024).find(|suffix| {
+        own.iter()
+            .all(|name| !names.contains(&Name::from(format!("{name}{suffix}").as_str())))
+    }) else {
+        return Ok(None);
+    };
+    let rename: HashMap<Name, Name> = own
+        .iter()
+        .map(|name| (*name, Name::from(format!("{name}{suffix}").as_str())))
+        .collect();
+    let renamed = |stmt: &Arc<Statement>| -> Arc<Statement> {
+        Body::new(vec![stmt.clone()])
+            .map(&mut |each| Some(vec![Statement::rename(each, &rename)]))
+            .stmts()[0]
+            .clone()
+    };
+    let (lo, hi) = (copies[0].1.lo, copies[copies.len() - 1].1.hi);
+    let taken: HashSet<usize> = copies.iter().map(|(position, _)| *position).collect();
+    let first = copies.iter().map(|(position, _)| *position).min().unwrap_or(0);
+    let test = Expression::binary(
+        Operation::LogicalAnd,
+        Expression::binary(
+            Operation::LessEqual,
+            Expression::int(lo as i64),
+            Expression::var(&coordinate),
+        ),
+        Expression::binary(
+            Operation::LessEqual,
+            Expression::var(&coordinate),
+            Expression::int(hi as i64),
+        ),
+    )
+    .simplify(&site.ctx)?;
+    let select = |value: Name| -> Arc<Statement> {
+        let mut branches = Vec::new();
+        for (position, branch) in site.select.branches.iter().enumerate() {
+            if position == first {
+                branches.push(SelectBranch {
+                    value,
+                    select: test.clone(),
+                });
+            }
+            if !taken.contains(&position) {
+                branches.push(branch.clone());
+            }
+        }
+        Arc::new(Statement::Select(Select {
+            name: site.select.name,
+            branches: reached(&branches, &site.ctx).into(),
+        }))
+    };
+
+    /// The names a statement defines at any depth.
+    fn deep(stmt: &Arc<Statement>) -> HashSet<Name> {
+        let mut out: HashSet<Name> = stmt.defines().into_iter().collect();
+        for child in stmt.nested() {
+            for inner in child.iter_stmts() {
+                out.extend(inner.defines());
+            }
+        }
+        out
+    }
+
+    struct Graft<'a> {
+        select: Name,
+        coordinate: Name,
+        build: &'a dyn Fn(Name) -> Arc<Statement>,
+        renamed: &'a dyn Fn(&Arc<Statement>) -> Arc<Statement>,
+        rename: &'a HashMap<Name, Name>,
+        /// The moved statements that stand outside the loop over the coordinate: they read it, so they are
+        /// written at the top of that loop's body.
+        above: Vec<Arc<Statement>>,
+    }
+
+    impl Graft<'_> {
+        /// `given`, a scope of the body, beside `moved`, the same scope of the moved copy. `inside` says the scope
+        /// lies in the loop over the coordinate.
+        fn scope(&mut self, given: &Body, moved: &Body, inside: bool) -> Option<Body> {
+            let mut out: Vec<Arc<Statement>> = Vec::with_capacity(given.len() + moved.len());
+            let mut cursor = 0;
+            for stmt in given.stmts() {
+                let Some(copy) = moved.stmts().get(cursor) else {
+                    out.push(stmt.clone());
+                    continue;
+                };
+                match (&**stmt, &**copy) {
+                    (Statement::Select(select), Statement::Write(write))
+                        if select.name == self.select && write.output == Name::from(BRANCH) =>
+                    {
+                        cursor += 1;
+                        out.push((self.build)(*self.rename.get(&write.values[0])?));
+                    }
+                    (Statement::Loop(l), Statement::Loop(m))
+                        if l.axis.name == m.axis.name && stores_branch(&m.body) =>
+                    {
+                        cursor += 1;
+                        let here = l.axis.name == self.coordinate;
+                        let mut inner = self.scope(&l.body, &m.body, inside || here)?;
+                        if here {
+                            let mut stmts = std::mem::take(&mut self.above);
+                            stmts.extend(inner.stmts().iter().cloned());
+                            inner = Body::new(stmts);
+                        }
+                        out.push(with_bodies(stmt, vec![inner]));
+                    }
+                    _ => {
+                        let (mine, theirs) = (deep(stmt), deep(copy));
+                        let pairs = !theirs.is_empty()
+                            && theirs.is_subset(&mine)
+                            && stmt.ty() == copy.ty();
+                        out.push(stmt.clone());
+                        if pairs {
+                            cursor += 1;
+                            let copy = (self.renamed)(copy);
+                            if inside {
+                                out.push(copy);
+                            } else {
+                                self.above.push(copy);
+                            }
+                        }
+                    }
+                }
+            }
+            (cursor == moved.len()).then(|| Body::new(out))
+        }
+    }
+
+    let mut graft = Graft {
+        select: site.select.name,
+        coordinate,
+        build: &select,
+        renamed: &renamed,
+        rename: &rename,
+        above: Vec::new(),
+    };
+    Ok(graft.scope(root, moved, false))
 }
 
 #[cfg(test)]
@@ -226,6 +779,133 @@ for s in 0..5:
             assert!(chosen.contains("old when true"), "{seen}");
             assert!(!chosen.contains("row when"), "{test}: {seen}");
         }
+    }
+
+    /// Four chunks of eight: one copy of the work per chunk, each a branch of a select that tests the chunk.
+    fn chunks(ops: [&str; 4]) -> String {
+        format!(
+            "for c in 0..4:
+  for i in 0..8:
+    for m in 0..8:
+      k0 = load k[m]
+      s0 <- add(s0, k0) over m
+      k1 = load k[m + 8]
+      s1 <- add(s1, k1) over m
+      k2 = load k[m + 16]
+      s2 <- add(s2, k2) over m
+      k3 = load k[m + 24]
+      s3 <- add(s3, k3) over m
+    q0 = load q[c < 1 ? i : 0]
+    q1 = load q[(1 == c ? i : 0) + 8]
+    q2 = load q[(2 == c ? i : 0) + 16]
+    q3 = load q[(3 <= c ? i : 0) + 24]
+    p0 = {}(q0) * s0
+    p1 = {}(q1) * s1
+    p2 = {}(q2) * s2
+    p3 = {}(q3) * s3
+    let f32 zero = 0.0
+    v = select:
+      p3 when 3 <= c
+      p2 when 2 == c
+      p1 when 1 == c
+      p0 when c < 1
+      zero when true
+    out[c, i] = v",
+            ops[0], ops[1], ops[2], ops[3]
+        )
+    }
+
+    fn normal(given: &str) -> String {
+        let normal = crate::normalize::normalize_body(&body(given)).unwrap();
+        assert_eq!(
+            crate::normalize::normalize_uncached(&normal).unwrap(),
+            normal,
+            "the normal form is final"
+        );
+        text(&normal)
+    }
+
+    #[test]
+    fn branches_that_are_one_body_at_a_stride_are_that_body_at_the_coordinate() {
+        let seen = normal(&chunks(["exp"; 4]));
+        assert!(!seen.contains("select"), "{seen}");
+        assert_eq!(seen.matches("load q[8 * a0 + a2]").count(), 1, "{seen}");
+        assert_eq!(seen.matches("load k[8 * a0 + a1]").count(), 1, "{seen}");
+        assert_eq!(seen.matches(" <- add(").count(), 1, "{seen}");
+        // The text is the same at any number of chunks but for the extent.
+        let wider = normal(
+            &chunks(["exp"; 4])
+                .replace("for c in 0..4", "for c in 0..3")
+                .replace("p3 when 3 <= c\n      p2 when 2 == c", "p2 when 2 <= c"),
+        );
+        assert_eq!(wider.replace("0..3", "0..4"), seen);
+    }
+
+    #[test]
+    fn a_branch_that_is_another_body_stays_a_branch() {
+        // The first chunk takes a logarithm where the others take an exponential.
+        let seen = normal(&chunks(["log", "exp", "exp", "exp"]));
+        assert_eq!(seen.matches("select").count(), 1, "{seen}");
+        assert_eq!(seen.matches("load q[").count(), 2, "{seen}");
+        assert_eq!(seen.matches(" when ").count(), 2, "{seen}");
+        assert_eq!(seen.matches("exp(").count(), 1, "{seen}");
+        // One copy alone is no stride: nothing is merged.
+        let apart = normal(&chunks(["log", "exp", "sin", "cos"]));
+        assert_eq!(apart.matches(" when ").count(), 4, "{apart}");
+    }
+
+    #[test]
+    fn branches_over_ranges_of_one_width_are_one_body_at_the_quotient() {
+        // A concatenation tests ranges of the joined coordinate, each read after the ones before it failed.
+        let seen = normal(
+            "for t in 0..32:
+  for m in 0..8:
+    k0 = load k[m]
+    s0 <- add(s0, k0) over m
+    k1 = load k[m + 8]
+    s1 <- add(s1, k1) over m
+    k2 = load k[m + 16]
+    s2 <- add(s2, k2) over m
+    k3 = load k[m + 24]
+    s3 <- add(s3, k3) over m
+  x = load q[t]
+  p0 = x * s0
+  p1 = x * s1
+  p2 = x * s2
+  p3 = x * s3
+  v = select:
+    p0 when t < 8
+    p1 when t < 16
+    p2 when t < 24
+    p3 when true
+  out[t] = v",
+        );
+        assert!(!seen.contains("select"), "{seen}");
+        assert_eq!(seen.matches(" <- add(").count(), 1, "{seen}");
+        assert!(seen.contains("load k[8 * (a0 / 8) + a1]"), "{seen}");
+    }
+
+    #[test]
+    fn a_branch_no_point_reaches_is_gone() {
+        let seen = text(
+            &flatten_selects(&body(
+                "for c in 0..2:
+  a = load A[c]
+  b = load B[c]
+  let f32 zero = 0.0
+  v = select:
+    a when c < 1
+    b when 1 <= c
+    zero when true
+  out[c] = v",
+            ))
+            .unwrap(),
+        );
+        assert!(
+            seen.contains("a when c < 1\n    b when true\n"),
+            "{seen}"
+        );
+        assert!(!seen.contains("zero when"), "{seen}");
     }
 
     #[test]

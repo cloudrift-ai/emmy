@@ -32,10 +32,13 @@ pub struct Proved {
     pub stopped: Option<String>,
 }
 
-/// Where the first body stands in the walk [`Proved::at`] spells: a step number, or the axis of the loop that walks.
+/// Where the first body stands in the walk [`Proved::at`] spells: a step number, the axis of the loop that walks,
+/// or a coordinate expression that reads the given value at the first body (a walk that starts past zero, or over
+/// the quotient of a coordinate).
 pub enum By {
     Step(i64),
     Axis(Name),
+    From(Expression, i64),
 }
 
 /// `body` with every expression node and every loop axis an object of its own: two places that held one shared
@@ -205,6 +208,15 @@ impl Proved {
                 Expression::new(Expr::Var(*axis)),
                 Expression::int(delta),
             ),
+            By::From(coordinate, first) => Expression::binary(
+                Operation::Multiply,
+                Expression::binary(
+                    Operation::Subtract,
+                    coordinate.clone(),
+                    Expression::int(*first),
+                ),
+                Expression::int(delta),
+            ),
         };
         let places: HashMap<usize, (i64, i64)> = self
             .moves
@@ -243,7 +255,7 @@ impl Proved {
                     axis: sized(extent + delta * step),
                     ..l.clone()
                 },
-                By::Axis(_) => {
+                By::Axis(_) | By::From(..) => {
                     if !l.body.writes().is_empty() {
                         refused =
                             Some("a loop whose extent grows with the step stores".to_string());
