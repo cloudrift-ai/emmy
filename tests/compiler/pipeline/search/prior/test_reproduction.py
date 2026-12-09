@@ -28,12 +28,18 @@ A red node names the rows the prior cannot reproduce. A change to a hardware gol
 promoted into the card's hardware golden. Never lower the tolerance. A hardware golden's node the
 user has accepted as a known miss is ``xfail`` in ``KNOWN_MISSES``, strict: the refit that reproduces it turns the
 node into an unexpected pass, which is the signal to drop the entry.
+
+A pool whose walk raises is a compiler bug, not a prior's miss: it is left out of the rate and named in a warning.
+Every node records its misses and its raising pools as the JUnit properties ``misses`` and ``errors`` (``pytest
+--junitxml``), which the nightly refresh reads to refit when the gate is red and to list what a refit cannot fix.
 """
 
 from __future__ import annotations
 
 import functools
+import json
 import operator
+import warnings
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from pathlib import Path
@@ -104,181 +110,16 @@ def _pools(path: Path, space: str) -> list:
         return process.submit(_build, path, space).result()
 
 
-_PLACEMENT = "the placement prior misses a cut or split fork it trained on"
-_SCHEDULE = "the schedule prior misses a pool it trained on"
+#: The misses a person has accepted, read from ``known_misses.json`` beside this file: the gate's slices that miss a pool
+#: (``gate``: golden file, space, slice numbers) and the proxy's pools that do not reproduce (``proxy``). Merging a
+#: refit accepts the misses its file adds; the nightly refresh re-derives the file with every refit it proposes.
+_KNOWN = json.loads(Path(__file__).with_name("known_misses.json").read_text())
+_REASONS = {
+    "placement": "the placement prior misses a cut or split fork it trained on",
+    "schedule": "the schedule prior misses a pool it trained on",
+}
 KNOWN_MISSES: dict[tuple[str, str, int], str] = {
-    ("a100_sm80.json", "placement", 3): _PLACEMENT,
-    ("a100_sm80.json", "placement", 11): _PLACEMENT,
-    ("a100_sm80.json", "placement", 16): _PLACEMENT,
-    ("a100_sm80.json", "placement", 17): _PLACEMENT,
-    ("a100_sm80.json", "placement", 18): _PLACEMENT,
-    ("a100_sm80.json", "placement", 26): _PLACEMENT,
-    ("a100_sm80.json", "placement", 32): _PLACEMENT,
-    ("a100_sm80.json", "placement", 33): _PLACEMENT,
-    ("a100_sm80.json", "placement", 34): _PLACEMENT,
-    ("a100_sm80.json", "placement", 36): _PLACEMENT,
-    ("a100_sm80.json", "placement", 45): _PLACEMENT,
-    ("a100_sm80.json", "placement", 59): _PLACEMENT,
-    ("a100_sm80.json", "placement", 60): _PLACEMENT,
-    ("a100_sm80.json", "placement", 64): _PLACEMENT,
-    ("a100_sm80.json", "placement", 69): _PLACEMENT,
-    ("a100_sm80.json", "placement", 73): _PLACEMENT,
-    ("a100_sm80.json", "placement", 74): _PLACEMENT,
-    ("a100_sm80.json", "placement", 76): _PLACEMENT,
-    ("a100_sm80.json", "placement", 77): _PLACEMENT,
-    ("a100_sm80.json", "placement", 80): _PLACEMENT,
-    ("a100_sm80.json", "schedule", 9): _SCHEDULE,
-    ("a100_sm80.json", "schedule", 23): _SCHEDULE,
-    ("a100_sm80.json", "schedule", 43): _SCHEDULE,
-    ("h100_sm90.json", "placement", 7): _PLACEMENT,
-    ("h100_sm90.json", "placement", 9): _PLACEMENT,
-    ("h100_sm90.json", "placement", 12): _PLACEMENT,
-    ("h100_sm90.json", "placement", 16): _PLACEMENT,
-    ("h100_sm90.json", "placement", 23): _PLACEMENT,
-    ("h100_sm90.json", "placement", 27): _PLACEMENT,
-    ("h100_sm90.json", "placement", 30): _PLACEMENT,
-    ("h100_sm90.json", "placement", 33): _PLACEMENT,
-    ("h100_sm90.json", "placement", 34): _PLACEMENT,
-    ("h100_sm90.json", "placement", 40): _PLACEMENT,
-    ("h100_sm90.json", "placement", 49): _PLACEMENT,
-    ("h100_sm90.json", "placement", 66): _PLACEMENT,
-    ("h100_sm90.json", "placement", 69): _PLACEMENT,
-    ("h100_sm90.json", "placement", 70): _PLACEMENT,
-    ("h100_sm90.json", "placement", 82): _PLACEMENT,
-    ("h100_sm90.json", "placement", 83): _PLACEMENT,
-    ("h100_sm90.json", "placement", 89): _PLACEMENT,
-    ("h100_sm90.json", "placement", 93): _PLACEMENT,
-    ("h100_sm90.json", "placement", 100): _PLACEMENT,
-    ("h100_sm90.json", "placement", 106): _PLACEMENT,
-    ("h100_sm90.json", "placement", 109): _PLACEMENT,
-    ("h100_sm90.json", "schedule", 9): _SCHEDULE,
-    ("h100_sm90.json", "schedule", 11): _SCHEDULE,
-    ("h100_sm90.json", "schedule", 25): _SCHEDULE,
-    ("h100_sm90.json", "schedule", 47): _SCHEDULE,
-    ("h100_sm90.json", "schedule", 77): _SCHEDULE,
-    ("rtx4090_sm89.json", "placement", 1): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 2): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 15): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 20): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 22): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 23): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 24): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 25): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 26): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 34): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 41): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 42): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 43): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 47): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 49): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 53): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 54): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 57): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 59): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 60): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 66): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 67): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 69): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 76): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 77): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 89): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 90): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 94): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 95): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 101): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 102): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 103): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 104): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 108): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 116): _PLACEMENT,
-    ("rtx4090_sm89.json", "placement", 117): _PLACEMENT,
-    ("rtx4090_sm89.json", "schedule", 6): _SCHEDULE,
-    ("rtx4090_sm89.json", "schedule", 55): _SCHEDULE,
-    ("rtx4090_sm89.json", "schedule", 62): _SCHEDULE,
-    ("rtx4090_sm89.json", "schedule", 64): _SCHEDULE,
-    ("rtx4090_sm89.json", "schedule", 78): _SCHEDULE,
-    ("rtx5090_sm120.json", "placement", 2): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 3): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 5): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 26): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 34): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 42): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 44): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 48): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 51): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 58): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 60): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 66): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 70): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 72): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 78): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 79): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 80): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 86): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 87): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 93): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 101): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 104): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 108): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 109): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 117): _PLACEMENT,
-    ("rtx5090_sm120.json", "placement", 131): _PLACEMENT,
-    ("rtx5090_sm120.json", "schedule", 19): _SCHEDULE,
-    ("rtx5090_sm120.json", "schedule", 31): _SCHEDULE,
-    ("rtx5090_sm120.json", "schedule", 65): _SCHEDULE,
-    ("rtxpro6000_se_sm120.json", "placement", 1): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 4): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 17): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 18): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 19): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 28): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 31): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 32): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 35): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 37): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 39): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 44): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 54): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 57): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 58): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 63): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 67): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 69): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "placement", 75): _PLACEMENT,
-    ("rtxpro6000_se_sm120.json", "schedule", 8): _SCHEDULE,
-    ("rtxpro6000_se_sm120.json", "schedule", 22): _SCHEDULE,
-    ("rtxpro6000_se_sm120.json", "schedule", 27): _SCHEDULE,
-    ("rtxpro6000_sm120.json", "placement", 0): _PLACEMENT,
-    ("v100_sm70.json", "placement", 1): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 0): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 2): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 8): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 12): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 29): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 30): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 34): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 40): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 46): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 47): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 49): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 51): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 53): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 56): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 57): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 60): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 62): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 66): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 72): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 97): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 98): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 100): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 101): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 108): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 116): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 118): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 128): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "placement", 129): _PLACEMENT,
-    ("v100_sxm2_sm70.json", "schedule", 17): _SCHEDULE,
+    (golden, space, k): _REASONS[space] for golden, spaces in _KNOWN["gate"].items() for space, slices in spaces.items() for k in slices
 }
 
 
@@ -323,7 +164,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     metafunc.parametrize(("path", "space", "k"), parameters)
 
 
-def test_the_shipped_priors_reproduce_the_goldens(path: Path, space: str, k: int) -> None:
+def test_the_shipped_priors_reproduce_the_goldens(path: Path, space: str, k: int, record_property) -> None:
     from emmy.compiler.pipeline.search.prior import OfflinePrior
     from emmy.compiler.pipeline.search.prior.offline import default_file
     from emmy.compiler.pipeline.search.prior.reproduce import reproduce_placement, reproduction_rate, schedule_ranks
@@ -338,13 +179,27 @@ def test_the_shipped_priors_reproduce_the_goldens(path: Path, space: str, k: int
     else:
         verdicts = schedule_ranks(pools, prior, sample=config.pool_draw())
     judged = [v for v in verdicts if v.error is None]
+    missed = [v for v in judged if not v.ok]
+    errors = [v for v in verdicts if v.error is not None]
+
+    def entry(v, **fields) -> dict:
+        return {"file": path.name, "space": space, "slice": k, "pool": _label(v.pool), **fields}
+
+    record_property("misses", json.dumps([entry(v, found=str(v.found), golden=str(v.golden)) for v in missed]))
+    record_property("errors", json.dumps([entry(v, error=v.error) for v in errors]))
+    if errors:
+        warnings.warn(
+            f"{path.name} {space}, slice {k}: {len(errors)} pools raise in the walk and are left out of the rate:\n  "
+            + "\n  ".join(f"{_label(v.pool)}: {v.error}" for v in errors),
+            stacklevel=1,
+        )
     if not judged:
         pytest.skip("no pool of this slice opens a fork in this space")
     rate = reproduction_rate(verdicts)
-    missed = [f"{v.pool.name}: {v.found} -> {v.golden}" for v in judged if not v.ok]
     assert rate >= TOLERANCE, (
-        f"{path.name} {space}, slice {k}: {sum(v.ok for v in judged)}/{len(judged)} reproduced, "
-        f"below {TOLERANCE:.2f}; refit both priors in this PR (README, 'Fit the priors'):\n  " + "\n  ".join(missed)
+        f"{path.name} {space}, slice {k}: {len(judged) - len(missed)}/{len(judged)} reproduced, "
+        f"below {TOLERANCE:.2f}; refit both priors in this PR (README, 'Fit the priors'):\n  "
+        + "\n  ".join(f"{_label(v.pool)}: {v.found} -> {v.golden}" for v in missed)
     )
 
 
@@ -356,42 +211,24 @@ PROXY_GOLDEN = next(path for path in hardware_golden_paths() if not golden_lane(
 PROXY_POOLS = 400
 #: The nodes the proxy's pools are dealt over, so they walk on that many workers side by side.
 PROXY_NODES = 4
-#: The proxy's pools the shipped placement prior does not reproduce today: its known misses, and the pools whose walk
-#: raises. The set of pools that do not reproduce must be exactly these: a pool that starts to reproduce is dropped
-#: from here, a new one refits the priors (README, "Fit the priors"), never joins the list to make a node green.
-PROXY_MISSES: frozenset[str] = frozenset(
-    {
-        "k_2d78739377d0",
-        "k_4664f6a33376 [FAST_MATH]",
-        "k_52c76c2f767b [FAST_MATH]",
-        "k_54d90bc3e319 [FAST_MATH]",
-        "k_58a3a0e82529 [FAST_MATH]",
-        "k_74b20eab1f6d [FAST_MATH]",
-        "k_78cce5547670 [FAST_MATH]",
-        "k_86e6f7d1603a [FAST_MATH]",
-        "k_ac4b7ab43224 num_tokens=512",
-        "k_b82ca5932074 num_tokens=512 [FAST_MATH]",
-        "k_c3c4b1c34d9a [FAST_MATH]",
-        "k_c52c4c3c82a8",
-        "k_d30c869784ce num_tokens=512 [FAST_MATH]",
-        "k_faf06007c212",
-    }
-)
+#: The proxy's pools the shipped placement prior does not reproduce today (``known_misses.json``): its known misses,
+#: and the pools whose walk raises. The set of pools that do not reproduce must be exactly these: a pool that starts to
+#: reproduce is dropped from the file, a new one refits the priors (README, "Fit the priors"), never joins the list to
+#: make a node green.
+PROXY_MISSES: frozenset[str] = frozenset(_KNOWN["proxy"])
 
 
-def _proxy_label(pool) -> str:
-    """A pool's name in ``PROXY_MISSES``: its kernel and sizes, and the regime where it is not the stock one, since
-    the golden's pools of one kernel at one set of sizes can differ in that alone."""
+def _label(pool) -> str:
+    """A pool's name in the nodes' records and in ``PROXY_MISSES``: its kernel and sizes, and the regime where it is
+    not the stock one, since the golden's pools of one kernel at one set of sizes can differ in that alone."""
     return f"{pool.name} [{pool.regime}]" if pool.regime else pool.name
 
 
 def _proxy_selection(placement: list) -> list:
     """The proxy's pools, in a stable order: the ``PROXY_POOLS`` smallest formed pools with a recorded decision, by
     the size of the kernel's stored Loop IR."""
-    import json
-
     decided = [pool for pool in placement if pool.rows and pool.kernel.formed]
-    decided.sort(key=lambda pool: (len(json.dumps(pool.kernel.loop_ir, sort_keys=True)), _proxy_label(pool)))
+    decided.sort(key=lambda pool: (len(json.dumps(pool.kernel.loop_ir, sort_keys=True)), _label(pool)))
     return decided[:PROXY_POOLS]
 
 
@@ -418,11 +255,11 @@ def _proxy_build(node: int) -> tuple[list, list, list[str]]:
     placement = placement_pools(db, pools)
     keys = {(pool.kernel.exact_identity, pool.regime, knobs_json(pool.bindings)) for pool in share}
     share = [pool for pool in placement if (pool.kernel.exact_identity, pool.regime, knobs_json(pool.bindings)) in keys]
-    return share, [pool for pool in placement if pool.rows], [_proxy_label(pool) for pool in selection]
+    return share, [pool for pool in placement if pool.rows], [_label(pool) for pool in selection]
 
 
 @pytest.mark.parametrize("node", [pytest.param(node, id=f"{PROXY_GOLDEN.name}/proxy/{node}") for node in range(PROXY_NODES)])
-def test_the_shipped_placement_prior_reproduces_a_proxy(node: int) -> None:
+def test_the_shipped_placement_prior_reproduces_a_proxy(node: int, record_property) -> None:
     """The PR lane's share of the gate: one node's pools of the proxy, walked as the gate walks them, with the whole
     golden's decisions in scope. A pool reproduces when the prior takes a recorded arm at every fork of its walk; a
     walk that raises does not reproduce."""
@@ -436,8 +273,9 @@ def test_the_shipped_placement_prior_reproduces_a_proxy(node: int) -> None:
     stale = sorted(PROXY_MISSES - set(selection))
     assert not stale, f"PROXY_MISSES names pools the proxy no longer holds: {stale}"
     verdicts = reproduce_placement(share, OfflinePrior(path=str(default_file("placement"))), among=decided)
-    missed = {_proxy_label(v.pool): f"{v.error}" if v.error else f"{v.found} -> {v.golden}" for v in verdicts if not v.ok}
-    expected = PROXY_MISSES & {_proxy_label(pool) for pool in share}
+    missed = {_label(v.pool): f"{v.error}" if v.error else f"{v.found} -> {v.golden}" for v in verdicts if not v.ok}
+    record_property("misses", json.dumps([{"file": PROXY_GOLDEN.name, "space": "proxy", "pool": label} for label in sorted(missed)]))
+    expected = PROXY_MISSES & {_label(pool) for pool in share}
     new = sorted(set(missed) - expected)
     fixed = sorted(expected - set(missed))
     assert not new and not fixed, (

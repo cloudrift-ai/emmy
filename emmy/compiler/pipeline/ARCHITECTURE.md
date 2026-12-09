@@ -1373,7 +1373,11 @@ every decision of its golden in scope — drawing schedule rows with the same `E
 the suite. A failure names the rows the prior cannot reproduce. The whole gate costs hours of CPU and runs off the PR
 lane, under the `goldens` marker; `make test` holds a proxy of it, the RTX 5090's smallest placement pools that carry a
 recorded decision, which is where a change to the prior's inputs shows first. A PR that changes a hardware golden, or
-turns the gate or its proxy red with a compiler change, refits both priors; no nightly job does.
+turns the gate or its proxy red with a compiler change, refits both priors. The misses a person accepted are listed in
+`known_misses.json` beside the test, re-derived from a whole gate run with every refit. The nightly refresh runs the
+whole gate, refits when it is red, proposes a refit that misses fewer pools in a pull request, and keeps an issue with
+what a refit cannot fix: the misses that need measurements on the card, and the pools whose walk raises, which are
+compiler bugs the gate leaves out of its rate.
 A recipe golden is evidence for compiles, but neither training data nor gated: its rows reach the priors once promoted
 into the card's hardware golden. Never lower the tolerance or exempt a hardware golden. The
 [refit commands](../../../README.md#fit-the-priors) are that refit.
