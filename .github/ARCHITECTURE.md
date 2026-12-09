@@ -11,7 +11,7 @@ skills and CloudRift inference endpoint.
 | Workflow | Trigger | Runner | Result |
 | --- | --- | --- | --- |
 | **Tests** | Pull request to `main` | GitHub-hosted + `ubuntu-runners` | Runs Ruff, the complete test suite, and a PyPI package dry run. |
-| **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` | Refreshes CPU test durations directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, drops the candidate rows the compiler no longer realizes, runs the prior reproduction gate and proposes a refit when it is red, and posts one summary to #emmy-robots. |
+| **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` | Refreshes CPU test durations directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, drops the candidate rows the compiler no longer realizes, runs the prior reproduction gate and commits a better refit when it is red, and posts one summary to #emmy-robots. |
 | **Publish to PyPI** | Manual dispatch or published GitHub release | GitHub-hosted | Verifies the source and distribution, publishes to PyPI, and optionally creates the release. |
 | **Verify or onboard model** | Nightly schedule or manual dispatch | `agent-runners` / `agents` | Qualifies one available exact model/GPU deployment and updates the rolling lifecycle PR. |
 | **Corpus timings** | Weekly schedule or manual dispatch | `agent-runners` / `agents` | Rents one CloudRift card and records its realization corpus timings on a rolling PR. |
@@ -66,21 +66,21 @@ successful run with changed timings commits and pushes directly to `main` with t
 through the `push_to_main` helper in `.github/workflows/scripts/bot_git.sh`, with the GitHub CLI as git's credential
 helper. The repository's pull-request ruleset grants that App a bypass; the separate rule still rejects force pushes.
 
-The prior job runs the whole prior reproduction gate on the shipped weights. Each node records its misses and the
-pools whose walk raises as JUnit properties; `prior_gate.py` reads them into one JSON object, and jq counts and compares
+The prior job runs after the candidates job, on the goldens and candidate files the fill and candidates jobs left on
+`main`, and runs the whole prior reproduction gate on the shipped weights. Each node records its misses and the pools
+whose walk raises as JUnit properties; `prior_gate.py` reads them into one JSON object, and jq counts and compares
 them. A red gate refits both priors with README's "Fit the priors" commands and runs the gate again. When the refit
 misses fewer pools and every slice of both runs was judged, the job re-derives the known misses for it
-(`known_misses.jq`, the gate's slices and the proxy's pools) and pushes the weights and that file to the rolling
-`agents/prior-refit` branch, a draft pull request labelled `prior-refit` whose body lists the misses the refit fixed
-and added (`prior_refit.jq`). It opens the pull request with the GitHub App token: one the job's own token opens
-starts no workflow, so its checks would never run. A person merging it accepts the added misses; nothing reaches
-`main` without that review. Every run on `main` then rewrites the one open issue labelled `prior-gate`
-(`prior_backlog.jq`, with the job's own token): the misses the standing weights leave, the candidate groups under
-their target on those goldens (`emmy candidates build --json` on a copy of the candidate files), and the pools whose
-walk raises. The `refresh-prior` skill works that issue. The job fails whenever the gate on the shipped weights is
-red, and its records are the run's `prior-gate` artifact. The PR that changes the goldens or the compiler still
-refits both priors itself (AGENTS.md finalization step 22). Nobody has timed a refit on these runners; by hand the
-export alone took about three hours on a dev box.
+(`known_misses.jq`, the gate's slices and the proxy's pools), checks that the proxy the PR lane holds passes on them,
+and pushes the weights and that file to `main` like the durations job. The commit message lists the misses the refit
+fixed and added (`prior_refit.jq`). The push guards the goldens, the candidate files, the weights and the known
+misses: a move of `main` there means the refit was fit on stale rows, and stops it. Every run on `main` then rewrites
+the one open issue labelled `prior-gate` (`prior_backlog.jq`, with the job's own token): the misses the standing
+weights leave, the candidate groups under their target on those goldens (`emmy candidates build --json` on a copy of
+the candidate files), and the pools whose walk raises. The `refresh-prior` skill works that issue. The job fails
+whenever the gate on the shipped weights is red, and its records are the run's `prior-gate` artifact. The PR that
+changes the goldens or the compiler still refits both priors itself (AGENTS.md finalization step 22). Nobody has timed
+a refit on these runners; by hand the export alone took about three hours on a dev box.
 
 The shared push helper rebases and retries a push when `main` moved only in another job's file, named by
 `TOLERATED_PATHS`; any other move of `main` stops the push, so stale measurements cannot overwrite newer work. A job

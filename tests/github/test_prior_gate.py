@@ -58,9 +58,9 @@ def test_the_reader_keeps_every_record_and_names_the_red_and_the_unjudged_nodes(
 
 
 def test_the_known_misses_are_the_missed_slices_and_proxy_pools_in_the_checked_in_format():
-    gate = {"misses": [_miss("b.json", "schedule", 9, "k_3"), _miss("a.json", "placement", 7, "k_1"), _miss("a.json", "placement", 2, "k_2")]}
-    gate["misses"].append(_miss("a.json", "placement", 7, "k_4"))
-    proxy = {"misses": [{"file": "b.json", "space": "proxy", "pool": "k_9 [FAST_MATH]"}, {"file": "b.json", "space": "proxy", "pool": "k_5"}]}
+    misses = [("b.json", "schedule", 9, "k_3"), ("a.json", "placement", 7, "k_1"), ("a.json", "placement", 2, "k_2")]
+    gate = {"misses": [_miss(*miss) for miss in [*misses, ("a.json", "placement", 7, "k_4")]]}
+    proxy = {"misses": [{"file": "b.json", "space": "proxy", "pool": pool} for pool in ("k_9 [FAST_MATH]", "k_5")]}
 
     known = json.loads(_jq("known_misses.jq", gate=gate, proxy=proxy))
 
@@ -77,8 +77,8 @@ def test_the_refit_lists_the_misses_it_fixed_and_the_ones_it_added():
     text = _jq("prior_refit.jq", shipped=shipped, refit=refit)
 
     assert text == (
-        "### Fixed by the refit (1)\n\n- `a.json` schedule slice 2: `k_2` rank 90 of 100 -> top 50%\n\n"
-        "### Added by the refit (1)\n\n- `b.json` placement slice 4: `k_3` fuse -> cut\n\n"
+        "Fixed by the refit (1):\n- `a.json` schedule slice 2: `k_2` rank 90 of 100 -> top 50%\n\n"
+        "Added by the refit (1):\n- `b.json` placement slice 4: `k_3` fuse -> cut\n\n"
     )
 
 

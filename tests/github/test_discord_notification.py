@@ -185,7 +185,7 @@ def test_nightly_payload_keeps_what_a_failed_fill_committed():
 
 
 def test_nightly_payload_reports_what_a_red_prior_gate_missed():
-    gate = "The shipped priors miss 314 pools; 36 pools raise in the walk. The refit misses 310; proposed in #1540"
+    gate = "The shipped priors miss 314 pools; 36 pools raise in the walk. The refit misses 310; committed to main"
     environment = {**NIGHTLY_ENVIRONMENT, "PRIOR_RESULT": "failure", "PRIOR_GATE": gate, "MODIFIED_MODELS": "[]"}
 
     embed = discord_notification.build_payload(environment)["embeds"][0]

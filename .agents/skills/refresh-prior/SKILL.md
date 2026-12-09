@@ -2,10 +2,10 @@
 name: refresh-prior
 description: >-
   Work the prior reproduction gate's backlog: the misses a nightly refit could not fix and the pools whose walk raises.
-  Use when the nightly refresh's prior job is red, when its backlog issue (label `prior-gate`) lists misses, when its
-  refit pull request (label `prior-refit`) needs review, or when asked to fix the prior gate. Reads the latest nightly
-  run and the issue, records the missing measurements on the golden's card through the candidate and golden flows,
-  refits both priors, runs the gate and opens the PR. Never lowers the tolerance and never accepts a miss for the user.
+  Use when the nightly refresh's prior job is red, when its backlog issue (label `prior-gate`) lists misses, when a
+  nightly refit commit added misses, or when asked to fix the prior gate. Reads the latest nightly run and the issue,
+  records the missing measurements on the golden's card through the candidate and golden flows, refits both priors,
+  runs the gate and opens the PR. Never lowers the tolerance and never accepts a miss for the user.
 ---
 
 # Refresh the priors
@@ -16,8 +16,9 @@ every cut or split fork, and the schedule prior must rank the golden row in the 
 golden that misses a pool is red unless a person accepted it in `known_misses.json` beside the test.
 
 The nightly refresh's `prior` job runs the whole gate. When it is red it refits both priors on the hardware goldens
-and runs the gate again. A refit that misses fewer pools goes to the rolling pull request on `agents/prior-refit`
-(label `prior-refit`) with `known_misses.json` re-derived for it. Every run on main rewrites one issue (label
+and runs the gate again. A refit that misses fewer pools is committed to main with `known_misses.json` re-derived for
+it, once the proxy passes on it; the commit message lists the misses it fixed and added. Every run on main rewrites one
+issue (label
 `prior-gate`) with what the standing weights still miss, the candidate groups under their target on those goldens,
 and the pools whose walk raises. A refit alone does not fix those. This skill does, with measurements on the card.
 
@@ -30,11 +31,11 @@ gh run list --workflow nightly-refresh.yml --branch main --limit 1 --json databa
 gh run view RUN --log --job JOB                    # the prior job: which step it reached, the gate's warnings
 gh run download RUN --name prior-gate --dir _data/prior-gate
 gh issue list --label prior-gate --state open
-gh pr list --label prior-refit --state open
+git log origin/main --oneline --grep '^prior: refit' -n 3   # the nightly's refit commits
 ```
 
 The artifact holds `prior_gate.py`'s records of each gate run: `shipped.json` (the shipped weights), `refit.json`
-(the refit, when the gate was red), `proxy.json` (the proxy on a proposed refit) and `short.json` (`emmy candidates
+(the refit, when the gate was red), `proxy.json` (the proxy on a better refit) and `short.json` (`emmy candidates
 build --json` over the goldens with misses). Each record has `misses` and `errors` (golden file, space, slice, pool),
 `red` (the nodes that failed) and `incomplete` (failed nodes that judged nothing). The issue caps its lists; the JSON
 does not.
@@ -42,11 +43,11 @@ does not.
 Compare the run's commit with main. A hardware golden, the weights or the compiler that moved since makes the
 records stale: run the gate slices of the cards they touch again before acting on them.
 
-## 2. Review an open refit pull request first
+## 2. Read what the last refit added
 
-Its body lists the misses the refit fixed and the ones it added. Show the user the added ones: merging is the user
-accepting them as known misses. Do not merge it. If the user wants the added misses fixed instead, take them into
-step 3 and land the fix on your own branch; the nightly rewrites `agents/prior-refit`, so never push to it.
+When the run committed a refit, its commit message lists the misses it fixed and the ones it added, and the issue now
+describes the refit's weights. Show the user the added ones: each is a pool the shipped weights reproduced and the
+refit does not. They are entries for step 3 like any other.
 
 ## 3. Work each entry
 
@@ -97,14 +98,14 @@ accept. Run the proxy once more on the new file: it must pass.
 
 One branch of your own, from main: the goldens and candidate files the measurements changed, both weights and
 `known_misses.json`, through AGENTS.md's finalization. The PR body says which misses the measurements fixed, which the
-refit fixed and added, and which entries are still open and why. Close the nightly's refit PR only if the user says
-yours replaces it.
+refit fixed and added, and which entries are still open and why. The nightly commits a bare refit to main itself; this
+flow changes goldens and candidate files, which go through a PR.
 
 ## Never
 
 - Never lower `TOLERANCE` or `SCHEDULE_TOP`, and never edit `known_misses.json` by hand: it is the jq re-derivation
   of a whole gate run, and only a merge accepts it.
-- Never merge a refit PR or close the backlog issue: the nightly rewrites the issue from each run.
+- Never close the backlog issue: the nightly rewrites it from each run.
 - Never file a measurement under another card's golden.
 
 ## Report

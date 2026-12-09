@@ -270,8 +270,8 @@ measured itself — README "Keep what a tune measured"), and the dataset `emmy d
 `manifest.json` beside one matrix file per pool, which `emmy fit` and `emmy eval prior` read; the readers never open
 the DB) — and nothing has a default, so a refit never touches the tune DB. The examples keep both under `_data/`,
 which git ignores. `emmy fit DATASET WEIGHTS` rewrites the checked-in weights of the dataset's space. When a PR must
-refit is finalization step 22; the nightly refresh refits when the whole gate is red and proposes the new weights in a
-pull request. A stale dataset or artifact is refused after a featurizer version bump.
+refit is finalization step 22; the nightly refresh refits when the whole gate is red and commits the new weights to
+main when they miss fewer pools. A stale dataset or artifact is refused after a featurizer version bump.
 
 Quick test models / scripts (for local iteration):
 

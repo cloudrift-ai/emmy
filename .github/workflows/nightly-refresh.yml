@@ -114,207 +114,6 @@ jobs:
           EMMY_GOLDEN_FILE= ./venv/bin/pytest tests/ -m goldens -q -p no:randomly -n auto --dist=loadgroup \
             --ignore "$GATE"
 
-  # The whole prior reproduction gate, every hardware golden in both spaces. Red, it refits both priors on the hardware
-  # goldens (README, "Fit the priors") and runs the gate again. A refit that misses fewer pools goes to the rolling
-  # refit pull request, never to main, with the known misses re-derived for it: merging it is a person accepting the
-  # misses it adds. Every run on main rewrites the backlog issue from the weights that stand: the misses, the candidate
-  # groups under their target on those goldens, and the pools whose walk raises. The `refresh-prior` skill works it.
-  # Nobody has timed a refit on these runners; by hand it took hours on a 128-core box.
-  prior:
-    runs-on:
-      group: ubuntu-runners
-    timeout-minutes: 1080
-    permissions:
-      contents: read
-      issues: write
-    outputs:
-      summary: ${{ steps.summary.outputs.summary }}
-    env:
-      GATE: tests/compiler/pipeline/search/prior/test_reproduction.py
-      KNOWN: tests/compiler/pipeline/search/prior/known_misses.json
-      WEIGHTS: emmy/compiler/pipeline/search/prior/weights
-      GOLDENS: emmy/compiler/pipeline/search/golden/records
-      CANDIDATES: emmy/compiler/pipeline/search/candidates/records
-      REFIT_BRANCH: agents/prior-refit
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-emmy
-
-      # Red is a slice that misses a pool outside the known misses, or a known miss that reproduces now.
-      - name: Run the gate on the shipped priors
-        id: gate
-        timeout-minutes: 300
-        run: |
-          mkdir -p _data
-          EMMY_GOLDEN_FILE= ./venv/bin/pytest "$GATE" -m goldens -q -p no:randomly -n auto --dist=loadgroup \
-            --junitxml _data/shipped.xml || true
-          python3 .github/workflows/scripts/prior_gate.py _data/shipped.xml > _data/shipped.json
-          cp _data/shipped.json _data/standing.json
-          echo "red=$(jq '.red | length > 0' _data/shipped.json)" >> "$GITHUB_OUTPUT"
-
-      - name: Refit both priors
-        if: steps.gate.outputs.red == 'true'
-        timeout-minutes: 480
-        run: |
-          ./venv/bin/emmy db import --db _data/dataset.db --fresh --repository
-          ./venv/bin/emmy db export --db _data/dataset.db _data/schedule --space schedule --candidates "$CANDIDATES"
-          ./venv/bin/emmy db export --db _data/dataset.db _data/placement --space placement
-          ./venv/bin/emmy fit _data/schedule "$WEIGHTS/schedule.json"
-          ./venv/bin/emmy fit _data/placement "$WEIGHTS/placement.json"
-
-      # Fewer misses, and every slice of both runs judged. The proxy's known misses are those it walks on the refit.
-      - name: Run the gate on the refit
-        id: refit
-        if: steps.gate.outputs.red == 'true'
-        timeout-minutes: 300
-        run: |
-          EMMY_GOLDEN_FILE= ./venv/bin/pytest "$GATE" -m goldens -q -p no:randomly -n auto --dist=loadgroup \
-            --junitxml _data/refit.xml || true
-          python3 .github/workflows/scripts/prior_gate.py _data/refit.xml > _data/refit.json
-          better=$(jq -n --slurpfile shipped _data/shipped.json --slurpfile refit _data/refit.json \
-            '($shipped[0].incomplete + $refit[0].incomplete | length) == 0
-              and ($refit[0].misses | length) < ($shipped[0].misses | length)')
-          echo "better=$better" >> "$GITHUB_OUTPUT"
-          if [ "$better" != true ]; then
-            exit 0
-          fi
-          cp _data/refit.json _data/standing.json
-          EMMY_GOLDEN_FILE= ./venv/bin/pytest "$GATE" -k proxy -q -p no:randomly -n auto --junitxml _data/proxy.xml || true
-          python3 .github/workflows/scripts/prior_gate.py _data/proxy.xml > _data/proxy.json
-          jq -e '.incomplete == []' _data/proxy.json
-          jq -n --slurpfile gate _data/refit.json --slurpfile proxy _data/proxy.json \
-            -f .github/workflows/scripts/known_misses.jq > "$KNOWN"
-          EMMY_GOLDEN_FILE= ./venv/bin/pytest "$GATE" -k proxy -q -p no:randomly -n auto
-
-      # The bot's App token, not the job's: a pull request the job's own token opens starts no workflow, so its checks
-      # would never run.
-      - name: Generate GitHub App token
-        id: app-token
-        if: steps.refit.outputs.better == 'true' && github.ref == 'refs/heads/main'
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.EXPERIMENT_APP_ID }}
-          private-key: ${{ secrets.EXPERIMENT_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-
-      # One rolling branch: each night's refit replaces the last one's, rebuilt on the commit this run started from.
-      - name: Propose the refit
-        id: pr
-        if: steps.refit.outputs.better == 'true' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          source .github/workflows/scripts/bot_git.sh
-          bot_git_identity
-          shipped=$(jq '.misses | length' _data/shipped.json)
-          refit=$(jq '.misses | length' _data/refit.json)
-          git switch -C "$REFIT_BRANCH"
-          git add -- "$WEIGHTS/schedule.json" "$WEIGHTS/placement.json" "$KNOWN"
-          git commit -m "prior: refit both priors on the hardware goldens ($shipped -> $refit misses)"
-          git push --force origin "HEAD:refs/heads/$REFIT_BRANCH"
-          {
-            echo "The nightly prior reproduction gate was red on $GITHUB_SHA. Both priors refit on the hardware goldens"
-            echo "(README, \"Fit the priors\") miss $refit pools where the shipped weights miss $shipped. The known misses"
-            echo "are re-derived for the refit, so merging accepts the misses it adds. The nightly refresh rewrites this"
-            echo "branch while the gate stays red."
-            echo
-            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo
-            jq -r -n --slurpfile shipped _data/shipped.json --slurpfile refit _data/refit.json \
-              -f .github/workflows/scripts/prior_refit.jq
-          } > _data/pr.md
-          retry_gh gh label create prior-refit --description "Automated prior refit" --color FBCA04 --force
-          number=$(retry_gh gh pr list --head "$REFIT_BRANCH" --state open --json number --jq '.[0].number // empty')
-          if [ -n "$number" ]; then
-            retry_gh gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -F body=@_data/pr.md >/dev/null
-          else
-            number=$(retry_gh gh api --method POST "repos/$GITHUB_REPOSITORY/pulls" \
-              -f head="$REFIT_BRANCH" \
-              -f base="${{ github.event.repository.default_branch }}" \
-              -f title="Refit both priors on the hardware goldens" \
-              -F body=@_data/pr.md \
-              -F draft=true \
-              --jq .number)
-          fi
-          retry_gh gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$number/labels" -f 'labels[]=prior-refit' >/dev/null
-          echo "number=$number" >> "$GITHUB_OUTPUT"
-
-      - name: Rewrite the backlog issue
-        if: always() && steps.gate.outcome == 'success' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
-        run: |
-          source .github/workflows/scripts/bot_git.sh
-          # The candidate build reads each golden's current candidate file and writes it back; a copy keeps the
-          # checkout as it was.
-          cp -R "$CANDIDATES" _data/candidates
-          mapfile -t missed < <(jq -r --arg goldens "$GOLDENS" '[.misses[].file] | unique | .[] | "\($goldens)/\(.)"' _data/standing.json)
-          echo '[]' > _data/short.json
-          if [ "${#missed[@]}" -gt 0 ]; then
-            ./venv/bin/emmy candidates build "${missed[@]}" --out _data/candidates --json _data/short.json
-          fi
-          weights="the shipped weights"
-          if [ -n "$PR_NUMBER" ]; then
-            weights="the refit in #$PR_NUMBER"
-          fi
-          jq -r -n --slurpfile gate _data/standing.json --slurpfile short _data/short.json \
-            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --arg weights "$weights" \
-            -f .github/workflows/scripts/prior_backlog.jq > _data/backlog.md
-          retry_gh gh label create prior-gate --description "Prior reproduction gate backlog" --color D93F0B --force
-          number=$(retry_gh gh issue list --label prior-gate --state open --json number --jq '.[0].number // empty')
-          if [ -n "$number" ]; then
-            retry_gh gh issue edit "$number" --body-file _data/backlog.md
-          else
-            retry_gh gh issue create --title "Prior reproduction gate backlog" --label prior-gate --body-file _data/backlog.md
-          fi
-
-      - name: Keep the gate's records
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: prior-gate
-          path: |
-            _data/shipped.json
-            _data/refit.json
-            _data/proxy.json
-            _data/short.json
-          if-no-files-found: ignore
-
-      - name: Summarize the gate
-        id: summary
-        if: always()
-        env:
-          RED: ${{ steps.gate.outputs.red }}
-          BETTER: ${{ steps.refit.outputs.better }}
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
-        run: |
-          if [ ! -f _data/shipped.json ]; then
-            summary="No gate report; open the run."
-          else
-            summary="The shipped priors miss $(jq '.misses | length' _data/shipped.json) pools;"
-            summary="$summary $(jq '.errors | length' _data/shipped.json) pools raise in the walk"
-            if [ -f _data/refit.json ]; then
-              summary="$summary. The refit misses $(jq '.misses | length' _data/refit.json)"
-            fi
-            if [ -n "$PR_NUMBER" ]; then
-              summary="$summary; proposed in #$PR_NUMBER"
-            elif [ "$BETTER" = true ]; then
-              summary="$summary; not proposed off main"
-            fi
-          fi
-          echo "$summary"
-          echo "summary=$summary" >> "$GITHUB_OUTPUT"
-          if [ "$RED" = true ]; then
-            echo "::error::The prior reproduction gate is red on the shipped priors"
-            exit 1
-          fi
-
   # Fill one hardware golden's missing measurements on its own card: the file with the most rows `emmy golden list
   # --missing` names among the cards CloudRift can rent now. Skipped when every row is measured or no card is free.
   fill:
@@ -526,6 +325,187 @@ jobs:
           fi
           echo "$summary"
           echo "summary=$summary" >> "$GITHUB_OUTPUT"
+
+  # The whole prior reproduction gate, every hardware golden in both spaces, on the goldens and candidate files the fill
+  # and candidates jobs left on main. Red, it refits both priors on the hardware goldens (README, "Fit the priors") and
+  # runs the gate again. A refit that misses fewer pools is committed to main with the known misses re-derived for it,
+  # once the proxy the PR lane holds passes on it; the commit lists the misses it fixed and added. Every run on main
+  # rewrites the backlog issue from the weights that stand: the misses, the candidate groups under their target on
+  # those goldens, and the pools whose walk raises. The `refresh-prior` skill works it. Nobody has timed a refit on
+  # these runners; by hand the export alone took about three hours on a dev box.
+  prior:
+    needs: candidates
+    if: always()
+    runs-on:
+      group: ubuntu-runners
+    timeout-minutes: 1080
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
+    env:
+      GATE: tests/compiler/pipeline/search/prior/test_reproduction.py
+      KNOWN: tests/compiler/pipeline/search/prior/known_misses.json
+      WEIGHTS: emmy/compiler/pipeline/search/prior/weights
+      GOLDENS: emmy/compiler/pipeline/search/golden/records
+      CANDIDATES: emmy/compiler/pipeline/search/candidates/records
+      GH_REPO: ${{ github.repository }}
+      # The refit stands on the goldens and candidate files it was fit on and writes the weights and known misses; a
+      # move of main there stops the push, any other move is rebased over.
+      GUARDED_PATHS: >-
+        emmy/compiler/pipeline/search/golden/records
+        emmy/compiler/pipeline/search/candidates/records
+        emmy/compiler/pipeline/search/prior/weights
+        tests/compiler/pipeline/search/prior/known_misses.json
+    steps:
+      # The branch's tip, not the run's commit: the fill and candidates jobs may have landed their files since.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-emmy
+
+      # Red is a slice that misses a pool outside the known misses, or a known miss that reproduces now.
+      - name: Run the gate on the shipped priors
+        id: gate
+        timeout-minutes: 300
+        run: |
+          mkdir -p _data
+          EMMY_GOLDEN_FILE= ./venv/bin/pytest "$GATE" -m goldens -q -p no:randomly -n auto --dist=loadgroup \
+            --junitxml _data/shipped.xml || true
+          python3 .github/workflows/scripts/prior_gate.py _data/shipped.xml > _data/shipped.json
+          echo "red=$(jq '.red | length > 0' _data/shipped.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Refit both priors
+        if: steps.gate.outputs.red == 'true'
+        timeout-minutes: 480
+        run: |
+          ./venv/bin/emmy db import --db _data/dataset.db --fresh --repository
+          ./venv/bin/emmy db export --db _data/dataset.db _data/schedule --space schedule --candidates "$CANDIDATES"
+          ./venv/bin/emmy db export --db _data/dataset.db _data/placement --space placement
+          ./venv/bin/emmy fit _data/schedule "$WEIGHTS/schedule.json"
+          ./venv/bin/emmy fit _data/placement "$WEIGHTS/placement.json"
+
+      # Better is fewer misses, with every slice of both runs judged. The proxy's known misses are those it walks on the
+      # refit, and the proxy must then pass on the re-derived file, or the PR lane would go red on main.
+      - name: Run the gate on the refit
+        id: refit
+        if: steps.gate.outputs.red == 'true'
+        timeout-minutes: 330
+        run: |
+          EMMY_GOLDEN_FILE= ./venv/bin/pytest "$GATE" -m goldens -q -p no:randomly -n auto --dist=loadgroup \
+            --junitxml _data/refit.xml || true
+          python3 .github/workflows/scripts/prior_gate.py _data/refit.xml > _data/refit.json
+          better=$(jq -n --slurpfile shipped _data/shipped.json --slurpfile refit _data/refit.json \
+            '($shipped[0].incomplete + $refit[0].incomplete | length) == 0
+              and ($refit[0].misses | length) < ($shipped[0].misses | length)')
+          if [ "$better" != true ]; then
+            exit 0
+          fi
+          EMMY_GOLDEN_FILE= ./venv/bin/pytest "$GATE" -k proxy -q -p no:randomly -n auto --junitxml _data/proxy.xml || true
+          python3 .github/workflows/scripts/prior_gate.py _data/proxy.xml > _data/proxy.json
+          jq -e '.incomplete == []' _data/proxy.json
+          jq -n --slurpfile gate _data/refit.json --slurpfile proxy _data/proxy.json \
+            -f .github/workflows/scripts/known_misses.jq > "$KNOWN"
+          EMMY_GOLDEN_FILE= ./venv/bin/pytest "$GATE" -k proxy -q -p no:randomly -n auto
+          shipped=$(jq '.misses | length' _data/shipped.json)
+          refit=$(jq '.misses | length' _data/refit.json)
+          {
+            echo "message<<COMMIT_MESSAGE"
+            echo "prior: refit both priors on the hardware goldens ($shipped -> $refit misses)"
+            echo
+            jq -r -n --slurpfile shipped _data/shipped.json --slurpfile refit _data/refit.json \
+              -f .github/workflows/scripts/prior_refit.jq
+            echo "COMMIT_MESSAGE"
+          } >> "$GITHUB_OUTPUT"
+          echo "better=true" >> "$GITHUB_OUTPUT"
+
+      # A dispatch from a branch refits that branch to test the workflow; only a run on main commits.
+      - name: Commit the refit to main
+        id: commit
+        if: steps.refit.outputs.better == 'true' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/push-to-main
+        with:
+          app-id: ${{ secrets.EXPERIMENT_APP_ID }}
+          private-key: ${{ secrets.EXPERIMENT_APP_PRIVATE_KEY }}
+          message: ${{ steps.refit.outputs.message }}
+          paths: ${{ env.WEIGHTS }}/schedule.json ${{ env.WEIGHTS }}/placement.json ${{ env.KNOWN }}
+
+      - name: Rewrite the backlog issue
+        if: always() && steps.gate.outcome == 'success' && github.ref == 'refs/heads/main'
+        timeout-minutes: 240
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMITTED: ${{ steps.commit.outcome }}
+        run: |
+          source .github/workflows/scripts/bot_git.sh
+          # The weights that stand on main: the refit once committed, the shipped ones otherwise.
+          standing=_data/shipped.json weights="the shipped weights"
+          if [ "$COMMITTED" = success ]; then
+            standing=_data/refit.json weights="the refit committed to main"
+          fi
+          # The candidate build reads each golden's current candidate file and writes it back; a copy keeps the
+          # checkout as it was.
+          cp -R "$CANDIDATES" _data/candidates
+          mapfile -t missed < <(jq -r --arg goldens "$GOLDENS" '[.misses[].file] | unique | .[] | "\($goldens)/\(.)"' "$standing")
+          echo '[]' > _data/short.json
+          if [ "${#missed[@]}" -gt 0 ]; then
+            ./venv/bin/emmy candidates build "${missed[@]}" --out _data/candidates --json _data/short.json
+          fi
+          jq -r -n --slurpfile gate "$standing" --slurpfile short _data/short.json \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --arg weights "$weights" \
+            -f .github/workflows/scripts/prior_backlog.jq > _data/backlog.md
+          retry_gh gh label create prior-gate --description "Prior reproduction gate backlog" --color D93F0B --force
+          number=$(retry_gh gh issue list --label prior-gate --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            retry_gh gh issue edit "$number" --body-file _data/backlog.md
+          else
+            retry_gh gh issue create --title "Prior reproduction gate backlog" --label prior-gate --body-file _data/backlog.md
+          fi
+
+      - name: Keep the gate's records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prior-gate
+          path: |
+            _data/shipped.json
+            _data/refit.json
+            _data/proxy.json
+            _data/short.json
+          if-no-files-found: ignore
+
+      - name: Summarize the gate
+        id: summary
+        if: always()
+        env:
+          RED: ${{ steps.gate.outputs.red }}
+          BETTER: ${{ steps.refit.outputs.better }}
+          COMMITTED: ${{ steps.commit.outcome }}
+        run: |
+          if [ ! -f _data/shipped.json ]; then
+            summary="No gate report; open the run."
+          else
+            summary="The shipped priors miss $(jq '.misses | length' _data/shipped.json) pools;"
+            summary="$summary $(jq '.errors | length' _data/shipped.json) pools raise in the walk"
+            if [ -f _data/refit.json ]; then
+              summary="$summary. The refit misses $(jq '.misses | length' _data/refit.json)"
+            fi
+            if [ "$COMMITTED" = success ]; then
+              summary="$summary; committed to main"
+            elif [ "$BETTER" = true ]; then
+              summary="$summary; not committed"
+            fi
+          fi
+          echo "$summary"
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
+          if [ "$RED" = true ]; then
+            echo "::error::The prior reproduction gate is red on the shipped priors"
+            exit 1
+          fi
 
   discover:
     runs-on:

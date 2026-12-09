@@ -1,10 +1,10 @@
-# The misses a refit fixed and the misses it added, as the Markdown lists of the refit pull request. One miss is one
+# The misses a refit fixed and the misses it added, as the lists of the refit's commit message. One miss is one
 # pool of one slice, and it is the same miss in both runs when its golden file, space, pool and recorded arm agree.
 # Inputs: --slurpfile shipped and --slurpfile refit, `prior_gate.py` over the two gate runs' JUnit files.
 def key: [.file, .space, .pool, .golden];
 def line: "- `\(.file)` \(.space) slice \(.slice): `\(.pool)` \(.found) -> \(.golden)";
 def listed($title; $items):
-  "### \($title) (\($items | length))\n\n"
+  "\($title) (\($items | length)):\n"
   + ([$items[:200][] | line] | join("\n"))
   + (if ($items | length) > 200 then "\n- and \(($items | length) - 200) more in the run's `prior-gate` artifact" else "" end)
   + "\n";

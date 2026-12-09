@@ -111,8 +111,8 @@ def _pools(path: Path, space: str) -> list:
 
 
 #: The misses a person has accepted, read from ``known_misses.json`` beside this file: the gate's slices that miss a pool
-#: (``gate``: golden file, space, slice numbers) and the proxy's pools that do not reproduce (``proxy``). Merging a
-#: refit accepts the misses its file adds; the nightly refresh re-derives the file with every refit it proposes.
+#: (``gate``: golden file, space, slice numbers) and the proxy's pools that do not reproduce (``proxy``). Every refit
+#: re-derives the file from a whole gate run; the nightly refresh's refit commits list the misses each one added.
 _KNOWN = json.loads(Path(__file__).with_name("known_misses.json").read_text())
 _REASONS = {
     "placement": "the placement prior misses a cut or split fork it trained on",
