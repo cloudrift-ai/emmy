@@ -182,7 +182,8 @@ to how identity is computed re-keys nothing. The `refresh-golden` skill owns the
 record run and the delete-or-re-record decision. Never re-record a row to make a red node green. `make test`
 holds the RTX 5090's goldens; every other card's carry the off-lane `goldens` marker and run in the nightly refresh
 (`pytest tests/ -m goldens`), so run that before a change that may re-key them. The nightly `onboard-model` workflow
-still owns a model golden's exact-GPU replay.
+still owns a model golden's exact-GPU replay. The one list of expected failures is `tests/stale_goldens.py`: the nodes
+a stack of PRs in flight re-keyed, which only that stack adds to and its last PR restamps and empties.
 
 When running a large subset (e.g. `tests/compiler/`), pass the same `-n auto --dist=loadgroup` flags `make test` uses to
 parallelize (add `-p no:randomly` for a stable order):

@@ -1,0 +1,37 @@
+# Stock-vLLM serving configuration qualified on one RTX PRO 6000 Blackwell Workstation Edition (96 GB).
+#
+# 30.53B total parameters, 29.90B FP8 e4m3 and 0.64B FP32, are 30.2 GiB of weights (29.3 GiB loaded), about 42 GB at
+# the 1.3x minimum-serving estimate. At 0.9 utilization the BF16 key/value pool holds 601,264 tokens, 14.7 requests
+# of the full native 40,960-token window. One RTX 5090 (32 GB) holds the weights with under 2 GiB to spare, below
+# the serving estimate. It serves there only with half the experts paged from host memory, measured in the experiment
+# and not a recipe row: the full window does not answer inside 290 s. See RESULTS.md.
+tags:
+  - best-effort
+
+model:
+  huggingface: "Qwen/Qwen3-30B-A3B-FP8"
+  rationale: "Official FP8 repository of the hybrid-thinking mid-size A3B MoE; requested manually."
+  heat: 0
+  revision: d206ba732169f29bb77fbf80fc2c4b81d4d30782
+  task: generate
+
+engine:
+  llm:
+    tensor_parallel_size: 1
+    pipeline_parallel_size: 1
+    gpu_memory_utilization: 0.9
+    context_length: 40960
+    max_concurrent_requests: 8
+    vllm:
+      image: "vllm/vllm-openai:v0.32.0"
+      # The checkpoint thinks by default and emits Hermes-style JSON tool calls.
+      extra_args: >-
+        --no-enable-prefix-caching
+        --enable-auto-tool-choice
+        --tool-call-parser hermes
+        --reasoning-parser qwen3
+
+matrices:
+  - deploy.gpu: "NVIDIA RTX PRO 6000 Blackwell Workstation Edition"
+    deploy.gpu_count: 1
+    engine.llm.full_context_latency_s: 8

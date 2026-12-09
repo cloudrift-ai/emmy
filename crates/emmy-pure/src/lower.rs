@@ -230,8 +230,9 @@ impl Lowering<'_> {
     }
 
     /// The coordinates `names` are evaluated over: a coordinate is its own, and a value a term of the tree computes
-    /// that is no coordinate stands for the coordinates of that term.
-    fn evaluated_over(&self, names: &HashSet<Name>) -> HashSet<Name> {
+    /// that is no coordinate stands for the coordinates of that term. A map's value stands for what its step is
+    /// evaluated over ([`Self::needs`]), not for the coordinates of an operand the map only carries to a store.
+    fn evaluated_over(&self, names: &HashSet<Name>) -> Result<HashSet<Name>> {
         let mut out = HashSet::new();
         for name in names {
             let value = self.origin.contains_key(name)
@@ -240,12 +241,16 @@ impl Lowering<'_> {
                 && !self.internal.contains(name);
             if value {
                 let term = &self.terms[&self.origin[name].0];
-                out.extend(self.evaluated_over(term.free_axes()));
+                if term.axis().is_some() {
+                    out.extend(self.evaluated_over(term.free_axes())?);
+                } else {
+                    out.extend(self.evaluated_over(&self.needs(term)?)?);
+                }
             } else {
                 out.insert(*name);
             }
         }
-        out
+        Ok(out)
     }
 
     fn path_of(
@@ -344,7 +349,7 @@ impl Lowering<'_> {
                 continue;
             }
             let extra: HashSet<Name> = self
-                .evaluated_over(&read)
+                .evaluated_over(&read)?
                 .difference(scope)
                 .copied()
                 .collect();
@@ -392,7 +397,7 @@ impl Lowering<'_> {
         path: Option<&[Name]>,
         nest: usize,
     ) -> Result<()> {
-        let evaluated_free = self.evaluated_over(term.free_axes());
+        let evaluated_free = self.evaluated_over(term.free_axes())?;
         // `node` is the path the term sits on: under a reduce loop, the reader's path as it was given (which may be
         // unconstrained); otherwise the shallowest prefix that binds it.
         let (scope, stmts, loops, node): (HashSet<Name>, Option<usize>, Loops, Option<Vec<Name>>) =
@@ -417,7 +422,7 @@ impl Lowering<'_> {
                 let free = if term.axis().is_some() {
                     evaluated_free.clone()
                 } else {
-                    self.evaluated_over(&self.needs(term)?)
+                    self.evaluated_over(&self.needs(term)?)?
                 };
                 let node = self.path_of(nest, &free, path)?;
                 let mut scope = self.nests[nest].bound.clone();

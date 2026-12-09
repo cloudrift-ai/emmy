@@ -208,6 +208,8 @@ beside subroutines, they are the regions of the body once those subroutines are 
 share can separate their outputs. Of exactly two regions, cutting either leaves the same two pieces, so the pass offers
 one arm, the first region's. A kernel that carries a state offers no region. A piece's grid follows `TileOp`'s
 `promoted_sweep`; separating stores whose axes differ can expose the `(m, n)` pair that a contraction's schedule needs.
+A piece stored over a buffer another kernel writes (`Tensor.alias`) keeps that buffer as an input, though its body never
+loads it: the edge is what orders the piece after the buffer's producer and keeps the producer read.
 
 A JOINED cut hands one piece a subroutine's workspace and an output region of the same kernel (`join_pairs`). The region
 is one the kernel has once the subroutine is stored. It is offered where the region does not call the subroutine and
@@ -642,7 +644,14 @@ same such nodes — and the same packed producers — lie upstream of both and a
 upstream boundaries are what keep a region convex, so the merged kernel never depends on a node that depends on it.
 Equal boundaries alone part two loops of which only one reads past a scan, though nothing lies between them, so two
 regions a loop edge joins then merge whenever the union stays convex — every node on a path between its members joins
-it too — and no member reads past a stop of its own (`_joined`). One rewrite splices one region: non-reconvergent consumers become output ports of one multi-output `LoopOp`, and all
+it too — and no member reads past a stop of its own (`_joined`). Where no edge joins two loops any more, the loops no
+path joins merge by their depth in the graph (`_by_depth`): the most kernels on a path into a loop, counting every
+loop before it and every other node that reads anything. A path from one loop to another adds to the depth, so the
+loops of one depth are convex together and no two of the merged kernels need each other's outputs. Loops that only
+sit side by side — a router's two fills, two state write-backs, projections of one stored activation — are then one
+kernel, and `030_cut` offers each output region back. Regions of different extents share no outer loop, so the kernel
+lifted whole is one thread block that sweeps each output in turn; evidence decides between that and the cut. One
+rewrite splices one region: non-reconvergent consumers become output ports of one multi-output `LoopOp`, and all
 terminal Writes seed one splicer worklist, whose shared binding table emits an equal upstream demand once across every
 port. The partition is a function of the graph alone, so the kernel set is the same whatever order the producers are
 visited in — what a walk that grew a region from each producer and shrank it on a refusal could not promise. A
@@ -760,7 +769,9 @@ each cell of the state's sweep over `v` folds its own column's correction again;
 state the `(h, v)` grid. A joined piece can pair regions with different loop shapes: `o` over `(h // 3, h % 3, v)` beside
 the state over `(h, k, v)` re-spells the state's `h` as `3·g + j`. A read that already coincides is never broken: a QKV
 projection whose q column and token are both 4096 long reads `hidden[t, ·]` alike in every region and keeps its
-spelling. Fused QKV projections whose regions each swept their own token coordinate share one after the rule.
+spelling. Fused QKV projections whose regions each swept their own token coordinate share one after the rule. A kernel
+that carries a state is lifted again with each state a recurrence: the lowered term only stores a state, and the lift
+reads a state off a recurrence.
 
 A piece is first formed from its closed nest, where `Fold.lower` picks the loop order and the grid follows it. The
 lift orients a single-product contraction with a computed operand by that order: two slabs orient by layout, while a

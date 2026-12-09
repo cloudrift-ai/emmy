@@ -999,8 +999,10 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
             continue  # a composed decision may hand every output away: no piece keeps the rest
         piece = _only(rest, outputs) if owning else rest
         ordered = tuple(name for name in root.buffer_names() if name in outputs)
-        inputs = [*_reads(piece, tensors), *_reads(piece, root.inputs)]
         ports = tuple(replace(by_name[name], name=name if index == 0 else renamed[name]) for index, name in enumerate(ordered))
+        # A buffer an output is stored over is an edge the body never loads; it stays an input.
+        inputs = [*_reads(piece, tensors), *_reads(piece, root.inputs)]
+        inputs += [port.alias for port in ports if port.alias in root.inputs and port.alias not in inputs]
         op = LoopOp(body=piece).rename_buffers({name: renamed[name] for name in ordered})
         fragment.add_node(op=op, inputs=inputs, outputs=ports, node_id=renamed[ordered[0]])
         fragment.outputs.extend(renamed[name] for name in ordered)
