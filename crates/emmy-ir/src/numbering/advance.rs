@@ -117,7 +117,8 @@ impl Read<'_> {
     /// The subroutine the call at `site` names, where the site is a call.
     fn callee(&self, site: i64) -> Option<&Arc<Subroutine>> {
         let at = &self.numbering.sites[site as usize];
-        at.callee.then(|| &self.numbering.callees[at.value as usize])
+        at.callee
+            .then(|| &self.numbering.callees[at.value as usize])
     }
 }
 
@@ -212,7 +213,10 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     for (site, targets) in first.sites.iter().zip(&called) {
         let Some(targets) = targets else { continue };
         let targets = &targets[..steps.min(targets.len())];
-        if targets.iter().all(|target| Arc::ptr_eq(target, &targets[0])) {
+        if targets
+            .iter()
+            .all(|target| Arc::ptr_eq(target, &targets[0]))
+        {
             continue;
         }
         let stored: std::result::Result<Vec<Body>, String> = targets
@@ -391,7 +395,11 @@ impl Proved {
 
     /// The subroutine this proof's bodies are the storing kernels of, at any of `steps` steps: `first`, the
     /// subroutine of the first body, with the step as a parameter ahead of its own.
-    fn member(&self, first: &Arc<Subroutine>, steps: usize) -> std::result::Result<Arc<Subroutine>, String> {
+    fn member(
+        &self,
+        first: &Arc<Subroutine>,
+        steps: usize,
+    ) -> std::result::Result<Arc<Subroutine>, String> {
         let stored = self.at(&By::Axis(Name::from(MEMBER)), steps)?;
         let (mut flat, mut around) = (Vec::new(), Vec::new());
         let store = unnest(&stored, &mut flat, &mut around)
@@ -410,9 +418,15 @@ impl Proved {
             });
         }
         // The body that takes the call is a normal form when it leaves: the subroutine it calls is canonical now.
-        Subroutine::new(first.name, axes.into(), Body::new(flat), store.values[0], None)
-            .and_then(|family| crate::normalize::canonical_subroutine(&family))
-            .map_err(|err| err.to_string())
+        Subroutine::new(
+            first.name,
+            axes.into(),
+            Body::new(flat),
+            store.values[0],
+            None,
+        )
+        .and_then(|family| crate::normalize::canonical_subroutine(&family))
+        .map_err(|err| err.to_string())
     }
 }
 

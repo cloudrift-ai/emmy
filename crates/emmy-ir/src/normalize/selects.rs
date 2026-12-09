@@ -23,8 +23,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    canonicalize_expressions, coordinates, drop_unread_values, inner_ctx, read_counts, simplify_body,
-    with_bodies,
+    canonicalize_expressions, coordinates, drop_unread_values, inner_ctx, read_counts,
+    simplify_body, with_bodies,
 };
 use crate::axis::Axis;
 use crate::body::Body;
@@ -227,12 +227,10 @@ fn reach_all(branches: &[SelectBranch], ctx: &SimplifyCtx) -> (Vec<(Option<Taken
             bounded = false;
             continue;
         };
-        let (lo, hi) = *left
-            .entry(taken.coordinate)
-            .or_insert_with(|| {
-                let range = &ctx.ranges[&taken.coordinate];
-                (range.lo, range.hi)
-            });
+        let (lo, hi) = *left.entry(taken.coordinate).or_insert_with(|| {
+            let range = &ctx.ranges[&taken.coordinate];
+            (range.lo, range.hi)
+        });
         (taken.lo, taken.hi) = (taken.lo.max(lo), taken.hi.min(hi));
         if taken.lo > taken.hi {
             out.push((Some(taken), false));
@@ -534,13 +532,8 @@ fn merged_at(
             let walked = digit(coordinate, "/", width)?;
             let first = (copies[start].1.lo / width) as i64;
             if let Ok(moved) = proved.at(&By::From(walked, first), count)
-                && let Some(merged) = grafted(
-                    root,
-                    site,
-                    &moved,
-                    &copies[start..start + count],
-                    names,
-                )?
+                && let Some(merged) =
+                    grafted(root, site, &moved, &copies[start..start + count], names)?
             {
                 return Ok(Some(merged));
             }
@@ -610,15 +603,19 @@ fn digit(coordinate: Name, op: &str, width: i128) -> Result<Expression> {
     if width == 1 {
         return Ok(Expression::var(&coordinate));
     }
-    crate::expr::parse(&format!("_c {op} {width}"))
-        .map(|spelled| spelled.substitute(&HashMap::from([(Name::from("_c"), Expression::var(&coordinate))])))
+    crate::expr::parse(&format!("_c {op} {width}")).map(|spelled| {
+        spelled.substitute(&HashMap::from([(
+            Name::from("_c"),
+            Expression::var(&coordinate),
+        )]))
+    })
 }
 
 /// Whether `body` holds the store of a branch, at any depth.
 fn stores_branch(body: &Body) -> bool {
-    body.iter_stmts()
-        .iter()
-        .any(|stmt| matches!(&**stmt, Statement::Write(write) if write.output == Name::from(BRANCH)))
+    body.iter_stmts().iter().any(
+        |stmt| matches!(&**stmt, Statement::Write(write) if write.output == Name::from(BRANCH)),
+    )
 }
 
 /// `body` with `f` on the body of the loop over `coordinate` that holds the branch's store; `None` where no such
@@ -678,7 +675,11 @@ fn grafted(
     };
     let (lo, hi) = (copies[0].1.lo, copies[copies.len() - 1].1.hi);
     let taken: HashSet<usize> = copies.iter().map(|(position, _)| *position).collect();
-    let first = copies.iter().map(|(position, _)| *position).min().unwrap_or(0);
+    let first = copies
+        .iter()
+        .map(|(position, _)| *position)
+        .min()
+        .unwrap_or(0);
     let test = Expression::binary(
         Operation::LogicalAnd,
         Expression::binary(
@@ -767,9 +768,8 @@ fn grafted(
                     }
                     _ => {
                         let (mine, theirs) = (deep(stmt), deep(copy));
-                        let pairs = !theirs.is_empty()
-                            && theirs.is_subset(&mine)
-                            && stmt.ty() == copy.ty();
+                        let pairs =
+                            !theirs.is_empty() && theirs.is_subset(&mine) && stmt.ty() == copy.ty();
                         out.push(stmt.clone());
                         if pairs {
                             cursor += 1;
@@ -968,10 +968,7 @@ for s in 0..5:
             ))
             .unwrap(),
         );
-        assert!(
-            seen.contains("a when c < 1\n    b when true\n"),
-            "{seen}"
-        );
+        assert!(seen.contains("a when c < 1\n    b when true\n"), "{seen}");
         assert!(!seen.contains("zero when"), "{seen}");
     }
 

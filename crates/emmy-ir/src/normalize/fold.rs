@@ -190,7 +190,9 @@ pub fn fold_neutral_reductions(body: &Body) -> Body {
             && let Some(op) = a.op.known()
             && let Some(neutral) = op.info().neutral
             && op.seed() == Some(neutral)
-            && a.value.literal_value().is_some_and(|value| value.as_f64() == neutral)
+            && a.value
+                .literal_value()
+                .is_some_and(|value| value.as_f64() == neutral)
         {
             return Some(Arc::new(Statement::Let(Let {
                 name: a.name,
@@ -447,11 +449,22 @@ mod tests {
 
     #[test]
     fn a_sum_of_zeros_is_zero_and_a_sum_of_anything_else_stays() {
-        let zeros = body("for k in 0..8:\n  s <- add(s, 0.0) over k\nfor i in 0..4:\n  x = load a[i]\n  y = x + s\n  out[i] = y");
+        let zeros = body(
+            "for k in 0..8:\n  s <- add(s, 0.0) over k\nfor i in 0..4:\n  x = load a[i]\n  y = x + s\n  out[i] = y",
+        );
         let seen = text(&fold_neutral_reductions(&zeros));
-        assert!(seen.starts_with("let s = 0.0\n") && !seen.contains("<- add"), "{seen}");
-        for kept in ["s <- add(s, 1.0) over k", "s <- maximum(s, 0.0) over k", "s <- multiply(s, 0.0) over k"] {
-            let other = body(&format!("for k in 0..8:\n  {kept}\nfor i in 0..4:\n  x = load a[i]\n  y = x + s\n  out[i] = y"));
+        assert!(
+            seen.starts_with("let s = 0.0\n") && !seen.contains("<- add"),
+            "{seen}"
+        );
+        for kept in [
+            "s <- add(s, 1.0) over k",
+            "s <- maximum(s, 0.0) over k",
+            "s <- multiply(s, 0.0) over k",
+        ] {
+            let other = body(&format!(
+                "for k in 0..8:\n  {kept}\nfor i in 0..4:\n  x = load a[i]\n  y = x + s\n  out[i] = y"
+            ));
             assert_eq!(fold_neutral_reductions(&other), other, "{kept}");
         }
     }

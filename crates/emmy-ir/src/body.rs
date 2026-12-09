@@ -1028,7 +1028,9 @@ impl Subroutine {
                 },
                 _ => continue,
             };
-            if read.is_some_and(|held| held != at) || seed.as_ref().is_some_and(|_| at != axes.len()) {
+            if read.is_some_and(|held| held != at)
+                || seed.as_ref().is_some_and(|_| at != axes.len())
+            {
                 return Err(Error::Value(format!(
                     "a recurrence of {} parameters is read at {at}",
                     read.unwrap_or(axes.len()),
