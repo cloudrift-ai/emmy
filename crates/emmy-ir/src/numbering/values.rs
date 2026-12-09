@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use super::{Key, Number, Param, Tag, expression_key, hash_parts, params_key};
 use crate::Name;
-use crate::body::{Body, StmtRef};
+use crate::body::{Body, StmtRef, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, ExprType, Expression, affine_form};
+use crate::field::SubroutineRef;
 use crate::normalize::{affine_node, affine_terms};
-use crate::statement::Statement;
-use crate::text::structural_text;
+use crate::statement::{Call, Statement};
+use crate::text::{body_lines, definitions_text, structural_text};
 
 /// One body's numbering, by statement ordinal in pre-order.
 #[derive(Default, Debug)]
@@ -141,6 +142,11 @@ struct Context<'a> {
     binding: Vec<Name>,
     defined_by: HashMap<Name, usize>,
     depths_of: HashMap<Param, Vec<usize>>,
+    /// The number of each shared key a shell's text spelled ([`Context::spelling`]).
+    shared: HashMap<Param, Number>,
+    /// Each subroutine called, by object and by the stand-ins of its buffers: itself bound to them, and the text of
+    /// the definitions under it ([`Context::call_text`]).
+    definitions: HashMap<(usize, Vec<Name>), (Arc<Subroutine>, Option<String>)>,
     /// Whether the integer a coordinate expression adds is a parameter of its own ([`value_numbers_apart`]).
     apart: bool,
 }
@@ -570,6 +576,59 @@ impl Context<'_> {
         Key::tuple([Key::tag(tag), (self.resource_key)(name)])
     }
 
+    /// A key as a shell's text spells it: its debug text, a shared key in it as its number, taken once in a
+    /// numbering. A buffer's cell of use is shared: every statement downstream of the buffer, which the text of each
+    /// of its readers would repeat.
+    fn spelling(&mut self, key: &Key) -> String {
+        format!("{:?}", self.unshared(key))
+    }
+
+    fn unshared(&mut self, key: &Key) -> Key {
+        match key {
+            Key::Param(shared) => {
+                let number = self.shared.entry(shared.clone());
+                Key::Num(*number.or_insert_with(|| shared.key().hash()))
+            }
+            Key::Tuple(parts) => Key::Tuple(parts.iter().map(|part| self.unshared(part)).collect()),
+            other => other.clone(),
+        }
+    }
+
+    /// The text of a call's shell, `names` its buffers' stand-ins: the definitions under its target, printed once in
+    /// a numbering for each binding of them, then the call.
+    fn call_text(&mut self, call: &Call, names: &HashMap<Name, Name>) -> String {
+        let given = &call.target.0;
+        let buffers: Vec<Name> = given
+            .buffers
+            .iter()
+            .map(|name| names.get(name).copied().unwrap_or(*name))
+            .collect();
+        let (target, definitions) = self
+            .definitions
+            .entry((Arc::as_ptr(given) as usize, buffers))
+            .or_insert_with_key(|(_, buffers)| {
+                let target = if buffers[..] == given.buffers[..] {
+                    given.clone()
+                } else {
+                    given.with_buffers(buffers.clone().into())
+                };
+                let definitions = definitions_text(&target).ok();
+                (target, definitions)
+            });
+        let shell = Arc::new(Statement::Call(Call {
+            target: SubroutineRef(target.clone()),
+            ..call.clone()
+        }));
+        let mut line = Vec::new();
+        match (
+            definitions,
+            body_lines(&Body::new(vec![shell.clone()]), "", &mut line),
+        ) {
+            (Some(definitions), Ok(())) => format!("{definitions}\n{}", line.join("\n")),
+            _ => format!("{shell:?}"),
+        }
+    }
+
     fn param_depths(&mut self, param: &Param) -> Vec<usize> {
         if let Some(found) = self.depths_of.get(param) {
             return found.clone();
@@ -798,7 +857,7 @@ impl Context<'_> {
                 continue;
             }
             let key = self.operand(&name, ops, touched);
-            names.insert(name, placeholder(&mut spellings, format!("{key:?}")));
+            names.insert(name, placeholder(&mut spellings, self.spelling(&key)));
         }
         for name in self.axes.keys() {
             names.entry(*name).or_insert_with(|| "$axis".into());
@@ -819,7 +878,7 @@ impl Context<'_> {
             } else {
                 self.resource(&name, Tag::Buffer, touched)
             };
-            names.insert(name, placeholder(&mut spellings, format!("{key:?}")));
+            names.insert(name, placeholder(&mut spellings, self.spelling(&key)));
         }
         let nested = stmt.nested();
         let shell = if nested.is_empty() {
@@ -829,11 +888,12 @@ impl Context<'_> {
         };
         let marker = Expression::var("$expr");
         let shell = Statement::map_expressions(&shell, &mut |_| marker.clone());
-        let shell = Statement::rename_buffers(&Statement::rename(&shell, &names), &names);
-        let mut text = structural_text(&shell);
-        for (stand_in, spelling) in spellings {
-            text = text.replace(&format!("`{stand_in}`"), &format!("`{spelling}`"));
-        }
+        let shell = Statement::rename(&shell, &names);
+        let text = match &*shell {
+            Statement::Call(call) => self.call_text(call, &names),
+            _ => structural_text(&Statement::rename_buffers(&shell, &names)),
+        };
+        let text = spelled_out(&text, &spellings);
         if in_place.is_empty() {
             Key::tuple([Key::text(text), Key::Tuple(expressions)])
         } else {
@@ -1244,6 +1304,8 @@ pub(super) fn numbered(
         binding: Vec::new(),
         defined_by: HashMap::new(),
         depths_of: HashMap::new(),
+        shared: HashMap::new(),
+        definitions: HashMap::new(),
         apart,
     };
     context.visit(body);
@@ -1256,6 +1318,32 @@ fn placeholder(spellings: &mut Vec<(Name, String)>, spelling: String) -> Name {
     let stand_in = Name::new(&format!("$o{}", spellings.len()));
     spellings.push((stand_in, spelling));
     stand_in
+}
+
+/// `text` with every stand-in of [`placeholder`] replaced by the spelling it stands for, in one pass.
+fn spelled_out(text: &str, spellings: &[(Name, String)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("`$o") {
+        let (head, tail) = rest.split_at(at + 1);
+        out.push_str(head);
+        let digits = &tail[2..];
+        let end = digits.bytes().take_while(u8::is_ascii_digit).count();
+        let spelling = digits[..end]
+            .parse::<usize>()
+            .ok()
+            .filter(|_| digits[end..].starts_with('`'))
+            .and_then(|index| spellings.get(index));
+        rest = match spelling {
+            Some((_, spelling)) => {
+                out.push_str(spelling);
+                &digits[end..]
+            }
+            None => tail,
+        };
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The terms a chain of the associative operation `op` combines, in spelled order: the operands of every nested

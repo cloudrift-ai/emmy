@@ -258,6 +258,17 @@ pub fn body_text(body: &Body) -> Result<String> {
     Ok(out.join("\n"))
 }
 
+/// The text of `target`'s definition, after those of its seed and of the subroutines its body calls.
+pub fn definitions_text(target: &Arc<Subroutine>) -> Result<String> {
+    let mut found: Vec<Arc<Subroutine>> = Vec::new();
+    defined(target, &mut found)?;
+    let mut out = Vec::new();
+    for sub in &found {
+        definition(sub, &mut out)?;
+    }
+    Ok(out.join("\n"))
+}
+
 /// One statement's text, with the subroutines its calls name ahead of it.
 pub fn statement_text(stmt: &Arc<Statement>) -> Result<String> {
     body_text(&Body::new(vec![stmt.clone()]))
