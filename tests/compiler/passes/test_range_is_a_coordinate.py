@@ -124,3 +124,28 @@ def test_a_range_whose_step_overflows_index_arithmetic_is_refused():
     graph.outputs = ["out"]
     with pytest.raises(ValueError, match="must fit 32 bits"):
         Pipeline.build(LOOP_PASSES).run(graph)
+
+
+def test_the_native_cache_write_reads_no_range():
+    """Native generation's rotary program stores a step's keys and values into the cache at ``position + arange``.
+    The range was a constant buffer the kernel loaded beside the position. It is the row's coordinate now, zero for
+    the one row of a decode step: the kernel reads the program's inputs alone, stays one kernel and still writes the
+    caches in place."""
+    torch = pytest.importorskip("torch")
+    from emmy.compiler.trace.torch import trace_module
+    from emmy.serving.native.prepare import rope_module
+
+    heads, kv, head_dim, rotary, context = 8, 4, 128, 64, 256
+    cache = torch.zeros(context, kv, head_dim, dtype=torch.float8_e4m3fn)
+    projections = (torch.zeros(1, width * head_dim, dtype=torch.bfloat16) for width in (heads, kv, kv))
+    tables = (torch.zeros(context, rotary), torch.zeros(context, rotary))
+    examples = (*projections, torch.zeros(1, dtype=torch.int64), *tables, cache, cache.clone())
+    graph = trace_module(rope_module(heads, kv, head_dim, rotary, 1, cache.dtype), examples)
+    assert any(isinstance(node.op, RangeOp) for node in graph.nodes.values())
+
+    lowered = Pipeline.build(LOOP_PASSES).run(graph)
+    [kernel] = [node for node in lowered.nodes.values() if isinstance(node.op, LoopOp)]
+    assert set(kernel.inputs) == set(graph.inputs) == {"q", "k", "v", "position", "cosine", "sine", "keys", "values"}
+    assert {t.alias for t in kernel.outputs} == {None, "keys", "values"}
+    body = "\n".join(pretty_body(kernel.op.body))
+    assert "let i64 v0 = 0" in body and "in0 = load position[0]" in body and "v1 = in0 + v0" in body

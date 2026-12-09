@@ -407,8 +407,6 @@ def test_greedy_token_is_the_lowest_peak_and_no_token_on_a_nonfinite_logit(backe
     compiled maximum skips NaN (``fmaxf``), so a NaN must not leave a finite peak behind."""
     import torch
 
-    from emmy.compiler.ir.base import ConstantOp
-    from emmy.compiler.loader.binder import evaluate_source_graph
     from emmy.compiler.trace.torch import trace_module
     from emmy.serving.native.prepare import greedy_module
 
@@ -424,12 +422,7 @@ def test_greedy_token_is_the_lowest_peak_and_no_token_on_a_nonfinite_logit(backe
     else:
         from emmy.compiler.backend.cuda.backend import CudaBackend as Backend
     compiled = Backend().compile(graph)
-    # The folded token IDs are a generated constant the plain interpreter does not evaluate itself.
-    data = {"logits": logits}
-    for nid, node in compiled.nodes.items():
-        if isinstance(node.op, ConstantOp) and node.op.source_graph is not None:
-            data[nid] = evaluate_source_graph(node.op.source_graph, {})
-    (token,) = Backend().run(compiled, input_data=data)[0].outputs.values()
+    (token,) = Backend().run(compiled, input_data={"logits": logits})[0].outputs.values()
     assert token.tolist() == [expected]
 
 
