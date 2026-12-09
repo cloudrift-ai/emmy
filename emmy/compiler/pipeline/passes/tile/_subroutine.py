@@ -699,9 +699,10 @@ def join_pairs(tile: TileOp, seams) -> tuple[tuple[Seam, Seam], ...]:
         inside = set(definitions(producer.target.body))
         for region in region_seams(tile, (producer.target,)):
             within = set(definitions(_only(body, region.outputs)))
+            if producer.target in within or not within & inside & offered:
+                continue
             others = _only(body, tuple(name for name in outputs if name not in region.outputs))
-            whole = _only_copied(others, producer.target, narrowed.get(producer.target))
-            if producer.target not in within and (within & inside & offered) and not whole:
+            if not _only_copied(others, producer.target, narrowed.get(producer.target)):
                 pairs.append((producer, region))
     return tuple(pairs)
 
