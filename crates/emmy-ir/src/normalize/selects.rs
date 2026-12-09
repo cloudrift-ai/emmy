@@ -389,12 +389,60 @@ fn merged_once(root: &Body) -> Result<Option<Body>> {
     let Some(names) = defined(root) else {
         return Ok(None);
     };
+    let mut by_name: HashMap<Name, Arc<Statement>> = HashMap::new();
+    for stmt in root.iter_stmts() {
+        for name in stmt.defines() {
+            by_name.entry(name).or_insert_with(|| stmt.clone());
+        }
+    }
     for site in &found {
-        if let Some(merged) = merged_at(root, site, &names)? {
+        if let Some(merged) = merged_at(root, site, &names, &by_name)? {
             return Ok(Some(merged));
         }
     }
     Ok(None)
+}
+
+/// What the value `name` is computed from, apart from names and integers, as one number: the type of the statement
+/// that defines it, the operation it applies or the buffer it loads, and the same of everything it reads. Two
+/// copies of one body at a stride agree in it, so two branches that do not are no copies, and nothing more is
+/// read of them.
+fn likeness(
+    name: &Name,
+    by_name: &HashMap<Name, Arc<Statement>>,
+    held: &mut HashMap<Name, u64>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if let Some(found) = held.get(name) {
+        return *found;
+    }
+    // A name that reads itself (a reduction's) ends the walk there.
+    held.insert(*name, 0);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    if let Some(stmt) = by_name.get(name) {
+        match &**stmt {
+            Statement::Load(load) => ("load", &*load.input).hash(&mut hasher),
+            // A value over coordinates alone folds to another spelling in each copy.
+            Statement::Assign(assign) if stmt.deps().is_empty() => "coordinates".hash(&mut hasher),
+            Statement::Assign(assign) => match assign.value.operation() {
+                Some((op, _)) => ("assign", format!("{op:?}")).hash(&mut hasher),
+                None => "assign".hash(&mut hasher),
+            },
+            Statement::Accum(accum) => ("accum", format!("{:?}", accum.op)).hash(&mut hasher),
+            Statement::Call(call) => ("call", call.target.axes.len()).hash(&mut hasher),
+            other => format!("{:?}", other.ty()).hash(&mut hasher),
+        }
+        let mut read: Vec<u64> = stmt
+            .deps()
+            .iter()
+            .map(|dep| likeness(dep, by_name, held))
+            .collect();
+        read.sort_unstable();
+        read.hash(&mut hasher);
+    }
+    let found = hasher.finish();
+    held.insert(*name, found);
+    found
 }
 
 /// The branches of `site`'s select that may be copies: a run of branches side by side whose tests each bound one
@@ -437,32 +485,51 @@ fn copies(site: &Site) -> Vec<(usize, Taken)> {
     best
 }
 
-fn merged_at(root: &Body, site: &Site, names: &HashSet<Name>) -> Result<Option<Body>> {
+fn merged_at(
+    root: &Body,
+    site: &Site,
+    names: &HashSet<Name>,
+    by_name: &HashMap<Name, Arc<Statement>>,
+) -> Result<Option<Body>> {
     let copies = copies(site);
     if copies.len() < 2 {
         return Ok(None);
     }
+    // Two branches side by side in the coordinate have to be alike before either is read whole.
+    let mut held = HashMap::new();
+    let alike: Vec<u64> = copies
+        .iter()
+        .map(|(position, _)| likeness(&site.select.branches[*position].value, by_name, &mut held))
+        .collect();
+    if !alike.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Ok(None);
+    }
     let coordinate = copies[0].1.coordinate;
     let width = copies[0].1.hi - copies[0].1.lo + 1;
-    // Each copy as a body of its own: what its branch reads, at the values its test pins.
-    let mut slices = Vec::with_capacity(copies.len());
-    for (position, taken) in &copies {
-        let value = site.select.branches[*position].value;
-        let Some(slice) = slice(root, site, value, coordinate, taken.lo, width)? else {
-            return Ok(None);
-        };
-        slices.push(slice);
-    }
-    // The longest run of copies at successive values that are one body at a stride, from the lowest value.
+    // The longest run of copies at successive values that are one body at a stride, from the lowest value. Each
+    // copy is a body of its own: what its branch reads, at the values its test pins.
     let mut start = 0;
     while start + 1 < copies.len() {
         let mut end = start + 1;
-        while end < copies.len() && copies[end].1.lo == copies[end - 1].1.hi + 1 {
+        while end < copies.len()
+            && copies[end].1.lo == copies[end - 1].1.hi + 1
+            && alike[end] == alike[start]
+        {
             end += 1;
         }
-        if end - start >= 2
-            && let Ok(proved) = prove(&slices[start..end])
-        {
+        if end - start < 2 {
+            start += 1;
+            continue;
+        }
+        let mut slices = Vec::with_capacity(end - start);
+        for (position, taken) in &copies[start..end] {
+            let value = site.select.branches[*position].value;
+            let Some(slice) = slice(root, site, value, coordinate, taken.lo, width)? else {
+                return Ok(None);
+            };
+            slices.push(slice);
+        }
+        if let Ok(proved) = prove(&slices) {
             let count = proved.steps;
             let walked = digit(coordinate, "/", width)?;
             let first = (copies[start].1.lo / width) as i64;

@@ -122,7 +122,7 @@ def splice_loops(
         return None
     try:
         analyses = {tag: op.analyze() for tag, op in loops.items()}
-        body = Splicer(Program(analyses, splice_edges), roots=roots).run()
+        body = Splicer(Program(analyses, splice_edges, joined=True), roots=roots).run()
         return LoopOp(body=body)
     except (NotSupported, ValueError) as exc:
         # NotSupported = splicer hit an unsupported pattern (σ-solve, scope).

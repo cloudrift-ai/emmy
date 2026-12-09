@@ -534,6 +534,9 @@ class Program:
     #: Whether a value read at more coordinates than it is computed over is a subroutine too, beside every
     #: reduction: the body a cut rewrites, where each such value is one it can store.
     values: bool = False
+    #: Whether a loop's stored value is a subroutine over the cells it is stored at, and a load of the buffer a call
+    #: of it: a region joined, with nothing written out where it is read.
+    joined: bool = False
 
     @cached_method
     def shared_values(self, tag: str) -> frozenset[str]:
@@ -638,6 +641,9 @@ class Program:
         builder = Splicer(self, roots=(), outline=(origin, name))
         result = builder._ensure_dep(name, origin, Sigma.IDENTITY, scope)
         builder.resolve()
+        if self.joined:
+            # A member is written as it stands: the kernel it joins is simplified whole, once.
+            return Subroutine(f"{origin}_{name}", params, Body.coerce(builder.finish()), result)
         # A temporary output keeps the returned value live while aliases and unit reductions
         # simplify. It is removed before forming the read-only subroutine.
         body = prepare_body(Body((*builder.finish(), Write(output="_return", index=(), values=(result,)))))
@@ -743,7 +749,7 @@ class Splicer(BodyBuilder):
                 axes = {axis: Axis(self.fresh(axis.name), axis.extent) for axis in scope.enclosing}
                 sigma = Sigma({axis.name: Var(fresh.name) for axis, fresh in axes.items()})
                 scope = Scope(tuple(axes.values()))
-            if self.program.values and not apart and isinstance(root.defs[w.value], (Assign, Select)):
+            if not apart and (self.program.joined or (self.program.values and isinstance(root.defs[w.value], (Assign, Select)))):
                 # The stored value is the subroutine its readers call (``Program.shared_values``): a value the body
                 # stores and reads is one value, and a seam.
                 definition = self.program.subroutine(root_tag, w.value)
@@ -879,7 +885,12 @@ class Splicer(BodyBuilder):
         }
         effective_index = tuple(d.sigma.apply(e).substitute(index_rename) for e in stmt.index)
         target_write, sigma = self.program.stored(target_tag, target_output_buf, effective_index)
-        v_bound = self._ensure_dep(target_write.value, target_tag, _canonical(sigma, d.demand_scope), d.demand_scope)
+        sigma = _canonical(sigma, d.demand_scope)
+        if self.program.joined:
+            value = self.program.subroutine(target_tag, target_write.value)
+            self.insert(Call(d.bound_as, value, tuple(sigma.apply(Var(param)) for param in value.params)), d.demand_scope)
+            return
+        v_bound = self._ensure_dep(target_write.value, target_tag, sigma, d.demand_scope)
         self.insert(Assign(d.bound_as, Var(v_bound)), d.demand_scope)
 
     def _resolve_accum(self, stmt: Accum, d: _Demand) -> None:
