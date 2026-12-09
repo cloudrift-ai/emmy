@@ -497,7 +497,15 @@ impl Statement {
     pub fn external_reads(&self) -> Vec<Name> {
         match self {
             Statement::Let(let_) => let_.value.flat_buffers(),
-            Statement::Call(call) => call.target.buffers.to_vec(),
+            Statement::Call(call) => {
+                let mut read = call.target.buffers.to_vec();
+                for name in call.recur.iter().flat_map(|held| held.buffers.iter()) {
+                    if !read.contains(name) {
+                        read.push(*name);
+                    }
+                }
+                read
+            }
             _ => {
                 let mut visitor = Carried {
                     roles: BUFFER_READ,
@@ -706,11 +714,18 @@ impl Statement {
             }
             Statement::Call(call) => {
                 let target = renaming.subroutine(&call.target.0);
-                if Arc::ptr_eq(&target, &call.target.0) {
+                let recur = call.recur.as_ref().map(|held| renaming.subroutine(&held.0));
+                let same = call
+                    .recur
+                    .as_ref()
+                    .zip(recur.as_ref())
+                    .is_none_or(|(held, renamed)| Arc::ptr_eq(&held.0, renamed));
+                if Arc::ptr_eq(&target, &call.target.0) && same {
                     return this.clone();
                 }
                 Arc::new(Statement::Call(Call {
                     target: SubroutineRef(target),
+                    recur: recur.map(SubroutineRef),
                     ..call.clone()
                 }))
             }

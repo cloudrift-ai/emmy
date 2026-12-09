@@ -302,20 +302,26 @@ macro_rules! with_statement_types {
                 }
                 /// A scalar call of a subroutine; its definition stays outside generic statement-tree walks.
                 ///
-                /// A body with calls is the one fusion builds a region with and the one a cut rewrites; a stored
-                /// Loop kernel holds none. Its normal form names each subroutine by its content
-                /// (`normalize::subroutines`). They are not members of Tile IR lambdas: the lift takes a kernel.
+                /// A body with calls is the one fusion builds a region with and the one a cut rewrites. Its normal
+                /// form names each subroutine by its content (`normalize::subroutines`). They are not members of
+                /// Tile IR lambdas: the lift takes a kernel.
+                ///
+                /// `recur` is the recurrence the target's `Recur` statements read, where the target is a value of
+                /// a step (`Subroutine::open`) and the call stands outside that recurrence's step. Inside the step
+                /// it is `None`: the target reads the recurrence whose step holds the call.
                 shared Call {DEPS_DEEP | CHECKED} {
                     name: Name [DEFINES],
                     target: SubroutineRef [],
                     args: Exprs [EXPRESSION | READS] : Index,
+                    recur: Option<SubroutineRef> [] = None,
                 }
-                /// A read of the recurrence whose body holds it: `name = recur(args)`, its value at `args`.
+                /// A read of a recurrence a body is a step of: `name = recur(args)`, its value at `args`.
                 ///
                 /// A recurrence is a subroutine with a seed (`Subroutine::seed`): its first parameter is the step,
                 /// the rest are the cell, and its body reads it at the step before through this statement. Before
                 /// the first step (a step argument below zero) the value is the seed's at the cell. The statement
-                /// names no target, so a subroutine never holds itself.
+                /// names no target, so a subroutine never holds itself. A subroutine with no seed that holds one
+                /// is a value of a step: it reads the recurrence its call names, or whose step holds its call.
                 shared Recur {PURE} {
                     name: Name [DEFINES],
                     args: Exprs [EXPRESSION | READS] : Index,
@@ -1411,7 +1417,7 @@ mod tests {
         }
         assert_eq!(
             blake3::hash(listing.as_bytes()).to_hex().as_str(),
-            "9a8e840235c415da873231297bb165765f17c3f194aa780e8872ea330bb373af",
+            "20a45a435279103a92301a883a139b43cbc53d4b95a22eb6ba0eac8b941f7364",
             "{listing}"
         );
     }

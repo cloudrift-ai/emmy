@@ -772,6 +772,13 @@ impl PySubroutine {
         str_tuple(py, &self.sub.buffers)
     }
 
+    /// Whether this is a value of a step: it has no seed and reads a recurrence a step back, the one its call
+    /// names or whose step holds its call.
+    #[getter]
+    fn open(&self) -> bool {
+        self.sub.is_open()
+    }
+
     #[getter]
     fn params<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         str_tuple(py, &self.sub.params())

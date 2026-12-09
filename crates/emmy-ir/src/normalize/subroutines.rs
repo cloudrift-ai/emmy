@@ -29,6 +29,14 @@ use crate::{Error, Name, Result};
 /// The buffer the storing kernel writes; no body reads it.
 pub(crate) const RETURN: &str = "_return";
 
+/// The buffer the storing kernel of a value of a step writes (`Subroutine::open`). Its `Recur`s read another
+/// subroutine, the recurrence, so the steps that read a recurrence's storing kernel by its store leave it alone.
+const VALUE: &str = "_value";
+
+fn is_store(name: &Name) -> bool {
+    *name == Name::from(RETURN) || *name == Name::from(VALUE)
+}
+
 /// How many digits of its content's digest a subroutine's name holds, as a kernel's name does.
 const NAME_DIGITS: usize = 12;
 
@@ -43,24 +51,36 @@ fn table() -> &'static Table {
 /// `body` with every call, at any depth, naming the canonical form of its subroutine.
 pub(crate) fn canonical_calls(body: &Body) -> Result<Body> {
     let mut seen: HashMap<usize, Arc<Subroutine>> = HashMap::new();
+    let mut canonical = |given: &Arc<Subroutine>| -> Result<Arc<Subroutine>> {
+        let key = Arc::as_ptr(given) as usize;
+        if let Some(found) = seen.get(&key) {
+            return Ok(found.clone());
+        }
+        let found = canonical_subroutine(given)?;
+        seen.insert(key, found.clone());
+        Ok(found)
+    };
     body.try_map_stmts(&mut |stmt| {
         let Statement::Call(call) = &**stmt else {
             return Ok(Some(stmt.clone()));
         };
-        let key = Arc::as_ptr(&call.target.0) as usize;
-        let target = match seen.get(&key) {
-            Some(target) => target.clone(),
-            None => {
-                let target = canonical_subroutine(&call.target.0)?;
-                seen.insert(key, target.clone());
-                target
-            }
-        };
-        Ok(Some(if Arc::ptr_eq(&target, &call.target.0) {
+        let target = canonical(&call.target.0)?;
+        let recur = call
+            .recur
+            .as_ref()
+            .map(|held| canonical(&held.0))
+            .transpose()?;
+        let same = call
+            .recur
+            .as_ref()
+            .zip(recur.as_ref())
+            .is_none_or(|(held, found)| Arc::ptr_eq(&held.0, found));
+        Ok(Some(if Arc::ptr_eq(&target, &call.target.0) && same {
             stmt.clone()
         } else {
             Arc::new(Statement::Call(Call {
                 target: SubroutineRef(target),
+                recur: recur.map(SubroutineRef),
                 ..call.clone()
             }))
         }))
@@ -119,7 +139,7 @@ fn storing(sub: &Subroutine) -> Result<Body> {
         .collect();
     let mut nest: Vec<Arc<Statement>> = sub.body.stmts().to_vec();
     nest.push(Arc::new(Statement::Write(Write {
-        output: Name::from(RETURN),
+        output: Name::from(if sub.is_open() { VALUE } else { RETURN }),
         index: at,
         values: Arc::from([sub.result]),
         value_dtype: None,
@@ -251,7 +271,7 @@ fn unnest(
     let mut store = None;
     for stmt in body.stmts() {
         match &**stmt {
-            Statement::Write(write) if write.output == Name::from(RETURN) => {
+            Statement::Write(write) if is_store(&write.output) => {
                 store = Some(write.clone());
             }
             Statement::Loop(l) if stores(&l.body) => {
@@ -265,7 +285,7 @@ fn unnest(
 }
 
 fn stores(body: &Body) -> bool {
-    body.iter_stmts().iter().any(
-        |stmt| matches!(&**stmt, Statement::Write(write) if write.output == Name::from(RETURN)),
-    )
+    body.iter_stmts()
+        .iter()
+        .any(|stmt| matches!(&**stmt, Statement::Write(write) if is_store(&write.output)))
 }

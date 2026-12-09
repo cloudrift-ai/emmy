@@ -52,6 +52,22 @@ impl Call {
                 "subroutine arguments do not match its parameters".into(),
             ));
         }
+        if let Some(recurrence) = &self.recur {
+            if !recurrence.is_recurrence() {
+                return Err(Error::Value(
+                    "a call names the recurrence its target reads: a subroutine with a seed".into(),
+                ));
+            }
+            if self.target.open != Some(recurrence.axes.len()) {
+                return Err(Error::Value(format!(
+                    "a call names a recurrence of {} parameters for a target that reads {}",
+                    recurrence.axes.len(),
+                    self.target
+                        .open
+                        .map_or("none".to_string(), |at| format!("one at {at}")),
+                )));
+            }
+        }
         Ok(())
     }
 }

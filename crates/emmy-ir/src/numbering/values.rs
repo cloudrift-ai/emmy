@@ -617,16 +617,38 @@ impl Context<'_> {
                 let definitions = definitions_text(&target).ok();
                 (target, definitions)
             });
+        let (target, definitions) = (target.clone(), definitions.clone());
+        // The recurrence the call names is part of what it computes: its definitions, under the same stand-ins.
+        let recur = call.recur.as_ref().map(|held| {
+            let buffers: crate::field::Names = held
+                .buffers
+                .iter()
+                .map(|name| names.get(name).copied().unwrap_or(*name))
+                .collect();
+            if buffers[..] == held.buffers[..] {
+                held.0.clone()
+            } else {
+                held.with_buffers(buffers)
+            }
+        });
+        let named = match &recur {
+            Some(held) => definitions_text(held).ok(),
+            None => Some(String::new()),
+        };
         let shell = Arc::new(Statement::Call(Call {
-            target: SubroutineRef(target.clone()),
+            target: SubroutineRef(target),
+            recur: recur.map(SubroutineRef),
             ..call.clone()
         }));
         let mut line = Vec::new();
         match (
             definitions,
+            named,
             body_lines(&Body::new(vec![shell.clone()]), "", &mut line),
         ) {
-            (Some(definitions), Ok(())) => format!("{definitions}\n{}", line.join("\n")),
+            (Some(definitions), Some(named), Ok(())) => {
+                format!("{named}\n{definitions}\n{}", line.join("\n"))
+            }
             _ => format!("{shell:?}"),
         }
     }

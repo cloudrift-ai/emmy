@@ -91,19 +91,56 @@ class _Demand:
 
 
 def definitions(body: Body) -> tuple[Subroutine, ...]:
-    """Definitions in dependency order, each visited once regardless of the number of calls."""
+    """Definitions in dependency order, each visited once regardless of the number of calls. A call that names the
+    recurrence its target reads (``Call.recur``) reaches that recurrence too."""
     seen: set[Subroutine] = set()
     out: list[Subroutine] = []
 
     def visit(stmts: Body) -> None:
         for stmt in stmts.iter():
-            if isinstance(stmt, Call) and stmt.target not in seen:
-                seen.add(stmt.target)
-                visit(stmt.target.body)
-                out.append(stmt.target)
+            for target in (stmt.recur, stmt.target) if isinstance(stmt, Call) else ():
+                if target is not None and target not in seen:
+                    seen.add(target)
+                    visit(target.body)
+                    out.append(target)
 
     visit(body)
     return tuple(out)
+
+
+def read_through(body: Body) -> Body:
+    """``body`` with each call that names the recurrence its target reads (``Call.recur``) a call of the target
+    closed over that recurrence: the target's reads of the recurrence a step back are calls of it, and so are those
+    of the values of a step the target calls. A value of a step is then a value like any other, which expands where
+    it is read."""
+    closed: dict[tuple[Subroutine, Subroutine | None], Subroutine] = {}
+
+    def over(target: Subroutine, recurrence: Subroutine | None) -> Subroutine:
+        key = (target, recurrence)
+        if key not in closed:
+            # A recurrence's own step keeps its reads of itself, and the values of a step it calls keep theirs.
+            inner = None if target.seed is not None else recurrence
+
+            def read(stmt: Statement) -> Statement:
+                if isinstance(stmt, Recur) and inner is not None:
+                    return Call(stmt.name, inner, stmt.args)
+                if isinstance(stmt, Call):
+                    bound = stmt.recur if stmt.recur is not None else inner if stmt.target.open else None
+                    found = over(stmt.target, bound)
+                    return stmt if found is stmt.target and stmt.recur is None else Call(stmt.name, found, stmt.args)
+                return stmt
+
+            stmts = target.body.map(read)
+            closed[key] = target if stmts == target.body else Subroutine(target.name, target.axes, stmts, target.result, target.seed)
+        return closed[key]
+
+    def read(stmt: Statement) -> Statement:
+        if not isinstance(stmt, Call):
+            return stmt
+        found = over(stmt.target, stmt.recur)
+        return stmt if found is stmt.target and stmt.recur is None else Call(stmt.name, found, stmt.args)
+
+    return body.map(read)
 
 
 def recurrences(*bodies: Body) -> tuple[Subroutine, ...]:
@@ -188,7 +225,7 @@ def expand_calls(body: Body) -> Body:
     that reads itself has no expansion. The calls its body holds are expanded."""
     if not definitions(body):
         return body
-    body = _recurrences_expanded(prepare_body(body))
+    body = _recurrences_expanded(prepare_body(read_through(body)))
     targets = tuple(target for target in definitions(body) if target.seed is None)
     if not targets:
         return body
@@ -371,7 +408,15 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
             stmts = (Loop(axis, stmts),)
         ahead.extend(stmts)
     in_place = frozenset(cuts)
-    _, rest = cut_subroutines(Body((*ahead, *body)), cuts, in_place=in_place)
+
+    def filled(stmt: Statement) -> Statement:
+        """A read of a recurrence that ran ahead is a load of its state, at any coordinates: only the nest ahead
+        runs its steps. A second run where ``body`` calls it would store the state after its other readers."""
+        if isinstance(stmt, Call) and stmt.target.seed is not None and stmt.target not in called:
+            return Load((stmt.name,), cuts[stmt.target], stmt.args)
+        return stmt
+
+    _, rest = cut_subroutines(Body((*ahead, *body.map(filled))), cuts, in_place=in_place)
     # Each nest is expanded alone: the splicer shares a demand between scopes of one body, not between nests.
     parts = (*(Body((stmt,)) for stmt in rest[: len(ahead)]), Body(rest[len(ahead) :]))
     stored = normalize_body(Body(tuple(stmt for part in parts for stmt in expand_calls(part))))
@@ -455,20 +500,24 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
 
 
 def _recurrences_expanded(body: Body) -> Body:
-    """``body`` with each recurrence it calls holding its own calls expanded, one object per recurrence."""
+    """``body`` with each recurrence it calls holding its own calls expanded, one object per recurrence: where the
+    body calls it, and where a subroutine the body calls does."""
     done: dict[Subroutine, Subroutine] = {}
 
     def expanded(target: Subroutine) -> Subroutine:
         if target not in done:
-            inner = expand_calls(target.body)
-            if inner is target.body:
+            # A recurrence's own calls are expanded; another subroutine keeps its calls, of expanded recurrences.
+            inner = expand_calls(target.body) if target.seed is not None else target.body.map(visit)
+            if inner is target.body or inner == target.body:
                 done[target] = target
-            else:
+            elif target.seed is not None:
                 done[target] = canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result, target.seed))
+            else:
+                done[target] = Subroutine(target.name, target.axes, inner, target.result)
         return done[target]
 
     def visit(stmt: Statement) -> Statement:
-        if isinstance(stmt, Call) and stmt.target.seed is not None:
+        if isinstance(stmt, Call):
             target = expanded(stmt.target)
             return stmt if target is stmt.target else stmt.replace(target=target)
         return stmt

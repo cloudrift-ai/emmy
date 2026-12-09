@@ -61,21 +61,30 @@ fn canonicalize_op_clusters(body: &Body) -> Body {
             // A call's operations are its subroutine's: the clustered subroutine is another content, which the
             // normal form names.
             Statement::Call(call) => {
-                let body = canonicalize_op_clusters(&call.target.body);
-                if body.ptr_eq(&call.target.body) {
+                let clustered = |target: &SubroutineRef| {
+                    let body = canonicalize_op_clusters(&target.body);
+                    if body.ptr_eq(&target.body) {
+                        return target.clone();
+                    }
+                    SubroutineRef(
+                        Subroutine::new(
+                            target.name,
+                            target.axes.clone(),
+                            body,
+                            target.result,
+                            target.seed.clone(),
+                        )
+                        .expect("a clustered subroutine reads and defines what it did"),
+                    )
+                };
+                let target = clustered(&call.target);
+                let recur = call.recur.as_ref().map(clustered);
+                if target == call.target && recur == call.recur {
                     stmt.clone()
                 } else {
-                    let target = &call.target;
-                    let clustered = Subroutine::new(
-                        target.name,
-                        target.axes.clone(),
-                        body,
-                        target.result,
-                        target.seed.clone(),
-                    )
-                    .expect("a clustered subroutine reads and defines what it did");
                     Arc::new(Statement::Call(Call {
-                        target: SubroutineRef(clustered),
+                        target,
+                        recur,
                         ..call.clone()
                     }))
                 }

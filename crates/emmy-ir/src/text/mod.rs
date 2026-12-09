@@ -244,6 +244,51 @@ mod tests {
         }
     }
 
+    /// A value of a step: `gain` reads the recurrence a step back. The step's call names no recurrence, and the
+    /// call outside the step names the one `gain` reads.
+    const STEP_VALUE: &str = "sub start(i in 0..4) -> z:\n  let f32 z = 0.0\nsub gain(t in 0..3, i in 0..4) -> u:\n  x = load a[t, i]\n  back = recur(t - 1, i)\n  u = x * back\nsub walk(t in 0..3, i in 0..4) -> s seed start[]:\n  u = call gain[a](t, i)\n  b = load b[t, i]\n  s = u + b\nfor t in 0..3:\n  for i in 0..4:\n    s = call walk[a, b](t, i)\n    u = call gain[a](t, i) recur walk[a, b]\n    o = s + u\n    out[t, i] = o";
+
+    #[test]
+    fn a_call_outside_a_step_names_the_recurrence_its_target_reads() {
+        let body = parse_body(STEP_VALUE).unwrap();
+        assert_eq!(body_text(&body).unwrap(), STEP_VALUE);
+        let calls: Vec<Call> = body
+            .of_types(&[StatementType::Call])
+            .iter()
+            .map(|here| <&Call>::try_from(&**here.stmt()).unwrap().clone())
+            .collect();
+        let [walk, gain] = &calls[..] else {
+            panic!("two calls")
+        };
+        assert!(gain.target.is_open() && !walk.target.is_open());
+        assert!(Arc::ptr_eq(&gain.recur.as_ref().unwrap().0, &walk.target.0));
+        // The call reads what the recurrence reads.
+        let reads = body
+            .of_types(&[StatementType::Call])
+            .last()
+            .unwrap()
+            .stmt()
+            .external_reads();
+        assert_eq!(strs(&reads), ["a", "b"]);
+        for (given, message) in [
+            (
+                STEP_VALUE.replace("recur(t - 1, i)", "recur(t - 1, i, 0)"),
+                "a recurrence of 2 parameters is read at 3",
+            ),
+            (
+                STEP_VALUE.replace("recur walk[a, b]", "recur start[]"),
+                "names the recurrence its target reads",
+            ),
+            (
+                STEP_VALUE.replace("recur walk[a, b]", "recur walk[a]"),
+                "reads 2 buffers, [a, b]",
+            ),
+        ] {
+            let err = refusal(&given);
+            assert!(err.contains(message), "{err}");
+        }
+    }
+
     #[test]
     fn two_subroutines_of_one_name_have_no_text() {
         // Each call is read from a text of its own, so the two definitions named `f` are two objects.
