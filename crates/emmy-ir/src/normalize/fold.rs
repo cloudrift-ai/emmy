@@ -178,6 +178,30 @@ pub(crate) fn is_droppable_pure(stmt: &Statement) -> bool {
     }
 }
 
+/// A reduction that folds nothing but its operation's neutral element, from that element, is the element: a sum of
+/// zeros is zero, however many of them the loop walks.
+pub fn fold_neutral_reductions(body: &Body) -> Body {
+    body.map_stmts(&mut |stmt| {
+        if let Statement::Loop(l) = &**stmt
+            && l.seed
+            && let [only] = l.body.stmts()
+            && let Statement::Accum(a) = &**only
+            && a.base.is_none()
+            && let Some(op) = a.op.known()
+            && let Some(neutral) = op.info().neutral
+            && op.seed() == Some(neutral)
+            && a.value.literal_value().is_some_and(|value| value.as_f64() == neutral)
+        {
+            return Some(Arc::new(Statement::Let(Let {
+                name: a.name,
+                value: Expression::float(neutral),
+                dtype: a.dtype,
+            })));
+        }
+        Some(stmt.clone())
+    })
+}
+
 /// Drop every pure statement whose values nothing reads, and a loop or branch left with no statement. A body that
 /// stores nothing is a fragment whose values are all its reader's, so nothing is dropped from it.
 pub fn drop_unread_values(body: &Body) -> Body {
@@ -209,7 +233,7 @@ pub fn drop_unread_values(body: &Body) -> Body {
 
 #[cfg(test)]
 mod tests {
-    use super::drop_unread_values;
+    use super::{drop_unread_values, fold_neutral_reductions};
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
     use crate::normalize::{normalize_body, optimize_body};
@@ -419,5 +443,16 @@ mod tests {
             affine_normal(&["o = select:", "  x when i < i", "  x when i < i"]),
             COPY
         );
+    }
+
+    #[test]
+    fn a_sum_of_zeros_is_zero_and_a_sum_of_anything_else_stays() {
+        let zeros = body("for k in 0..8:\n  s <- add(s, 0.0) over k\nfor i in 0..4:\n  x = load a[i]\n  y = x + s\n  out[i] = y");
+        let seen = text(&fold_neutral_reductions(&zeros));
+        assert!(seen.starts_with("let s = 0.0\n") && !seen.contains("<- add"), "{seen}");
+        for kept in ["s <- add(s, 1.0) over k", "s <- maximum(s, 0.0) over k", "s <- multiply(s, 0.0) over k"] {
+            let other = body(&format!("for k in 0..8:\n  {kept}\nfor i in 0..4:\n  x = load a[i]\n  y = x + s\n  out[i] = y"));
+            assert_eq!(fold_neutral_reductions(&other), other, "{kept}");
+        }
     }
 }

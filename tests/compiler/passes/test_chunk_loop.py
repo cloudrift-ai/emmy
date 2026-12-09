@@ -14,7 +14,7 @@ import torch
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.loop.assembly import definitions, reached
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Accum, Call, Load, Select
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
@@ -102,6 +102,34 @@ def test_the_chunk_rules_output_is_one_body_beside_its_first_and_last_chunks() -
         (store,) = kernel.form.writes
         chosen = kernel.form.definitions[store.value]
         assert isinstance(chosen, Select)
-        assert [str(branch.select) for branch in chosen.branches] == [f"{chunks - 1} <= a1", f"1 <= a1 && a1 < {chunks - 1}", "true"]
+        chunk = str(chosen.branches[0].select).split()[-1]  # the loop over the chunks, as the form names it
+        tests = [str(branch.select).replace(chunk, "c") for branch in chosen.branches]
+        assert tests == [f"{chunks - 1} <= c", f"1 <= c && c < {chunks - 1}", "true"]
         lines[chunks] = len(str(kernel.form).splitlines())
     assert lines[4] == lines[8]
+
+
+@pytest.mark.parametrize(("chunk", "tokens"), [(8, 32), (16, 64)])
+def test_the_chunk_rule_is_one_kernel_whose_form_holds_the_steps_value_once_and_matches_eager(chunk: int, tokens: int) -> None:
+    """Transformers' chunked gated delta rule is one Loop kernel. In its form the value a chunk writes into the state
+    (``v_new``) is one subroutine: it reads the state a step back, the state's step calls it, and the output calls it
+    naming the state. The form runs on the host runner as eager computes."""
+    code = _GATED_DELTA_RULE.replace("chunk_size=4", f"chunk_size={chunk}").replace("16, 2", f"{tokens}, 2")
+    fused, kernel, module = _fused(code)
+    form = kernel.form
+    targets = reached(form)
+    (value,) = (target for target in targets if target.open)
+    (state,) = (target for target in targets if target.seed is not None and any(c.target is value for c in target.body.iter_of_type(Call)))
+    assert state.axes[0].extent.as_static() == tokens // chunk - 1, "the state over the chunks"
+    read = [stmt for stmts in (form, *(target.body for target in targets if target is not state)) for stmt in stmts.iter_of_type(Call)]
+    outside = [stmt for stmt in read if stmt.target is value]
+    assert outside and all(stmt.recur is state for stmt in outside), "a call outside the step names the state"
+    assert len([target for target in targets if target.seed is not None]) == 3, "the gate's sum, the rows, the state"
+
+    arrays = _inputs(fused)
+    arrays["g"] = -arrays["g"]
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "beta"))).numpy()
+    (out,) = fused.outputs
+    for body in (kernel.body, form):
+        got = execute_loop_op_cpp(LoopOp(body=body), arrays, {out: reference.shape})
+        np.testing.assert_allclose(np.asarray(got).reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)

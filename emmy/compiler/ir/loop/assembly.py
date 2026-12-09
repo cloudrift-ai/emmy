@@ -249,10 +249,11 @@ def repeated(body: Body) -> set[Subroutine]:
     computed at each of its cells."""
 
     def works(target: Subroutine) -> bool:
-        """Whether ``target`` computes anything: it folds, selects, or applies an operation."""
-        return any(
-            isinstance(stmt, (Accum, Select)) or (isinstance(stmt, Assign) and not isinstance(stmt.value, (Var, Literal)))
-            for stmt in target.body.iter()
+        """Whether ``target`` computes anything from what it reads: it folds, selects, or applies an operation, and
+        it loads a buffer or calls a value. A value of coordinates alone costs nothing to write again."""
+        stmts = tuple(target.body.iter())
+        return any(isinstance(stmt, (Load, Call, Recur)) for stmt in stmts) and any(
+            isinstance(stmt, (Accum, Select)) or (isinstance(stmt, Assign) and not isinstance(stmt.value, (Var, Literal))) for stmt in stmts
         )
 
     # Callers ahead of what they call: a recurrence ahead of its seed.
@@ -321,6 +322,11 @@ def written_out(body: Body) -> Body:
         stay = repeated(body)
         gone = frozenset(target for target in reached(body) if target not in stay)
         if not gone:
+            # A value of a step its recurrence computes too is one subroutine; that can leave a call with one reader.
+            shared = step_values(body)
+            if shared is not body:
+                body = normalize_body(shared)
+                continue
             # A kernel that keeps no subroutine is every call written out at once: its form does not follow the
             # order the rule reached it in.
             flat = rounds > 1 and all(target.seed is not None for target in definitions(body))
@@ -328,6 +334,106 @@ def written_out(body: Body) -> Body:
         body = normalize_body(expand_calls(body, gone))
     left = sorted(target.name for target in reached(body) if target not in repeated(body))
     raise RuntimeError(f"writing out the calls that name no repeated work did not settle: {left} are left\n{body}")
+
+
+def step_values(body: Body) -> Body:
+    """``body`` with a value of a step that the step itself computes read as one subroutine: ``body`` itself where
+    it holds none.
+
+    A subroutine that calls a recurrence one step back from a parameter of its own is a value of that recurrence's
+    step. Where the step computes that value too, written out in its body, the two are one subroutine: it reads the
+    recurrence through ``Recur``, the step calls it, and every call outside the step names the recurrence
+    (``Call.recur``). Which value of the step it is, and at which coordinates, is found by trying: the step with
+    the value replaced by the call has to be the recurrence it was, every call written out."""
+    for target in reached(body):
+        if target.seed is not None or target.open:
+            continue
+        back = [stmt for stmt in target.body.iter() if isinstance(stmt, Call) and stmt.target.seed is not None]
+        states, steps = {stmt.target for stmt in back}, {stmt.args[0] for stmt in back}
+        if len(states) != 1 or len(steps) != 1:
+            continue
+        (state,), (step,) = states, steps
+        param = step.left.name if isinstance(step, BinaryExpression) and step.op == "-" and isinstance(step.left, Var) else None
+        if param not in target.params or step.right != Literal(1, "int") or isinstance(target.body.definitions.get(target.result), Accum):
+            continue
+        opened = Subroutine(
+            target.name,
+            target.axes,
+            target.body.map(
+                lambda stmt, state=state: Recur(stmt.name, stmt.args) if isinstance(stmt, Call) and stmt.target is state else stmt
+            ),
+            target.result,
+        )
+        calling = _calling(state, opened, target.params.index(param))
+        if calling is None:
+            continue
+
+        def read(stmt: Call, target=target, state=state, opened=opened, calling=calling) -> Call:
+            if stmt.target is target:
+                return Call(stmt.name, opened, stmt.args, calling)
+            if stmt.target is state or stmt.recur is state:
+                return Call(stmt.name, calling if stmt.target is state else stmt.target, stmt.args, None if stmt.recur is None else calling)
+            return stmt
+
+        return _retargeted(body, read)
+    return body
+
+
+def _calling(state: Subroutine, opened: Subroutine, at: int) -> Subroutine | None:
+    """The recurrence ``state`` with one value of its step a call of ``opened``, a value of a step whose parameter
+    ``at`` is the step: ``None`` where the step computes no such value. The call's other arguments are tried among
+    the coordinates around each value, by extent, and a trial holds where the step, every call written out, is the
+    recurrence ``state`` is."""
+    from itertools import permutations  # noqa: PLC0415
+
+    def whole(target: Subroutine) -> Subroutine:
+        return canonical_subroutine(Subroutine(target.name, target.axes, expand_calls(target.body), target.result, target.seed))
+
+    given = whole(state)
+    analysis = BodyAnalysis.from_body(state.body, state.axes)
+    cells = [axis for position, axis in enumerate(opened.axes) if position != at]
+    for name, stmt in analysis.defs.items():
+        if not isinstance(stmt, Assign) or name not in state.body.ssa_uses | {state.result}:
+            continue
+        around = [axis for axis in analysis.scopes[name].enclosing if axis.name != state.params[0]]
+        for chosen in permutations(around, len(cells)):
+            if any(mine.extent != theirs.extent for mine, theirs in zip(chosen, cells, strict=True)):
+                continue
+            passed = [Var(axis.name) for axis in chosen]
+            passed.insert(at, Var(state.params[0]))
+            trial = state.body.map(
+                lambda each, name=name, passed=passed: Call(name, opened, tuple(passed)) if each.defines() == (name,) else each
+            )
+            try:
+                formed = Subroutine(state.name, state.axes, trial, state.result, state.seed)
+                if whole(formed) is given:
+                    return formed
+            except (ValueError, NotSupported):
+                continue
+    return None
+
+
+def _retargeted(body: Body, read: Callable[[Call], Call]) -> Body:
+    """``body`` with ``read`` on every call, its own and those of every subroutine it reaches, one object per
+    subroutine."""
+    done: dict[Subroutine, Subroutine] = {}
+
+    def rebuilt(target: Subroutine) -> Subroutine:
+        if target not in done:
+            stmts = target.body.map(each)
+            seed = None if target.seed is None else rebuilt(target.seed)
+            same = stmts == target.body and seed is target.seed
+            done[target] = target if same else Subroutine(target.name, target.axes, stmts, target.result, seed)
+        return done[target]
+
+    def each(stmt: Statement) -> Statement:
+        if not isinstance(stmt, Call):
+            return stmt
+        stmt = read(stmt)
+        target, bound = rebuilt(stmt.target), None if stmt.recur is None else rebuilt(stmt.recur)
+        return stmt if target is stmt.target and bound is stmt.recur else Call(stmt.name, target, stmt.args, bound)
+
+    return body.map(each)
 
 
 def expand_calls(body: Body, only: Collection[Subroutine] | None = None) -> Body:

@@ -169,6 +169,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     if canonical_loops {
         stmts = drop_size_one_free_axes(&stmts);
         stmts = drop_size_one_reduce_axes(&stmts);
+        stmts = fold_neutral_reductions(&stmts);
         stmts = canonicalize_free_axis_order(&stmts)?;
     }
     stmts = fold_trivial_selects(&stmts);
