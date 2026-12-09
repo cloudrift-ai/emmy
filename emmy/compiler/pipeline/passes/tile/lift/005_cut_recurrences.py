@@ -10,7 +10,8 @@ any subroutine (``cut_subroutines``):
 - a recurrence the kernel does not call at one step of its own (``in_steps``) is cut into the kernel of its steps,
   which stores every one, or the last alone where nothing reads another; the rest reads them back, and reads the
   seed before the first step. A running sum the kernel calls only at its steps is no such recurrence: it is an
-  ordered reduction (``running_sums``);
+  ordered reduction (``running_sums``). One the kernel cannot read so, a step storing a value of it that reads a
+  buffer, is cut like any other, into the kernel that keeps the sum alone;
 - a seed that is neither a buffer nor a number is cut into a kernel that stores it over its cells, which the
   recurrence's kernel starts from;
 - a kernel left with recurrences that run under no single outermost loop has every one of them cut.
@@ -30,7 +31,7 @@ from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import cut_subroutines, fed, in_steps, recurrences
 from emmy.compiler.ir.stmt import Assign, Body, Call, Let, Load, Subroutine
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.tile._fromloop import NotOneSerialAxis, peeled_steps, running_sums
+from emmy.compiler.pipeline.passes.tile._fromloop import NotOneSerialAxis, peeled_steps, running_sum, running_sums
 from emmy.compiler.pipeline.passes.tile._split import input_fragment
 from emmy.compiler.tensor import Tensor
 
@@ -45,8 +46,9 @@ def rewrite(match: Match, root: Node) -> Graph:
     found = recurrences(op.body)
     if not found:
         raise RuleSkipped("the kernel holds no recurrence")
-    # What the kernel runs itself: a recurrence it runs step by step, and a running sum no other recurrence reads.
-    kept = in_steps(op.body) | (running_sums(op.body)[1] - fed(found))
+    # What the kernel runs itself: a recurrence it runs step by step, and a running sum no other recurrence reads,
+    # where the kernel reads it as an ordered reduction.
+    kept = {target for target in in_steps(op.body) if not running_sum(target)} | (running_sums(op.body)[1] - fed(found))
     cut = [target for target in found if target not in kept]
     seeds = {target.seed for target in found if not _read(target.seed)}
     if not cut and not seeds:
@@ -64,7 +66,11 @@ def rewrite(match: Match, root: Node) -> Graph:
             workspaces[target] = f"{root.id}__{target.name}"
     # A recurrence every reader reads at its last step keeps that step alone: each step stores over the one before.
     steps = _steps_read(op.body, found)
-    last = frozenset(target for target in cut if steps[target] == {Literal(int(target.axes[0].extent.as_static()) - 1, "int")})
+    last = frozenset(
+        target
+        for target in cut
+        if (extent := target.axes[0].extent).is_static and steps[target] == {Literal(int(extent.as_static()) - 1, "int")}
+    )
     pieces, rest = cut_subroutines(op.body, workspaces, last=last)
     fragment = input_fragment(root, match.graph.buffer)
     for target, workspace in workspaces.items():

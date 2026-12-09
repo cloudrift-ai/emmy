@@ -633,14 +633,17 @@ def test_spell_static_activations_share_one_encode_per_scale(tmp_path):
 
 
 def test_a_static_fp8_activation_read_from_two_kernels_reaches_both_products_as_fp8_bytes(tmp_path):
-    """Two FP8 linears calibrated to one scale read one activation, and a scan parts their kernels (a Gated DeltaNet
-    layer's ``in_proj_qkv`` before its recurrence and ``in_proj_z`` after it). What crosses is the codes, so the
-    second kernel's product reads FP8 bytes on both sides, as the first one's does, not a 16-bit decoded value."""
+    """Two FP8 linears calibrated to one scale read one activation, and a running sum between them parts their
+    kernels at the lift (a Gated DeltaNet layer's ``in_proj_qkv`` before its recurrence and ``in_proj_z`` after it).
+    Fused, each kernel encodes the activation it reads and its product reads the encoded value. The codes are a seam
+    of the second kernel: cut, they cross as bytes, and the product reads FP8 bytes on both sides, not a 16-bit
+    decoded value."""
     from emmy.compiler.context import Context
     from emmy.compiler.ir.schedule.classic.refusals import _warp_atoms
     from emmy.compiler.ir.tensor.ir import ScanOp
     from emmy.compiler.ir.tile.ir import TileOp
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, realize
 
     m, k, n = 32, 512, 256
     tensors = {}
@@ -667,9 +670,13 @@ def test_a_static_fp8_activation_read_from_two_kernels_reaches_both_products_as_
     tiled = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(program())
     last = tiled.producer("out")
     crossing = {tiled.buffer(name).dtype.name for name in last.inputs if isinstance(tiled.producer(name).op, TileOp)}
-    assert crossing == {"bf16", "f8e4m3"}, "the scan's rows and the activation's codes"
-    (product,) = last.op.contractions
-    assert _warp_atoms(last.op, Context.from_target((12, 0)), last.op.sites[product].node) == ("mma_m16n8k32_e4m3_f32",)
+    assert crossing == {"f32"}, "the running sum's rows alone"
+    cuts = [realize(last, (seam,)) for seam in cuttable_seams(last.op)]
+    pieces = [[node for node in cut.nodes.values() if isinstance(node.op, TileOp)] for cut in cuts]
+    (codes,) = [found for found in pieces if any(tensor.dtype.name == "f8e4m3" for node in found for tensor in node.outputs)]
+    (reader,) = [node for node in codes if node.op.contractions]
+    (product,) = reader.op.contractions
+    assert _warp_atoms(reader.op, Context.from_target((12, 0)), reader.op.sites[product].node) == ("mma_m16n8k32_e4m3_f32",)
 
 
 @pytest.mark.parametrize("dynamic", [False, True])

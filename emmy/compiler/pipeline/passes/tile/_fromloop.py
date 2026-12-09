@@ -729,7 +729,8 @@ def _as_reductions(stmts: Body, added: dict[Subroutine, Subroutine], innermost: 
         elif isinstance(stmt, Call) and stmt.target in added:
             if stmt.args[0].name != innermost:
                 apart.add(stmt.target)
-            step, own = added[stmt.target], _suffixed(f"__{stmt.name}")
+            step = added[stmt.target]
+            own = _suffixed(f"__{stmt.name}", _local(step))
             params = {own(param): arg for param, arg in zip(step.params, stmt.args, strict=True)}
             out.extend(each.rename(own).substitute(params) for each in step.body)
             out.append(Accum(name=stmt.name, value=own(step.result), op=ElementwiseImpl("add"), axes=(stmt.args[0].name,)))
@@ -738,8 +739,41 @@ def _as_reductions(stmts: Body, added: dict[Subroutine, Subroutine], innermost: 
     return Body(tuple(out))
 
 
-def _suffixed(suffix: str):
-    return lambda name: f"{name}{suffix}"
+def _local(step: Subroutine) -> frozenset[str]:
+    """The names ``step`` binds: its parameters, what its statements define and the axes of its loops. Any other
+    name it reads is the kernel's, a symbolic size among them."""
+    inner = [stmt for stmt in step.body.iter()]
+    return frozenset(step.params).union(
+        *(stmt.defines() for stmt in inner), *(stmt.local_decls() for stmt in inner), (stmt.axis.name for stmt in inner if isinstance(stmt, Loop))
+    )
+
+
+def _suffixed(suffix: str, names: frozenset[str]):
+    return lambda name: f"{name}{suffix}" if name in names else name
+
+
+def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
+    """The sums, by the name of their accumulator, whose loop stores at a step a value that is no observation of
+    the running state (``_observers``): the fold over the steps has no place for it."""
+    out: set[Subroutine] = set()
+    for loop in body.iter():
+        if not isinstance(loop, Loop):
+            continue
+        accums = [stmt for stmt in loop.body if isinstance(stmt, Accum)]
+        stored = tuple(dict.fromkeys(value for stmt in loop.body if isinstance(stmt, Write) for value in stmt.values))
+        if not stored or not any(stmt.name in sums for stmt in accums):
+            continue
+        step = tuple(stmt for stmt in loop.body if not isinstance(stmt, (Accum, Write)))
+        try:
+            _observers(step, stored, tuple(stmt.name for stmt in accums), loop.axis.name)
+        except ValueError:
+            out.update(sums[stmt.name] for stmt in accums if stmt.name in sums)
+    return out
+
+
+def running_sum(target: Subroutine) -> bool:
+    """Whether the recurrence ``target`` is a running sum (``_added``)."""
+    return _added(target) is not None
 
 
 def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
@@ -748,7 +782,8 @@ def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
     (``025_lower_scan`` writes one, and fusion merges it with its producer and readers). Where ``body`` calls it
     only at its own steps, in a loop over them no other recurrence steps in, the call is the accumulator of that
     loop, observed at every step: the scan the lift reads as an observed fold (``scan_from_loop``). A sum called
-    any other way stays a recurrence."""
+    any other way stays a recurrence, and so does one a step stores a value of that is no observation of it
+    (``_observers``)."""
     calls: dict[Subroutine, list[Call]] = {}
     for stmt in body.iter():
         if isinstance(stmt, Call) and stmt.target.seed is not None:
@@ -762,6 +797,7 @@ def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
         steps = {call.args[0].name for target in sums for call in calls[target]}
         apart: set[Subroutine] = set()
         summed = _as_reductions(_steps_innermost(body, steps), sums, None, apart)
+        apart |= _unobserved(summed, {call.name: target for target in sums for call in calls[target]})
         if not apart:
             return (normalize_body(summed), frozenset(sums)) if sums else (body, frozenset())
         added = {target: found for target, found in sums.items() if target not in apart}
