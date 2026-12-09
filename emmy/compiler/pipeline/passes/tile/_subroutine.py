@@ -778,9 +778,9 @@ def output_map(root: Node) -> dict[str, str]:
     return {name: f"{name}{_PLACED}" for name in root.buffer_names()}
 
 
-def _reads(body: Body, buffers) -> list[str]:
-    """The names of ``buffers`` that ``body`` reads, in their order."""
-    read = set(LoopOp(body=body).inputs)
+def _reads(kernel: LoopOp, buffers) -> list[str]:
+    """The names of ``buffers`` that ``kernel`` reads, in their order."""
+    read = set(kernel.inputs)
     return [name for name in buffers if name in read]
 
 
@@ -980,13 +980,15 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     }
 
     fragment = input_fragment(root, tile.inputs.__getitem__)
-    pending = dict(pieces)
+    # Each piece is formed once: forming a kernel normalizes its body, the cost of a cut of a large kernel.
+    pending = {workspace: LoopOp(body=piece) for workspace, piece in pieces.items()}
     while pending:  # a piece that reads another's workspace follows the node that writes it
         ready = {workspace: piece for workspace, piece in pending.items() if not set(_reads(piece, pending)) - {workspace}}
         assert ready, "cut pieces read each other's workspaces in a cycle"
         for workspace, piece in ready.items():
             inputs = [*_reads(piece, tensors), *_reads(piece, root.inputs)]
-            op = LoopOp(body=_split_fused_pair(LoopOp(body=piece).body, workspace))
+            split = _split_fused_pair(piece.body, workspace)
+            op = piece if split is piece.body else LoopOp(body=split)
             fragment.add_node(op=op, inputs=inputs, outputs=(tensors[workspace],), node_id=workspace)
             del pending[workspace]
 
@@ -997,13 +999,13 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     for outputs in (*(seam.outputs for seam in owning), kept):
         if not outputs:
             continue  # a composed decision may hand every output away: no piece keeps the rest
-        piece = _only(rest, outputs) if owning else rest
+        piece = LoopOp(body=_only(rest, outputs) if owning else rest)
         ordered = tuple(name for name in root.buffer_names() if name in outputs)
         ports = tuple(replace(by_name[name], name=name if index == 0 else renamed[name]) for index, name in enumerate(ordered))
         # A buffer an output is stored over is an edge the body never loads; it stays an input.
         inputs = [*_reads(piece, tensors), *_reads(piece, root.inputs)]
         inputs += [port.alias for port in ports if port.alias in root.inputs and port.alias not in inputs]
-        op = LoopOp(body=piece).rename_buffers({name: renamed[name] for name in ordered})
+        op = piece.rename_buffers({name: renamed[name] for name in ordered})
         fragment.add_node(op=op, inputs=inputs, outputs=ports, node_id=renamed[ordered[0]])
         fragment.outputs.extend(renamed[name] for name in ordered)
 
