@@ -715,32 +715,76 @@ def test_marked_moe_contributions_preserve_the_float32_residual():
     torch.testing.assert_close(result, torch.tensor([[73000.0]], dtype=torch.float32), rtol=0, atol=0)
 
 
-def test_routing_histogram_counts_persistent_input_slice_selections():
+def test_routing_histogram_counts_both_paths_and_writes_the_decode_picks_as_an_expert_order(tmp_path):
+    """The logged histogram counts every pick. The histogram file orders each layer's experts by the fixed-slot
+    decode's picks alone, the most picked first and ties by id, in the format the expert order reads."""
     torch = pytest.importorskip("torch")
+    import json
 
-    from emmy.serving.gen_runner import EmmyGenRunner
+    from emmy.serving.gen_runner import EmmyGenRunner, _expert_order
 
     runner = EmmyGenRunner.__new__(EmmyGenRunner)
-    runner._routing_histogram_counts = torch.zeros(2, 4, dtype=torch.int64)
-    runner._routing_histogram_interval = 0
+    runner._routing_histogram_counts = torch.zeros(2, 2, 4, dtype=torch.int64)
+    runner._routing_histogram_interval = 1
     runner._routing_histogram_calls = 0
+    runner._routing_histogram_file = str(tmp_path / "order.json")
     runner._moe = [
         {"local_layer": 0, "layer": 10, "num_experts": 4, "top_k": 2},
         {"local_layer": 1, "layer": 11, "num_experts": 3, "top_k": 2},
     ]
 
-    runner._record_routing(runner._moe[0], torch.tensor([[1, 3], [1, 2]]))
-    runner._record_routing(runner._moe[1], torch.tensor([[0, 2]]))
+    runner._record_routing(runner._moe[0], torch.tensor([[1, 3], [1, 2]]), 1)
+    runner._record_routing(runner._moe[0], torch.tensor([[0, 2], [0, 2], [0, 2]]), 0)  # a prefill step
+    runner._record_routing(runner._moe[1], torch.tensor([[0, 2]]), 1)
 
     assert runner.routing_histogram() == {
         "event": "emmy_routing_histogram",
         "layers": [
-            {"layer": 10, "num_experts": 4, "top_k": 2, "total_selections": 4, "selections": [0, 2, 1, 1]},
+            {"layer": 10, "num_experts": 4, "top_k": 2, "total_selections": 10, "selections": [3, 2, 4, 1]},
             {"layer": 11, "num_experts": 3, "top_k": 2, "total_selections": 2, "selections": [1, 0, 1]},
         ],
     }
+    runner.maybe_log_routing_histogram()
+    layers = json.loads((tmp_path / "order.json").read_text())["layers"]
+    assert layers == {"10": [1, 2, 3, 0], "11": [0, 2, 1]}
+    assert _expert_order(layers, 10, 4).tolist() == [1, 2, 3, 0]
     runner.routing_histogram(reset=True)
     assert runner._routing_histogram_counts.count_nonzero() == 0
+
+
+def test_an_expert_order_must_list_the_layer_and_every_expert_once():
+    pytest.importorskip("torch")
+
+    from emmy.serving.gen_runner import _expert_order
+
+    assert _expert_order({"3": [2, 0, 1]}, 3, 3).tolist() == [2, 0, 1]
+    with pytest.raises(ValueError, match="lists no layer 4"):
+        _expert_order({"3": [2, 0, 1]}, 4, 3)
+    for bad in ([2, 0], [2, 0, 0], [3, 0, 1]):
+        with pytest.raises(ValueError, match="not a permutation"):
+            _expert_order({"3": bad}, 3, 3)
+
+
+@pytest.mark.parametrize("rows", [1, 7])
+def test_an_expert_order_changes_no_bit_of_the_routed_combine(rows):
+    """Experts stored in another order, with the router's picks mapped to their stored places, combine to the same
+    bits: each row's sum still takes its picks in ascending expert id."""
+    torch = pytest.importorskip("torch")
+
+    from emmy.serving.gen_runner import _expert_order, combine_routed_experts
+    from tests.serving.helpers import per_expert
+
+    torch.manual_seed(0)
+    experts, k, hidden = 12, 4, 8
+    weights = torch.randn(experts, hidden, hidden)
+    xn = torch.randn(rows, hidden)
+    scores, indices = torch.rand(rows, experts).topk(k, dim=1)
+    order = _expert_order({"0": torch.randperm(experts).tolist()}, 0, experts)
+    stored, position = weights[order], torch.argsort(order)
+
+    plain = combine_routed_experts(xn, (scores, indices), per_expert(lambda e, x: x @ weights[e]), num_experts=experts)
+    ordered = combine_routed_experts(xn, (scores, indices), per_expert(lambda e, x: x @ stored[e]), num_experts=experts, position=position)
+    torch.testing.assert_close(ordered, plain, rtol=0, atol=0)
 
 
 def test_moe_block_parts_rejects_dense_mlp():
