@@ -41,7 +41,8 @@ from pathlib import Path
 import pytest
 
 from emmy import config
-from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR, hardware_golden_paths
+from emmy.compiler.pipeline.search.golden.repository import hardware_golden_paths
+from tests.compiler.helpers import golden_lane
 
 #: The fraction of a slice's pools whose recorded decision the shipped prior must re-decide, in either space: every
 #: one. The slices the priors miss a pool of are listed in ``KNOWN_MISSES``.
@@ -348,7 +349,7 @@ def test_the_shipped_priors_reproduce_the_goldens(path: Path, space: str, k: int
 
 
 #: The golden the PR lane holds its proxy of the gate on: the one golden ``make test`` holds.
-PROXY_GOLDEN = _RECORDS_DIR / "rtx5090_sm120.json"
+PROXY_GOLDEN = next(path for path in hardware_golden_paths() if not golden_lane(path))
 #: How many of its placement pools the proxy walks: the smallest by stored body among those that carry a recorded
 #: kernel-set decision. The forks of a pool the golden kept whole hardly move when the prior's inputs do; the walk
 #: cost grows with the kernel, and the largest tenth of the pools takes nine tenths of the gate's time.
