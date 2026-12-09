@@ -105,7 +105,7 @@ jobs:
 
       - uses: ./.github/actions/setup-emmy
 
-      - name: Hold every other card's goldens
+      - name: Hold every other card's goldens and the whole prior reproduction gate
         timeout-minutes: 230
         run: EMMY_GOLDEN_FILE= ./venv/bin/pytest tests/ -m goldens -q -p no:randomly -n auto --dist=loadgroup
 
