@@ -822,7 +822,10 @@ def carried(tile: TileOp) -> tuple[Body, dict[str, State]]:
 
 
 def as_recurrences(body: Body, seeds: dict[str, Subroutine]) -> Body:
-    """``body``, a storing kernel of the states ``seeds`` names, with each a recurrence (``recurrence``)."""
+    """``body``, a storing kernel of the states ``seeds`` names, with each a recurrence (``recurrence``). A lowered
+    term defines a value where each reader stands, a scope and one inside it alike; the normal form keeps one
+    definition, which is what the outlining of a state's value reads by name."""
+    body = normalize_body(body)
     for state, seed in seeds.items():
         body = recurrence(body, state, seed)
     return body

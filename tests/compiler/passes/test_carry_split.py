@@ -269,7 +269,7 @@ def test_the_chunk_loop_of_the_gated_delta_rule_composes_and_matches_eager(pin: 
     stores a second value beside its state every step, under the batch's one coordinate, and three parts
     of one step read their maps off the step. The row substitution defines one row of its state a step, which
     is no one matrix on every column: its split is its own (``test_compose_walk``), so the pin names the chunk
-    loop's kernel."""
+    loop's kernel, and every kernel is kept whole: a cut the prior takes would leave no kernel of that name."""
     import torch  # noqa: PLC0415
 
     from emmy.commands.trace import graph_from_code  # noqa: PLC0415
@@ -280,7 +280,7 @@ def test_the_chunk_loop_of_the_gated_delta_rule_composes_and_matches_eager(pin: 
     lifted = Pipeline.build(["tile/lift"], select=["cut_recurrences", "lift"]).run(Pipeline.build(LOOP_PASSES).run(graph))
     carrying = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
     (chunks,) = (node.op.with_io(lifted, node).name for node in carrying if _affine(node.op) is not None)
-    with pinned_knobs({f"REDUCE@{chunks}": pin, "REDUCE": ""}):
+    with pinned_knobs({f"REDUCE@{chunks}": pin, "REDUCE": "", "PLACE": "fuse"}):
         graph = Pipeline.build(["tile/cut"], select=["cut"]).run(lifted)
     names = [node.id for node in graph.nodes.values() if isinstance(node.op, TileOp)]
     assert not any(name.endswith("__probe") for name in names)
@@ -304,6 +304,42 @@ def test_a_store_of_another_value_without_the_step_offers_no_split() -> None:
     (node,) = (n for n in lifted.nodes.values() if isinstance(n.op, TileOp))
     assert _affine(node.op) is not None
     assert split_forks(Match(graph=lifted, root_node_id=node.id, rule=None), node) is None
+
+
+def test_a_value_defined_at_two_scopes_is_one_definition_of_the_recurrence() -> None:
+    """A lowered term defines a value where each reader stands: the gain beside the contraction that reads it, and
+    again in the loop over the cells. The part kernels of a split outline the state's value by name, so the body
+    takes its normal form first, which keeps one definition."""
+    from emmy.compiler.ir.expression import Literal  # noqa: PLC0415
+    from emmy.compiler.ir.loop.analysis import BodyAnalysis  # noqa: PLC0415
+    from emmy.compiler.ir.loop.assembly import recurrences  # noqa: PLC0415
+    from emmy.compiler.ir.stmt import Assign, Body, Subroutine, parse_body  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import as_recurrences  # noqa: PLC0415
+
+    body = parse_body(
+        """
+for c in 0..8:
+  for j in 0..4:
+    d = load D[c]
+    gain = exp(d)
+    for k in 0..4:
+      other = load S[c - 1, k, j]
+      p = multiply(other, gain)
+      mixed <- add(mixed, p)
+    for i in 0..4:
+      gain = exp(d)
+      own = load S[c - 1, i, j]
+      kept = multiply(own, gain)
+      next = add(kept, mixed)
+      S[c, i, j] = next
+      out[c, i, j] = next
+"""
+    )
+    ((write, scope),) = ((write, scope) for write, scope in BodyAnalysis.from_body(body).writes if write.output == "S")
+    cell = tuple(axis for axis in scope.enclosing if axis.name in {"i", "j"})
+    seed = Subroutine("seed", cell, Body((Assign("seed", Literal(0.0)),)), "seed")
+    (state,) = recurrences(as_recurrences(body, {"S": seed}))
+    assert sum(isinstance(stmt, Assign) and "exp" in str(stmt) for stmt in state.body.iter()) == 1
 
 
 @requires_cuda
