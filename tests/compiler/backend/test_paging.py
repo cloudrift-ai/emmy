@@ -401,7 +401,9 @@ def test_launches_of_one_page_list_take_one_run_while_their_selection_stands():
 
     def runs(*launches):
         spliced = with_paging(replace(plan, launches=list(launches), paged=paged), compiled)
-        return [lc.node_id.split(".")[0] for lc in spliced.launches if lc.node_id.endswith(".page.sub")]
+        # A run is one pass of the decision program: its first kernel, whatever fusion named it, once per run.
+        decision = [lc.node_id for lc in spliced.launches if ".page." in lc.node_id]
+        return [name.split(".")[0] for name in decision if name == decision[0]]
 
     assert runs(launch, launch) == [launch.node_id]
     assert runs(launch, replace(launch, writes=("sel",)), launch) == [launch.node_id] * 2
