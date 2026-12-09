@@ -62,6 +62,8 @@ NIGHTLY_ENVIRONMENT = {
     "DISCOVER_RESULT": "success",
     "GAPS_RESULT": "success",
     "GOLDENS_RESULT": "success",
+    "PRIOR_RESULT": "success",
+    "PRIOR_GATE": "The shipped priors miss 312 pools; 36 pools raise in the walk",
     "FILL_RESULT": "success",
     "CANDIDATES_RESULT": "success",
     "CANDIDATES_REALIZED": "2704 of 2704 rows realize",
@@ -76,6 +78,12 @@ _FILL_FIELD = {
 }
 
 _GOLDENS_FIELD = {"name": "Other cards' goldens", "value": "Held.", "inline": False}
+
+_PRIOR_FIELD = {
+    "name": "Prior reproduction gate",
+    "value": "The shipped priors miss 312 pools; 36 pools raise in the walk",
+    "inline": False,
+}
 
 _CANDIDATES_FIELD = {"name": "Candidate files", "value": "2704 of 2704 rows realize", "inline": False}
 
@@ -108,6 +116,7 @@ def test_nightly_success_payload_reports_every_job_and_groups_modified_models():
         _GAPS_FIELD,
         _FILL_FIELD,
         _GOLDENS_FIELD,
+        _PRIOR_FIELD,
         _CANDIDATES_FIELD,
         {"name": "Maintained", "value": "• `org/maintained` · heat **70**", "inline": False},
         {"name": "Best effort", "value": "• `org/best-effort` · heat **40**", "inline": False},
@@ -142,6 +151,7 @@ def test_nightly_failure_payload_names_the_failed_job_and_keeps_the_other_result
         _GAPS_FIELD,
         _FILL_FIELD,
         _GOLDENS_FIELD,
+        _PRIOR_FIELD,
         _CANDIDATES_FIELD,
         {"name": "Modified models", "value": "Failed; open the run for the failing step and logs.", "inline": False},
     ]
@@ -172,6 +182,17 @@ def test_nightly_payload_keeps_what_a_failed_fill_committed():
     fields = discord_notification.build_payload(environment)["embeds"][0]["fields"]
 
     assert {"name": "Golden fill", "value": f"Failed; open the run for the failing step and logs. {fill}", "inline": False} in fields
+
+
+def test_nightly_payload_reports_what_a_red_prior_gate_missed():
+    gate = "The shipped priors miss 314 pools; 36 pools raise in the walk. The refit misses 310; proposed in #1540"
+    environment = {**NIGHTLY_ENVIRONMENT, "PRIOR_RESULT": "failure", "PRIOR_GATE": gate, "MODIFIED_MODELS": "[]"}
+
+    embed = discord_notification.build_payload(environment)["embeds"][0]
+
+    assert embed["title"] == "Nightly refresh failed"
+    value = f"Failed; open the run for the failing step and logs. {gate}"
+    assert {"name": "Prior reproduction gate", "value": value, "inline": False} in embed["fields"]
 
 
 def test_nightly_cancellation_is_not_a_failure():

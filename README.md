@@ -157,6 +157,9 @@ emmy eval prior _data/placement
 Each command logs a progress line about every 30 seconds and a timing summary at the end, with the slowest pools; the
 export and the fit also write that summary to `timing.json` beside their output.
 
+The nightly refresh runs these commands when the prior reproduction gate is red and proposes the new weights in a pull
+request; the `refresh-prior` skill works the misses a refit cannot fix.
+
 To experiment without replacing the shipped weights, fit a separate candidate and compare it on the same dataset:
 
 ```bash

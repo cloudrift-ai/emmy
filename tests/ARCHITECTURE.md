@@ -237,10 +237,12 @@ group longest first, by recorded cost, so a long test does not start last and ru
 pytest-xdist joins every group name on a test into one, so a second group would move a test out of the group its
 module gave it. `test_durations.py` checks on every `make test` worker that the order took effect.
 
-The prior reproduction gate runs under the `goldens` marker, off the PR lane: on the CI run of 2026-12-08 its RTX 5090
-nodes alone were 164 of the test phase's 284 CPU-minutes, and its longest chain set the phase's 43 minutes. `make
-test` holds its proxy instead, four nodes of about a minute on a dev box. Off the `goldens` lane the gate's module
-counts no pools at collection, where the count took a minute and a half of every worker.
+The prior reproduction gate runs under the `goldens` marker, off the PR lane, in the nightly refresh's prior job: on
+the CI run of 2026-12-08 its RTX 5090 nodes alone were 164 of the test phase's 284 CPU-minutes, and its longest chain
+set the phase's 43 minutes. `make test` holds its proxy instead, four nodes of about a minute on a dev box. Off the
+`goldens` lane the gate's module counts no pools at collection, where the count took a minute and a half of every
+worker. Its known misses are data, `known_misses.json` beside the module, so the nightly job can re-derive them for a
+refit, and each node records its misses and raising pools as JUnit properties for that job to read.
 
 The groups do more than route CUDA work: the prior reproduction gate's groups bound how many workers build a
 hardware golden's pools, minutes each on a CI runner. pytest-xdist carries a
