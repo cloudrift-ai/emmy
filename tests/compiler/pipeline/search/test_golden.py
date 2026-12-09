@@ -70,6 +70,40 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
         assert piece.exact_identity == KernelDef(loop_ir=piece.loop_ir, formed=piece.formed).exact_identity, piece.name
 
 
+_STORED_RECURRENCE = """
+import torch, torch.nn as nn
+class Decay(nn.Module):
+    # a state every step reads, beside every input the state is made of: the lift stores it in a kernel of its own
+    def forward(self, g, u, q):
+        s = torch.zeros_like(u[0]); outs = []
+        for t in range(8):
+            s = s * g[t] + u[t]
+            outs.append((s * q[t] + g[t] * u[t]).sum(-1))
+        return torch.stack(outs)
+m = Decay()
+m(torch.rand(8, 16, 32), torch.randn(8, 16, 32), torch.randn(8, 16, 32))
+"""
+
+
+def test_a_kernel_that_reads_a_stored_recurrence_has_no_reference_twin() -> None:
+    """The lift stores a recurrence its kernel does not run step by step in a kernel of its own, so the kernel that
+    reads it has the stored recurrence as a boundary input. Traced ops that compute the recurrence themselves are no
+    exact twin of it, also where they read nothing else the kernel does not: a bench that took them for one fed the
+    kernel random state beside them and failed every kernel set, right or wrong (a whole-layer Gated DeltaNet root
+    comes with all of its ops; here the reader is given them)."""
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.ir.base import InputOp
+    from tests.compiler.helpers import inventory_document
+
+    graph, _, _ = graph_from_code(_STORED_RECURRENCE)
+    document = inventory_document(graph)
+    program = document.program(0)
+    traced = {buffer for node in program.nodes.values() for buffer in node.buffer_names()}
+    (reader,) = (kernel for kernel in document.targets() if set(kernel.loop_ir["inputs"]) - traced)
+    whole = replace(reader, origins=tuple(node_id for node_id, node in program.nodes.items() if not isinstance(node.op, InputOp)))
+    assert document.reference_program(whole) is None
+
+
 def test_restamp_respells_a_rows_site_keys() -> None:
     """A row's scoped schedule keys address sites by operand position. A node the lift forms before
     the site moves the address: the key is re-spelled to the one offered key of its kind one segment away (the GDN
