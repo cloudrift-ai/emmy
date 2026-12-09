@@ -87,10 +87,8 @@ def test_the_backlog_groups_each_list_by_golden():
         "misses": [_miss("a.json", "placement", 1, "k_1")],
         "errors": [{"file": "b.json", "space": "placement", "slice": 0, "pool": "k_2", "error": "LoweringError: reduce loop"}],
     }
-    short = [{"file": "emmy/records/a.json", "gpu": "A", "row": "k_1_r", "kernel": "k_1", "held": 1, "target": 3}]
-
     text = subprocess.run(
-        ["jq", "-r", "-n", "--argjson", "gate", json.dumps([gate]), "--argjson", "short", json.dumps([short])]
+        ["jq", "-r", "-n", "--argjson", "gate", json.dumps([gate])]
         + ["--arg", "run", "RUN", "--arg", "weights", "the shipped weights", "-f", str(SCRIPTS / "prior_backlog.jq")],
         capture_output=True,
         text=True,
@@ -98,5 +96,4 @@ def test_the_backlog_groups_each_list_by_golden():
     ).stdout
 
     assert "### Misses (1)" in text and "<summary>a.json: 1</summary>\n\n- placement slice 1: `k_1` fuse -> cut" in text
-    assert "### Candidate groups under their target (1)" in text and "- `k_1_r` (`k_1`): 1 of 3" in text
     assert "### Pools that raise in the walk (1)" in text and "<summary>b.json: 1</summary>" in text

@@ -1,4 +1,4 @@
-"""Post a compact, non-pinging nightly refresh or model onboarding summary to Discord."""
+"""Post a compact, non-pinging nightly refresh, prior gate or model onboarding summary to Discord."""
 
 from __future__ import annotations
 
@@ -149,15 +149,8 @@ def _job_status(result: str, success: str) -> str:
     return "Failed; open the run for the failing step and logs."
 
 
-def _reported_field(name: str, result: str, summary: str, missing: str) -> dict[str, Any]:
-    """A job's field led by its own summary, after the job's status when it did not succeed."""
-    summary = summary.strip()
-    value = summary if result == "success" else " ".join(part for part in (_job_status(result, ""), summary) if part)
-    return {"name": name, "value": (value or missing)[:FIELD_VALUE_LIMIT], "inline": False}
-
-
 def _nightly_summary(environment: Mapping[str, str]) -> tuple[str, str, int, list[dict[str, Any]]]:
-    jobs = ("DURATIONS", "DISCOVER", "GAPS", "FILL", "GOLDENS", "PRIOR", "CANDIDATES")
+    jobs = ("DURATIONS", "DISCOVER", "GAPS", "FILL", "GOLDENS", "CANDIDATES")
     results = {job: environment.get(f"{job}_RESULT", "") for job in jobs}
     if "cancelled" in results.values():
         title = "Nightly refresh cancelled"
@@ -167,8 +160,8 @@ def _nightly_summary(environment: Mapping[str, str]) -> tuple[str, str, int, lis
         title = "Nightly refresh completed"
         description = (
             "CPU test durations and the recipe lifecycle were refreshed on main; "
-            "the compiler gaps were listed, every card's goldens and the prior reproduction gate held, the hardware "
-            "goldens filled and the candidate files pruned."
+            "the compiler gaps were listed, every card's goldens held, the hardware goldens filled "
+            "and the candidate files pruned."
         )
         color = SUCCESS_COLOR
     else:
@@ -182,12 +175,11 @@ def _nightly_summary(environment: Mapping[str, str]) -> tuple[str, str, int, lis
     value = gaps or _job_status(results["GAPS"], "No listing reported; open the run.")
     fields.append({"name": "Compiler gaps", "value": value[:FIELD_VALUE_LIMIT], "inline": False})
     # A failed fill can still have committed what it measured, so its own summary leads the job result.
-    fields.append(_reported_field("Golden fill", results["FILL"], environment.get("GOLDEN_FILL", ""), "No fill reported; open the run."))
+    fill = environment.get("GOLDEN_FILL", "").strip()
+    status = _job_status(results["FILL"], "")
+    value = fill if results["FILL"] == "success" else " ".join(part for part in (status, fill) if part)
+    fields.append({"name": "Golden fill", "value": (value or "No fill reported; open the run.")[:FIELD_VALUE_LIMIT], "inline": False})
     fields.append({"name": "Other cards' goldens", "value": _job_status(results["GOLDENS"], "Held."), "inline": False})
-    # A red gate fails the job and still says what the shipped priors and the refit missed.
-    fields.append(
-        _reported_field("Prior reproduction gate", results["PRIOR"], environment.get("PRIOR_GATE", ""), "No gate report; open the run.")
-    )
     realized = environment.get("CANDIDATES_REALIZED", "").strip() if results["CANDIDATES"] == "success" else ""
     value = realized or _job_status(results["CANDIDATES"], "No report; open the run.")
     fields.append({"name": "Candidate files", "value": value[:FIELD_VALUE_LIMIT], "inline": False})
@@ -202,6 +194,17 @@ def _nightly_summary(environment: Mapping[str, str]) -> tuple[str, str, int, lis
     return title, description, color, fields
 
 
+def _prior_summary(environment: Mapping[str, str]) -> tuple[str, str, int, list[dict[str, Any]]]:
+    """The prior gate's message: its one-line summary under the job's result. A red gate fails the job."""
+    result = environment.get("WORKFLOW_RESULT", "")
+    description = environment.get("PRIOR_GATE", "").strip() or "No gate report; open the run."
+    if result == "success":
+        return "Prior reproduction gate held", description, SUCCESS_COLOR, []
+    if result == "cancelled":
+        return "Prior reproduction gate cancelled", description, CANCELLED_COLOR, []
+    return "Prior reproduction gate red", description, FAILURE_COLOR, []
+
+
 def build_payload(environment: Mapping[str, str], *, now: datetime | None = None) -> dict[str, Any]:
     """Build the Discord webhook body from a GitHub Actions environment."""
     workflow_kind = environment.get("WORKFLOW_KIND", "")
@@ -209,6 +212,8 @@ def build_payload(environment: Mapping[str, str], *, now: datetime | None = None
         title, description, color, fields = _onboard_summary(environment)
     elif workflow_kind == "nightly":
         title, description, color, fields = _nightly_summary(environment)
+    elif workflow_kind == "prior":
+        title, description, color, fields = _prior_summary(environment)
     else:
         raise ValueError(f"Unsupported WORKFLOW_KIND: {workflow_kind!r}")
 

@@ -11,7 +11,8 @@ skills and CloudRift inference endpoint.
 | Workflow | Trigger | Runner | Result |
 | --- | --- | --- | --- |
 | **Tests** | Pull request to `main` | GitHub-hosted + `ubuntu-runners` | Runs Ruff, the complete test suite, and a PyPI package dry run. |
-| **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` | Refreshes CPU test durations directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, drops the candidate rows the compiler no longer realizes, runs the prior reproduction gate and commits a better refit when it is red, and posts one summary to #emmy-robots. |
+| **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` | Refreshes CPU test durations directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, drops the candidate rows the compiler no longer realizes, and posts one summary to #emmy-robots. |
+| **Prior gate** | Nightly schedule or manual dispatch | `ubuntu-runners` | Runs the whole prior reproduction gate, commits a refit to `main` when the gate is red and the refit misses fewer pools, rewrites the backlog issue, and posts one summary to #emmy-robots. |
 | **Publish to PyPI** | Manual dispatch or published GitHub release | GitHub-hosted | Verifies the source and distribution, publishes to PyPI, and optionally creates the release. |
 | **Verify or onboard model** | Nightly schedule or manual dispatch | `agent-runners` / `agents` | Qualifies one available exact model/GPU deployment and updates the rolling lifecycle PR. |
 | **Corpus timings** | Weekly schedule or manual dispatch | `agent-runners` / `agents` | Rents one CloudRift card and records its realization corpus timings on a rolling PR. |
@@ -52,10 +53,10 @@ installation and cache setup.
 The native-runtime job runs Rustfmt, Clippy with warnings denied, and locked Cargo tests on a GitHub-hosted runner.
 These checks require no GPU. Native GPU parity and failure recovery run through `make test-native` on supplied hardware.
 
-**Nightly refresh** holds the nightly jobs: the durations, gaps, goldens, prior, fill and candidates jobs on
+**Nightly refresh** holds the nightly jobs: the durations, gaps, goldens, fill and candidates jobs on
 `ubuntu-runners`, and the discovery job on the agent runners (see Model discovery and onboarding). Only the fill job
-rents a GPU. Every job has three hours, the prior job eighteen, and each long step a shorter limit of its own, so the
-summary steps after it still run and the message carries what a timed-out job finished. The jobs on `ubuntu-runners` set up through
+rents a GPU. Every job has three hours, and each long step a shorter limit of its own, so the summary steps after it
+still run and the message carries what a timed-out job finished. The jobs on `ubuntu-runners` set up through
 `.github/actions/setup-emmy` (Python, the Rust toolchain, `make setup-ci`) and commit through
 `.github/actions/push-to-main`. Every job runs the
 commit the run started from, so a manual dispatch from a branch tests the workflow on that branch; only a run on
@@ -66,21 +67,7 @@ successful run with changed timings commits and pushes directly to `main` with t
 through the `push_to_main` helper in `.github/workflows/scripts/bot_git.sh`, with the GitHub CLI as git's credential
 helper. The repository's pull-request ruleset grants that App a bypass; the separate rule still rejects force pushes.
 
-The prior job runs after the candidates job, on the goldens and candidate files the fill and candidates jobs left on
-`main`, and runs the whole prior reproduction gate on the shipped weights. Each node records its misses and the pools
-whose walk raises as JUnit properties; `prior_gate.py` reads them into one JSON object, and jq counts and compares
-them. A red gate refits both priors with README's "Fit the priors" commands and runs the gate again. When the refit
-misses fewer pools and every slice of both runs was judged, the job re-derives the known misses for it
-(`known_misses.jq`, the gate's slices and the proxy's pools), checks that the proxy the PR lane holds passes on them,
-and pushes the weights and that file to `main` like the durations job. The commit message lists the misses the refit
-fixed and added (`prior_refit.jq`). The push guards the goldens, the candidate files, the weights and the known
-misses: a move of `main` there means the refit was fit on stale rows, and stops it. Every run on `main` then rewrites
-the one open issue labelled `prior-gate` (`prior_backlog.jq`, with the job's own token): the misses the standing
-weights leave, the candidate groups under their target on those goldens (`emmy candidates build --json` on a copy of
-the candidate files), and the pools whose walk raises. The `refresh-prior` skill works that issue. The job fails
-whenever the gate on the shipped weights is red, and its records are the run's `prior-gate` artifact. The PR that
-changes the goldens or the compiler still refits both priors itself (AGENTS.md finalization step 22). Nobody has timed
-a refit on these runners; by hand the export alone took about three hours on a dev box.
+The nightly refresh runs no part of the prior reproduction gate; **Prior gate** below does.
 
 The shared push helper rebases and retries a push when `main` moved only in another job's file, named by
 `TOLERATED_PATHS`; any other move of `main` stops the push, so stale measurements cannot overwrite newer work. A job
@@ -117,6 +104,28 @@ The workflow ends with one GitHub-hosted notification job that waits for every o
 rows that realize, and the discovery outcome described below; a
 discovery agent that stopped short reports how many tool calls and notes it finished (`discovery_partial.jq`). Because that job is independent of the self-hosted ones, it still
 reports a failure, cancellation, or timeout.
+
+**Prior gate** is its own workflow because a refit takes hours: inside the nightly refresh it would hold that run's
+summary and, through the shared concurrency group, queue the next night. It starts six hours after the nightly refresh,
+so the goldens the fill measured and the candidate rows it pruned are on `main`, and runs the whole prior reproduction
+gate on the shipped weights. Each node records its misses and the pools whose walk raises as JUnit properties;
+`prior_gate.py` reads them into one JSON object, and jq counts and compares them. A red gate refits both priors with
+README's "Fit the priors" commands, without cross-validation (it only reports on the weights), and runs the gate
+again. When the refit misses fewer pools and every slice of both runs was judged, the job re-derives the known misses
+for it (`known_misses.jq`: the gate's slices and the proxy's pools), checks that the proxy the PR lane holds passes on
+them, and pushes the weights and that file to `main` through `push-to-main`, as the durations job does. The commit
+message lists the misses the refit fixed and the ones it added (`prior_refit.jq`): the added ones are accepted with
+the commit, with no review. The push guards the goldens, the candidate files, the weights and the known misses: a
+move of `main` there means the refit was fit on rows `main` no longer holds, and stops it.
+
+Every run on `main` then rewrites the one open issue labelled `prior-gate` (`prior_backlog.jq`, with the job's own
+token): the misses the standing weights leave and the pools whose walk raises. It does not run `emmy candidates build`
+for the groups under their target: over one large golden that took over forty minutes on a dev box. The
+`refresh-prior` skill works that issue and runs it per golden. The job fails whenever the gate on the shipped weights is red, its records are the run's
+`prior-gate` artifact, and a GitHub-hosted job posts its one-line summary to #emmy-robots. The PR that changes the
+goldens or the compiler still refits both priors itself (AGENTS.md finalization step 22). The schedule export and fit
+were once judged to need more time and memory than one runner has; nobody has run them on these runners yet, and by
+hand the export alone took about three hours on a dev box.
 
 ## Package publication
 

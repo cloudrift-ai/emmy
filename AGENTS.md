@@ -185,7 +185,7 @@ holds the RTX 5090's goldens; every other card's carry the off-lane `goldens` ma
 still owns a model golden's exact-GPU replay. The one list of expected failures is `tests/stale_goldens.py`: the nodes
 a stack of PRs in flight re-keyed, which only that stack adds to and its last PR restamps and empties.
 
-When the nightly refresh's prior reproduction gate is red, offer the `refresh-prior` skill.
+When the nightly prior gate workflow is red, offer the `refresh-prior` skill.
 
 When running a large subset (e.g. `tests/compiler/`), pass the same `-n auto --dist=loadgroup` flags `make test` uses to
 parallelize (add `-p no:randomly` for a stable order):
@@ -270,8 +270,8 @@ measured itself — README "Keep what a tune measured"), and the dataset `emmy d
 `manifest.json` beside one matrix file per pool, which `emmy fit` and `emmy eval prior` read; the readers never open
 the DB) — and nothing has a default, so a refit never touches the tune DB. The examples keep both under `_data/`,
 which git ignores. `emmy fit DATASET WEIGHTS` rewrites the checked-in weights of the dataset's space. When a PR must
-refit is finalization step 22; the nightly refresh refits when the whole gate is red and commits the new weights to
-main when they miss fewer pools. A stale dataset or artifact is refused after a featurizer version bump.
+refit is finalization step 22; the nightly prior gate workflow refits when the whole gate is red and commits the new
+weights to main when they miss fewer pools. A stale dataset or artifact is refused after a featurizer version bump.
 
 Quick test models / scripts (for local iteration):
 
@@ -420,8 +420,8 @@ Then run the gates, in this order, after every edit above is in:
     (`./venv/bin/pytest tests/compiler/pipeline/search/prior/test_reproduction.py -m goldens -n auto
     --dist=loadgroup`, hours of CPU). A PR that changes a hardware golden, or changes the compiler so the gate or its
     proxy goes red, refits both priors (README, "Fit the priors") and commits the weights with the known misses
-    re-derived for them (the `refresh-prior` skill, step 4). A recipe golden bears on neither: its rows reach the priors once promoted into the card's hardware golden, which is
-    a hardware golden change. Never lower the tolerance.
+    re-derived for them (the `refresh-prior` skill, step 4). A recipe golden bears on neither: its rows reach the
+    priors once promoted into the card's hardware golden, which is a hardware golden change. Never lower the tolerance.
 23. **Run the full suite**: `make test` — fix any failures. If a realization case comes back stale, `make
     test-corpus-regen` applies the fix; if a repository golden stops being the fresh lowering, `emmy golden restamp`
     applies that one (the `refresh-golden` skill). If golden rows go red, name the change that did it in the PR body —

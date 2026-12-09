@@ -2,10 +2,10 @@
 name: refresh-prior
 description: >-
   Work the prior reproduction gate's backlog: the misses a nightly refit could not fix and the pools whose walk raises.
-  Use when the nightly refresh's prior job is red, when its backlog issue (label `prior-gate`) lists misses, when a
+  Use when the nightly prior gate workflow is red, when its backlog issue (label `prior-gate`) lists misses, when a
   nightly refit commit added misses, or when asked to fix the prior gate. Reads the latest nightly run and the issue,
   records the missing measurements on the golden's card through the candidate and golden flows, refits both priors,
-  runs the gate and opens the PR. Never lowers the tolerance and never accepts a miss for the user.
+  runs the gate and opens the PR. Never lowers the tolerance, and adds no known miss the user has not seen.
 ---
 
 # Refresh the priors
@@ -13,32 +13,30 @@ description: >-
 The prior reproduction gate (`tests/compiler/pipeline/search/prior/test_reproduction.py`) holds the shipped priors to
 the hardware goldens they are fit on: with no measurement in scope, the placement prior must take a recorded arm at
 every cut or split fork, and the schedule prior must rank the golden row in the top half of its pool. A slice of a
-golden that misses a pool is red unless a person accepted it in `known_misses.json` beside the test.
+golden that misses a pool is red unless it is a known miss in `known_misses.json` beside the test.
 
-The nightly refresh's `prior` job runs the whole gate. When it is red it refits both priors on the hardware goldens
-and runs the gate again. A refit that misses fewer pools is committed to main with `known_misses.json` re-derived for
-it, once the proxy passes on it; the commit message lists the misses it fixed and added. Every run on main rewrites one
-issue (label
-`prior-gate`) with what the standing weights still miss, the candidate groups under their target on those goldens,
-and the pools whose walk raises. A refit alone does not fix those. This skill does, with measurements on the card.
+The nightly prior gate workflow (`.github/workflows/prior-gate.yml`) runs the whole gate. When it is red it refits
+both priors on the hardware goldens and runs the gate again. A refit that misses fewer pools is committed to main with
+`known_misses.json` re-derived for it, once the proxy passes on it: the misses it added become known misses with no
+review, and its commit message lists them beside the ones it fixed. Every run on main rewrites one issue (label
+`prior-gate`) with what the standing weights still miss and the pools whose walk raises. A refit alone does not fix those. This skill does, with measurements on the card.
 
 ## 1. Read the state
 
 Read the run and the issue themselves, never a copy of them:
 
 ```bash
-gh run list --workflow nightly-refresh.yml --branch main --limit 1 --json databaseId,headSha,conclusion
-gh run view RUN --log --job JOB                    # the prior job: which step it reached, the gate's warnings
+gh run list --workflow prior-gate.yml --branch main --limit 1 --json databaseId,headSha,conclusion
+gh run view RUN --log                              # which step it reached, the gate's warnings
 gh run download RUN --name prior-gate --dir _data/prior-gate
 gh issue list --label prior-gate --state open
 git log origin/main --oneline --grep '^prior: refit' -n 3   # the nightly's refit commits
 ```
 
 The artifact holds `prior_gate.py`'s records of each gate run: `shipped.json` (the shipped weights), `refit.json`
-(the refit, when the gate was red), `proxy.json` (the proxy on a better refit) and `short.json` (`emmy candidates
-build --json` over the goldens with misses). Each record has `misses` and `errors` (golden file, space, slice, pool),
-`red` (the nodes that failed) and `incomplete` (failed nodes that judged nothing). The issue caps its lists; the JSON
-does not.
+(the refit, when the gate was red) and `proxy.json` (the proxy on a better refit). Each record has `misses` and
+`errors` (golden file, space, slice, pool), `red` (the nodes that failed) and `incomplete` (failed nodes that judged
+nothing). The issue caps its lists; the JSON does not.
 
 Compare the run's commit with main. A hardware golden, the weights or the compiler that moved since makes the
 records stale: run the gate slices of the cards they touch again before acting on them.
@@ -57,7 +55,7 @@ one unasked.
 - **A schedule miss** (`space: schedule`): the prior ranks the golden row outside the top half of its pool, so the
   fit has too few measured schedules of that kernel to learn the pool. Fill the kernel's candidate groups on the
   golden's card: the `refresh-candidates` skill, "Fill short groups", with `emmy candidates build GOLDEN --json
-  short.json` naming the groups (the issue's middle list is that listing).
+  short.json` naming the groups. It takes many minutes on a large golden; run it only on the goldens with misses.
 - **A placement miss** (`space: placement`): the prior takes another arm than the golden at a cut or split fork. The
   label is the golden's recorded decision; nothing in the pool is priced. First ask whether the decision still holds:
   bench the golden's arm and the prior's arm of the pool's kernel on the card (the `PLACE` pin spellings are in
@@ -104,7 +102,7 @@ flow changes goldens and candidate files, which go through a PR.
 ## Never
 
 - Never lower `TOLERANCE` or `SCHEDULE_TOP`, and never edit `known_misses.json` by hand: it is the jq re-derivation
-  of a whole gate run, and only a merge accepts it.
+  of a whole gate run. A known miss this skill adds is in its PR body for the user to see.
 - Never close the backlog issue: the nightly rewrites it from each run.
 - Never file a measurement under another card's golden.
 

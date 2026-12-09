@@ -5,8 +5,8 @@ def key: [.file, .space, .pool, .golden];
 def line: "- `\(.file)` \(.space) slice \(.slice): `\(.pool)` \(.found) -> \(.golden)";
 def listed($title; $items):
   "\($title) (\($items | length)):\n"
-  + ([$items[:200][] | line] | join("\n"))
-  + (if ($items | length) > 200 then "\n- and \(($items | length) - 200) more in the run's `prior-gate` artifact" else "" end)
+  + ([$items[:50][] | line] | join("\n"))
+  + (if ($items | length) > 50 then "\n- and \(($items | length) - 50) more in the run's `prior-gate` artifact" else "" end)
   + "\n";
 ($shipped[0].misses | map(key)) as $before
 | ($refit[0].misses | map(key)) as $after

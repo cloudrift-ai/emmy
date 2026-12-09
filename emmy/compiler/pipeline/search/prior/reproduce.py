@@ -16,8 +16,8 @@ an exported pool is a screen; this asks the question the way a deploy asks it. T
 
 Both run GPU-free, under the pool's own card. ``emmy eval prior`` prints the verdicts; the reproduction test holds
 every repository golden to one tolerance and names what fell short. The PR that changes the goldens or the compiler
-refits both priors when the gate falls short (README, "Fit the priors"); the nightly refresh refits when the whole gate
-is red.
+refits both priors when the gate falls short (README, "Fit the priors"); the nightly prior gate workflow refits when the
+whole gate is red.
 """
 
 from __future__ import annotations

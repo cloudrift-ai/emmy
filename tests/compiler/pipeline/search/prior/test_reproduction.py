@@ -2,7 +2,7 @@
 hardware goldens record — the set they are fit on — at one tolerance, in both spaces: a placement fork's arm
 exactly, a schedule row within the top ``SCHEDULE_TOP`` of its pool as the prior orders it.
 
-The whole gate runs off the PR lane, under the ``goldens`` marker (the nightly refresh, or ``pytest -m goldens``):
+The whole gate runs off the PR lane, under the ``goldens`` marker (the nightly prior gate workflow, or ``pytest -m goldens``):
 every hardware golden's pools cost hours of CPU, most of it walking the placement forks of the few largest fused
 kernels. ``make test`` holds a proxy of it instead (``test_the_shipped_placement_prior_reproduces_a_proxy``): the
 RTX 5090's ``PROXY_POOLS`` smallest placement pools that carry a recorded decision, about 2% of the gate's work. Those
@@ -25,13 +25,13 @@ pool.
 
 A red node names the rows the prior cannot reproduce. A change to a hardware golden refits the priors in the same PR
 (README, "Fit the priors"); a recipe's golden is neither trained on nor gated, and its rows reach the priors once
-promoted into the card's hardware golden. Never lower the tolerance. A hardware golden's node the
-user has accepted as a known miss is ``xfail`` in ``KNOWN_MISSES``, strict: the refit that reproduces it turns the
-node into an unexpected pass, which is the signal to drop the entry.
+promoted into the card's hardware golden. Never lower the tolerance. A hardware golden's node with a known miss is
+``xfail`` in ``KNOWN_MISSES``, strict, and only for the gate's own assertion: the refit that reproduces it turns the
+node into an unexpected pass, which is the signal to drop the entry, and a node that raises before its walk is red.
 
 A pool whose walk raises is a compiler bug, not a prior's miss: it is left out of the rate and named in a warning.
 Every node records its misses and its raising pools as the JUnit properties ``misses`` and ``errors`` (``pytest
---junitxml``), which the nightly refresh reads to refit when the gate is red and to list what a refit cannot fix.
+--junitxml``), which the nightly prior gate workflow reads to refit when the gate is red and to list what a refit cannot fix.
 """
 
 from __future__ import annotations
@@ -110,9 +110,9 @@ def _pools(path: Path, space: str) -> list:
         return process.submit(_build, path, space).result()
 
 
-#: The misses a person has accepted, read from ``known_misses.json`` beside this file: the gate's slices that miss a pool
+#: The known misses, read from ``known_misses.json`` beside this file: the gate's slices that miss a pool
 #: (``gate``: golden file, space, slice numbers) and the proxy's pools that do not reproduce (``proxy``). Every refit
-#: re-derives the file from a whole gate run; the nightly refresh's refit commits list the misses each one added.
+#: re-derives the file from a whole gate run; the nightly prior gate workflow's refit commits list the misses each one added.
 _KNOWN = json.loads(Path(__file__).with_name("known_misses.json").read_text())
 _REASONS = {
     "placement": "the placement prior misses a cut or split fork it trained on",
@@ -126,7 +126,7 @@ KNOWN_MISSES: dict[tuple[str, str, int], str] = {
 def _marks(path: Path, space: str, k: int) -> tuple:
     group = pytest.mark.xdist_group(f"prior_gate_{path.stem}_{space}_{k % GROUPS[space]}")
     reason = KNOWN_MISSES.get((path.name, space, k))
-    return (pytest.mark.goldens, group) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
+    return (pytest.mark.goldens, group) + ((pytest.mark.xfail(reason=reason, strict=True, raises=AssertionError),) if reason else ())
 
 
 def _parameters():
@@ -274,7 +274,7 @@ def test_the_shipped_placement_prior_reproduces_a_proxy(node: int, record_proper
     assert not stale, f"PROXY_MISSES names pools the proxy no longer holds: {stale}"
     verdicts = reproduce_placement(share, OfflinePrior(path=str(default_file("placement"))), among=decided)
     missed = {_label(v.pool): f"{v.error}" if v.error else f"{v.found} -> {v.golden}" for v in verdicts if not v.ok}
-    record_property("misses", json.dumps([{"file": PROXY_GOLDEN.name, "space": "proxy", "pool": label} for label in sorted(missed)]))
+    record_property("misses", json.dumps([{"file": PROXY_GOLDEN.name, "space": "placement", "pool": label} for label in sorted(missed)]))
     expected = PROXY_MISSES & {_label(pool) for pool in share}
     new = sorted(set(missed) - expected)
     fixed = sorted(expected - set(missed))

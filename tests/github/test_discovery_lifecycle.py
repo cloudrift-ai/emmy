@@ -113,7 +113,7 @@ def test_discovery_runs_the_dispatched_commit_and_commits_to_main():
         (
             "nightly-refresh.yml",
             "discover",
-            ["durations", "gaps", "goldens", "prior", "fill", "candidates", "discover"],
+            ["durations", "gaps", "goldens", "fill", "candidates", "discover"],
             "nightly",
             "Send nightly summary",
         ),
@@ -144,11 +144,11 @@ def test_model_lifecycle_workflow_posts_discord_summary_from_separate_job(workfl
         # Discovery commits to main; there is no rolling PR to link.
         assert "pr_number" not in lifecycle["outputs"]
         assert "PR_NUMBER" not in notify["env"]
-        # One summary for the run: every job's result.
-        for job in ("durations", "gaps", "goldens", "prior", "fill", "candidates", "discover"):
+        # One summary for the run: every job's result. The prior gate posts its own (prior-gate.yml).
+        for job in ("durations", "gaps", "goldens", "fill", "candidates", "discover"):
             assert notify["env"][f"{job.upper()}_RESULT"] == f"${{{{ needs.{job}.result }}}}"
         assert notify["env"]["DURATIONS_UPDATED"] == "${{ needs.durations.outputs.updated }}"
-        assert notify["env"]["PRIOR_GATE"] == "${{ needs.prior.outputs.summary }}"
+        assert "prior" not in document["jobs"]
     else:
         assert notify["env"]["WORKFLOW_RESULT"] == f"${{{{ needs.{primary_job}.result }}}}"
         lifecycle_pr = next(step for step in lifecycle["steps"] if step.get("id") == "lifecycle-pr")
