@@ -7,9 +7,10 @@ serializable account of how that value is reconstructed.
 
 Matching rule — the cone rooted at a node ``r``:
 
-- every transitive input of ``r`` bottoms out in a source-backed or scalar ``ConstantOp``, or in a static range;
+- every transitive input of ``r`` bottoms out in a source-backed or scalar ``ConstantOp``, or in a static
+  ``RangeOp``;
 - every interior op is a NumPy-evaluable generic tensor/layout op with static shapes;
-- the cone contains real computation, not only layout changes or a range: a range alone is a coordinate, which
+- the cone contains real computation, not only layout changes or a ``RangeOp``: one alone is a coordinate, which
   the Loop lowering writes as an expression, and it folds only as a leaf of a cone that computes with it;
 - ``r`` is MAXIMAL: no consumer of ``r`` would itself extend the constant-only cone (otherwise
   the fold waits and fires at that consumer, so one constant absorbs the whole cone);

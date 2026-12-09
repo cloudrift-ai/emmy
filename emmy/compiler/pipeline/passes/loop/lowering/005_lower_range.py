@@ -1,8 +1,8 @@
 """Lower a ``RangeOp`` to a ``LoopOp`` whose cell stores its own coordinate.
 
-A range is never a buffer of values: static or symbolic, it is a loop over its length that writes ``start + step *
-coordinate``, and fusion carries that expression into every reader. An index or a mask built from a range is then a
-function of the loop coordinates, which a kernel can reason about where a loaded value says nothing.
+A ``RangeOp`` is never a buffer of values: static or symbolic, it is a loop over its length that writes ``start +
+step * coordinate``, and fusion carries that expression into every reader. An index or a mask built from one is then
+a function of the loop coordinates, which a kernel can reason about where a loaded value says nothing.
 """
 
 from __future__ import annotations
