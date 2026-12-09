@@ -240,14 +240,17 @@ def _outlined(exact: int, body: Body) -> tuple[Body, dict[str, Subroutine]]:
     return _stored_as_codes(_one_per_value(normalize_body(compact))), seeds
 
 
+@lru_cache(maxsize=4096)
 def _stores(target: Subroutine, axes: tuple, args: tuple) -> Body:
-    """The kernel that stores ``target`` at ``args`` over ``axes``: its body, every call expanded."""
+    """The kernel that stores ``target`` at ``args`` over ``axes``: its body, every call expanded. Remembered: a
+    subroutine stored at its own parameters is one side of every comparison it takes part in."""
     stmts: tuple[Statement, ...] = (Call(target.result, target, args), Write("_", tuple(Var(axis.name) for axis in axes), (target.result,)))
     for axis in reversed(axes):
         stmts = (Loop(axis, stmts),)
     return LoopOp(body=Body(stmts)).body
 
 
+@lru_cache(maxsize=1 << 18)
 def _at_other_coordinates(wide: Subroutine, other: Subroutine) -> tuple[Subroutine, tuple] | None:
     """``wide`` and the arguments it gives ``other``'s value at, over ``other``'s parameters, or ``None`` where
     ``other`` is not ``wide`` read at other coordinates: a view of the value at every second column, at a row of a
@@ -256,7 +259,10 @@ def _at_other_coordinates(wide: Subroutine, other: Subroutine) -> tuple[Subrouti
     hold only where the two kernels they describe are one.
 
     Where ``other`` reads one coordinate right past ``wide``'s extent (the second half of a row whose first half is
-    ``wide``), the subroutine returned is ``wide`` over both: one value, stored once over the whole row."""
+    ``wide``), the subroutine returned is ``wide`` over both: one value, stored once over the whole row.
+
+    Remembered by the pair: a subroutine of a normal form is one object per content and buffer binding, and every
+    round of :func:`_one_per_value`, and every piece a cut leaves, compares the pairs its kernel's parent compared."""
     if wide.name == other.name or set(wide.buffers) != set(other.buffers):
         return None
 
