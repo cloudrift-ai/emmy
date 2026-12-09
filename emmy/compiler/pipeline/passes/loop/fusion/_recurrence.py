@@ -43,7 +43,7 @@ from emmy.compiler.ir.loop.analysis import BodyAnalysis
 from emmy.compiler.ir.loop.assembly import NotSupported, Program, definitions, recurrence, seed_buffers
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Call, Load, Loop, Recur, Statement, Subroutine, Write, prove_steps
 from emmy.compiler.pipeline import Match, RuleSkipped
-from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, carries_state, live_outputs_of, seeds_of
+from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, carries_state, live_outputs_of
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +178,18 @@ def _stateful(graph: Graph, region: set[str], state: str) -> set[str]:
     return found
 
 
+def _seeds_of(graph: Graph, region: set[str]) -> set[str]:
+    """The buffers of ``region``, the loops of one step, that seed a recurrence of it. The step keeps them: a
+    recurrence inside it reads its seed as a buffer until the roll closes it over the step (``_closed``)."""
+    return {
+        name
+        for nid in region
+        if isinstance(graph.nodes[nid].op, LoopOp)
+        for name in seed_buffers(graph.nodes[nid].op.body)
+        if (producer := graph.producer(name)) is not None and producer.id in region
+    }
+
+
 def _spliced(graph: Graph, region: set[str], state: str, stored: str) -> tuple[Body, tuple[str, ...], tuple[tuple[str, object], ...]]:
     """The step as ONE body under step-independent buffer names, the buffers it keeps — the state
     it stores first, then whatever else of the recurrence is read outside the step — and the
@@ -185,11 +197,9 @@ def _spliced(graph: Graph, region: set[str], state: str, stored: str) -> tuple[B
     copy of a scalar constant; the body names each by its position, so two steps reading equal
     constants spell the same body, and the rolled kernel reads the first step's copies."""
     stateful = _stateful(graph, region, state)
-    seeds = seeds_of(graph, region)
-    live = (
-        stored,
-        *(name for name in live_outputs_of(graph, region) if name != stored and (name in seeds or graph.producer(name).id in stateful)),
-    )
+    seeds = _seeds_of(graph, region)
+    kept = (name for name in live_outputs_of(graph, region, seeds) if name in seeds or graph.producer(name).id in stateful)
+    live = (stored, *(name for name in kept if name != stored))
     try:
         merged = build_merged_region(graph, region, live)
     except UnfusableStmt as doom:

@@ -236,7 +236,9 @@ def test_the_row_substitution_composes_to_its_last_state_and_matches_eager(pin: 
 
     graph, _, (module, _, _) = graph_from_code(_INVERSE.format(n=8))
     with pinned_knobs({SCAN: pin} if pin else {}):
-        graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(Pipeline.build(LOOP_PASSES).run(graph))
+        graph = Pipeline.build(["tile/lift", "tile/cut"], select=["cut_recurrences", "lift", "cut"]).run(
+            Pipeline.build(LOOP_PASSES).run(graph)
+        )
     carrying = [node.op for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
     # Two parts walk a probe and a prefix; six read their maps off the step, and one map left carries nothing.
     assert len(carrying) == {"": 1, "g2k": 2, "g6k3": 0}.get(pin, 1), "no walk: the prefix stores the last state"
@@ -275,7 +277,7 @@ def test_the_chunk_loop_of_the_gated_delta_rule_composes_and_matches_eager(pin: 
     from tests.compiler.passes.test_roll_recurrence import _run as run_loops  # noqa: PLC0415
 
     graph, _, (module, _, _) = graph_from_code(_WRAPPED_RULE)
-    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(Pipeline.build(LOOP_PASSES).run(graph))
+    lifted = Pipeline.build(["tile/lift"], select=["cut_recurrences", "lift"]).run(Pipeline.build(LOOP_PASSES).run(graph))
     carrying = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
     (chunks,) = (node.op.with_io(lifted, node).name for node in carrying if _affine(node.op) is not None)
     with pinned_knobs({f"REDUCE@{chunks}": pin, "REDUCE": ""}):
@@ -355,7 +357,9 @@ def test_the_delta_rule_splits_and_matches_eager() -> None:
 
     graph, _, (module, _, _) = graph_from_code(_delta(b=2, t=36, d=8, chunk=4))
     with pinned_knobs({"REDUCE": "g2k"}):
-        graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(Pipeline.build(LOOP_PASSES).run(graph))
+        graph = Pipeline.build(["tile/lift", "tile/cut"], select=["cut_recurrences", "lift", "cut"]).run(
+            Pipeline.build(LOOP_PASSES).run(graph)
+        )
     carrying = [node.op for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
     assert len(carrying) == 3 and sum(carries_partition(tile) for tile in carrying) == 2
 

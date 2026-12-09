@@ -1,17 +1,19 @@
-"""Lower an additive ``ScanOp`` to a serial-prefix ``LoopOp``.
+"""Lower an additive ``ScanOp`` to a ``LoopOp`` that holds a recurrence over the scan axis.
 
-The scan axis carries one accumulator across its ordered loop. Writing that accumulator after each update preserves
-the cumulative value at every input coordinate; free axes remain ordinary enclosing loops.
+The running sum is a recurrence whose steps are the positions of the scan axis: each step adds its input to the
+step before, from zero. That is the one spelling of a value that reads itself, so fusion merges the sum with its
+producer and its readers as it merges any recurrence. The lift reads a recurrence of this shape back as one ordered
+reduction that stores every step (``running_sums``).
 """
 
 from __future__ import annotations
 
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.elementwise import ElementwiseImpl, reduce_canon
-from emmy.compiler.ir.expression import Var
-from emmy.compiler.ir.loop import Accum, Axis, Load, Loop, LoopOp, Write
-from emmy.compiler.ir.stmt import Body
+from emmy.compiler.ir.elementwise import reduce_canon
+from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
+from emmy.compiler.ir.loop import Assign, Axis, Load, Loop, LoopOp, Write
+from emmy.compiler.ir.stmt import Body, Call, Recur, Subroutine, canonical_subroutine
 from emmy.compiler.ir.tensor.ir import ScanOp
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 
@@ -41,20 +43,21 @@ def rewrite(match: Match, root: Node) -> Graph | None:
 
     axes = tuple(Axis(name=f"a{i}", extent=dim) for i, dim in enumerate(src_shape))
     scan_axis = axes[axis]
+    cells = tuple(item for item in axes if item != scan_axis)
     index = tuple(Var(item.name) for item in axes)
-    inner: Body = (
-        Loop(
-            axis=scan_axis,
-            body=(
-                Load(names=("in0",), input=src_id, index=index),
-                Accum(name="acc", value="in0", op=ElementwiseImpl("add"), axes=(scan_axis.name,)),
-                Write(output=f"loop_{root.id}", index=index, values=("acc",)),
-            ),
-        ),
+    at = (Var(scan_axis.name), *(Var(item.name) for item in cells))
+    step = Body(
+        (
+            Recur("before", (BinaryExpression("-", at[0], Literal(1, "int")), *at[1:])),
+            Load(names=("in0",), input=src_id, index=index),
+            Assign("sum", BinaryExpression("+", Var("before"), Var("in0"))),
+        )
     )
-    body = inner
-    for free_axis in reversed([item for item in axes if item != scan_axis]):
-        body = (Loop(axis=free_axis, body=body),)
+    seed = Subroutine("seed", cells, Body((Assign("seed", Literal(0.0)),)), "seed")
+    running = canonical_subroutine(Subroutine(f"loop_{root.id}", (scan_axis, *cells), step, "sum", seed))
+    body: Body = (Call("sum", running, at), Write(output=f"loop_{root.id}", index=index, values=("sum",)))
+    for item in reversed(axes):
+        body = (Loop(axis=item, body=body),)
     kernel = LoopOp(body=body)
 
     frag = Graph()

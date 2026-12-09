@@ -307,13 +307,12 @@ fn cells(
             .chain(numbering.states.iter())
             .filter(|name| !rank.contains_key(*name))
             .map(|name| {
-                (
-                    *name,
-                    Key::tuple([
-                        paint(colors, name),
-                        Key::Tuple(down.get(name).cloned().unwrap_or_default()),
-                    ]),
-                )
+                // Shared: a cell is as long as the body, and every read of the buffer keys it.
+                let cell = Key::tuple([
+                    paint(colors, name),
+                    Key::Tuple(down.get(name).cloned().unwrap_or_default()),
+                ]);
+                (*name, Key::Param(Param::new(cell)))
             })
             .collect();
         if partition(&fresh) == partition(cell) {

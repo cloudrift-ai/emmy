@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import replace
 
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.loop import LoopOp, splice_graph
-from emmy.compiler.ir.loop.assembly import definitions, seed_buffers
+from emmy.compiler.ir.loop import LoopOp, closed_over, splice_graph
+from emmy.compiler.ir.loop.assembly import definitions
 
 
 def carries_state(op: LoopOp) -> bool:
-    """Whether ``op`` holds a recurrence — rolled into one kernel."""
+    """Whether ``op`` holds a recurrence."""
     return any(target.seed is not None for target in definitions(op.body))
 
 
@@ -21,23 +22,9 @@ def writes_in_place(node: Node) -> bool:
     return any(tensor.alias is not None for tensor in node.outputs)
 
 
-def seeds_of(graph: Graph, region: set[str]) -> set[str]:
-    """The buffers of ``region`` that seed a recurrence of it. A recurrence's seed reads them and no statement of
-    the body does, so the splice has no reader to inline them into: the merged kernel stores the seed and starts
-    the recurrence from it."""
-    return {
-        name
-        for nid in region
-        if isinstance(graph.nodes[nid].op, LoopOp)
-        for name in seed_buffers(graph.nodes[nid].op.body)
-        if (producer := graph.producer(name)) is not None and producer.id in region
-    }
-
-
-def live_outputs_of(graph: Graph, region: set[str]) -> tuple[str, ...]:
-    """The region's buffers read outside it, exported by the graph or seeding a carried state of the region
-    (:func:`seeds_of`), in topological order."""
-    kept = set(graph.outputs) | seeds_of(graph, region)
+def live_outputs_of(graph: Graph, region: set[str], kept: Collection[str] = ()) -> tuple[str, ...]:
+    """The region's buffers read outside it, exported by the graph or among ``kept``, in topological order."""
+    kept = {*graph.outputs, *kept}
     live: list[str] = []
     for nid in graph.topological_order():
         if nid not in region:
@@ -48,8 +35,10 @@ def live_outputs_of(graph: Graph, region: set[str]) -> tuple[str, ...]:
     return tuple(live)
 
 
-def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...]) -> LoopOp | None:
-    """Splice one maximal region, sharing equal upstream demands across roots."""
+def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...], *, close: bool = False) -> LoopOp | None:
+    """Splice one maximal region, sharing equal upstream demands across roots. With ``close`` a recurrence of the
+    region reads what the region's other loops store as their values (``closed_over``), as a kernel that keeps no
+    buffer between its loops must; without, it loads the buffers ``live_outputs`` keeps."""
     order = [nid for nid in graph.topological_order() if nid in region]
     sub = Graph()
     external: list[str] = []
@@ -65,7 +54,8 @@ def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str,
         sub.add_node(InputOp(), [], ext_t, node_id=ext_id)
     for nid in order:
         node = graph.nodes[nid]
-        sub.add_node(node.op, list(node.inputs), outputs=node.outputs, node_id=nid)
+        op = closed_over(sub, nid, node.op) if close and isinstance(node.op, LoopOp) else node.op
+        sub.add_node(op, list(node.inputs), outputs=node.outputs, node_id=nid)
     sub.outputs = list(live_outputs)
 
     result = splice_graph(sub)

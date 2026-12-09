@@ -6,7 +6,7 @@ import pytest
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.frontend.ir import LinearOp
-from emmy.compiler.ir.loop import Assign, Loop, LoopOp, observes_running_accumulator
+from emmy.compiler.ir.loop import Assign, Loop, LoopOp
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from tests.compiler.helpers import golden_lane
@@ -174,13 +174,13 @@ def _chain_beside_a_sibling(stages: dict[str, LoopOp], widths: dict[str, int] | 
 def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
     """The maximal region contains a chain no splice can construct: each stage reads the last at
     two affine maps, so stage 0 is demanded under two to the twelfth σs. The roller replaces the
-    chain by one kernel that carries its state, and everything else — the producer, the broadcast
-    the first state reads, the plain sibling — is one region and one kernel. Fusion never declines
-    a region: leaving the chain unrolled and shrinking around it is what shattered DeepSeek-V4's
+    chain by one recurrence, and it is one region and one kernel with everything else — the producer, the
+    broadcast the first state reads, the plain sibling, the read of the last state the graph exports. Fusion
+    never declines a region: leaving the chain unrolled and shrinking around it is what shattered DeepSeek-V4's
     post block into 433 kernels where pre-maximal fusion produced 92, and it made the kernel set
     depend on the order the producers were visited in."""
     from emmy.compiler.backend.numpy import NumpyBackend
-    from emmy.compiler.pipeline.passes.loop.fusion._region import carries_state
+    from emmy.compiler.ir.loop.assembly import recurrences
     from tests.compiler.ir.loop.test_splicer import _affine_recurrence_chain
 
     stages, _edges, _roots = _affine_recurrence_chain(12)
@@ -191,13 +191,11 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
 
     fused = Pipeline.build(["loop/fusion"]).run(graph)
 
-    kernels = {nid: node.op for nid, node in fused.nodes.items() if isinstance(node.op, LoopOp)}
-    (rolled,) = (op for op in kernels.values() if carries_state(op))
-    (steps,) = (stmt for stmt in rolled.body if isinstance(stmt, Loop))
-    assert steps.axis.extent.as_static() == 11, "eleven states carried from the first, which reads the broadcast"
-    (merged,) = (nid for nid, op in kernels.items() if not carries_state(op) and "easy" in op.outputs)
-    assert set(kernels[merged].outputs) >= {"easy", "s0"}, "the producer, the broadcast, the first state and the sibling are one kernel"
-    assert len(kernels) == 3, sorted(kernels)  # ... plus the slice of the last state the graph exports
+    (merged,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
+    (rolled,) = recurrences(merged.body)
+    assert rolled.axes[0].extent.as_static() == 11, "eleven states carried from the first, which reads the broadcast"
+    assert rolled.seed.buffers == ("b0",), "the first state is a value of the kernel: the recurrence starts from it"
+    assert set(merged.outputs) == {"easy", last}, "the sibling and the last state the graph exports"
     after = backend.run(backend.compile(fused), input_data=inputs)[0].outputs
     for name in (last, "easy"):
         np.testing.assert_allclose(after[name], before[name])
@@ -370,18 +368,15 @@ def test_two_stores_fused_whole_sweep_side_by_side_under_the_value_they_share() 
 
 
 @pytest.mark.parametrize("code", [_BESIDE_A_RUNNING_SUM, _BESIDE_A_RECURRENCE])
-def test_a_running_sum_or_a_recurrence_parts_the_loops_on_its_two_sides(code: str) -> None:
-    """A kernel that keeps a running sum or carries a state is in no region, and a path through it joins the loop
-    that feeds it to the loop that reads it: those two stay two kernels. The loop beside them is as deep in the
-    graph as the first, and is one kernel with it."""
-    from emmy.compiler.pipeline.passes.loop.fusion._region import carries_state
+def test_a_running_sum_or_a_recurrence_fuses_with_its_producer_and_its_readers(code: str) -> None:
+    """A running sum and a rolled recurrence are values that read themselves, and a kernel holds one as it holds
+    any value: the loop that feeds it, the loop that reads it and the loop beside them are one kernel with it."""
+    from emmy.compiler.ir.loop.assembly import recurrences
 
     fused, outputs = _fused_beside_eager(code)
-    after, beside = (fused.producer(name) for name in fused.outputs)
-    (between,) = [fused.producer(name) for name in after.inputs]
-    assert carries_state(between.op) or observes_running_accumulator(between.op)
-    assert [fused.producer(name).id for name in between.inputs] == [beside.id] and beside.id != after.id
-    assert sum(isinstance(node.op, LoopOp) for node in fused.nodes.values()) == 3
+    (kernel,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
+    (held,) = recurrences(kernel.body)
+    assert set(held.buffers) < set(fused.inputs) and set(kernel.outputs) == set(fused.outputs)
     for got, want in outputs:
         np.testing.assert_allclose(got.reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
@@ -439,17 +434,15 @@ def test_the_kernel_set_does_not_depend_on_the_order_the_producers_are_visited_i
 def _unexplained_boundaries(graph: Graph) -> list[tuple[str, str]]:
     """Every edge between two kernels of a fused graph that no correctness boundary explains — a
     fusion gate. Derived from the op kinds alone, not from ``regions()``: the edge ``u -> v`` could
-    have been one kernel when every node on a path between them is a loop fusion may merge (no
-    carried state, no running-accumulator output), none of them writes a packed buffer, and none
+    have been one kernel when every node on a path between them is a loop, none of them writes a packed buffer, and none
     writes in place or produces the buffer a kernel writes over, and the consumer is not stored over a
     buffer the producer computes from. Such an edge is a region fusion declined, whatever the reason."""
-    from emmy.compiler.pipeline.passes.loop.fusion._region import carries_state, writes_in_place
+    from emmy.compiler.pipeline.passes.loop.fusion._region import writes_in_place
 
     nodes = graph.nodes
 
     def mergeable(nid: str) -> bool:
-        op = nodes[nid].op
-        return isinstance(op, LoopOp) and not carries_state(op) and not observes_running_accumulator(op)
+        return isinstance(nodes[nid].op, LoopOp)
 
     def packed(nid: str) -> bool:
         return any((tensor := graph.buffer(buf)) is not None and tensor.dtype.logical_elems > 1 for buf in nodes[nid].buffer_names())
@@ -604,7 +597,7 @@ def test_a_region_the_splicer_cannot_build_raises(monkeypatch) -> None:
     from emmy.compiler.pipeline.passes.loop.fusion import _region
 
     # The pass loads its rule module afresh, so the rule imports the refusing splice.
-    monkeypatch.setattr(_region, "build_merged_region", lambda *_: None)
+    monkeypatch.setattr(_region, "build_merged_region", lambda *_, **__: None)
     with pytest.raises(ValueError, match="fusion cannot splice the region"):
         Pipeline.build(LOOP_PASSES).run(_chained_matmuls())
 

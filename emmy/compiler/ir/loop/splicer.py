@@ -62,11 +62,12 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var, affine_form
 from emmy.compiler.ir.loop.assembly import NotSupported, Program, Splicer, UnfusableStmt, definitions
 from emmy.compiler.ir.loop.ir import Load, Loop, LoopOp, Write
+from emmy.compiler.ir.stmt import Call
 
 logger = logging.getLogger(__name__)
 
@@ -82,13 +83,6 @@ class _OutputEquivalenceCluster:
     buffers: tuple[str, ...]
     copy_nodes: tuple[str, ...]
     inverse_strides: tuple[tuple[int, ...], ...]
-
-
-def observes_running_accumulator(op: LoopOp) -> bool:
-    """Whether a Write of ``op`` observes an accumulator before its reduce loop completes — an
-    ordered prefix output (a scan) no merged body preserves, so the loop is a kernel of its own."""
-    meta = op.analyze()
-    return any(meta.observes_running_accumulator(write, scope) for write, scope in meta.writes)
 
 
 # ---------------------------------------------------------------------------
@@ -190,29 +184,46 @@ def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
         if root_node is None or root_node.id not in loops:
             return None
         roots.append((root_node.id, output))
-    splice_edges: dict[tuple[str, str], tuple[str, str]] = {}
-    external_order: list[str] = []
-    seen_external: set[str] = set()
-
-    for node_id, op in loops.items():
-        # A Load is a splice edge if its source buf names another LoopOp node; every other buffer the op reads, a
-        # subroutine's included, is an external input. We key edges off the buf name (Load.source is the producing
-        # node's id), not a positional input index — so a single edge entry covers every Load that reads the same
-        # producer.
-        for ld in op.body.loads:
-            input_producer = graph.producer(ld.input)
-            if input_producer is not None and input_producer.id in loops:
-                splice_edges[(node_id, ld.input)] = (input_producer.id, ld.input)
-        for inp in (*(ld.input for ld in op.body.loads), *(name for target in definitions(op.body) for name in target.buffers)):
-            input_producer = graph.producer(inp)
-            if (input_producer is None or input_producer.id not in loops) and inp not in seen_external:
-                seen_external.add(inp)
-                external_order.append(inp)
-
+    splice_edges, external_order = _edges(graph, loops)
     merged = splice_loops(loops=loops, splice_edges=splice_edges, roots=tuple(roots))
     if merged is None:
         return None
     return merged, external_order
+
+
+def _edges(graph, loops: dict[str, LoopOp]) -> tuple[dict[tuple[str, str], tuple[str, str]], list[str]]:
+    """The splice edges among ``loops`` and the buffers they read from outside, in first-seen order. A buffer a loop
+    reads is a splice edge if another of the loops stores it, and an external input otherwise, whether a load of the
+    body or a subroutine reads it. Edges are keyed by the buffer's name (the id of the node that stores it), so one
+    entry covers every read of one producer."""
+    splice_edges: dict[tuple[str, str], tuple[str, str]] = {}
+    external_order: list[str] = []
+    for node_id, op in loops.items():
+        for inp in (*(ld.input for ld in op.body.loads), *(name for target in definitions(op.body) for name in target.buffers)):
+            input_producer = graph.producer(inp)
+            if input_producer is not None and input_producer.id in loops:
+                splice_edges[(node_id, inp)] = (input_producer.id, inp)
+            elif inp not in external_order:
+                external_order.append(inp)
+    return splice_edges, external_order
+
+
+def closed_over(graph, node_id: str, op: LoopOp) -> LoopOp:
+    """``op``, a loop that joins the loops of ``graph`` as ``node_id``, with each recurrence it holds closed over them:
+    a load of a buffer one of those loops stores, in a recurrence's body or its seed, becomes that loop's stored value
+    (``Program.closed``). The loops are to be one kernel, which keeps no buffer between them, and the splice reads a
+    subroutine as a value it calls, never a body it reconstructs. The loops of ``graph`` are closed already, so a
+    recurrence a stored value reads is too."""
+    loops = {node.id: node.op for node in graph.nodes.values() if isinstance(node.op, LoopOp)} | {node_id: op}
+    edges, _ = _edges(graph, loops)
+    if not any((node_id, name) in edges for target in definitions(op.body) for name in target.buffers):
+        return op
+    program = Program({tag: each.analyze() for tag, each in loops.items()}, edges)
+
+    def closed(stmt):
+        return stmt.replace(target=program.closed(node_id, stmt.target)) if isinstance(stmt, Call) else stmt
+
+    return replace(op, body=op.body.map(closed))
 
 
 def _output_equivalence_clusters(graph, loop_nodes: dict[str, object]) -> tuple[_OutputEquivalenceCluster, ...]:

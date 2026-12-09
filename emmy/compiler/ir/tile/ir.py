@@ -52,7 +52,7 @@ from emmy.compiler.ir.schedule.views import (
     NodeId,
     contraction_facts,
 )
-from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write
+from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write, normalize_body
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
 from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, refused_roots
@@ -862,8 +862,11 @@ class TileOp(Op):
         """:attr:`stored_body` with each state a recurrence: what the kernel stores into it, a subroutine that reads
         itself one step back. What the identity lattice digests."""
         body = self.stored_body
-        if body is None:
-            return None
+        if body is None or not self.states:
+            return body
+        # The term's lowering defines a value where each reader stands, a scope and one inside it alike; the normal
+        # form keeps one definition, which is what the outlining of a state's value reads by name.
+        body = normalize_body(body)
         for spec in self.states:
             body = recurrence(body, spec.write.output, spec.seed)
         return body

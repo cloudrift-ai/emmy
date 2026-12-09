@@ -9,19 +9,20 @@ cannot build is a compiler bug it raises, never a smaller region.
 An unrolled recurrence is not spliced as it stands: the copies of its step would be inlined into one another, every
 state re-derived wherever the next step reads it. A roll is a splice with more asked of its nodes
 (``_recurrence.roll``), so the rule asks for it first: before it splices any region it rolls the recurrences the
-regions hold, each into one kernel that carries its state. Such a kernel is in no region, and the loops around it
-read what it stores through the slices the roll leaves.
+regions hold, each into one recurrence. A kernel that holds a recurrence is a member of its region like any other:
+the splice reads a store of a recurrence's steps as a call of the recurrence, and a buffer a recurrence reads as the
+value its producer computes (``closed_over``). Which values of the merged kernel are stored, the states among
+them, is the cut's choice at the lift.
 """
 
 from __future__ import annotations
 
 from emmy.compiler.graph import Graph, Node
-from emmy.compiler.ir.loop import LoopOp, observes_running_accumulator
+from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.loop.fusion._recurrence import roll
 from emmy.compiler.pipeline.passes.loop.fusion._region import (
     build_merged_region,
-    carries_state,
     live_outputs_of,
     wrap_multi_output_fragment,
     writes_in_place,
@@ -55,9 +56,7 @@ def _packed(graph: Graph, node: Node) -> bool:
 def regions(graph: Graph) -> dict[str, frozenset[str]]:
     """Every loop's region, by member — the partition of the Loop subgraph fusion merges.
 
-    Some nodes no region holds: a kernel that carries a state (the splice inlines a store into its
-    readers, and a state is stored once per step, not once), an ordered prefix output
-    (:func:`observes_running_accumulator`) and any op that is not a loop. A region also stops at a
+    No region holds an op that is not a loop. A region also stops at a
     packed buffer it computes (:func:`_packed`): the producer stays, its readers begin another. A
     kernel that writes in place (:func:`writes_in_place`) is such a stop too, and so is the producer of
     the buffer it writes over: the output is that buffer's memory with some cells restored, a value no
@@ -83,11 +82,7 @@ def regions(graph: Graph) -> dict[str, frozenset[str]]:
     """
     order = graph.topological_order()
     nodes = graph.nodes
-    fusable = {
-        nid
-        for nid in order
-        if isinstance(nodes[nid].op, LoopOp) and not (carries_state(nodes[nid].op) or observes_running_accumulator(nodes[nid].op))
-    }
+    fusable = {nid for nid in order if isinstance(nodes[nid].op, LoopOp)}
     stops = {nid for nid in fusable if _packed(graph, nodes[nid]) or writes_in_place(nodes[nid])}
     stops |= {
         producer.id
@@ -249,7 +244,7 @@ def rewrite(match: Match, producer: Node) -> Graph:
     live_outputs = live_outputs_of(graph, region)
     if not live_outputs:
         raise RuleSkipped("nothing reads the region")
-    merged = build_merged_region(graph, region, live_outputs)
+    merged = build_merged_region(graph, region, live_outputs, close=True)
     if merged is None:
         raise ValueError(f"fusion cannot splice the region of {producer.id!r}: {sorted(region)}")
     fragment, output_map = wrap_multi_output_fragment(graph, merged, live_outputs)

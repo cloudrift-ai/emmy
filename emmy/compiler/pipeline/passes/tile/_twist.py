@@ -81,9 +81,9 @@ def _hoist_invariant(fold: Fold) -> tuple[Fold, Fold] | None:
     """``Σ_k c·x_k = c·Σ_k x_k`` for every factor ``c`` of the summand constant along the axis —
     the fold over the varying factors alone and the epilogue projection that applies the rest to
     its state under the original name, or ``None`` when nothing is invariant. Divisors hoist as
-    divisions; a varying divisor keeps the fold whole."""
+    divisions; a varying divisor keeps the fold whole, and so does an observer, which reads every partial sum."""
     view = fold.as_reduction()
-    if view is None or view.ops is None or len(view.states) != 1 or view.ops[0].reduce_canon != "add":
+    if view is None or view.ops is None or len(view.states) != 1 or view.ops[0].reduce_canon != "add" or fold.observe is not None:
         return None
     result = fold.lift.results[0]
     body = fold.lift.body
