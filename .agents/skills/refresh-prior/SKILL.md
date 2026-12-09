@@ -19,7 +19,8 @@ The nightly prior gate workflow (`.github/workflows/prior-gate.yml`) runs the wh
 both priors on the hardware goldens and runs the gate again. A refit that misses fewer pools is committed to main with
 `known_misses.json` re-derived for it, once the proxy passes on it: the misses it added become known misses with no
 review, and its commit message lists them beside the ones it fixed. Every run on main rewrites one issue (label
-`prior-gate`) with what the standing weights still miss and the pools whose walk raises. A refit alone does not fix those. This skill does, with measurements on the card.
+`prior-gate`) with what the standing weights still miss and the pools whose walk raises. A refit alone does not fix
+those. This skill does, with measurements on the card.
 
 ## 1. Read the state
 

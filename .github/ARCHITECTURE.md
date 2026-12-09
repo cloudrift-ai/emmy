@@ -121,11 +121,11 @@ move of `main` there means the refit was fit on rows `main` no longer holds, and
 Every run on `main` then rewrites the one open issue labelled `prior-gate` (`prior_backlog.jq`, with the job's own
 token): the misses the standing weights leave and the pools whose walk raises. It does not run `emmy candidates build`
 for the groups under their target: over one large golden that took over forty minutes on a dev box. The
-`refresh-prior` skill works that issue and runs it per golden. The job fails whenever the gate on the shipped weights is red, its records are the run's
-`prior-gate` artifact, and a GitHub-hosted job posts its one-line summary to #emmy-robots. The PR that changes the
-goldens or the compiler still refits both priors itself (AGENTS.md finalization step 22). The schedule export and fit
-were once judged to need more time and memory than one runner has; nobody has run them on these runners yet, and by
-hand the export alone took about three hours on a dev box.
+`refresh-prior` skill works that issue and runs it per golden. The job fails whenever the gate on the shipped weights
+is red, its records are the run's `prior-gate` artifact, and a GitHub-hosted job posts its one-line summary to
+#emmy-robots. The PR that changes the goldens or the compiler still refits both priors itself (AGENTS.md finalization
+step 22). The schedule export and fit were once judged to need more time and memory than one runner has; nobody has
+run them on these runners yet, and by hand the export alone took about three hours on a dev box.
 
 ## Package publication
 
