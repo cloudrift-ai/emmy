@@ -4,16 +4,15 @@ A golden's rows are evidence for the kernels it stores, and a deploy keys them b
 the model. When the compiler starts lowering a program differently the two drift apart: the rows stay in the file
 while serving builds kernels none of them describes. :func:`restamp` rewrites the golden onto the fresh lowering:
 every target kernel takes the body a fresh lowering of its program gives it; every kernel-set decision is taken
-again on the fresh parent, so the pieces it mints take theirs; every row follows its kernel; and a kernel the fresh
-lowering of a program writes that the file does not hold becomes that program's target, so every stored program keeps
-its kernels. A file the restamp leaves unchanged is current, which is what ``emmy golden check`` and the suite ask.
+again on the fresh parent, so the pieces it mints take theirs; every row follows its kernel; and no program loses its
+kernels: a program no stored target stands in takes every kernel its fresh lowering writes. A file the restamp leaves unchanged is current, which is what ``emmy golden check`` and the suite ask.
 GPU-free.
 
 What a restamp keeps is decided per row, never guessed: a target stands for the fresh kernel that writes its outputs,
 and is re-keyed to it when that kernel writes more (the layer regrouped: two stored targets the fresh lowering merges
 are one kernel, stored once, with the rows of both); a target no fresh kernel writes all the outputs of (the layer
-split) is dropped with its decisions and rows, since a row is a schedule of one kernel, and a fresh kernel no stored
-target stands for is added with no row; a decision the fresh parent no longer
+split) is dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that
+write its outputs are added with no row; a decision the fresh parent no longer
 takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
 keys moved and another cut of the fresh parent mints exactly its stored pieces (:func:`_respelled`); a row whose kernel kept its
 identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
@@ -359,17 +358,18 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     for index in range(len(document.programs)) if traced is None else [traced]:
         if not any(key[0] == index for key in groups):
             groups[(index, ())] = []
-    unheld: list[Kernel] = []  # fresh targets no stored target stands for
+    unheld: list[Kernel] = []  # fresh targets that stand in for what the file lost
     for (index, bindings), kernels in groups.items():
         program = document.program(index)
         specialized = specialize_program(program, dict(bindings))
         lifted = lift_targets(specialized, ctx)
-        origins, stood_for = None, set()
+        origins, stood_for, split = None, set(), set()
         for kernel in kernels:
             writes = wire_writes(kernel.loop_ir)
             outputs = next((outputs for outputs in lifted if writes <= outputs), None)
             if outputs is None:
                 fresh[kernel.ref] = None
+                split |= writes
                 report.dropped_kernels.append(f"{_label(kernel)}: no fresh kernel writes its outputs")
                 continue
             if outputs != writes:  # the fresh kernel writes more: it computes other ops of the program too
@@ -379,8 +379,10 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             stood_for.add(outputs)
             fresh[kernel.ref] = _rekeyed(kernel, definition(tile), report)
             tiles[tile.identity_key(structural=False, with_io=True)] = tile
+        # A program no stored target stands in takes every fresh kernel; a target the lowering split, the ones that
+        # write its outputs. A program holding some of its kernels on purpose (a realization case) keeps just those.
         for outputs, tile in lifted.items():
-            if outputs not in stood_for:
+            if outputs not in stood_for and (not stood_for or outputs & split):
                 origins = origins if origins is not None else target_origins(program, specialized, ctx)
                 unheld.append(definition(tile, traced=index, origins=origins.get(outputs, ()), bindings=dict(bindings)))
                 tiles[tile.identity_key(structural=False, with_io=True)] = tile

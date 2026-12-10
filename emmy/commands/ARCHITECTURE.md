@@ -284,8 +284,9 @@ re-keyed kernel counts even when the file would not change: the compile then mee
 by), and `emmy golden restamp [PATH…]` writes it (the pipeline ARCHITECTURE's Part 7 owns what a restamp keeps per
 entry:
 a kernel that kept its identity keeps its entry and its rows' measurements, a re-keyed kernel keeps its rows as
-proposals, a kernel or decision the fresh lowering no longer takes is dropped with its rows, a kernel the fresh
-lowering writes that the file does not hold is added as its program's target). A whole-target timing
+proposals, a kernel or decision the fresh lowering no longer takes is dropped with its rows, the fresh kernels that
+write a split kernel's outputs, or all of a program's that no stored kernel stands in, are added with no row).
+A whole-target timing
 names the kernel set it timed and is cleared when one of those kernels is re-keyed or dropped. Both default to every
 repository golden, neither needs a card, and the `refresh-golden` skill is the flow around them. The command never
 deletes a file: one no row survives in is left alone and reported. `restamp --ptx-baseline DIR [--jobs N]` decides
