@@ -59,15 +59,18 @@ impl Expansion {
             names: HashSet::new(),
             open: false,
         }];
-        let (stmts, _) = self.scope(body, &mut scopes, &mut names(body))?;
+        let written: HashSet<Name> = body.buffers().1.iter().copied().collect();
+        let (stmts, _) = self.scope(body, &mut scopes, &written, &mut names(body))?;
         Ok(body.rebuilt(stmts))
     }
 
-    /// One scope of a body, the innermost of `scopes`, with its calls expanded.
+    /// One scope of a body, the innermost of `scopes`, with its calls expanded. `written` are the buffers the body
+    /// stores.
     fn scope(
         &mut self,
         body: &Body,
         scopes: &mut Vec<Scope>,
+        written: &HashSet<Name>,
         taken: &mut HashSet<Name>,
     ) -> Result<Placed> {
         let depth = scopes.len() - 1;
@@ -88,7 +91,7 @@ impl Expansion {
                         names: stmt.binds_axes().into_iter().collect(),
                         open: matches!(**stmt, Statement::Loop(_)),
                     });
-                    let (inner, left) = self.scope(child, scopes, taken)?;
+                    let (inner, left) = self.scope(child, scopes, written, taken)?;
                     scopes.pop();
                     for (to, moved) in left {
                         place(moved, to, &mut kept);
@@ -120,7 +123,7 @@ impl Expansion {
             }
             let (expanded, result) = expanded(call, &target, taken);
             for moved in expanded {
-                let to = bound_at(&moved, scopes);
+                let to = bound_at(&moved, scopes, written);
                 scopes[to].names.extend(ordered_sibling_defs(&moved));
                 place(moved, to, &mut kept);
             }
@@ -166,10 +169,16 @@ impl Expansion {
 }
 
 /// The depth of the outermost of `scopes` that `stmt` can stand in: the innermost that binds or defines a name it
-/// reads, and no further out than a scope nothing leaves.
-fn bound_at(stmt: &Statement, scopes: &[Scope]) -> usize {
+/// reads, and no further out than a scope nothing leaves. A statement that reads a buffer of `written` stays where
+/// the call stood: what it reads depends on the stores around it.
+fn bound_at(stmt: &Arc<Statement>, scopes: &[Scope], written: &HashSet<Name>) -> usize {
+    let innermost = scopes.len() - 1;
+    let loads = Body::new(vec![stmt.clone()]);
+    if loads.buffers().0.iter().any(|name| written.contains(name)) {
+        return innermost;
+    }
     let read = free_names(stmt);
-    (0..scopes.len())
+    (0..=innermost)
         .rev()
         .find(|depth| {
             !scopes[*depth].open || read.iter().any(|name| scopes[*depth].names.contains(name))
@@ -353,6 +362,29 @@ for i in 0..4:
         let mut depths: Vec<usize> = sums.iter().map(|line| depth(line)).collect();
         depths.sort();
         assert_eq!(depths, [4, 6], "{out}");
+    }
+
+    #[test]
+    fn a_statement_that_reads_a_buffer_the_body_stores_stays_where_the_call_stood() {
+        // The first cell of the state is stored by the first trip of the loops. It reads no coordinate, and read
+        // ahead of the loops it would be read before it is stored.
+        let out = expand_calls(&body(
+            "sub first(c in 0..4) -> x:
+  x = load state[0, c]
+for t in 0..3:
+  for c in 0..4:
+    x = call first[state](0)
+    y = load step[t, c]
+    v = x + y
+    state[t, c] = v",
+        ))
+        .unwrap();
+        let listed = text(&out);
+        let load = listed
+            .lines()
+            .find(|line| line.contains("load state[0"))
+            .unwrap();
+        assert_eq!(load.len() - load.trim_start().len(), 4, "{listed}");
     }
 
     #[test]
