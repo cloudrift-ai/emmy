@@ -172,6 +172,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         stmts = canonicalize_free_axis_order(&stmts)?;
     }
     stmts = fold_trivial_selects(&stmts);
+    stmts = fold_typed_zeros(&stmts);
     stmts = inline_literals(&stmts);
     stmts = drop_unread_values(&stmts);
     let mut placed: Option<Body> = None;

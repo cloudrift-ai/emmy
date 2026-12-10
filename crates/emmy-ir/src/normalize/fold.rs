@@ -31,6 +31,64 @@ fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> {
     None
 }
 
+/// A typed integer zero added to a value of its own type is that value: the sum is that wide already, so the `Let`
+/// decides nothing. Where the value declares no type (a load that does not say its buffer's, an untyped sum) the
+/// width of the `Let` is what makes the sum that wide, and the sum stays as written.
+pub fn fold_typed_zeros(body: &Body) -> Body {
+    // What each name declares, and the names bound to a typed zero. A name two statements define says nothing.
+    let mut declared: HashMap<Name, Option<DType>> = HashMap::new();
+    let mut zeros: HashSet<Name> = HashSet::new();
+    let declare =
+        |declared: &mut HashMap<Name, Option<DType>>, name: Name, dtype: Option<DType>| {
+            declared
+                .entry(name)
+                .and_modify(|held| *held = None)
+                .or_insert(dtype);
+        };
+    for stmt in body.iter_stmts() {
+        match &*stmt {
+            Statement::Load(load) => {
+                for name in load.names.iter() {
+                    declare(&mut declared, *name, load.dtype);
+                }
+            }
+            Statement::Assign(assign) => declare(&mut declared, assign.name, assign.dtype),
+            Statement::Let(let_) => {
+                declare(&mut declared, let_.name, let_.dtype);
+                if let Expr::Literal(lit) = &*let_.value
+                    && lit.value.int() == Some(0)
+                    && let_.dtype.is_some_and(DType::is_integer)
+                {
+                    zeros.insert(let_.name);
+                }
+            }
+            other => {
+                for name in other.defines() {
+                    declare(&mut declared, name, None);
+                }
+            }
+        }
+    }
+    if zeros.is_empty() {
+        return body.clone();
+    }
+    let of = |name: &Name| declared.get(name).copied().flatten();
+    body.map_stmts(&mut |stmt| {
+        if let Statement::Assign(sum) = &**stmt
+            && sum.dtype.is_none()
+            && let Some((crate::elementwise::Operation::Add, [left, right])) = sum.value.operation()
+            && let (Some(left), Some(right)) = (left.as_var(), right.as_var())
+        {
+            for (value, zero) in [(left, right), (right, left)] {
+                if zeros.contains(zero) && of(zero).is_some() && of(zero) == of(value) {
+                    return Some(assign(&sum.name, Expression::var(value), None));
+                }
+            }
+        }
+        Some(stmt.clone())
+    })
+}
+
 /// A `Select` whose branches all bind one value is a copy of it.
 pub fn fold_trivial_selects(body: &Body) -> Body {
     body.map_stmts(&mut |stmt| {
@@ -223,6 +281,31 @@ mod tests {
         );
         let out = text(&optimize_body(&given).unwrap());
         assert!(out.contains("a <- add(a, x)"), "{out}");
+    }
+
+    #[test]
+    fn a_typed_zero_added_to_a_value_of_its_type_is_that_value() {
+        let sum = |load: &str, zero: &str| {
+            let given = format!(
+                "for a0 in 0..4:\n  let i64 v0 = {zero}\n  {load}in0 = load position[0]\n  v1 = in0 + v0\n  out[a0] = v1"
+            );
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        // The load says it is as wide as the zero: the sum is the load.
+        assert!(!sum("i64 ", "0").contains(" + "), "{}", sum("i64 ", "0"));
+        // A load that says no type, or another one, is widened by the zero's: the sum stays.
+        assert!(sum("", "0").contains("in0 + v0"), "{}", sum("", "0"));
+        assert!(
+            sum("i32 ", "0").contains("in0 + v0"),
+            "{}",
+            sum("i32 ", "0")
+        );
+        // A typed constant that is no zero is no fold.
+        assert!(
+            sum("i64 ", "3").contains("in0 + v0"),
+            "{}",
+            sum("i64 ", "3")
+        );
     }
 
     #[test]
