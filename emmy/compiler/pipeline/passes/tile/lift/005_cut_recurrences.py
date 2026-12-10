@@ -28,7 +28,7 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.expression import Literal
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import cut_subroutines, fed, in_steps, recurrences
+from emmy.compiler.ir.loop.assembly import cut_subroutines, fed, in_steps, recurrences, written_out
 from emmy.compiler.ir.stmt import Assign, Body, Call, Let, Load, Subroutine
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.tile._fromloop import NotOneSerialAxis, peeled_steps, running_sum, running_sums
@@ -43,17 +43,20 @@ _OUTER = "__outer"
 
 def rewrite(match: Match, root: Node) -> Graph:
     op: LoopOp = root.op
-    found = recurrences(op.body)
-    if not found:
+    if not recurrences(op.body):
         raise RuleSkipped("the kernel holds no recurrence")
+    # Read as the lift reads it, every other subroutine computed where it is read: a reduction over a state is
+    # then a loop of the kernel that calls the recurrence, and how the kernel reads each one is in its statements.
+    body = written_out(op.body)
+    found = recurrences(body)
     # What the kernel runs itself: a recurrence it runs step by step, and a running sum no other recurrence reads,
     # where the kernel reads it as an ordered reduction.
-    kept = {target for target in in_steps(op.body) if not running_sum(target)} | (running_sums(op.body)[1] - fed(found))
+    kept = {target for target in in_steps(body) if not running_sum(target)} | (running_sums(body)[1] - fed(found))
     cut = [target for target in found if target not in kept]
     seeds = {target.seed for target in found if not _read(target.seed)}
     if not cut and not seeds:
         try:
-            peeled_steps(op.body)
+            peeled_steps(body)
         except NotOneSerialAxis:
             cut = list(found)
         else:
@@ -65,17 +68,17 @@ def rewrite(match: Match, root: Node) -> Graph:
         if target in cut:
             workspaces[target] = f"{root.id}__{target.name}"
     # A recurrence every reader reads at its last step keeps that step alone: each step stores over the one before.
-    steps = _steps_read(op.body, found)
+    steps = _steps_read(body, found)
     last = frozenset(
         target
         for target in cut
         if (extent := target.axes[0].extent).is_static and steps[target] == {Literal(int(extent.as_static()) - 1, "int")}
     )
-    pieces, rest = cut_subroutines(op.body, workspaces, last=last)
+    pieces, rest = cut_subroutines(body, workspaces, last=last)
     fragment = input_fragment(root, match.graph.buffer)
     for target, workspace in workspaces.items():
         piece = LoopOp(body=pieces[workspace])
-        if piece.body == op.body.rename_buffers({root.outputs[0].name: workspace}):
+        if piece.body == body.rename_buffers({root.outputs[0].name: workspace}):
             raise ValueError(f"the kernel of the recurrence {target.name!r} does not run its steps under one outermost loop")
         tensor = Tensor(workspace, tuple(axis.extent for axis in target.axes[target in last :]) or (1,), F32)
         reads = [name for name in (*root.inputs, *workspaces.values()) if name in piece.inputs]

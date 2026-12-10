@@ -40,7 +40,7 @@ from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp, UnfusableStmt
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
-from emmy.compiler.ir.loop.assembly import NotSupported, Program, definitions, recurrence, seed_buffers
+from emmy.compiler.ir.loop.assembly import NotSupported, Program, definitions, recurrence, seed_buffers, written_out
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Call, Let, Load, Loop, Recur, Statement, Subroutine, Write, prove_steps
 from emmy.compiler.pipeline import Match, RuleSkipped
 from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, carries_state, live_outputs_of
@@ -124,9 +124,12 @@ def _is_zero(graph: Graph, name: str) -> bool:
         return False
     if isinstance(producer.op, ConstantOp):
         return producer.op.value == 0
-    if not isinstance(producer.op, LoopOp) or Body(producer.op.body).iter_of_type(Assign, Accum):
+    if not isinstance(producer.op, LoopOp):
         return False
-    stated = Body(producer.op.body).iter_of_type(Let)
+    body = written_out(producer.op.body)
+    if body.iter_of_type(Assign, Accum):
+        return False
+    stated = body.iter_of_type(Let)
     zeros = all(isinstance(let.value, Literal) and let.value.value == 0 for let in stated)
     return zeros and all(_is_zero(graph, source) for source in producer.inputs)
 
@@ -212,15 +215,18 @@ def _spliced(graph: Graph, region: set[str], state: str, stored: str) -> tuple[B
         raise RuleSkipped(f"a step does not splice: {doom}") from doom
     if merged is None:
         raise RuleSkipped("a step does not splice")
+    # The proof pairs the statements of two steps, and reads a state's loads and a step's constants in them: a step
+    # is read with every subroutine written out.
+    body = written_out(merged.body)
     constants = [
         (load.input, graph.producer(load.input).op.value)
-        for load in dict.fromkeys(merged.body.loads)
+        for load in dict.fromkeys(body.loads)
         if load.input in region and isinstance(graph.nodes[load.input].op, ConstantOp)
     ]
     constants = list(dict.fromkeys(constants))
     names = {state: _STATE, **{name: f"{_STEP}{index}" for index, name in enumerate(live)}}
     names.update((name, f"{_CONST}{index}") for index, (name, _) in enumerate(constants))
-    return LoopOp(body=Body(merged.body).rename_buffers(names)).body, live, tuple(constants)
+    return LoopOp(body=body.rename_buffers(names)).body, live, tuple(constants)
 
 
 def prove(*programs: Body):

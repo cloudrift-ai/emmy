@@ -494,8 +494,13 @@ def kernel_bindings(op) -> dict[str, int]:
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
 
     if isinstance(op, TileOp) and op.op is not None:
+        from emmy.compiler.ir.loop.assembly import definitions  # noqa: PLC0415
+
         formed = formed_from(op)
-        extents = tuple(loop.axis.extent for loop in (formed.body if formed is not None else op.loop_body).loops)
+        body = formed.body if formed is not None else op.loop_body
+        # A subroutine's loops are loops the kernel runs; a recurrence's are its own, as a kernel that holds one reads.
+        called = (target.body for target in definitions(body) if target.seed is None)
+        extents = tuple(loop.axis.extent for stmts in (body, *called) for loop in stmts.loops)
     else:
         extents = tuple(axis.extent for axis in getattr(op, "axes", ()))
     return symbolic_bindings((*op.inputs.values(), *op.outputs.values()), extents)

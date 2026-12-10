@@ -157,6 +157,20 @@ def in_steps(body: Body) -> set[Subroutine]:
     return {target for target in calls if one(target)} - fed(recurrences(body))
 
 
+def written_out(body: Body) -> Body:
+    """``body`` with every subroutine computed where it is read: each call written out (``expand_calls``, the
+    statement crate's step) and the normal form taken again. The normal form is what makes the written-out bodies
+    one kernel: it keeps one of every equal value, and sibling reductions that walk one range become one loop, so
+    two projections against one operand are one reduction with two accumulators. A recurrence's call stays, since
+    its steps are a loop and its storage is its storing kernel's (``stored_in_place``). The normal form reads a
+    recurrence's seed by a call where no earlier step defined the cell, and that call is written out like any other.
+    A body that calls nothing but recurrences comes back as it is."""
+    if all(target.seed is not None for target in definitions(body)):
+        return body
+    body = normalize_body(expand_calls(body))
+    return normalize_body(expand_calls(body)) if any(target.seed is None for target in definitions(body)) else body
+
+
 def seed_buffers(body: Body) -> set[str]:
     """The buffers the seed of a recurrence ``body`` calls reads."""
     return {name for target in definitions(body) if target.seed is not None for name in target.seed.buffers}
@@ -324,13 +338,15 @@ def _steps_first(stmt: Statement, states: Collection[str]) -> Statement:
 
 
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
-    """``body`` with every recurrence it reaches read from a state of its own, named as the recurrence: the
-    recurrence's body runs where ``body`` calls it at plain coordinates and stores the state there, and every other
-    call, and every read of the recurrence in its own body, reads the state, one step back from the step it is at.
-    A recurrence ``body`` does not run step by step (``in_steps``) — one inside the step of another, one a seed
-    reads, one read at a step of the reader's choice — runs its steps ahead of the rest, over its cells. The state's
-    seed (``Subroutine.seed``) is what a read finds before the first step: the second value, by state, each reading
-    the states of the recurrences it calls."""
+    """``body`` as a reader that needs every operation reads it, each subroutine as its storage says. A subroutine
+    that is no recurrence is computed where it is read (``written_out``). Every recurrence ``body`` reaches is read
+    from a state of its own, named as the recurrence: the recurrence's body runs where ``body`` calls it at plain
+    coordinates and stores the state there, and every other call, and every read of the recurrence in its own body,
+    reads the state, one step back from the step it is at. A recurrence ``body`` does not run step by step
+    (``in_steps``) — one inside the step of another, one a seed reads, one read at a step of the reader's choice —
+    runs its steps ahead of the rest, over its cells. The state's seed (``Subroutine.seed``) is what a read finds
+    before the first step: the second value, by state, each reading the states of the recurrences it calls."""
+    body = written_out(body)
     cuts = {target: target.name for target in recurrences(body)}
     if not cuts:
         return body, {}
