@@ -99,9 +99,14 @@ impl Read<'_> {
     }
 }
 
+/// What the proof says of a body whose tree is not the first one's.
+fn another(index: usize) -> String {
+    format!("step {index} is another body once the integers are left out")
+}
+
 /// Why `body` is no later step of `first`, where the two say so as they stand, ahead of any numbering. Steps that
 /// read other buffers are other computations: the layers of a model, each with its weights. A body that holds
-/// another number of statements is another tree, whatever its statements are.
+/// another number of statements has another tree, which the numbering would find at the cost of numbering both.
 fn unlike(index: usize, first: &Body, body: &Body) -> Option<String> {
     let (reads, others) = (&first.buffers().0, &body.buffers().0);
     let only = |held: &[Name], than: &[Name]| {
@@ -119,8 +124,7 @@ fn unlike(index: usize, first: &Body, body: &Body) -> Option<String> {
             "step {index} reads [{new}] where step 0 reads [{gone}]"
         ));
     }
-    (body.statement_count() != first.statement_count())
-        .then(|| format!("step {index} is another body once the integers are left out"))
+    (body.statement_count() != first.statement_count()).then(|| another(index))
 }
 
 /// The proof that `bodies` are one step taken again and again, as far as they are: the first two must be, and the
@@ -129,9 +133,16 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     if bodies.len() < 2 {
         return Err("one body is no step taken again".to_string());
     }
-    // Most bodies that are no step say so as they stand: nothing is numbered for them.
-    if let Some(why) = unlike(1, &bodies[0], &bodies[1]) {
-        return Err(why);
+    // Most bodies that are no step say so as they stand: the proof stops ahead of the first one that does, and
+    // nothing is numbered where that leaves one body.
+    let early = (1..bodies.len())
+        .find_map(|index| Some((index, unlike(index, &bodies[0], &bodies[index])?)));
+    let (bodies, mut stopped) = match early {
+        Some((index, why)) => (&bodies[..index], Some(why)),
+        None => (bodies, None),
+    };
+    if bodies.len() < 2 {
+        return Err(stopped.unwrap_or_default());
     }
     let step = unshared(&bodies[0]);
     let first = Read::of(&step);
@@ -142,17 +153,10 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
         .map(|site| vec![first.numbering.sites[*site as usize].value])
         .collect();
     let mut steps = 1;
-    let mut stopped = None;
     for (index, body) in bodies.iter().enumerate().skip(1) {
-        if let Some(why) = unlike(index, &bodies[0], body) {
-            stopped = Some(why);
-            break;
-        }
         let other = Read::of(body);
         let why = if other.shape != first.shape || other.sites.len() != first.sites.len() {
-            Some(format!(
-                "step {index} is another body once the integers are left out"
-            ))
+            Some(another(index))
         } else {
             let its: Vec<i64> = other
                 .sites
