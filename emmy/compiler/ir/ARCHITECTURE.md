@@ -480,7 +480,9 @@ its steps (`pipeline/passes/ARCHITECTURE.md`).
 Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`): the one
 writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores the recurrence's value at its step
 and cell into a buffer the subroutine names, and a `Recur` becomes a load of that buffer one step back. The step is
-the buffer's first coordinate, its shape the loops over the cells. The seed comes back beside it, and the host
+the buffer's first coordinate, its shape the loops over the cells. A recurrence the kernel does not run step by step
+runs its steps in a nest of its own, ahead of the rest, and every call of it reads the state there, a call at the
+step's own coordinates too: one nest stores each state. The seed comes back beside it, and the host
 runner, the lift and both storages read it from there. The Tile lift takes the loop of the step as the kernel's
 serial axis: the term is one step, the store into the state one of the kernel's stores, and a load of the state a
 slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes the steps as launches in order over a state buffer,
@@ -884,7 +886,24 @@ clustering starts from that CSE form. Subroutine boundaries never limit fusion.
   after it reads binds that branch's value (where the test's polyhedron pins the row to `s + 2`, a read of row
   `s + 2` is a read of row `i`); two branches side by side that bind one value, the second under no test, are one.
   A scatter of a row into a matrix is lowered as a test on the row inside a test on the columns, each with its own
-  copy of what stays: it becomes one select, the new cells under both tests, else the cell as it was.
+  copy of what stays: it becomes one select, the new cells under both tests, else the cell as it was. A select is
+  read in order, so a branch takes the points its test holds for that no branch before it took. A branch no point
+  reaches is dropped, and the last branch left is under no test where no point is left past it. What is left is
+  tracked exactly, as the values each coordinate still holds, through every test that bounds that coordinate alone;
+  any other test takes no value away.
+- `merge_select_branches` — the branches of a select that are one body at a stride are that body at the coordinate.
+  A Python loop over chunks traces unrolled: one copy of the chunk's work per chunk, each a branch of a select that
+  tests the chunk. The branches stand side by side and take successive ranges of one width of one coordinate, each
+  from a multiple of the width: successive values (`1 == c`, `2 == c`), or the chunks of a concatenation (`t < 8`,
+  `t < 16`), in whatever order they are written. Each is cut out as a body of its own, with the coordinate at the
+  values the branch takes, and `numbering::prove` decides which of them are one body with every integer moving by one
+  amount from each to the next. Those become one branch: the first one's body with its integers at the coordinate
+  (the quotient of the coordinate by the width, where the ranges are wider than one value), written once however
+  many chunks there are. The one body is computed at every point, as each copy was. Where its branch does not take
+  every value of the coordinate, it reads at the other values where the first copy read (`1 <= c ? c - 1 : 0`
+  chunks on from the first), so a read no branch takes stays inside its buffer, as the guard a scatter's lowering
+  writes keeps it. A branch that is another body, reads another buffer or calls another subroutine stays a branch,
+  and so does the first chunk of a loop that carries a state: it reads the zero the state starts from, folded in.
 - the seed reading — a read of a recurrence at a cell no earlier step defined is a call of its seed. It runs on the
   recurrence's storing kernel when the recurrence's subroutine is made canonical. A step that keeps the state as it
   stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines one row a step;
@@ -1006,14 +1025,18 @@ placement computes once.
 `value_numbers_apart` is the same numbering with the integer of every affine coordinate expression taken apart: an
 index `a + 64` is the form `a`, shared as a parameter is, and the integer 64, a parameter of its own at every place
 one is written; a loop's static extent is a parameter of the loop. An offset inside a reduction then never reaches a
-number. No kernel identity reads this mode. `Body.identity_apart` is the digest over it with those integers left
-out and the buffers keyed by use, as the identity keys them: the key a body shares with the same computation at
-other offsets, bounds and extents. The roll finds the candidates for the copies of a step by it; nothing is keyed
-by it and nothing stores it. `numbering::prove` reads the same mode for the copies of an unrolled step: their scope
-trees are one tree once those integers are left out, every integer moves by one amount per step, and the first copy
-with its integers moved to step `j` has copy `j`'s tree with every integer keyed by its value. `Proved::at` is the
-step at a step number or under the axis of the loop that walks, where a reduction that grows with the step walks a
-range of it.
+number. No kernel identity reads this mode. `Body.identity_apart` is the digest over it with those integers left out
+and the buffers keyed by use, as the identity keys them: the key a body shares with the same computation at other
+offsets, bounds and extents. The roll finds the candidates for the copies of a step by it; nothing is keyed by it and
+nothing stores it. `numbering::prove` reads the same mode for the copies of an unrolled step: their scope trees are
+one tree once those integers are left out, every integer moves by one amount per step, and the first copy with its
+integers moved to step `j` has copy `j`'s tree with every integer keyed by its value. Two bodies that read other
+buffers, or hold another number of statements, are told apart as they stand, before anything is numbered: most bodies
+that are no step say so that way. `Proved::at` is the step at a step number, or at the step a coordinate expression
+reads: the axis of the loop that walks, or the quotient of a coordinate less the step the walk starts from. There a
+reduction that grows with the step walks a range of it. A digit of a coordinate (`i % 8`, `i / 8`) is a term the
+integer added to it is taken apart from, as a choice between coordinates is, so a copy that reads at `i % 8` and one
+at `i % 8 + 8` are one tree.
 
 ### Structural identity — `emmy-ir`'s `identity.rs`
 

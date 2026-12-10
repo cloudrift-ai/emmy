@@ -74,13 +74,14 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
 _STORED_RECURRENCE = """
 import torch, torch.nn as nn
 class Decay(nn.Module):
-    # a state every step reads, beside every input the state is made of: the lift stores it in a kernel of its own
+    # a state every step reads, beside every input the state is made of, and every step reads the last state too:
+    # a step of the reader's choice, so the lift stores the state in a kernel of its own
     def forward(self, g, u, q):
         s = torch.zeros_like(u[0]); outs = []
         for t in range(8):
             s = s * g[t] + u[t]
             outs.append((s * q[t] + g[t] * u[t]).sum(-1))
-        return torch.stack(outs)
+        return torch.stack(outs) + s.sum(-1)
 m = Decay()
 m(torch.rand(8, 16, 32), torch.randn(8, 16, 32), torch.randn(8, 16, 32))
 """

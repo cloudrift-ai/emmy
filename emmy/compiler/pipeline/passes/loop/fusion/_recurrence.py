@@ -230,12 +230,8 @@ def prove(*programs: Body):
 
     The crate's proof (``prove_steps``) pairs the statements of two programs by what they compute and where they
     nest, never by where they stand, and holds for the programs that are the first one's statements with other
-    integers. Raises ``RuleSkipped`` with the first difference."""
-    reads = [frozenset(load.input for load in body.loads) for body in programs]
-    for index, read in enumerate(reads):
-        if read != reads[0]:
-            # Steps that read other buffers are other computations: the layers of a model, each with its weights.
-            raise RuleSkipped(f"step {index} reads {sorted(read - reads[0])} where step 0 reads {sorted(reads[0] - read)}")
+    integers. Steps that read other buffers are other computations: the layers of a model, each with its weights.
+    Raises ``RuleSkipped`` with the first difference."""
     try:
         proved = prove_steps(list(programs))
     except ValueError as why:

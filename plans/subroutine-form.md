@@ -1,0 +1,654 @@
+# Loop IR keeps its subroutines, and each subroutine has a storage site
+
+Written 2026-12-09 on `main` (60e7b7347), revised 2026-12-10. Seven PRs, one after the other, in the order that needs
+the fewest workarounds between them. Any of them may re-key a kernel: nothing in the order protects a measured row,
+and the last PR records every hardware golden again.
+
+| PR | What | State |
+| --- | --- | --- |
+| ahead | Constants as expressions (#1543), typed loads (#1545), three follow-ups (#1546, #1547, #1548) | merged |
+| 1 | Undo an unrolled loop: the branches of a select that are one body become that body | #1550, not merged |
+| 2 | The crate writes a call out, and Python's way goes | not started |
+| 3 | No flattening, end to end: a kernel keeps its subroutines through the lift, and identity reads them | not started |
+| 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | not started |
+| 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | not started |
+| 6 | Scheduling and realization on the GPU | not started |
+| 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
+
+## The shape
+
+1. **Nothing flattens a kernel.** It keeps its subroutines from fusion through the lift to the stored file, and its
+   identity is read from that body, calls and all. This is PR 3.
+2. **A region is joined, not written out.** Fusion writes each member of a region as a subroutine over its output's
+   cells, and a reader's load of that buffer as a call. Fusion writes nothing out at a read: what is written out is
+   settled once the region is whole, by the next rule. This is PR 4.
+3. **A subroutine stays only where it names repeated work**: a recurrence, a value read more than once, or a value a
+   loop repeats and placement cannot hoist (it reads an inner coordinate and not the outer one). Every use counts: two
+   at one cell are two, and a kernel's store of a value is one. The normal form finds such a value where it shares
+   equal values, and makes it a subroutine whether fusion made it one or not. Every other call is written out where it
+   is read. So the form follows from the computation alone, and one kernel has one form. This is PR 4.
+4. **The normal form finds the repetition the trace unrolled.**
+   - The branches of a select that are one body at a stride, each under a test that pins the coordinate, are that
+     body at the coordinate. This is PR 1.
+   - A chain of subroutines that are one body at a stride, each calling the one before, is a recurrence. The roll on
+     the graph goes. This is PR 5.
+5. **The boundaries are today's.** A scatter whose index is loaded from data, a write in place and a packed buffer end
+   a region. A static scatter is a select at the trace already, so no scatter enters a region.
+6. **A Loop kernel holds no buffer but its inputs and outputs**, and no store of a state.
+7. **Each subroutine has two choices, and they sit where their evidence does.** The kernel-set fork decides whether it
+   is cut into a kernel of its own, as today. The schedule decides how the kernel that holds it stores it: computed
+   where it is read, or kept in a buffer, in shared memory or in registers. Keeping is no arm of the fork: a kept
+   value and a recomputed one are the same kernel. This is PR 6.
+
+The chunk rule in this form, written by hand in the closed draft, is one store and thirteen subroutines: three
+recurrences (the gate's running sum, the solve over rows, the state over chunks), their three seeds and seven shared
+values. The draft's form from the tracer kept seventeen values beside the three recurrences.
+
+## Where we are
+
+Measured 2026-12-09 on `main`, Transformers' chunk rule at chunk 8, 32 tokens, 2 heads, dim 8.
+
+- **One Loop kernel, three recurrences, everything else written out.** The output holds one copy of its work per chunk
+  under a select, 4 copies at 4 chunks and 8 at 8.
+- **A subroutine form exists and is thrown away.** The splice builds a region with every reduction a call of its
+  shared subroutine, and the kernel's construction writes every call out but a recurrence's. The cut then builds an
+  outline of its own from the kernel written out. Of the 2,459 kernels of the RTX 5090 hardware golden, 31 hold a
+  subroutine, all recurrences.
+- **The step's value `v_new` is computed twice**: inside the state's step, and again by the output, there once for
+  every row that reads it. Loop IR cannot say the two are one value: a `Recur` names no target, so a subroutine that
+  reads the state a step back lives only inside the state's own step.
+- **Sharing `v_new` needs one kernel.** The state at chunk `c` reads `v_new` of `c`, which reads the state at `c - 1`.
+  Two kernels cannot take turns step by step.
+- **The Tile lift cuts every recurrence it cannot run step by step** (`005_cut_recurrences`): 5 kernels after the
+  lift, 15 after a cut with no evidence, 21 launches.
+- **The cut already finds the subroutines** and offers a seam for each. Its only arm is another kernel, and nothing
+  picked it: at this commit the multi-token programs of the goldens did not finish. #1539 has since made them compile.
+- **A value kept inside one kernel works in Loop IR and on the host runner**, 10 to 100 times faster than written out
+  on a small program. The Tile lift loses the order of the fill and the readers, and the GPU kernel returns zeros.
+
+**Since then: #1539, merged 2026-12-10.** The numbers above are from before it. What follows is from its PR body.
+
+- **Every golden and candidate file is restamped.** A program whose roots fusion regrouped holds no kernel, decision
+  or row in its file until a record run adds them: about 105 roots in each hardware golden (69 on the V100 SXM2) and
+  4 to 34 in a recipe golden.
+- **The priors are not refit.** Their picks on a kernel that holds a recurrence are not to be trusted until they are.
+- **The multi-token programs compile, and the dense NVFP4 ones cannot be recorded.** Their 16-token kernel recomputes
+  every projection per cell, and the cut the prior picks leaves a piece that hangs.
+- **The stale list held two nodes on main**: the reproduction gate's proxy, which waits for the refit, and one
+  restamp test that reads a carried kernel the RTX 5090 golden no longer holds. The work merged ahead of the plan
+  added to it (below).
+
+## What was tried before
+
+- **#1456** (closed 2026-11-22) let a body define a value once and kept it in shared memory. Nothing wrote the form,
+  and it bought no speed for the walk over chunks alone. Here fusion writes the form for every region, and the case
+  is the rule with its solve and its `v_new`, which the walk did not have.
+- **Fusion that binds a producer once** was built and backed out twice in November. Its causes, and where they
+  stand:
+
+| Cause | Now |
+| --- | --- |
+| The twist needs a value written out | The lift's recognizers read the body with its subroutines written out, and the result takes the normal form again (PR 3). |
+| The passes ahead of the schedule do not read through a definition | PR 3's first stage lists them, and each takes a body with calls before a kernel keeps any. |
+| The roll read the spliced step by its spelling | Goes in PR 5: the roll is a step of the normal form. |
+| The normal form did not settle on five bodies | The risk grows: three steps join the fixed point. |
+| A copy computed twice a value two reads take at one cell | Met only if what writes a call out shares equal demands. PR 2 holds the crate's to that. |
+
+## The order, and what it avoids
+
+The order follows one rule: **a stage of the compiler learns to take a form before anything produces it.** Then
+nothing has to turn the new form back into the old one for a stage that is not ready. And a PR that adds a mechanism
+removes the one it replaces.
+
+An order that kept every measured row would need these, and this one does not:
+- **A second copy of each kernel, written out, for identity to read.** Identity reads the body a kernel has, from
+  PR 3 on.
+- **The lift writing every call out at its top**, and a normal form that must not run inside the lift. The lift takes
+  a call (PR 3) before the normal form decides what stays one (PR 4).
+- **A normal form that may write a call out but may not make a subroutine**, so that a kernel written out stays its
+  own normal form. The rule and the making of a subroutine land together, in PR 4.
+- **The cut keeping its own search beside the kernel's subroutines**, to hold the names of the seams still. It
+  switches in PR 4, and a decision on a seam that is gone is dropped.
+- **The new roll held to f32** until the old one is gone. It takes a state of any type from its first commit.
+- **A stale list kept program by program**, and a restamp of one program. Every PR restamps whole files.
+
+What is left between PRs is unfinished, not provisional:
+- From PR 3 a kernel keeps the subroutines the splice builds today, a reduction each. PR 4 changes which ones a
+  kernel has, not how any stage takes them.
+- From PR 3 a subroutine has a storage site with one value, computed where it is read. PR 6 adds the others.
+- The roll over the graph and the pass that cuts a recurrence out of a step are today's code. They go in PR 5 and
+  PR 6, when what replaces them lands.
+
+## How each PR goes
+
+- **One PR each, stacked.** Each branch is cut from the one before, PR 1 from `main`. Each PR is opened against
+  `main`, because the test workflow runs only for a PR whose base is `main`. Its body names the PR it sits on and
+  which commits are its own. None is merged until the user says.
+- **Its stages are its commits.** The draft opens with the first push. A stage's "done when" is checked on the tests
+  that cover it before the next stage starts.
+- **No workaround lands.** A PR adds no mechanism that a later PR of this plan removes, keeps no second path beside
+  the one it adds, and adds no switch that turns a step off. What it replaces goes in the same PR. If a stage cannot
+  be done without one of these, the PR stops there and the order is taken back to the user. The PR body lists
+  anything provisional it still holds. The aim is an empty list.
+- **The closed draft is read, not merged.** The branch of #1542 shows what works and what it cost. Its code is taken
+  only where it is the final design, and is reviewed as new code: the select merge, the call that names a recurrence,
+  the roll in the crate. Its rule in Python, its form carried beside the body and its fixes to the worklist are not
+  taken.
+- **It is finalized once, after its last stage**: the test audit, the recorded files, the documentation, the full
+  suite on berserk (128 cores, no card), the linter. The few checks that need a card run on the dev box's RTX 5090 in
+  small named batches, and the PR body says what did not run on a card. No host is rented before PR 7. PRs 1 to 6
+  change hardware goldens and still run no whole reproduction gate and no refit: both are PR 7's, as #1539 left them.
+  Each PR body says so.
+- **The test audit.** The PR reads the tests it touched and removes the outdated and the low-utility ones. Outdated:
+  it tests code the PR removed, or pins a text, a name or an order the PR changed on purpose. Low-utility: another
+  test or a check of the PR already reports its failure, or it pins how a thing is spelled and not what it computes,
+  or it costs run time out of proportion to what it guards. A test is removed, not skipped or marked. The PR body
+  lists what went and why.
+- **The recorded files.** A PR restamps every repository golden, candidate file and corpus case it changed, whole
+  files, with the commands that exist. A row whose kernel was re-keyed keeps its schedule and loses its time, and a
+  decision on a seam that is gone is dropped. Nothing is recorded before PR 7. `tests/stale_goldens.py` holds only
+  the tests that cannot pass until then, such as the reproduction gate's proxy.
+- **The tune DB's version** moves in every PR that re-keys a kernel. On main it is 22, PR 1 moves it to 23, and the
+  DB's test pins the identities it was cut at.
+- **What each PR is held to.** Not to kernels standing still, but to this:
+  - Every case and every program of the suite matches eager. The realization corpus builds, and is correct on a card
+    at finalization.
+  - A PR that changes no computation shows it on the realization corpus: every case builds and is correct as before,
+    and the PR body names what its restamp changed.
+  - `test_normal_form_is_final` over every stored kernel.
+  - The time of the Loop passes, base and head, in the PR body: on the slowest programs of the RTX 5090 hardware
+    golden to lower (#1545 names 432 and 433, over 40 s each) and over that golden's programs as a whole.
+  - The lines added and removed under `emmy/` and in the crate, in the PR body.
+  - A check over every golden program runs in CI or on berserk. On the dev box only a handful of named programs fit
+    the two-minute budget.
+
+## Merged ahead of the plan
+
+The plan starts from `main` at `d4bbb796d` (2026-12-10). Five PRs were merged ahead of it: constants as expressions
+(#1543), typed loads (#1545), dead constant and arange code removed (#1546), ranges stated directly in the loaders
+and the native modules (#1548), and a static half-precision scalar as a typed literal (#1547). What they left:
+
+- **The stale list holds 1298 ids.** Two are main's own (the placement prior's proxy and the restamp test of a
+  carried kernel). 680 are fresh-lowering nodes #1543 re-keyed, and 616 are ones #1547 re-keyed. None of the five
+  restamped a golden or a candidate file. #1547 restamped 16 corpus cases. PR 1's restamp takes the 1296 off the
+  list.
+- **After fusion every load of a kernel says its buffer's type.** A load a later pass builds (a cut's workspace, a
+  split's map, a recurrence's seed) carries none. No identity reads a load's type.
+- **A load's value key still holds an empty place where its type would go**, kept only so that no kernel re-keyed.
+  PR 3 re-keys every kernel with a reduction, so PR 3 drops it.
+- **Stored kernels still hold untyped text.** Every kernel's text changes at the next restamp, with the same
+  identity.
+- **A static FP16 or BF16 scalar, and a nonfinite FP32, FP16 or BF16 one, is a typed `Let` literal** in the kernel
+  body and no longer a buffer.
+- **Two commits of the closed draft are on main already** through #1545 (`66ce8c505`, `35915bb32`). The chunk rule's
+  copy on main reads a call's target only. The draft's reads `Call.recur`.
+- **For PR 7 only.** Stored programs traced before #1546 keep unused scalar constants of a static arange (47 unique
+  programs). A fresh trace of an MXFP4 routed-expert program or of the EXL3 block lowers to other kernels than the
+  stored ones (#1548). Both wait for the record.
+- **One GPU test fails on main too**: `test_e2e_matmul_blockify[cuda-f32]` stops with a misaligned address on the dev
+  box's RTX 5090. It needs a card, so CI does not show it.
+
+## PR 1: undo an unrolled loop
+
+A traced loop over chunks is unrolled by the tracer, and its results are concatenated. The fused kernel then holds one
+copy of the loop's work per chunk under a select on the row: 4 copies at 4 chunks, 8 at 8. This PR makes the normal
+form write the copies as one body, with the chunk as arithmetic on the row.
+
+It is a step of the normal form, so it runs on every body and nothing decides it. It fires only where the branches are
+one computation at a stride. A select whose branches compute different things, a causal mask for one, is left as it
+is.
+
+**What the closed draft has** (the branch of #1542, not merged). The step was built in the crate (commit eeee0c998),
+and this PR starts from that commit alone.
+- **What the commit holds**: the step, about 700 lines beside `flatten_selects`; a part of the step proof; a change
+  that lets a call nothing reads drop like any unread value; and the tests of a chunk loop.
+- **What it takes**: tests that pin successive values, and tests that cut successive ranges of one width, where the
+  body is at the quotient.
+- **What it gave**: a chunk loop with no state as 16 lines at 4 and at 8 chunks, and the chunk rule as 439 lines at
+  both, from 616 and growing. The kernels written out differed from main in 17 programs of the RTX 5090 hardware
+  golden. Two corpus cases of the Gated DeltaNet convolution were restamped.
+- **What it cost**: fusing that golden's 426 programs went from 82 s to between 95 and 106 s.
+- **What it leaves**: the first chunk's copy. A later commit there merges it too, but it reads the recurrence, so it
+  is PR 5's (stage 5.2).
+
+**1.0 Merge the branches of a select.** A step of the crate beside `flatten_selects`, on the step proof: each branch
+at the value its test pins, the copies proved one body, the select replaced by that body at the coordinate. An edge
+copy the proof does not take stays a branch.
+
+Done when: a chunk loop with no state is one copy of its work at 4 and at 8 chunks, and the chunk rule's output is one
+body beside the first chunk's.
+
+**1.1 Count the scatters a region still meets.** The shape says no static scatter enters a region. This stage checks
+it: over the goldens' programs, count the traced scatters whose index is computed from coordinates and still reaches
+the scatter lowering as data. #1543 changes what reaches it, so the PR body says which tree was counted. Nothing is
+changed here. A count above zero is reported with its programs: writing those as selects changes the regions of other
+programs, so it is a change of its own and no part of this PR.
+
+Done when: the count and the programs are in the PR body.
+
+**1.2 Audit the tests.** Read again the tests of a chunk loop that count its copies or pin its kernel's text, and the
+tests of `flatten_selects` the new step makes redundant.
+
+Held to, as "How each PR goes" says: the two cases of 1.0 match eager, and the time of the Loop passes is set against
+the draft's cost above. The kernels of a chunk loop and of a multi-token Gated DeltaNet program are re-keyed. Their
+files are restamped, and the tune DB's version moves.
+
+Done when: the two cases of 1.0 hold and match eager, and CI is green.
+
+## PR 2: the crate writes a call out
+
+Writing a call out is `expand_calls` today: Python, run on fusion's worklist, called at eleven places in four files.
+The normal form of PR 4 needs it inside the crate, and the lift of PR 3 needs it for what it recognizes. This PR moves
+it there and removes Python's, so there is one way to write a call out before anything new depends on it. No kernel
+keeps a call it did not keep, and no computation changes.
+
+**2.0 The crate writes a call out.** The target's body at the call's arguments, each statement placed where the
+coordinates it reads are bound, so two calls that differ in another parameter share it. Equal demands and reduce loops
+over one axis are shared by the steps the normal form has for them, the placement of values and the merge of sibling
+reduce loops, and not by a second mechanism. A call of a recurrence stays, and the calls its body holds are written
+out, as today.
+
+Done when: for every kernel the goldens' programs fuse into, the crate and `expand_calls` give one kernel. A kernel
+where they differ shows a bug, or two spellings of one computation that the normal form leaves apart. A bug is fixed.
+A gap in the normal form is closed here where it is small, and listed for PR 4 where it is not.
+
+**2.1 It replaces Python's.** At every call of `expand_calls`. `expand_calls` and the worklist's mode for it go in the
+same commit. The statement package exports the crate's step beside `normalize_body`: the layering test's list of
+steps and the wording of AGENTS.md on the one entry point change with it.
+
+**2.2 Audit the tests.** The tests of `expand_calls` move to the crate's step or go.
+
+Held to: every program matches eager, the corpus builds as before, and the Loop passes take no longer than before.
+This is new code under every kernel, so the done test of 2.0 runs before 2.1 removes anything.
+
+Done when: nothing under `emmy/` writes a call out but through the crate, and CI is green.
+
+## PR 3: a kernel keeps its subroutines, end to end
+
+`main` has a subroutine form already: the splice builds a region with every reduction a call of its shared subroutine,
+and the kernel's construction writes every call out but a recurrence's. This PR keeps that body, from fusion through
+the lift to the stored file, and identity reads it. It is the form the splice writes today: PR 4 decides what stays a
+subroutine.
+
+The lift goes first. It takes a call before a kernel hands it one, so nothing has to write calls out at its top.
+
+**3.0 Read first.** List every place that reads a kernel's body as written out: the lift and what it recognizes by
+reading loads (a twist recipe, a contraction's spine, the order of free axes, the binding of rows), the pass that cuts
+a recurrence out of a step, the cut's outline, the host runner, a splice that takes a fused kernel as a member, and
+each pass that rewrites a body after the splice. Each gets one of two answers, and both are final:
+- **It takes a body with calls.**
+- **It is a recognizer.** It reads the body with its subroutines written out, by PR 2's step, and its result takes
+  the normal form again. A twist recipe is checked this way.
+
+The stage also settles:
+- How the term holds a subroutine its readers share, and writes it back as a call.
+- How a kernel reads its inputs, its outputs and its axes through calls.
+- What a file stores when two programs reach one kernel through two bodies.
+
+Done when: each reader has its answer and none needs a third. If one does, the PR stops and the order is taken back
+to the user.
+
+**3.1 The lift takes a call.** A call is one node of the term that its readers share, and the term writes it back as
+a call, whatever the number of its readers. The recognizers read through it as 3.0 says. A subroutine gets its
+storage site, the carried state's `STAGE` site at the subroutine's route, with one value for now: computed where it is
+read. The lowering writes the value out at each reader, which is the code every kernel has today. A recurrence keeps
+the storages it has.
+
+Done when: hand-written kernels with calls, and the splice's own body taken before its calls are written out, lift,
+read back as themselves and lower to the code of the same kernel written out.
+
+**3.2 The kernel keeps the body the splice built.** Nothing writes a call out where a kernel is formed, and no copy
+of a kernel written out is kept beside it. The cut, the host runner and the passes after the splice take the body as
+3.0 says. Identity is computed as it is today, on the body the kernel has, so it reads the calls: every kernel that
+holds a reduction is re-keyed, and the tune DB's version moves.
+
+**3.3 A kernel is stored as it is.** Golden files, candidate files, corpus cases and the tune DB hold the body with
+its subroutines. Building a kernel from its stored text changes nothing, for every kernel the goldens' programs fuse
+into.
+
+**3.4 The select merge takes copies that call different subroutines.** Where a chunk's work holds a reduction, the
+kept body of a chunk loop calls one subroutine per chunk, so PR 1's step sees copies that differ in what they call.
+Where those subroutines are one body at a stride too, the merged body calls one subroutine with the stride as an
+argument. The closed draft has it in the step proof (commit 4b1974493). Without it a chunk loop's body keeps one copy
+per chunk.
+
+Done when: the stored body of a chunk loop with no state is one copy of its work at 4 and at 8 chunks.
+
+**3.5 Audit the tests.** Read again the tests that pin a fused kernel's text as written out, the splicer's own tests
+of its expansion, and the tests of how a kernel is stored.
+
+Held to: every program matches eager, each corpus case lowers to the code it had, a stored kernel reads back as
+itself, and the time of the Loop passes and of the lift.
+
+Done when: a kernel reaches the lowering and the stored file with its subroutines, no place writes a kernel out to
+hand it on, and CI is green.
+
+## PR 4: only repeated work stays a subroutine
+
+PR 3 left a kernel with the subroutines the splice builds, a reduction each, and every stage taking a call. This PR
+makes the normal form decide which subroutines a kernel has, makes fusion join a region instead of writing it out,
+and makes the cut read the kernel's own subroutines. Nothing downstream changes: the lift takes whatever calls the
+body holds.
+
+**Where each part lives:**
+- **The crate's normal form**: the rule for what stays a subroutine, with the two steps it needs: writing a call out
+  (PR 2) and making a value a subroutine (4.0). All run inside `normalize_body`.
+- **Fusion**: the join. It builds the body the normal form takes.
+- **The cut**: it reads the kernel's subroutines as seams.
+
+The crate work of this PR and of PR 5 was estimated at 1,500 to 2,000 lines of Rust, before the making of a
+subroutine was part of it.
+
+**What the closed draft has** (the branch of #1542, not merged):
+- **The rule and the join, in Python**, with the rule's form carried beside a body still written out. Neither is
+  taken as code. The rule is ported to the crate, about 100 lines, with one change: it counted two reads at one cell
+  as one. The join is written for a kernel that keeps its body.
+- **A check of the form written out again**, on 406 of the 430 programs of the RTX 5090 hardware golden: 446 of 453
+  kernels came back as they were, and seven came out shorter.
+- **A warning about the join**: alone, it moved four large Gated DeltaNet programs.
+- **Nothing for making a value a subroutine in the crate.** Only Python does that, in the cut's outline and in the
+  worklist. It is new code.
+
+The stages are in the order that keeps the tree compiling at every commit.
+
+**4.0 The crate makes a value a subroutine.** The value with everything only it reads, down to the loads and to the
+calls of other subroutines, over the coordinates it reads.
+
+Done when: for every kernel the goldens' programs fuse into, making each value used more than once a subroutine and
+writing it out again gives the kernel it was.
+
+**4.1 The cut reads the kernel's own subroutines.** They are its seams. For a value it offers that the kernel does
+not keep, it makes the subroutine with 4.0 and hands it to its writer with no normal form in between. A reduction read
+once is such a value: that seam is a boundary between two kernels, not repeated work. The cut's outline of a kernel
+written out goes. Its search for the values a kernel stores stays until 4.2 makes them subroutines.
+
+**4.2 The rule is a step of the normal form.** A call stays where its subroutine is a recurrence or its seed, where
+it is read more than once, or where a loop repeats it and placement cannot hoist it. A subroutine that computes
+nothing (a load, a constant, a copy) never stays, but a recurrence's seed stays whatever it computes. Every other call
+is written out.
+- **Every use counts.** Two uses at one cell are two, and a kernel's store of a value is one. A sigmoid that one
+  output stores and another reads is a subroutine, and so a seam. So is one that two outputs read and none stores.
+- **The sharing of equal values extracts it.** Where the normal form finds one value with two uses, it makes it a
+  subroutine, by 4.0, whether fusion made it one or not. So a value used more than once heads a subroutine and a
+  value used once is written into its one user, whatever loops the region had.
+- **It reads the whole kernel.** From the kernel's body down, callers ahead of what they call, it counts the places a
+  value is read at in what stays. A subroutine that stays is such a place, with its parameters as coordinates around
+  its body. So one value can be a subroutine in one kernel and written out in another.
+- **It leaves a subroutine's own form alone.** The normal form builds the kernel that stores a subroutine to name
+  it, and that kernel takes its calls as they are. The rule tells that kernel by the store of its result, as the
+  draft's roll does, and decides in the kernel that holds the subroutine.
+- **It settles with the rest of the normal form.** It reads the order placement gives, and writing a call out can
+  leave another with one reader. A round is the normal form, then the rule, until nothing more changes.
+- **One kernel has one form.** Writing a kernel's form out and taking the normal form again gives the form, for
+  every kernel the goldens' programs fuse into. The result must not follow the order the calls were written out in:
+  the draft met one such case, a kernel that ends with no subroutine.
+- **The seams are counted.** The subroutines each kernel of the goldens keeps, against the seams the cut offers it
+  today. Each is a seam the kernel-set fork prices.
+
+With the rule in, a value a kernel stores and also reads is a subroutine by its store. The cut's search for a
+kernel's values and the split of a fused pair go.
+
+**4.3 The join.** Fusion writes the value each loop of a region stores as a subroutine over its cells, and a load of
+another loop's buffer as a call at the cell it names. It is one function. A store through layout copies is retargeted
+as today, and a scatter's store is written with what it reads. The splice of several loops through splice edges
+leaves the worklist, which keeps outlining one loop's value. In the draft the join alone moved four large Gated
+DeltaNet programs: each one that moves here is explained in the PR body.
+
+**4.4 Audit the tests.** The tests of the cut's outline and its search for a kernel's values, of the split of a
+fused pair and of the worklist's splice of several loops go with that code. A test that pins a seam's name or a
+subroutine's content name is kept only where the name is what it guards.
+
+Held to: every program matches eager; one kernel has one form; `test_normal_form_is_final`; the time of the Loop
+passes, where the draft's forming in Python cost about half of fusion's time again and several times fusion's on the
+largest Gated DeltaNet programs; and the count of seams.
+
+Done when: a kernel's subroutines are those the rule names and no others, fusion writes no producer out at a read,
+the cut has no search of its own, and CI is green.
+
+## PR 5: a chain of subroutines is a recurrence
+
+PR 4 left each step of a traced loop as one subroutine over the state's cells that calls the one before. This PR makes
+the normal form write such a chain as one recurrence, with the step's shared value as one subroutine, and removes the
+roll over the graph.
+
+The computation changes for a multi-token Gated DeltaNet program, and for a program with a chain whose state is not
+f32.
+
+The steps under 5.1 are in the order that keeps the tree compiling at every commit.
+
+**5.0 The chunk rule by hand.** The rule in the target form as Loop IR text, run on the host runner against eager.
+It needs the one construct the form lacks: a value of a step that the rest of the kernel also reads. That is a call
+that names the recurrence its target's `recur` reads, so `v_new` is one subroutine, called from the state's step and
+from the output. The closed draft has both in its first commit (9f037bf72): the call, and the rule written by hand
+as one Loop kernel.
+
+Done when: the hand-written body matches eager at chunk 8.
+
+**5.1 The roll is a step of the normal form.** A chain of subroutines at a stride becomes a recurrence, on the proof
+the roll uses today. A chain no cell reads twice has no subroutines, so the skip rule is not needed.
+
+**What the closed draft has.** The roll was built as a step of the crate, about 350 lines and a part of the step
+proof, run at the top of the normal form. It was undone on the branch with the rest of the local rework, and is in
+the branch's history (commit a1743be8d). On the host it passed 8 of the old roll's 12 tests: the delta rule, a step
+with a float offset, masks and extents that grow, and forward substitution rolled and matched eager, and a chain no
+cell reads twice stayed straight-line code.
+
+Steps:
+1. **Bring the draft's roll onto PR 4's tree.** It runs in the normal form's fixed point after the rule of 4.2: once
+   what is no repeated work is written out, a step is one subroutine over the state's cells that calls the one
+   before. It needs no writing out of its own. While the roll over the graph still runs ahead of the join, no chain
+   reaches it.
+2. **The proof.** Alike states are found and ordered by which reaches which. Each is held to the step proof with its
+   call of the state before read as a load of one buffer. The recurrence is the step with its place as a parameter.
+   Its seed is the state the first step reads, never an assumed zero.
+3. **A state of any type rolls.** The proof reads the structure of the steps, not their type, and the normal form has
+   one rule for every body. Main's roll skips a state that is not f32. A lift or a lowering that cannot hold such a
+   state refuses the kernel by name. That is no reason to leave the chain unrolled.
+4. **A value of the step falls out.** A subroutine a step calls that reads the state before it is a value of the step
+   (stage 5.2), with no search by trial. The draft's search for a step's value in Python, about 150 lines, is not
+   ported.
+5. **A chain is rolled only in the body that holds all of it.** The kernel that stores a subroutine is left alone,
+   as the rule leaves it (4.2): there the chain comes apart two states at a time. The draft's roll tells that kernel
+   by the store of its result.
+6. **Close the cases the draft left open**, on joined bodies the tests build:
+   - A chain of two states: one step is no proof.
+   - The first state has its zero folded before the roll sees it, so the recurrence starts a step late.
+   - Alternating steps: two of four were proved.
+   - Row chains whose first rows fold another way: the rows of the chunk rule did not roll at chunk 4.
+   - Size: the chunk rule at chunk 8 and the nested case did not finish in two minutes, and fusing the rule at
+     chunk 4 took 10.8 s.
+7. **The switch.** The roll over the graph and the Python binding of the step proof go. Two things the graph gave
+   for free are built here: equal constants of the steps are merged before the region is joined, and the candidates
+   are taken in a sorted order. The PR does not land with two rolls.
+
+Done when every case below holds, each matching eager where it computes, and each gives one kernel under five
+hash seeds. The cases are those of the old roll's tests, of its own refusals, and of the goldens.
+
+It rolls:
+1. **A state across chunks from zeros**, every chunk's output reading it and the last state unread (the delta
+   rule), at four chunks and at three, where the chain is two states.
+2. **Every kind of start**: zeros, a fill (ones, 0.5), a value the program computes first (a softmax), an input,
+   an input the program changed first (its lower triangle).
+3. **A step with a float offset**, and steps that each hold their own copy of an equal constant.
+4. **Steps that grow**: masks and reduction extents that widen by one a step (a prefix sum written in place), and
+   slices that widen (forward substitution, a step reading rows above the one it writes).
+5. **Alternating steps**: a row step then a column step (Sinkhorn), at 4 iterations and at the 20 of a real model.
+   The softmax that seeds it ends in a division like the row step's and must not be taken for a step.
+6. **A recurrence inside the step of another**: the rows of a chunk inside the chunk loop, with a state as wide as
+   a chunk and one wider.
+7. **The chunked gated delta rule of a real model**: the decays' running sum, the rows, the chunks, and a second
+   value of the step (`v_new`) that the output reads. At chunk 8 and at the chunk size of the goldens.
+8. **A chain among other members**: the chain rolls and the rest of the region merges with it.
+9. **A state only the next step reads** is read at its last step alone.
+10. **A state that is not f32**: a half-precision state across chunks, and an integer count.
+
+It does not roll:
+11. **A chain no cell reads twice** (a GELU, a tanh of a tanh): straight-line code with no recurrence.
+12. **Steps that are not one body at a stride** (another tensor every other step). Rolled, it is a wrong answer.
+13. **Steps that read other buffers**: the layers of a model with their weights, steps with different constant
+    tensors.
+14. **A chain that is no recurrence and cannot be written out** is an error, never a smaller region.
+
+Around it:
+15. **A running sum or a recurrence the lowering wrote** fuses with its producer and its readers, beside a rolled
+    one.
+16. **What consumes a recurrence still takes it**: the lift runs it step by step, one launch a step; the cut takes
+    a subroutine that reads no state out of the kernel that carries it; the carry split composes the row
+    substitution and the chunk loop.
+17. **A refusal says why**: which step is another body, or which integer does not move as the others.
+
+Held to: the seventeen cases; one kernel has one form, as in PR 4; `test_normal_form_is_final` over every stored
+kernel and over the cases; and the time of the Loop passes.
+
+**5.2 The chunk rule from the tracer is the hand-written one.** Three things are left after 5.1:
+- **A step's value read outside the step.** `v_new` is one subroutine of the chunk rule, spelled as in 5.0. It falls
+  out of 5.1, step 4.
+- **The first chunk's copy joins the others.** PR 1 leaves it a branch of its own, because the trace folds the zero
+  state into a shorter body. With the recurrence in place, an edge branch is the branch beside it at its place, and a
+  state read before its first step is its seed. The closed draft has this (commit 80d89e2a3). PR 6 needs it: the
+  output runs in the step only if it is one body for every chunk.
+- **A fold the first chunk needs.** A reduction that folds nothing but its operation's neutral element is that
+  element: the first chunk left a loop that sums zeros. The closed draft has it (commit 76a752842).
+
+Done when: the chunk rule from the tracer is the hand-written body of 5.0.
+
+**5.3 Audit the tests.** The graph roll's tests become the seventeen cases of 5.1, and the rest go with the pass.
+
+## PR 6: scheduling and realization on the GPU
+
+**6.0 Measure first.** Two hand-written forms of the chunk rule against today's kernels and FlashInfer's, on one
+card, at 256 and 1,024 rows. One keeps the running sum and the solve as kernels of their own, over all chunks at
+once, and runs the state, `v_new` and the output in one kernel. The other puts the solve inside the step too. The
+first needs stages 6.1 to 6.5. The second also needs 6.6, the costliest stage, and is built only if it wins.
+
+The two forms are built on a throwaway branch that bends the lift and the lowering just enough for this one program,
+and are measured with `emmy run --bench`. None of that branch merges, and no timing code is written.
+
+**6.1 The kernel-set fork runs on the Loop kernel, ahead of the lift.** It reads little of the Tile kernel today.
+A recurrence the Tile kernel cannot hold is then a seam whose only arm is the cut, and `005_cut_recurrences` goes.
+`PLACE` keeps its two values. The prior's work feature counts what a subroutine does where it is called.
+
+The state port stays. It is how a kernel that is not cut runs a recurrence whose state does not fit on chip: the
+state in global memory, one launch per step. The one-kernel form of the chunk rule needs it there. Cut out instead,
+the state's kernel stores every step, and the output computes `v_new` again.
+
+**6.2 The storage site gets its other values.** PR 3 gave every subroutine its site with one value, computed where it
+is read. This stage adds a buffer, shared memory and registers. For a state the buffer is the state port of 6.1. For
+another value it is a buffer of one launch (6.5). A value is kept in one launch only where one block owns its cells
+and every reader of them. That is checked at the schedule, where the grid is known, by the rule a state has
+(`owned_cells`).
+
+A subroutine that every reader calls at one cell is held in a register of that iteration, as the shared value is
+today. Its site has nothing to choose. It is a seam for the cut all the same.
+
+**One limit of the site: writing a recurrence's steps out is no value of it.** With the roll in the normal form a
+short recurrence is never straight-line code again. Main has no such choice today for a chain it rolls, and register
+storage runs the loop inside one launch. If 6.0 shows short loops losing, it is added as the site's "computed where
+read" for a state.
+
+**6.3 Tile IR orders by dependence.** A kept value's store, with the term that defines it, goes ahead of every term
+that loads it. Today the term's lowering orders sibling loops by how many terms read each. The kernel read back from
+Tile is the kernel it was lifted from.
+
+**6.4 The output runs in the step.** After PR 5 the output of chunk `c` is one body for every chunk. It reads the
+state at `c - 1` and `v_new` at `c`, so the kernel that carries the state runs it step by step and stores it with the
+step's other values.
+
+**6.5 The lowering and the runtime.** A fill, a barrier, the readers, built from what `035_shared_carry` and the
+register storage do for a state. The runtime takes a buffer that belongs to one launch: only a value kept in global
+memory needs it.
+
+**6.6 A recurrence inside another's step, if 6.0 says it pays.** A state's steps become a loop of the term, and the
+serial axis the case where that loop is the kernel's outermost. About thirty readers of the serial axis in fourteen
+files change. Without it the solve stays a kernel of its own.
+
+**6.7 Refusals.** A body that reaches the lift in a form it cannot say is refused by name, and a storage no lowering
+builds is no value of the site.
+
+**6.8 Audit the tests.** The tests of `005_cut_recurrences` go with it. Read again the tests of the carried state's
+storage, now one site among every subroutine's, and of the order of sibling loops in the term's lowering.
+
+Done when: the chunk rule runs as the kernels of 6.0's winner on the RTX 5090 and matches eager, every Gated DeltaNet
+program of the goldens finishes, the full suite passes on berserk, and the tests that need a card pass on the dev
+box's RTX 5090.
+
+## PR 7: tune, record and refit, once
+
+The only tune, record and refit of the plan, after the form (PR 4 and PR 5) and the schedule space (PR 6) have stopped
+moving. It carries the record and the refit #1539 left to follow: nothing is recorded or refit before it.
+
+- **Only the hardware goldens, on every card.** The recipe goldens are no part of the run. They are restamped at
+  its end (step 8).
+- **One large run, spread over the GPU fleet and over agents.** Each agent takes a card and a share of the work
+  list.
+- **The agents are Opus, not Fable.** Every agent of the run is started on an Opus model.
+- **The tuning is manual.** A schedule is worked out and measured by hand. The tuner's search is not what fills
+  the goldens.
+- **Each agent decides, kernel by kernel, whether it needs tuning or only recording again.** No rule sorts the
+  list ahead of the run. A kernel that likely has its best schedule already is recorded with the schedule it has.
+- **Each agent also decides which cases a hardware golden holds.** It may add a case the set lacks and remove one
+  that no longer earns its place. After this much change the set need not be the one recorded before.
+
+**7.0 The work list.** It starts from the traced programs of every hardware golden, each fused into its kernels in the
+form, at the sizes and on the card it was recorded for. Beside each kernel is the schedule its row still names, where
+a restamp kept one. No row has kept a time. What an agent weighs: whether that schedule was the best of a tune that
+measured others, and whether the kernel keeps a subroutine, whose storage site nothing has measured. Every kernel-set
+decision is new, since the seams are the kernel's own subroutines now.
+
+**7.1 The run.**
+1. Move the versions that are still to move: the featurizer, the dataset if a pool's label changes, and the plan
+   format for a buffer of one launch where PR 6 did not. The tune DB's version is not among them: it moved in each
+   PR that re-keyed a kernel.
+2. Split the work list by card and into shares, one Opus agent to a share, each on a rented host of its card, each
+   from an empty tune DB. Size the run on one card before the others are rented.
+3. Each agent tunes by hand the kernels it judges to need it and measures the others with the schedules they
+   have, and says which it did for each. It lists the cases it added and the cases it removed, with the reason
+   for each. Record rows that keep a value, or the refit sees none.
+4. Gather the tune DBs per card and record each card's hardware golden from them.
+5. Build the candidate files from what the runs measured beside the best.
+6. Export and refit both priors (README, "Fit the priors"). Run the whole reproduction gate. Its known misses are
+   the user's call.
+7. Restamp the realization corpus (`make test-corpus-regen`): its cases pin schedules by hand and are tests, not
+   evidence.
+8. Restamp the recipe goldens once more. Recording them again is each model's own flow, after this plan. Then empty
+   `tests/stale_goldens.py`. The `refresh-golden` skill pins `PLACE=fuse` in its record command and is read again
+   against the new fork.
+9. Audit the tests: those pinned to a kernel's name, a schedule or a case of the goldens recorded before, the perf
+   cases of corpus cases an agent removed, and whatever `tests/stale_goldens.py` still names.
+
+Covers the 10 hardware goldens (six full: A100, H100, RTX 4090, RTX 5090, RTX PRO 6000 SE, V100 SXM2), their 8
+candidate files and the realization corpus. Last time a restamp and a refit took 7 to 8 hours on the 128-core box
+and a record on six cards two days. Tuning by hand is longer than a record, which only replays.
+
+Done when: every hardware golden is recorded on the form and restamps to no change, both priors are fit on them
+and pass the reproduction gate, and the stale list is empty.
+
+## Risks
+
+- **PR 3 is the largest unknown.** The lift and the term take a call before anything has handed them one, and how
+  much of the lift reads loads is not counted yet. Its first stage counts, and stops the PR if a reader needs a
+  workaround.
+- **The crate's writing out of a call is new code under every kernel.** PR 2 holds it to Python's on every kernel of
+  the goldens before Python's goes.
+- **Main runs without measured evidence until PR 7.** Every PR restamps and drops the times of what it re-keys, and
+  the priors are not refit. A compile from main in between falls to those priors, and a serving image built from it
+  may be slower than its golden says.
+- **The normal form may not settle.** The rule for what stays reads the loop order, and writing a call out can change
+  it. The select merge, the rule and the roll join one fixed point. `test_normal_form_is_final` and the test that one
+  kernel has one form hold it.
+- **Seams are added.** Every value used more than once is a subroutine, and each is a seam the kernel-set fork
+  prices. Compile time on the largest programs goes to those arms today. PR 4 counts them.
+- **Seams are lost.** Today a value the reader's own loops hoist is a seam. Under the rule it is no subroutine, and a
+  decision that names one is dropped.
+- **The roll's open cases hold PR 5.** PR 6 needs the step's shared value and the one body for every chunk, which
+  PR 5 gives, so it waits.
+- **A chain the roll misses stays a chain of calls**, each computed where it is read. Its cost shows at the lowering,
+  where today it shows in fusion.
+- **PR 6 may not pay.** Stage 6.0 measures before the lowering is built.
+- **Main moves under the tune.** A hardware golden merged during PR 7 is one more item on its work list.
+- **The set changes under the priors.** They train on the hardware goldens, so a case an agent adds or removes changes
+  what the fit sees, and two agents may choose differently for two cards. The PR lists every addition and removal.
+- **The manual tune is the largest job of the plan**, in rented hours, in agents and in days. It is sized on one card
+  first, and recording without tuning is what keeps it bounded.
+- **A kernel an agent only records may not have its best schedule.** It was the best of the old schedule space. PR 6
+  adds sites it was never measured against, and two agents may judge alike kernels differently.

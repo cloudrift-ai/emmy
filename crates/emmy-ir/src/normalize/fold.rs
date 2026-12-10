@@ -224,10 +224,13 @@ pub(crate) fn read_counts(body: &Body, exposed: &HashSet<Name>) -> HashMap<Name,
 pub(crate) fn is_droppable_pure(stmt: &Statement) -> bool {
     match stmt {
         Statement::Load(_) => stmt.is_pure(),
+        // A call reads its subroutine's value and a `Recur` the recurrence's: neither does anything else.
         Statement::Accum(_)
         | Statement::Assign(_)
+        | Statement::Call(_)
         | Statement::Init(_)
         | Statement::Let(_)
+        | Statement::Recur(_)
         | Statement::Select(_) => true,
         _ => false,
     }

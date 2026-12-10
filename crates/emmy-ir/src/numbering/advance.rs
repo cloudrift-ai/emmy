@@ -15,7 +15,7 @@ use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Expr, Expression};
+use crate::expr::Expression;
 use crate::statement::{Loop, Statement};
 
 /// What [`prove`] found: the first body, how far each of its integers moves per step, and how many of the bodies
@@ -32,10 +32,12 @@ pub struct Proved {
     pub stopped: Option<String>,
 }
 
-/// Where the first body stands in the walk [`Proved::at`] spells: a step number, or the axis of the loop that walks.
+/// Where the first body stands in the walk [`Proved::at`] spells: a step number, or a coordinate expression that
+/// reads the step number wherever the body stands (the axis of the loop that walks, or the quotient of a coordinate
+/// less the step the walk starts from).
 pub enum By {
     Step(i64),
-    Axis(Name),
+    Walk(Expression),
 }
 
 /// `body` with every expression node and every loop axis an object of its own: two places that held one shared
@@ -97,11 +99,39 @@ impl Read<'_> {
     }
 }
 
+/// Why `body` is no later step of `first`, where the two say so as they stand, ahead of any numbering. Steps that
+/// read other buffers are other computations: the layers of a model, each with its weights. A body that holds
+/// another number of statements is another tree, whatever its statements are.
+fn unlike(index: usize, first: &Body, body: &Body) -> Option<String> {
+    let (reads, others) = (&first.buffers().0, &body.buffers().0);
+    let only = |held: &[Name], than: &[Name]| {
+        let mut names: Vec<&str> = held
+            .iter()
+            .filter(|name| !than.contains(name))
+            .map(|name| name.as_ref())
+            .collect();
+        names.sort_unstable();
+        names.join(", ")
+    };
+    let (new, gone) = (only(others, reads), only(reads, others));
+    if !new.is_empty() || !gone.is_empty() {
+        return Some(format!(
+            "step {index} reads [{new}] where step 0 reads [{gone}]"
+        ));
+    }
+    (body.statement_count() != first.statement_count())
+        .then(|| format!("step {index} is another body once the integers are left out"))
+}
+
 /// The proof that `bodies` are one step taken again and again, as far as they are: the first two must be, and the
 /// proof stops at the first body after them that is not, saying why.
 pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     if bodies.len() < 2 {
         return Err("one body is no step taken again".to_string());
+    }
+    // Most bodies that are no step say so as they stand: nothing is numbered for them.
+    if let Some(why) = unlike(1, &bodies[0], &bodies[1]) {
+        return Err(why);
     }
     let step = unshared(&bodies[0]);
     let first = Read::of(&step);
@@ -114,6 +144,10 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     let mut steps = 1;
     let mut stopped = None;
     for (index, body) in bodies.iter().enumerate().skip(1) {
+        if let Some(why) = unlike(index, &bodies[0], body) {
+            stopped = Some(why);
+            break;
+        }
         let other = Read::of(body);
         let why = if other.shape != first.shape || other.sites.len() != first.sites.len() {
             Some(format!(
@@ -194,17 +228,15 @@ impl Proved {
             .collect()
     }
 
-    /// The step at `by`: the first body with every integer moved to that step, or to the step the axis `by` names.
-    /// A reduction whose extent grows with the step takes, under an axis, its widest extent over `steps` steps and
-    /// walks the range of the step it is in; a loop that stores cannot grow so.
+    /// The step at `by`: the first body with every integer moved to that step, or to the step the expression `by`
+    /// reads. A reduction whose extent grows with the step takes, under an expression, its widest extent over
+    /// `steps` steps and walks the range of the step it is in; a loop that stores cannot grow so.
     pub fn at(&self, by: &By, steps: usize) -> std::result::Result<Body, String> {
         let add = |delta: i64| match by {
             By::Step(step) => Expression::int(delta * step),
-            By::Axis(axis) => Expression::binary(
-                Operation::Multiply,
-                Expression::new(Expr::Var(*axis)),
-                Expression::int(delta),
-            ),
+            By::Walk(step) => {
+                Expression::binary(Operation::Multiply, step.clone(), Expression::int(delta))
+            }
         };
         let places: HashMap<usize, (i64, i64)> = self
             .moves
@@ -243,7 +275,7 @@ impl Proved {
                     axis: sized(extent + delta * step),
                     ..l.clone()
                 },
-                By::Axis(_) => {
+                By::Walk(_) => {
                     if !l.body.writes().is_empty() {
                         refused =
                             Some("a loop whose extent grows with the step stores".to_string());
@@ -270,6 +302,7 @@ impl Proved {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::expr::Expr;
     use crate::normalize::normalize_body;
     use crate::text::{body_text, parse_body};
 
@@ -390,7 +423,7 @@ mod tests {
                 normal(copy)
             );
         }
-        let walked = normal(&proved.at(&By::Axis("step".into()), 3).unwrap());
+        let walked = normal(&proved.at(&By::Walk(Expression::var("step")), 3).unwrap());
         assert!(
             walked.contains("8 * `step`") && walked.contains("`step` + 1"),
             "{walked}"
@@ -405,7 +438,7 @@ mod tests {
             normal(&proved.at(&By::Step(2), 3).unwrap()),
             normal(&grows(4))
         );
-        let walked = body_text(&proved.at(&By::Axis("step".into()), 3).unwrap()).unwrap();
+        let walked = body_text(&proved.at(&By::Walk(Expression::var("step")), 3).unwrap()).unwrap();
         assert!(walked.contains("of 4"), "{walked}");
     }
 
@@ -418,11 +451,20 @@ mod tests {
             why.contains("is 17, where 0 moving 8 a step gives 16"),
             "{why}"
         );
-        let other = step("for a0 in 0..4:\n  in0 = load x[a0, 0]\n  out[a0] = in0");
+        let other = step(
+            "for a0 in 0..4:\n  in0 = load x[a0, 0]\n  in1 = load s[a0]\n  v0 = in0 * in1\n  out[a0] = v0",
+        );
         assert!(
             prove(&[read_at(0, 1), other])
                 .unwrap_err()
                 .contains("another body")
+        );
+        // A body that reads other buffers is told apart before anything is numbered, and the buffers are named.
+        let elsewhere =
+            step("for a0 in 0..4:\n  in0 = load x[a0, 0]\n  in1 = load t[a0]\n  out[a0] = in0");
+        assert_eq!(
+            prove(&[read_at(0, 1), elsewhere]).unwrap_err(),
+            "step 1 reads [t] where step 0 reads [s]"
         );
     }
 

@@ -225,12 +225,14 @@ def cut_subroutines(
 
     A recurrence's piece is the kernel of its steps: its workspace holds every step, and a read of it before the
     first step reads its seed, which is a workspace too where ``cuts`` names it. A recurrence of ``last`` is read
-    at its last step alone: its workspace has no step, and each step stores over the one before. A subroutine of ``in_place`` has no
-    piece: each call of it in its step (``in_step``) runs the step where it stands and stores what it returns there,
-    the loops around the call the piece's, and every other call reads the workspace. A recurrence of ``in_place`` is
-    its storing kernel: its workspace is its state, which its body reads one step back where it reads itself."""
+    at its last step alone: its workspace has no step, and each step stores over the one before. A recurrence of
+    ``in_place`` is its storing kernel: its workspace is its state, which its body reads one step back where it reads
+    itself. One ``body`` runs step by step (``in_steps``) has no piece: each call of it in its step (``in_step``) runs
+    the step where it stands and stores what it returns there, the loops around the call the piece's, and every other
+    call reads the workspace. Any other has its piece, and every call of it reads the workspace."""
     rewritten: dict[Subroutine, Subroutine] = {}
     orders = orders or {}
+    stepped = in_steps(body) & in_place
     # A recurrence called at plain coordinates runs its steps there; one called only steps back, where it is read.
     plain = {stmt.target for stmt in body.iter() if isinstance(stmt, Call) and in_step(stmt.target, stmt.args) == stmt.args}
 
@@ -251,9 +253,9 @@ def cut_subroutines(
         workspace = cuts.get(stmt.target)
         at = in_step(stmt.target, stmt.args)
         # A step runs where the body itself calls it; a subroutine reads what is stored.
-        if workspace is not None and own is None and stmt.target in in_place and at == stmt.args:
+        if own is None and stmt.target in stepped and at == stmt.args:
             return (stmt.replace(target=over_workspaces(stmt.target)), Write(workspace, stored_at(stmt.target, at), (stmt.name,)))
-        if workspace is not None and own is None and stmt.target in in_place - plain and at is not None:
+        if own is None and stmt.target in stepped - plain and at is not None:
             value = f"{stmt.name}__step"
             return (
                 Call(value, over_workspaces(stmt.target), at),
@@ -308,7 +310,7 @@ def cut_subroutines(
         return Body(stmts)
 
     rest = body.map(read)
-    return {workspace: piece(target, workspace) for target, workspace in cuts.items() if target not in in_place}, rest
+    return {workspace: piece(target, workspace) for target, workspace in cuts.items() if target not in stepped}, rest
 
 
 def in_step(target: Subroutine, args: tuple) -> tuple | None:
@@ -363,18 +365,10 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     cuts = {target: target.name for target in recurrences(body)}
     if not cuts:
         return body, {}
-    called = in_steps(body)
-    ahead = []
-    for target in (target for target in cuts if target not in called):
-        stmts: tuple[Statement, ...] = (Call(target.result, target, tuple(Var(axis.name) for axis in target.axes)),)
-        for axis in reversed(target.axes):
-            stmts = (Loop(axis, stmts),)
-        ahead.extend(stmts)
     in_place = frozenset(cuts)
-    _, rest = cut_subroutines(Body((*ahead, *body)), cuts, in_place=in_place)
+    ahead, rest = cut_subroutines(body, cuts, in_place=in_place)
     # Each nest is expanded alone: the splicer shares a demand between scopes of one body, not between nests.
-    parts = (*(Body((stmt,)) for stmt in rest[: len(ahead)]), Body(rest[len(ahead) :]))
-    stored = normalize_body(Body(tuple(stmt for part in parts for stmt in expand_calls(part))))
+    stored = normalize_body(Body(tuple(stmt for part in (*ahead.values(), rest) for stmt in expand_calls(part))))
 
     def over_states(seed: Subroutine) -> Subroutine:
         at = tuple(Var(axis.name) for axis in seed.axes)

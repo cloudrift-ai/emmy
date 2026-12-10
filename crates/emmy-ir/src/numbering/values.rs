@@ -479,13 +479,17 @@ impl Context<'_> {
     }
 
     /// An integer coordinate expression with no affine form as its term and the integer added to it: a choice
-    /// between coordinates (`c ? i : 0`), alone or under a sum with one integer. `None` for any other expression.
+    /// between coordinates (`c ? i : 0`) or a digit of one (`i % 8`, `i / 8`), alone or under a sum with one
+    /// integer. `None` for any other expression.
     fn term_apart(e: &Expression) -> Option<(&Expression, i64)> {
         let integer = |e: &Expression| match &**e {
             Expr::Literal(lit) => lit.value.int(),
             _ => None,
         };
-        let choice = |e: &Expression| matches!(&**e, Expr::Ternary(..));
+        let choice = |e: &Expression| match e.operation() {
+            Some((Operation::Remainder | Operation::Divide, [_, by])) => integer(by).is_some(),
+            _ => matches!(&**e, Expr::Ternary(..)),
+        };
         match e.operation() {
             Some((Operation::Add, [term, added])) | Some((Operation::Add, [added, term]))
                 if choice(term) && integer(added).is_some() =>

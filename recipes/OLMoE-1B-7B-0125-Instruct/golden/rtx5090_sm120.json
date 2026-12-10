@@ -250,140 +250,136 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["mul_13_c1","w_gate_up","x","w_down"],"outputs":["mul_13"],"nodes":[
-   {"id":"mul_13_c1","op":"input","outputs":[["mul_13_c1","f16",[1]]]},
+  {"loop_ir":{"inputs":["w_gate_up","x","w_down"],"outputs":["mul_13"],"nodes":[
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[2048,1024]]]},
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[2048,2048]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[{"sym":"num_tokens","hint":512},2048]]]},
    {"id":"mul_13","op":"loop","attrs":{"body":[
-    "in0 = load mul_13_c1[0]",
+    "let f16 v0 = 1.0",
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..2048:",
     "    for a2 in 0..1024:",
     "      for a3 in 0..2048:",
-    "        in1 = load w_gate_up[a2 + 1024, a3]",
-    "        in2 = load w_gate_up[a2, a3]",
-    "        in3 = load x[a0, a3]",
-    "        f32 v0 = in1 * in3",
-    "        acc1 <- add(acc1, v0) over a3",
-    "        f32 v1 = in2 * in3",
-    "        acc2 <- add(acc2, v1) over a3",
-    "      f16 v2 = acc1",
-    "      f16 v3 = acc2",
-    "      f32 v4 = v3",
-    "      v5 = -v4",
-    "      v6 = exp(v5)",
-    "      v7 = v6 + 1.0",
-    "      f16 v8 = v4 / v7",
-    "      v9 = v8 * v2",
-    "      in4 = load w_down[a1, a2]",
-    "      f32 v10 = in4 * v9",
-    "      acc0 <- add(acc0, v10) over a2",
-    "    f16 v11 = acc0",
-    "    v12 = in0 * v11",
-    "    mul_13[a0, a1] = v12"
-   ]},"inputs":["mul_13_c1","w_gate_up","x","w_down"],"outputs":[["mul_13","f16",[{"sym":"num_tokens","hint":512},2048]]]}
+    "        f16 in0 = load w_gate_up[a2 + 1024, a3]",
+    "        f16 in1 = load w_gate_up[a2, a3]",
+    "        f16 in2 = load x[a0, a3]",
+    "        f32 v1 = in0 * in2",
+    "        acc1 <- add(acc1, v1) over a3",
+    "        f32 v2 = in1 * in2",
+    "        acc2 <- add(acc2, v2) over a3",
+    "      f16 v3 = acc1",
+    "      f16 v4 = acc2",
+    "      f32 v5 = v4",
+    "      v6 = -v5",
+    "      v7 = exp(v6)",
+    "      v8 = v7 + 1.0",
+    "      f16 v9 = v5 / v8",
+    "      v10 = v9 * v3",
+    "      f16 in3 = load w_down[a1, a2]",
+    "      f32 v11 = in3 * v10",
+    "      acc0 <- add(acc0, v11) over a2",
+    "    f16 v12 = acc0",
+    "    v13 = v12 * v0",
+    "    mul_13[a0, a1] = v13"
+   ]},"inputs":["w_gate_up","x","w_down"],"outputs":[["mul_13","f16",[{"sym":"num_tokens","hint":512},2048]]]}
   ]},"formed":true,"traced":0,"origins":["linear","linear_1","mul_13","mul_13_c1_bc","mul_8","silu","split_0","split_1"]},
-  {"loop_ir":{"inputs":["mul_1_c1","w_gate_up","x","w_down"],"outputs":["mul_1"],"nodes":[
-   {"id":"mul_1_c1","op":"input","outputs":[["mul_1_c1","f16",[1]]]},
+  {"loop_ir":{"inputs":["w_gate_up","x","w_down"],"outputs":["mul_1"],"nodes":[
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[2048,1024]]]},
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[2048,2048]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[1,2048]]]},
    {"id":"mul_1","op":"loop","attrs":{"body":[
-    "in0 = load mul_1_c1[0]",
+    "let f16 v0 = 1.0",
     "for a0 in 0..2048:",
     "  for a1 in 0..1024:",
     "    for a2 in 0..2048:",
-    "      in1 = load x[0, a2]",
-    "      in2 = load w_gate_up[a1 + 1024, a2]",
-    "      f32 v0 = in2 * in1",
-    "      acc1 <- add(acc1, v0) over a2",
-    "      in3 = load w_gate_up[a1, a2]",
-    "      f32 v1 = in3 * in1",
-    "      acc2 <- add(acc2, v1) over a2",
-    "    f16 v2 = acc1",
-    "    f16 v3 = acc2",
-    "    f32 v4 = v3",
-    "    v5 = -v4",
-    "    v6 = exp(v5)",
-    "    v7 = v6 + 1.0",
-    "    f16 v8 = v4 / v7",
-    "    v9 = v8 * v2",
-    "    in4 = load w_down[a0, a1]",
-    "    f32 v10 = in4 * v9",
-    "    acc0 <- add(acc0, v10) over a1",
-    "  f16 v11 = acc0",
-    "  v12 = in0 * v11",
-    "  mul_1[0, a0] = v12"
-   ]},"inputs":["mul_1_c1","w_gate_up","x","w_down"],"outputs":[["mul_1","f16",[1,2048]]]}
+    "      f16 in0 = load x[0, a2]",
+    "      f16 in1 = load w_gate_up[a1 + 1024, a2]",
+    "      f32 v1 = in1 * in0",
+    "      acc1 <- add(acc1, v1) over a2",
+    "      f16 in2 = load w_gate_up[a1, a2]",
+    "      f32 v2 = in2 * in0",
+    "      acc2 <- add(acc2, v2) over a2",
+    "    f16 v3 = acc1",
+    "    f16 v4 = acc2",
+    "    f32 v5 = v4",
+    "    v6 = -v5",
+    "    v7 = exp(v6)",
+    "    v8 = v7 + 1.0",
+    "    f16 v9 = v5 / v8",
+    "    v10 = v9 * v3",
+    "    f16 in3 = load w_down[a0, a1]",
+    "    f32 v11 = in3 * v10",
+    "    acc0 <- add(acc0, v11) over a1",
+    "  f16 v12 = acc0",
+    "  v13 = v0 * v12",
+    "  mul_1[0, a0] = v13"
+   ]},"inputs":["w_gate_up","x","w_down"],"outputs":[["mul_1","f16",[1,2048]]]}
   ]},"formed":true,"traced":1,"origins":["linear","linear_1","mul","mul_1","mul_1_c1_bc","silu","split_0","split_1"],"bindings":{"num_tokens":1}},
-  {"loop_ir":{"inputs":["mul_1_c1","w_gate_up","x","w_down"],"outputs":["mul_1"],"nodes":[
-   {"id":"mul_1_c1","op":"input","outputs":[["mul_1_c1","f16",[1]]]},
+  {"loop_ir":{"inputs":["w_gate_up","x","w_down"],"outputs":["mul_1"],"nodes":[
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[2048,1024]]]},
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[2048,2048]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[16,2048]]]},
    {"id":"mul_1","op":"loop","attrs":{"body":[
-    "in0 = load mul_1_c1[0]",
+    "let f16 v0 = 1.0",
     "for a0 in 0..16:",
     "  for a1 in 0..2048:",
     "    for a2 in 0..1024:",
     "      for a3 in 0..2048:",
-    "        in1 = load w_gate_up[a2 + 1024, a3]",
-    "        in2 = load w_gate_up[a2, a3]",
-    "        in3 = load x[a0, a3]",
-    "        f32 v0 = in1 * in3",
-    "        acc1 <- add(acc1, v0) over a3",
-    "        f32 v1 = in2 * in3",
-    "        acc2 <- add(acc2, v1) over a3",
-    "      f16 v2 = acc1",
-    "      f16 v3 = acc2",
-    "      f32 v4 = v3",
-    "      v5 = -v4",
-    "      v6 = exp(v5)",
-    "      v7 = v6 + 1.0",
-    "      f16 v8 = v4 / v7",
-    "      v9 = v8 * v2",
-    "      in4 = load w_down[a1, a2]",
-    "      f32 v10 = in4 * v9",
-    "      acc0 <- add(acc0, v10) over a2",
-    "    f16 v11 = acc0",
-    "    v12 = in0 * v11",
-    "    mul_1[a0, a1] = v12"
-   ]},"inputs":["mul_1_c1","w_gate_up","x","w_down"],"outputs":[["mul_1","f16",[16,2048]]]}
+    "        f16 in0 = load w_gate_up[a2 + 1024, a3]",
+    "        f16 in1 = load w_gate_up[a2, a3]",
+    "        f16 in2 = load x[a0, a3]",
+    "        f32 v1 = in0 * in2",
+    "        acc1 <- add(acc1, v1) over a3",
+    "        f32 v2 = in1 * in2",
+    "        acc2 <- add(acc2, v2) over a3",
+    "      f16 v3 = acc1",
+    "      f16 v4 = acc2",
+    "      f32 v5 = v4",
+    "      v6 = -v5",
+    "      v7 = exp(v6)",
+    "      v8 = v7 + 1.0",
+    "      f16 v9 = v5 / v8",
+    "      v10 = v9 * v3",
+    "      f16 in3 = load w_down[a1, a2]",
+    "      f32 v11 = in3 * v10",
+    "      acc0 <- add(acc0, v11) over a2",
+    "    f16 v12 = acc0",
+    "    v13 = v12 * v0",
+    "    mul_1[a0, a1] = v13"
+   ]},"inputs":["w_gate_up","x","w_down"],"outputs":[["mul_1","f16",[16,2048]]]}
   ]},"formed":true,"traced":2,"origins":["linear","linear_1","mul","mul_1","mul_1_c1_bc","silu","split_0","split_1"],"bindings":{"num_tokens":16}},
-  {"loop_ir":{"inputs":["mul_1_c1","w_gate_up","x","w_down"],"outputs":["mul_1"],"nodes":[
-   {"id":"mul_1_c1","op":"input","outputs":[["mul_1_c1","f16",[1]]]},
+  {"loop_ir":{"inputs":["w_gate_up","x","w_down"],"outputs":["mul_1"],"nodes":[
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[2048,1024]]]},
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[2048,2048]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[256,2048]]]},
    {"id":"mul_1","op":"loop","attrs":{"body":[
-    "in0 = load mul_1_c1[0]",
+    "let f16 v0 = 1.0",
     "for a0 in 0..256:",
     "  for a1 in 0..2048:",
     "    for a2 in 0..1024:",
     "      for a3 in 0..2048:",
-    "        in1 = load w_gate_up[a2 + 1024, a3]",
-    "        in2 = load w_gate_up[a2, a3]",
-    "        in3 = load x[a0, a3]",
-    "        f32 v0 = in1 * in3",
-    "        acc1 <- add(acc1, v0) over a3",
-    "        f32 v1 = in2 * in3",
-    "        acc2 <- add(acc2, v1) over a3",
-    "      f16 v2 = acc1",
-    "      f16 v3 = acc2",
-    "      f32 v4 = v3",
-    "      v5 = -v4",
-    "      v6 = exp(v5)",
-    "      v7 = v6 + 1.0",
-    "      f16 v8 = v4 / v7",
-    "      v9 = v8 * v2",
-    "      in4 = load w_down[a1, a2]",
-    "      f32 v10 = in4 * v9",
-    "      acc0 <- add(acc0, v10) over a2",
-    "    f16 v11 = acc0",
-    "    v12 = in0 * v11",
-    "    mul_1[a0, a1] = v12"
-   ]},"inputs":["mul_1_c1","w_gate_up","x","w_down"],"outputs":[["mul_1","f16",[256,2048]]]}
+    "        f16 in0 = load w_gate_up[a2 + 1024, a3]",
+    "        f16 in1 = load w_gate_up[a2, a3]",
+    "        f16 in2 = load x[a0, a3]",
+    "        f32 v1 = in0 * in2",
+    "        acc1 <- add(acc1, v1) over a3",
+    "        f32 v2 = in1 * in2",
+    "        acc2 <- add(acc2, v2) over a3",
+    "      f16 v3 = acc1",
+    "      f16 v4 = acc2",
+    "      f32 v5 = v4",
+    "      v6 = -v5",
+    "      v7 = exp(v6)",
+    "      v8 = v7 + 1.0",
+    "      f16 v9 = v5 / v8",
+    "      v10 = v9 * v3",
+    "      f16 in3 = load w_down[a1, a2]",
+    "      f32 v11 = in3 * v10",
+    "      acc0 <- add(acc0, v11) over a2",
+    "    f16 v12 = acc0",
+    "    v13 = v12 * v0",
+    "    mul_1[a0, a1] = v13"
+   ]},"inputs":["w_gate_up","x","w_down"],"outputs":[["mul_1","f16",[256,2048]]]}
   ]},"formed":true,"traced":3,"origins":["linear","linear_1","mul","mul_1","mul_1_c1_bc","silu","split_0","split_1"],"bindings":{"num_tokens":256}},
   {"loop_ir":{"inputs":["linear_wt","attn_out","residual","p_post_attention_layernorm_weight"],"outputs":["add_3","mul_16"],"nodes":[
    {"id":"attn_out","op":"input","outputs":[["attn_out","f16",[{"sym":"num_tokens","hint":512},2048]]]},
@@ -920,22 +916,21 @@
     "  mul_1__place_b300f71305_0[0, a0] = v9"
    ]},"inputs":["w_gate_up","x"],"outputs":[["mul_1__place_b300f71305_0","f16",[1,1024]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["mul_1__place_327c818f82_0","mul_1_c1","w_down"],"outputs":["mul_1"],"nodes":[
-   {"id":"mul_1__place_327c818f82_0","op":"input","outputs":[["mul_1__place_327c818f82_0","f16",[1,1024]]]},
-   {"id":"mul_1_c1","op":"input","outputs":[["mul_1_c1","f16",[1]]]},
+  {"loop_ir":{"inputs":["mul_1__place_067d106b2f_0","w_down"],"outputs":["mul_1"],"nodes":[
+   {"id":"mul_1__place_067d106b2f_0","op":"input","outputs":[["mul_1__place_067d106b2f_0","f16",[1,1024]]]},
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[2048,1024]]]},
    {"id":"mul_1","op":"loop","attrs":{"body":[
-    "in0 = load mul_1_c1[0]",
+    "let f16 v0 = 1.0",
     "for a0 in 0..2048:",
     "  for a1 in 0..1024:",
-    "    in1 = load mul_1__place_327c818f82_0[0, a1]",
-    "    in2 = load w_down[a0, a1]",
-    "    f32 v0 = in2 * in1",
-    "    acc0 <- add(acc0, v0) over a1",
-    "  f16 v1 = copy(acc0)",
-    "  v2 = in0 * v1",
-    "  mul_1[0, a0] = v2"
-   ]},"inputs":["mul_1__place_327c818f82_0","mul_1_c1","w_down"],"outputs":[["mul_1","f16",[1,2048]]]}
+    "    in0 = load mul_1__place_067d106b2f_0[0, a1]",
+    "    f16 in1 = load w_down[a0, a1]",
+    "    f32 v1 = in1 * in0",
+    "    acc0 <- add(acc0, v1) over a1",
+    "  f16 v2 = acc0",
+    "  v3 = v0 * v2",
+    "  mul_1[0, a0] = v3"
+   ]},"inputs":["mul_1__place_067d106b2f_0","w_down"],"outputs":[["mul_1","f16",[1,2048]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["w_gate_up","x"],"outputs":["mul_1__place_4fb2841453_0"],"nodes":[
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[2048,2048]]]},
@@ -962,23 +957,22 @@
     "    mul_1__place_4fb2841453_0[a0, a1] = v9"
    ]},"inputs":["w_gate_up","x"],"outputs":[["mul_1__place_4fb2841453_0","f16",[16,1024]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["mul_1__place_4f215ecb40_0","mul_1_c1","w_down"],"outputs":["mul_1"],"nodes":[
-   {"id":"mul_1__place_4f215ecb40_0","op":"input","outputs":[["mul_1__place_4f215ecb40_0","f16",[16,1024]]]},
-   {"id":"mul_1_c1","op":"input","outputs":[["mul_1_c1","f16",[1]]]},
+  {"loop_ir":{"inputs":["mul_1__place_5631026a49_0","w_down"],"outputs":["mul_1"],"nodes":[
+   {"id":"mul_1__place_5631026a49_0","op":"input","outputs":[["mul_1__place_5631026a49_0","f16",[16,1024]]]},
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[2048,1024]]]},
    {"id":"mul_1","op":"loop","attrs":{"body":[
-    "in0 = load mul_1_c1[0]",
+    "let f16 v0 = 1.0",
     "for a0 in 0..16:",
     "  for a1 in 0..2048:",
     "    for a2 in 0..1024:",
-    "      in1 = load mul_1__place_4f215ecb40_0[a0, a2]",
-    "      in2 = load w_down[a1, a2]",
-    "      f32 v0 = in1 * in2",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    f16 v1 = copy(acc0)",
-    "    v2 = in0 * v1",
-    "    mul_1[a0, a1] = v2"
-   ]},"inputs":["mul_1__place_4f215ecb40_0","mul_1_c1","w_down"],"outputs":[["mul_1","f16",[16,2048]]]}
+    "      in0 = load mul_1__place_5631026a49_0[a0, a2]",
+    "      f16 in1 = load w_down[a1, a2]",
+    "      f32 v1 = in0 * in1",
+    "      acc0 <- add(acc0, v1) over a2",
+    "    f16 v2 = acc0",
+    "    v3 = v0 * v2",
+    "    mul_1[a0, a1] = v3"
+   ]},"inputs":["mul_1__place_5631026a49_0","w_down"],"outputs":[["mul_1","f16",[16,2048]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["w_gate_up","x"],"outputs":["mul_1__place_1da17d19b4_0"],"nodes":[
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[2048,2048]]]},
@@ -1005,23 +999,22 @@
     "    mul_1__place_1da17d19b4_0[a0, a1] = v9"
    ]},"inputs":["w_gate_up","x"],"outputs":[["mul_1__place_1da17d19b4_0","f16",[256,1024]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["mul_1__place_027c492605_0","mul_1_c1","w_down"],"outputs":["mul_1"],"nodes":[
-   {"id":"mul_1__place_027c492605_0","op":"input","outputs":[["mul_1__place_027c492605_0","f16",[256,1024]]]},
-   {"id":"mul_1_c1","op":"input","outputs":[["mul_1_c1","f16",[1]]]},
+  {"loop_ir":{"inputs":["mul_1__place_ab14c3f3a9_0","w_down"],"outputs":["mul_1"],"nodes":[
+   {"id":"mul_1__place_ab14c3f3a9_0","op":"input","outputs":[["mul_1__place_ab14c3f3a9_0","f16",[256,1024]]]},
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[2048,1024]]]},
    {"id":"mul_1","op":"loop","attrs":{"body":[
-    "in0 = load mul_1_c1[0]",
+    "let f16 v0 = 1.0",
     "for a0 in 0..256:",
     "  for a1 in 0..2048:",
     "    for a2 in 0..1024:",
-    "      in1 = load mul_1__place_027c492605_0[a0, a2]",
-    "      in2 = load w_down[a1, a2]",
-    "      f32 v0 = in1 * in2",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    f16 v1 = copy(acc0)",
-    "    v2 = in0 * v1",
-    "    mul_1[a0, a1] = v2"
-   ]},"inputs":["mul_1__place_027c492605_0","mul_1_c1","w_down"],"outputs":[["mul_1","f16",[256,2048]]]}
+    "      in0 = load mul_1__place_ab14c3f3a9_0[a0, a2]",
+    "      f16 in1 = load w_down[a1, a2]",
+    "      f32 v1 = in0 * in1",
+    "      acc0 <- add(acc0, v1) over a2",
+    "    f16 v2 = acc0",
+    "    v3 = v0 * v2",
+    "    mul_1[a0, a1] = v3"
+   ]},"inputs":["mul_1__place_ab14c3f3a9_0","w_down"],"outputs":[["mul_1","f16",[256,2048]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["w_gate_up","x"],"outputs":["mul_13__place_20e59675be_0"],"nodes":[
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[2048,2048]]]},
@@ -1048,23 +1041,22 @@
     "    mul_13__place_20e59675be_0[a0, a1] = v9"
    ]},"inputs":["w_gate_up","x"],"outputs":[["mul_13__place_20e59675be_0","f16",[{"sym":"num_tokens","hint":512},1024]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["mul_13__place_a8295a9ce3_0","mul_13_c1","w_down"],"outputs":["mul_13"],"nodes":[
-   {"id":"mul_13__place_a8295a9ce3_0","op":"input","outputs":[["mul_13__place_a8295a9ce3_0","f16",[{"sym":"num_tokens","hint":512},1024]]]},
-   {"id":"mul_13_c1","op":"input","outputs":[["mul_13_c1","f16",[1]]]},
+  {"loop_ir":{"inputs":["mul_13__place_d1f9b9d2b8_0","w_down"],"outputs":["mul_13"],"nodes":[
+   {"id":"mul_13__place_d1f9b9d2b8_0","op":"input","outputs":[["mul_13__place_d1f9b9d2b8_0","f16",[{"sym":"num_tokens","hint":512},1024]]]},
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[2048,1024]]]},
    {"id":"mul_13","op":"loop","attrs":{"body":[
-    "in0 = load mul_13_c1[0]",
+    "let f16 v0 = 1.0",
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..2048:",
     "    for a2 in 0..1024:",
-    "      in1 = load mul_13__place_a8295a9ce3_0[a0, a2]",
-    "      in2 = load w_down[a1, a2]",
-    "      f32 v0 = in1 * in2",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    f16 v1 = copy(acc0)",
-    "    v2 = in0 * v1",
-    "    mul_13[a0, a1] = v2"
-   ]},"inputs":["mul_13__place_a8295a9ce3_0","mul_13_c1","w_down"],"outputs":[["mul_13","f16",[{"sym":"num_tokens","hint":512},2048]]]}
+    "      in0 = load mul_13__place_d1f9b9d2b8_0[a0, a2]",
+    "      f16 in1 = load w_down[a1, a2]",
+    "      f32 v1 = in0 * in1",
+    "      acc0 <- add(acc0, v1) over a2",
+    "    f16 v2 = acc0",
+    "    v3 = v0 * v2",
+    "    mul_13[a0, a1] = v3"
+   ]},"inputs":["mul_13__place_d1f9b9d2b8_0","w_down"],"outputs":[["mul_13","f16",[{"sym":"num_tokens","hint":512},2048]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["linear_wt","attn_out"],"outputs":["add_3__place_7965eba3e2_0"],"nodes":[
    {"id":"attn_out","op":"input","outputs":[["attn_out","f16",[{"sym":"num_tokens","hint":512},2048]]]},
@@ -1323,41 +1315,40 @@
     "    view_3__place_cbbf4a6222_1[a0, a1] = acc1"
    ]},"inputs":["view_3__place_cbbf4a6222_0__place_b515ded7f4_0","hidden","p_input_layernorm_weight","linear_1_wt","linear_wt"],"outputs":[["view_3__place_cbbf4a6222_0","f16",[{"sym":"num_tokens","hint":512},2048]],["view_3__place_cbbf4a6222_1","f16",[{"sym":"num_tokens","hint":512},2048]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["mul_1_c1","sel","w_gate_up","x","w_down"],"outputs":["mul_1"],"nodes":[
-   {"id":"mul_1_c1","op":"input","outputs":[["mul_1_c1","f16",[1]]]},
+  {"loop_ir":{"inputs":["sel","w_gate_up","x","w_down"],"outputs":["mul_1"],"nodes":[
    {"id":"sel","op":"input","outputs":[["sel","i64",[8]]]},
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[64,2048,1024]]]},
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[64,2048,2048]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[1,2048]]]},
    {"id":"mul_1","op":"loop","attrs":{"body":[
-    "in0 = load mul_1_c1[0]",
+    "let f16 v0 = 1.0",
     "for a0 in 0..8:",
-    "  in1 = load sel[a0]",
+    "  i64 in0 = load sel[a0]",
     "  for a1 in 0..2048:",
     "    for a2 in 0..1024:",
     "      for a3 in 0..2048:",
-    "        in2 = load w_gate_up[(int)in1 < 0 ? (int)in1 + 64 : (int)in1, a2 + 1024, a3]",
-    "        in3 = load w_gate_up[(int)in1 < 0 ? (int)in1 + 64 : (int)in1, a2, a3]",
-    "        in4 = load x[0, a3]",
-    "        f32 v0 = in4 * in2",
-    "        acc1 <- add(acc1, v0) over a3",
-    "        f32 v1 = in4 * in3",
-    "        acc2 <- add(acc2, v1) over a3",
-    "      f16 v2 = acc1",
-    "      f16 v3 = acc2",
-    "      f32 v4 = v3",
-    "      v5 = -v4",
-    "      v6 = exp(v5)",
-    "      v7 = v6 + 1.0",
-    "      f16 v8 = v4 / v7",
-    "      v9 = v8 * v2",
-    "      in5 = load w_down[(int)in1 < 0 ? (int)in1 + 64 : (int)in1, a1, a2]",
-    "      f32 v10 = in5 * v9",
-    "      acc0 <- add(acc0, v10) over a2",
-    "    f16 v11 = acc0",
-    "    v12 = in0 * v11",
-    "    mul_1[a0, a1] = v12"
-   ]},"inputs":["mul_1_c1","sel","w_gate_up","x","w_down"],"outputs":[["mul_1","f16",[8,2048]]]}
+    "        f16 in1 = load w_gate_up[(int)in0 < 0 ? (int)in0 + 64 : (int)in0, a2 + 1024, a3]",
+    "        f16 in2 = load w_gate_up[(int)in0 < 0 ? (int)in0 + 64 : (int)in0, a2, a3]",
+    "        f16 in3 = load x[0, a3]",
+    "        f32 v1 = in1 * in3",
+    "        acc1 <- add(acc1, v1) over a3",
+    "        f32 v2 = in2 * in3",
+    "        acc2 <- add(acc2, v2) over a3",
+    "      f16 v3 = acc1",
+    "      f16 v4 = acc2",
+    "      f32 v5 = v4",
+    "      v6 = -v5",
+    "      v7 = exp(v6)",
+    "      v8 = v7 + 1.0",
+    "      f16 v9 = v5 / v8",
+    "      v10 = v9 * v3",
+    "      f16 in4 = load w_down[(int)in0 < 0 ? (int)in0 + 64 : (int)in0, a1, a2]",
+    "      f32 v11 = in4 * v10",
+    "      acc0 <- add(acc0, v11) over a2",
+    "    f16 v12 = acc0",
+    "    v13 = v12 * v0",
+    "    mul_1[a0, a1] = v13"
+   ]},"inputs":["sel","w_gate_up","x","w_down"],"outputs":[["mul_1","f16",[8,2048]]]}
   ]},"formed":true,"traced":8,"origins":["index_select","index_select_1","matmul","matmul_1","mul","mul_1","mul_1_c1_bc","silu","split_0","split_1","squeeze","squeeze_1","unsqueeze","view"]},
   {"loop_ir":{"inputs":["sel","w_gate_up","x"],"outputs":["mul_1__place_bd2ef3dbf8_0"],"nodes":[
    {"id":"sel","op":"input","outputs":[["sel","i64",[8]]]},
@@ -1386,25 +1377,24 @@
     "    mul_1__place_bd2ef3dbf8_0[a0, 0, a1] = v9"
    ]},"inputs":["sel","w_gate_up","x"],"outputs":[["mul_1__place_bd2ef3dbf8_0","f16",[8,1,1024]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["mul_1__place_a5aebfa8a9_0","mul_1_c1","sel","w_down"],"outputs":["mul_1"],"nodes":[
-   {"id":"mul_1__place_a5aebfa8a9_0","op":"input","outputs":[["mul_1__place_a5aebfa8a9_0","f16",[8,1,1024]]]},
-   {"id":"mul_1_c1","op":"input","outputs":[["mul_1_c1","f16",[1]]]},
+  {"loop_ir":{"inputs":["mul_1__place_a850d3deb5_0","sel","w_down"],"outputs":["mul_1"],"nodes":[
+   {"id":"mul_1__place_a850d3deb5_0","op":"input","outputs":[["mul_1__place_a850d3deb5_0","f16",[8,1,1024]]]},
    {"id":"sel","op":"input","outputs":[["sel","i64",[8]]]},
    {"id":"w_down","op":"input","outputs":[["w_down","f16",[64,2048,1024]]]},
    {"id":"mul_1","op":"loop","attrs":{"body":[
-    "in0 = load mul_1_c1[0]",
+    "let f16 v0 = 1.0",
     "for a0 in 0..8:",
-    "  in1 = load sel[a0]",
+    "  i64 in0 = load sel[a0]",
     "  for a1 in 0..2048:",
     "    for a2 in 0..1024:",
-    "      in2 = load w_down[(int)in1 < 0 ? (int)in1 + 64 : (int)in1, a1, a2]",
-    "      in3 = load mul_1__place_a5aebfa8a9_0[a0, 0, a2]",
-    "      f32 v0 = in3 * in2",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    f16 v1 = copy(acc0)",
-    "    v2 = in0 * v1",
-    "    mul_1[a0, a1] = v2"
-   ]},"inputs":["mul_1__place_a5aebfa8a9_0","mul_1_c1","sel","w_down"],"outputs":[["mul_1","f16",[8,2048]]]}
+    "      f16 in1 = load w_down[(int)in0 < 0 ? (int)in0 + 64 : (int)in0, a1, a2]",
+    "      in2 = load mul_1__place_a850d3deb5_0[a0, 0, a2]",
+    "      f32 v1 = in1 * in2",
+    "      acc0 <- add(acc0, v1) over a2",
+    "    f16 v2 = acc0",
+    "    v3 = v2 * v0",
+    "    mul_1[a0, a1] = v3"
+   ]},"inputs":["mul_1__place_a850d3deb5_0","sel","w_down"],"outputs":[["mul_1","f16",[8,2048]]]}
   ]},"formed":true}
  ],
  "routing": [
@@ -1500,8 +1490,7 @@
   {"name":"expert1.k_linear_reduce_b52abf.m1.438bec55285f",
    "kernel":18,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false},
-   "knobs":{"WORK":"t128","TILE":"","REDUCE":"coop","STAGE":"","RASTER":""},
-   "measurements":{"emmy_us":2.2651914041489363,"reference_us":2.297600032761693,"reference_backend":"same-input-greedy","tried":40}},
+   "knobs":{"WORK":"t128","TILE":"","REDUCE":"coop","STAGE":"","RASTER":""}},
   {"name":"expert16.k_linear_reduce_1bffe3.m16.cbfb96c98327",
    "kernel":19,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false},
@@ -1509,8 +1498,7 @@
   {"name":"expert16.k_linear_reduce_1bffe3.m16.0523b39fd931",
    "kernel":20,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false},
-   "knobs":{"WORK":"w1x4","TILE":"mma_m16n8k16_f16_f32/f1x1/k8","REDUCE":"","STAGE":"d2/smem-async","RASTER":""},
-   "measurements":{"emmy_us":2.622035099193454,"reference_us":2.645126194693148,"reference_backend":"same-input-greedy","tried":40}},
+   "knobs":{"WORK":"w1x4","TILE":"mma_m16n8k16_f16_f32/f1x1/k8","REDUCE":"","STAGE":"d2/smem-async","RASTER":""}},
   {"name":"expert256.k_linear_reduce_fb1090.m256.67fb0b72b615",
    "kernel":21,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false},
@@ -1518,8 +1506,7 @@
   {"name":"expert256.k_linear_reduce_fb1090.m256.eb86372cc4d8",
    "kernel":22,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false},
-   "knobs":{"WORK":"w4x2","TILE":"mma_m16n8k16_f16_f32/f1x4/k8","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""},
-   "measurements":{"emmy_us":8.592426776885986,"reference_us":8.832344319671392,"reference_backend":"same-input-greedy","tried":41}},
+   "knobs":{"WORK":"w4x2","TILE":"mma_m16n8k16_f16_f32/f1x4/k8","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""}},
   {"name":"expert-sym.k_linear_reduce_4b14dd.dynamic.a6a9bfab677a",
    "kernel":23,
    "bindings":{"num_tokens":512},
@@ -1529,8 +1516,7 @@
    "kernel":24,
    "bindings":{"num_tokens":512},
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false},
-   "knobs":{"WORK":"w4x2","TILE":"mma_m16n8k16_f16_f32/f1x4/k4","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""},
-   "measurements":{"emmy_us":14.71261540427804,"reference_us":14.776406344026327,"reference_backend":"same-input-greedy","tried":41}},
+   "knobs":{"WORK":"w4x2","TILE":"mma_m16n8k16_f16_f32/f1x4/k4","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""}},
   {"name":"post-sym.k_linear_mean_reduce_fe46c9.dynamic.5af4005782b4",
    "kernel":25,
    "bindings":{"num_tokens":512},
@@ -1578,6 +1564,5 @@
   {"name":"expert-slots.k_matmul_reduce_e8a610.dynamic.e7a40c3b5a15",
    "kernel":35,
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false},
-   "knobs":{"WORK":"t64","TILE":"","REDUCE":"coop","STAGE":"","RASTER":""},
-   "measurements":{"emmy_us":9.256170131266117,"reference_us":9.480135515332222,"reference_backend":"same-input-greedy","tried":61}}
+   "knobs":{"WORK":"t64","TILE":"","REDUCE":"coop","STAGE":"","RASTER":""}}
  ]}

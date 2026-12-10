@@ -637,24 +637,42 @@ impl Body {
     /// own bodies keep, and a statement that writes a buffer always kept. Repeated until nothing more is needed, since
     /// a carried state may be read ahead of its update.
     pub fn pruned(&self, roots: &[Name]) -> Result<Body> {
-        let mut needed: HashSet<Name> = roots.iter().copied().collect();
+        self.cut(&mut roots.iter().copied().collect(), &mut Vec::new(), true)
+    }
+
+    /// What the values `roots` name are computed from: [`Body::pruned`] with no statement kept for the buffer it
+    /// writes.
+    pub fn cone(&self, roots: &[Name]) -> Result<Body> {
+        self.cut(&mut roots.iter().copied().collect(), &mut Vec::new(), false)
+    }
+
+    /// [`Body::pruned`] to what `needed` holds, which gains what the kept statements read; `stores` says a statement
+    /// that writes a buffer is kept. The names of the statements it drops, at any depth, join `dropped`. One pass from
+    /// the last statement is the whole cut unless a statement it dropped defines a name a statement ahead of it
+    /// turned out to read: then the pass is taken again.
+    fn cut(
+        &self,
+        needed: &mut HashSet<Name>,
+        dropped: &mut Vec<Name>,
+        stores: bool,
+    ) -> Result<Body> {
+        let mark = dropped.len();
         loop {
-            let before = needed.len();
             let mut kept: Vec<Arc<Statement>> = Vec::new();
             for stmt in self.stmts().iter().rev() {
                 let nested = stmt.nested();
                 let stmt = if nested.is_empty() {
                     let wanted = stmt.defines().iter().any(|name| needed.contains(name))
-                        || !stmt.external_writes().is_empty();
+                        || (stores && !stmt.external_writes().is_empty());
                     if !wanted {
+                        dropped.extend(stmt.defines());
                         continue;
                     }
                     stmt.clone()
                 } else {
-                    let roots: Vec<Name> = needed.iter().copied().collect();
                     let inner = nested
                         .iter()
-                        .map(|child| child.pruned(&roots))
+                        .map(|child| child.cut(&mut needed.clone(), dropped, stores))
                         .collect::<Result<Vec<Body>>>()?;
                     if inner.iter().all(Body::is_empty) {
                         continue;
@@ -668,10 +686,11 @@ impl Body {
                 needed.extend(free_names(&stmt));
                 kept.push(stmt);
             }
-            if needed.len() == before {
+            if !dropped[mark..].iter().any(|name| needed.contains(name)) {
                 kept.reverse();
                 return Ok(self.rebuilt(kept));
             }
+            dropped.truncate(mark);
         }
     }
 
