@@ -891,19 +891,25 @@ clustering starts from that CSE form. Subroutine boundaries never limit fusion.
   reaches is dropped, and the last branch left is under no test where no point is left past it. What is left is
   tracked exactly, as the values each coordinate still holds, through every test that bounds that coordinate alone;
   any other test takes no value away.
-- `merge_select_branches` — the branches of a select that are one body at a stride are that body at the coordinate.
-  A Python loop over chunks traces unrolled: one copy of the chunk's work per chunk, each a branch of a select that
+- `merge_select_branches` — the branches of a select that are one body at a stride are that body at the coordinate. A
+  Python loop over chunks traces unrolled: one copy of the chunk's work per chunk, each a branch of a select that
   tests the chunk. The branches stand side by side and take successive ranges of one width of one coordinate, each
-  from a multiple of the width: successive values (`1 == c`, `2 == c`), or the chunks of a concatenation (`t < 8`,
-  `t < 16`), in whatever order they are written. Each is cut out as a body of its own, with the coordinate at the
-  values the branch takes, and `numbering::prove` decides which of them are one body with every integer moving by one
-  amount from each to the next. Those become one branch: the first one's body with its integers at the coordinate
-  (the quotient of the coordinate by the width, where the ranges are wider than one value), written once however
-  many chunks there are. The one body is computed at every point, as each copy was. Where its branch does not take
-  every value of the coordinate, it reads at the other values where the first copy read (`1 <= c ? c - 1 : 0`
-  chunks on from the first), so a read no branch takes stays inside its buffer, as the guard a scatter's lowering
-  writes keeps it. A branch that is another body, reads another buffer or calls another subroutine stays a branch,
-  and so does the first chunk of a loop that carries a state: it reads the zero the state starts from, folded in.
+  from a multiple of the width: successive values (`1 == c`, `2 == c`), or the chunks of a concatenation (`t < 8`, `t
+  < 16`), in whatever order they are written. A coordinate's place in its range is then its remainder by the width,
+  never the remainder of a negative value, which generated code truncates where the normal form floors it. Each branch
+  is cut out as a body of its own, with the coordinate at the values the branch takes, and `numbering::prove` decides
+  which of them are one body with every integer moving by one amount from each to the next. Those become one branch:
+  the first one's body with its integers at the coordinate (the quotient of the coordinate by the width, where the
+  ranges are wider than one value), written once however many chunks there are. The one body is computed at every
+  point, as each copy was. Where its branch does not take every value of the coordinate, it reads at the other values
+  where the first copy read (`1 <= c ? c - 1 : 0` chunks on from the first), so a read no branch takes stays inside
+  its buffer, as the guard a scatter's lowering writes keeps it. A copy another statement reads stays in the body
+  whatever the select does, so copies merge only where the select alone reads two of them: the merge then takes more
+  out of the body than it adds. A branch that is another body, reads another buffer or calls another subroutine stays
+  a branch, and so does the first chunk of a loop that carries a state: it reads the zero the state starts from,
+  folded in. The merge has one cost. A value of the chunk that stood outside the loop over the coordinate reads the
+  coordinate's quotient once merged, and placement cannot hoist what reads it: where the chunk is the quotient of the
+  row, a sum each chunk computed once is computed at every row of the chunk.
 - the seed reading — a read of a recurrence at a cell no earlier step defined is a call of its seed. It runs on the
   recurrence's storing kernel when the recurrence's subroutine is made canonical. A step that keeps the state as it
   stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines one row a step;

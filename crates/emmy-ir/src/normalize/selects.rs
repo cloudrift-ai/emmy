@@ -29,7 +29,7 @@ use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
 use crate::numbering::{By, prove};
 use crate::statement::*;
-use crate::{Name, Result};
+use crate::{Error, Name, Result};
 
 // --- one select ---------------------------------------------------------------------------------------------
 
@@ -167,31 +167,25 @@ fn bounded(test: &Expression, ctx: &SimplifyCtx) -> Option<Span> {
     if !rest.is_empty() || held.is_empty() {
         return None;
     }
-    let mut span: Option<Span> = None;
-    for constraint in held.constraints() {
+    // Every constraint bounds one coordinate, the same one, at a coefficient of one: the range is all it says.
+    let mut bound = held.constraints().iter().map(|constraint| {
         let mut terms = constraint.sum.terms.iter();
-        let (Some((name, coefficient)), None) = (terms.next(), terms.next()) else {
-            return None;
-        };
-        let range = ctx.ranges.get(name)?;
-        let span = span.get_or_insert(Span {
-            coordinate: *name,
-            lo: range.lo,
-            hi: range.hi,
-        });
-        if span.coordinate != *name {
-            return None;
+        match (terms.next(), terms.next()) {
+            (Some((name, coefficient)), None) if coefficient.abs() == 1 => Some(*name),
+            _ => None,
         }
-        // `coefficient * name + k` is zero, or is at least zero.
-        let k = i128::from(constraint.sum.constant);
-        match (*coefficient, constraint.equality) {
-            (1, true) => (span.lo, span.hi) = (span.lo.max(-k), span.hi.min(-k)),
-            (1, false) => span.lo = span.lo.max(-k),
-            (-1, false) => span.hi = span.hi.min(k),
-            _ => return None,
-        }
+    });
+    let coordinate = bound.next()??;
+    if !bound.all(|name| name == Some(coordinate)) {
+        return None;
     }
-    span
+    let range = ctx.ranges.get(&coordinate)?;
+    let (low, high) = held.range_of(coordinate, &|_| false);
+    Some(Span {
+        coordinate,
+        lo: low.map_or(range.lo, |low| range.lo.max(low.constant.into())),
+        hi: high.map_or(range.hi, |high| range.hi.min(i128::from(high.constant) - 1)),
+    })
 }
 
 /// What a branch takes of the points the branches before it left: whether any point reaches it, and the values of
@@ -393,15 +387,18 @@ pub fn merge_select_branches(body: &Body) -> Result<Body> {
     }
     let mut current = drop_unread_values(body);
     let mut found = sites(&current);
+    // How often each name is read, counted where a select first holds a run and again after a merge.
+    let mut reads: Option<HashMap<Name, usize>> = None;
     // The selects still to read are the last `left` of those found. A merge writes its copy ahead of its select
     // and leaves unread only what the select read, so the selects past it stand as they did. The select itself is
     // read again: it may hold another run of copies.
     let mut left = found.len();
     while left > 0 {
-        match merged_at(&current, &found[found.len() - left])? {
+        match merged_at(&current, &found[found.len() - left], &mut reads)? {
             Some(merged) => {
                 current = drop_unread_values(&merged);
                 found = sites(&current);
+                reads = None;
             }
             None => left -= 1,
         }
@@ -410,7 +407,9 @@ pub fn merge_select_branches(body: &Body) -> Result<Body> {
 }
 
 /// The runs of branches that may be copies of one body, each in the order of its ranges: branches side by side
-/// that take successive ranges of one width of one coordinate, each range from a multiple of the width.
+/// that take successive ranges of one width of one coordinate. Each range starts at a multiple of the width, so a
+/// coordinate's place in its range is its remainder by the width, which is never the remainder of a negative value:
+/// generated code truncates one where the normal form floors it.
 fn runs(reach: &[Reach]) -> Vec<Vec<(usize, Span)>> {
     let fit: Vec<(usize, Span)> = reach
         .iter()
@@ -438,7 +437,12 @@ fn runs(reach: &[Reach]) -> Vec<Vec<(usize, Span)>> {
 }
 
 /// `root` with one run of copies among the branches of `site`'s select merged, or `None` where it holds none.
-fn merged_at(root: &Body, site: &Site) -> Result<Option<Body>> {
+/// `reads` holds how often each name of `root` is read, once it was counted.
+fn merged_at(
+    root: &Body,
+    site: &Site,
+    reads: &mut Option<HashMap<Name, usize>>,
+) -> Result<Option<Body>> {
     let (reach, _) = reach(&site.select.branches, &site.ctx);
     for run in runs(&reach) {
         let (coordinate, width) = (run[0].1.coordinate, run[0].1.width() as i64);
@@ -452,6 +456,15 @@ fn merged_at(root: &Body, site: &Site) -> Result<Option<Body>> {
                 continue;
             };
             let copies = &run[start..start + proved.steps];
+            // The merge takes out of the body the copies the select alone reads. A copy another statement reads
+            // stays, so merging fewer than two of the others would add the one body and take none away.
+            let reads = reads.get_or_insert_with(|| read_counts(root, &HashSet::new()));
+            let alone = |(position, _): &&(usize, Span)| {
+                reads.get(&site.select.branches[*position].value) == Some(&1)
+            };
+            if copies.iter().filter(alone).count() < 2 {
+                continue;
+            }
             // The test of every value the copies took.
             let (lo, hi) = (copies[0].1.lo as i64, copies[copies.len() - 1].1.hi as i64);
             let at = |low: Expression, high: Expression| {
@@ -479,9 +492,7 @@ fn merged_at(root: &Body, site: &Site) -> Result<Option<Body>> {
             let Ok(moved) = proved.at(&By::Walk(step), copies.len()) else {
                 continue;
             };
-            if let Some(merged) = grafted(root, site, &moved, copies, test)? {
-                return Ok(Some(merged));
-            }
+            return Ok(Some(grafted(root, site, &moved, copies, test)?));
         }
     }
     Ok(None)
@@ -542,15 +553,15 @@ fn slice(root: &Body, site: &Site, value: Name, span: &Span) -> Result<Body> {
 
 /// `root` with the branches `copies` of `site`'s select one branch, under `test`, that binds `moved`'s value.
 /// `moved` is the first copy's body with its integers at the coordinate: its statements are written under names of
-/// their own, each scope's ahead of the statement that leads on to the select. `None` where the copy is not the
-/// loops on the way to the select, each the last statement of its scope.
+/// their own, each scope's ahead of the statement that leads on to the select. A copy is cut out as the loops on the
+/// way to the select, each the last statement of its scope, so one that is anything else is an error.
 fn grafted(
     root: &Body,
     site: &Site,
     moved: &Body,
     copies: &[(usize, Span)],
     test: Expression,
-) -> Result<Option<Body>> {
+) -> Result<Body> {
     let coordinate = copies[0].1.coordinate;
     let mut taken: HashSet<Name> = root.defined().iter().copied().collect();
     let rename: HashMap<Name, Name> = moved
@@ -591,8 +602,10 @@ fn grafted(
         held: &mut Vec<Arc<Statement>>,
         inside: bool,
         select: &dyn Fn(Name) -> Arc<Statement>,
-    ) -> Option<Body> {
-        let (lead, own) = moved.stmts().split_last()?;
+    ) -> Result<Body> {
+        let lost =
+            || Error::Value("a merged copy does not follow the loops around its select".into());
+        let (lead, own) = moved.stmts().split_last().ok_or_else(lost)?;
         let at = path[0];
         held.extend(own.iter().cloned());
         let mut stmts = given.stmts()[..at].to_vec();
@@ -616,12 +629,12 @@ fn grafted(
             (Statement::Select(_), Statement::Write(store)) if path.len() == 1 => {
                 select(store.values[0])
             }
-            _ => return None,
+            _ => return Err(lost()),
         });
         stmts.extend(given.stmts()[at + 1..].iter().cloned());
-        Some(Body::new(stmts))
+        Ok(Body::new(stmts))
     }
-    Ok(graft(
+    graft(
         root,
         &site.path,
         &moved,
@@ -629,7 +642,7 @@ fn grafted(
         &mut Vec::new(),
         false,
         &select,
-    ))
+    )
 }
 
 #[cfg(test)]
@@ -830,6 +843,29 @@ for s in 0..5:
         // One copy alone is no stride: nothing is merged.
         let apart = normal(&chunks(["log", "exp", "sin", "cos"], ["q"; 4]));
         assert_eq!(apart.matches(" when ").count(), 4, "{apart}");
+    }
+
+    #[test]
+    fn copies_merge_where_the_select_alone_reads_two_of_them() {
+        // A chunk stored on its own too stays in the body whatever the select does. Where that leaves the select one
+        // copy of its own, merging would add the one body and take nothing away: the four stay.
+        let stored = |chunks_stored: &[usize]| {
+            let stores: String = chunks_stored
+                .iter()
+                .map(|n| format!("\n    other{n}[c, i] = p{n}"))
+                .collect();
+            normal(
+                &chunks(["exp"; 4], ["q"; 4])
+                    .replace("    out[c, i] = v", &format!("    out[c, i] = v{stores}")),
+            )
+        };
+        let kept = stored(&[0, 1, 2]);
+        assert_eq!(kept.matches(" when ").count(), 4, "{kept}");
+        assert_eq!(kept.matches("exp(").count(), 4, "{kept}");
+        // Two copies of its own are one body, and the two stored chunks stay for their stores.
+        let merged = stored(&[0, 1]);
+        assert!(!merged.contains("select"), "{merged}");
+        assert_eq!(merged.matches("exp(").count(), 3, "{merged}");
     }
 
     #[test]
