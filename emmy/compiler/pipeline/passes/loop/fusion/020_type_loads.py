@@ -6,7 +6,8 @@ tensor's type. The load says so here, in the kernel's body and in the subroutine
 computation: the normal form reads a sum's width off its operands (a typed zero added to a value of its own type
 is that value), and a seam's type is read off the seam.
 
-A load fusion turns into a call names no storage, and needs no type. A load that already says its type keeps it.
+A load fusion turns into a call names no storage, and needs no type. A load that says another type than its
+buffer's is an error: the two are one fact, and the kernel's body is where it is read.
 """
 
 from __future__ import annotations
@@ -35,8 +36,10 @@ def typed(body: Body, types: dict, done: dict[Subroutine, Subroutine] | None = N
         return done[target]
 
     def visit(stmt: Statement) -> Statement:
-        if isinstance(stmt, Load) and stmt.dtype is None and stmt.input in types:
-            return stmt.replace(dtype=types[stmt.input])
+        if isinstance(stmt, Load) and stmt.input in types:
+            if stmt.dtype not in (None, types[stmt.input]):
+                raise ValueError(f"the load of {stmt.input!r} says {stmt.dtype}, and its buffer is {types[stmt.input]}")
+            return stmt if stmt.dtype is not None else stmt.replace(dtype=types[stmt.input])
         if isinstance(stmt, Call):
             target, recur = over(stmt.target), None if stmt.recur is None else over(stmt.recur)
             return stmt if target is stmt.target and recur is stmt.recur else Call(stmt.name, target, stmt.args, recur)
