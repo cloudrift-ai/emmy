@@ -362,10 +362,11 @@ def _copies_that_fit() -> int:
 _PIECE_FACTS = ("loop_body", "_typed_identity_exact", "_stamps")
 
 
-def _piece_facts(built: object) -> dict[str, dict]:
+def _piece_facts(built: object, identities: bool) -> dict[str, dict]:
     """The :data:`_PIECE_FACTS` of every kernel the built arm leaves, computed where the arm is built: a kernel-set
-    pick over a hundred arms featurizes each arm's pieces and, with a measurement in scope, prices and checks
-    them by exact identity, and each of those lowers the piece again when it runs on the one parent process."""
+    pick over a hundred arms featurizes each arm's pieces and, with a measurement in scope (``identities``), prices
+    and checks them by exact identity, and each of those lowers the piece again when it runs on the one parent
+    process. With none in scope only the arm the pick takes is ever asked its identities, so none is computed here."""
     from emmy.compiler.graph import Graph  # noqa: PLC0415
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline.search.features import stamps  # noqa: PLC0415
@@ -381,25 +382,28 @@ def _piece_facts(built: object) -> dict[str, dict]:
             # refresh returns it unchanged.
             node.op = node.op.with_io(built, node)
             stamps(node.op)
-            kernel_identity(node.op)
+            if identities:
+                kernel_identity(node.op)
             facts[node_id] = {name: node.op.__dict__[name] for name in _PIECE_FACTS if name in node.op.__dict__}
     return facts
 
 
-def _expand_arm(arms: Sequence[DeferredFork], index: int) -> tuple[Op | Graph | Fork, dict[str, dict]]:
+def _expand_arm(shared: tuple[Sequence[DeferredFork], bool], index: int) -> tuple[Op | Graph | Fork, dict[str, dict]]:
+    arms, identities = shared
     built = arms[index].expand()[0]
-    return built, _piece_facts(built)
+    return built, _piece_facts(built, identities)
 
 
-def parallel_expand(arms: Sequence[DeferredFork], *, workers: int = 1) -> None:
+def parallel_expand(arms: Sequence[DeferredFork], *, workers: int = 1, identities: bool = True) -> None:
     """Build every unbuilt arm of ``arms`` — a kernel-set fork's cuts, each a splice of the parent kernel — on
     up to ``workers`` forked processes, so a pick that ranks them all pays one arm's wall time per worker rather
     than their sum. A worker returns what the arm's own expansion builds, with the facts of the kernels it leaves
-    (:func:`_piece_facts`), and the parent memoizes both exactly where :meth:`DeferredFork.expand` and the kernels'
-    own computations would, so every later reader finds them. Nothing else crosses back: what the arm's splice
-    needs besides the fragment rides the arm (:attr:`DeferredFork.output`)."""
+    (:func:`_piece_facts`; their exact identities only where the caller reads every arm's, ``identities``), and the
+    parent memoizes both exactly where :meth:`DeferredFork.expand` and the kernels' own computations would, so every
+    later reader finds them. Nothing else crosses back: what the arm's splice needs besides the fragment rides the
+    arm (:attr:`DeferredFork.output`)."""
     pending = [index for index, arm in enumerate(arms) if "_built" not in arm.__dict__]
-    built = forked(_expand_arm, pending, workers, shared=arms)
+    built = forked(_expand_arm, pending, workers, shared=(arms, identities))
     for index, (value, facts) in zip(pending, built, strict=True):
         object.__setattr__(arms[index], "_built", value)
         for node_id, known in facts.items():

@@ -284,6 +284,35 @@ def test_triple_matmul_features_include_both_nested_reductions():
     assert struct["S_ext_reduce_max"] == 128.0
 
 
+def test_a_recurrence_is_stamped_where_its_kernel_runs_it():
+    """A kernel's identity holds a state's step in a subroutine. Its stamps read the step where the kernel calls it,
+    once per step and cell: the loads, the reduction and the work of a step are the kernel's own."""
+    carrying = LoopOp(
+        body=parse_body(
+            """
+            sub zero(p0 in 0..8) -> v0:
+              let f32 v0 = 0.0
+            sub state(p0 in 0..4, p1 in 0..8) -> v2 seed zero[]:
+              for a0 in 0..16:
+                in0 = load w[p1, a0]
+                in1 = load x[p0, a0]
+                v0 = in0 * in1
+                acc0 <- add(acc0, v0) over a0
+              v1 = recur(p0 - 1, p1)
+              v2 = acc0 + v1
+            for a0 in 0..4:
+              for a1 in 0..8:
+                v0 = call state[w, x](a0, a1)
+                out[a0, a1] = v0
+            """
+        )
+    )
+    struct = stamps(carrying)
+    assert struct["S_n_load"] == 3.0, "the step's two operands and the state one step back"
+    assert struct["S_n_reduce_loop"] == 1.0 and struct["S_ext_reduce_prod"] == 16.0
+    assert struct["S_ext_trips"] > 4 * 8 * 16, "a step's product is counted per step and cell"
+
+
 def test_uncommon_shape_extents_land_in_features():
     """A non-power-of-2 matmul (48×80×96): the free/reduce extents land in the
     ``S_ext_*`` block (max free = N=80, reduce = K=96)."""

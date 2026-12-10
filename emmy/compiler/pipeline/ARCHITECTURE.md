@@ -344,7 +344,8 @@ trees. `Fork` (`fork.py`) is an interface with four members:
   each arm is a splice of the whole kernel, so a cut offering dozens of seams costs one arm per worker instead of
   their sum, and the parent memoizes what each worker built on the arm, where its own expansion would. The worker
   also binds each piece the arm leaves to the fragment's buffers and computes what the pick reads of every arm —
-  the piece's derived body, its exact identity and its `S_*` stamps — which come back beside the fragment and are
+  the piece's derived body, its `S_*` stamps and, where a measurement or a failed kernel is in scope, its exact
+  identity — which come back beside the fragment and are
   memoized on the piece where its own computation would put them (`fork._piece_facts`): a `TileOp` pickles its
   stored fields only, and without them the parent lowered every piece of every arm again, once to featurize it and
   once more to price or check it by identity when the DB holds a row or a failure. Nothing else comes back, so the
@@ -906,8 +907,9 @@ the decisions, the measurements). What is computed:
   not on an op, in a golden or in the tune DB — and says nothing about the ops a kernel realizes: that provenance is a
   graph fact (a golden's `origins`).
 - **Its `S_*` stamps** are `features.stamps(op)`: `structure_features` of the body the identity digests — the tile's
-  derived `loop_body`, or a loop op's own body where no tile stands behind it — with the operand dtypes read off the
-  kernel's own io, memoized on the kernel.
+  derived `loop_body`, or a loop op's own body where no tile stands behind it — with each recurrence stored in place
+  and the operand dtypes read off the kernel's own io, memoized on the kernel. The identity keeps a state's step in a
+  subroutine; read as one call, a state kernel would show no load, no reduction and one statement of work per cell.
 - **Warp eligibility** is the classic scheduling problem's answer on that kernel (`Featurizer.warp_eligible`), asked
   when a schedule row is featurized and emitted there as the column `S_warp_eligible`. A placement arm gets none.
 
@@ -1268,7 +1270,9 @@ target's slice is its stored origins cut from the traced program (`GoldenFile.re
 kernel writes only values those ops compute and reads no activation the slice does not; nothing is lowered to find
 it. The program a compile or a bench of the target starts from is its stored body with every input the slice's
 lowering produces from a constant bound the same way (`GoldenFile.executable`): a weight the kernel reads is the
-checkpoint's beside the twin's, through the same transpose, never a random input. A kernel with no stored origins has
+checkpoint's beside the twin's, through the same transpose, never a random input. A kernel that reads a buffer
+neither the trace nor such a constant holds — a recurrence another kernel of its set stores — has no slice: the
+bench would feed it random data where the slice computes the state. A kernel with no stored origins has
 no frontend callable; such a target may use a separately
 compiled, repeated O3 `same-input-greedy` row as its reference only when the candidate and reference execute on
 identical deterministic inputs, their outputs pass the normal accuracy policy, and the model report discloses that

@@ -78,7 +78,10 @@ CTX_PREFIX = "H_"
 # Version 14 drops ``H_opt``: ptxas assembles every kernel, so there is no compiler opt level to feature. Earlier
 # datasets and weights must be rebuilt.
 # Version 15 adds ``S_ext_varying_trips``, a kernel's work with each statement run only as often as its value changes.
-FEATURIZER_VERSION = 15
+# Version 16 reads a kernel that holds a recurrence with the recurrence stored in place. Its identity keeps the step
+# in a subroutine, so every stamp read the step as one call: no load, no reduction, one statement of work per cell.
+# Earlier datasets and weights must be rebuilt.
+FEATURIZER_VERSION = 16
 
 # The features that name a candidate's regime rather than describe it — the ``S_ext_n_symbolic_axis`` stamp a
 # masked-tile (symbolic-axis) kernel carries. The stamp VOCABULARY belongs here with the rest of the feature
@@ -497,15 +500,18 @@ class Featurizer:
 def stamps(op: Op) -> dict[str, float]:
     """The ``S_*`` row of the kernel ``op`` realizes: :func:`structure_features` of the body its identity digests —
     its tile's derived body (``wire.kernel_tile``), or a loop op's own body where no tile stands behind it — with
-    the operand dtypes read off the kernel's own io. A function of the kernel alone, so it is computed wherever it
-    is read and never stored; memoized on the kernel, which is immutable. Empty for an op that is no kernel."""
+    each recurrence stored in place (``stored_in_place``): the identity holds a state's step in a subroutine, and
+    the kernel runs it where it calls it, once per step and cell. The operand dtypes are read off the kernel's own
+    io. A function of the kernel alone, so it is computed wherever it is read and never stored; memoized on the
+    kernel, which is immutable. Empty for an op that is no kernel."""
     from emmy.compiler.ir.loop import LoopOp  # noqa: PLC0415
+    from emmy.compiler.ir.loop.assembly import stored_in_place  # noqa: PLC0415
 
     kernel = kernel_tile(op) or op
     cached = kernel.__dict__.get("_stamps")
     if cached is None:
         body = kernel.body if isinstance(kernel, LoopOp) else getattr(kernel, "loop_body", None)
-        cached = structure_features(body, {**kernel.outputs, **kernel.inputs}) if body is not None else {}
+        cached = structure_features(stored_in_place(body)[0], {**kernel.outputs, **kernel.inputs}) if body is not None else {}
         kernel.__dict__["_stamps"] = cached
     return cached
 
