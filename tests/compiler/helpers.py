@@ -301,14 +301,11 @@ def matmul_graph(m: int, k: int, n: int):
 
 
 def inject_constants(input_data: dict[str, np.ndarray], graph) -> dict[str, np.ndarray]:
-    """Supply scalar and rebound tensor constants omitted from backend input data."""
+    """Supply rebound tensor constants omitted from backend input data."""
     from emmy.compiler.ir.base import ConstantOp
 
     for node_id, node in graph.nodes.items():
         if not isinstance(node.op, ConstantOp) or node_id in input_data:
-            continue
-        if node.op.value is not None:
-            input_data[node_id] = np.array([node.op.value], dtype=np.float32)
             continue
         source = input_data.get(node.op.name)
         if source is not None:

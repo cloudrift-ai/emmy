@@ -11,7 +11,7 @@ from functools import cached_property
 from frozendict import frozendict
 
 from emmy.compiler.dtype import F32
-from emmy.compiler.ir.base import ConstantOp, Op, buffer_types
+from emmy.compiler.ir.base import Op, buffer_types
 from emmy.compiler.ir.stmt import Body, Load, Statement, Write, ZeroPrologue, optimize_body
 from emmy.compiler.ir.stmt import pretty_body as _pretty_body_stmts
 from emmy.compiler.tensor import Tensor
@@ -120,8 +120,8 @@ class BodyOp(Op):
         # ABI order is graph order. Body normalization may reorder independent
         # sibling nests, so retaining body first-use/write order would swap MIMO
         # arguments even though the buffer keys still match.
-        refreshed_inputs = {name: tensor for name in node.inputs if (tensor := _tensor_for_buffer(graph, name)) is not None}
-        refreshed_outputs = {name: tensor for name in node.buffer_names() if (tensor := _tensor_for_buffer(graph, name)) is not None}
+        refreshed_inputs = {name: tensor for name in node.inputs if (tensor := graph.buffer(name)) is not None}
+        refreshed_outputs = {name: tensor for name in node.buffer_names() if (tensor := graph.buffer(name)) is not None}
         # Keep matcher-known external/delegated buffers that are not graph ports.
         refreshed_inputs.update((name, tensor) for name, tensor in self.inputs.items() if name not in refreshed_inputs)
         refreshed_outputs.update((name, tensor) for name, tensor in self.outputs.items() if name not in refreshed_outputs)
@@ -141,19 +141,3 @@ class BodyOp(Op):
     def _body_identity(self, *, structural: bool = True, typed: bool = False):
         """Override :meth:`Op._body_identity`: the stored body IS this op's Loop-IR body."""
         return self.body.identity(structural=structural, types=buffer_types(self) if typed else None)
-
-
-def _tensor_for_buffer(graph, name: str) -> Tensor | None:  # noqa: ANN001 — Graph lives in compiler.graph; would cycle to import.
-    """Return the graph tensor traveling under buffer ``name`` (any output
-    slot of its producer), but for ``ConstantOp`` producers stamp
-    ``constant=True`` (and ``value`` for scalar literals) onto a fresh
-    Tensor so downstream consumers can recognize literal-scalar buffers
-    without re-querying the graph for ConstantOp predecessors. ``None``
-    when the buffer isn't a graph buffer (matcher-known external)."""
-    t = graph.buffer(name)
-    if t is None:
-        return None
-    node = graph.producer(name)
-    if isinstance(node.op, ConstantOp):
-        return Tensor(t.name, t.shape, t.dtype, constant=True, value=node.op.value)
-    return t

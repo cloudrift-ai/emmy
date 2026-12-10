@@ -33,7 +33,7 @@ def _index_names(rank: int) -> list[str]:
 # Elementwise names torch or numpy already means. Everything else in
 # ``elementwise.py``'s table is one of emmy's own scalar functions, printed under
 # ``emmy::scalar::``, so a new entry there needs no edit here.
-_BORROWED_ELEMENTWISE = frozenset({"copy", "where", "arange", "rsqrt", "relu", "sigmoid", "silu", "softplus", "erf", "gelu"})
+_BORROWED_ELEMENTWISE = frozenset({"copy", "where", "rsqrt", "relu", "sigmoid", "silu", "softplus", "erf", "gelu"})
 # Attribution metadata every op carries; never part of what an op computes.
 _SKIP_FIELDS = frozenset({"source", "knobs", "inputs", "outputs"})
 _WRAP = 118

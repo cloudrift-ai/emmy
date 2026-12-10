@@ -380,8 +380,6 @@ async def bench_lowered_vs_torch(
             # Torch copy is useful only when a frontend reference exists.
             if frontend is not None:
                 input_tensors[nid] = to_cuda_tensor(arr, node.output.dtype)
-        elif isinstance(node.op, ConstantOp) and node.op.value is not None:
-            input_data[nid] = [float(node.op.value)]
     # A piece's boundary holds every buffer the kernel before it wrote, and the loop above draws its first alone.
     for name in placed.keys() - input_data.keys():
         input_data[name] = np.full(_static(lowered.buffer(name).shape), placed[name])

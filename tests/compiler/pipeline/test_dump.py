@@ -189,7 +189,7 @@ def test_repro_keeps_constant_derived_boundaries(tmp_path):
     g = Graph()
     g.add_node(InputOp(), [], Tensor("x", (4, 8)), node_id="x")
     # Constant-derived feed: scalar exponent → broadcast.
-    g.add_node(ConstantOp(name="exp_c", value=2.0), [], Tensor("exp_c", (1,), value=2.0, constant=True), node_id="exp_c")
+    g.add_node(ConstantOp(name="exp_c", value=2.0), [], Tensor("exp_c", (1,)), node_id="exp_c")
     g.add_node(
         IndexMapOp(out_shape=(4, 8), sources=(IndexSource(input_idx=0, coord_map=(placeholder(0),)),)),
         ["exp_c"],

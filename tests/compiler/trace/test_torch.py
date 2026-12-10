@@ -645,6 +645,8 @@ def test_trace_static_arange_uses_range_op_and_replays_as_a_constant_source():
     x = torch.arange(8, dtype=torch.int64).reshape(2, 4)
     graph = trace_module(Positions(), (x,))
     assert any(isinstance(node.op, RangeOp) for node in graph.nodes.values())
+    # The stop is read off the call: no scalar constant is traced for it.
+    assert not any(isinstance(node.op, ConstantOp) for node in graph.nodes.values())
 
     backend = NumpyBackend()
     result, _ = backend.run(backend.compile(graph), input_data={graph.inputs[0]: x.numpy()})

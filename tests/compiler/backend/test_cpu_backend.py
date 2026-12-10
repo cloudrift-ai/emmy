@@ -18,7 +18,6 @@ from emmy.compiler.graph import Graph, Tensor  # noqa: E402
 from emmy.compiler.ir.base import InputOp  # noqa: E402
 from emmy.compiler.ir.frontend.ir import MatmulOp, RmsNormOp, SoftmaxOp  # noqa: E402
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp  # noqa: E402
-from tests.compiler.helpers import inject_constants  # noqa: E402
 
 
 def _native_available() -> bool:
@@ -109,13 +108,13 @@ def _inputs(graph: Graph, sizes: dict | None = None) -> dict:
 def _run(graph: Graph, data: dict, *, threads: int = 4):
     cpu = CpuBackend(threads=threads)
     program = cpu.compile(graph)
-    return program, cpu.run(program, input_data=inject_constants(dict(data), program.graph))[0].outputs
+    return program, cpu.run(program, input_data=data)[0].outputs
 
 
 def _reference(graph: Graph, data: dict) -> dict:
     ref = NumpyBackend()
     compiled = ref.compile(graph)
-    return ref.run(compiled, input_data=inject_constants(dict(data), compiled))[0].outputs
+    return ref.run(compiled, input_data=data)[0].outputs
 
 
 def _assert_close(got: dict, want: dict, rtol: float) -> None:
@@ -257,7 +256,7 @@ def test_register_tiles_match_the_reference_with_rows_and_columns_left_over(cpu_
         program = CpuBackend(threads=4).compile(graph)
     (tile,) = program.tiles.values()
     assert tile.knobs["CPU_TILE"] == cpu_tile
-    data = inject_constants({name: a.numpy() for name, a in zip(graph.inputs, args, strict=True)}, program.graph)
+    data = {name: a.numpy() for name, a in zip(graph.inputs, args, strict=True)}
     (got,) = CpuBackend(threads=4).run(program, input_data=data)[0].outputs.values()
     np.testing.assert_allclose(got, module(*args).detach().numpy(), rtol=1e-5, atol=1e-4)
 
