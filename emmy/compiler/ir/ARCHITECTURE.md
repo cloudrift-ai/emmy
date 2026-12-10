@@ -806,12 +806,12 @@ computes from fewer coordinates than it is called at is one value for two calls 
 merge of sibling reduce loops makes independent reductions that walk one range one loop. A statement keeps the place
 it has among the others: a call that stands after a store reads the buffer as the store left it, so a builder writes
 a read ahead of the store it must not see. A call of a recurrence stays (its steps are a loop), and the calls its body
-holds are expanded. The expanded body is the only form that leaves fusion, and a `LoopOp` formed from a body with
-calls expands them at construction: a stored kernel holds every operation and no call but a recurrence's. A body with
-calls has a normal form of its own, each subroutine it calls canonical and named by its content (`s_<12 hex>`); it is
-the form a cut computes from a stored kernel and rewrites, and the form a kernel with a recurrence stores. Placement
-then shares common producers across definitions, and operation clustering starts from that CSE form. Subroutine
-boundaries never limit fusion.
+holds are expanded; a body that holds no call to expand comes back untouched, not placed or simplified. The expanded
+body is the only form that leaves fusion, and a `LoopOp` formed from a body with calls expands them at construction: a
+stored kernel holds every operation and no call but a recurrence's. A body with calls has a normal form of its own, each
+subroutine it calls canonical and named by its content (`s_<12 hex>`); it is the form a cut computes from a stored
+kernel and rewrites, and the form a kernel with a recurrence stores. Placement then shares common producers across
+definitions, and operation clustering starts from that CSE form. Subroutine boundaries never limit fusion.
 
 - `topological_sort` — stable Kahn reorder so SSA defs precede their uses
   within each body (fixes splicer-produced use-before-def).
