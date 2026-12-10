@@ -614,7 +614,8 @@ impl Context<'_> {
                 } else {
                     given.with_buffers(buffers.clone().into())
                 };
-                let definitions = definitions_text(&target).ok();
+                // A definition is keyed as its loads' buffers key it: a load's type is no part of its text here.
+                let definitions = definitions_text(&target.without_load_types()).ok();
                 (target, definitions)
             });
         let shell = Arc::new(Statement::Call(Call {
@@ -933,10 +934,12 @@ impl Context<'_> {
                     } else {
                         self.resource(&s.input, Tag::Buffer, &mut touched)
                     };
+                    // A load's type is its buffer's fact, which the buffer's key holds: a load that says it and one
+                    // that does not are one value. The place it once filled stays, so every kernel keys as it did.
                     let payload = Key::tuple([
                         buffer,
                         Key::Tuple(index),
-                        Key::option(s.dtype.as_ref().map(|d| d.text())),
+                        Key::None,
                         Key::Str(s.carried),
                         Key::Int(s.names.len() as i64),
                     ]);

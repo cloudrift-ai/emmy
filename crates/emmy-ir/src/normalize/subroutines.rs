@@ -3,13 +3,13 @@
 //! buffer binding, so two calls of one subroutine agree by object wherever they were built. A canonical subroutine
 //! bound to other buffers is the canonical one of that binding (`Subroutine::with_buffers`).
 //!
-//! A subroutine's content is the kernel that stores it: its body under loops over its parameters, with one store of
-//! its result at those parameters. That kernel's normal form is the subroutine's, with the parameter loops taken
-//! off. Its name is the digest of that form's text with the buffers as placeholders, so one definition bound to
-//! other buffers keeps its name, and the form a subroutine takes depends on the subroutine alone: two spellings the
-//! normal form leaves apart are two subroutines. A normal form orders what commutes by name, so the form is taken
-//! over stand-ins for the buffers, in the order the identity of the storing kernel ranks them: neither the form nor
-//! the name moves with what the buffers are called.
+//! A subroutine's content is the kernel that stores it: its body under loops over its parameters, with one store of its
+//! result at those parameters. That kernel's normal form is the subroutine's, with the parameter loops taken off. Its
+//! name is the digest of that form's text with the buffers as placeholders and no load saying its type, so one
+//! definition bound to other buffers keeps its name, and the form a subroutine takes depends on the subroutine alone:
+//! two spellings the normal form leaves apart are two subroutines. A normal form orders what commutes by name, so the
+//! form is taken over stand-ins for the buffers, in the order the identity of the storing kernel ranks them: neither
+//! the form nor the name moves with what the buffers are called.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -22,7 +22,7 @@ use crate::body::{Body, Subroutine};
 use crate::expr::Expression;
 use crate::field::{Exprs, Names, SubroutineRef};
 use crate::identity::canonicalize_identity;
-use crate::statement::{Call, Loop, Statement, Write};
+use crate::statement::{Call, Loop, Statement, StatementType, Write};
 use crate::text::definition_text;
 use crate::{Error, Name, Result};
 
@@ -194,12 +194,28 @@ fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     let placeholders: Names = (0..unnamed.buffers.len())
         .map(|position| Name::from(format!("_b{position}").as_str()))
         .collect();
-    let text = definition_text(&unnamed.with_buffers(placeholders))?.join("\n");
-    // A size hint guides tuning and is no part of a kernel's identity, so it is no part of a seam's name: one
-    // kernel offers the same seams whatever size its program was hinted at. The table still tells two hints apart.
-    let key = digest(&without_hints(&text));
+    let spelled = unnamed.with_buffers(placeholders);
+    let text = definition_text(&spelled)?.join("\n");
+    // A size hint guides tuning, and the type a load says is its buffer's fact: neither is part of a kernel's
+    // identity, so neither is part of a seam's name. One kernel offers the same seams whatever size its program was
+    // hinted at, and whether or not its loads say their types. The table still tells them apart.
+    let named = definition_text(&spelled.without_load_types())?.join("\n");
+    let key = digest(&without_hints(&named));
     let name = Name::from(format!("s_{}", &key[..NAME_DIGITS]).as_str());
-    let content = Arc::from(digest(&text).as_str());
+    // The text names the seed and the subroutines the body calls, and a name leaves those two out: the content
+    // holds theirs, so one object is one definition all the way down.
+    let mut exact = text;
+    for here in body.of_types(&[StatementType::Call]) {
+        if let Statement::Call(call) = &**here.stmt() {
+            exact.push('\n');
+            exact.push_str(call.target.canonical.as_deref().unwrap_or_default());
+        }
+    }
+    if let Some(content) = seed.as_ref().and_then(|seed| seed.canonical.as_deref()) {
+        exact.push('\n');
+        exact.push_str(content);
+    }
+    let content = Arc::from(digest(&exact).as_str());
     Subroutine::canonical(name, axes, body, store.values[0], seed, content).map(interned)
 }
 

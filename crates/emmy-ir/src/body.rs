@@ -7,9 +7,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::expr::{Expression, Num};
-use crate::field::{Axes, AxisRef, Names, Visitor};
+use crate::field::{Axes, AxisRef, Names, SubroutineRef, Visitor};
 use crate::numbering::key::{Key, expression_key};
-use crate::statement::{Roles, Statement, StatementType};
+use crate::statement::{Call, Load, Roles, Statement, StatementType};
 use crate::{Error, Name, Result, infallible, locked};
 
 /// What `Body::map` applies: a statement to the statements that replace it, or `None` to drop it.
@@ -1091,6 +1091,56 @@ impl Subroutine {
         } else {
             renamed
         }
+    }
+
+    /// This subroutine with no load saying its type, in its body, its seed and every subroutine they call. A load's
+    /// type is its buffer's fact, so what tells a computation from the buffers it reads is formed over this: a
+    /// seam's name, the key of a call.
+    pub fn without_load_types(self: &Arc<Self>) -> Arc<Subroutine> {
+        self.untyped(&mut HashMap::new())
+    }
+
+    /// [`Subroutine::without_load_types`], each subroutine rebuilt once: `done` holds them by object.
+    fn untyped(self: &Arc<Self>, done: &mut HashMap<usize, Arc<Subroutine>>) -> Arc<Subroutine> {
+        let key = Arc::as_ptr(self) as usize;
+        if let Some(known) = done.get(&key) {
+            return known.clone();
+        }
+        let body = self.body.map_stmts(&mut |stmt| {
+            Some(match &**stmt {
+                Statement::Load(load) if load.dtype.is_some() => Arc::new(Statement::Load(Load {
+                    dtype: None,
+                    ..load.clone()
+                })),
+                Statement::Call(call)
+                    if !Arc::ptr_eq(&call.target.0.untyped(done), &call.target.0) =>
+                {
+                    Arc::new(Statement::Call(Call {
+                        target: SubroutineRef(call.target.0.untyped(done)),
+                        ..call.clone()
+                    }))
+                }
+                _ => stmt.clone(),
+            })
+        });
+        let seed = self.seed.as_ref().map(|seed| seed.untyped(done));
+        let kept = body.ptr_eq(&self.body)
+            && seed.as_ref().map(Arc::as_ptr) == self.seed.as_ref().map(Arc::as_ptr);
+        let untyped = if kept {
+            self.clone()
+        } else {
+            Arc::new(Subroutine {
+                name: self.name,
+                axes: self.axes.clone(),
+                body,
+                result: self.result,
+                seed,
+                buffers: self.buffers.clone(),
+                canonical: None,
+            })
+        };
+        done.insert(key, untyped.clone());
+        untyped
     }
 }
 

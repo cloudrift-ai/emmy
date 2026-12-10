@@ -141,7 +141,8 @@ def test_the_native_cache_write_reads_no_range():
     """Native generation's rotary program stores a step's keys and values into the cache at ``position + arange``.
     The range was a constant buffer the kernel loaded beside the position. It is the row's coordinate now, zero for
     the one row of a decode step: the kernel reads the program's inputs alone, stays one kernel and still writes the
-    caches in place."""
+    caches in place. The position's load says it is ``i64``, as wide as that zero, so the sum of the two is the
+    position and the kernel holds neither the zero nor the sum."""
     torch = pytest.importorskip("torch")
     from emmy.compiler.trace.torch import trace_module
     from emmy.serving.native.prepare import rope_module
@@ -158,4 +159,5 @@ def test_the_native_cache_write_reads_no_range():
     [kernel] = [node for node in lowered.nodes.values() if isinstance(node.op, LoopOp)]
     assert set(kernel.inputs) == set(graph.inputs) == {"q", "k", "v", "position", "cosine", "sine", "keys", "values"}
     assert {t.alias for t in kernel.outputs} == {None, "keys", "values"}
-    assert "load position[0]" in "\n".join(pretty_body(kernel.op.body))
+    body = "\n".join(pretty_body(kernel.op.body))
+    assert "i64 in0 = load position[0]" in body and "let " not in body and "= in0 + v" not in body

@@ -110,6 +110,7 @@ fused region, while chains that read their state at another cell, or whose state
 | `loop/lowering/040_lower_gather.py`          | `GatherOp` → `LoopOp`                  | `test_torch_ops.py::test_gather`                                                   |
 | `loop/lowering/090_spell_store_rounding.py` | public narrowing boundary → typed copy | `test_spell_store_rounding.py`                                                     |
 | `loop/fusion/010_merge_loop_ops.py`          | `LoopOp` → `LoopOp` (splice)           | `test_fusion_rules.py` (fixpoint)                                                  |
+| `loop/fusion/020_type_loads.py`              | `LoopOp` → `LoopOp` (loads typed)      | `test_range_is_a_coordinate.py` (the fold), `test_subroutine_seams.py` (the seams) |
 
 Numerical correctness for lowered and merged kernels runs through the
 numpy backends in three places:

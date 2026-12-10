@@ -189,6 +189,24 @@ def test_a_size_hint_changes_no_seam_name_and_each_outlined_body_keeps_its_own()
     assert "~4096" not in str(first) and "~4096" in str(second)
 
 
+def test_the_type_a_load_says_changes_no_seam_and_each_outlined_body_keeps_its_own():
+    """A load's type is its buffer's fact and no part of a kernel's identity, so a kernel whose loads say their
+    types is the kernel whose loads do not, and offers the same seams under the same names. Each is outlined with
+    its own loads: the statistic, which holds no load, is not one subroutine shared by the two."""
+
+    def kernel(dtype: str) -> LoopOp:
+        text = {"h": _PRODUCT.replace("xv =", f"{dtype}xv =").replace("wv =", f"{dtype}wv ="), "y": _NORM}
+        loops = {name: LoopOp(body=parse_body(body)) for name, body in text.items()}
+        return splice_loops(loops, {("y", "h"): ("h", "h")}, roots=(("y", "y"),))
+
+    plain, typed = kernel(""), kernel("f32 ")
+    assert plain.body != typed.body and plain.identity_key(structural=False) == typed.identity_key(structural=False)
+    first, second = outlined(_tile(plain)), outlined(_tile(typed))
+    assert [target.name for target in definitions(first)] == [target.name for target in definitions(second)]
+    assert [seam.spelling for seam in cuttable_seams(_tile(plain))] == [seam.spelling for seam in cuttable_seams(_tile(typed))]
+    assert "f32 " not in str(first) and str(second).count("f32 ") == str(second).count("= load")
+
+
 # A statistic of one head read at every cell of the head: the sum reads the cell's coordinate only as its head.
 _HEAD_NORM = """
 for t in 0..3:
