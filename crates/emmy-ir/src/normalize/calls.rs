@@ -301,6 +301,17 @@ mod tests {
     }
 
     #[test]
+    fn parameters_spelled_as_the_callers_coordinates_take_their_arguments_at_once() {
+        // The subroutine's `k` and `c` are the caller's `c` and `k`: one substitution, not one after the other.
+        let crossed = PROJECT.replace("row", "c").replace("col", "k2");
+        let out = expanded(&format!(
+            "{crossed}for k2 in 0..3:\n  for c in 0..8:\n    v = call project[x, weight](k2, c)\n    out[k2, c] = v"
+        ));
+        assert!(out.contains("load x[a0, a2]"), "{out}");
+        assert!(out.contains("load weight[a1, a2]"), "{out}");
+    }
+
+    #[test]
     fn a_body_that_stores_nothing_expands_too() {
         let out = expand_calls(&body(&format!(
             "{PROJECT}left = call project[x, weight](1, 2)\nvalue = exp(left)"
@@ -308,6 +319,40 @@ mod tests {
         .unwrap();
         assert!(out.of_types(&[StatementType::Call]).is_empty());
         assert_eq!(out.accums().len(), 1);
+    }
+
+    #[test]
+    fn a_statement_stands_at_the_loop_that_binds_what_it_reads() {
+        // The sum of a row reads the row alone. Expanded where the call stood, inside the loop over columns, it
+        // would join the product's loop over the same range and run once a column.
+        let out = expanded(
+            "sub row_sum(i in 0..4) -> s:
+  for k in 0..8:
+    x = load X[i, k]
+    s <- add(s, x) over k
+sub product(i in 0..4, j in 0..4) -> d:
+  for k in 0..8:
+    x = load X[i, k]
+    y = load Y[j, k]
+    p = x * y
+    d <- add(d, p) over k
+sub scaled(i in 0..4, j in 0..4) -> r:
+  a = call row_sum[X](i)
+  d = call product[X, Y](i, j)
+  r = a * d
+for i in 0..4:
+  for j in 0..4:
+    r = call scaled[X, Y](i, j)
+    out[i, j] = r",
+        );
+        let sums: Vec<&str> = out
+            .lines()
+            .filter(|line| line.contains(" <- add("))
+            .collect();
+        let depth = |line: &str| line.len() - line.trim_start().len();
+        let mut depths: Vec<usize> = sums.iter().map(|line| depth(line)).collect();
+        depths.sort();
+        assert_eq!(depths, [4, 6], "{out}");
     }
 
     #[test]
