@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 
 from emmy.compiler.graph import Graph, Tensor, _fmt_op
 from emmy.compiler.ir.base import ConstantOp, InputOp, Op
-from emmy.compiler.pipeline.dump import _inline_scalar_loads, _scalar_constant_inputs
 from emmy.compiler.pipeline.fork import Fork
 from emmy.compiler.pipeline.pipeline import _REWRITE_APPLIED, Cursor, RuleSkipped
 from emmy.compiler.pipeline.rule_diff import display_name, emit, format_skipped, render_rule_diff
@@ -315,9 +314,7 @@ def _node_to_dict(node) -> dict:
 def _format_nodes(nodes: list, graph: Graph) -> str:
     """Render a list of nodes as readable text. Body-carrying ops use
     their own ``pretty_body``; everything else falls back to a
-    ``name: ClsName(args)`` one-liner. Scalar ``ConstantOp`` inputs are
-    inlined as literals (same treatment as ``format_kernels`` — see
-    ``_inline_scalar_loads``). The surrounding
+    ``name: ClsName(args)`` one-liner. The surrounding
     ``<output> = TileOp(<inputs>)`` label is emitted here, one line
     above the body — ``BodyOp.pretty_body`` no longer prepends its own
     kernel-name / I/O header to keep the two from duplicating."""
@@ -332,9 +329,6 @@ def _format_nodes(nodes: list, graph: Graph) -> str:
             continue
         arg_names = [t.name for inp in node.inputs if (t := graph.buffer(inp)) is not None]
         lines.append(f"{node.output.name} = {type(op).__name__}({', '.join(arg_names)})")
-        scalar_inputs = _scalar_constant_inputs(graph, node, ConstantOp)
-        if scalar_inputs:
-            body = _inline_scalar_loads(body, scalar_inputs)
         lines.extend(f"  {line}" for line in body.splitlines())
     return "\n".join(lines)
 

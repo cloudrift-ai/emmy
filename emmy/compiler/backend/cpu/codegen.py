@@ -112,9 +112,14 @@ def _loop_sizes(stmts) -> set[str]:
     return names
 
 
+def _literal(s) -> bool:
+    """Whether ``s`` binds a literal: a constant the body states, as invariant and as pure as a load."""
+    return _kind(s) == "Let" and _kind(s.value) == "Literal"
+
+
 def _check_leaves(stmts) -> None:
     for s in stmts:
-        if _kind(s) not in ("Load", "Assign", "Accum", "Write"):
+        if _kind(s) not in ("Load", "Assign", "Accum", "Write") and not _literal(s):
             raise Unsupported(f"statement {_kind(s)}")
         if _kind(s) == "Write" and s.atomic:
             raise Unsupported("atomic write")
@@ -123,7 +128,7 @@ def _check_leaves(stmts) -> None:
 
 
 def _nest(body) -> _Nest:
-    """A chain of single nested loops, each level optionally preceded by loop-invariant loads/assigns."""
+    """A chain of single nested loops, each level optionally preceded by loop-invariant loads, assigns and literals."""
     loops, pre, post = [], {}, {}
     level_body, level = list(body), -1
     while True:
@@ -133,7 +138,7 @@ def _nest(body) -> _Nest:
         if len(inner) > 1:
             raise Unsupported("sibling loops")
         idx = level_body.index(inner[0])
-        if any(_kind(s) not in ("Load", "Assign") for s in level_body[:idx]):
+        if any(_kind(s) not in ("Load", "Assign") and not _literal(s) for s in level_body[:idx]):
             raise Unsupported("statements before a nested loop")
         pre[level], post[level] = level_body[:idx], level_body[idx + 1 :]
         loops.append(inner[0])

@@ -7,6 +7,7 @@ conversions are the identity. ``render_stmt`` dispatches on the statement type; 
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import singledispatch
@@ -222,9 +223,13 @@ def select_to_ternary(s: Select, dtype: str = "float") -> Expression:
 
 def _float_lit(v: float) -> str:
     """C float literal — always carries a decimal so ``0.0`` renders as ``0.0f`` not the invalid ``0f``, and
-    large/scientific values keep their exponent."""
+    large/scientific values keep their exponent. C has no literal for an infinity or a NaN: each is its builtin."""
+    if math.isnan(v):
+        return '__builtin_nanf("")'
+    if math.isinf(v):
+        return "__builtin_inff()" if v > 0 else "-__builtin_inff()"
     s = repr(float(v))
-    if "." not in s and "e" not in s and "E" not in s and "inf" not in s and "nan" not in s:
+    if "." not in s and "e" not in s and "E" not in s:
         s += ".0"
     return f"{s}f"
 
