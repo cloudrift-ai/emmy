@@ -167,7 +167,8 @@ def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
     kernel = next(kernel for kernel in document.kernels if keyed[kernel.ref] and carries(kernel))
     rows = keyed[kernel.ref]
     assert all(any(key.startswith("REDUCE@") for key in row.knobs) for row in rows)
-    fresh, report = restamp(replace(document, kernels=[kernel], routing=[], rows=rows))
+    # Of its program alone: a whole-file restamp would lower every program the cut-down file holds no kernel of.
+    fresh, report = restamp(replace(document, kernels=[kernel], routing=[], rows=rows), traced=kernel.traced)
     assert not report.dropped_keys and not report.respelled_rows, report.lines()
     assert [row.knobs for row in fresh.rows] == [row.knobs for row in rows]
 

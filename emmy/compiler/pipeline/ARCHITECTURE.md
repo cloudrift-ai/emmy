@@ -1212,8 +1212,11 @@ decisions shared that one of them now mints as another kernel is re-pointed by t
 fresh identity (a stored one, or the fresh piece stored anew) while the decisions that still mint the stored kernel
 keep it and its rows, whatever order the file lists them in (when none does, the decision replayed first keeps it,
 re-keyed), and a piece that only
-a decision outside the restamp's scope still reaches is carried through unchanged; a target no fresh kernel writes is
-dropped with its decisions and rows; a decision whose seams the fresh parent no longer offers is re-spelled when
+a decision outside the restamp's scope still reaches is carried through unchanged; a target stands for the fresh
+kernel that writes its outputs, re-keyed when that kernel writes more (targets the fresh lowering merges are one kernel,
+stored once, their rows proposals on it); a target no fresh kernel writes all the outputs of is dropped with its
+decisions and rows; a fresh kernel no stored target stands for becomes its program's target with no row, so every
+traced program keeps its kernels; a decision whose seams the fresh parent no longer offers is re-spelled when
 another cut of the fresh parent — subroutines that store the stored workspaces' dtypes and sizes, output regions that
 store the stored outputs — mints exactly its stored pieces (a seam key is its subroutine's content, so a change to how
 a value is written moves it while the computation stays; the pieces' identities, computed now from their stored

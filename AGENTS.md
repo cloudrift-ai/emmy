@@ -177,8 +177,10 @@ compiler now disagrees with. Lowering is GPU-free, so a stale golden is detectab
 expected failures. The fix is `emmy golden restamp PATH`: every kernel takes the body a fresh lowering gives it, every
 decision is taken again on the fresh parent, a row whose kernel was re-keyed — the stored body and the fresh one are
 two kernels — keeps its schedule and loses its microseconds (a proposal, no evidence until a record run on the card
-measures it again), a kernel no fresh kernel writes is dropped with its rows. A golden stores no identity, so a change
-to how identity is computed re-keys nothing. The `refresh-golden` skill owns the whole flow, including the
+measures it again), a stored kernel whose outputs the fresh lowering writes inside a bigger kernel is re-keyed to it,
+one whose outputs no fresh kernel writes all of is dropped with its rows, and a fresh kernel the file does not hold
+becomes its program's target with no row, so every traced program keeps its kernels and its node. A golden stores no
+identity, so a change to how identity is computed re-keys nothing. The `refresh-golden` skill owns the whole flow, including the
 record run and the delete-or-re-record decision. Never re-record a row to make a red node green. `make test`
 holds the RTX 5090's goldens; every other card's carry the off-lane `goldens` marker and run in the nightly refresh
 (`pytest tests/ -m goldens`), so run that before a change that may re-key them. The nightly `onboard-model` workflow
