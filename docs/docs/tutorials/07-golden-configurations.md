@@ -185,17 +185,17 @@ before the change (`emmy golden realize --ptx DIR PATH…`), then restamp with `
 PATH…`: a row keeps its time exactly when its kernel still compiles to the same bytes.
 
 A restamp lowers every traced program again, gives each kernel the body the fresh lowering gives it, and takes every
-kernel-set decision again on the fresh parent. A kernel that kept its identity keeps its rows and their measurements.
-A re-keyed kernel — the stored body and the fresh one are two different kernels — keeps its rows as proposals: the
-schedule stays, the microseconds go, and a record run on the card measures them again. Both identities are computed
-at restamp time, so a change to how identity is computed re-keys nothing. A cut whose seam addresses moved — they are
-operand positions, and a compiler change can reorder operands — is spelled again at the seams that cut the same
-pieces. Kernels the fresh lowering merges into one are that kernel, re-keyed, with the rows of each as proposals.
-A kernel no fresh kernel writes all the outputs of, and a decision the fresh parent no longer takes the same way, are
-dropped with their rows and named; a fresh kernel the file does not hold is added as its program's target, with no
-row, so every traced program keeps its kernels. A file the restamp would leave unchanged is current, which is what
-`check` and the test suite ask; a file no row survives in is left untouched. Both default to every repository golden. The `refresh-golden` skill is the whole flow, including what
-needs a card.
+kernel-set decision again on the fresh parent. A kernel that kept its identity keeps its rows and their measurements. A
+re-keyed kernel — the stored body and the fresh one are two different kernels — keeps its rows as proposals: the
+schedule stays, the microseconds go, and a record run on the card measures them again. Both identities are computed at
+restamp time, so a change to how identity is computed re-keys nothing. A cut whose seam addresses moved — they are
+operand positions, and a compiler change can reorder operands — is spelled again at the seams that cut the same pieces.
+Kernels the fresh lowering merges into one are that kernel, re-keyed, with the rows of each as proposals. A kernel no
+fresh kernel writes all the outputs of, and a decision the fresh parent no longer takes the same way, are dropped with
+their rows and named; a fresh kernel the file does not hold is added as its program's target, with no row, so every
+traced program keeps its kernels. A file the restamp would leave unchanged is current, which is what `check` and the
+test suite ask; a file no row survives in is left untouched. Both default to every repository golden. The
+`refresh-golden` skill is the whole flow, including what needs a card.
 
 ## Two smaller rules
 
