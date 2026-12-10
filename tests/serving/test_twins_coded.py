@@ -767,8 +767,8 @@ def test_laguna_coded_expert_inputs_are_spelled_per_allocation_profile():
     assert all(weight.generated is not None and weight.load_ops == () for weight in plan.weights.values())
     for weight in ("w_gate", "w_up", "w_down"):
         assert not {f"{weight}_decoded_{table}" for table in ("bit_start", "word_idx", "next_word")} & set(plan.weights)
-        # The tile order is a bound table; the step counter is a loop coordinate and binds nothing.
-        assert f"{weight}_decoded_tile_step" in plan.weights and f"{weight}_decoded_shift_step" not in plan.weights
+        # The tile order is a bound table; the shift is stated from the step and binds nothing.
+        assert f"{weight}_decoded_tile_step" in plan.weights and f"{weight}_decoded_shift_start" not in plan.weights
     factors = [spec.generated for spec in plan.weights.values() if spec.generated is not None and spec.generated[1] == (128, 128)]
     assert len(factors) == 3 and {factor[0] for factor in factors} == {"<f4"}
     from emmy.serving.gen_runner import _bind_plan_constants
