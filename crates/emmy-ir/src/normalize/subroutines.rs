@@ -194,10 +194,13 @@ fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     let placeholders: Names = (0..unnamed.buffers.len())
         .map(|position| Name::from(format!("_b{position}").as_str()))
         .collect();
-    let text = definition_text(&unnamed.with_buffers(placeholders))?.join("\n");
-    // A size hint guides tuning and is no part of a kernel's identity, so it is no part of a seam's name: one
-    // kernel offers the same seams whatever size its program was hinted at. The table still tells two hints apart.
-    let key = digest(&without_hints(&text));
+    let spelled = unnamed.with_buffers(placeholders);
+    let text = definition_text(&spelled)?.join("\n");
+    // A size hint guides tuning, and the type a load says is its buffer's fact: neither is part of a kernel's
+    // identity, so neither is part of a seam's name. One kernel offers the same seams whatever size its program was
+    // hinted at, and whether or not its loads say their types. The table still tells them apart.
+    let named = definition_text(&spelled.without_load_types())?.join("\n");
+    let key = digest(&without_hints(&named));
     let name = Name::from(format!("s_{}", &key[..NAME_DIGITS]).as_str());
     let content = Arc::from(digest(&text).as_str());
     Subroutine::canonical(name, axes, body, store.values[0], seed, content).map(interned)

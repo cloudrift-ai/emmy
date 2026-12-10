@@ -665,6 +665,32 @@ mod tests {
         assert_eq!(key(&make(32)), key(&make(64)));
     }
 
+    /// A load's type is its buffer's fact, which the buffer's role holds: a kernel whose loads say their types is
+    /// the kernel whose loads do not, in its own body and in a subroutine it calls, and the subroutine keeps its
+    /// name.
+    #[test]
+    fn the_type_a_load_says_changes_neither_the_identity_nor_a_subroutines_name() {
+        let make = |dtype: &str| {
+            format!(
+                "
+        sub row(r in 0..4) -> s:
+          for k in 0..8:
+            {dtype}x = load X[r, k]
+            s <- add(s, x) over k
+        for element in 0..4:
+          {dtype}w = load W[element]
+          total = call row[X](element)
+          y = w * total
+          O[element] = y
+                "
+            )
+        };
+        let (typed, untyped) = (normal(&make("f16 ")), normal(&make("")));
+        assert_eq!(key(&typed), key(&untyped));
+        assert_eq!(typed.replace("f16 ", ""), untyped);
+        assert!(typed.contains("f16 in0 = load") && untyped.starts_with("sub s_"));
+    }
+
     /// Every axis reference follows its binder through conditions and reduction metadata.
     #[test]
     fn renamed_condition_and_reduction_axes_share_an_identity() {

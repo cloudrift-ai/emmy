@@ -41,8 +41,8 @@ def typed(body: Body, types: dict, done: dict[Subroutine, Subroutine] | None = N
                 raise ValueError(f"the load of {stmt.input!r} says {stmt.dtype}, and its buffer is {types[stmt.input]}")
             return stmt if stmt.dtype is not None else stmt.replace(dtype=types[stmt.input])
         if isinstance(stmt, Call):
-            target, recur = over(stmt.target), None if stmt.recur is None else over(stmt.recur)
-            return stmt if target is stmt.target and recur is stmt.recur else Call(stmt.name, target, stmt.args, recur)
+            target = over(stmt.target)
+            return stmt if target is stmt.target else Call(stmt.name, target, stmt.args)
         return stmt
 
     return body.map(visit)
