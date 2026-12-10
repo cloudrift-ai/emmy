@@ -912,6 +912,16 @@ pub fn prepare_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody
     )
 }
 
+/// Every call of a subroutine expanded, a recurrence's left a call.
+#[pyfunction]
+pub fn expand_calls<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let expanded = emmy_ir::normalize::expand_calls(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&expanded) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &expanded),
+    }
+}
+
 #[pyfunction]
 pub fn simplify_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
     PyBody::wrap(
@@ -1112,6 +1122,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_types, m)?)?;
     m.add_function(wrap_pyfunction!(check_input, m)?)?;
     m.add_function(wrap_pyfunction!(prepare_body, m)?)?;
+    m.add_function(wrap_pyfunction!(expand_calls, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(one_operation_per_definition, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

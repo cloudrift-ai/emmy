@@ -1062,7 +1062,7 @@ mod tests {
         first_input = load X[first_axis]
         first_sum <- add(first_sum, first_input) over first_axis
       first_result = abs(first_sum)
-      for second_axis in 0..4:
+      for second_axis in 0..8:
         second_input = load Y[second_axis]
         second_sum <- add(second_sum, second_input) over second_axis
       second_result = exp(second_sum)

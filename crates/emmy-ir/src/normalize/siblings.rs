@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::with_bodies;
 use crate::axis::{Axis, Dim};
-use crate::body::{Body, free_names};
+use crate::body::{Body, Subroutine, free_names};
 use crate::expr::{Expression, SimplifyCtx, affine_form};
 use crate::numbering::{Key, Tag};
 use crate::order::ordering_constraints;
@@ -58,29 +58,131 @@ pub(crate) fn reduce_axis_source_positions(body: &Body, axis: &Name) -> Result<B
     Ok(out)
 }
 
-/// Rename reduce-axis vars across sibling reduce loops whose Load positions overlap, so they share one axis name.
-pub fn unify_siblings(body: &Body) -> Result<Body> {
-    let mut stmts: Vec<Arc<Statement>> = body.stmts().to_vec();
-    // Two loops share an axis when they walk it alike: one extent, one range and one step.
-    type Walk = (
+/// How deep in reductions each name in scope stands: an accumulation one deeper than the deepest value it reads, a
+/// call as deep as the result of what it calls, any other value as deep as the deepest it reads. `calls` keeps the
+/// depth of each subroutine met, by object.
+#[derive(Default)]
+struct Depths {
+    names: HashMap<Name, usize>,
+    calls: HashMap<usize, usize>,
+}
+
+impl Depths {
+    /// The names `stmt` defines, at any depth of it, each with its depth.
+    fn read(&mut self, stmt: &Statement) {
+        for body in stmt.nested() {
+            for child in body.stmts() {
+                self.read(child);
+            }
+        }
+        let defines = stmt.defines();
+        let deepest = stmt
+            .deps()
+            .iter()
+            .filter(|name| !defines.contains(name))
+            .filter_map(|name| self.names.get(name))
+            .max()
+            .copied()
+            .unwrap_or(0);
+        let own = match stmt {
+            Statement::Accum(_) => 1,
+            Statement::Call(call) => self.called(&call.target.0),
+            _ => 0,
+        };
+        for name in defines {
+            self.names.insert(name, deepest + own);
+        }
+    }
+
+    fn called(&mut self, target: &Arc<Subroutine>) -> usize {
+        let key = Arc::as_ptr(target) as usize;
+        if let Some(depth) = self.calls.get(&key) {
+            return *depth;
+        }
+        let mut inner = Depths {
+            names: HashMap::new(),
+            calls: std::mem::take(&mut self.calls),
+        };
+        for stmt in target.body.stmts() {
+            inner.read(stmt);
+        }
+        let depth = inner.names.get(&target.result).copied().unwrap_or(0);
+        self.calls = inner.calls;
+        self.calls.insert(key, depth);
+        depth
+    }
+}
+
+/// One sibling reduce loop as the unification reads it.
+struct Reduce {
+    index: usize,
+    axis: Name,
+    /// How it walks its axis: the extent, the range and the step.
+    walk: (
         Expression,
         Option<(Expression, Expression)>,
         Option<Expression>,
-    );
-    let mut entries: Vec<(usize, Name, Walk, BTreeSet<Key>)> = Vec::new();
-    for (i, s) in stmts.iter().enumerate() {
+    ),
+    positions: BTreeSet<Key>,
+    /// The reduction depths of its accumulations.
+    depths: BTreeSet<usize>,
+}
+
+/// `here` on every scope of `body`, parents before children, each under the depths of the names around it.
+fn each_scope(
+    body: &Body,
+    depths: &mut Depths,
+    here: &dyn Fn(&Body, &mut Depths) -> Result<Body>,
+) -> Result<Body> {
+    here(body, depths)?.try_map_each(&mut |stmt| {
+        let nested = stmt.nested();
+        if nested.is_empty() {
+            return Ok(stmt.clone());
+        }
+        let bodies: Result<Vec<Body>> = nested
+            .iter()
+            .map(|child| each_scope(child, depths, here))
+            .collect();
+        Ok(with_bodies(stmt, bodies?))
+    })
+}
+
+/// Rename reduce-axis vars across the sibling reduce loops that are one loop, at every scope of `body`, so they share
+/// one axis name.
+pub fn unify_siblings(body: &Body) -> Result<Body> {
+    each_scope(body, &mut Depths::default(), &unify_siblings_here)
+}
+
+/// The sibling reduce loops of `body` that are one loop under one axis name. Two are one loop when they walk alike,
+/// one extent, one range and one step, and either their load positions overlap or they stand at one reduction depth:
+/// reductions at one depth read nothing of each other. `depths` holds the names around `body`, and takes its own.
+fn unify_siblings_here(body: &Body, depths: &mut Depths) -> Result<Body> {
+    let mut stmts: Vec<Arc<Statement>> = body.stmts().to_vec();
+    let mut entries: Vec<Reduce> = Vec::new();
+    for (index, s) in stmts.iter().enumerate() {
+        depths.read(s);
         if let Statement::Loop(l) = &**s
             && l.is_reduce()
         {
-            let positions = reduce_axis_source_positions(&l.body, &l.axis.name)?;
-            if !positions.is_empty() {
-                let walk = (
+            entries.push(Reduce {
+                index,
+                axis: l.axis.name,
+                walk: (
                     l.axis.extent.expression.clone(),
                     l.range.clone(),
                     l.step.clone(),
-                );
-                entries.push((i, l.axis.name, walk, positions));
-            }
+                ),
+                positions: reduce_axis_source_positions(&l.body, &l.axis.name)?,
+                depths: l
+                    .body
+                    .stmts()
+                    .iter()
+                    .filter_map(|stmt| match &**stmt {
+                        Statement::Accum(accum) => depths.names.get(&accum.name).copied(),
+                        _ => None,
+                    })
+                    .collect(),
+            });
         }
     }
     if entries.len() < 2 {
@@ -96,10 +198,12 @@ pub fn unify_siblings(body: &Body) -> Result<Body> {
     }
     for a in 0..entries.len() {
         for b in a + 1..entries.len() {
-            if entries[a].2 != entries[b].2 {
+            if entries[a].walk != entries[b].walk {
                 continue;
             }
-            if !entries[a].3.is_disjoint(&entries[b].3) {
+            if !entries[a].positions.is_disjoint(&entries[b].positions)
+                || !entries[a].depths.is_disjoint(&entries[b].depths)
+            {
                 let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
                 if ra != rb {
                     parent[ra.max(rb)] = ra.min(rb);
@@ -109,9 +213,11 @@ pub fn unify_siblings(body: &Body) -> Result<Body> {
     }
     for k in 0..entries.len() {
         let root = find(&mut parent, k);
-        let canonical = entries[root].1;
-        let (index, axis_name, (extent, _, _), _) = &entries[k];
-        if canonical == *axis_name {
+        let canonical = entries[root].axis;
+        let Reduce {
+            index, axis, walk, ..
+        } = &entries[k];
+        if canonical == *axis {
             continue;
         }
         let Statement::Loop(l) = &*stmts[*index] else {
@@ -121,7 +227,7 @@ pub fn unify_siblings(body: &Body) -> Result<Body> {
         let new_axis = Arc::new(Axis {
             name: canonical,
             extent: Dim {
-                expression: extent.clone(),
+                expression: walk.0.clone(),
                 hint: l.axis.extent.hint,
             },
             window: l.axis.window.clone(),
@@ -287,14 +393,10 @@ pub(crate) fn merge_sibling_reduce_loops_here(body: &Body) -> Body {
 
 /// Merge sibling reduce loops with one axis into one loop whose body is the concatenation; parents before children.
 pub fn merge_sibling_reduce_loops(body: &Body) -> Result<Body> {
-    let merged = merge_sibling_reduce_loops_here(&unify_siblings(body)?);
-    merged.try_map_each(&mut |s| {
-        let nested = s.nested();
-        if nested.is_empty() {
-            return Ok(s.clone());
-        }
-        let bodies: Result<Vec<Body>> = nested.iter().map(merge_sibling_reduce_loops).collect();
-        Ok(with_bodies(s, bodies?))
+    each_scope(body, &mut Depths::default(), &|scope, depths| {
+        Ok(merge_sibling_reduce_loops_here(&unify_siblings_here(
+            scope, depths,
+        )?))
     })
 }
 
@@ -363,7 +465,8 @@ mod tests {
     }
 
     #[test]
-    fn unify_skips_disjoint_load_positions() {
+    fn unify_groups_loops_at_one_reduction_depth() {
+        // Two reductions that read nothing of each other and walk one range share the axis, whatever they load.
         let out = unified(
             "
       for a2 in 0..16:
@@ -374,8 +477,30 @@ mod tests {
         acc1 <- add(acc1, q)
             ",
         );
+        assert_eq!(loop_axes(&out), ["a2", "a2"]);
+    }
+
+    #[test]
+    fn unify_keeps_apart_a_deeper_reduction_with_no_shared_load_position() {
+        // The second reduction reads the first one's sum: another depth, and no load position in common.
+        let out = unified(
+            "
+      for a2 in 0..16:
+        p = load A[a2]
+        acc0 <- add(acc0, p)
+      s = rsqrt(acc0)
+      for a3 in 0..16:
+        q = load B[a3]
+        m = multiply(q, s)
+        acc1 <- add(acc1, m)
+            ",
+        );
         assert_eq!(loop_axes(&out), ["a2", "a3"]);
     }
+
+    /// A reduction over another extent: a loop that reads its sum `deep` stands one reduction deeper than one that
+    /// does not, so only their load positions can make the two one loop.
+    const DEEP: &str = "for z in 0..4:\n  w = load Z[z]\n  deep <- add(deep, w)";
 
     #[test]
     fn unify_transitively_groups_three_loops() {
@@ -690,22 +815,20 @@ mod tests {
     #[test]
     fn unify_keeps_apart_blocks_at_different_offsets() {
         // `o * B + i` and `o * B + 32 + j` walk different halves of one dimension; the anchor is on the key.
-        let at = |name: &str, extra: usize| {
-            let shifted = if extra == 0 {
-                "o * 64".to_string()
-            } else {
-                format!("o * 64 + {extra}")
-            };
-            looped(
-                &format!("for {name} in 0..32:"),
-                &[
-                    format!("v_{name} = load x[{shifted} + {name}]"),
-                    format!("acc_{name} <- add(acc_{name}, v_{name})"),
-                ],
-            )
-        };
-        let out = unified(&lines(&[at("i", 0), at("j", 32)]));
-        assert_eq!(loop_axes(&out), ["i", "j"]);
+        let first = looped(
+            "for i in 0..32:",
+            &["v_i = load x[o * 64 + i]", "acc_i <- add(acc_i, v_i)"],
+        );
+        let second = looped(
+            "for j in 0..32:",
+            &[
+                "v_j = load x[o * 64 + 32 + j]",
+                "m_j = multiply(v_j, deep)",
+                "acc_j <- add(acc_j, m_j)",
+            ],
+        );
+        let out = unified(&lines(&[DEEP, &first, &second]));
+        assert_eq!(loop_axes(&out), ["z", "i", "j"]);
     }
 
     /// A reduce loop `acc += W[k] * bits[index(k)]` reading one byte-packed stream `bits` through `index` of its
@@ -742,11 +865,14 @@ mod tests {
     #[test]
     fn unify_keeps_apart_different_composite_expressions() {
         // The composite key is the whole expression: `bits[k / 16]` and `bits[k % 16]` walk different things.
+        let deeper = packed_stream_reduce("j", &|k| format!("{k} % 16"), "Wu")
+            .replace("multiply(w_j, v_j)", "multiply(w_j, v_j) * deep");
         let out = unified(&lines(&[
-            packed_stream_reduce("i", &|k| format!("{k} / 16"), "Wg"),
-            packed_stream_reduce("j", &|k| format!("{k} % 16"), "Wu"),
+            DEEP,
+            &packed_stream_reduce("i", &|k| format!("{k} / 16"), "Wg"),
+            &deeper,
         ]));
-        assert_eq!(loop_axes(&out), ["i", "j"]);
+        assert_eq!(loop_axes(&out), ["z", "i", "j"]);
     }
 
     #[test]
