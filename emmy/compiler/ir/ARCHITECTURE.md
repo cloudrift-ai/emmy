@@ -884,7 +884,22 @@ clustering starts from that CSE form. Subroutine boundaries never limit fusion.
   after it reads binds that branch's value (where the test's polyhedron pins the row to `s + 2`, a read of row
   `s + 2` is a read of row `i`); two branches side by side that bind one value, the second under no test, are one.
   A scatter of a row into a matrix is lowered as a test on the row inside a test on the columns, each with its own
-  copy of what stays: it becomes one select, the new cells under both tests, else the cell as it was.
+  copy of what stays: it becomes one select, the new cells under both tests, else the cell as it was. A select is
+  read in order, so a branch takes the points its test holds for that no branch before it took. A branch no point
+  reaches is dropped, and the last branch left is under no test where no point is left past it. What is left is
+  tracked exactly, as the values each coordinate still holds, through every test that bounds that coordinate alone;
+  any other test takes no value away.
+- `merge_select_branches` — the branches of a select that are one body at a stride are that body at the coordinate.
+  A Python loop over chunks traces unrolled: one copy of the chunk's work per chunk, each a branch of a select that
+  tests the chunk. The branches stand side by side and take successive ranges of one width of one coordinate, each
+  from a multiple of the width: successive values (`1 == c`, `2 == c`), or the chunks of a concatenation (`t < 8`,
+  `t < 16`), in whatever order they are written. Each is cut out as a body of its own, with the coordinate at the
+  values the branch takes, and `numbering::prove` decides which of them are one body with every integer moving by one
+  amount from each to the next. Those become one branch: the first one's body with its integers at the coordinate
+  (the quotient of the coordinate by the width, where the ranges are wider than one value), written once however
+  many chunks there are. A branch that is another body, reads another buffer or calls another subroutine stays a
+  branch, and so does the first chunk of a loop that carries a state: it reads the zero the state starts from,
+  folded in.
 - the seed reading — a read of a recurrence at a cell no earlier step defined is a call of its seed. It runs on the
   recurrence's storing kernel when the recurrence's subroutine is made canonical. A step that keeps the state as it
   stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines one row a step;
@@ -1012,8 +1027,10 @@ other offsets, bounds and extents. The roll finds the candidates for the copies 
 by it and nothing stores it. `numbering::prove` reads the same mode for the copies of an unrolled step: their scope
 trees are one tree once those integers are left out, every integer moves by one amount per step, and the first copy
 with its integers moved to step `j` has copy `j`'s tree with every integer keyed by its value. `Proved::at` is the
-step at a step number or under the axis of the loop that walks, where a reduction that grows with the step walks a
-range of it.
+step at a step number, or at the step a coordinate expression reads: the axis of the loop that walks, or the
+quotient of a coordinate less the step the walk starts from. There a reduction that grows with the step walks a
+range of it. A digit of a coordinate (`i % 8`, `i / 8`) is a term the integer added to it is taken apart from, as a
+choice between coordinates is, so a copy that reads at `i % 8` and one at `i % 8 + 8` are one tree.
 
 ### Structural identity — `emmy-ir`'s `identity.rs`
 
