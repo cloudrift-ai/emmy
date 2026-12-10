@@ -1,21 +1,25 @@
 """Static scalar binding becomes explicit before fusion, identity and CUDA rendering."""
 
+import shutil
+
 import numpy as np
 import pytest
 
 from emmy.compiler.backend.numpy import NumpyBackend
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
-from emmy.compiler.dtype import BF16, BOOL, F16, F32, F64, I32, I64, U8, U64
+from emmy.compiler.dtype import BF16, BOOL, F16, F32, F64, I32, I64, U8, U64, decode_bf16, encode_bf16
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import Let, Load, parse_body
+from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.frontend.decomposition._broadcast import broadcast_to
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, statements
+from tests.compiler.helpers import compile_with_kernels, requires_cuda, statements
 
 _RULE = "095_bind_constants"
 
@@ -43,20 +47,80 @@ def _bind(graph):
     return Pipeline.build(["loop/lowering"], select=[_RULE]).run(graph)
 
 
-@pytest.mark.parametrize("value", [0.1, 1e-6, 1024.0, 1.00000006, 0.0, -0.0, 1e-46, -1e-46])
-def test_static_f32_binding_preserves_stored_bits(value):
-    graph = _program(value)
-    expected = NumpyBackend().run(graph)[0].outputs["out"]
+# Past a type's range a value is stored as an infinity (``-1e9`` at f16, a mask fill), below it as a signed zero.
+_FLOATS = [0.1, 1e-6, 1024.0, 1.00000006, 0.0, -0.0, 1e-46, -1e-46, 65519.9, 65520.0, -1e9, 1e39, float("inf"), float("-inf"), float("nan")]
+
+
+@pytest.mark.parametrize("dtype", [F32, F16, BF16], ids=str)
+@pytest.mark.parametrize("value", _FLOATS)
+def test_static_float_binding_preserves_stored_bits(dtype, value):
+    graph = _program(value, dtype=dtype)
+    with np.errstate(over="ignore"):
+        expected = NumpyBackend().run(graph)[0].outputs["out"]
     bound = _bind(graph)
     actual = NumpyBackend().run(bound)[0].outputs["out"]
-    np.testing.assert_array_equal(actual.view(np.uint32), expected.view(np.uint32))
+    assert actual.tobytes() == expected.tobytes()
     kernel = bound.nodes["out"].op
     assert not kernel.loads
     literal = next(stmt for stmt in kernel.body.iter() if isinstance(stmt, Let))
-    assert literal.dtype == F32
-    assert np.float32(literal.value.value).view(np.uint32) == np.float32(value).view(np.uint32)
+    assert literal.dtype == dtype
     assert bound.nodes["out"].inputs == []
     assert _bind(bound).to_wire() == bound.to_wire()
+    assert Graph.from_wire(bound.to_wire()).to_wire() == bound.to_wire()
+
+
+def _scaled(dtype, value, op):
+    """``op(x, value)`` as a model served at ``dtype`` traces it: the scalar is a constant of the input's type."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (64,), dtype), node_id="x")
+    graph.add_node(ConstantOp("k", value=value), [], Tensor("k", (1,), dtype), node_id="k")
+    graph.add_node(ElementwiseOp(op), ["x", broadcast_to(graph, "k", (64,)).id], Tensor("out", (64,), dtype), node_id="out")
+    graph.inputs, graph.outputs = ["x"], ["out"]
+    return graph
+
+
+def _host():
+    from emmy.compiler.backend.loop import LoopBackend
+
+    return LoopBackend()
+
+
+def _cpu():
+    pytest.importorskip("llvmlite")
+    if not (shutil.which("cc") or shutil.which("clang")):
+        pytest.skip("the CPU backend links its kernels with a C compiler")
+    from emmy.compiler.backend.cpu import CpuBackend
+
+    return CpuBackend()
+
+
+def _cuda():
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+
+    return CudaBackend()
+
+
+@pytest.mark.parametrize("backend", [_host, _cpu, pytest.param(_cuda, marks=requires_cuda)], ids=["host", "cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [F16, BF16], ids=str)
+@pytest.mark.parametrize("value", [0.1, -1e9, 1e39])
+@pytest.mark.parametrize("op", ["multiply", "add"])
+def test_a_half_precision_scalar_program_matches_the_reference_bit_for_bit(backend, dtype, value, op, monkeypatch):
+    """The scalar is a literal of the kernel on every backend, and the kernel computes what the NumPy reference
+    computes from the buffer the scalar would have filled: an infinity where the type saturates. No input is a
+    zero or an infinity, so no result is a NaN, whose bits no two machines agree on."""
+    monkeypatch.setenv("EMMY_GOLDEN_FILE", "")
+    graph = _scaled(dtype, value, op)
+    x = np.random.default_rng(0).uniform(0.5, 4.0, 64).astype(np.float32) * np.where(np.arange(64) % 2, -1, 1)
+    feed = {"x": encode_bf16(x) if dtype == BF16 else x.astype(dtype.np)}
+    with np.errstate(over="ignore"):
+        expected = NumpyBackend().run(graph.copy(), input_data=feed)[0].outputs["out"]
+    assert not np.isnan(decode_bf16(expected) if dtype == BF16 else expected).any()
+    backend = backend()
+    with pinned_knobs({"FAST_MATH": False}):
+        compiled = backend.compile(graph.copy())
+    assert "k" not in getattr(compiled, "graph", compiled).nodes
+    actual = backend.run(compiled, input_data=feed)[0].outputs["out"]
+    assert np.asarray(actual).tobytes() == np.asarray(expected).tobytes()
 
 
 @pytest.mark.parametrize(
@@ -65,16 +129,11 @@ def test_static_f32_binding_preserves_stored_bits(value):
         (InputOp(), F32, (1,)),
         (ConstantOp("constant", context_value=Var("seq_len")), F32, (1,)),
         (ConstantOp("constant", source_path="weight.scalar"), F32, (1,)),
-        (ConstantOp("constant", value=0.1), F16, (1,)),
-        (ConstantOp("constant", value=0.1), BF16, (1,)),
         (ConstantOp("constant", value=0.1), F64, (1,)),
         (ConstantOp("constant", value=0.5), I32, (1,)),
         (ConstantOp("constant", value=256), U8, (1,)),
         (ConstantOp("constant", value=float(2**63)), U64, (1,)),  # past what a literal holds
         (ConstantOp("constant", value=2), BOOL, (1,)),
-        (ConstantOp("constant", value=float("inf")), F32, (1,)),
-        (ConstantOp("constant", value=float("nan")), F32, (1,)),
-        (ConstantOp("constant", value=1e100), F32, (1,)),
         (ConstantOp("constant", value=0.1), F32, (2,)),
         (ConstantOp("constant", value=0.1), F32, (Dim("seq_len"),)),
     ],

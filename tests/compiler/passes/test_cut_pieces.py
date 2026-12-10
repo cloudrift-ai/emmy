@@ -677,7 +677,6 @@ def test_staged_child_cut_preserves_both_requant_outputs() -> None:
     inputs = {
         name: np.full(tuple(dim.as_static() for dim in tensor.shape), 1, dtype=tensor.dtype.np) for name, tensor in root.op.inputs.items()
     }
-    inputs["mul_static_fp4_shift"][:] = 0
     backend = CudaBackend()
     single = backend.run(_lower(graph.copy(), {**parent, **first}, Context.probe()), input_data=inputs)[0].outputs
     staged = backend.run(_lower(graph.copy(), {**parent, **first, **second}, Context.probe()), input_data=inputs)[0].outputs

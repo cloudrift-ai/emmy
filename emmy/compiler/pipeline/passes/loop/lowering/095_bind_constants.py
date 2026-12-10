@@ -4,10 +4,11 @@ A kernel that loads a value knows nothing about it: a comparison of two loaded v
 index that is loaded is data. Two kinds of constant are fixed at compile time and exact to state, so a load of one
 becomes a ``Let`` here, after every op is a kernel and before any two are fused:
 
-- **A static scalar** is its literal. An FP32 one is the value after storage rounding, not the Python float the
-  trace captured. An integer or a boolean one is the value its storage holds, where the trace's value is that
-  integer and fits the type. Other float types and nonfinite values retain their buffer representation until
-  their exact typed literal contract is covered.
+- **A static scalar** is its literal. An FP32, FP16 or BF16 one is the value after storage rounding, not the Python
+  float the trace captured: an infinity where the value is past the type's range, as a ``-1e9`` mask fill is at
+  FP16, and the type's quiet NaN for a NaN. The ``Let`` carries the storage type, so a half-precision value stays
+  a half-precision operand of its readers. An integer or a boolean one is the value its storage holds, where the
+  trace's value is that integer and fits the type. FP64 and the 8-bit float types retain their buffer.
 - **A generated constant whose values are a function of their position** is that function of the index the load
   reads it at, whatever that index is: one value; an integer sequence along one axis, ``start + step * i``; equal
   blocks of one, ``start + step * (i / block)``; a mask that holds along one axis up to, or from, a boundary that
@@ -31,7 +32,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from emmy.compiler.dtype import BOOL, F32, INTEGER_NAMES
+from emmy.compiler.dtype import BF16, BOOL, F16, F32, INTEGER_NAMES, decode_bf16, encode_bf16
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import ConstantOp
 from emmy.compiler.ir.expression import PLACEHOLDER_PREFIX, BinaryExpression, Expression, Literal, placeholder
@@ -50,10 +51,10 @@ def _literal(constant: ConstantOp, tensor: Tensor) -> Expression | None:
         return None
     if constant.load_ops or constant.source_path or constant.source_parts or constant.source_graph is not None:
         return None
-    if tensor.dtype == F32:
+    if tensor.dtype in (F32, F16, BF16):
         with np.errstate(over="ignore", invalid="ignore"):
-            value = float(np.float32(float(constant.value)))
-        return Literal(value) if np.isfinite(value) else None
+            stored = decode_bf16(encode_bf16(constant.value)) if tensor.dtype == BF16 else np.asarray(constant.value, tensor.dtype.np)
+        return Literal(stored.item())
     if tensor.dtype == BOOL:
         return Literal(bool(constant.value), "bool") if constant.value in (0, 1) else None
     if tensor.dtype.name in INTEGER_NAMES and float(constant.value).is_integer():

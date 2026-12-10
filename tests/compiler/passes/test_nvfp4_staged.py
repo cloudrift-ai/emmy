@@ -30,7 +30,7 @@ from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.schedule import Stage, Tile, Work
 from emmy.compiler.ir.schedule.packing import packed_readings
 from emmy.compiler.ir.schedule.staging import resolve_warp_stage
-from emmy.compiler.ir.stmt import Load, parse_body
+from emmy.compiler.ir.stmt import Let, Load, parse_body
 from tests.compiler.helpers import compile_with_kernels, literal_classic_context, requires_cuda, requires_sm, statements
 from tests.compiler.terms import contraction, projection
 
@@ -1083,8 +1083,8 @@ def test_packed_cut_pieces_stage_the_packed_weight_bytes(tmp_path, stage):
         slabs = _slabs(kernel)
         assert slabs["_b_smem"][0] == "f4e2m1x2"
         assert _packed_drains(kernel)
-        reads_one = any(load.input == "one" for load in statements(kernel, Load))
-        assert slabs["_a_smem"][0] == "f16" and reads_one, "the piece computes x + 1 itself"
+        adds_one = any(let.dtype == F16 and let.value == Literal(1.0) for let in statements(kernel, Let))
+        assert slabs["_a_smem"][0] == "f16" and adds_one, "the piece computes x + 1 itself"
         if stage.endswith("tma"):
             assert any((copy.smem, copy.desc) == ("_b_smem", "_desc_b") for copy in statements(kernel, TmaLoad))
             assert not statements(kernel, CpAsyncCopy)

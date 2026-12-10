@@ -584,10 +584,14 @@ load at an index. `095_bind_constants` replaces a load the body can state exactl
 belongs to the Loop body and its exact identity, and the unused input leaves the kernel ABI. This is an exact
 representation of an immutable compile-time value, not a schedule choice, and it answers to no knob.
 
-- A load from a static scalar (`ConstantOp.value`) becomes its literal. A finite FP32 one is the storage-rounded
-  value, and signed zero remains distinct through normalization, fusion and identity. An integer or a boolean one is
-  the value its storage holds, where the traced value is that integer and fits the type. Other float types and
-  nonfinite values retain their loads: their literal representation is not covered by this rule.
+- A load from a static scalar (`ConstantOp.value`) becomes its literal. An FP32, FP16 or BF16 one is the
+  storage-rounded value: an infinity where the traced value is past the type's range (a `-1e9` mask fill at FP16),
+  the type's quiet NaN for a NaN, and signed zero remains distinct through normalization, fusion and identity. The
+  `Let` carries the storage type. The normal form spells an FP32 literal into the expressions that read it and keeps
+  a half-precision one a typed binding, because a literal alone computes at its reader's type; the PTX compiler
+  loads that binding as the 16 bits of its format, and the CPU backend and the host runner hold it at FP32, which
+  holds every value of both formats. An integer or a boolean one is the value its storage holds, where the traced
+  value is that integer and fits the type. FP64 and the 8-bit float types retain their loads.
 - A load from a generated constant (a source-free bind record) becomes an expression of the index it is read at,
   where the constant's values are one: one value, an integer sequence along one axis (`start + step * i`), equal
   blocks of one (`i / block`), or a mask that compares two coordinates. A loaded `[0, 4, 8, ...]` hides what
