@@ -48,15 +48,22 @@ fn table() -> &'static Table {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// The canonical form of each subroutine met so far, by the object given: a subroutine many others call is formed
+/// once, however many paths reach it.
+type Formed = HashMap<usize, Arc<Subroutine>>;
+
 /// `body` with every call, at any depth, naming the canonical form of its subroutine.
 pub(crate) fn canonical_calls(body: &Body) -> Result<Body> {
-    let mut seen: HashMap<usize, Arc<Subroutine>> = HashMap::new();
+    canonical_calls_in(body, &mut Formed::new())
+}
+
+fn canonical_calls_in(body: &Body, seen: &mut Formed) -> Result<Body> {
     let mut canonical = |given: &Arc<Subroutine>| -> Result<Arc<Subroutine>> {
         let key = Arc::as_ptr(given) as usize;
         if let Some(found) = seen.get(&key) {
             return Ok(found.clone());
         }
-        let found = canonical_subroutine(given)?;
+        let found = canonical_in(given, seen)?;
         seen.insert(key, found.clone());
         Ok(found)
     };
@@ -89,6 +96,10 @@ pub(crate) fn canonical_calls(body: &Body) -> Result<Body> {
 
 /// The canonical form of `sub`: itself when it is one.
 pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+    canonical_in(sub, &mut Formed::new())
+}
+
+fn canonical_in(sub: &Arc<Subroutine>, seen: &mut Formed) -> Result<Arc<Subroutine>> {
     if sub.canonical.is_some() {
         return Ok(sub.clone());
     }
@@ -96,7 +107,7 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     let sub = &Subroutine::new(
         sub.name,
         sub.axes.clone(),
-        canonical_calls(&sub.body)?,
+        canonical_calls_in(&sub.body, seen)?,
         sub.result,
         sub.seed.clone(),
     )?;

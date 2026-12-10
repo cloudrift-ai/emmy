@@ -489,17 +489,19 @@ def _retargeted(body: Body, read: Callable[[Call], Call]) -> Body:
     return body.map(each)
 
 
-def expand_calls(body: Body, only: Collection[Subroutine] | None = None) -> Body:
+def expand_calls(body: Body, only: Collection[Subroutine] | None = None, done: dict | None = None) -> Body:
     """``body`` with every subroutine call expanded, through shared demands and reduction-axis unification.
     The calls are simplified and placed first, so equal calls are one demand. A call of a recurrence stays: a value
     that reads itself has no expansion. The calls its body holds are expanded. With ``only``, the calls of those
-    subroutines alone are expanded, in ``body`` and in every subroutine that stays."""
+    subroutines alone are expanded, in ``body`` and in every subroutine that stays. ``done`` is the subroutines
+    that stay, as the expansion that reached this body already wrote them."""
     if not definitions(body):
         return body
     body, closed = read_through(body, only)
     if only is not None:
         only = frozenset(only) | closed
-    body, only = _inner_expanded(prepare_body(body), only)
+    # A subroutine that stays is written once, however many of the others reach it.
+    body, only = _inner_expanded(prepare_body(body), only, None if closed else done)
     targets = tuple(target for target in definitions(body) if target.seed is None and (only is None or target in only))
     if not targets:
         return body
@@ -773,12 +775,14 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
     return body.map(call).pruned(())
 
 
-def _inner_expanded(body: Body, only: Collection[Subroutine] | None = None) -> tuple[Body, frozenset[Subroutine] | None]:
+def _inner_expanded(
+    body: Body, only: Collection[Subroutine] | None = None, done: dict[Subroutine, Subroutine] | None = None
+) -> tuple[Body, frozenset[Subroutine] | None]:
     """``body`` with each subroutine that stays holding its own calls expanded, one object per subroutine: a
     recurrence and its seed, and with ``only`` every subroutine outside it. Where the body calls one, where a
     subroutine it calls does, and where a call names one as the recurrence its target reads. Returns ``only`` too,
     as the body now holds it: a subroutine of it that calls one that stays is another object."""
-    done: dict[Subroutine, Subroutine] = {}
+    done = {} if done is None else done
 
     def expanded(target: Subroutine, seeds: bool = False) -> Subroutine:
         if target not in done:
@@ -787,7 +791,7 @@ def _inner_expanded(body: Body, only: Collection[Subroutine] | None = None) -> t
             if stays and only is not None and not only.intersection(reached(target.body)):
                 inner = target.body  # it calls nothing that is expanded: it stays as it stands
             else:
-                inner = expand_calls(target.body, only) if stays else target.body.map(visit)
+                inner = expand_calls(target.body, only, done) if stays else target.body.map(visit)
             seed = None if target.seed is None else expanded(target.seed, seeds=True)
             if (inner is target.body or inner == target.body) and seed is target.seed:
                 done[target] = target
@@ -1081,10 +1085,13 @@ class Splicer(BodyBuilder):
         if name not in meta.defs:
             raise NotSupported(f"_ensure_dep: {name!r} is not defined in loop {origin!r}")
 
+        # A parameter of a subroutine is no loop around a statement that does not read it: the statement is emitted
+        # where the coordinates it reads are bound, so two calls that differ in that parameter alone share it.
+        around = meta.scopes[name].enclosing
+        if self.expand is not None and origin != "root":
+            around = tuple(axis for axis in around if axis.name in meta.live_axes[name])
         required_axes = tuple(
-            mapped
-            for axis in meta.scopes[name].enclosing
-            for mapped in _remap_axis_names(axis, sigma, ref_scope, free_vars=self._expression_free_vars)
+            mapped for axis in around for mapped in _remap_axis_names(axis, sigma, ref_scope, free_vars=self._expression_free_vars)
         )
         emit_scope = _scope_for_axes(ref_scope, required_axes)
 
