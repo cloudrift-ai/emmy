@@ -19,7 +19,6 @@ from emmy.compiler.ir.stmt import Load, pretty_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, GatherOp, RangeOp, ScatterOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.frontend.decomposition._broadcast import broadcast_to
-from tests.compiler.helpers import inject_constants
 
 
 def lowered_body(graph: Graph, output: str = "out") -> str:
@@ -44,7 +43,7 @@ def assert_host_matches_reference(graph: Graph, data: dict[str, np.ndarray]) -> 
     reference, host = NumpyBackend(), LoopBackend()
     want = reference.run(reference.compile(graph.copy()), input_data=data)[0].outputs
     compiled = host.compile(graph.copy())
-    got = host.run(compiled, input_data=inject_constants(dict(data), compiled))[0].outputs
+    got = host.run(compiled, input_data=data)[0].outputs
     for name, value in want.items():
         np.testing.assert_array_equal(np.asarray(got[name], dtype=np.float64), np.asarray(value, dtype=np.float64))
 

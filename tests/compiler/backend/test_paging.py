@@ -285,6 +285,19 @@ def test_the_symbolic_decision_kernels_keep_independent_sweeps_apart():
                 stack.append((indent, match.group(1)))
 
 
+@pytest.mark.parametrize("word", ["i64", "i32", "i16", "u8"])
+def test_the_paging_plans_hold_no_constant(word):
+    """The paging programs compute with integers alone, and the compiler states an integer scalar in the kernel body.
+    Their plans therefore hold no constant buffer, so a step that splices them (the native vision tower's) has none
+    of theirs to bind."""
+    from emmy.compiler.backend.paging import _paging_plan
+    from emmy.compiler.dtype import get
+
+    for plan in _paging_plan(get(word)):
+        assert not plan.constants
+        assert not [buffer.name for buffer in plan.buffers if buffer.role == "constant"]
+
+
 @requires_cuda
 def test_buffers_of_one_page_list_take_one_paging_run_and_move_in_step():
     """Two stacks of eight rows, three slots each, read at one selector by one launch: they share one page list, so

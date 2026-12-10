@@ -1071,7 +1071,7 @@ def _spell_one(graph: Graph, nid: str, *, fmt: str, scale_key: str, scale_shape:
 
 def _f4_pair_table(graph: Graph, *, name: str, out_name: str, dtype) -> str:
     """Add the 256x2 e2m1 pair-value table to ``graph`` as a source-free COMPUTED constant
-    (the trellis-codebook mechanism — ``ConstantOp.value`` carries scalars only) and return its
+    (a bind record with no checkpoint leaf — ``ConstantOp.value`` carries scalars only) and return its
     node id: row ``b`` holds byte ``b``'s low and high e2m1 values, concatenated along a trailing
     axis of 2. Shared by the weight speller and the static activation speller, so both decode
     chains read one table shape."""

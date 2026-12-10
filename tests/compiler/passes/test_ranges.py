@@ -18,7 +18,7 @@ from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.pipeline import Pipeline
-from tests.compiler.helpers import inject_constants, recurrent, requires_cuda
+from tests.compiler.helpers import recurrent, requires_cuda
 
 #: ``O[i, j] = sum(X[i, k] * Y[k, j] for k <= i)``: the sum walks the keys at or before the row.
 TO_THE_ROW = """
@@ -239,10 +239,10 @@ def test_the_lowered_kernel_computes_what_the_body_means(text: str, inputs: dict
     data = _data(inputs)
     reference = NumpyBackend()
     compiled = reference.compile(_graph(text, inputs, shape))
-    want = reference.run(compiled, input_data=inject_constants(dict(data), compiled))[0].outputs["O"]
+    want = reference.run(compiled, input_data=data)[0].outputs["O"]
     cpu = CpuBackend(threads=2)
     program = cpu.compile(_graph(text, inputs, shape))
-    got = cpu.run(program, input_data=inject_constants(dict(data), program.graph))[0].outputs["O"]
+    got = cpu.run(program, input_data=data)[0].outputs["O"]
     np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4)
     if text is TO_THE_ROW:
         np.testing.assert_allclose(want, np.tril(data["X"]) @ data["Y"], rtol=1e-4, atol=1e-4)

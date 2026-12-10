@@ -23,7 +23,6 @@ from emmy.compiler.ir.tensor.ir import CastOp, ElementwiseOp, GatherOp, RangeOp
 from emmy.compiler.loader.binder import bind_constants
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.frontend.decomposition._broadcast import broadcast_to
-from tests.compiler.helpers import inject_constants
 
 
 def _sequence(record: Graph, length: int, dtype: str = "i64", name: str = "i") -> str:
@@ -100,8 +99,7 @@ def _assert_host_matches_reference(graph: Graph) -> None:
     reference, host = NumpyBackend(), LoopBackend()
     want = reference.run(reference.compile(graph.copy()), input_data={**data, **bind_constants(graph, {})})[0].outputs["out"]
     compiled = host.compile(graph.copy())
-    bound = inject_constants({**data, **bind_constants(compiled, {})}, compiled)
-    got = host.run(compiled, input_data=bound)[0].outputs["out"]
+    got = host.run(compiled, input_data={**data, **bind_constants(compiled, {})})[0].outputs["out"]
     np.testing.assert_array_equal(np.asarray(got, dtype=np.float64), np.asarray(want, dtype=np.float64))
 
 

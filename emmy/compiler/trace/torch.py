@@ -1118,14 +1118,7 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
         )
         return
 
-    input_ids = _resolve_inputs(fx_node, node_map, g)
-
-    if op_name is None:
-        if input_ids:
-            node_map[name] = input_ids[0]
-        return
-
-    # --- Tensor constructors ---
+    # A range is its start, stop and step, read off the call: none of them is an input.
     if op_name == "arange":
         args = fx_node.args
         if len(args) == 1:
@@ -1160,6 +1153,14 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
         )
         return
 
+    input_ids = _resolve_inputs(fx_node, node_map, g)
+
+    if op_name is None:
+        if input_ids:
+            node_map[name] = input_ids[0]
+        return
+
+    # --- Tensor constructors ---
     # ``Tensor.new_zeros(shape)`` / ``new_full(shape, fill)`` use their receiver only as a
     # dtype/device template; receiver values do not participate in the result. Represent the
     # constructed tensor as a scalar plus an explicit broadcast so its FX metadata shape is

@@ -37,20 +37,6 @@ def _erf(x):  # numpy lacks an erf ufunc; scipy ships one and is a torch dep.
     return erf(x)
 
 
-def _arange(x):
-    """Elementwise ``arange`` — each element's value is its own (row-major) index.
-
-    Persisted programs spell a folded ``aten.arange`` as this elementwise op over the stop
-    value broadcast to the output extent (the current tracer emits ``RangeOp`` instead, so
-    the spelling only arrives from stored wire payloads). ``np.arange`` itself is NOT
-    elementwise — a multi-element operand hits its scalar coercion (``bool``/``float``) and
-    raises — so the interpreter needs the vectorized equivalent: an index ramp in the
-    operand's shape and dtype.
-    """
-    x = np.asarray(x)
-    return np.arange(x.size, dtype=x.dtype).reshape(x.shape)
-
-
 _NAME_TO_FN: dict[str, object] = {
     # The approximate forms a kernel pass picks under the precision knobs (``lowering/kernel/130``): on a host each is
     # the exact operation; only a device spells the approximate instruction.
@@ -65,7 +51,6 @@ _NAME_TO_FN: dict[str, object] = {
     "pow_fast": np.power,
     "sigmoid_fast": lambda x: 1.0 / (1.0 + np.exp(-x)),
     "divide_rn_f32": np.divide,  # f32 reference division; CUDA keeps round-to-nearest under fast math
-    "arange": _arange,
     "rsqrt": lambda x: 1.0 / np.sqrt(x),
     "relu": lambda x: np.maximum(0.0, x),
     "sigmoid": lambda x: 1.0 / (1.0 + np.exp(-x)),

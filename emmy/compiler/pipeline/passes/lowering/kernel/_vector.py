@@ -107,18 +107,14 @@ def vectorize_loads(top: KernelOp, body: Body, aligned: dict[str, int] | None = 
             descended.append(s)
 
     descended = [s.map_expressions(lambda e: _fold_run_offset(e, aligned)) if isinstance(s, Load) else s for s in descended]
-    # No literal-constant loads (those render as embedded scalar floats), none without the stamped dtype that picks the
-    # vector type (``030_stamp_types``), and no scalar-constant input: it is inlined at CUDA lowering, so the kernel
-    # takes no such buffer to reinterpret.
+    # No literal-constant loads (those render as embedded scalar floats), and none without the stamped dtype that
+    # picks the vector type (``030_stamp_types``).
     atoms: dict[Expression, Var] = {}
     runs: dict[tuple, dict[int, Address]] = {}
     for position, stmt in enumerate(descended):
         if not isinstance(stmt, Load) or not stmt.is_scalar or stmt.carried or stmt.input is None or stmt.dtype is None:
             continue
-        tensor = top.inputs.get(stmt.input)
-        if tensor is not None and tensor.constant and tensor.value is not None:
-            continue
-        if (address := flat_address(stmt.index, tensor, atoms)) is not None:
+        if (address := flat_address(stmt.index, top.inputs.get(stmt.input), atoms)) is not None:
             runs.setdefault((stmt.input, stmt.dtype), {})[position] = address
     scope = Siblings(descended) if any(len(addresses) > 1 for addresses in runs.values()) else None
     changed = False

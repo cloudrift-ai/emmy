@@ -73,8 +73,8 @@ def _materialize_timestep_frequencies(block) -> None:
     """Replace Diffusers' per-forward ``arange`` with an equivalent buffer.
 
     Diffusers constructs the sinusoidal frequency vector on every
-    ``Timesteps.forward`` call. The vector is static model metadata, while
-    Emmy's frontend intentionally has no tensor-creation ``arange`` op.
+    ``Timesteps.forward`` call. The vector is static model metadata, and the
+    tracer reads an ``arange`` of integers only (``RangeOp``), not this FP32 one.
     Materializing it as a registered float32 buffer preserves the exact
     timestep embedding while leaving the runtime timestep tensor, sin/cos,
     class embedding, and AdaLayerNorm-Zero projections in the traced graph.
