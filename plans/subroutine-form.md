@@ -7,7 +7,7 @@ and the last PR records every hardware golden again.
 | PR | What | State |
 | --- | --- | --- |
 | ahead | Constants as expressions (#1543), typed loads (#1545), three follow-ups (#1546, #1547, #1548) | merged |
-| 1 | Undo an unrolled loop: the branches of a select that are one body become that body | in progress |
+| 1 | Undo an unrolled loop: the branches of a select that are one body become that body | #1550, not merged |
 | 2 | The crate writes a call out, and Python's way goes | not started |
 | 3 | No flattening, end to end: a kernel keeps its subroutines through the lift, and identity reads them | not started |
 | 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | not started |
@@ -148,8 +148,8 @@ What is left between PRs is unfinished, not provisional:
   files, with the commands that exist. A row whose kernel was re-keyed keeps its schedule and loses its time, and a
   decision on a seam that is gone is dropped. Nothing is recorded before PR 7. `tests/stale_goldens.py` holds only
   the tests that cannot pass until then, such as the reproduction gate's proxy.
-- **The tune DB's version** moves in every PR that re-keys a kernel. On main it is 22, and the DB's test pins the
-  identities it was cut at.
+- **The tune DB's version** moves in every PR that re-keys a kernel. On main it is 22, PR 1 moves it to 23, and the
+  DB's test pins the identities it was cut at.
 - **What each PR is held to.** Not to kernels standing still, but to this:
   - Every case and every program of the suite matches eager. The realization corpus builds, and is correct on a card
     at finalization.

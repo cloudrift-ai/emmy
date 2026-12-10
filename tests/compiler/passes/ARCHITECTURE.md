@@ -46,6 +46,7 @@ tests/compiler/passes/
 ├── test_batched_matvec_unit_row.py # per-batch matvec MMA and numerical parity
 ├── test_masked_tile.py             # masked-tile pass (dynamic-shape boundary guard)
 ├── test_chunk_early_stop.py        # the chunk tier's stream bounds, read off the coordinate masks where the loop opens
+├── test_chunk_loop.py              # an unrolled loop over chunks fuses into one copy of its work, and matches eager
 ├── test_grouped_decode_attention.py # native decode attention: one cache read per key-value group, split over partials
 ├── test_stage_inputs_classify.py   # Stage-input classifier
 ├── test_lowering_accuracy.py       # 040 / 060 / 070 + TMA end-to-end CUDA accuracy
@@ -100,6 +101,9 @@ and output equivalence clusters directly, while the pass tests exercise the resu
 lowering.
 `test_roll_recurrence.py` keeps a chain that re-derives no state when fused (`x * x * x`, `tanh(tanh(x))`) in that
 fused region, while chains that read their state at another cell, or whose states are read outside the chain, roll.
+`test_chunk_loop.py` holds a Python loop over chunks to one copy of its work: the fused kernel of a loop with no
+state has the same statements at 4 and at 8 chunks, the chunked gated delta rule's output is one body beside the first
+chunk's, and both match eager on the host runner.
 
 | Rule file                                    | Op                                     | Tested via                                                                         |
 |----------------------------------------------|----------------------------------------|------------------------------------------------------------------------------------|
