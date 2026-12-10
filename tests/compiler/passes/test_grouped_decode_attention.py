@@ -56,7 +56,7 @@ def _pins(cache, rows, split: int = 0) -> dict[str, str]:
 def _attention(rows, cache=torch.bfloat16, grouped=True):
     """Native's attention twin at ``rows`` over a symbolic window, traced as the export traces it."""
     module = attend_module(HEADS, KV, D, rows, grouped=grouped)
-    window = torch.export.Dim(WINDOW, min=rows * GROUP if grouped and rows > 1 else rows, max=CONTEXT)
+    window = torch.export.Dim(WINDOW, max=CONTEXT)
     shapes = {n: {0: window} if n in ("keys", "values") else {} for n in inspect.signature(module.forward).parameters}
     # Two tensors, not one twice: the tracer takes a shared example tensor as one aliased input.
     caches = (torch.zeros(512, KV, D, dtype=cache), torch.zeros(512, KV, D, dtype=cache))
