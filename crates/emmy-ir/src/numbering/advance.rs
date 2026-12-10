@@ -329,8 +329,9 @@ impl Proved {
                 (self.families.get(&(Arc::as_ptr(given) as usize)), &*stmt)
             {
                 let called = match by {
-                    By::Step(step) => targets
-                        .get(*step as usize)
+                    By::Step(step) => usize::try_from(*step)
+                        .ok()
+                        .and_then(|at| targets.get(at))
                         .cloned()
                         .ok_or_else(|| format!("no subroutine is called at step {step}"))
                         .map(|target| (target, call.args.to_vec())),

@@ -344,7 +344,11 @@ def step_values(body: Body) -> Body:
     step. Where the step computes that value too, written out in its body, the two are one subroutine: it reads the
     recurrence through ``Recur``, the step calls it, and every call outside the step names the recurrence
     (``Call.recur``). Which value of the step it is, and at which coordinates, is found by trying: the step with
-    the value replaced by the call has to be the recurrence it was, every call written out."""
+    the value replaced by the call has to be the recurrence it was, every call written out.
+
+    The recurrence may stop a step short of the value: nothing reads the last chunk's state, so no step takes it,
+    and the last chunk's value is a subroutine of its own that reads the last state there is. Where that one is the
+    value at the step past its last (``_past``), the value is over that step too, and the two are one subroutine."""
     for target in reached(body):
         if target.seed is not None or target.open:
             continue
@@ -356,27 +360,79 @@ def step_values(body: Body) -> Body:
         param = step.left.name if isinstance(step, BinaryExpression) and step.op == "-" and isinstance(step.left, Var) else None
         if param not in target.params or step.right != Literal(1, "int") or isinstance(target.body.definitions.get(target.result), Accum):
             continue
+        at = target.params.index(param)
+        past = _past(body, target, state, at)
+        steps = target.axes[at]
+        axes = tuple(Axis(axis.name, steps.extent.as_static() + 1) if past and axis is steps else axis for axis in target.axes)
         opened = Subroutine(
             target.name,
-            target.axes,
+            axes,
             target.body.map(
                 lambda stmt, state=state: Recur(stmt.name, stmt.args) if isinstance(stmt, Call) and stmt.target is state else stmt
             ),
             target.result,
         )
-        calling = _calling(state, opened, target.params.index(param))
+        calling = _calling(state, opened, at)
         if calling is None:
             continue
 
-        def read(stmt: Call, target=target, state=state, opened=opened, calling=calling) -> Call:
+        def read(stmt: Call, target=target, state=state, opened=opened, calling=calling, past=past) -> Call:
             if stmt.target is target:
                 return Call(stmt.name, opened, stmt.args, calling)
+            if stmt.target in past:
+                return Call(
+                    stmt.name,
+                    opened,
+                    tuple(passed if isinstance(passed, Literal) else stmt.args[passed] for passed in past[stmt.target]),
+                    calling,
+                )
             if stmt.target is state or stmt.recur is state:
                 return Call(stmt.name, calling if stmt.target is state else stmt.target, stmt.args, None if stmt.recur is None else calling)
             return stmt
 
         return _retargeted(body, read)
     return body
+
+
+def _whole(target: Subroutine) -> Subroutine:
+    """``target`` with every call written out, as its one canonical object: two subroutines are one where these
+    are."""
+    return canonical_subroutine(Subroutine(target.name, target.axes, expand_calls(target.body), target.result, target.seed))
+
+
+def _past(body: Body, value: Subroutine, state: Subroutine, at: int) -> dict[Subroutine, tuple]:
+    """The subroutines of ``body`` that are ``value``, a value of ``state``'s step over the steps its parameter ``at``
+    walks, at the step past the last of those: each with the arguments ``value`` takes there, the step as its
+    number and every other one as the place of the subroutine's own argument it is."""
+    from itertools import permutations  # noqa: PLC0415
+
+    steps = value.axes[at]
+    if not steps.extent.is_static:
+        return {}
+    last = int(steps.extent.as_static())
+    cells = [axis for axis in value.axes if axis is not steps]
+    there = value.body.map(lambda stmt: stmt.rewrite(lambda name: name, Sigma({steps.name: Literal(last, "int")})))
+    found: dict[Subroutine, tuple] = {}
+    for other in reached(body):
+        if other is value or other.seed is not None or other.open or len(other.axes) != len(cells):
+            continue
+        back = {stmt.args[0] for stmt in other.body.iter() if isinstance(stmt, Call) and stmt.target is state}
+        if back != {Literal(last - 1, "int")}:
+            continue
+        given = _whole(other)
+        for order in permutations(range(len(cells))):
+            if any(cells[position].extent != axis.extent for position, axis in zip(order, other.axes, strict=True)):
+                continue
+            try:
+                same = _whole(Subroutine(other.name, tuple(cells[position] for position in order), there, value.result)) is given
+            except (ValueError, NotSupported):
+                continue
+            if same:
+                # ``other``'s argument ``index`` is ``value``'s cell ``order[index]``.
+                place = {cells[position].name: index for index, position in enumerate(order)}
+                found[other] = tuple(Literal(last, "int") if axis is steps else place[axis.name] for axis in value.axes)
+                break
+    return found
 
 
 def _calling(state: Subroutine, opened: Subroutine, at: int) -> Subroutine | None:
@@ -386,10 +442,7 @@ def _calling(state: Subroutine, opened: Subroutine, at: int) -> Subroutine | Non
     recurrence ``state`` is."""
     from itertools import permutations  # noqa: PLC0415
 
-    def whole(target: Subroutine) -> Subroutine:
-        return canonical_subroutine(Subroutine(target.name, target.axes, expand_calls(target.body), target.result, target.seed))
-
-    given = whole(state)
+    given = _whole(state)
     analysis = BodyAnalysis.from_body(state.body, state.axes)
     cells = [axis for position, axis in enumerate(opened.axes) if position != at]
     for name, stmt in analysis.defs.items():
@@ -406,7 +459,7 @@ def _calling(state: Subroutine, opened: Subroutine, at: int) -> Subroutine | Non
             )
             try:
                 formed = Subroutine(state.name, state.axes, trial, state.result, state.seed)
-                if whole(formed) is given:
+                if _whole(formed) is given:
                     return formed
             except (ValueError, NotSupported):
                 continue

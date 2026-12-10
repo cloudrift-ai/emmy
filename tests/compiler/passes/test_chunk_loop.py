@@ -16,7 +16,7 @@ from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, reached
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Accum, Call, Load, Select
+from emmy.compiler.ir.stmt import Accum, Assign, Call, Load, Select
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from tests.compiler.passes.test_roll_recurrence import _GATED_DELTA_RULE
 
@@ -90,22 +90,26 @@ def test_a_chunk_loop_with_no_state_is_one_copy_of_its_work_at_any_number_of_chu
     assert texts[4] == texts[8]
 
 
-def test_the_chunk_rules_output_is_one_body_beside_its_first_and_last_chunks() -> None:
-    """The output of chunk ``c`` reads the state at ``c - 1``, so the chunks between the first and the last are one
-    body at the chunk. The first chunk reads the zero state the rule starts from, folded in, and the last one a
-    value of a step the recurrence does not take (nothing reads its state): each stays a branch of its own. The
-    kernel's text is as long at four chunks as at eight."""
+def test_the_chunk_rules_output_is_one_body_for_every_chunk() -> None:
+    """The output of chunk ``c`` reads the state at ``c - 1`` and the step's value at ``c``, the first chunk and the
+    last included: no select on the chunk is left, in the form or in the body a lift reads. The first chunk reads
+    the state before its first step, which is the zero seed the trace had folded into a shorter body. The last
+    reads a value of a step the recurrence does not take, since nothing reads the last state. The kernel's text is
+    as long at four chunks as at eight."""
     lines = {}
     for chunks in (4, 8):
         code = _GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", f"{8 * chunks}, 2")
         fused, kernel, _ = _fused(code)
-        (store,) = kernel.form.writes
-        chosen = kernel.form.definitions[store.value]
-        assert isinstance(chosen, Select)
-        chunk = str(chosen.branches[0].select).split()[-1]  # the loop over the chunks, as the form names it
-        tests = [str(branch.select).replace(chunk, "c") for branch in chosen.branches]
-        assert tests == [f"{chunks - 1} <= c", f"1 <= c && c < {chunks - 1}", "true"]
-        lines[chunks] = len(str(kernel.form).splitlines())
+        form = kernel.form
+        (store,) = form.writes
+        assert isinstance(form.definitions[store.value], Assign), "the sum of the two reads, under no select"
+        assert not tuple(form.iter_of_type(Select)) and not [stmt for stmt in kernel.body if isinstance(stmt, Select)]
+        chunk = form[0].axis.name
+        (value,) = (stmt for stmt in form.iter_of_type(Call) if stmt.recur is not None)
+        (state,) = (stmt for stmt in form.iter_of_type(Call) if stmt.target is value.recur)
+        assert str(state.args[0]) == f"{chunk} - 1" and state.target.seed is not None, "the state a chunk back"
+        assert str(value.args[0]) == chunk and value.recur is state.target, "the step's value at the chunk"
+        lines[chunks] = (len(str(form).splitlines()), len(str(kernel.body).splitlines()))
     assert lines[4] == lines[8]
 
 
