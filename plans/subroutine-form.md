@@ -7,7 +7,7 @@ and the last PR records every hardware golden again.
 | PR | What | State |
 | --- | --- | --- |
 | ahead | Constants as expressions (#1543), typed loads (#1545), three follow-ups (#1546, #1547, #1548) | merged |
-| 1 | Undo an unrolled loop: the branches of a select that are one body become that body | #1550, not merged |
+| 1 | Undo an unrolled loop: the branches of a select that are one body become that body | merged (#1550) |
 | 2 | The crate writes a call out, and Python's way goes | not started |
 | 3 | No flattening, end to end: a kernel keeps its subroutines through the lift, and identity reads them | not started |
 | 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | not started |
@@ -209,7 +209,10 @@ and this PR starts from that commit alone.
   golden. Two corpus cases of the Gated DeltaNet convolution were restamped.
 - **What it cost**: fusing that golden's 426 programs went from 82 s to between 95 and 106 s.
 - **What it leaves**: the first chunk's copy. A later commit there merges it too, but it reads the recurrence, so it
-  is PR 5's (stage 5.2).
+  is PR 5's (stage 5.2). It also leaves a cost: where the chunk is the quotient of the row, a value of the chunk the
+  merged body reads is computed at every row, since placement cannot hoist what reads `c / width` (four sums of
+  eight become thirty-two). PR 4's rule settles it: a value a loop repeats and placement cannot hoist stays a
+  subroutine. The step is not restricted for it.
 
 **1.0 Merge the branches of a select.** A step of the crate beside `flatten_selects`, on the step proof: each branch
 at the value its test pins, the copies proved one body, the select replaced by that body at the coordinate. An edge
