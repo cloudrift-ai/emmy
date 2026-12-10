@@ -897,9 +897,11 @@ clustering starts from that CSE form. Subroutine boundaries never limit fusion.
   values the branch takes, and `numbering::prove` decides which of them are one body with every integer moving by one
   amount from each to the next. Those become one branch: the first one's body with its integers at the coordinate
   (the quotient of the coordinate by the width, where the ranges are wider than one value), written once however
-  many chunks there are. A branch that is another body, reads another buffer or calls another subroutine stays a
-  branch, and so does the first chunk of a loop that carries a state: it reads the zero the state starts from,
-  folded in.
+  many chunks there are. The one body is computed at every point, as each copy was. Where its branch does not take
+  every value of the coordinate, it reads at the other values where the first copy read (`1 <= c ? c - 1 : 0`
+  chunks on from the first), so a read no branch takes stays inside its buffer, as the guard a scatter's lowering
+  writes keeps it. A branch that is another body, reads another buffer or calls another subroutine stays a branch,
+  and so does the first chunk of a loop that carries a state: it reads the zero the state starts from, folded in.
 - the seed reading — a read of a recurrence at a cell no earlier step defined is a call of its seed. It runs on the
   recurrence's storing kernel when the recurrence's subroutine is made canonical. A step that keeps the state as it
   stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines one row a step;

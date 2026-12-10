@@ -26,7 +26,7 @@ use super::{
 };
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
+use crate::expr::{Expr, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
 use crate::numbering::{By, prove};
 use crate::statement::*;
 use crate::{Name, Result};
@@ -452,21 +452,34 @@ fn merged_at(root: &Body, site: &Site) -> Result<Option<Body>> {
                 continue;
             };
             let copies = &run[start..start + proved.steps];
-            // The step a point stands at: the range its coordinate lies in, counted from the first copy's.
+            // The test of every value the copies took.
+            let (lo, hi) = (copies[0].1.lo as i64, copies[copies.len() - 1].1.hi as i64);
+            let at = |low: Expression, high: Expression| {
+                Expression::binary(Operation::LessEqual, low, high)
+            };
+            let test = Expression::binary(
+                Operation::LogicalAnd,
+                at(Expression::int(lo), Expression::var(&coordinate)),
+                at(Expression::var(&coordinate), Expression::int(hi)),
+            )
+            .simplify(&site.ctx)?;
+            // The step a point stands at: the range its coordinate lies in, counted from the first copy's. A point
+            // the copies leave to another branch stands at the first step: the one body is computed there too,
+            // and reads inside its buffers where the first copy did.
             let chunk = Expression::binary(
                 Operation::Divide,
                 Expression::var(&coordinate),
                 Expression::int(width),
             );
-            let step = Expression::binary(
-                Operation::Subtract,
-                chunk,
-                Expression::int(copies[0].1.lo as i64 / width),
-            );
+            let mut step =
+                Expression::binary(Operation::Subtract, chunk, Expression::int(lo / width));
+            if !is_true(&test) {
+                step = Expression::new(Expr::Ternary(test.clone(), step, Expression::int(0)));
+            }
             let Ok(moved) = proved.at(&By::Walk(step), copies.len()) else {
                 continue;
             };
-            if let Some(merged) = grafted(root, site, &moved, copies)? {
+            if let Some(merged) = grafted(root, site, &moved, copies, test)? {
                 return Ok(Some(merged));
             }
         }
@@ -522,15 +535,16 @@ fn slice(root: &Body, site: &Site, value: Name, span: &Span) -> Result<Body> {
     canonicalize_expressions(&simplify_body(&stored.pruned(&[])?)?, &[], true)
 }
 
-/// `root` with the branches `copies` of `site`'s select one branch that binds `moved`'s value. `moved` is the
-/// first copy's body with its integers at the coordinate: its statements are written under names of their own,
-/// each scope's ahead of the statement that leads on to the select. `None` where the copy holds a statement past
-/// the one that leads on, which a name bound again after the select leaves it.
+/// `root` with the branches `copies` of `site`'s select one branch, under `test`, that binds `moved`'s value.
+/// `moved` is the first copy's body with its integers at the coordinate: its statements are written under names of
+/// their own, each scope's ahead of the statement that leads on to the select. `None` where the copy holds a
+/// statement past the one that leads on, which a name bound again after the select leaves it.
 fn grafted(
     root: &Body,
     site: &Site,
     moved: &Body,
     copies: &[(usize, Span)],
+    test: Expression,
 ) -> Result<Option<Body>> {
     let coordinate = copies[0].1.coordinate;
     let mut taken: HashSet<Name> = root.defined().iter().copied().collect();
@@ -541,16 +555,7 @@ fn grafted(
         .collect();
     let moved = moved.map_each(&mut |stmt| Statement::rename(stmt, &rename));
 
-    // The one branch takes the first copy's place, under the test of every value the copies took.
-    let (lo, hi) = (copies[0].1.lo, copies[copies.len() - 1].1.hi);
-    let bound =
-        |low: Expression, high: Expression| Expression::binary(Operation::LessEqual, low, high);
-    let test = Expression::binary(
-        Operation::LogicalAnd,
-        bound(Expression::int(lo as i64), Expression::var(&coordinate)),
-        bound(Expression::var(&coordinate), Expression::int(hi as i64)),
-    )
-    .simplify(&site.ctx)?;
+    // The one branch takes the first copy's place.
     let merged: HashSet<usize> = copies.iter().map(|(position, _)| *position).collect();
     let select = |value: Name| {
         let mut branches = Vec::new();
@@ -826,10 +831,19 @@ for s in 0..5:
     fn two_runs_of_copies_in_one_select_are_two_bodies() {
         let seen = normal(&chunks(["log", "log", "exp", "exp"], ["q"; 4]));
         assert_eq!(seen.matches(" when ").count(), 2, "{seen}");
-        assert_eq!(seen.matches("load q[8 * a0 + a2]").count(), 1, "{seen}");
         assert_eq!(
             (seen.matches("log(").count(), seen.matches("exp(").count()),
             (1, 1),
+            "{seen}"
+        );
+        // Each body is computed at every chunk, and at a chunk its branch does not take it reads where its first
+        // copy read: a read no branch takes stays inside its buffer.
+        assert!(
+            seen.contains("load q[8 * (a0 < 2 ? a0 : 0) + a2]"),
+            "{seen}"
+        );
+        assert!(
+            seen.contains("load q[8 * (2 <= a0 ? a0 - 2 : 0) + a2 + 16]"),
             "{seen}"
         );
     }
