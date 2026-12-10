@@ -1,5 +1,7 @@
 """Static scalar binding becomes explicit before fusion, identity and CUDA rendering."""
 
+import shutil
+
 import numpy as np
 import pytest
 
@@ -17,7 +19,7 @@ from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.frontend.decomposition._broadcast import broadcast_to
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, has_cuda_toolchain, statements
+from tests.compiler.helpers import compile_with_kernels, requires_cuda, statements
 
 _RULE = "095_bind_constants"
 
@@ -77,28 +79,28 @@ def _scaled(dtype, value, op):
     return graph
 
 
-def _host(graph):
+def _host():
     from emmy.compiler.backend.loop import LoopBackend
 
     return LoopBackend()
 
 
-def _cpu(graph):
+def _cpu():
     pytest.importorskip("llvmlite")
+    if not (shutil.which("cc") or shutil.which("clang")):
+        pytest.skip("the CPU backend links its kernels with a C compiler")
     from emmy.compiler.backend.cpu import CpuBackend
 
     return CpuBackend()
 
 
-def _cuda(graph):
-    if not has_cuda_toolchain():
-        pytest.skip("CUDA not available (need the emmy.emmy_runtime extension + GPU + ptxas)")
+def _cuda():
     from emmy.compiler.backend.cuda.backend import CudaBackend
 
     return CudaBackend()
 
 
-@pytest.mark.parametrize("backend", [_host, _cpu, _cuda], ids=["host", "cpu", "cuda"])
+@pytest.mark.parametrize("backend", [_host, _cpu, pytest.param(_cuda, marks=requires_cuda)], ids=["host", "cpu", "cuda"])
 @pytest.mark.parametrize("dtype", [F16, BF16], ids=str)
 @pytest.mark.parametrize("value", [0.1, -1e9, 1e39])
 @pytest.mark.parametrize("op", ["multiply", "add"])
@@ -113,7 +115,7 @@ def test_a_half_precision_scalar_program_matches_the_reference_bit_for_bit(backe
     with np.errstate(over="ignore"):
         expected = NumpyBackend().run(graph.copy(), input_data=feed)[0].outputs["out"]
     assert not np.isnan(decode_bf16(expected) if dtype == BF16 else expected).any()
-    backend = backend(graph)
+    backend = backend()
     with pinned_knobs({"FAST_MATH": False}):
         compiled = backend.compile(graph.copy())
     assert "k" not in getattr(compiled, "graph", compiled).nodes
