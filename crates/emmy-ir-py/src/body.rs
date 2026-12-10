@@ -1065,7 +1065,9 @@ impl PyAdvance {
     ) -> PyResult<Bound<'py, PyBody>> {
         let by = match by.extract::<i64>() {
             Ok(step) => emmy_ir::numbering::By::Step(step),
-            Err(_) => emmy_ir::numbering::By::Axis(by.extract::<String>()?.as_str().into()),
+            Err(_) => emmy_ir::numbering::By::Walk(emmy_ir::expr::Expression::var(
+                &by.extract::<String>()?,
+            )),
         };
         let body = self.proved.at(&by, steps).map_err(PyValueError::new_err)?;
         PyBody::wrap(py, &body)

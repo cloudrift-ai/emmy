@@ -11,11 +11,10 @@ use std::sync::Arc;
 use super::{
     Chains, Effects, Key, Number, Numbering, scope_tree_apart, spelled_key, value_numbers_apart,
 };
-use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Expr, Expression};
+use crate::expr::Expression;
 use crate::statement::{Loop, Statement};
 
 /// What [`prove`] found: the first body, how far each of its integers moves per step, and how many of the bodies
@@ -32,10 +31,12 @@ pub struct Proved {
     pub stopped: Option<String>,
 }
 
-/// Where the first body stands in the walk [`Proved::at`] spells: a step number, or the axis of the loop that walks.
+/// Where the first body stands in the walk [`Proved::at`] spells: a step number, or a coordinate expression that
+/// reads the step number wherever the body stands (the axis of the loop that walks, or the quotient of a coordinate
+/// less the step the walk starts from).
 pub enum By {
     Step(i64),
-    Axis(Name),
+    Walk(Expression),
 }
 
 /// `body` with every expression node and every loop axis an object of its own: two places that held one shared
@@ -194,17 +195,15 @@ impl Proved {
             .collect()
     }
 
-    /// The step at `by`: the first body with every integer moved to that step, or to the step the axis `by` names.
-    /// A reduction whose extent grows with the step takes, under an axis, its widest extent over `steps` steps and
-    /// walks the range of the step it is in; a loop that stores cannot grow so.
+    /// The step at `by`: the first body with every integer moved to that step, or to the step the expression `by`
+    /// reads. A reduction whose extent grows with the step takes, under an expression, its widest extent over
+    /// `steps` steps and walks the range of the step it is in; a loop that stores cannot grow so.
     pub fn at(&self, by: &By, steps: usize) -> std::result::Result<Body, String> {
         let add = |delta: i64| match by {
             By::Step(step) => Expression::int(delta * step),
-            By::Axis(axis) => Expression::binary(
-                Operation::Multiply,
-                Expression::new(Expr::Var(*axis)),
-                Expression::int(delta),
-            ),
+            By::Walk(step) => {
+                Expression::binary(Operation::Multiply, step.clone(), Expression::int(delta))
+            }
         };
         let places: HashMap<usize, (i64, i64)> = self
             .moves
@@ -243,7 +242,7 @@ impl Proved {
                     axis: sized(extent + delta * step),
                     ..l.clone()
                 },
-                By::Axis(_) => {
+                By::Walk(_) => {
                     if !l.body.writes().is_empty() {
                         refused =
                             Some("a loop whose extent grows with the step stores".to_string());
@@ -270,6 +269,7 @@ impl Proved {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::expr::Expr;
     use crate::normalize::normalize_body;
     use crate::text::{body_text, parse_body};
 
@@ -390,7 +390,7 @@ mod tests {
                 normal(copy)
             );
         }
-        let walked = normal(&proved.at(&By::Axis("step".into()), 3).unwrap());
+        let walked = normal(&proved.at(&By::Walk(Expression::var("step")), 3).unwrap());
         assert!(
             walked.contains("8 * `step`") && walked.contains("`step` + 1"),
             "{walked}"
@@ -405,7 +405,7 @@ mod tests {
             normal(&proved.at(&By::Step(2), 3).unwrap()),
             normal(&grows(4))
         );
-        let walked = body_text(&proved.at(&By::Axis("step".into()), 3).unwrap()).unwrap();
+        let walked = body_text(&proved.at(&By::Walk(Expression::var("step")), 3).unwrap()).unwrap();
         assert!(walked.contains("of 4"), "{walked}");
     }
 

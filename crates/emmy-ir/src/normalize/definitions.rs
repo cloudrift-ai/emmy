@@ -182,7 +182,8 @@ fn affine_node_of(value: &Expression) -> bool {
         .is_some_and(|(op, args)| affine_node(op, args, ExprClass::Value))
 }
 
-fn fresh(base: &Name, taken: &mut HashSet<Name>) -> Name {
+/// A name no statement holds yet, spelled after `base`: it joins `taken`.
+pub(crate) fn fresh(base: &Name, taken: &mut HashSet<Name>) -> Name {
     let mut index = 0;
     loop {
         let name = Name::new(&format!("{base}__e{index}"));
