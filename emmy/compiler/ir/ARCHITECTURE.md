@@ -1025,16 +1025,18 @@ placement computes once.
 `value_numbers_apart` is the same numbering with the integer of every affine coordinate expression taken apart: an
 index `a + 64` is the form `a`, shared as a parameter is, and the integer 64, a parameter of its own at every place
 one is written; a loop's static extent is a parameter of the loop. An offset inside a reduction then never reaches a
-number. No kernel identity reads this mode. `Body.identity_apart` is the digest over it with those integers left
-out and the buffers keyed by use, as the identity keys them: the key a body shares with the same computation at
-other offsets, bounds and extents. The roll finds the candidates for the copies of a step by it; nothing is keyed
-by it and nothing stores it. `numbering::prove` reads the same mode for the copies of an unrolled step: their scope
-trees are one tree once those integers are left out, every integer moves by one amount per step, and the first copy
-with its integers moved to step `j` has copy `j`'s tree with every integer keyed by its value. `Proved::at` is the
-step at a step number, or at the step a coordinate expression reads: the axis of the loop that walks, or the
-quotient of a coordinate less the step the walk starts from. There a reduction that grows with the step walks a
-range of it. A digit of a coordinate (`i % 8`, `i / 8`) is a term the integer added to it is taken apart from, as a
-choice between coordinates is, so a copy that reads at `i % 8` and one at `i % 8 + 8` are one tree.
+number. No kernel identity reads this mode. `Body.identity_apart` is the digest over it with those integers left out
+and the buffers keyed by use, as the identity keys them: the key a body shares with the same computation at other
+offsets, bounds and extents. The roll finds the candidates for the copies of a step by it; nothing is keyed by it and
+nothing stores it. `numbering::prove` reads the same mode for the copies of an unrolled step: their scope trees are
+one tree once those integers are left out, every integer moves by one amount per step, and the first copy with its
+integers moved to step `j` has copy `j`'s tree with every integer keyed by its value. Two bodies that read other
+buffers, or hold another number of statements, are told apart as they stand, before anything is numbered: most bodies
+that are no step say so that way. `Proved::at` is the step at a step number, or at the step a coordinate expression
+reads: the axis of the loop that walks, or the quotient of a coordinate less the step the walk starts from. There a
+reduction that grows with the step walks a range of it. A digit of a coordinate (`i % 8`, `i / 8`) is a term the
+integer added to it is taken apart from, as a choice between coordinates is, so a copy that reads at `i % 8` and one
+at `i % 8 + 8` are one tree.
 
 ### Structural identity — `emmy-ir`'s `identity.rs`
 
