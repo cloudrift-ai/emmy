@@ -924,7 +924,7 @@
  ],
  "routing": [
   {"parent":0,"arm":{"PLACE@s_c46563092d15+store.4":"cut"},"children":[1,2]},
-  {"parent":2,"arm":{"PLACE@s_b7563d18aea0":"cut","PLACE@s_2da0da9792b6":"cut","PLACE@s_919507628d60":"cut","PLACE@store.1":"cut","PLACE@store.2":"cut","PLACE@store.3":"cut","PLACE@store.4":"cut"},"children":[3,4,5,6,7,8,9,10]}
+  {"parent":2,"arm":{"PLACE@s_b7563d18aea0":"cut","PLACE@s_2da0da9792b6":"cut","PLACE@s_1d81c65f04c8":"cut","PLACE@store.1":"cut","PLACE@store.2":"cut","PLACE@store.3":"cut","PLACE@store.4":"cut"},"children":[3,4,5,6,7,8,9,10]}
  ],
  "rows": [
   {"name":"k_conv1d_linear_mean_reduce_8696ab.ccfb88a83f17.k_8c4731cc7151.k_8c4731cc7151",
