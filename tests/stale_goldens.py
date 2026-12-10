@@ -509,6 +509,5 @@ NODE_IDS = frozenset(
         "tests/compiler/pipeline/search/test_golden.py::test_a_repository_golden_is_the_fresh_lowering[v100_sxm2_sm70.json/program-66]",
         "tests/compiler/pipeline/search/test_golden.py::test_a_repository_golden_is_the_fresh_lowering[v100_sxm2_sm70.json/program-67]",
         "tests/compiler/pipeline/search/test_golden.py::test_restamp_keys_a_carried_kernels_rows_against_its_serial_form",
-        "tests/compiler/realization/test_realization.py::test_case_derived_half_is_current[reduce/disjoint-output-sweeps-work-sm70.json]",
     }
 )

@@ -287,8 +287,9 @@ def test_a_range_alone_never_folds():
     assert not any(isinstance(node.op, ConstantOp) and node.op.source_graph is not None for node in folded.nodes.values())
 
     lowered = Pipeline.build(LOOP_PASSES).run(_nibble_shift_graph())
-    assert {type(node.op) for node in lowered.nodes.values()} == {InputOp, ConstantOp, LoopOp}
-    assert "let i32 v0 = a1" in "\n".join(pretty_body(lowered.nodes["out"].op.body))
+    assert {type(node.op) for node in lowered.nodes.values()} == {InputOp, LoopOp}
+    body = "\n".join(pretty_body(lowered.nodes["out"].op.body))
+    assert "let i32 v0 = 4" in body and "let i32 v1 = a1" in body and "v2 = v0 * v1" in body
 
 
 def test_a_range_shared_with_a_runtime_reader_still_folds_with_its_cone():

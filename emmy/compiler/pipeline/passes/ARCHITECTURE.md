@@ -584,16 +584,17 @@ load at an index. `095_bind_constants` replaces a load the body can state exactl
 belongs to the Loop body and its exact identity, and the unused input leaves the kernel ABI. This is an exact
 representation of an immutable compile-time value, not a schedule choice, and it answers to no knob.
 
-- A load from a finite FP32 `ConstantOp.value` becomes its storage-rounded literal. Signed zero remains distinct
-  through normalization, fusion and identity. Other storage types and nonfinite values retain their loads: their
-  literal representation is not covered by this rule.
+- A load from a static scalar (`ConstantOp.value`) becomes its literal. A finite FP32 one is the storage-rounded
+  value, and signed zero remains distinct through normalization, fusion and identity. An integer or a boolean one is
+  the value its storage holds, where the traced value is that integer and fits the type. Half-precision and
+  nonfinite values retain their loads: their literal representation is not covered by this rule.
 - A load from a buffer the program itself fixes (a record computed from literals and `RangeOp`s alone) becomes an
   expression of the index it is read at, where the buffer's values are one: an integer sequence along one axis
   (`start + step * i`), equal blocks of one (`i / block`), or a mask that compares two coordinates. A loaded
   `[0, 4, 8, ...]` hides what `4 * coordinate` shows, and the integer polyhedron reads a comparison of loaded
   values as no constraint. The form is read from the values, not from the operations that computed them, and it
   is kept only where it gives every value. It costs no more than the load, so a table of real computation stays a
-  buffer. Integers and booleans only.
+  buffer. Integers and booleans only, and a float stored as its bits (BF16, FP8) is no integer.
 
 Runtime inputs, externally bound constants and checkpoint sources always retain their loads: a checkpoint tensor's
 values are bound at load, and one program serves other weights. A `RangeOp` needs no binding. It never folds alone

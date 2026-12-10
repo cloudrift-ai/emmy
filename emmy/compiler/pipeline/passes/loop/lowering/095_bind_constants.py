@@ -4,9 +4,10 @@ A kernel that loads a value knows nothing about it: a comparison of two loaded v
 index that is loaded is data. Two kinds of constant are fixed by the program and exact to state, so a load of one
 becomes a ``Let`` here, after every op is a kernel and before any two are fused:
 
-- **A static FP32 scalar** is its literal: the value after storage rounding, not the Python float the trace
-  captured. Other storage types and nonfinite values retain their buffer representation until their exact typed
-  literal contract is covered.
+- **A static scalar** is its literal. An FP32 one is the value after storage rounding, not the Python float the
+  trace captured. An integer or a boolean one is the value its storage holds, where the trace's value is that
+  integer and fits the type. Half-precision and nonfinite values retain their buffer representation until their
+  exact typed literal contract is covered.
 - **A buffer whose values are a function of their position** is that function of the index the load reads it at,
   whatever that index is: an integer sequence along one axis, ``start + step * i``; equal blocks of one, ``start +
   step * (i / block)``; a mask that holds along one axis up to, or from, a boundary that moves with another axis (a
@@ -20,7 +21,8 @@ Three rules bound the second kind, and it holds no knob:
   values are bound at load, one program serves other weights, and a kernel must not depend on them. Runtime and
   externally bound constants remain loads.
 - **Exact or not at all.** A form is proposed from a few values and kept only where it gives every value of the
-  buffer. Integers and booleans only: no float form occurs in a program.
+  buffer. Integers and booleans only: no float form occurs in a program, and a float stored as its bits (BF16, FP8)
+  is no integer.
 - **Never more work than the load.** Each form is affine in the index, a quotient of one coordinate by a literal,
   or one comparison. A table of real computation stays a buffer.
 """
@@ -29,7 +31,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from emmy.compiler.dtype import F32
+from emmy.compiler.dtype import BOOL, F32, INTEGER_NAMES
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import ConstantOp
 from emmy.compiler.ir.expression import PLACEHOLDER_PREFIX, BinaryExpression, Expression, Literal, placeholder
@@ -43,14 +45,21 @@ PATTERN = [Pattern("root", LoopOp)]
 
 
 def _literal(constant: ConstantOp, tensor: Tensor) -> Expression | None:
-    """The stored value of a static FP32 scalar."""
-    if constant.value is None or tensor.dtype != F32 or not all(dim.is_static and dim.as_static() == 1 for dim in tensor.shape):
+    """The stored value of a static scalar."""
+    if constant.value is None or not all(dim.is_static and dim.as_static() == 1 for dim in tensor.shape):
         return None
     if constant.load_ops or constant.source_path or constant.source_parts or constant.source_graph is not None:
         return None
-    with np.errstate(over="ignore", invalid="ignore"):
-        value = float(np.float32(float(constant.value)))
-    return Literal(value) if np.isfinite(value) else None
+    if tensor.dtype == F32:
+        with np.errstate(over="ignore", invalid="ignore"):
+            value = float(np.float32(float(constant.value)))
+        return Literal(value) if np.isfinite(value) else None
+    if tensor.dtype == BOOL:
+        return Literal(bool(constant.value), "bool") if constant.value in (0, 1) else None
+    if tensor.dtype.name in INTEGER_NAMES and float(constant.value).is_integer():
+        limits = np.iinfo(tensor.dtype.np)
+        return Literal(int(constant.value), "int") if limits.min <= int(constant.value) <= limits.max else None
+    return None
 
 
 def _fixed_by_the_program(constant: ConstantOp) -> bool:
@@ -82,7 +91,7 @@ def _comparison_of_coordinates(mask: np.ndarray, rows: int, cols: int) -> Expres
 
 def _of_the_position(constant: ConstantOp, tensor: Tensor) -> Expression | None:
     """The values of a buffer the program fixes, as an expression of the position they are read at."""
-    if tensor.dtype.np.kind not in "iub" or not _fixed_by_the_program(constant):
+    if (tensor.dtype != BOOL and tensor.dtype.name not in INTEGER_NAMES) or not _fixed_by_the_program(constant):
         return None
     values = apply_load_ops(evaluate_source_graph(constant.source_graph, {}), constant.load_ops)
     if values.dtype != tensor.dtype.np:
