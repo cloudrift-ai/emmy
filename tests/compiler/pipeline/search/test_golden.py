@@ -55,14 +55,15 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
     its own buffers. Both lifts bind a size-one output row the same way, so each piece of a decision has the identity
     its definition lifts to: the identity the file's rows and routes are keyed by is the one the compile meets. The
     5090 Qwen3.6 gdn2rows twin's first cut was the case: its pieces bound no row as minted and the row once lifted
-    again, so the compile never met the route the file records."""
+    again, so the compile never met the route the file records. That root is gone from the file until the fused
+    program is recorded; the one-row twin is the nearest root it holds."""
     from emmy.compiler.context import Context
     from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
     from emmy.compiler.pipeline.search.golden.restamp import mint
 
     document = GoldenFile.load(Path(__file__).resolve().parents[4] / "recipes/Qwen3.6-35B-A3B-FP8/golden/rtx5090_sm120.json")
-    root = document.kernels[7]  # the gdn2rows twin's linear norm reduction
-    assert root.name == "k_ae929c4f42fd"
+    root = document.kernels[6]  # the gdn1 twin's conv and linear norm reduction
+    assert root.name == "k_cb1b4d5b764c"
     route = next(route for route in document.routing if route.parent == root.ref)
     [(_, _, pieces)] = mint(root, [route], Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name))
     assert len(pieces) == len(route.children)
