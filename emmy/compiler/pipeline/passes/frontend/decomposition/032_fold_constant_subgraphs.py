@@ -39,20 +39,10 @@ from emmy.compiler.ir.frontend.ir import MatmulOp, ReshapeOp, SliceOp, Transpose
 from emmy.compiler.ir.tensor.ir import BitcastOp, CastOp, ElementwiseOp, GatherOp, IndexMapOp, RangeOp
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 
-_FOLDABLE = (
-    ElementwiseOp,
-    MatmulOp,
-    ReshapeOp,
-    SliceOp,
-    TransposeOp,
-    GatherOp,
-    IndexMapOp,
-    CastOp,
-    BitcastOp,
-    RangeOp,
-)
 _COMPUTE = (ElementwiseOp, MatmulOp, GatherOp, CastOp, BitcastOp)
-PATTERN = [Pattern("root", _FOLDABLE)]
+_ROOTS = (*_COMPUTE, ReshapeOp, SliceOp, TransposeOp, IndexMapOp)
+_FOLDABLE = (*_ROOTS, RangeOp)  # a range is a leaf of a cone, never one of its own
+PATTERN = [Pattern("root", _ROOTS)]
 
 
 def _is_static_leaf(op: ConstantOp) -> bool:
@@ -186,20 +176,20 @@ def rewrite(match: Match, root: Node, out: Tensor) -> Graph:
         raise RuleSkipped(
             f"constant cone expands {source_nbytes} external source bytes to {output_nbytes} output bytes — preserve compact storage"
         )
-    retained_leaves: set[str] = set()
+    retained: set[str] = set()
     for nid in cone:
-        if nid == root.id:
+        if nid == root.id or nid in retained:
             continue
         external = nid in match.graph.outputs or not match.graph.users(nid) <= cone
         if not external:
             continue
-        node = match.graph.nodes[nid]
-        if isinstance(node.op, RangeOp) or (isinstance(node.op, ConstantOp) and _leaf_storage_nbytes(match.graph, nid) == 0):
-            # Literal/generated leaves are immutable and cheap to reference from both the bind
-            # record and another live cone.  Keep the original node for its external users while
-            # copying it into this record; rejecting the whole fold would strand the computation
-            # over a shared scalar table or range as runtime kernels.
-            retained_leaves.add(nid)
+        owned = _collect_cone(match.graph, nid)
+        if owned is not None and not owned[1] and not _cone_storage_nbytes(match.graph, owned[0]):
+            # A literal, a ``RangeOp`` or a layout of them is immutable and cheap to reference from both the bind
+            # record and another reader, and it never folds on its own. Keep the original nodes for their external
+            # users while copying them into this record; rejecting the whole fold would strand the computation
+            # over a shared scalar table, range or view of one as runtime kernels.
+            retained |= owned[0]
             continue
         raise RuleSkipped(f"cone-interior node {nid!r} has consumers outside the cone")
     consumers = match.graph.users(root.id)
@@ -245,5 +235,5 @@ def rewrite(match: Match, root: Node, out: Tensor) -> Graph:
         output=Tensor(out.name, out.shape, out.dtype),
     )
     frag.outputs = [folded]
-    match.consumed = set(cone) - retained_leaves
+    match.consumed = set(cone) - retained
     return frag

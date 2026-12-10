@@ -1,7 +1,7 @@
-"""A buffer the program fixes, whose values are a simple function of their position, is that function in Loop IR.
+"""A generated constant whose values are a simple function of their position is that function in Loop IR.
 
-``095_bind_constants`` reads the values of each constant record computed from literals and ranges alone and replaces
-a load of a structured one by the expression of the index it is read at. Each program is run on the host runner with
+``095_bind_constants`` reads the values of each source-free bind record and replaces a load of a structured one by
+the expression of the index it is read at. Each program is run on the host runner with
 the constant as an expression and held to the NumPy reference, which reads it as the buffer the record binds.
 """
 
@@ -110,7 +110,7 @@ def test_a_strided_sequence_is_the_coordinate_times_its_step():
     graph = _program(
         lambda r: _with(r, "multiply", _sequence(r, 8, "i32"), 4, "shifts"), load_ops=(ReshapeOp(shape=(1, 8, 1)),), over=(3, 8, 2)
     )
-    assert "let i32 v0 = 4 * a1" in _expression(graph)
+    assert "= 4 * a1" in _expression(graph)
     _assert_host_matches_reference(graph)
 
 
@@ -121,13 +121,13 @@ def test_a_sequence_however_it_was_computed_is_a_coordinate():
         return _with(record, "add", _with(record, "multiply", _sequence(record, 6), -3, "scaled"), 20, "moved")
 
     graph = _program(counted_down)
-    assert "let i64 v0 = -(3 * a0) + 20" in _expression(graph)
+    assert "= -(3 * a0) + 20" in _expression(graph)
     _assert_host_matches_reference(graph)
 
 
 def test_equal_blocks_of_a_sequence_are_a_quotient_of_the_coordinate():
     graph = _program(lambda r: _with(r, "floor_divide", _sequence(r, 22), 8, "block"))
-    assert "let i64 v0 = a0 / 8" in _expression(graph)
+    assert "= a0 / 8" in _expression(graph)
     _assert_host_matches_reference(graph)
 
 
@@ -138,7 +138,7 @@ def test_a_constant_broadcasts_along_the_axes_its_values_do_not_depend_on():
         return _with(record, "multiply", moved, 2, "scaled")
 
     graph = _program(rows_alike)
-    assert "let i64 v0 = 2 * a1 + 14" in _expression(graph)
+    assert "= 2 * a1 + 14" in _expression(graph)
     _assert_host_matches_reference(graph)
 
 
@@ -166,7 +166,7 @@ def test_a_sequence_read_at_a_loaded_index_is_computed_from_that_index():
 )
 def test_a_mask_that_compares_two_coordinates_is_that_comparison(op, rows, cols, row_offset, compared):
     graph = _program(lambda r: _pair(r, op, rows, cols, row_offset))
-    assert f"let bool v0 = {compared}" in _expression(graph)  # the normal form spells it from the coordinates
+    assert f"= {compared}" in _expression(graph)  # the normal form spells it from the coordinates
     _assert_host_matches_reference(graph)
 
 

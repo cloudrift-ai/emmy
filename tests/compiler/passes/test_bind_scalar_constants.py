@@ -6,7 +6,7 @@ import pytest
 from emmy.compiler.backend.numpy import NumpyBackend
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
-from emmy.compiler.dtype import BF16, BOOL, F16, F32, F64, I32, I64, U8
+from emmy.compiler.dtype import BF16, BOOL, F16, F32, F64, I32, I64, U8, U64
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
@@ -70,6 +70,7 @@ def test_static_f32_binding_preserves_stored_bits(value):
         (ConstantOp("constant", value=0.1), F64, (1,)),
         (ConstantOp("constant", value=0.5), I32, (1,)),
         (ConstantOp("constant", value=256), U8, (1,)),
+        (ConstantOp("constant", value=float(2**63)), U64, (1,)),  # past what a literal holds
         (ConstantOp("constant", value=2), BOOL, (1,)),
         (ConstantOp("constant", value=float("inf")), F32, (1,)),
         (ConstantOp("constant", value=float("nan")), F32, (1,)),
@@ -86,7 +87,16 @@ def test_runtime_external_and_unsupported_storage_stay_loads(producer, dtype, sh
 
 @pytest.mark.parametrize(
     ("value", "dtype", "stored"),
-    [(1, I32, 1), (8.0, I64, 8), (-3.0, I64, -3), (float(2**62), I64, 2**62), (255, U8, 255), (True, BOOL, True), (0.0, BOOL, False)],
+    [
+        (1, I32, 1),
+        (8.0, I64, 8),
+        (-3.0, I64, -3),
+        (float(2**62), I64, 2**62),
+        (255, U8, 255),
+        (float(2**62), U64, 2**62),
+        (True, BOOL, True),
+        (0.0, BOOL, False),
+    ],
 )
 def test_a_static_integer_or_boolean_is_the_value_its_storage_holds(value, dtype, stored):
     """The trace captures a literal as a float; the body states the integer the buffer would have held."""

@@ -19,18 +19,9 @@ PATTERN = [Pattern("root", RangeOp)]
 
 
 def rewrite(root: Node) -> Graph:
-    length = root.output.shape[0]
-    start, step = root.op.start, root.op.step
-    if length.is_static and not -(2**31) <= step * (length.as_static() - 1) < 2**31:
-        raise ValueError(f"RangeOp {root.id!r}: step * coordinate is index arithmetic and must fit 32 bits")
-    axis = Axis(name="a0", extent=length)
-    value = Var(axis.name)
-    if step != 1:
-        value = value * step
-    if start != 0:
-        value = value + start
+    axis = Axis(name="a0", extent=root.output.shape[0])
     body = (
-        Let("v", value, dtype=get_dtype(root.op.dtype)),
+        Let("v", Var(axis.name) * root.op.step + root.op.start, dtype=get_dtype(root.op.dtype)),
         Write(output=f"loop_{root.id}", index=(Var(axis.name),), values=("v",)),
     )
     kernel = LoopOp(body=Body((Loop(axis=axis, body=Body(body)),)))

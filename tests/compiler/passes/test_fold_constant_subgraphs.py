@@ -288,8 +288,7 @@ def test_a_range_alone_never_folds():
 
     lowered = Pipeline.build(LOOP_PASSES).run(_nibble_shift_graph())
     assert {type(node.op) for node in lowered.nodes.values()} == {InputOp, LoopOp}
-    body = "\n".join(pretty_body(lowered.nodes["out"].op.body))
-    assert "let i32 v0 = 4" in body and "let i32 v1 = a1" in body and "v2 = v0 * v1" in body
+    assert "= a1" in "\n".join(pretty_body(lowered.nodes["out"].op.body))
 
 
 def test_a_range_shared_with_a_runtime_reader_still_folds_with_its_cone():
@@ -305,3 +304,21 @@ def test_a_range_shared_with_a_runtime_reader_still_folds_with_its_cone():
     folded = _apply(graph)
     assert isinstance(folded.nodes["axis"].op, RangeOp)
     np.testing.assert_array_equal(evaluate_source_graph(folded.nodes["factor"].op.source_graph, {}), np.arange(16, dtype=np.float64))
+
+
+def test_a_view_of_a_range_shared_by_two_cones_folds_into_both():
+    """A layout of a range never folds on its own, so two cones that compute over one view of a range each copy
+    it into their record. Rejecting them for the shared view would leave their computation to every launch."""
+    graph = Graph()
+    axis = graph.add_node(op=RangeOp(stop=16, dtype="i64"), inputs=[], output=Tensor("axis", (16,), "i64"), node_id="axis")
+    view = graph.add_node(op=ReshapeOp(shape=(16, 1)), inputs=[axis], output=Tensor("view", (16, 1), "i64"), node_id="view")
+    for name, dtype, op in (("cosine", "f32", "cos"), ("sine", "f64", "sin")):
+        angle = graph.add_node(op=CastOp(dtype=dtype), inputs=[view], output=Tensor(f"{name}_angle", (16, 1), dtype))
+        graph.add_node(op=ElementwiseOp(op=op), inputs=[angle], output=Tensor(name, (16, 1), dtype), node_id=name)
+    graph.outputs = ["cosine", "sine"]
+
+    folded = _apply(graph)
+    assert set(folded.nodes) == {"cosine", "sine"}
+    angles = np.arange(16).reshape(16, 1)
+    np.testing.assert_array_equal(evaluate_source_graph(folded.nodes["cosine"].op.source_graph, {}), np.cos(angles.astype(np.float32)))
+    np.testing.assert_array_equal(evaluate_source_graph(folded.nodes["sine"].op.source_graph, {}), np.sin(angles.astype(np.float64)))

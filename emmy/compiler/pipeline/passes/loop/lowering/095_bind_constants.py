@@ -1,28 +1,27 @@
 """State a constant's values in the body before fusion and kernel identity, where the body can state them exactly.
 
 A kernel that loads a value knows nothing about it: a comparison of two loaded values constrains nothing, and an
-index that is loaded is data. Two kinds of constant are fixed by the program and exact to state, so a load of one
+index that is loaded is data. Two kinds of constant are fixed at compile time and exact to state, so a load of one
 becomes a ``Let`` here, after every op is a kernel and before any two are fused:
 
 - **A static scalar** is its literal. An FP32 one is the value after storage rounding, not the Python float the
   trace captured. An integer or a boolean one is the value its storage holds, where the trace's value is that
-  integer and fits the type. Half-precision and nonfinite values retain their buffer representation until their
-  exact typed literal contract is covered.
-- **A buffer whose values are a function of their position** is that function of the index the load reads it at,
-  whatever that index is: an integer sequence along one axis, ``start + step * i``; equal blocks of one, ``start +
-  step * (i / block)``; a mask that holds along one axis up to, or from, a boundary that moves with another axis (a
-  causal mask), ``i + offset <= j``. Along every axis its values do not depend on, the buffer is a broadcast of
-  the rest. ``032_fold_constant_subgraphs`` folds a static computation into such a buffer; this reads the values
-  it holds, not how they were computed.
+  integer and fits the type. Other float types and nonfinite values retain their buffer representation until
+  their exact typed literal contract is covered.
+- **A generated constant whose values are a function of their position** is that function of the index the load
+  reads it at, whatever that index is: an integer sequence along one axis, ``start + step * i``; equal blocks of
+  one, ``start + step * (i / block)``; a mask that holds along one axis up to, or from, a boundary that moves with
+  another axis (a causal mask), ``i + offset <= j``. Along every axis its values do not depend on, the constant is
+  a broadcast of the rest. ``032_fold_constant_subgraphs`` folds a static computation into such a constant; this
+  reads the values it holds, not how they were computed.
 
 Three rules bound the second kind, and it holds no knob:
 
-- **Only values the program fixes.** A record computed from literals and ``RangeOp``s alone. A checkpoint tensor's
-  values are bound at load, one program serves other weights, and a kernel must not depend on them. Runtime and
-  externally bound constants remain loads.
+- **Only a source-free bind record.** A checkpoint tensor's values are bound at load, one program serves other
+  weights, and a kernel must not depend on them. Runtime and externally bound constants remain loads.
 - **Exact or not at all.** A form is proposed from a few values and kept only where it gives every value of the
-  buffer. Integers and booleans only: no float form occurs in a program, and a float stored as its bits (BF16, FP8)
-  is no integer.
+  constant. Integers and booleans only: no float form occurs in a program, and a float stored as its bits (BF16,
+  FP8) is no integer.
 - **Never more work than the load.** Each form is affine in the index, a quotient of one coordinate by a literal,
   or one comparison. A table of real computation stays a buffer.
 """
@@ -37,7 +36,7 @@ from emmy.compiler.ir.base import ConstantOp
 from emmy.compiler.ir.expression import PLACEHOLDER_PREFIX, BinaryExpression, Expression, Literal, placeholder
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import Let
-from emmy.compiler.loader.binder import apply_load_ops, evaluate_source_graph
+from emmy.compiler.loader.binder import record_value
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.loop.fusion._region import wrap_multi_output_fragment
 
@@ -57,27 +56,21 @@ def _literal(constant: ConstantOp, tensor: Tensor) -> Expression | None:
     if tensor.dtype == BOOL:
         return Literal(bool(constant.value), "bool") if constant.value in (0, 1) else None
     if tensor.dtype.name in INTEGER_NAMES and float(constant.value).is_integer():
-        limits = np.iinfo(tensor.dtype.np)
-        return Literal(int(constant.value), "int") if limits.min <= int(constant.value) <= limits.max else None
+        limits, value = np.iinfo(tensor.dtype.np), int(constant.value)
+        return Literal(value, "int") if limits.min <= value <= limits.max and _fits(value) else None
     return None
 
 
-def _fixed_by_the_program(constant: ConstantOp) -> bool:
-    """Whether ``constant`` is a record whose leaves are literals and ``RangeOp``s alone, at any depth."""
-    if constant.source_graph is None:
-        return False
-    leaves = (node.op for node in constant.source_graph.nodes.values() if isinstance(node.op, ConstantOp))
-    return all(leaf.value is not None or _fixed_by_the_program(leaf) for leaf in leaves)
+def _fits(*values: int) -> bool:
+    """Whether a literal holds each value: it is a signed 64-bit integer."""
+    return all(-(2**63) <= value < 2**63 for value in values)
 
 
 def _blocks_of_a_sequence(values: np.ndarray, axis: int) -> Expression | None:
     """Propose ``start + step * (i / block)`` from the first block and the value after it."""
     block = int(np.argmax(values != values[0]))
-    step = int(values[block]) - int(values[0])
-    if not -(2**31) <= step * ((values.size - 1) // block) < 2**31:
-        return None  # ``step * i`` is index arithmetic, 32 bits wide
-    position = placeholder(axis) if block == 1 else placeholder(axis) / Literal(block, "int")
-    return position * step + int(values[0])
+    start, step = int(values[0]), int(values[block]) - int(values[0])
+    return (placeholder(axis) / Literal(block, "int")) * step + start if _fits(start, step) else None
 
 
 def _comparison_of_coordinates(mask: np.ndarray, rows: int, cols: int) -> Expression:
@@ -90,11 +83,11 @@ def _comparison_of_coordinates(mask: np.ndarray, rows: int, cols: int) -> Expres
 
 
 def _of_the_position(constant: ConstantOp, tensor: Tensor) -> Expression | None:
-    """The values of a buffer the program fixes, as an expression of the position they are read at."""
-    if (tensor.dtype != BOOL and tensor.dtype.name not in INTEGER_NAMES) or not _fixed_by_the_program(constant):
+    """The values of a generated constant, as an expression of the position they are read at."""
+    if tensor.dtype != BOOL and tensor.dtype.name not in INTEGER_NAMES:
         return None
-    values = apply_load_ops(evaluate_source_graph(constant.source_graph, {}), constant.load_ops)
-    if values.dtype != tensor.dtype.np:
+    values = record_value(constant, {})
+    if values is None or values.dtype != tensor.dtype.np or not values.size:
         return None
     # Along an axis the values do not depend on, the buffer is a broadcast of the rest.
     varying = [axis for axis in range(values.ndim) if (values != values.take([0], axis=axis)).any()]

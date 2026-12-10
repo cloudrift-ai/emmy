@@ -586,11 +586,11 @@ representation of an immutable compile-time value, not a schedule choice, and it
 
 - A load from a static scalar (`ConstantOp.value`) becomes its literal. A finite FP32 one is the storage-rounded
   value, and signed zero remains distinct through normalization, fusion and identity. An integer or a boolean one is
-  the value its storage holds, where the traced value is that integer and fits the type. Half-precision and
+  the value its storage holds, where the traced value is that integer and fits the type. Other float types and
   nonfinite values retain their loads: their literal representation is not covered by this rule.
-- A load from a buffer the program itself fixes (a record computed from literals and `RangeOp`s alone) becomes an
-  expression of the index it is read at, where the buffer's values are one: an integer sequence along one axis
-  (`start + step * i`), equal blocks of one (`i / block`), or a mask that compares two coordinates. A loaded
+- A load from a generated constant (a source-free bind record) becomes an expression of the index it is read at,
+  where the constant's values are one: an integer sequence along one axis (`start + step * i`), equal blocks of
+  one (`i / block`), or a mask that compares two coordinates. A loaded
   `[0, 4, 8, ...]` hides what `4 * coordinate` shows, and the integer polyhedron reads a comparison of loaded
   values as no constraint. The form is read from the values, not from the operations that computed them, and it
   is kept only where it gives every value. It costs no more than the load, so a table of real computation stays a
@@ -598,7 +598,8 @@ representation of an immutable compile-time value, not a schedule choice, and it
 
 Runtime inputs, externally bound constants and checkpoint sources always retain their loads: a checkpoint tensor's
 values are bound at load, and one program serves other weights. A `RangeOp` needs no binding. It never folds alone
-and lowers to a loop storing its coordinate, which fusion carries into its readers.
+and lowers to a loop storing its coordinate, which fusion carries into its readers. No width is chosen for any of
+these integers: the kernel lowering sizes each integer operation from the range of its values.
 
 FP16/BF16 matmul decomposition declares its product at FP32 before reduction. Widening only the accumulator loses
 precision or overflows at each half-precision multiply, even when the dot product is representable. The explicit
