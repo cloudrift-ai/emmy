@@ -3,13 +3,13 @@
 //! buffer binding, so two calls of one subroutine agree by object wherever they were built. A canonical subroutine
 //! bound to other buffers is the canonical one of that binding (`Subroutine::with_buffers`).
 //!
-//! A subroutine's content is the kernel that stores it: its body under loops over its parameters, with one store of
-//! its result at those parameters. That kernel's normal form is the subroutine's, with the parameter loops taken
-//! off. Its name is the digest of that form's text with the buffers as placeholders, so one definition bound to
-//! other buffers keeps its name, and the form a subroutine takes depends on the subroutine alone: two spellings the
-//! normal form leaves apart are two subroutines. A normal form orders what commutes by name, so the form is taken
-//! over stand-ins for the buffers, in the order the identity of the storing kernel ranks them: neither the form nor
-//! the name moves with what the buffers are called.
+//! A subroutine's content is the kernel that stores it: its body under loops over its parameters, with one store of its
+//! result at those parameters. That kernel's normal form is the subroutine's, with the parameter loops taken off. Its
+//! name is the digest of that form's text with the buffers as placeholders and no load saying its type, so one
+//! definition bound to other buffers keeps its name, and the form a subroutine takes depends on the subroutine alone:
+//! two spellings the normal form leaves apart are two subroutines. A normal form orders what commutes by name, so the
+//! form is taken over stand-ins for the buffers, in the order the identity of the storing kernel ranks them: neither
+//! the form nor the name moves with what the buffers are called.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};

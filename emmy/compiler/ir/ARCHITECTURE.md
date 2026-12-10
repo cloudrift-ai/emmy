@@ -826,6 +826,10 @@ clustering starts from that CSE form. Subroutine boundaries never limit fusion.
   goes once nothing reads it; a `Let` at another precision stays a binding. With `x - x → 0` from the affine fold, the
   one-key softmax weight `exp(s - s) / exp(s - s)` is the literal `1.0` and the product by it is `1.0 * v`.
 - `fold_trivial_selects` — a `Select` whose branches all bind one value is a copy of it.
+- `fold_typed_zeros` — an integer zero with a declared width, added to a value that declares the same type, is that
+  value. A fused kernel's loads say their buffer's type (`loop/fusion/020_type_loads`), so the sum of a loaded `i64`
+  position and an `i64` zero is the position. Where the value declares no type the width of the `Let` is what makes
+  the sum that wide, and the sum stays.
 - `drop_unread_values` — a pure statement whose values nothing reads is dropped, and a loop or branch left with
   no statement goes with it: the work reached no output. The one-key softmax weight leaves its whole score behind
   this way, the dot product that fed it and the loop that summed it included: a dropped value leaves its operands
@@ -1026,7 +1030,9 @@ bare or constructed as a Loop op.
   interchangeable. The ranks are the roles `b0, b1, …`: two kernels whose typed argument lists read alike in
   declaration order but assign the types to different roles key apart, and declaring the same roles in another order
   keys the same. The identity material names which buffer fills each role (`Op.canonical_buffers`), which is how the
-  kernel cache rebinds a hit.
+  kernel cache rebinds a hit. The type a load says is its buffer's fact, which the role holds: no load is keyed by
+  it, and neither is a subroutine's name or a call, so a kernel whose loads say their types is the kernel whose loads
+  do not.
 - Optional operation clustering replaces each elementwise operation with its compute-unit representative before
   numbering. It is the only operation rewrite owned by identity; all executable canonicalization stays in
   `normalize_body`.

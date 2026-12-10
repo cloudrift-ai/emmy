@@ -97,11 +97,13 @@ macro_rules! with_statement_types {
                 /// A load takes its fields as declared: `names` is a tuple, one name for a scalar load. Use `.is_vector` /
                 /// `.is_scalar` / `.width` / `.name` (asserts scalar) / `.names` to test shape.
                 ///
-                /// `dtype` is optional and, when set, names the source-buffer element dtype that this Load produces. The
-                /// `030_stamp_types` Kernel-IR pass populates it once before any analytical pass runs; downstream passes
-                /// (vectorize_loads, demote, etc.) read it instead of reaching for the matcher-populated
-                /// `KernelOp.inputs`/`outputs` side channels. A body a code generator reads carries it on every Load
-                /// (`types::check_types`).
+                /// `dtype` is optional and, when set, names the source-buffer element dtype that this Load produces. A
+                /// fused Loop kernel's loads say it (the fusion rule `020_type_loads`), and the `030_stamp_types`
+                /// Kernel-IR pass populates it on the loads a later pass built, once before any analytical pass runs;
+                /// downstream passes (vectorize_loads, demote, etc.) read it instead of reaching for the
+                /// matcher-populated `KernelOp.inputs`/`outputs` side channels. A body a code generator reads carries
+                /// it on every Load (`types::check_types`). It is the buffer's fact: no value number, identity or
+                /// subroutine name reads it off the load.
                 ///
                 /// `carried` marks a staged copy that crosses the chunk loop's back edge. The names and their packed vector are
                 /// the ones an earlier Load of the same names DECLARED ahead of the loop. `"load"` re-assigns the packed vector,

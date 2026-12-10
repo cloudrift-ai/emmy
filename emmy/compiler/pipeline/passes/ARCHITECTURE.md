@@ -168,13 +168,13 @@ end, which the tune DB refuses to store. Where the kernel does more with the val
 and another reads) the piece is another kernel and the seam stays offered.
 
 A seam is spelled by its subroutine's name, `PLACE@s_<12 hex>`: the digest of the subroutine's content, its buffers
-placeholders and its size hints left out, as a kernel's identity leaves them out. The content is formed over stand-ins
-for the buffers, in the order the identity of the subroutine's storing kernel ranks them, because a normal form orders
-what commutes by name: two projections of one shape are one content whichever weight's name sorts first. Subroutines
-of one content that read different buffers take `.<n>`, numbered by the roles those buffers fill in the kernel's
-exact identity (`canonical_buffers`), which neither a buffer's name nor the graph around the kernel moves. A key
-therefore stays put when another part of the kernel changes, one value has one key, and two kernels of one identity
-offer the same keys.
+placeholders and its size hints and the types its loads say left out, as a kernel's identity leaves them out. The
+content is formed over stand-ins for the buffers, in the order the identity of the subroutine's storing kernel ranks
+them, because a normal form orders what commutes by name: two projections of one shape are one content whichever
+weight's name sorts first. Subroutines of one content that read different buffers take `.<n>`, numbered by the roles
+those buffers fill in the kernel's exact identity (`canonical_buffers`), which neither a buffer's name nor the graph
+around the kernel moves. A key therefore stays put when another part of the kernel changes, one value has one key, and
+two kernels of one identity offer the same keys.
 
 **The cut** (`realize`) leaves one piece per subroutine: the subroutine under a loop over its parameters, storing its
 value in a workspace. Every call of it becomes a load of the workspace at the call's arguments, in the rest of the
@@ -680,6 +680,14 @@ upstream demand once across every port. The partition is a function of the graph
 whatever order the producers are visited in — what a walk that grew a region from each producer and shrank it on a
 refusal could not promise. A region the splicer cannot build is an error (`ir/ARCHITECTURE.md`, the construction bound),
 never a smaller region. That maximal result is final: no later placement rule cuts it apart.
+
+**A fused kernel's loads say their types** (`020_type_loads`). What a kernel still loads after fusion is storage
+another kernel or the program wrote, at its tensor's type, and the rule writes that type on the load, in the kernel's
+body and in the subroutines it keeps. The body then says how wide each value is, and the normal form reads a sum's
+width off its operands (`fold_typed_zeros`, `ir/ARCHITECTURE.md`). A load that already says another type than its
+buffer's is an error. The type is the buffer's fact, so it moves no identity and no seam's name: a stored kernel whose
+loads say nothing is the kernel a fresh lowering types. A pass that builds a load later (a cut's workspace, a split's
+map) writes no type on it; `030_stamp_types` gives it one in Kernel IR.
 
 **Measured evidence this rule is spending.** Dropping the work-growth cap and the merge-ordering pass is a deliberate
 trade: both existed because of a measurement, and neither measurement has been retaken. A merge that splices a compute
