@@ -11,6 +11,7 @@ use std::sync::Arc;
 use super::{
     Chains, Effects, Key, Number, Numbering, scope_tree_apart, spelled_key, value_numbers_apart,
 };
+use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::Operation;
@@ -98,11 +99,39 @@ impl Read<'_> {
     }
 }
 
+/// Why `body` is no later step of `first`, where the two say so as they stand, ahead of any numbering. Steps that
+/// read other buffers are other computations: the layers of a model, each with its weights. A body that holds
+/// another number of statements is another tree, whatever its statements are.
+fn unlike(index: usize, first: &Body, body: &Body) -> Option<String> {
+    let (reads, others) = (&first.buffers().0, &body.buffers().0);
+    let only = |held: &[Name], than: &[Name]| {
+        let mut names: Vec<&str> = held
+            .iter()
+            .filter(|name| !than.contains(name))
+            .map(|name| name.as_ref())
+            .collect();
+        names.sort_unstable();
+        names.join(", ")
+    };
+    let (new, gone) = (only(others, reads), only(reads, others));
+    if !new.is_empty() || !gone.is_empty() {
+        return Some(format!(
+            "step {index} reads [{new}] where step 0 reads [{gone}]"
+        ));
+    }
+    (body.statement_count() != first.statement_count())
+        .then(|| format!("step {index} is another body once the integers are left out"))
+}
+
 /// The proof that `bodies` are one step taken again and again, as far as they are: the first two must be, and the
 /// proof stops at the first body after them that is not, saying why.
 pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     if bodies.len() < 2 {
         return Err("one body is no step taken again".to_string());
+    }
+    // Most bodies that are no step say so as they stand: nothing is numbered for them.
+    if let Some(why) = unlike(1, &bodies[0], &bodies[1]) {
+        return Err(why);
     }
     let step = unshared(&bodies[0]);
     let first = Read::of(&step);
@@ -115,6 +144,10 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     let mut steps = 1;
     let mut stopped = None;
     for (index, body) in bodies.iter().enumerate().skip(1) {
+        if let Some(why) = unlike(index, &bodies[0], body) {
+            stopped = Some(why);
+            break;
+        }
         let other = Read::of(body);
         let why = if other.shape != first.shape || other.sites.len() != first.sites.len() {
             Some(format!(
@@ -418,11 +451,20 @@ mod tests {
             why.contains("is 17, where 0 moving 8 a step gives 16"),
             "{why}"
         );
-        let other = step("for a0 in 0..4:\n  in0 = load x[a0, 0]\n  out[a0] = in0");
+        let other = step(
+            "for a0 in 0..4:\n  in0 = load x[a0, 0]\n  in1 = load s[a0]\n  v0 = in0 * in1\n  out[a0] = v0",
+        );
         assert!(
             prove(&[read_at(0, 1), other])
                 .unwrap_err()
                 .contains("another body")
+        );
+        // A body that reads other buffers is told apart before anything is numbered, and the buffers are named.
+        let elsewhere =
+            step("for a0 in 0..4:\n  in0 = load x[a0, 0]\n  in1 = load t[a0]\n  out[a0] = in0");
+        assert_eq!(
+            prove(&[read_at(0, 1), elsewhere]).unwrap_err(),
+            "step 1 reads [t] where step 0 reads [s]"
         );
     }
 

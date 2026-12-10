@@ -24,7 +24,7 @@ use super::{
     canonicalize_expressions, coordinates, drop_unread_values, inner_ctx, read_counts,
     simplify_body, with_bodies,
 };
-use crate::body::Body;
+use crate::body::{Body, free_names};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
 use crate::numbering::{By, prove};
@@ -487,9 +487,10 @@ fn merged_at(root: &Body, site: &Site) -> Result<Option<Body>> {
     Ok(None)
 }
 
-/// What `site`'s select reads through the branch that binds `value`, as a body of its own: `root` cut to what the
-/// value reads, storing it where the select stands, with the coordinate at the values of `span` (its place in a
-/// range of that width, past the start of the span), simplified.
+/// What `site`'s select reads through the branch that binds `value`, as a body of its own: the loops around the
+/// select, each holding what the value is computed from and nothing else, around a store of the value where the
+/// select stands. The coordinate is at the values of `span` (its place in a range of that width, past the start of
+/// the span), and the body is simplified.
 fn slice(root: &Body, site: &Site, value: Name, span: &Span) -> Result<Body> {
     let place = Expression::binary(
         Operation::Remainder,
@@ -506,39 +507,43 @@ fn slice(root: &Body, site: &Site, value: Name, span: &Span) -> Result<Body> {
         atomic: false,
         swizzle: Name::from("NONE"),
     }));
-    fn probe(
+    /// The scope `body` on the way to the select: what the statement that leads on reads, then that statement.
+    fn along(
         body: &Body,
         path: &[usize],
         store: &Arc<Statement>,
         sigma: &HashMap<Name, Expression>,
-    ) -> Body {
-        let mut stmts = body.stmts().to_vec();
-        stmts[path[0]] = match &*stmts[path[0]] {
+    ) -> Result<Body> {
+        let lead = match &*body.stmts()[path[0]] {
             Statement::Loop(l) if path.len() > 1 => {
-                let mut inner = probe(&l.body, &path[1..], store, sigma);
+                let mut inner = along(&l.body, &path[1..], store, sigma)?;
                 if sigma.contains_key(&l.axis.name) {
                     inner = inner.map_each(&mut |stmt| Statement::substitute(stmt, sigma));
                 }
-                with_bodies(&stmts[path[0]], vec![inner])
+                with_bodies(&body.stmts()[path[0]], vec![inner])
             }
             _ => store.clone(),
         };
-        Body::new(stmts)
+        let mut stmts = body
+            .slice(0, path[0])
+            .cone(&free_names(&lead))?
+            .stmts()
+            .to_vec();
+        stmts.push(lead);
+        Ok(Body::new(stmts))
     }
-    // The branch's store is the one store left, so the cut keeps what the value reads and nothing else.
-    let stored = probe(root, &site.path, &store, &sigma).map_stmts(&mut |stmt| {
-        let other =
-            matches!(&**stmt, Statement::Write(write) if write.output != Name::from(BRANCH));
-        (!other).then(|| stmt.clone())
-    });
     // The copies are compared as the normal form spells them: simplified, each sum in its one spelling.
-    canonicalize_expressions(&simplify_body(&stored.pruned(&[])?)?, &[], true)
+    canonicalize_expressions(
+        &simplify_body(&along(root, &site.path, &store, &sigma)?)?,
+        &[],
+        true,
+    )
 }
 
 /// `root` with the branches `copies` of `site`'s select one branch, under `test`, that binds `moved`'s value.
 /// `moved` is the first copy's body with its integers at the coordinate: its statements are written under names of
-/// their own, each scope's ahead of the statement that leads on to the select. `None` where the copy holds a
-/// statement past the one that leads on, which a name bound again after the select leaves it.
+/// their own, each scope's ahead of the statement that leads on to the select. `None` where the copy is not the
+/// loops on the way to the select, each the last statement of its scope.
 fn grafted(
     root: &Body,
     site: &Site,
