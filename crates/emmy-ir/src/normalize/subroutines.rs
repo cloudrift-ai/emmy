@@ -22,7 +22,7 @@ use crate::body::{Body, Subroutine};
 use crate::expr::Expression;
 use crate::field::{Exprs, Names, SubroutineRef};
 use crate::identity::canonicalize_identity;
-use crate::statement::{Call, Loop, Statement, Write};
+use crate::statement::{Call, Loop, Statement, StatementType, Write};
 use crate::text::definition_text;
 use crate::{Error, Name, Result};
 
@@ -202,7 +202,20 @@ fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     let named = definition_text(&spelled.without_load_types())?.join("\n");
     let key = digest(&without_hints(&named));
     let name = Name::from(format!("s_{}", &key[..NAME_DIGITS]).as_str());
-    let content = Arc::from(digest(&text).as_str());
+    // The text names the seed and the subroutines the body calls, and a name leaves those two out: the content
+    // holds theirs, so one object is one definition all the way down.
+    let mut exact = text;
+    for here in body.of_types(&[StatementType::Call]) {
+        if let Statement::Call(call) = &**here.stmt() {
+            exact.push('\n');
+            exact.push_str(call.target.canonical.as_deref().unwrap_or_default());
+        }
+    }
+    if let Some(content) = seed.as_ref().and_then(|seed| seed.canonical.as_deref()) {
+        exact.push('\n');
+        exact.push_str(content);
+    }
+    let content = Arc::from(digest(&exact).as_str());
     Subroutine::canonical(name, axes, body, store.values[0], seed, content).map(interned)
 }
 
