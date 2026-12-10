@@ -19,7 +19,7 @@ from emmy.compiler.context import Context
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions, in_steps
+from emmy.compiler.ir.loop.assembly import definitions, in_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Call, Loop, parse_body
 from emmy.compiler.ir.tile import TileOp
@@ -286,6 +286,23 @@ def test_a_kernel_that_stores_a_state_and_reads_it_a_step_back_runs_it_step_by_s
     assert [target.name for target in in_steps(body)] == ["state"]
     assert not in_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(a0, a4, a3)")))
     assert not in_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(2, a4, a3)")))
+
+
+def test_a_kernel_reads_the_state_of_a_recurrence_it_does_not_run_step_by_step() -> None:
+    """A read at the step's own other cells makes the kernel run the recurrence ahead of the rest, over its cells.
+    Every call of it is then a read of that state, the one at the step's own coordinates too: a call that ran the
+    step where it stands would store the state a second time, from a nest that reads what later nests store."""
+    body = parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(a0, a4, a3)"))
+    stored, _ = stored_in_place(body)
+    assert [write.output for write in stored.writes].count("state") == 1
+
+    rng = np.random.default_rng(0)
+    k, q = rng.random((3, 4, 4), dtype=np.float32), rng.random((3, 4, 4), dtype=np.float32)
+    states = np.cumsum(k, axis=0)
+    kernel = LoopOp(body=body)
+    got = dict(zip(kernel.outputs, execute_loop_op_cpp(kernel, {"k": k, "q": q}, dict.fromkeys(kernel.outputs, states.shape)), strict=True))
+    np.testing.assert_allclose(got["states"], states, rtol=1e-5)
+    np.testing.assert_allclose(got["kept"], np.einsum("sik,skj->sij", q, states), rtol=1e-5)
 
 
 def test_a_recurrence_whose_states_only_the_next_step_reads_is_read_at_its_last_step_alone() -> None:
