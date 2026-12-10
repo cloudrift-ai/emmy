@@ -1,16 +1,17 @@
-//! Expanding a call: the body of the subroutine where the call stood, at the call's arguments.
+//! Expanding a call: the body of the subroutine in place of the call, at the call's arguments.
 //!
-//! The step writes nothing but that. An expanded body's statements stand where the call stood, under names of their
-//! own, and the steps of the normal form do the rest: placement moves each to the shallowest scope that binds what it
-//! reads and keeps one of every equal value, so two calls that differ in a parameter a statement does not read share
-//! it, and the merge of sibling reduce loops makes the loops of two calls over one axis one loop.
+//! Each statement of an expanded body stands at the outermost loop of the ones around the call that binds every
+//! coordinate it reads, under names of its own. So what a call computes from fewer coordinates than it is called at
+//! stands where a second call that differs in the others meets it, and the steps of the normal form share the two:
+//! placement keeps one of every equal value, and the merge of sibling reduce loops makes loops over one range one
+//! loop. The expansion itself shares nothing.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::definitions::fresh;
-use super::{assign, canonical_subroutine, prepare_body};
-use crate::body::{Body, Subroutine};
+use super::{assign, canonical_subroutine, prepare_body, with_bodies};
+use crate::body::{Body, Subroutine, free_names, ordered_sibling_defs};
 use crate::expr::Expression;
 use crate::field::SubroutineRef;
 use crate::statement::{Call, Statement, StatementType};
@@ -37,30 +38,95 @@ struct Expansion {
     done: HashMap<usize, Arc<Subroutine>>,
 }
 
+/// One scope around a call: the names it binds and the ones defined in it ahead of the call, and whether a
+/// statement may leave it for the scope around. A loop's body lets a statement out; a condition's does not, since
+/// what it guards runs only where it holds.
+struct Scope {
+    names: HashSet<Name>,
+    open: bool,
+}
+
+/// The statements a scope keeps, and the ones that leave it, each with the depth of the scope it stands in.
+type Placed = (Vec<Arc<Statement>>, Vec<(usize, Arc<Statement>)>);
+
 impl Expansion {
     /// `body` with its calls expanded, the names of each expanded body ones `body` does not hold.
     fn body(&mut self, body: &Body) -> Result<Body> {
         if body.of_types(&[StatementType::Call]).is_empty() {
             return Ok(body.clone());
         }
-        let mut taken = names(body);
-        body.try_map(&mut |stmt| {
+        let mut scopes = vec![Scope {
+            names: HashSet::new(),
+            open: false,
+        }];
+        let (stmts, _) = self.scope(body, &mut scopes, &mut names(body))?;
+        Ok(body.rebuilt(stmts))
+    }
+
+    /// One scope of a body, the innermost of `scopes`, with its calls expanded.
+    fn scope(
+        &mut self,
+        body: &Body,
+        scopes: &mut Vec<Scope>,
+        taken: &mut HashSet<Name>,
+    ) -> Result<Placed> {
+        let depth = scopes.len() - 1;
+        let mut kept: Vec<Arc<Statement>> = Vec::new();
+        let mut leaving: Vec<(usize, Arc<Statement>)> = Vec::new();
+        // A statement stands in the scope it was placed in, ahead of the block it left.
+        let mut place =
+            |stmt: Arc<Statement>, to: usize, kept: &mut Vec<Arc<Statement>>| match to == depth {
+                true => kept.push(stmt),
+                false => leaving.push((to, stmt)),
+            };
+        for stmt in body.stmts() {
+            let nested = stmt.nested();
+            if !nested.is_empty() {
+                let mut bodies = Vec::with_capacity(nested.len());
+                for child in &nested {
+                    scopes.push(Scope {
+                        names: stmt.binds_axes().into_iter().collect(),
+                        open: matches!(**stmt, Statement::Loop(_)),
+                    });
+                    let (inner, left) = self.scope(child, scopes, taken)?;
+                    scopes.pop();
+                    for (to, moved) in left {
+                        place(moved, to, &mut kept);
+                    }
+                    bodies.push(child.rebuilt(inner));
+                }
+                let rebuilt = with_bodies(stmt, bodies);
+                scopes[depth].names.extend(ordered_sibling_defs(&rebuilt));
+                kept.push(rebuilt);
+                continue;
+            }
             let Statement::Call(call) = &**stmt else {
-                return Ok(Some(vec![stmt.clone()]));
+                scopes[depth].names.extend(stmt.defines());
+                kept.push(stmt.clone());
+                continue;
             };
             let target = self.subroutine(&call.target.0)?;
+            scopes[depth].names.insert(call.name);
             if target.is_recurrence() {
-                return Ok(Some(vec![if Arc::ptr_eq(&target, &call.target.0) {
+                kept.push(if Arc::ptr_eq(&target, &call.target.0) {
                     stmt.clone()
                 } else {
                     Arc::new(Statement::Call(Call {
                         target: SubroutineRef(target),
                         ..call.clone()
                     }))
-                }]));
+                });
+                continue;
             }
-            Ok(Some(expanded(call, &target, &mut taken)))
-        })
+            let (expanded, result) = expanded(call, &target, taken);
+            for moved in expanded {
+                let to = bound_at(&moved, scopes);
+                scopes[to].names.extend(ordered_sibling_defs(&moved));
+                place(moved, to, &mut kept);
+            }
+            kept.push(assign(&call.name, Expression::var(&result), None));
+        }
+        Ok((kept, leaving))
     }
 
     /// `sub` with the calls of its body expanded; a recurrence is formed again, and expanded again while forming
@@ -99,9 +165,25 @@ impl Expansion {
     }
 }
 
-/// The statements `call` expands into: the body of `target`, which holds no call but a recurrence's, under names
-/// `taken` does not hold, its parameters the call's arguments, and the call's name bound to its result.
-fn expanded(call: &Call, target: &Subroutine, taken: &mut HashSet<Name>) -> Vec<Arc<Statement>> {
+/// The depth of the outermost of `scopes` that `stmt` can stand in: the innermost that binds or defines a name it
+/// reads, and no further out than a scope nothing leaves.
+fn bound_at(stmt: &Statement, scopes: &[Scope]) -> usize {
+    let read = free_names(stmt);
+    (0..scopes.len())
+        .rev()
+        .find(|depth| {
+            !scopes[*depth].open || read.iter().any(|name| scopes[*depth].names.contains(name))
+        })
+        .unwrap_or(0)
+}
+
+/// The statements `call` expands into and the name of their result: the body of `target`, which holds no call but a
+/// recurrence's, under names `taken` does not hold, its parameters the call's arguments.
+fn expanded(
+    call: &Call,
+    target: &Subroutine,
+    taken: &mut HashSet<Name>,
+) -> (Vec<Arc<Statement>>, Name) {
     let rename: HashMap<Name, Name> = target
         .body
         .defined()
@@ -114,15 +196,14 @@ fn expanded(call: &Call, target: &Subroutine, taken: &mut HashSet<Name>) -> Vec<
         .into_iter()
         .zip(call.args.iter().cloned())
         .collect();
-    let mut out: Vec<Arc<Statement>> = target
+    let stmts = target
         .body
         .stmts()
         .iter()
         .map(|stmt| Statement::substitute(&Statement::rename(stmt, &rename), &at))
         .collect();
     let result = rename.get(&target.result).unwrap_or(&target.result);
-    out.push(assign(&call.name, Expression::var(result), None));
-    out
+    (stmts, *result)
 }
 
 /// Every name `body` holds: the ones it defines, binds and reads, at any depth.
