@@ -695,16 +695,18 @@ def test_input_spelling_reaches_cuda_source_without_format_ir():
         for name, spec in plan.weights.items()
         if name.startswith("w_decoded_") and spec.generated is not None and spec.generated[1] == (256,)
     }
-    assert set(index_tables) == {"w_decoded_shift_step", "w_decoded_tile_step"}
+    assert set(index_tables) == {"w_decoded_tile_step"}  # the step counter is stated in the body, the tile order a table
     assert any(spec.generated is not None and spec.generated[1] == (128, 128) for spec in plan.weights.values())
     from emmy.serving.gen_runner import _bind_plan_constants
 
     assert set(_bind_plan_constants(plan, {}, cache=None)) == set(plan.weights)
     # The decode is integer bit manipulation in 32 and 64 bits, its 64-bit window shifted right by zeros, and its
-    # 16-bit codes read as halves through the low half of a register.
+    # 16-bit codes read as halves through the low half of a register. Its divisors are literals, so a remainder by
+    # sixteen is an ``and`` and no ``rem`` is left.
     source = "\n".join(op.kernel_source for op in cuda)
     opcodes = {line.split()[0] for line in source.splitlines() if line.startswith("\t") and not line.startswith("\t//")}
-    for opcode in ("shl.b32", "shr.u64", "and.b32", "or.b64", "xor.b32", "rem.s32", "cvt.u16.u32"):
+    assert not any(opcode.startswith("rem.") for opcode in opcodes)
+    for opcode in ("shl.b32", "shr.u64", "and.b32", "or.b64", "xor.b32", "cvt.u16.u32"):
         assert opcode in opcodes, sorted(opcodes)
     active_ir = "\n".join(f"{nid} {type(node.op).__module__} {type(node.op).__name__}" for nid, node in lowered.nodes.items())
     assert "trellis" not in active_ir.lower() and "exl3" not in active_ir.lower()
@@ -954,7 +956,7 @@ def test_storage_expanding_checkpoint_trunk_compiles_plans_and_rebinds(tmp_path)
     assert any(weight.generated is not None for weight in plan.weights.values())
     for table in ("bit_start", "word_idx", "next_word"):
         assert f"p_w_{table}" not in plan.weights
-    assert {"p_w_shift_step", "p_w_tile_step"} <= set(plan.weights)
+    assert "p_w_tile_step" in plan.weights and "p_w_shift_step" not in plan.weights  # a table, and a stated sequence
     assert any(spec.generated is not None and spec.generated[1] == (128, 128) for spec in plan.weights.values())
 
     sources = _plan_sources(plan, torch.nn.Module(), F16, str(tmp_path), {})

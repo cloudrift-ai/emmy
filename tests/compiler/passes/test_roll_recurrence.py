@@ -156,6 +156,21 @@ def test_the_rolled_kernel_matches_eager(b: int, t: int, d: int, chunk: int) -> 
     np.testing.assert_allclose(chunks, reference, rtol=1e-4, atol=1e-5)
 
 
+@pytest.mark.parametrize("seed", ["torch.ones(B, D, D, dtype=q.dtype)", "torch.full((B, D, D), 0.5, dtype=q.dtype)"])
+def test_a_recurrence_that_starts_from_a_fill_rolls_from_that_fill(seed: str) -> None:
+    """The state starts from a filled tensor, which the body states as a literal and no kernel reads as an input.
+    It is no layout of zeros: the rolled kernel starts from the fill, not from zero."""
+    graph, _, (module, _, _) = graph_from_code(_delta(1, 6, 4, 2).replace("torch.zeros(B, D, D, dtype=q.dtype)", seed))
+    graph = _lifted(graph)
+    assert sum(node.op.carries for node in graph.nodes.values() if isinstance(node.op, TileOp)) == 1
+
+    arrays = _run(graph)
+
+    reference = torch.cat(module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g"))), 1).numpy()
+    chunks = np.concatenate([arrays[name] for name in graph.outputs], axis=1)
+    np.testing.assert_allclose(chunks, reference, rtol=1e-4, atol=1e-5)
+
+
 _SINKHORN = """
 import torch, torch.nn as nn
 class Sinkhorn(nn.Module):

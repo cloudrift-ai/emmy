@@ -41,7 +41,7 @@ from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp, UnfusableStmt
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
 from emmy.compiler.ir.loop.assembly import NotSupported, Program, definitions, recurrence, seed_buffers
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Call, Load, Loop, Recur, Statement, Subroutine, Write, prove_steps
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Call, Let, Load, Loop, Recur, Statement, Subroutine, Write, prove_steps
 from emmy.compiler.pipeline import Match, RuleSkipped
 from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, carries_state, live_outputs_of
 
@@ -116,13 +116,19 @@ def _chain(graph: Graph, first: Node, kind: Kinds) -> list[Node]:
 
 
 def _is_zero(graph: Graph, name: str) -> bool:
+    """Whether the buffer holds zeros alone: a zero constant, or a layout of zeros. A scalar the body states is a
+    ``Let`` and no input (``095_bind_constants``), so a layout is read for the literals it writes as well as for
+    the buffers it reads: a fill of ones reads nothing and is not zero."""
     producer = graph.producer(name)
     if producer is None:
         return False
     if isinstance(producer.op, ConstantOp):
         return producer.op.value == 0
-    layout = isinstance(producer.op, LoopOp) and not Body(producer.op.body).iter_of_type(Assign, Accum)
-    return layout and all(_is_zero(graph, source) for source in producer.inputs)
+    if not isinstance(producer.op, LoopOp) or Body(producer.op.body).iter_of_type(Assign, Accum):
+        return False
+    stated = Body(producer.op.body).iter_of_type(Let)
+    zeros = all(isinstance(let.value, Literal) and let.value.value == 0 for let in stated)
+    return zeros and all(_is_zero(graph, source) for source in producer.inputs)
 
 
 def _steps(graph: Graph, chain: list[Node], kind: Kinds) -> tuple[list[frozenset[str]], list[str], int]:

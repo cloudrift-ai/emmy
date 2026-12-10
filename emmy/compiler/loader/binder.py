@@ -98,6 +98,16 @@ def evaluate_source_graph(record, sources: dict[str, np.ndarray]) -> np.ndarray 
     return np.ascontiguousarray(result.outputs[record.outputs[0]])
 
 
+def record_value(op, sources: dict[str, np.ndarray]) -> np.ndarray | None:  # noqa: ANN001 — a ConstantOp, duck-typed
+    """The values a constant's bind record computes over ``sources``, its own load chain applied. ``None`` for a
+    constant with no record, or one whose record names a source ``sources`` does not hold: with no sources at all,
+    that leaves the values of a source-free record, a generated constant."""
+    if op.source_graph is None:
+        return None
+    value = evaluate_source_graph(op.source_graph, sources)
+    return None if value is None else apply_load_ops(value, op.load_ops)
+
+
 def bind_constants(graph: Graph, sources: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """Build the per-node ``input_data`` dict for every ``ConstantOp``.
 
@@ -114,9 +124,9 @@ def bind_constants(graph: Graph, sources: dict[str, np.ndarray]) -> dict[str, np
         if op.source_graph is not None:
             # Folded static computation: evaluate the record over the same per-path
             # sources, then run this constant's own trailing chain.
-            val = evaluate_source_graph(op.source_graph, sources)
+            val = record_value(op, sources)
             if val is not None:
-                out[nid] = apply_load_ops(val, op.load_ops)
+                out[nid] = val
             continue
         src = assemble_source(op, sources)
         if src is None:

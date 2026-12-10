@@ -1,12 +1,11 @@
 """A scatter fused into one kernel beside a store over another sweep keeps its store through the kernel lowering
 (CPU-only: the program is lowered to Kernel IR for an RTX 5090 and nothing runs)."""
 
-import pytest
 import torch
 
 from emmy.compiler.context import Context
 from emmy.compiler.ir.kernel import KernelOp
-from emmy.compiler.pipeline import CUDA_PASSES, LoweringError, Pipeline
+from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.trace.torch import trace_module
 
 
@@ -36,13 +35,9 @@ def test_one_rows_scatter_keeps_its_store():
     assert {"scatter", "softmax"} <= _written(_RankedSlots(), 1)
 
 
-@pytest.mark.xfail(
-    raises=LoweringError,
-    strict=True,
-    reason="at two rows the kernel lowering drops the fused kernel's scatter store, so every row is declined (#1248)",
-)
 def test_two_rows_scatter_keeps_its_store():
-    """Kept fused: the cut that hands each output its own kernel avoids the dropped store, and is offered beside this."""
+    """Kept fused, at more rows than one. The kernel lowering dropped this store while the ids it scatters were a
+    constant buffer, loaded in a loop of its own (#1248); they are the loop coordinate now and the store stays."""
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     with pinned_knobs({"PLACE": "fuse"}):
@@ -93,7 +88,7 @@ def test_the_native_rotary_cache_store_spreads_over_the_rows_and_heads_it_writes
 
     ((positions,),) = set(kernels) - outputs
     assert set(kernels) == outputs | {(positions,)}
-    assert set(kernels[(positions,)].inputs) == {"position", "arange"} and kernels[(positions,)].output.shape == (rows,)
+    assert set(kernels[(positions,)].inputs) == {"position"} and kernels[(positions,)].output.shape == (rows,)
     assert all(positions in kernels[names].inputs for names in outputs)
     launches = {names: kernels[names].op.grid[0][0] for names in outputs}
     assert all(blocks > 1 for blocks in launches.values()), launches

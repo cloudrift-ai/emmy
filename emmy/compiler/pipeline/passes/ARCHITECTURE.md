@@ -579,12 +579,29 @@ linear's result under its reshape, composed into the consumer's operand map). Wh
 transient too, the transient buffer is then the value's only storage, so it becomes public and its rounding is spelled
 like any other; a composition whose consumer writes a public buffer keeps its spelling.
 
-Static scalar binding also happens before fusion. `095_bind_scalar_constants` replaces a load from a finite FP32
-`ConstantOp.value` with a typed `Let` holding its storage-rounded literal. The value then belongs to the Loop body
-and its exact identity, and the unused input leaves the kernel ABI. This is an exact representation of an immutable
-compile-time value, not a schedule choice. Runtime inputs, externally bound constants, transformed or checkpoint
-sources, other storage types and nonfinite values retain their loads. Their literal representation is not covered
-by this rule. Signed zero remains distinct through normalization, fusion and identity.
+Constants are bound into the body before fusion too, where every op is a kernel and every read of a constant is a
+load at an index. `095_bind_constants` replaces a load the body can state exactly with a typed `Let`. The value then
+belongs to the Loop body and its exact identity, and the unused input leaves the kernel ABI. This is an exact
+representation of an immutable compile-time value, not a schedule choice, and it answers to no knob.
+
+- A load from a static scalar (`ConstantOp.value`) becomes its literal. A finite FP32 one is the storage-rounded
+  value, and signed zero remains distinct through normalization, fusion and identity. An integer or a boolean one is
+  the value its storage holds, where the traced value is that integer and fits the type. Other float types and
+  nonfinite values retain their loads: their literal representation is not covered by this rule.
+- A load from a generated constant (a source-free bind record) becomes an expression of the index it is read at,
+  where the constant's values are one: one value, an integer sequence along one axis (`start + step * i`), equal
+  blocks of one (`i / block`), or a mask that compares two coordinates. A loaded `[0, 4, 8, ...]` hides what
+  `4 * coordinate` shows, and the integer polyhedron reads a comparison of loaded values as no constraint. The
+  form is read from the values, not from the operations that computed them, and it is kept only where it gives
+  every value. It costs no more than the load, so a table of real computation stays a buffer. Integers and
+  booleans only, and a float stored as its bits (BF16, FP8) is no integer.
+
+Runtime inputs, externally bound constants and checkpoint sources always retain their loads: a checkpoint tensor's
+values are bound at load, and one program serves other weights. A static `RangeOp` needs no rule of its own:
+`032_fold_constant_subgraphs` folds it into a generated constant, and its loads are stated here as any other's, so
+an index or a mask built from a static `arange` is a function of the loop coordinates. A symbolic one is a loop
+storing its coordinate. No width is chosen for any of these integers: the kernel lowering sizes each integer
+operation from the range of its values.
 
 FP16/BF16 matmul decomposition declares its product at FP32 before reduction. Widening only the accumulator loses
 precision or overflows at each half-precision multiply, even when the dot product is representable. The explicit

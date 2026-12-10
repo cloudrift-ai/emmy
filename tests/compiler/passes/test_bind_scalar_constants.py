@@ -6,7 +6,7 @@ import pytest
 from emmy.compiler.backend.numpy import NumpyBackend
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
-from emmy.compiler.dtype import BF16, F16, F32, F64, I32
+from emmy.compiler.dtype import BF16, BOOL, F16, F32, F64, I32, I64, U8, U64
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
@@ -17,7 +17,7 @@ from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, statements
 
-_RULE = "095_bind_scalar_constants"
+_RULE = "095_bind_constants"
 
 
 def _program(value=0.1, *, dtype=F32, shape=(1,), producer=None, name="constant"):
@@ -68,7 +68,10 @@ def test_static_f32_binding_preserves_stored_bits(value):
         (ConstantOp("constant", value=0.1), F16, (1,)),
         (ConstantOp("constant", value=0.1), BF16, (1,)),
         (ConstantOp("constant", value=0.1), F64, (1,)),
-        (ConstantOp("constant", value=1), I32, (1,)),
+        (ConstantOp("constant", value=0.5), I32, (1,)),
+        (ConstantOp("constant", value=256), U8, (1,)),
+        (ConstantOp("constant", value=float(2**63)), U64, (1,)),  # past what a literal holds
+        (ConstantOp("constant", value=2), BOOL, (1,)),
         (ConstantOp("constant", value=float("inf")), F32, (1,)),
         (ConstantOp("constant", value=float("nan")), F32, (1,)),
         (ConstantOp("constant", value=1e100), F32, (1,)),
@@ -80,6 +83,31 @@ def test_runtime_external_and_unsupported_storage_stay_loads(producer, dtype, sh
     bound = _bind(_program(producer=producer, dtype=dtype, shape=shape))
     assert len(bound.nodes["out"].op.loads) == 1
     assert bound.nodes["out"].inputs == ["constant"]
+
+
+@pytest.mark.parametrize(
+    ("value", "dtype", "stored"),
+    [
+        (1, I32, 1),
+        (8.0, I64, 8),
+        (-3.0, I64, -3),
+        (float(2**62), I64, 2**62),
+        (255, U8, 255),
+        (float(2**62), U64, 2**62),
+        (True, BOOL, True),
+        (0.0, BOOL, False),
+    ],
+)
+def test_a_static_integer_or_boolean_is_the_value_its_storage_holds(value, dtype, stored):
+    """The trace captures a literal as a float; the body states the integer the buffer would have held."""
+    graph = _program(value, dtype=dtype)
+    expected = NumpyBackend().run(graph)[0].outputs["out"]
+    bound = _bind(graph)
+    kernel = bound.nodes["out"].op
+    assert not kernel.loads and bound.nodes["out"].inputs == []
+    literal = next(stmt for stmt in kernel.body.iter() if isinstance(stmt, Let))
+    assert literal.dtype == dtype and literal.value.value == stored and type(literal.value.value) is type(stored)
+    np.testing.assert_array_equal(NumpyBackend().run(bound)[0].outputs["out"], expected)
 
 
 def test_externally_bound_scalar_remains_a_runtime_value():
