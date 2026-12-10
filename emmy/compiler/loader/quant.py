@@ -2502,7 +2502,6 @@ def spell_mxfp4_inputs(
 
         expanded = (*lead, n, k // 32, 16, 2)
         values_shape = (*lead, n, k // 32, 32)
-        ones = (1,) * (len(lead) + 3)
         blocks_i32 = graph.add_node(
             op=ElementwiseOp(op="copy"),
             inputs=[blocks],
@@ -2514,25 +2513,11 @@ def spell_mxfp4_inputs(
             output=Tensor(f"{name}_blocks_view", (*lead, n, k // 32, 16, 1), "i32"),
         )
         blocks_bc = broadcast_to(graph, blocks_view, expanded)
-        # The nibble shift depends on the lane alone, so it is built at the lane extent and
-        # broadcast at the use site — the awq4 unpack's idiom. Multiplying the broadcast lanes
-        # instead makes the product a per-weight constant cone, which folds into a device table
-        # as wide as the weights themselves: one i32 load per decoded nibble, in the K-loop.
-        lanes = graph.add_node(
-            op=RangeOp(start=0, stop=2, step=1, dtype="i32"),
-            inputs=[],
-            output=Tensor(f"{name}_lanes", (2,), "i32"),
-        )
-        lanes = graph.add_node(
-            op=ReshapeOp(shape=(*ones, 2)),
-            inputs=[lanes],
-            output=Tensor(f"{name}_lanes_view", (*ones, 2), "i32"),
-        )
-        four = const_bc(graph, name=f"{name}_four", value=4, target_shape=(*ones, 2), dtype="i32")
+        # The nibble shift is a function of the lane alone: 0 for a byte's low nibble, 4 for its high one.
         shifts = graph.add_node(
-            op=ElementwiseOp(op="multiply"),
-            inputs=[lanes, four],
-            output=Tensor(f"{name}_shifts", (*ones, 2), "i32"),
+            op=RangeOp(start=0, stop=8, step=4, dtype="i32"),
+            inputs=[],
+            output=Tensor(f"{name}_shifts", (2,), "i32"),
         )
         shifted = graph.add_node(
             op=ElementwiseOp(op="right_shift"),

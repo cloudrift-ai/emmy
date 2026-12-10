@@ -11,7 +11,7 @@ from emmy.compiler.dtype import F8E4M3, decode_f4x2
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.frontend.ir import LinearOp, ReshapeOp
-from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp
+from emmy.compiler.ir.tensor.ir import ElementwiseOp, RangeOp, ReduceOp
 from emmy.compiler.loader.quant import (
     _AWQ4,
     _GPTQ4,
@@ -353,15 +353,14 @@ def test_spell_nvfp4_inputs_refuses_storage_that_does_not_pack_the_logical_weigh
         spell_nvfp4_inputs(graph, {"w": ((8, 32), (8, 2))})
 
 
-def test_spell_mxfp4_inputs_keeps_the_nibble_shift_at_the_lane_extent():
-    """The shift that picks a byte's low or high nibble depends on the lane alone. Built at the
-    weight extent instead, it is a constant cone as wide as the weights, which folds into a device
-    table read once per decoded nibble inside the K-loop — four bytes of traffic per half-byte of
-    weight. The awq4 unpack builds it small and broadcasts at the use site; so does this one."""
+def test_spell_mxfp4_inputs_states_the_nibble_shift_as_a_range_over_the_lanes():
+    """The shift that picks a byte's low or high nibble depends on the lane alone, so it is a range over the two
+    lanes: the kernel computes it from its coordinate. A product at the weight extent instead is a constant cone
+    as wide as the weights, which folds into a device table read once per decoded nibble inside the K-loop."""
     graph = _input_graph((8, 64))
     spell_mxfp4_inputs(graph, {"w": ((8, 2, 16), (8, 2))}, transposed=False)
     graph.validate()
-    assert tuple(d.as_static() for d in graph.nodes["w_shifts"].output.shape) == (1, 1, 1, 2)
+    assert graph.nodes["w_shifts"].op == RangeOp(start=0, stop=8, step=4, dtype="i32")
 
 
 def test_spell_mxfp4_inputs_decodes_in_place_for_the_f_linear_orientation():
@@ -409,7 +408,6 @@ def test_spell_mxfp4_inputs_takes_a_stacked_expert_tensor():
         assert spell_mxfp4_inputs(graph, {"w": (blocks.shape, scales.shape)}, transposed=transposed) == {"w": "w_scale"}
         graph.validate()
         assert tuple(d.as_static() for d in graph.nodes["w"].output.shape) == blocks.shape
-        assert tuple(d.as_static() for d in graph.nodes["w_shifts"].output.shape) == (1, 1, 1, 1, 2)
         x = np.linspace(-1, 1, np.prod(shape), dtype=np.float32).reshape(shape)
         backend = NumpyBackend()
         compiled = backend.compile(graph)
