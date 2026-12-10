@@ -24,12 +24,27 @@ const ROUNDS: usize = 8;
 /// `body` with every call of a subroutine expanded: the subroutine's body at the call's arguments. A call of a
 /// recurrence stays, since a value that reads itself has no body to expand into, and names the recurrence with the
 /// calls of its own body expanded. The calls are placed first, so equal calls are one call and a subroutine is
-/// expanded once per demand.
+/// expanded once per demand. A body that holds no call to expand is returned as it is.
 pub fn expand_calls(body: &Body) -> Result<Body> {
-    if body.of_types(&[StatementType::Call]).is_empty() {
+    if !expands(body, &mut HashSet::new()) {
         return Ok(body.clone());
     }
     Expansion::default().body(&prepare_body(body)?)
+}
+
+/// Whether `body` holds a call to expand: a call of a subroutine that is no recurrence, in `body` or in the body of
+/// a recurrence it calls. `seen` holds the recurrences already looked into, by object.
+fn expands(body: &Body, seen: &mut HashSet<usize>) -> bool {
+    body.of_types(&[StatementType::Call])
+        .iter()
+        .any(|here| match &**here.stmt() {
+            Statement::Call(call) => {
+                !call.target.is_recurrence()
+                    || (seen.insert(Arc::as_ptr(&call.target.0) as usize)
+                        && expands(&call.target.body, seen))
+            }
+            _ => false,
+        })
 }
 
 /// One expansion: the subroutines met, by object, each with the calls of its own body expanded.
@@ -52,7 +67,7 @@ type Placed = (Vec<Arc<Statement>>, Vec<(usize, Arc<Statement>)>);
 impl Expansion {
     /// `body` with its calls expanded, the names of each expanded body ones `body` does not hold.
     fn body(&mut self, body: &Body) -> Result<Body> {
-        if body.of_types(&[StatementType::Call]).is_empty() {
+        if !expands(body, &mut HashSet::new()) {
             return Ok(body.clone());
         }
         let mut scopes = vec![Scope {
@@ -404,6 +419,25 @@ for t in 0..3:
         ));
         assert_eq!(out.matches("for ").count(), 3, "{out}");
         assert_eq!(out.matches(" <- add(").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn a_body_with_no_call_to_expand_is_returned_as_it_is() {
+        // The only call is of a recurrence whose body holds none: nothing is placed, simplified or rebuilt.
+        let given = body(
+            "sub zero(i in 0..8) -> z:
+  z = load start[i]
+sub walk(t in 0..4, i in 0..8) -> v seed zero[start]:
+  old = recur(t - 1, i)
+  w = load W[t, i]
+  v = old * w
+for t in 0..4:
+  for i in 0..8:
+    unused = load W[t, i]
+    v = call walk[W, start](t, i)
+    out[t, i] = v",
+        );
+        assert!(expand_calls(&given).unwrap().ptr_eq(&given));
     }
 
     #[test]
