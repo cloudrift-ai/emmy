@@ -326,7 +326,7 @@ def test_kernel_selector_reconstructs_only_the_exact_derived_piece(tmp_path, cap
     from tests.compiler.realization import helpers as corpus
 
     path = tmp_path / "working.json"
-    document = corpus.load_case(corpus.CASES_DIR / "attention/rmsnorm-qk-sdpa-stat-b-cut.json").document
+    document = corpus.load_case(corpus.CASES_DIR / "attention/rmsnorm-qk-sdpa-composed-cut.json").document
     [kernel] = [kernel for kernel in document.kernels if not kernel.formed]
     assert any(row.kernel == kernel.ref for row in document.rows)
     if corruption == "missing_route":
@@ -357,7 +357,7 @@ def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
     from emmy.compiler.pipeline.pipeline import Run
     from tests.compiler.realization import helpers as corpus
 
-    document = corpus.load_case(corpus.CASES_DIR / "attention/rmsnorm-qk-sdpa-stat-b-cut.json").document
+    document = corpus.load_case(corpus.CASES_DIR / "attention/rmsnorm-qk-sdpa-composed-cut.json").document
     [kernel] = [kernel for kernel in document.kernels if not kernel.formed]
     path = tmp_path / "working.json"
     document.dump(path)

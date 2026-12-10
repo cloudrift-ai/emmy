@@ -838,8 +838,9 @@ def test_an_output_region_cut_preserves_both_outputs_and_lowers_both_pieces() ->
 
 
 _GQA = "attention/rmsnorm-gqa-b-cut.json"
-#: The buffers the normalized key of the GQA case reads: the key, its norm's constants and its norm's weight.
-_GQA_KEY = {"x1", "x4", "rms_norm_1_eps", "rms_norm_1_mean_count"}
+#: The buffers the normalized key of the GQA case reads: the key and its norm's weight. The norm's scalars are
+#: literals of the body.
+_GQA_KEY = {"x1", "x4"}
 
 
 def _nested_attention_cut(pins: dict[str, str]) -> Graph:
@@ -895,8 +896,8 @@ def test_composed_scoped_place_pins_cut_together_and_foreign_pins_are_skipped() 
     cut."""
     match, graph = _case_match(_COMPOSED)
     tile = graph.nodes[match.root_node_id].op
-    normed_q = _seam(tile, reads={"q", "qw", "qn_eps", "qn_mean_count"}, reduces=False)
-    normed_k = _seam(tile, reads={"k", "kw", "kn_eps", "kn_mean_count"}, reduces=False)
+    normed_q = _seam(tile, reads={"q", "qw"}, reduces=False)
+    normed_k = _seam(tile, reads={"k", "kw"}, reduces=False)
     statistic_k = _seam(tile, reads={"k"}, reduces=True)  # nested inside the normalized key
     pins = {
         normed_q.spelling: "cut",
@@ -920,7 +921,7 @@ def test_composed_scoped_place_pins_cut_together_and_foreign_pins_are_skipped() 
 
 def test_bare_and_scoped_place_cuts_compose_in_one_decision() -> None:
     match, graph = _case_match(_COMPOSED)
-    normed_k = _seam(graph.nodes[match.root_node_id].op, reads={"k", "kw", "kn_eps", "kn_mean_count"}, reduces=False)
+    normed_k = _seam(graph.nodes[match.root_node_id].op, reads={"k", "kw"}, reduces=False)
     pins = {"PLACE": "cut", normed_k.spelling: "cut"}
 
     with pinned_knobs(pins):
@@ -1405,8 +1406,12 @@ def test_a_cut_piece_is_the_kernel_its_value_lifts_to_as_a_program_of_its_own(mo
 def test_re_keyed_pieces_pair_with_the_stored_pieces_that_read_the_same_inputs() -> None:
     """When every piece of a cut is re-keyed, no exact identity tells the stored pieces apart, and the fresh
     pieces need not come in the stored order. Each stored piece then takes the fresh piece that reads the same
-    inputs of the target: those keep their program names, so a q and a k projection piece of one shape stay apart."""
+    inputs of the target and writes outputs of the same type and size: the inputs keep their program names, so a q
+    and a k projection piece of one shape stay apart. Here the product alone reads an input, and the norm's scale and
+    the residual differ in what they write."""
     import json
+
+    from emmy.compiler.pipeline.search.golden.restamp import _writes
 
     _, root = _lifted(_norm_residual_graph())
     (product,) = _products(root.op)
@@ -1415,10 +1420,10 @@ def test_re_keyed_pieces_pair_with_the_stored_pieces_that_read_the_same_inputs()
     [target] = document.targets()
     inputs = set(target.loop_ir["inputs"])
 
-    def reads(kernel) -> set[str]:
-        return set(kernel.loop_ir["inputs"]) & inputs
+    def signature(kernel) -> tuple:
+        return frozenset(set(kernel.loop_ir["inputs"]) & inputs), _writes(kernel)
 
-    assert len({frozenset(reads(document.kernel(ref))) for ref in route.children}) == len(route.children) == 3
+    assert len({signature(document.kernel(ref)) for ref in route.children}) == len(route.children) == 3
     stale = {
         ref: replace(document.kernel(ref), loop_ir=json.loads(json.dumps(document.kernel(ref).loop_ir).replace(" * ", " - ")))
         for ref in route.children

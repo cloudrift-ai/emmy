@@ -324,12 +324,12 @@ def test_an_imported_files_constants_reach_its_placement_pool(tmp_path):
     source = file_source("golden", path)
     db = SearchDB()
     counts = import_file(db, path, source)
-    assert counts["constants"] == 2 and counts["perf rows"] == len(document.rows)
+    assert counts["constants"] == 1 and counts["perf rows"] == len(document.rows)
 
     [target] = document.targets()
     [pool] = placement_pools(db, golden_pools(db)[0])
     bound = document.executable(target, pool.bindings)
-    assert pool.kernel.exact_identity == target.exact_identity and set(pool.placement_constants) == {"add_c1", "linear_wt"}
+    assert pool.kernel.exact_identity == target.exact_identity and set(pool.placement_constants) == {"linear_wt"}
     assert pool.placement_constants == {name: bound.nodes[name].op.to_wire() for name in pool.placement_constants}
     assert all(isinstance(ConstantOp.from_wire(wire), ConstantOp) for wire in pool.placement_constants.values())
     assert db.constants() == {(source, target.exact_identity, "{}"): pool.placement_constants}
@@ -467,7 +467,7 @@ def test_constants_follow_the_input_names_of_the_kernel_copy_the_db_keeps(tmp_pa
     db.record_kernel(renamed.keyed(target.exact_identity))
     import_file(db, document.dump(tmp_path / "golden.json"), "golden:test")
     [pool] = placement_pools(db, golden_pools(db)[0])
-    assert set(pool.placement_constants) == {"add_c1", "other_wt"}
+    assert set(pool.placement_constants) == {"other_wt"}
     assert set(pool.placement_constants) <= set(pool.kernel.program(pool.bindings).inputs)
 
 
