@@ -25,7 +25,7 @@ def _two_subroutines_of_one_name() -> str:
     ("raise_it", "message"),
     [
         (lambda: parse_body("x = load"), "line 1: "),
-        (lambda: parse_body("sub f(r in 0..4) -> s:\n    s = exp(r)\nx = call f[a](1, 2)\nO[] = x"), "line 3: subroutine arguments"),
+        (lambda: parse_body("sub f(r in 0..4) -> s:\n    s = exp(r)\nx = call f[](1, 2)\nO[] = x"), "line 3: subroutine arguments"),
         (_two_subroutines_of_one_name, "subroutine"),
         (lambda: Expression.from_wire("a +"), "position 3"),
         (lambda: str(Var("a`b")), "no spelling"),

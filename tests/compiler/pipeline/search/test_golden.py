@@ -62,7 +62,7 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
 
     document = GoldenFile.load(Path(__file__).resolve().parents[4] / "recipes/Qwen3.6-35B-A3B-FP8/golden/rtx5090_sm120.json")
     root = document.kernels[7]  # the gdn2rows twin's linear norm reduction
-    assert root.name == "k_ae929c4f42fd"
+    assert root.name == "k_cab2d9ff3ec2"
     route = next(route for route in document.routing if route.parent == root.ref)
     [(_, _, pieces)] = mint(root, [route], Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name))
     assert len(pieces) == len(route.children)

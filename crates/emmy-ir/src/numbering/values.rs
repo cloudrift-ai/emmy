@@ -668,8 +668,9 @@ impl Context<'_> {
                 held.with_buffers(buffers)
             }
         });
+        // A call that names none adds nothing: its text is its target's definitions and the call.
         let named = match &recur {
-            Some(held) => definitions_text(held).ok(),
+            Some(held) => definitions_text(held).ok().map(|text| format!("{text}\n")),
             None => Some(String::new()),
         };
         let shell = Arc::new(Statement::Call(Call {
@@ -684,7 +685,7 @@ impl Context<'_> {
             body_lines(&Body::new(vec![shell.clone()]), "", &mut line),
         ) {
             (Some(definitions), Some(named), Ok(())) => {
-                format!("{named}\n{definitions}\n{}", line.join("\n"))
+                format!("{named}{definitions}\n{}", line.join("\n"))
             }
             _ => format!("{shell:?}"),
         }
