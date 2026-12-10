@@ -56,7 +56,9 @@ GEN_CHUNK_CAPTURE = "EMMY_GEN_CHUNK_CAPTURE"
 GEN_EMBED_GPU = "EMMY_GEN_EMBED_GPU"
 GEN_VISION_GPU = "EMMY_GEN_VISION_GPU"
 GEN_EXPERTS_GPU = "EMMY_GEN_EXPERTS_GPU"
+GEN_EXPERTS_ORDER = "EMMY_GEN_EXPERTS_ORDER"
 GEN_ROUTING_HISTOGRAM_INTERVAL = "EMMY_GEN_ROUTING_HISTOGRAM_INTERVAL"
+GEN_ROUTING_HISTOGRAM_FILE = "EMMY_GEN_ROUTING_HISTOGRAM_FILE"
 RENTAL_TAGS = "EMMY_RENTAL_TAGS"
 WORKERS = "EMMY_WORKERS"
 POOL_DRAW = "EMMY_POOL_DRAW"
@@ -325,6 +327,16 @@ def gen_experts_gpu() -> int | None:
     return budget
 
 
+def gen_experts_order() -> str:
+    """``EMMY_GEN_EXPERTS_ORDER`` — the file that orders each paged MoE layer's routed experts, most wanted first
+    (default empty = the checkpoint's order). The generative runner stores a layer's experts in that order, so the
+    resident experts of any ``EMMY_GEN_EXPERTS_GPU`` budget are the first of it, and maps the router's picks to
+    their stored places: the same programs, the same schedules and the same tokens. JSON, ``{"layers": {"<layer>":
+    [expert ids]}}``, which ``EMMY_GEN_ROUTING_HISTOGRAM_FILE`` writes from a server's traffic. No effect on a layer
+    the device holds whole. See `serving/ARCHITECTURE.md`."""
+    return _str(GEN_EXPERTS_ORDER)
+
+
 @contextmanager
 def gen_budgets_override(*, experts: int | None, embed: int | None):
     """Temporarily set the device budgets ``EMMY_GEN_EXPERTS_GPU`` and ``EMMY_GEN_EMBED_GPU`` to ``experts`` and
@@ -415,6 +427,15 @@ def gen_routing_histogram_interval(default: int = 0) -> int:
     decode replays remain visible. Snapshotting synchronizes the counters to the host and is
     therefore attempted only from an uncaptured forward. See `serving/ARCHITECTURE.md`."""
     return int_env(GEN_ROUTING_HISTOGRAM_INTERVAL, default)
+
+
+def gen_routing_histogram_file() -> str:
+    """``EMMY_GEN_ROUTING_HISTOGRAM_FILE`` — a file the generative runner rewrites at each histogram snapshot
+    (``EMMY_GEN_ROUTING_HISTOGRAM_INTERVAL``) with every MoE layer's experts, the most picked by decode steps first
+    (default empty = off): the file ``EMMY_GEN_EXPERTS_ORDER`` reads. Prefill rows are left out: a long prompt picks
+    nearly every expert, and its rows would outnumber the decode steps the order is for. See
+    `serving/ARCHITECTURE.md`."""
+    return _str(GEN_ROUTING_HISTOGRAM_FILE)
 
 
 def gen_m1_tier(default: int = 1) -> int:

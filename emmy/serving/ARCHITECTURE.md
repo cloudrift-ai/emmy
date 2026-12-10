@@ -114,6 +114,9 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   Counts are routed rows, not kernel launches: a prefill step can select the same slice for many rows while loading
   its weights once for that grouped dispatch. The feature is off by default and intended to measure whether a
   persistent input-slice residency policy has enough skew to justify moving cold weights out of GPU memory.
+  The fixed-slot decode's picks are counted apart from the routed path's, and `EMMY_GEN_ROUTING_HISTOGRAM_FILE=PATH`
+  rewrites, at each snapshot, a file of every layer's experts ordered by the decode's picks alone, the most picked
+  first: the expert order below. A long prefill step picks nearly every expert, so its rows are left out.
 - `sampling.py` — **no vLLM, no CUDA**. Pure-numpy token sampling (`Sampler`: greedy / temperature / top-k / top-p) +
   `apply_chat_template` (delegates to the HF tokenizer). Used by the standalone **generation oracle**
   (`commands/generate.py`) — `emmy generate`'s host loop re-runs the whole fp16 prefix each step on the CUDA
@@ -451,8 +454,14 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   a dead copy of one layer's experts); paged (`EMMY_GEN_EXPERTS_GPU` below the
   expert count), the first experts on the device and the rest in pinned host memory, declared to the runtime pager,
   which binds the page tables the kernels read through and the tables the compiler-spliced paging program keeps
-  (backend ARCHITECTURE, "Paging"). Bound once, so per-layer cached graphs
-  and the whole-step capture bake fixed pointers. `_moe_combine_slots` runs the router, writes the picks into the
+  (backend ARCHITECTURE, "Paging"). **Expert order:** `EMMY_GEN_EXPERTS_ORDER=PATH` names which experts those first
+  ones are. The file (JSON, `{"layers": {"<layer>": [expert ids]}}`) orders each paged layer's experts, the ones to
+  keep first; `_ensure_device` stores the layer's stacked tensors in that order before the split, so the pager, the
+  page tables and every program see the same layout as without it, and one file serves every budget. Both combines
+  then map the router's picks to their stored places, one fixed-shape gather on the device. A row's partials are
+  still summed in ascending checkpoint expert id, so an order changes no bit of the output; the histogram counts
+  checkpoint ids. A layer the device holds whole ignores the order. Bound once, so per-layer cached graphs and the
+  whole-step capture bake fixed pointers. `_moe_combine_slots` runs the router, writes the picks into the
   selector (one fixed-shape device write — no `unique()`/`.tolist()`/host sync, no per-step weight staging), runs
   the layer's program and combines the partials with one score matmul, so vLLM's whole-step decode graph records it
   (under the outer capture the program issues its raw launch sequence, mirroring `run_device`). On a sliced-expert
