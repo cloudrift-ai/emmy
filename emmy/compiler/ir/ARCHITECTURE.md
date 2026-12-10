@@ -480,9 +480,10 @@ its steps (`pipeline/passes/ARCHITECTURE.md`).
 Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`): the one
 writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores the recurrence's value at its step
 and cell into a buffer the subroutine names, and a `Recur` becomes a load of that buffer one step back. The step is
-the buffer's first coordinate, its shape the loops over the cells. A recurrence the kernel does not run step by step
-runs its steps in a nest of its own, ahead of the rest, and every call of it reads the state there, a call at the
-step's own coordinates too: one nest stores each state. The seed comes back beside it, and the host
+the buffer's first coordinate, its shape the loops over the cells. The store of a step is the last statement of its
+scope: every other read of the state there is of a step before, and stands ahead of it. A recurrence the kernel does
+not run step by step runs its steps in a nest of its own, ahead of the rest, and every call of it reads the state
+there, a call at the step's own coordinates too: one nest stores each state. The seed comes back beside it, and the host
 runner, the lift and both storages read it from there. The Tile lift takes the loop of the step as the kernel's
 serial axis: the term is one step, the store into the state one of the kernel's stores, and a load of the state a
 slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes the steps as launches in order over a state buffer,
