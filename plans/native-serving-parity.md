@@ -793,10 +793,10 @@ What the session changes for the milestones:
     to the owner as a recipe decision: a checkpoint whose experts fit the card whole — the model line publishes an
     NVFP4 quant, and NInfer fits with integer experts at 20.4 GiB — re-gated on GSM8K against the FP8 recipe.
     Gate: every Qwen3.6 bar cell green, or each miss named with its floor and the fallback question put. Needs 6,
-    11-15. Status 2026-12-08: not timed. After the cut rewrite the golden's Gated DeltaNet twins cannot be recorded
-    (the 4-row twin's kernel set recomputes the recurrence per output; the 256- and 1,024-row twins hit a lowering
-    error on the card), so the strict export refuses. A record run restored the other rows it could; the DISCOVERY
-    has the count. The cut fix comes first, then the gate on a new rental.
+    11-15. Status 2026-12-09: not timed. On a second rental the strict audit deploys 89 of 102 twins from the
+    golden alone; router, group, the 256- and 1,024-row Gated DeltaNet and the carry twins stop at an undecided cut
+    fork (the DISCOVERY names each), and the golden holds no traced program for the carry twins. Main's fusion stack
+    (#1531, #1533) re-keys the golden again; its last PR re-records it, then the gate on a new rental.
 
 17. **Hardware golden promotion and both prior refits, once.** Every row this plan and the retired tuning plan
     recorded on the RTX 5090 promotes with the record-and-promote flow; re-record what the restamps re-keyed and
