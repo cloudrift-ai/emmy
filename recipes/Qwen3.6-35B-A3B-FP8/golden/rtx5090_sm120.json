@@ -40205,32 +40205,6 @@
     "        slice_1__s_bc16febded03[a1, a2, a3] = v0"
    ]},"inputs":["x","p_block_input_layernorm_weight","p_block_linear_attn_in_proj_qkv_weight_bits","p_block_linear_attn_in_proj_qkv_weight_scale","squeeze","history","linear_2_wt","slice_1__s_9a251c565b52","slice_1__s_bc16febded03__seed"],"outputs":[["slice_1__s_bc16febded03","f32",[32,64,64]]]}
   ]},"formed":true,"traced":9},
-  {"loop_ir":{"inputs":[],"outputs":["full_c0_bc","zeros_scalar_bc"],"nodes":[
-   {"id":"full_c0_bc","op":"loop","attrs":{"body":[
-    "let f32 v0 = 0.0",
-    "let i64 v1 = 255",
-    "for a0 in 0..9:",
-    "  full_c0_bc[0, a0] = v1",
-    "  zeros_scalar_bc[0, a0] = v0"
-   ]},"outputs":[["full_c0_bc","i64",[1,9]],["zeros_scalar_bc","f32",[1,9]]]}
-  ]},"formed":true,"traced":18,"origins":["full_c0_bc","zeros_scalar_bc"],"bindings":{"num_tokens":1}},
-  {"loop_ir":{"inputs":["scatter_1","scatter"],"outputs":["_to_copy_2","select"],"nodes":[
-   {"id":"scatter","op":"input","outputs":[["scatter","i64",[1,9],"full_c0_bc"]]},
-   {"id":"scatter_1","op":"input","outputs":[["scatter_1","f32",[1,9],"zeros_scalar_bc"]]},
-   {"id":"_to_copy_2","op":"loop","attrs":{"body":[
-    "for a0 in 0..8:",
-    "  f32 in0 = load scatter_1[0, a0]",
-    "  acc0 <- add(acc0, in0) over a0",
-    "for a1 in 0..8:",
-    "  f32 in1 = load scatter_1[0, a1]",
-    "  v0 = in1 / acc0",
-    "  bf16 v1 = v0",
-    "  _to_copy_2[0, a1] = v1",
-    "for a2 in 0..8:",
-    "  i64 in2 = load scatter[0, a2]",
-    "  `select`[a2] = in2"
-   ]},"inputs":["scatter_1","scatter"],"outputs":[["_to_copy_2","bf16",[1,8]],["select","i64",[8]]]}
-  ]},"formed":true,"traced":18,"origins":["_to_copy_2","div","select","slice_1","slice_2","sum_2","sum_2_bc"],"bindings":{"num_tokens":1}},
   {"loop_ir":{"inputs":["state_next","history_next","history","state"],"outputs":["index_copy_1","index_copy"],"nodes":[
    {"id":"history","op":"input","outputs":[["history","bf16",[1,8192,4]]]},
    {"id":"history_next","op":"input","outputs":[["history_next","bf16",[1,8192,4]]]},
@@ -40251,34 +40225,6 @@
     "      index_copy_1[(int)v0 < 0 ? (int)v0 + 1 : (int)v0, a3, a4] = in1"
    ]},"inputs":["state_next","history_next","history","state"],"outputs":[["index_copy_1","bf16",[1,8192,4],"history"],["index_copy","f32",[1,32,128,128],"state"]]}
   ]},"formed":true,"traced":19,"origins":["index_copy","index_copy_1"]},
-  {"loop_ir":{"inputs":[],"outputs":["full_c0_bc","zeros_scalar_bc"],"nodes":[
-   {"id":"full_c0_bc","op":"loop","attrs":{"body":[
-    "let f32 v0 = 0.0",
-    "let i64 v1 = 255",
-    "for a0 in 0..64:",
-    "  for a1 in 0..9:",
-    "    full_c0_bc[a0, a1] = v1",
-    "    zeros_scalar_bc[a0, a1] = v0"
-   ]},"outputs":[["full_c0_bc","i64",[64,9]],["zeros_scalar_bc","f32",[64,9]]]}
-  ]},"formed":true,"traced":24,"origins":["full_c0_bc","zeros_scalar_bc"],"bindings":{"num_tokens":64}},
-  {"loop_ir":{"inputs":["scatter_1","scatter"],"outputs":["_to_copy_2","slice_1"],"nodes":[
-   {"id":"scatter","op":"input","outputs":[["scatter","i64",[64,9],"full_c0_bc"]]},
-   {"id":"scatter_1","op":"input","outputs":[["scatter_1","f32",[64,9],"zeros_scalar_bc"]]},
-   {"id":"_to_copy_2","op":"loop","attrs":{"body":[
-    "for a0 in 0..64:",
-    "  for a1 in 0..8:",
-    "    f32 in0 = load scatter_1[a0, a1]",
-    "    acc0 <- add(acc0, in0) over a1",
-    "  for a2 in 0..8:",
-    "    f32 in1 = load scatter_1[a0, a2]",
-    "    v0 = in1 / acc0",
-    "    bf16 v1 = v0",
-    "    _to_copy_2[a0, a2] = v1",
-    "  for a3 in 0..8:",
-    "    i64 in2 = load scatter[a0, a3]",
-    "    slice_1[a0, a3] = in2"
-   ]},"inputs":["scatter_1","scatter"],"outputs":[["_to_copy_2","bf16",[64,8]],["slice_1","i64",[64,8]]]}
-  ]},"formed":true,"traced":24,"origins":["_to_copy_2","div","slice_1","slice_2","sum_2","sum_2_bc"],"bindings":{"num_tokens":64}},
   {"loop_ir":{"inputs":["accepted","states_next","histories_next","history","state"],"outputs":["index_copy_1","index_copy"],"nodes":[
    {"id":"accepted","op":"input","outputs":[["accepted","i64",[1]]]},
    {"id":"histories_next","op":"input","outputs":[["histories_next","bf16",[3,8192,4]]]},
@@ -40301,34 +40247,6 @@
     "      index_copy_1[(int)v0 < 0 ? (int)v0 + 1 : (int)v0, a3, a4] = in2"
    ]},"inputs":["accepted","states_next","histories_next","history","state"],"outputs":[["index_copy_1","bf16",[1,8192,4],"history"],["index_copy","f32",[1,32,128,128],"state"]]}
   ]},"formed":true,"traced":30,"origins":["index","index_1","index_copy","index_copy_1"]},
-  {"loop_ir":{"inputs":[],"outputs":["full_c0_bc","zeros_scalar_bc"],"nodes":[
-   {"id":"full_c0_bc","op":"loop","attrs":{"body":[
-    "let f32 v0 = 0.0",
-    "let i64 v1 = 255",
-    "for a0 in 0..3:",
-    "  for a1 in 0..9:",
-    "    full_c0_bc[a0, a1] = v1",
-    "    zeros_scalar_bc[a0, a1] = v0"
-   ]},"outputs":[["full_c0_bc","i64",[3,9]],["zeros_scalar_bc","f32",[3,9]]]}
-  ]},"formed":true,"traced":37,"origins":["full_c0_bc","zeros_scalar_bc"],"bindings":{"num_tokens":3}},
-  {"loop_ir":{"inputs":["scatter_1","scatter"],"outputs":["_to_copy_2","slice_1"],"nodes":[
-   {"id":"scatter","op":"input","outputs":[["scatter","i64",[3,9],"full_c0_bc"]]},
-   {"id":"scatter_1","op":"input","outputs":[["scatter_1","f32",[3,9],"zeros_scalar_bc"]]},
-   {"id":"_to_copy_2","op":"loop","attrs":{"body":[
-    "for a0 in 0..3:",
-    "  for a1 in 0..8:",
-    "    f32 in0 = load scatter_1[a0, a1]",
-    "    acc0 <- add(acc0, in0) over a1",
-    "  for a2 in 0..8:",
-    "    f32 in1 = load scatter_1[a0, a2]",
-    "    v0 = in1 / acc0",
-    "    bf16 v1 = v0",
-    "    _to_copy_2[a0, a2] = v1",
-    "  for a3 in 0..8:",
-    "    i64 in2 = load scatter[a0, a3]",
-    "    slice_1[a0, a3] = in2"
-   ]},"inputs":["scatter_1","scatter"],"outputs":[["_to_copy_2","bf16",[3,8]],["slice_1","i64",[3,8]]]}
-  ]},"formed":true,"traced":37,"origins":["_to_copy_2","div","slice_1","slice_2","sum_2","sum_2_bc"],"bindings":{"num_tokens":3}},
   {"loop_ir":{"inputs":["x","p_block_input_layernorm_weight","linear_3_wt","p_block_linear_attn_dt_bias","p_block_linear_attn_a_log"],"outputs":["slice_1__s_738e7221635b"],"nodes":[
    {"id":"linear_3_wt","op":"input","outputs":[["linear_3_wt","bf16",[2048,32]]]},
    {"id":"p_block_input_layernorm_weight","op":"input","outputs":[["p_block_input_layernorm_weight","bf16",[2048]]]},
@@ -47779,34 +47697,6 @@
     "        slice_1__s_46112145b1e6[a1, a2, a3] = v0"
    ]},"inputs":["x","p_block_input_layernorm_weight","p_block_linear_attn_in_proj_qkv_weight_bits","p_block_linear_attn_in_proj_qkv_weight_scale","history","squeeze","linear_2_wt","slice_1__s_738e7221635b","slice_1__s_46112145b1e6__seed"],"outputs":[["slice_1__s_46112145b1e6","f32",[32,64,64]]]}
   ]},"formed":true,"traced":38},
-  {"loop_ir":{"inputs":[],"outputs":["full_c0_bc","zeros_scalar_bc"],"nodes":[
-   {"id":"full_c0_bc","op":"loop","attrs":{"body":[
-    "let f32 v0 = 0.0",
-    "let i64 v1 = 255",
-    "for a0 in 0..4:",
-    "  for a1 in 0..9:",
-    "    full_c0_bc[a0, a1] = v1",
-    "    zeros_scalar_bc[a0, a1] = v0"
-   ]},"outputs":[["full_c0_bc","i64",[4,9]],["zeros_scalar_bc","f32",[4,9]]]}
-  ]},"formed":true,"traced":42,"origins":["full_c0_bc","zeros_scalar_bc"],"bindings":{"num_tokens":4}},
-  {"loop_ir":{"inputs":["scatter_1","scatter"],"outputs":["_to_copy_2","slice_1"],"nodes":[
-   {"id":"scatter","op":"input","outputs":[["scatter","i64",[4,9],"full_c0_bc"]]},
-   {"id":"scatter_1","op":"input","outputs":[["scatter_1","f32",[4,9],"zeros_scalar_bc"]]},
-   {"id":"_to_copy_2","op":"loop","attrs":{"body":[
-    "for a0 in 0..4:",
-    "  for a1 in 0..8:",
-    "    f32 in0 = load scatter_1[a0, a1]",
-    "    acc0 <- add(acc0, in0) over a1",
-    "  for a2 in 0..8:",
-    "    f32 in1 = load scatter_1[a0, a2]",
-    "    v0 = in1 / acc0",
-    "    bf16 v1 = v0",
-    "    _to_copy_2[a0, a2] = v1",
-    "  for a3 in 0..8:",
-    "    i64 in2 = load scatter[a0, a3]",
-    "    slice_1[a0, a3] = in2"
-   ]},"inputs":["scatter_1","scatter"],"outputs":[["_to_copy_2","bf16",[4,8]],["slice_1","i64",[4,8]]]}
-  ]},"formed":true,"traced":42,"origins":["_to_copy_2","div","slice_1","slice_2","sum_2","sum_2_bc"],"bindings":{"num_tokens":4}},
   {"loop_ir":{"inputs":["position","q","keys","values"],"outputs":["_to_copy_3"],"nodes":[
    {"id":"keys","op":"input","outputs":[["keys","f8e4m3",[{"sym":"cache_tokens","hint":131072},2,256]]]},
    {"id":"position","op":"input","outputs":[["position","i64",[1]]]},
@@ -89546,63 +89436,7 @@
     "    v26 = v25 + v19",
     "    view_1[a2, a3] = v26"
    ]},"inputs":["sel","view_1__s_af0c5ff80999"],"outputs":[["view_1","i64",[64,8]],["where","i64",[384]]]}
-  ]},"formed":true,"traced":82,"origins":["_to_copy","_to_copy_1","_to_copy_2","add","add_1","add_2","add_c1_bc","and_1","cumsum","cumsum_1","eq","eq_1","floor_divide","floor_divide_1","floor_divide_1_c1_bc","floor_divide_c1_bc","index","le","lt_1","lt_1_c1_bc","mul","mul_c1_bc","remainder","remainder_c1_bc","sub","sub_1","sub_c1_bc","sum_1","sum_1_keepdim","sum_2","sum_2_keepdim","sum_3","sum_3_keepdim","unsqueeze","unsqueeze_1","unsqueeze_1_bc","unsqueeze_4","unsqueeze_4_bc","unsqueeze_5","unsqueeze_5_bc","unsqueeze_6","unsqueeze_6_bc","unsqueeze_7","unsqueeze_7_bc","unsqueeze_bc","view","view_1","where","where_c2_bc"]},
-  {"loop_ir":{"inputs":[],"outputs":["full_c0_bc","zeros_scalar_bc"],"nodes":[
-   {"id":"full_c0_bc","op":"loop","attrs":{"body":[
-    "let f32 v0 = 0.0",
-    "let i64 v1 = 255",
-    "for a0 in 0..1024:",
-    "  for a1 in 0..9:",
-    "    full_c0_bc[a0, a1] = v1",
-    "    zeros_scalar_bc[a0, a1] = v0"
-   ]},"outputs":[["full_c0_bc","i64",[1024,9]],["zeros_scalar_bc","f32",[1024,9]]]}
-  ]},"formed":true,"traced":102,"origins":["full_c0_bc","zeros_scalar_bc"],"bindings":{"num_tokens":1024}},
-  {"loop_ir":{"inputs":["scatter_1","scatter"],"outputs":["_to_copy_2","slice_1"],"nodes":[
-   {"id":"scatter","op":"input","outputs":[["scatter","i64",[1024,9],"full_c0_bc"]]},
-   {"id":"scatter_1","op":"input","outputs":[["scatter_1","f32",[1024,9],"zeros_scalar_bc"]]},
-   {"id":"_to_copy_2","op":"loop","attrs":{"body":[
-    "for a0 in 0..1024:",
-    "  for a1 in 0..8:",
-    "    f32 in0 = load scatter_1[a0, a1]",
-    "    acc0 <- add(acc0, in0) over a1",
-    "  for a2 in 0..8:",
-    "    f32 in1 = load scatter_1[a0, a2]",
-    "    v0 = in1 / acc0",
-    "    bf16 v1 = v0",
-    "    _to_copy_2[a0, a2] = v1",
-    "  for a3 in 0..8:",
-    "    i64 in2 = load scatter[a0, a3]",
-    "    slice_1[a0, a3] = in2"
-   ]},"inputs":["scatter_1","scatter"],"outputs":[["_to_copy_2","bf16",[1024,8]],["slice_1","i64",[1024,8]]]}
-  ]},"formed":true,"traced":102,"origins":["_to_copy_2","div","slice_1","slice_2","sum_2","sum_2_bc"],"bindings":{"num_tokens":1024}},
-  {"loop_ir":{"inputs":[],"outputs":["full_c0_bc","zeros_scalar_bc"],"nodes":[
-   {"id":"full_c0_bc","op":"loop","attrs":{"body":[
-    "let f32 v0 = 0.0",
-    "let i64 v1 = 255",
-    "for a0 in 0..256:",
-    "  for a1 in 0..9:",
-    "    full_c0_bc[a0, a1] = v1",
-    "    zeros_scalar_bc[a0, a1] = v0"
-   ]},"outputs":[["full_c0_bc","i64",[256,9]],["zeros_scalar_bc","f32",[256,9]]]}
-  ]},"formed":true,"traced":103,"origins":["full_c0_bc","zeros_scalar_bc"],"bindings":{"num_tokens":256}},
-  {"loop_ir":{"inputs":["scatter_1","scatter"],"outputs":["_to_copy_2","slice_1"],"nodes":[
-   {"id":"scatter","op":"input","outputs":[["scatter","i64",[256,9],"full_c0_bc"]]},
-   {"id":"scatter_1","op":"input","outputs":[["scatter_1","f32",[256,9],"zeros_scalar_bc"]]},
-   {"id":"_to_copy_2","op":"loop","attrs":{"body":[
-    "for a0 in 0..256:",
-    "  for a1 in 0..8:",
-    "    f32 in0 = load scatter_1[a0, a1]",
-    "    acc0 <- add(acc0, in0) over a1",
-    "  for a2 in 0..8:",
-    "    f32 in1 = load scatter_1[a0, a2]",
-    "    v0 = in1 / acc0",
-    "    bf16 v1 = v0",
-    "    _to_copy_2[a0, a2] = v1",
-    "  for a3 in 0..8:",
-    "    i64 in2 = load scatter[a0, a3]",
-    "    slice_1[a0, a3] = in2"
-   ]},"inputs":["scatter_1","scatter"],"outputs":[["_to_copy_2","bf16",[256,8]],["slice_1","i64",[256,8]]]}
-  ]},"formed":true,"traced":103,"origins":["_to_copy_2","div","slice_1","slice_2","sum_2","sum_2_bc"],"bindings":{"num_tokens":256}}
+  ]},"formed":true,"traced":82,"origins":["_to_copy","_to_copy_1","_to_copy_2","add","add_1","add_2","add_c1_bc","and_1","cumsum","cumsum_1","eq","eq_1","floor_divide","floor_divide_1","floor_divide_1_c1_bc","floor_divide_c1_bc","index","le","lt_1","lt_1_c1_bc","mul","mul_c1_bc","remainder","remainder_c1_bc","sub","sub_1","sub_c1_bc","sum_1","sum_1_keepdim","sum_2","sum_2_keepdim","sum_3","sum_3_keepdim","unsqueeze","unsqueeze_1","unsqueeze_1_bc","unsqueeze_4","unsqueeze_4_bc","unsqueeze_5","unsqueeze_5_bc","unsqueeze_6","unsqueeze_6_bc","unsqueeze_7","unsqueeze_7_bc","unsqueeze_bc","view","view_1","where","where_c2_bc"]}
  ],
  "routing": [
   {"parent":174,"arm":{"REDUCE@map.1/map.1/twist":"g16k"},"children":[178,179]},
