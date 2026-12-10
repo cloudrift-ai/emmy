@@ -1,8 +1,8 @@
-"""A range reaches Loop IR as a function of the loop coordinates, never as a buffer of values.
+"""A static range reaches Loop IR as a function of the loop coordinates, not as a buffer of values.
 
-Static or symbolic, a ``RangeOp`` lowers to a loop whose cell stores ``start + step * coordinate``, and fusion carries
-that expression into every reader: an index or a mask built from a range is then something a kernel can reason about.
-Each program is held to the NumPy reference on the host runner.
+A static ``RangeOp`` folds into a generated constant like any other static computation, and the rule that binds
+constants into a body states each load of it as ``start + step * index``: an index or a mask built from a range is
+then something a kernel can reason about. Each program is held to the NumPy reference on the host runner.
 """
 
 from __future__ import annotations
@@ -121,10 +121,20 @@ def test_a_static_range_is_start_plus_step_times_the_coordinate(start, stop, ste
 def test_a_range_past_32_bits_is_stated_as_it_is():
     """No width is chosen here: the kernel lowering sizes each integer operation from the range of its values."""
     graph = Graph()
-    graph.add_node(RangeOp(start=0, stop=2**33, step=2**31, dtype="i64"), [], Tensor("out", (4,), "i64"), node_id="out")
+    graph.add_node(InputOp(), [], Tensor("x", (4,), "i64"), node_id="x")
+    graph.add_node(RangeOp(start=0, stop=2**33, step=2**31, dtype="i64"), [], Tensor("r", (4,), "i64"), node_id="r")
+    graph.add_node(ElementwiseOp(op="add"), ["x", "r"], Tensor("out", (4,), "i64"), node_id="out")
+    graph.inputs, graph.outputs = ["x"], ["out"]
+    assert "2147483648 * a0" in lowered_body(graph)
+
+
+def test_a_range_the_program_returns_stays_a_bound_constant():
+    """Nothing reads it in a kernel, so no kernel is made to write it at every launch."""
+    graph = Graph()
+    graph.add_node(RangeOp(stop=8, dtype="i64"), [], Tensor("out", (8,), "i64"), node_id="out")
     graph.outputs = ["out"]
-    [kernel] = Pipeline.build(LOOP_PASSES).run(graph).nodes.values()
-    assert "2147483648 * a0" in "\n".join(pretty_body(kernel.op.body))
+    lowered = Pipeline.build(LOOP_PASSES).run(graph)
+    assert [type(node.op) for node in lowered.nodes.values()] == [ConstantOp]
 
 
 def test_the_native_cache_write_reads_no_range():

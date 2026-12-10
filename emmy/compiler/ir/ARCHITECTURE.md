@@ -422,11 +422,9 @@ it replaces the frontend layout ops via `coord_map` expressions.
 | `GatherOp`, `ScatterOp`              | Data-dependent reads / writes.                                 |
 | `IndexMapOp` + `IndexSource`         | Unified layout-only op over `Expression`.                            |
 
-`RangeOp`, `CastOp`, and `BitcastOp` are generic value operations, not checkpoint-format operations: each lowers as
-any tensor op does, and `032_fold_constant_subgraphs` folds one inside a static cone. A `RangeOp` is never a buffer
-of values by itself. Static or symbolic, it lowers to a loop that stores `start + step * coordinate`, and fusion
-carries that expression into every reader, so an index or a mask built from it is a function of the loop coordinates.
-It folds only as a leaf of a static cone that computes with it.
+`RangeOp`, `CastOp`, and `BitcastOp` are generic value operations, not checkpoint-format operations. Their current
+consumer is static reconstruction algebra, so `032_fold_constant_subgraphs` removes them before Loop lifting. A
+future runtime consumer may add ordinary lifting for the same semantics without changing checkpoint ingestion.
 
 Op metadata (arity / `commutative` / `associative` / `identity` /
 `has_identity` / `selecting` / `semiring_product`) lives on `ElementwiseImpl` in

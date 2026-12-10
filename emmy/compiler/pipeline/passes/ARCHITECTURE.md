@@ -589,17 +589,19 @@ representation of an immutable compile-time value, not a schedule choice, and it
   the value its storage holds, where the traced value is that integer and fits the type. Other float types and
   nonfinite values retain their loads: their literal representation is not covered by this rule.
 - A load from a generated constant (a source-free bind record) becomes an expression of the index it is read at,
-  where the constant's values are one: an integer sequence along one axis (`start + step * i`), equal blocks of
-  one (`i / block`), or a mask that compares two coordinates. A loaded
-  `[0, 4, 8, ...]` hides what `4 * coordinate` shows, and the integer polyhedron reads a comparison of loaded
-  values as no constraint. The form is read from the values, not from the operations that computed them, and it
-  is kept only where it gives every value. It costs no more than the load, so a table of real computation stays a
-  buffer. Integers and booleans only, and a float stored as its bits (BF16, FP8) is no integer.
+  where the constant's values are one: one value, an integer sequence along one axis (`start + step * i`), equal
+  blocks of one (`i / block`), or a mask that compares two coordinates. A loaded `[0, 4, 8, ...]` hides what
+  `4 * coordinate` shows, and the integer polyhedron reads a comparison of loaded values as no constraint. The
+  form is read from the values, not from the operations that computed them, and it is kept only where it gives
+  every value. It costs no more than the load, so a table of real computation stays a buffer. Integers and
+  booleans only, and a float stored as its bits (BF16, FP8) is no integer.
 
 Runtime inputs, externally bound constants and checkpoint sources always retain their loads: a checkpoint tensor's
-values are bound at load, and one program serves other weights. A `RangeOp` needs no binding. It never folds alone
-and lowers to a loop storing its coordinate, which fusion carries into its readers. No width is chosen for any of
-these integers: the kernel lowering sizes each integer operation from the range of its values.
+values are bound at load, and one program serves other weights. A static `RangeOp` needs no rule of its own:
+`032_fold_constant_subgraphs` folds it into a generated constant, and its loads are stated here as any other's, so
+an index or a mask built from a static `arange` is a function of the loop coordinates. A symbolic one is a loop
+storing its coordinate. No width is chosen for any of these integers: the kernel lowering sizes each integer
+operation from the range of its values.
 
 FP16/BF16 matmul decomposition declares its product at FP32 before reduction. Widening only the accumulator loses
 precision or overflows at each half-precision multiply, even when the dot product is representable. The explicit

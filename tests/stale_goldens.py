@@ -11,7 +11,7 @@ PR restamps every file, records it on its card and refits the priors once; it em
 only: a node that comes back green fails until its id is removed, and a node red for any other reason is never added.
 
 Stating a constant in the Loop body (cloudrift-ai/emmy#1543) re-keys the kernels that loaded one: a static integer
-range, a structured buffer the program fixes, or an integer or boolean scalar is a `Let` in the body now, where it
+range, another structured generated constant, or an integer or boolean scalar is a `Let` in the body now, where it
 was a load of an input. Its 507 nodes are 395 golden and 112 candidate nodes. The 142 of the RTX 5090's files are
 the red nodes of that PR's test job, the Qwen3.6 golden's taken again from a run after main re-recorded it. The 365
 of the other cards' files were each run and seen red; one was run only where that PR could have re-keyed its

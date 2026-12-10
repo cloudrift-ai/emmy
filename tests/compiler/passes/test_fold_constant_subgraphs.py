@@ -246,9 +246,13 @@ def test_externally_consumed_interior_declines_fold():
     assert set(_apply(graph).nodes) == set(graph.nodes)
 
 
-def _nibble_shift_graph() -> Graph:
-    """The mxfp4 nibble shift as #793 spells it: a two-lane range multiplied at the lane extent, then broadcast to
-    the packed weight's extent and consumed by an input-fed shift."""
+def test_range_below_a_lazy_broadcast_folds_where_it_stands():
+    # The mxfp4 nibble shift as #793 spells it: a two-lane range multiplied at the lane extent,
+    # then broadcast to the packed weight's extent and consumed by an input-fed shift. The
+    # broadcast root keeps its scalar computation lazy, and the range root deferred to that
+    # broadcast as the maximal cone — so the range folded nowhere. Nothing lowers a RangeOp, so
+    # it reached the kernel as an input and ``plan_from_graph`` refused the program at serving
+    # boot (``non-CudaOp 'RangeOp'``). A generated sequence folds where it stands.
     from emmy.compiler.pipeline.passes.frontend.decomposition._broadcast import broadcast_to
 
     graph = Graph()
@@ -271,54 +275,9 @@ def _nibble_shift_graph() -> Graph:
     )
     graph.inputs = ["words"]
     graph.outputs = ["out"]
-    return graph
-
-
-def test_a_range_alone_never_folds():
-    """A range is a coordinate, not a computation: the Loop lowering writes it as an expression, so it is no cone
-    of its own. Below a lazy broadcast the whole scalar computation stays lazy with it, and the kernel that reads
-    the shift computes it from its coordinate."""
-    from emmy.compiler.ir.loop import LoopOp
-    from emmy.compiler.ir.stmt import pretty_body
-    from emmy.compiler.pipeline import LOOP_PASSES
-
-    folded = _apply(_nibble_shift_graph())
-    assert isinstance(folded.nodes["lanes"].op, RangeOp)
-    assert not any(isinstance(node.op, ConstantOp) and node.op.source_graph is not None for node in folded.nodes.values())
-
-    lowered = Pipeline.build(LOOP_PASSES).run(_nibble_shift_graph())
-    assert {type(node.op) for node in lowered.nodes.values()} == {InputOp, LoopOp}
-    assert "= a1" in "\n".join(pretty_body(lowered.nodes["out"].op.body))
-
-
-def test_a_range_shared_with_a_runtime_reader_still_folds_with_its_cone():
-    """A cone that computes over a range folds whoever else reads the range: the record copies the range, and the
-    range stays in the program for its other reader."""
-    graph = Graph()
-    axis = graph.add_node(op=RangeOp(stop=16, dtype="i32"), inputs=[], output=Tensor("axis", (16,), "i32"), node_id="axis")
-    graph.add_node(op=CastOp(dtype="f64"), inputs=[axis], output=Tensor("factor", (16,), "f64"), node_id="factor")
-    graph.add_node(op=InputOp(), inputs=[], output=Tensor("x", (16,), "i32"), node_id="x")
-    graph.add_node(op=ElementwiseOp(op="add"), inputs=["x", axis], output=Tensor("shifted", (16,), "i32"), node_id="shifted")
-    graph.inputs, graph.outputs = ["x"], ["factor", "shifted"]
 
     folded = _apply(graph)
-    assert isinstance(folded.nodes["axis"].op, RangeOp)
-    np.testing.assert_array_equal(evaluate_source_graph(folded.nodes["factor"].op.source_graph, {}), np.arange(16, dtype=np.float64))
-
-
-def test_a_view_of_a_range_shared_by_two_cones_folds_into_both():
-    """A layout of a range never folds on its own, so two cones that compute over one view of a range each copy
-    it into their record. Rejecting them for the shared view would leave their computation to every launch."""
-    graph = Graph()
-    axis = graph.add_node(op=RangeOp(stop=16, dtype="i64"), inputs=[], output=Tensor("axis", (16,), "i64"), node_id="axis")
-    view = graph.add_node(op=ReshapeOp(shape=(16, 1)), inputs=[axis], output=Tensor("view", (16, 1), "i64"), node_id="view")
-    for name, dtype, op in (("cosine", "f32", "cos"), ("sine", "f64", "sin")):
-        angle = graph.add_node(op=CastOp(dtype=dtype), inputs=[view], output=Tensor(f"{name}_angle", (16, 1), dtype))
-        graph.add_node(op=ElementwiseOp(op=op), inputs=[angle], output=Tensor(name, (16, 1), dtype), node_id=name)
-    graph.outputs = ["cosine", "sine"]
-
-    folded = _apply(graph)
-    assert set(folded.nodes) == {"cosine", "sine"}
-    angles = np.arange(16).reshape(16, 1)
-    np.testing.assert_array_equal(evaluate_source_graph(folded.nodes["cosine"].op.source_graph, {}), np.cos(angles.astype(np.float32)))
-    np.testing.assert_array_equal(evaluate_source_graph(folded.nodes["sine"].op.source_graph, {}), np.sin(angles.astype(np.float64)))
+    assert not any(isinstance(node.op, RangeOp) for node in folded.nodes.values())
+    op = folded.nodes["lanes"].op
+    assert isinstance(op, ConstantOp) and op.source_graph is not None
+    np.testing.assert_array_equal(evaluate_source_graph(op.source_graph, {}), np.arange(2, dtype=np.int32))

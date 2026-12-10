@@ -625,9 +625,8 @@ def test_trace_select_lowers_rank_reducing_view_and_matches_eager():
     np.testing.assert_array_equal(next(iter(result.outputs.values())), Select()(x).numpy())
 
 
-def test_trace_static_arange_uses_range_op_and_stays_a_range():
-    """Static arange is value construction, not elementwise np.arange over a broadcast stop, and no pass folds it
-    into a buffer of values: the Loop lowering writes it as its coordinate."""
+def test_trace_static_arange_uses_range_op_and_replays_as_a_constant_source():
+    """Static arange is value construction, not elementwise np.arange over a broadcast stop."""
     import numpy as np
     import torch
     import torch.nn as nn
@@ -635,6 +634,7 @@ def test_trace_static_arange_uses_range_op_and_stays_a_range():
     from emmy.compiler.backend.numpy import NumpyBackend
     from emmy.compiler.ir.base import ConstantOp
     from emmy.compiler.ir.tensor.ir import RangeOp
+    from emmy.compiler.loader.binder import evaluate_source_graph
     from emmy.compiler.pipeline import TENSOR_PASSES, Pipeline
     from emmy.compiler.trace.torch import trace_module
 
@@ -651,8 +651,10 @@ def test_trace_static_arange_uses_range_op_and_stays_a_range():
     np.testing.assert_array_equal(next(iter(result.outputs.values())), Positions()(x).numpy())
 
     folded = Pipeline.build(TENSOR_PASSES).run(graph)
-    assert any(isinstance(node.op, RangeOp) for node in folded.nodes.values())
-    assert not any(isinstance(node.op, ConstantOp) and node.op.source_graph is not None for node in folded.nodes.values())
+    [positions] = [
+        node.op.source_graph for node in folded.nodes.values() if isinstance(node.op, ConstantOp) and node.op.source_graph is not None
+    ]
+    np.testing.assert_array_equal(evaluate_source_graph(positions, {}), np.arange(4))
 
 
 def test_trace_rejects_noninteger_arange():

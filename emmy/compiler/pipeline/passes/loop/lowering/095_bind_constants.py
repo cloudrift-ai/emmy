@@ -9,11 +9,12 @@ becomes a ``Let`` here, after every op is a kernel and before any two are fused:
   integer and fits the type. Other float types and nonfinite values retain their buffer representation until
   their exact typed literal contract is covered.
 - **A generated constant whose values are a function of their position** is that function of the index the load
-  reads it at, whatever that index is: an integer sequence along one axis, ``start + step * i``; equal blocks of
-  one, ``start + step * (i / block)``; a mask that holds along one axis up to, or from, a boundary that moves with
-  another axis (a causal mask), ``i + offset <= j``. Along every axis its values do not depend on, the constant is
-  a broadcast of the rest. ``032_fold_constant_subgraphs`` folds a static computation into such a constant; this
-  reads the values it holds, not how they were computed.
+  reads it at, whatever that index is: one value; an integer sequence along one axis, ``start + step * i``; equal
+  blocks of one, ``start + step * (i / block)``; a mask that holds along one axis up to, or from, a boundary that
+  moves with another axis (a causal mask), ``i + offset <= j``. Along every axis its values do not depend on, the
+  constant is a broadcast of the rest. ``032_fold_constant_subgraphs`` folds a static computation into such a
+  constant, a static ``RangeOp`` among them; this reads the values it holds, not how they were computed, so an
+  index or a mask built from a static ``arange`` reaches a kernel as its coordinates.
 
 Three rules bound the second kind, and it holds no knob:
 
@@ -93,7 +94,10 @@ def _of_the_position(constant: ConstantOp, tensor: Tensor) -> Expression | None:
     varying = [axis for axis in range(values.ndim) if (values != values.take([0], axis=axis)).any()]
     rest = values[tuple(slice(None) if axis in varying else 0 for axis in range(values.ndim))]
     proposed = None
-    if rest.ndim == 1 and rest.dtype.kind in "iu":
+    if rest.ndim == 0:
+        value = rest.item()
+        proposed = Literal(value, "bool" if tensor.dtype == BOOL else "int") if _fits(int(value)) else None
+    elif rest.ndim == 1 and rest.dtype.kind in "iu":
         proposed = _blocks_of_a_sequence(rest, varying[0])
     elif rest.ndim == 2 and rest.dtype.kind == "b":
         proposed = _comparison_of_coordinates(rest, *varying)

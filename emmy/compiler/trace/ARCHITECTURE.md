@@ -44,10 +44,10 @@ not. `trace_module_functional` traces one for a caller that writes the results b
 graph output after the module's own, and the second return value maps those outputs to their inputs. A write to a
 parameter or buffer is refused there too, as the caller cannot reach it.
 
-Static integer `arange` is the zero-input tensor `RangeOp`, and `arange(n)` over a symbolic length is a `RangeOp`
-with that length. Either one lowers to a loop storing each element from its coordinate (`loop/lowering`), never to a
-buffer of values; a static one inside a folded cone is one sequence the bind record evaluates. Other dynamic ranges
-and non-integer ranges fail closed.
+Static integer `arange` lowers to the zero-input tensor `RangeOp`, so constant-source replay evaluates one sequence
+instead of applying NumPy `arange` elementwise to a broadcast stop. `arange(n)` over a symbolic length is a `RangeOp`
+with that length, which no fold evaluates: it lowers to a loop storing each element's index (`loop/lowering`). Other
+dynamic ranges and non-integer ranges fail closed.
 
 Static rank-two `eye` lowers to a two-source `IndexMapOp`: output coordinates select a typed scalar one on the
 diagonal and a typed scalar zero everywhere else. Square and rectangular dimensions must be static integers and match

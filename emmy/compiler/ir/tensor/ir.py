@@ -50,9 +50,8 @@ class RangeOp(Op):
     symbolic ``length``.
 
     This is the tensor-IR counterpart of ``range`` / ``arange``. The dtype is explicit
-    because the op has no input from which the interpreter could derive it. The sequence is never a buffer of
-    values: the op lowers to a loop writing each element from its coordinate (``loop/lowering``), and folds only as
-    a leaf of a constant cone that computes with it.
+    because the op has no input from which the interpreter could derive it. A static range folds to a constant;
+    a symbolic one is a loop writing each element's index (``loop/lowering``).
     """
 
     wire_tag = "tensor.range"

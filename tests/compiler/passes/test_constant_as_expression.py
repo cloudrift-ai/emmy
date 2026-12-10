@@ -105,6 +105,13 @@ def _assert_host_matches_reference(graph: Graph) -> None:
     np.testing.assert_array_equal(np.asarray(got, dtype=np.float64), np.asarray(want, dtype=np.float64))
 
 
+def test_a_constant_of_one_value_is_its_literal():
+    """A one-element range, or any table whose values are all one value: the body states the value."""
+    graph = _program(lambda r: _with(r, "add", _sequence(r, 1), 7, "moved"), over=(5,))
+    assert "= 7" in _expression(graph)
+    _assert_host_matches_reference(graph)
+
+
 def test_a_strided_sequence_is_the_coordinate_times_its_step():
     """The nibble shifts of a packed int4 weight, ``[0, 4, ..., 28]`` along one axis of a view."""
     graph = _program(
