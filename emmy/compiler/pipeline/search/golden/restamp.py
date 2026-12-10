@@ -4,11 +4,16 @@ A golden's rows are evidence for the kernels it stores, and a deploy keys them b
 the model. When the compiler starts lowering a program differently the two drift apart: the rows stay in the file
 while serving builds kernels none of them describes. :func:`restamp` rewrites the golden onto the fresh lowering:
 every target kernel takes the body a fresh lowering of its program gives it; every kernel-set decision is taken
-again on the fresh parent, so the pieces it mints take theirs; every row follows its kernel. A file the restamp
-leaves unchanged is current, which is what ``emmy golden check`` and the suite ask. GPU-free.
+again on the fresh parent, so the pieces it mints take theirs; every row follows its kernel; and a kernel the fresh
+lowering of a program writes that the file does not hold becomes that program's target, so every stored program keeps
+its kernels. A file the restamp leaves unchanged is current, which is what ``emmy golden check`` and the suite ask.
+GPU-free.
 
-What a restamp keeps is decided per row, never guessed: a target no fresh kernel writes (the layer regrouped) is
-dropped with its decisions and rows, since a row is a schedule of one kernel; a decision the fresh parent no longer
+What a restamp keeps is decided per row, never guessed: a target stands for the fresh kernel that writes its outputs,
+and is re-keyed to it when that kernel writes more (the layer regrouped: two stored targets the fresh lowering merges
+are one kernel, stored once, with the rows of both); a target no fresh kernel writes all the outputs of (the layer
+split) is dropped with its decisions and rows, since a row is a schedule of one kernel, and a fresh kernel no stored
+target stands for is added with no row; a decision the fresh parent no longer
 takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
 keys moved and another cut of the fresh parent mints exactly its stored pieces (:func:`_respelled`); a row whose kernel kept its
 identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
@@ -38,7 +43,7 @@ from itertools import combinations, product
 from math import prod
 from pathlib import Path
 
-from emmy.compiler import pipeline
+from emmy.compiler import pipeline, provenance
 from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Node
@@ -86,6 +91,25 @@ def lift_targets(graph, ctx: Context) -> dict[frozenset[str], TileOp]:
             tile = node.op.with_io(lowered, node)
             out[frozenset(declared_outputs(tile))] = tile
     return out
+
+
+def whole_origins(coverage: Mapping, program) -> tuple[str, ...]:
+    """The traced ops a kernel computes, when it computes every one of them whole — the frontend slice that is the
+    kernel's exact Torch twin. Empty for a kernel holding part of an op."""
+    origins = tuple(sorted(origin for origin in coverage if origin in program.nodes))
+    return origins if origins and all(coverage[origin][2] for origin in origins) else ()
+
+
+def target_origins(graph: Graph, program: Graph, ctx: Context) -> dict[frozenset[str], tuple[str, ...]]:
+    """The :func:`whole_origins` of each kernel traced program ``graph``, specialized as ``program``, lowers to, by
+    the set of buffers it writes (the keys of :func:`lift_targets`)."""
+    fused = Pipeline.build(pipeline.LOOP_PASSES).run(program.copy(), ctx=ctx, db=None)
+    totals = provenance.totals(fused)
+    return {
+        frozenset(node.buffer_names()): whole_origins(provenance.coverage(provenance.get(node), totals), graph)
+        for node in fused.nodes.values()
+        if isinstance(node.op, LoopOp)
+    }
 
 
 def mint(
@@ -224,6 +248,8 @@ class Report:
     kernels: int = 0
     rekeyed: list[str] = field(default_factory=list)
     dropped_kernels: list[str] = field(default_factory=list)
+    #: The kernels the fresh lowering of a program writes that the file did not hold, now its targets.
+    added: list[str] = field(default_factory=list)
     dropped_routes: list[str] = field(default_factory=list)
     respelled: list[str] = field(default_factory=list)
     repointed: list[str] = field(default_factory=list)
@@ -246,6 +272,7 @@ class Report:
             (
                 self.rekeyed,
                 self.dropped_kernels,
+                self.added,
                 self.dropped_routes,
                 self.respelled,
                 self.repointed,
@@ -262,11 +289,12 @@ class Report:
     def lines(self) -> list[str]:
         out = [
             f"{len(self.rekeyed)} of {self.kernels} kernels re-keyed, {len(self.dropped_kernels)} dropped, "
-            f"{len(self.dropped_routes)} decisions dropped, {len(self.demoted)} measured rows demoted"
+            f"{len(self.added)} added, {len(self.dropped_routes)} decisions dropped, {len(self.demoted)} measured rows demoted"
         ]
         out.extend(f"re-keyed {name}" for name in self.rekeyed)
         out.extend(f"re-pointed {name}" for name in self.repointed)
         out.extend(f"dropped kernel {reason}" for reason in self.dropped_kernels)
+        out.extend(f"added kernel {reason}" for reason in self.added)
         out.extend(f"dropped decision {reason}" for reason in self.dropped_routes)
         out.extend(f"re-spelled seam {change}" for change in self.respelled)
         out.extend(f"demoted to a proposal {name}" for name in self.demoted)
@@ -283,7 +311,7 @@ class Report:
 def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenFile, Report]:
     """The golden rewritten onto the fresh lowering of its programs — of traced program ``traced`` alone when
     given — and what that decided. Kernels outside the selected programs carry through unchanged, and so does a
-    whole-target latency none of whose kernels is in scope. A file nothing survives in comes back with no kernels:
+    whole-target latency none of whose kernels is in scope. A file no row survives in comes back with no rows:
     deleting it or re-recording it on the card is a decision, not a restamp.
 
     A latency written before it named its kernel set (:attr:`Latency.kernels` empty) is filled here, once, with the
@@ -327,16 +355,35 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     groups: dict[tuple, list[Kernel]] = {}
     for kernel in targets:
         groups.setdefault((kernel.traced, tuple(sorted(kernel.bindings.items()))), []).append(kernel)
+    # A program the file holds no target of is lowered all the same, at the sizes it was traced at.
+    for index in range(len(document.programs)) if traced is None else [traced]:
+        if not any(key[0] == index for key in groups):
+            groups[(index, ())] = []
+    unheld: list[Kernel] = []  # fresh targets no stored target stands for
     for (index, bindings), kernels in groups.items():
-        lifted = lift_targets(specialize_program(document.program(index), dict(bindings)), ctx)
+        program = document.program(index)
+        specialized = specialize_program(program, dict(bindings))
+        lifted = lift_targets(specialized, ctx)
+        origins, stood_for = None, set()
         for kernel in kernels:
-            tile = lifted.get(wire_writes(kernel.loop_ir))
-            if tile is None:
+            writes = wire_writes(kernel.loop_ir)
+            outputs = next((outputs for outputs in lifted if writes <= outputs), None)
+            if outputs is None:
                 fresh[kernel.ref] = None
                 report.dropped_kernels.append(f"{_label(kernel)}: no fresh kernel writes its outputs")
                 continue
+            if outputs != writes:  # the fresh kernel writes more: it computes other ops of the program too
+                origins = origins if origins is not None else target_origins(program, specialized, ctx)
+                kernel = replace(kernel, origins=origins.get(outputs, ()))
+            tile = lifted[outputs]
+            stood_for.add(outputs)
             fresh[kernel.ref] = _rekeyed(kernel, definition(tile), report)
             tiles[tile.identity_key(structural=False, with_io=True)] = tile
+        for outputs, tile in lifted.items():
+            if outputs not in stood_for:
+                origins = origins if origins is not None else target_origins(program, specialized, ctx)
+                unheld.append(definition(tile, traced=index, origins=origins.get(outputs, ()), bindings=dict(bindings)))
+                tiles[tile.identity_key(structural=False, with_io=True)] = tile
 
     carried = others | {child for route in document.routing if route.parent not in scope for child in route.children}
     routing: list[RoutingRow | None] = list(document.routing)
@@ -459,6 +506,14 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
             by_identity[identity] = rekeyed
         stored_as[kernel.ref] = kernel.ref
         kernels.append(rekeyed)
+    # A kernel the fresh lowering of a program writes and no stored kernel is: the file takes it as the program's
+    # target. It has no row: no stored kernel stands for it, so no schedule of the file is one of its own.
+    for kernel in unheld:
+        if kernel.exact_identity not in by_identity:
+            kernel = kernel.with_ref(max((stored.ref for stored in (*document.kernels, *added, *kernels)), default=-1) + 1)
+            by_identity[kernel.exact_identity] = kernel
+            kernels.append(kernel)
+            report.added.append(f"{kernel.name}: program {kernel.traced} writes it")
 
     kept: list[RoutingRow] = []
     for route in routing:

@@ -17,7 +17,7 @@ from .repository import (
     scope_explicit,
     sole_evidence,
 )
-from .restamp import Report, definition, lift_targets, mint, restamp
+from .restamp import Report, definition, lift_targets, mint, restamp, whole_origins
 from .working import (
     TraceInventoryResult,
     append_trace_inventory,
@@ -26,7 +26,6 @@ from .working import (
     record_greedy_pick,
     record_latency,
     validate_working_gpu,
-    whole_origins,
     write_trace_inventories,
     write_trace_inventory,
 )

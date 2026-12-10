@@ -32,17 +32,19 @@ def _program_parameters():
     parameters = []
     with repository_golden_paths() as paths:
         for path in sorted(paths, key=_golden_id):
-            for index in sorted({kernel.traced for kernel in GoldenFile.load(path).targets()}):
+            # Every program, the ones the file holds no kernel of too: the restamp of such a program adds them.
+            for index in range(len(GoldenFile.load(path).programs)):
                 parameters.append(pytest.param(path, index, id=f"{_golden_id(path)}/program-{index}", marks=golden_lane(path)))
     return parameters
 
 
 @pytest.mark.parametrize(("path", "traced"), _program_parameters())
 def test_a_repository_golden_is_the_fresh_lowering(path: Path, traced: int) -> None:
-    """A restamp onto the fresh lowering of one traced program changes nothing: every target kernel's stored body
-    is the kernel the fresh lowering makes, every decision taken on one is taken the same way and mints the same
-    pieces, every row keeps its measurement. Lowering is GPU-free, so this holds on any machine; a card is needed to
-    re-record a stale row, not to detect one."""
+    """A restamp onto the fresh lowering of one traced program changes nothing: the file holds every kernel the
+    fresh lowering writes, every target kernel's stored body is the kernel the fresh lowering makes, every decision
+    taken on one is taken the same way and mints the same pieces, every row keeps its measurement. A program the file
+    holds no kernel of has a node too, red until a restamp gives it its kernels. Lowering is GPU-free, so this holds
+    on any machine; a card is needed to re-record a stale row, not to detect one."""
     document = document_of(path)
     fresh, report = restamp(document, traced=traced)
     # Compared outside the assert: a failure prints the report, where pytest would print both whole files.
@@ -340,7 +342,10 @@ def test_restamp_drops_what_the_fresh_lowering_no_longer_writes(tmp_path) -> Non
     moved = [kernel for kernel in document.kernels if kernel.traced == 0]
     assert len(report.dropped_kernels) == 1 and gone[0].name in report.dropped_kernels[0]
     assert len(report.rekeyed) == 1 and moved[0].name in report.rekeyed[0]
-    assert len(fresh.kernels) == len(document.kernels) - 1
+    # The program keeps a target: the kernel its fresh lowering writes, with no row.
+    (added,) = [kernel for kernel in fresh.kernels if kernel.ref not in {stored.ref for stored in document.kernels}]
+    assert added.traced == 2 and report.added == [f"{added.name}: program 2 writes it"]
+    assert len(fresh.kernels) == len(document.kernels) and not any(row.kernel == added.ref for row in fresh.rows)
     assert [row.name for row in document.rows if row.kernel == gone[0].ref] == [reason.split(":")[0] for reason in report.dropped_rows]
     demoted = [row for row in fresh.rows if not row.measured]
     assert [row.name for row in demoted] == report.demoted and len(demoted) == sum(row.kernel == moved[0].ref for row in document.rows)
@@ -351,6 +356,57 @@ def test_restamp_drops_what_the_fresh_lowering_no_longer_writes(tmp_path) -> Non
     again, report2 = restamp(fresh)
     assert again == fresh and not report2.changed, "a restamped file is current"
     fresh.dump(tmp_path / "golden.json", repository=True)
+
+
+_TWO_OUTPUTS = """
+import torch, torch.nn as nn
+class Two(nn.Module):
+    def forward(self, a, b):
+        return a * 2, b + 1
+m = Two()
+m(torch.randn(64), torch.randn(32))
+"""
+
+
+def test_restamp_keeps_a_program_whose_kernels_the_fresh_lowering_merges() -> None:
+    """Two stored targets of one program that the fresh lowering writes as one kernel (two values no path joins, as
+    the Qwen3.6 carry twins' two scatters) are that kernel, re-keyed: the file keeps it as the program's target under
+    the first's ref, with the outputs it computes as its origins, and both targets' rows as proposals on it. A program
+    the file holds no kernel of takes the kernels its fresh lowering writes, with no row. Either way every stored
+    program keeps a kernel, so a record has a target to measure and the fresh-lowering test a node to hold."""
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.pipeline.search.golden.format import Measurements, Row
+    from tests.compiler.helpers import inventory_document
+
+    graph, _, _ = graph_from_code(_TWO_OUTPUTS)
+    document = inventory_document(graph)
+    (merged,) = document.kernels
+    split = []
+    for output in graph.outputs:
+        alone = graph.copy()
+        alone.outputs = [output]
+        (kernel,) = inventory_document(alone).kernels
+        split.append(replace(kernel, ref=None))
+    rows = [
+        Row(name=f"{kernel.name}.{tile}", kernel=ref, knobs={"TILE": tile}, measurements=Measurements(emmy_us=1.0))
+        for ref, kernel in enumerate(split)
+        for tile in ("f2", "f4")
+    ]
+    stale = replace(document, kernels=split, rows=rows)
+
+    fresh, report = restamp(stale, traced=0)
+    (target,) = fresh.targets()
+    assert target.exact_identity == merged.exact_identity and target.origins == merged.origins
+    assert len(report.rekeyed) == 2 and not report.added, "\n".join(report.lines())
+    assert {row.kernel for row in fresh.rows} == {target.ref} and not any(row.measured for row in fresh.rows)
+    assert sorted(row.knobs["TILE"] for row in fresh.rows) == ["f2", "f4"], "one proposal per schedule"
+    again, report = restamp(fresh, traced=0)
+    assert again == fresh and not report.changed, "\n".join(report.lines())
+
+    fresh, report = restamp(replace(document, kernels=[], rows=[]), traced=0)
+    (target,) = fresh.targets()
+    assert target.exact_identity == merged.exact_identity and target.origins == merged.origins and not fresh.rows
+    assert report.added == [f"{merged.name}: program 0 writes it"]
 
 
 def test_dropping_a_program_takes_what_only_it_reaches(tmp_path) -> None:
