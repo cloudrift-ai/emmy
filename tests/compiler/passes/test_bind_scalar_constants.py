@@ -17,7 +17,7 @@ from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, statements
 
-_RULE = "095_bind_scalar_constants"
+_RULE = "095_bind_constants"
 
 
 def _program(value=0.1, *, dtype=F32, shape=(1,), producer=None, name="constant"):

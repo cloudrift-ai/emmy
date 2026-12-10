@@ -81,16 +81,6 @@ The scheme may choose different generic algebra, but it may not mint a scheme-sp
 `ConstantOp` (`source_graph`) before Loop IR. It deliberately leaves storage-decode cones expanded so compressed
 device storage is preserved, and leaves layout-only cones to the target-specific `050`/`060` load-layout policy.
 
-A folded buffer hides what an index or a mask is: a kernel that loads `[0, 4, 8, ...]` cannot see what one that
-computes `4 * coordinate` sees, and the integer polyhedron reads a comparison of loaded values as no constraint. So
-a `RangeOp` alone never folds, and `frontend/optimization/003_constant_as_expression` reads the values of every
-constant the program itself fixes (a record computed from literals and `RangeOp`s alone) and replaces a structured
-one by tensor operations over a `RangeOp`: an integer sequence `start + step * i` along one axis, equal blocks of
-one (`i / block`), or a mask that compares two coordinates. It answers to three rules and no knob. A checkpoint
-tensor is never read: its values are bound at load, and one program serves other weights. A form is kept only where
-the reference evaluation of its operations gives every value of the constant. And a form costs no more than the
-load it replaces, so a table of real computation stays a buffer.
-
 The boundary is structural, not a naming guideline. Lowering, shared statement and tile dialects, backends, and search
 may contain canonical dtypes, generic ops, and graph algebra. They may NEVER contain a checkpoint format's custom op,
 statement, helper, pass branch, schedule feature, environment gate, comment, or name. A new format belongs in the
@@ -589,12 +579,25 @@ linear's result under its reshape, composed into the consumer's operand map). Wh
 transient too, the transient buffer is then the value's only storage, so it becomes public and its rounding is spelled
 like any other; a composition whose consumer writes a public buffer keeps its spelling.
 
-Static scalar binding also happens before fusion. `095_bind_scalar_constants` replaces a load from a finite FP32
-`ConstantOp.value` with a typed `Let` holding its storage-rounded literal. The value then belongs to the Loop body
-and its exact identity, and the unused input leaves the kernel ABI. This is an exact representation of an immutable
-compile-time value, not a schedule choice. Runtime inputs, externally bound constants, transformed or checkpoint
-sources, other storage types and nonfinite values retain their loads. Their literal representation is not covered
-by this rule. Signed zero remains distinct through normalization, fusion and identity.
+Constants are bound into the body before fusion too, where every op is a kernel and every read of a constant is a
+load at an index. `095_bind_constants` replaces a load the body can state exactly with a typed `Let`. The value then
+belongs to the Loop body and its exact identity, and the unused input leaves the kernel ABI. This is an exact
+representation of an immutable compile-time value, not a schedule choice, and it answers to no knob.
+
+- A load from a finite FP32 `ConstantOp.value` becomes its storage-rounded literal. Signed zero remains distinct
+  through normalization, fusion and identity. Other storage types and nonfinite values retain their loads: their
+  literal representation is not covered by this rule.
+- A load from a buffer the program itself fixes (a record computed from literals and `RangeOp`s alone) becomes an
+  expression of the index it is read at, where the buffer's values are one: an integer sequence along one axis
+  (`start + step * i`), equal blocks of one (`i / block`), or a mask that compares two coordinates. A loaded
+  `[0, 4, 8, ...]` hides what `4 * coordinate` shows, and the integer polyhedron reads a comparison of loaded
+  values as no constraint. The form is read from the values, not from the operations that computed them, and it
+  is kept only where it gives every value. It costs no more than the load, so a table of real computation stays a
+  buffer. Integers and booleans only.
+
+Runtime inputs, externally bound constants and checkpoint sources always retain their loads: a checkpoint tensor's
+values are bound at load, and one program serves other weights. A `RangeOp` needs no binding. It never folds alone
+and lowers to a loop storing its coordinate, which fusion carries into its readers.
 
 FP16/BF16 matmul decomposition declares its product at FP32 before reduction. Widening only the accumulator loses
 precision or overflows at each half-precision multiply, even when the dot product is representable. The explicit

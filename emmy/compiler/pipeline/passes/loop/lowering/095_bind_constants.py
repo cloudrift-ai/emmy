@@ -1,0 +1,127 @@
+"""State a constant's values in the body before fusion and kernel identity, where the body can state them exactly.
+
+A kernel that loads a value knows nothing about it: a comparison of two loaded values constrains nothing, and an
+index that is loaded is data. Two kinds of constant are fixed by the program and exact to state, so a load of one
+becomes a ``Let`` here, after every op is a kernel and before any two are fused:
+
+- **A static FP32 scalar** is its literal: the value after storage rounding, not the Python float the trace
+  captured. Other storage types and nonfinite values retain their buffer representation until their exact typed
+  literal contract is covered.
+- **A buffer whose values are a function of their position** is that function of the index the load reads it at,
+  whatever that index is: an integer sequence along one axis, ``start + step * i``; equal blocks of one, ``start +
+  step * (i / block)``; a mask that holds along one axis up to, or from, a boundary that moves with another axis (a
+  causal mask), ``i + offset <= j``. Along every axis its values do not depend on, the buffer is a broadcast of
+  the rest. ``032_fold_constant_subgraphs`` folds a static computation into such a buffer; this reads the values
+  it holds, not how they were computed.
+
+Three rules bound the second kind, and it holds no knob:
+
+- **Only values the program fixes.** A record computed from literals and ``RangeOp``s alone. A checkpoint tensor's
+  values are bound at load, one program serves other weights, and a kernel must not depend on them. Runtime and
+  externally bound constants remain loads.
+- **Exact or not at all.** A form is proposed from a few values and kept only where it gives every value of the
+  buffer. Integers and booleans only: no float form occurs in a program.
+- **Never more work than the load.** Each form is affine in the index, a quotient of one coordinate by a literal,
+  or one comparison. A table of real computation stays a buffer.
+"""
+
+from dataclasses import replace
+
+import numpy as np
+
+from emmy.compiler.dtype import F32
+from emmy.compiler.graph import Graph, Node, Tensor
+from emmy.compiler.ir.base import ConstantOp
+from emmy.compiler.ir.expression import PLACEHOLDER_PREFIX, BinaryExpression, Expression, Literal, placeholder
+from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.stmt import Let
+from emmy.compiler.loader.binder import apply_load_ops, evaluate_source_graph
+from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
+from emmy.compiler.pipeline.passes.loop.fusion._region import wrap_multi_output_fragment
+
+PATTERN = [Pattern("root", LoopOp)]
+
+
+def _literal(constant: ConstantOp, tensor: Tensor) -> Expression | None:
+    """The stored value of a static FP32 scalar."""
+    if constant.value is None or tensor.dtype != F32 or not all(dim.is_static and dim.as_static() == 1 for dim in tensor.shape):
+        return None
+    if constant.load_ops or constant.source_path or constant.source_parts or constant.source_graph is not None:
+        return None
+    with np.errstate(over="ignore", invalid="ignore"):
+        value = float(np.float32(float(constant.value)))
+    return Literal(value) if np.isfinite(value) else None
+
+
+def _fixed_by_the_program(constant: ConstantOp) -> bool:
+    """Whether ``constant`` is a record whose leaves are literals and ``RangeOp``s alone, at any depth."""
+    if constant.source_graph is None:
+        return False
+    leaves = (node.op for node in constant.source_graph.nodes.values() if isinstance(node.op, ConstantOp))
+    return all(leaf.value is not None or _fixed_by_the_program(leaf) for leaf in leaves)
+
+
+def _blocks_of_a_sequence(values: np.ndarray, axis: int) -> Expression | None:
+    """Propose ``start + step * (i / block)`` from the first block and the value after it."""
+    block = int(np.argmax(values != values[0]))
+    step = int(values[block]) - int(values[0])
+    if not -(2**31) <= step * ((values.size - 1) // block) < 2**31:
+        return None  # ``step * i`` is index arithmetic, 32 bits wide
+    position = placeholder(axis) if block == 1 else placeholder(axis) / Literal(block, "int")
+    return position * step + int(values[0])
+
+
+def _comparison_of_coordinates(mask: np.ndarray, rows: int, cols: int) -> Expression:
+    """Propose ``i + offset <= j`` or ``j <= i + offset`` from one row that holds both values."""
+    held = mask.sum(axis=1)
+    row = int(np.argmax((held > 0) & (held < mask.shape[1])))
+    upto = bool(mask[row, 0])  # the row holds from its start up to a boundary, or from a boundary to its end
+    boundary = placeholder(rows) + (int(held[row]) - 1 - row if upto else mask.shape[1] - int(held[row]) - row)
+    return BinaryExpression("<=", placeholder(cols), boundary) if upto else BinaryExpression("<=", boundary, placeholder(cols))
+
+
+def _of_the_position(constant: ConstantOp, tensor: Tensor) -> Expression | None:
+    """The values of a buffer the program fixes, as an expression of the position they are read at."""
+    if tensor.dtype.np.kind not in "iub" or not _fixed_by_the_program(constant):
+        return None
+    values = apply_load_ops(evaluate_source_graph(constant.source_graph, {}), constant.load_ops)
+    if values.dtype != tensor.dtype.np:
+        return None
+    # Along an axis the values do not depend on, the buffer is a broadcast of the rest.
+    varying = [axis for axis in range(values.ndim) if (values != values.take([0], axis=axis)).any()]
+    rest = values[tuple(slice(None) if axis in varying else 0 for axis in range(values.ndim))]
+    proposed = None
+    if rest.ndim == 1 and rest.dtype.kind in "iu":
+        proposed = _blocks_of_a_sequence(rest, varying[0])
+    elif rest.ndim == 2 and rest.dtype.kind == "b":
+        proposed = _comparison_of_coordinates(rest, *varying)
+    if proposed is None:
+        return None
+    grids = np.ogrid[tuple(slice(0, extent) for extent in values.shape)]
+    found = proposed.eval({f"{PLACEHOLDER_PREFIX}{axis}": grid for axis, grid in enumerate(grids)})
+    return proposed if np.array_equal(np.broadcast_to(found, values.shape), values) else None
+
+
+def rewrite(match: Match, root: Node) -> Graph:
+    graph = match.graph
+    replacements = {}
+    for load in root.op.loads:
+        producer = graph.producer(load.input)
+        tensor = graph.buffer(load.input)
+        if producer is None or not isinstance(producer.op, ConstantOp):
+            continue
+        if not load.is_scalar or load.carried or load.dtype not in (None, tensor.dtype):
+            continue
+        value = _literal(producer.op, tensor)
+        if value is None and len(load.index) == len(tensor.shape):
+            value = _of_the_position(producer.op, tensor)
+        if value is None:
+            continue
+        index = {f"{PLACEHOLDER_PREFIX}{axis}": coordinate for axis, coordinate in enumerate(load.index)}
+        replacements[id(load)] = Let(load.name, value.substitute(index), dtype=tensor.dtype)
+    if not replacements:
+        raise RuleSkipped("no load of a constant the body can state")
+    body = root.op.body.map(lambda stmt: replacements.get(id(stmt), stmt))
+    bound = replace(root.op, body=body, inputs={})
+    fragment, match.output = wrap_multi_output_fragment(graph, bound, tuple(root.buffer_names()))
+    return fragment
