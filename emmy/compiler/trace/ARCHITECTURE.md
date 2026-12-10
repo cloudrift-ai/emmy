@@ -102,8 +102,8 @@ ops. One helper cleans this up:
 
 - `build_full_model_wrapper(model, seq_len, dtype) → nn.Module` wraps
   the HF model in a module exposing `forward(input_ids) → logits`.
-  Precomputes a `(1, 1, seq_len, seq_len)` causal mask and
-  `position_ids` as buffers and monkey-patches HF's internal mask
+  Precomputes a `(1, 1, seq_len, seq_len)` causal mask as a buffer,
+  passes `position_ids` as a range, and monkey-patches HF's internal mask
   builders (`_update_causal_mask` / `_prepare_4d_causal_attention_mask`)
   to return the precomputed mask verbatim.
 
@@ -124,8 +124,8 @@ an `AutoModel` trunk yields hidden states instead of logits (the serving plugin'
   concrete `(cos, sin)` kwargs — those specialise rotary to the trace seq_len, which is exactly what dynamic mode must
   avoid. Forward arg is named `x`, so the CLI spec is `--dynamic seq_len@x:1`
   (`tests/compiler/ir/test_dynamic_shapes.py::test_qwen_layer_dynamic_compiles_and_matches_eager`).
-  An attention whose `forward` takes `position_ids` (Ministral 3 scales its queries by position) gets them the same
-  way: a position buffer sliced by `x.shape[1]`, as the static trace passes them as a concrete kwarg.
+  An attention whose `forward` takes `position_ids` (Ministral 3 scales its queries by position) gets a range over
+  `x.shape[1]`, which the kernel states as its coordinate; the static trace passes them as a concrete kwarg.
   Gemma-nano PLE blocks (those exposing `hidden_size_per_layer_input`) additionally get a seeded synthetic
   `per_layer_input` (`build_synthetic_ple`) — the dynamic wrapper registers it as a buffer sliced in-graph like
   cos/sin, and the static single-layer trace (`commands/compile.py`) passes the same buffer as a concrete kwarg

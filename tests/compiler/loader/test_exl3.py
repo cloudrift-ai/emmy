@@ -956,7 +956,7 @@ def test_storage_expanding_checkpoint_trunk_compiles_plans_and_rebinds(tmp_path)
     assert any(weight.generated is not None for weight in plan.weights.values())
     for table in ("bit_start", "word_idx", "next_word"):
         assert f"p_w_{table}" not in plan.weights
-    assert "p_w_tile_step" in plan.weights and "p_w_shift_step" not in plan.weights  # a table, and a stated sequence
+    assert "p_w_tile_step" in plan.weights and "p_w_shift_start" not in plan.weights  # a table, and a stated sequence
     assert any(spec.generated is not None and spec.generated[1] == (128, 128) for spec in plan.weights.values())
 
     sources = _plan_sources(plan, torch.nn.Module(), F16, str(tmp_path), {})

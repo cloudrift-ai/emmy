@@ -59,7 +59,7 @@ to the model dtype first, as attention in the model dtype does, put a divide and
 value product, which is not the expectation the softmax twist recognizes, so the text attention could never fold chunk
 by chunk on tensor cores the way the tower's does; a tensor-core schedule rounds the unnormalized weights to its
 multiplicand dtype itself, as FlashAttention does. The causal mask compares the key against the row and the position,
-both indices the window's own coordinate, so the compiler reads it as the range of the keys a row folds, a bound
+both indices coordinates in the kernel, so the compiler reads it as the range of the keys a row folds, a bound
 over the score's coordinates and one loaded value, which every kernel tier walks; an FP8 cache's values convert in
 the fold's fragment loads. Rotary constants come from the checkpoint's own module in FP32. Rotation also uses FP32
 intermediates and rounds only the query/key outputs to the model dtype. The final norm is a program of its own, ahead of the head. The existing standalone exporter

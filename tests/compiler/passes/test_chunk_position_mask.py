@@ -65,7 +65,7 @@ def _attention(cache=torch.bfloat16, heads=HEADS, offset=0, row=D, query=None):
             return attend(q, keys[:, :, offset : offset + D], values[:, :, offset : offset + D], position)
 
     module = attend if (offset, row, query) == (0, D, None) else Sliced()
-    window = torch.export.Dim(WINDOW, min=ROWS, max=CONTEXT)
+    window = torch.export.Dim(WINDOW, max=CONTEXT)
     shapes = {n: {0: window} if n in ("keys", "values") else {} for n in inspect.signature(module.forward).parameters}
     # Two tensors, not one twice: the tracer takes a shared example tensor as one aliased input.
     examples = (

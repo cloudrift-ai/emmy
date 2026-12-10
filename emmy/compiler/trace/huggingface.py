@@ -26,8 +26,8 @@ def build_full_model_wrapper(model, seq_len: int, dtype, *, dynamic: bool = Fals
 
     Static mode (``dynamic=False``, default): forward is
     ``forward(input_ids) -> logits`` and the module carries a precomputed
-    ``(1, 1, seq_len, seq_len)`` causal mask + ``(1, seq_len)`` position_ids
-    as buffers. HF's dynamic mask machinery is short-circuited so the
+    ``(1, 1, seq_len, seq_len)`` causal mask as a buffer; its position_ids are
+    the range of the positions. HF's dynamic mask machinery is short-circuited so the
     traced graph is free of mask-construction ops (arange/cumsum/diff/
     eq/le/__and__/new_ones/index/ne).
 
@@ -107,8 +107,6 @@ def build_full_model_wrapper(model, seq_len: int, dtype, *, dynamic: bool = Fals
             mask = torch.zeros((seq_len, seq_len), dtype=dtype)
             mask.masked_fill_(torch.triu(torch.ones_like(mask, dtype=torch.bool), diagonal=1), float("-inf"))
             self.register_buffer("causal_mask", mask[None, None, :, :])
-            # Precompute position_ids so HF doesn't call torch.arange at forward time.
-            self.register_buffer("position_ids", torch.arange(seq_len, dtype=torch.long)[None, :])
             # Short-circuit HF's dynamic mask builder(s). Different transformers
             # releases use different names; patch whichever exists.
             inner = getattr(model, "model", model)
@@ -128,7 +126,7 @@ def build_full_model_wrapper(model, seq_len: int, dtype, *, dynamic: bool = Fals
             if not dynamic and rotary is not None:
                 with torch.no_grad():
                     sample = torch.zeros((1, seq_len, model.config.hidden_size), dtype=dtype)
-                    cos, sin = rotary(sample, self.position_ids)
+                    cos, sin = rotary(sample, torch.arange(seq_len)[None, :])
                 inner.rotary_emb = _PassThroughRotary(cos, sin)
             elif rotary is not None:
                 from emmy.compiler.trace.dynamic import DYNAMIC_DIM_MAX  # noqa: PLC0415
@@ -184,7 +182,7 @@ def build_full_model_wrapper(model, seq_len: int, dtype, *, dynamic: bool = Fals
                 out = self.model(
                     input_ids=input_ids,
                     attention_mask=self.causal_mask,
-                    position_ids=self.position_ids,
+                    position_ids=torch.arange(seq_len, device=input_ids.device)[None, :],
                     use_cache=False,
                     return_dict=False,
                 )
@@ -290,14 +288,12 @@ def build_layer_wrapper(block, rotary_emb, hidden_size: int, dtype, *, layer_typ
             self.register_buffer("sin", sin)
             if ple is not None:
                 self.register_buffer("ple", ple)
-            if wants_positions:
-                self.register_buffer("positions", full_pos)
 
         def forward(self, x):
             s = x.shape[1]
             kwargs = {"position_embeddings": (self.cos[:, :s], self.sin[:, :s])}
             if wants_positions:
-                kwargs["position_ids"] = self.positions[:, :s]
+                kwargs["position_ids"] = torch.arange(s, device=x.device)[None, :]
             if ple_kwarg:
                 kwargs[ple_kwarg] = self.ple[:, :s]
             return self.block(x, **kwargs)

@@ -291,8 +291,7 @@ def attend_module(heads, kv_heads, head_dim, rows, grouped=False):
             k3, v3 = keys.float().transpose(0, 1), values.float().transpose(0, 1)
             # The mask as the per-head spelling's, broadcast over the heads by unsqueezing, not by a view: a view of
             # the window into rows of it reads the key through a quotient by the symbolic window.
-            index = torch.arange(window)
-            keep = index.unsqueeze(0) - index[:rows].unsqueeze(1) <= position
+            keep = torch.arange(window).unsqueeze(0) - torch.arange(rows).unsqueeze(1) <= position
             scores = torch.matmul(q4, k3.transpose(1, 2)) * head_dim**-0.5 + torch.where(keep, 0.0, MASK_FILL)[:, None, None, :]
             return torch.matmul(torch.softmax(scores, dim=-1), v3).to(q.dtype)
 
@@ -302,13 +301,10 @@ def attend_module(heads, kv_heads, head_dim, rows, grouped=False):
             folded = q.view(kv_heads, rows * group, head_dim).float()
             k3, v3 = keys.float().transpose(0, 1), values.float().transpose(0, 1)
             # A folded row is one of its row's ``group`` query heads, so its own row is the folded index over
-            # ``group``: the rows' indices repeated per head, a reshape of static sizes that writes the quotient with
-            # a literal divisor. The key is then compared with the row one for one, as the per-head spelling
-            # compares it, and the mask reads as a range of the keys. The reshape leaves the window alone: one
-            # through the window would read the key through a quotient by a symbolic size.
-            index = torch.arange(window)
-            row = index[:rows].unsqueeze(1).expand(rows, group).reshape(rows * group)
-            keep = index.unsqueeze(0) - row.unsqueeze(1) <= position
+            # ``group``. The key is then compared with the row one for one, as the per-head spelling compares it,
+            # and the mask reads as a range of the keys.
+            row = torch.arange(rows * group) // group
+            keep = torch.arange(window).unsqueeze(0) - row.unsqueeze(1) <= position
             scores = torch.matmul(folded, k3.transpose(1, 2)) * head_dim**-0.5 + torch.where(keep, 0.0, MASK_FILL)
             return torch.matmul(torch.softmax(scores, dim=-1), v3).to(q.dtype)
 
@@ -318,11 +314,9 @@ def attend_module(heads, kv_heads, head_dim, rows, grouped=False):
             q3 = q.view(rows, heads, head_dim).transpose(0, 1).float()
             k3 = keys.float().transpose(0, 1).repeat_interleave(group, dim=0)
             v3 = values.float().transpose(0, 1).repeat_interleave(group, dim=0)
-            # Both indices are the window's own coordinate (a constant ``arange(rows)`` would be an operand with a row
-            # axis), and the comparison keeps the key and the row together, so the mask reaches the compiler as a
-            # predicate over the score's coordinates and the position alone: the additive mask the chunk tier takes.
-            index = torch.arange(window)
-            keep = index.unsqueeze(0) - index[:rows].unsqueeze(1) <= position
+            # The comparison keeps the key and the row together, so the mask reaches the compiler as a predicate over
+            # the score's coordinates and the position alone: the additive mask the chunk tier takes.
+            keep = torch.arange(window).unsqueeze(0) - torch.arange(rows).unsqueeze(1) <= position
             scores = torch.matmul(q3, k3.transpose(1, 2)) * head_dim**-0.5 + torch.where(keep, 0.0, MASK_FILL)
             probabilities = torch.softmax(scores, dim=-1)
             return torch.matmul(probabilities, v3).to(q.dtype).transpose(0, 1).reshape(rows, heads * head_dim)
@@ -688,7 +682,6 @@ class _Step:
         priced=None,
         weights=None,
         rows=None,
-        least=None,
     ):
         """Trace ``wrapper`` at ``examples`` and splice it in (:meth:`spliced`). ``coded`` spells named weight inputs
         as FP8 codes with a scale input appended after the traced ones (``spell_quantized_inputs``), as the plugin
@@ -696,8 +689,8 @@ class _Step:
         plugin traces it: its weights take the layouts of the plugin's wrapper ``weights`` (``prefix`` by default),
         and it is no native twin. ``window`` names the arguments whose leading axis is the window (:data:`WINDOW`):
         the program reads their leading rows, as many as the runtime sets. It is priced at the window of ``priced``,
-        the :class:`WindowRange` it runs in, and holds ``least`` positions at least (its rows by default). ``rows``,
-        the program's own rows where they are not the step's, names a traced program."""
+        the :class:`WindowRange` it runs in. ``rows``, the program's own rows where they are not the step's, names a
+        traced program."""
         import inspect
 
         import torch
@@ -708,8 +701,7 @@ class _Step:
         from emmy.serving.gen_runner import _plan_sources, _traced_split
 
         if window:
-            # A window holds at least the rows the program's mask counts: its own, or a grouped step's folded ones.
-            axis = torch.export.Dim(WINDOW, min=least or rows or 1, max=MAX_CONTEXT)
+            axis = torch.export.Dim(WINDOW, max=MAX_CONTEXT)
             shapes = {name: {0: axis} if name in window else {} for name in inspect.signature(wrapper.forward).parameters}
             graph = rehint_program(trace_module(wrapper, tuple(examples), dynamic_shapes=shapes), {WINDOW: priced.price})
         else:
@@ -1208,7 +1200,6 @@ def _program(
                 window=("keys", "values"),
                 priced=priced,
                 rows=n,
-                least=n * (heads // kv) if folded else n,
             )
         if folded:
             examples = (torch.zeros(kv, n * (heads // kv), d, dtype=td),)
