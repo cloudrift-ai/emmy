@@ -202,10 +202,11 @@ def kernel_set_ranking(fp: ForkPoint, prior, failed: set[str]) -> list:
     if len(leaves) == 1:
         return leaves  # a pin, or legality, left one arm: nothing to rank
     root = fp.root_op.with_io(fp.match.graph, fp.match.root)
-    parallel_expand([o for o in leaves if _is_structural_option(o)], workers=config.workers())
+    # The exact identity of every piece of every arm is computed only to be looked up among the failed.
+    parallel_expand([o for o in leaves if _is_structural_option(o)], workers=config.workers(), identities=bool(failed))
     pieces = [_leaf_graph(o) if _is_structural_option(o) else root for o in leaves]
     live = list(range(len(leaves)))
-    if failed:  # the exact identity of every piece of every arm is computed only to be looked up here
+    if failed:
         left = [[_read(kernel_identity(op)) for op, _ in kernel_pieces(piece)] for piece in pieces]
         if any(key in failed for kept in left for key in kept):
             live = [i for i in live if _is_structural_option(leaves[i])] or live

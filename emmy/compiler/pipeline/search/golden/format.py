@@ -415,15 +415,17 @@ class GoldenFile(Wire):
             node = program.nodes[node_id]
             if not isinstance(node.op, InputOp) and all(name in constants for name in node.inputs):
                 constants.update(node.buffer_names())
-        activations = {buffer for node in program.nodes.values() for buffer in node.buffer_names()} - constants
-        if not (set(body.outputs) <= computed and reads <= bound and not (bound - reads) & activations):
+        traced = {buffer for node in program.nodes.values() for buffer in node.buffer_names()}
+        if not (set(body.outputs) <= computed and reads <= bound and not (bound - reads) & (traced - constants)):
             return None
         graph = specialize_program(CompilerDump.frontend_reproducer_from_origins(program, origins), kernel.bindings)
         graph.outputs = list(body.outputs)
         # A computed constant is bound only where the twin's lowering folds it into a constant (:meth:`executable`); one
-        # it computes in a kernel of its own would leave the kernel reading random data beside the twin's.
+        # it computes in a kernel of its own would leave the kernel reading random data beside the twin's. The same
+        # holds for a buffer the trace does not hold: a weight the lowering transposed is such a constant, a
+        # recurrence a kernel of its own stores is not.
         stored = {buffer for node in program.nodes.values() if isinstance(node.op, ConstantOp) for buffer in node.buffer_names()}
-        derived = (bound - reads) & (constants - stored)
+        derived = (bound - reads) & (constants - stored) | (bound - reads - traced)
         if derived and not derived <= self._twin_constants(graph).keys():
             return None
         return graph

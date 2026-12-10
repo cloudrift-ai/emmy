@@ -55,19 +55,54 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
     its own buffers. Both lifts bind a size-one output row the same way, so each piece of a decision has the identity
     its definition lifts to: the identity the file's rows and routes are keyed by is the one the compile meets. The
     5090 Qwen3.6 gdn2rows twin's first cut was the case: its pieces bound no row as minted and the row once lifted
-    again, so the compile never met the route the file records."""
+    again, so the compile never met the route the file records. That root is gone from the file until the fused
+    program is recorded; the one-row twin is the nearest root it holds."""
     from emmy.compiler.context import Context
     from emmy.compiler.pipeline.search.dataset.kernel import KernelDef
     from emmy.compiler.pipeline.search.golden.restamp import mint
 
     document = GoldenFile.load(Path(__file__).resolve().parents[4] / "recipes/Qwen3.6-35B-A3B-FP8/golden/rtx5090_sm120.json")
-    root = document.kernels[7]  # the gdn2rows twin's linear norm reduction
-    assert root.name == "k_ae929c4f42fd"
+    root = document.kernels[6]  # the gdn1 twin's conv and linear norm reduction
+    assert root.name == "k_cb1b4d5b764c"
     route = next(route for route in document.routing if route.parent == root.ref)
     [(_, _, pieces)] = mint(root, [route], Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name))
     assert len(pieces) == len(route.children)
     for piece in pieces:
         assert piece.exact_identity == KernelDef(loop_ir=piece.loop_ir, formed=piece.formed).exact_identity, piece.name
+
+
+_STORED_RECURRENCE = """
+import torch, torch.nn as nn
+class Decay(nn.Module):
+    # a state every step reads, beside every input the state is made of: the lift stores it in a kernel of its own
+    def forward(self, g, u, q):
+        s = torch.zeros_like(u[0]); outs = []
+        for t in range(8):
+            s = s * g[t] + u[t]
+            outs.append((s * q[t] + g[t] * u[t]).sum(-1))
+        return torch.stack(outs)
+m = Decay()
+m(torch.rand(8, 16, 32), torch.randn(8, 16, 32), torch.randn(8, 16, 32))
+"""
+
+
+def test_a_kernel_that_reads_a_stored_recurrence_has_no_reference_twin() -> None:
+    """The lift stores a recurrence its kernel does not run step by step in a kernel of its own, so the kernel that
+    reads it has the stored recurrence as a boundary input. Traced ops that compute the recurrence themselves are no
+    exact twin of it, also where they read nothing else the kernel does not: a bench that took them for one fed the
+    kernel random state beside them and failed every kernel set, right or wrong (a whole-layer Gated DeltaNet root
+    comes with all of its ops; here the reader is given them)."""
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.ir.base import InputOp
+    from tests.compiler.helpers import inventory_document
+
+    graph, _, _ = graph_from_code(_STORED_RECURRENCE)
+    document = inventory_document(graph)
+    program = document.program(0)
+    traced = {buffer for node in program.nodes.values() for buffer in node.buffer_names()}
+    (reader,) = (kernel for kernel in document.targets() if set(kernel.loop_ir["inputs"]) - traced)
+    whole = replace(reader, origins=tuple(node_id for node_id, node in program.nodes.items() if not isinstance(node.op, InputOp)))
+    assert document.reference_program(whole) is None
 
 
 def test_restamp_respells_a_rows_site_keys() -> None:
