@@ -1,28 +1,41 @@
 # Qwen3.6-35B-A3B-FP8 discovery
 
-## The gate waits on the Gated DeltaNet twins (2026-12-08)
+## The strict audit refuses 13 twins (2026-12-09)
 
-One RTX 5090 rented on CloudRift for about 11 hours (EPYC 7542 guest, 7 vCPUs on one NUMA node, PCIe Gen4 x16).
-Nothing was timed. After the cut rewrite (#1500-#1514) the golden was still current, but 51 of its 104 traced
-programs refused strict evidence at a cut fork, so the strict export of the pack refuses and the bar cells stay
-unmeasured.
+Two RTX 5090 rentals on CloudRift ($0.65/h, about 11 and 16 hours), main at ca6687dcc for the second. Nothing was
+timed: the strict export of the pack refuses, and the serving audit deploys 89 of 102 twins from the golden rows
+alone. The bar cells of milestone 16 stay unmeasured. The second host copies pinned memory to the card at 22.3 GB/s
+and reads in place at 7.8 GB/s in order, 1.6 GB/s random, about 40% of the one-node host's rates below.
 
-A record run on the card filled 48 of the 142 missing measurements; 94 are still missing. A plain bench of the 51
-programs put kernel-set arms into the tune DB for 45 of them, and importing the RTX 5090 hardware golden's rows
-unblocked the 64-row Gated DeltaNet twin. What stays open:
+The 13 twins that do not deploy, each stopped at a cut fork no golden row decides:
 
-- **The Gated DeltaNet family cannot be recorded.** Its 4-row twin lowers to a kernel set holding one loop nest of
-  about 10^13 iterations, the recurrence computed again for each output. Its bench never finishes and grows the host
-  process to 35 GB. A strict record compiles every width of the family, so this one twin blocks every Gated DeltaNet
-  row from 1 to 1,024 rows. The 256- and 1,024-row twins also fail on the card: one schedule the search tries lowers
-  to a four-dim index on a scalar buffer. Both are cut and lowering problems for the compiler, not a record step.
-- **The nightly fill recipe pins root rows to fusion (`PLACE=fuse`).** On this golden that pin refuses strict
-  evidence; without it the roots record.
-- **27 other rows failed in the one pass run:** 21 refusals at a schedule or cut fork whose sibling widths were not
-  recorded yet, 3 expert rows that name a paged buffer their program does not have, and one 1,024-row prologue piece
-  over the GPU bench budget.
+| twins | kernel's node at the open fork |
+| --- | --- |
+| router 1, 3, 4, 64, 256, 1,024 rows | `full_c0_bc` |
+| group 64, 256, 1,024 rows | `view_1` |
+| Gated DeltaNet 256, 1,024 rows | `exp_1` |
+| carry 1, 3 rows | `index_copy_1` |
 
-The gate runs again on a later rental, once the Gated DeltaNet twins record.
+The golden holds no traced program for the carry twins. For the router and wide Gated DeltaNet twins, the rows that
+would decide the fork refused in the record, at a fork of a piece their own record mints (for Gated DeltaNet, the
+schedule of the recurrence piece `add_69__steps0`). The group rows recorded, yet their fork stays open; why was not
+looked into.
+
+Main had fixed the first rental's blockers (the 4-row Gated DeltaNet twin's 10^13-iteration kernel set and the
+four-dim index on a scalar buffer). The second rental recorded with every cut fork cut (`EMMY_KNOBS=PLACE=cut`) for
+the first bench of each program, then one record pass; the second was stopped because it would only repeat refusals.
+Across both rentals the unmeasured rows went from 142 to 56. The golden is current at ca6687dcc; main's #1531 and
+#1533 re-key 21 of its programs again, and the last PR of that stack restamps and records every golden.
+
+Traps that cost card time:
+
+- **A bench below the tune standard records nothing.** `--warmup 2 --iters 5` keeps a multi-millisecond program
+  under the GPU-time cap, but its kernel-set arms never reach the tune DB, and every row that needs them refuses 17
+  minutes later. Raise the cap instead (`EMMY_BENCH_RUN_TIMEOUT_S=120`) and bench at warmup 5, iters 20.
+- **A strict record compiles every narrower width of its family first.** A wide Gated DeltaNet row takes 12 to 17
+  minutes on 7 vCPUs before it can refuse on a narrower twin's fork; bench every width before recording any.
+- **The torch reference of a 64-row Gated DeltaNet program hangs in CUDA graph replay** at 34 GB of host memory.
+  `--bench-backends emmy` benches the compiler's side alone.
 
 ## The first token follows the host's in-place read rate (2026-11-29)
 
