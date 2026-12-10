@@ -33,7 +33,6 @@ from emmy.compiler.ir.loop.assembly import (
     UnfusableStmt,
     cut_subroutines,
     definitions,
-    expand_calls,
     recurrence,
     stored_in_place,
 )
@@ -52,6 +51,7 @@ from emmy.compiler.ir.stmt import (
     Subroutine,
     Write,
     dtype_promote,
+    expand_calls,
     normalize_body,
     simplify_body,
 )

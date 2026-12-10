@@ -88,15 +88,16 @@ The passes `ARCHITECTURE.md` owns the design; `tests/compiler/passes/test_maxima
 
 Body normalization (the `normalize` module of the `emmy-ir` crate, behind the one entry point `normalize_body` the
 `ir/stmt` package exports) is the canonical form every Loop IR body takes at construction and inside every identity
-digest. It runs the same on every body, so it answers to no knob, pin or evidence, and nothing under `ir/` imports
+digest. Beside it the package exports `expand_calls`, the one way a subroutine call is expanded, which every body takes
+before it forms a kernel. It runs the same on every body, so it answers to no knob, pin or evidence, and nothing under `ir/` imports
 the pipeline that holds them. A Kernel IR body takes its optimizing steps alone (`optimize_body`: the exact
 simplifications and every value computed once): no identity reads a kernel body, so it keeps the order and the names
 its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
 
 - **A transform that something decides is a pipeline pass.** A knob the search sets, a pin, a pass stage: the
   transform lives in the pass file that owns the decision under `pipeline/passes/`, even when it is a pure body → body
-  function another pass could reuse. Every step of the crate's `normalize` module runs inside `normalize_body`; one
-  that does not is a pass in the wrong place.
+  function another pass could reuse. Every step of the crate's `normalize` module runs inside `normalize_body`, and
+  `expand_calls` on every body that forms a kernel; one that does neither is a pass in the wrong place.
 - **A pass may call a normalization step; normalization never calls a pass.**
 - **Nothing is added to normalization to make a kernel faster.** A canonical form moves every kernel identity and
   every golden; whether a transform pays is the knob's evidence question. A simplification that always removes work
@@ -104,8 +105,8 @@ its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
   it decides nothing, and it is exact up to the reassociation of a sum, which every reduce schedule already takes. It
   decides no rounding a knob owns: a literal divisor becomes its reciprocal only where that is exact.
 
-The IR `ARCHITECTURE.md` owns the design; `tests/architecture/test_layering.py` guards the module's two entry
-points and the `ir/` → pipeline import boundary.
+The IR `ARCHITECTURE.md` owns the design; `tests/architecture/test_layering.py` guards the module's entry points
+and the `ir/` → pipeline import boundary.
 
 ## Compiler Invariant: Kernel Facts Are Computed, Never Stored
 

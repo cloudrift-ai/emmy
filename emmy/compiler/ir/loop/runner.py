@@ -31,9 +31,9 @@ import numpy as np
 
 from emmy.compiler.ir.address import flat_accesses
 from emmy.compiler.ir.expression import Literal, Var
-from emmy.compiler.ir.loop.assembly import definitions, expand_calls, first_touch, stored_in_place
+from emmy.compiler.ir.loop.assembly import definitions, first_touch, stored_in_place
 from emmy.compiler.ir.loop.render import RenderCtx, render_body
-from emmy.compiler.ir.stmt import Body, Call, Loop, Statement, Write, normalize_body
+from emmy.compiler.ir.stmt import Body, Call, Loop, Statement, Write, expand_calls, normalize_body
 from emmy.compiler.ir.types import explicit_conversions
 
 if TYPE_CHECKING:

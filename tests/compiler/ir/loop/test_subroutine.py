@@ -6,9 +6,9 @@ import pytest
 
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions, expand_calls
+from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Assign, Body, Call, Write, normalize_body, parse_body, prepare_body
+from emmy.compiler.ir.stmt import Assign, Body, Call, Write, expand_calls, normalize_body, parse_body, prepare_body
 from emmy.compiler.pipeline import Pipeline
 
 _PROJECT = """

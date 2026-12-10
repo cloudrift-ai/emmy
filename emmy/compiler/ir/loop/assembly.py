@@ -1,9 +1,10 @@
 """Body assembly for fusion: demand reconstruction over statement analyses and splice edges.
 
-It keeps each source reduction as a call to a shared subroutine while it builds a region, then expands the calls by
-the same reconstruction, so no body leaves with one. The same reconstruction over one kernel's body, with every value a
-cut can store a call too (``Program.values``), is the body a cut rewrites. It consumes analyses and edges, never graph
-nodes or LoopOps: the splicer chooses graph regions and wraps the resulting Body in a validated LoopOp.
+It keeps each source reduction as a call to a shared subroutine while it builds a region, and the region leaves with
+its calls expanded (``expand_calls``, a step of the statement crate). The same reconstruction over one kernel's body,
+with every value a cut can store a call too (``Program.values``), is the body a cut rewrites. It consumes analyses and
+edges, never graph nodes or LoopOps: the splicer chooses graph regions and wraps the resulting Body in a validated
+LoopOp.
 """
 
 from __future__ import annotations
@@ -13,7 +14,6 @@ from collections import deque
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from functools import cached_property
-from graphlib import TopologicalSorter
 
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, TernaryExpression, Var
@@ -36,6 +36,7 @@ from emmy.compiler.ir.stmt import (
     Subroutine,
     Write,
     canonical_subroutine,
+    expand_calls,
     normalize_body,
     prepare_body,
 )
@@ -161,55 +162,6 @@ def seed_buffers(body: Body) -> set[str]:
     return {name for target in definitions(body) if target.seed is not None for name in target.seed.buffers}
 
 
-def reduction_depths(body: Body, inputs: dict[str, int], calls: dict[Subroutine, int]) -> dict[str, int]:
-    """Reduction depth including the reductions held in shared definitions, each one's depth kept in ``calls``."""
-
-    def called(target: Subroutine) -> int:
-        depth = calls.get(target)
-        if depth is None:
-            depth = calls[target] = reduction_depths(target.body, {}, calls)[target.result]
-        return depth
-
-    memo = body.fold(
-        lambda stmt, children, _: (
-            max(
-                (*(depth for depth in children if depth is not None), *(inputs.get(name, 0) for name in stmt.external_reads())),
-                default=0,
-            )
-            + (called(stmt.target) if isinstance(stmt, Call) else isinstance(stmt, Accum))
-        )
-    )
-    return {name: memo[id(stmt)] for name, stmt in body.definitions.items()}
-
-
-def expand_calls(body: Body) -> Body:
-    """``body`` with every subroutine call expanded, through shared demands and reduction-axis unification.
-    The calls are simplified and placed first, so equal calls are one demand. A call of a recurrence stays: a value
-    that reads itself has no expansion. The calls its body holds are expanded."""
-    if not definitions(body):
-        return body
-    body = _recurrences_expanded(prepare_body(body))
-    targets = tuple(target for target in definitions(body) if target.seed is None)
-    if not targets:
-        return body
-    tags = {target: f"sub{index}" for index, target in enumerate(targets)}
-    loops = {tags[target]: BodyAnalysis.from_body(target.body, target.axes) for target in targets}
-    loops["root"] = BodyAnalysis.from_body(body)
-    builder = Splicer(Program(loops, {}), roots=tuple(("root", w.output) for w, _ in loops["root"].writes), expand=tags)
-    builder._sinks()
-    # A statement body may end in values rather than writes. Keep every terminal definition
-    # live, including unused values beside output writes; normalization is not dead-code removal.
-    root = loops["root"]
-    for name in root.defs:
-        if name in body.ssa_uses:
-            continue
-        scope = root.scopes[name]
-        value = builder._ensure_dep(name, "root", Sigma.IDENTITY, scope)
-        builder.insert(Assign(name, Var(value)), scope)
-    builder.resolve()
-    return Body.coerce(builder.finish())
-
-
 def cut_subroutines(
     body: Body,
     cuts: dict[Subroutine, str],
@@ -309,8 +261,25 @@ def cut_subroutines(
             stmts = (Loop(axis, stmts),)
         return Body(stmts)
 
-    rest = body.map(read)
+    rest = _stores_last(body.map(read), {cuts[target] for target in stepped})
     return {workspace: piece(target, workspace) for target, workspace in cuts.items() if target not in stepped}, rest
+
+
+def _stores_last(body: Body, states: Collection[str]) -> Body:
+    """``body`` with each store of a state of ``states`` the last statements of its scope. A step is stored where
+    it runs, and every other read of the state in that scope is of a step before: it stands ahead of the store."""
+    if not states:
+        return body
+
+    def scope(stmts: Body) -> Body:
+        kept, stores = [], []
+        for stmt in stmts:
+            if nested := stmt.nested():
+                stmt = stmt.with_bodies(tuple(scope(child) for child in nested))
+            (stores if isinstance(stmt, Write) and stmt.output in states else kept).append(stmt)
+        return Body((*kept, *stores))
+
+    return scope(body)
 
 
 def in_step(target: Subroutine, args: tuple) -> tuple | None:
@@ -448,28 +417,6 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
     return body.map(call).pruned(())
 
 
-def _recurrences_expanded(body: Body) -> Body:
-    """``body`` with each recurrence it calls holding its own calls expanded, one object per recurrence."""
-    done: dict[Subroutine, Subroutine] = {}
-
-    def expanded(target: Subroutine) -> Subroutine:
-        if target not in done:
-            inner = expand_calls(target.body)
-            if inner is target.body:
-                done[target] = target
-            else:
-                done[target] = canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result, target.seed))
-        return done[target]
-
-    def visit(stmt: Statement) -> Statement:
-        if isinstance(stmt, Call) and stmt.target.seed is not None:
-            target = expanded(stmt.target)
-            return stmt if target is stmt.target else stmt.replace(target=target)
-        return stmt
-
-    return body.map(visit)
-
-
 @dataclass(frozen=True)
 class Program:
     """The source DAG and its shared reduction definitions for one complete splice."""
@@ -503,22 +450,6 @@ class Program:
                 for meta in self.loops.values()
             )
         )
-
-    @cached_property
-    def reduction_depth(self) -> dict[str, dict[str, int]]:
-        dependencies = {tag: {} for tag in self.loops}
-        for (origin, source), target in self.splice_edges.items():
-            dependencies[origin][source] = target
-        depths: dict[str, dict[str, int]] = {}
-        calls: dict[Subroutine, int] = {}
-        order = TopologicalSorter({tag: {origin for origin, _ in edges.values()} for tag, edges in dependencies.items()})
-        for tag in order.static_order():
-            inputs = {
-                source: max((depths[origin][w.value] for w, _ in self.loops[origin].writes if w.output == output), default=0)
-                for source, (origin, output) in dependencies[tag].items()
-            }
-            depths[tag] = reduction_depths(self.loops[tag].body, inputs, calls)
-        return depths
 
     def stored(self, tag: str, output: str, index: tuple[Expression, ...]) -> tuple[Write, Sigma]:
         """The store of ``output`` in loop ``tag`` and the coordinates of that loop a read at ``index`` names."""
@@ -604,7 +535,6 @@ class Splicer(BodyBuilder):
         *,
         roots: tuple[tuple[str, str], ...],
         outline: tuple[str, str] | None = None,
-        expand: dict[Subroutine, str] | None = None,
     ) -> None:
         super().__init__(used_names=program.used_names)
         self.program = program
@@ -612,11 +542,9 @@ class Splicer(BodyBuilder):
         self.splice_edges = program.splice_edges
         self.roots = roots
         self.outline = outline
-        self.expand = expand
         self.bound = frozenset(axis.name for axis in self.loops[outline[0]].scopes[outline[1]].enclosing) if outline else frozenset()
         self._pending: deque[_Demand] = deque()
         self._binding: dict[_BindKey, str] = {}
-        self._reduce_axes: dict[tuple[Scope, Expression, int], Axis] = {}
         self._free_vars_by_expression_id: dict[int, tuple[Expression, frozenset[str]]] = {}
 
     # Construction bound: how many DISTINCT bindings the merged body may take per source
@@ -669,6 +597,7 @@ class Splicer(BodyBuilder):
         self._seed([root for root in self.roots if root[1] in seeds], apart=True)
 
     def _seed(self, roots: list[tuple[str, str]], apart: bool) -> None:
+        calls: list[tuple[Call, Scope]] = []
         for root_tag, output in roots:
             root = self.loops.get(root_tag)
             if root is None:
@@ -682,18 +611,21 @@ class Splicer(BodyBuilder):
                     f"root Write to {w.output!r} observes running accumulator {w.value!r}; ordered loop cannot be spliced",
                     origin=root_tag,
                 )
-            sigma, call = Sigma(), None
-            if apart and self.expand is None:
+            sigma = Sigma()
+            if apart:
                 # Loops of its own, which no reader's loop shares: the seed is stored whole before any reader runs.
                 axes = {axis: Axis(self.fresh(axis.name), axis.extent) for axis in scope.enclosing}
                 sigma = Sigma({axis.name: Var(fresh.name) for axis, fresh in axes.items()})
                 scope = Scope(tuple(axes.values()))
             if self.program.values and not apart and isinstance(root.defs[w.value], (Assign, Select)):
                 # The stored value is the subroutine its readers call (``Program.shared_values``): a value the body
-                # stores and reads is one value, and a seam.
-                definition = self.program.subroutine(root_tag, w.value)
-                v_bound = self.fresh(w.value)
-                call = Call(v_bound, definition, tuple(Var(name) for name in definition.params))
+                # stores and reads is one value, and a seam. Two stores of it in one scope read one call.
+                key = (root_tag, w.value, scope, sigma)
+                v_bound = self._binding.get(key)
+                if v_bound is None:
+                    v_bound = self._binding[key] = self.fresh(w.value)
+                    definition = self.program.subroutine(root_tag, w.value)
+                    calls.append((Call(v_bound, definition, tuple(Var(name) for name in definition.params)), scope))
             else:
                 v_bound = self._ensure_dep(w.value, root_tag, sigma, scope)
             # A scatter's index and guard read values of the body too: they are demanded like the stored
@@ -712,8 +644,9 @@ class Splicer(BodyBuilder):
             if guard is not None:
                 store = Cond(cond=sigma.apply(guard).substitute(rename), body=(store,))
             self.insert(store, scope)
-            if call is not None:
-                self.insert(call, scope)
+        # A call stands ahead of every store: a value that reads a buffer the body stores reads it as it was.
+        for call, scope in calls:
+            self.insert(call, scope)
 
     # -- Dep binding: look up or queue --------------------------------------
 
@@ -775,30 +708,12 @@ class Splicer(BodyBuilder):
                 self._resolve_splice_load(stmt, d, target_tag, target_output_buf)
             else:
                 self._resolve_plain(stmt, d)
-        elif (
-            self.expand is None
-            and (d.origin, d.name) != self.outline
-            and (isinstance(stmt, Accum) or d.name in self.program.shared_values(d.origin))
-        ):
+        elif (d.origin, d.name) != self.outline and (isinstance(stmt, Accum) or d.name in self.program.shared_values(d.origin)):
             target = self.program.subroutine(d.origin, d.name)
             args = tuple(d.sigma.apply(Var(name)) for name in target.params)
             self.insert(Call(d.bound_as, target, args), d.demand_scope)
         elif isinstance(stmt, Accum):
             self._resolve_accum(stmt, d)
-        elif isinstance(stmt, Call) and self.expand is not None and stmt.target in self.expand:
-            if stmt.target.seed is not None:
-                # A recurrence's steps are a loop, and a read of it is no value to expand: the demand reading drops
-                # the guards of its arguments only because it stays a call.
-                raise RuntimeError(f"a call of the recurrence {stmt.target.name!r} cannot be expanded")
-            rename = {
-                arg: Var(self._ensure_dep(arg, d.origin, d.sigma, d.demand_scope))
-                for arg in stmt.deps()
-                if arg in self.loops[d.origin].defs
-            }
-            args = tuple(d.sigma.apply(arg).substitute(rename) for arg in stmt.args)
-            sigma = _canonical(Sigma(dict(zip(stmt.target.params, args, strict=True))), d.demand_scope)
-            value = self._ensure_dep(stmt.target.result, self.expand[stmt.target], sigma, d.demand_scope)
-            self.insert(Assign(name=d.bound_as, value=Var(value)), d.demand_scope)
         elif isinstance(stmt, (Assign, Select, Let, Recur, Call)):
             # A ``Let`` is a pure binding like an ``Assign``: the twisted carrier's injected literal, an index bound once.
             self._resolve_plain(stmt, d)
@@ -828,18 +743,13 @@ class Splicer(BodyBuilder):
         self.insert(Assign(d.bound_as, Var(v_bound)), d.demand_scope)
 
     def _resolve_accum(self, stmt: Accum, d: _Demand) -> None:
-        """Queue the value under a shared iteration scope for independent reductions of equal extent that walk
-        the same range, the range read at the coordinates the reader binds."""
+        """Queue the value of the reduction a subroutine is outlined from, under a reduce loop of its own that walks
+        the range the source loop walked, read at the coordinates the reader binds."""
         orig_axis = self.loops[d.origin].reduce_axes[stmt.name]
+        reduce_axis = Axis(name=self.fresh(orig_axis.name), extent=orig_axis.extent)
         walked = self.loops[d.origin].reduce_ranges.get(stmt.name)
         if walked is not None:
-            walked = tuple(d.sigma.apply(bound) for bound in walked)
-        key = (d.demand_scope, orig_axis.extent.expression, self.program.reduction_depth[d.origin][stmt.name], walked)
-        reduce_axis = self._reduce_axes.get(key)
-        if reduce_axis is None:
-            reduce_axis = self._reduce_axes[key] = Axis(name=self.fresh(orig_axis.name), extent=orig_axis.extent)
-            if walked is not None:
-                self.walk(reduce_axis, walked)
+            self.walk(reduce_axis, tuple(d.sigma.apply(bound) for bound in walked))
         fresh_name = reduce_axis.name
         inner_sigma = d.sigma.extend(orig_axis.name, Var(fresh_name))
         inner_scope = Scope(enclosing=d.demand_scope.enclosing + (reduce_axis,))
