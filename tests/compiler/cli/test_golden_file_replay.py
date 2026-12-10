@@ -958,18 +958,22 @@ def test_run_replays_embedded_loop_golden_through_structural_stamps(tmp_path):
 
 
 def test_emmy_only_benchmark_returns_same_input_reference():
-    """Embedded Loop replay can return its greedy inputs/outputs without a Torch twin."""
+    """Embedded Loop replay can return its greedy inputs/outputs without a Torch twin. The inputs are the ones the
+    run took: the drawn input, and no static scalar, which a backend fills itself."""
     import numpy as np
 
     from emmy.compiler.backend.cuda.compare import bench_lowered_vs_torch
 
     graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (4,)), node_id="x")
     graph.add_node(ConstantOp(name="y", value=2.0), [], Tensor("y", (1,)), node_id="y")
     graph.outputs = ["y"]
     outputs = {"y": np.array([2.0], dtype=np.float32)}
+    taken = []
 
     class FakeBackend:
         def run(self, _graph, *, input_data, taps=()):
+            taken.append(input_data)
             return SimpleNamespace(outputs=outputs), None
 
         async def benchmark_async(self, *_args, **_kwargs):
@@ -980,7 +984,7 @@ def test_emmy_only_benchmark_returns_same_input_reference():
         bench_lowered_vs_torch(None, graph, FakeBackend(), seed=0, do_bench=True, warmup=1, iters=1, bench_backends="emmy", ref_out=refs)
     )
     assert len(refs) == 1
-    assert refs[0][0] == {"y": [2.0]}
+    assert refs[0][0] is taken[0] and set(taken[0]) == {"x"}
     assert refs[0][1] is outputs
 
 
