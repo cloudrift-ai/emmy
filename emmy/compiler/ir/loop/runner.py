@@ -126,8 +126,7 @@ def _with_states(body: Body) -> tuple[Body, dict[str, tuple[int, ...]]]:
         fill: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
         for axis in reversed(seed.axes):
             fill = (Loop(axis, fill),)
-        # The expansion places a new demand ahead of what it emitted before; the normal form restores the order,
-        # under names of its own, which the state's name keeps apart from the body's.
+        # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
         stmts[first:first] = (stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in normalize_body(expand_calls(Body(fill))))
     recurrences = {target.name: target for target in definitions(body) if target.seed is not None}
     return Body(tuple(stmts)), {name: tuple(int(axis.extent.as_static()) for axis in recurrences[name].axes) for name in seeds}

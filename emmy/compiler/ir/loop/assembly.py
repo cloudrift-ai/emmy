@@ -336,7 +336,7 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
         return body, {}
     in_place = frozenset(cuts)
     ahead, rest = cut_subroutines(body, cuts, in_place=in_place)
-    # Each nest is expanded alone: the splicer shares a demand between scopes of one body, not between nests.
+    # Each nest is expanded alone, among its own loops; the normal form of the whole then shares what two nests hold.
     stored = normalize_body(Body(tuple(stmt for part in (*ahead.values(), rest) for stmt in expand_calls(part))))
 
     def over_states(seed: Subroutine) -> Subroutine:
@@ -396,7 +396,6 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
     def own(stmt: Statement) -> Statement:
         return Recur(stmt.name, stmt.index) if isinstance(stmt, Load) and stmt.input == state else stmt
 
-    # The splicer places a new demand ahead of what it emitted before; the canonical form restores the order.
     target = canonical_subroutine(Subroutine(state, axes, expand_calls(outlined.body).map(own), outlined.result, seed))
     value = f"{write.values[0]}__steps"
 
