@@ -337,7 +337,11 @@ for a0 in 0..4:
 ```
 
 A subroutine a call names is defined once, ahead of the statements, and the call spells the buffers it binds. Since
-subroutines compare by object, what a text read back keeps is which calls share one.
+subroutines compare by object, what a text read back keeps is which calls share one. The text does not say that a
+subroutine is the canonical form of its content, so a pickle carries that beside the text: a body, a statement or a
+subroutine a worker process hands back calls the canonical objects again, the ones a kernel formed in this process
+calls. A reader that tells two calls of one subroutine by the object (the cut, grouping the stores that share a value)
+then reads a copied kernel as it reads the kernel it was copied from.
 
 The printer and the reader sit side by side in one file of the crate, one clause per shared statement type, and its
 documentation is the grammar. A statement type of another layer (the Kernel IR's thirty) prints and reads through its
@@ -815,10 +819,12 @@ as it reads a buffer. Repeated work is:
 
 Values are one computation where they number alike with their coordinates left out, and such a group is one question:
 it is repeated work where its values are read twice between them, or a loop repeats one. It is not where another
-computation carries it: each value has one reader, and the readers are one computation themselves. A load, a constant
-and a copy compute nothing and are never a subroutine. The body of a recurrence and of its seed is a place of its own,
-its parameters the coordinates around it. The groups are made subroutines in the order of what they read, so a
-subroutine calls the ones its value reads.
+computation carries it: each value has one reader, and the readers are one computation themselves. A number leaves
+out the tests a value takes, which the outline does not: the values it makes one subroutine are repeated work between
+them on the same terms, so three reads of a padded row, each under its own test and each read once, are no
+subroutine. A load, a constant and a copy compute nothing and are never a subroutine. The body of a recurrence and of
+its seed is a place of its own, its parameters the coordinates around it. The groups are made subroutines in the
+order of what they read, so a subroutine calls the ones its value reads.
 
 **How a value is made a subroutine** (`outline_value`, the one way). The subroutine is the value with everything it
 reads, down to the loads and to the calls of other subroutines. Its parameters are what it reads of the coordinates

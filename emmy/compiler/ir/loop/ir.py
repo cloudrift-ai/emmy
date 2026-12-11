@@ -39,6 +39,7 @@ from dataclasses import dataclass, fields, replace
 from frozendict import frozendict
 
 from emmy.compiler.ir.axis import Axis
+from emmy.compiler.ir.base import buffer_types
 from emmy.compiler.ir.body_op import BodyOp
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Var
@@ -101,6 +102,12 @@ class LoopOp(BodyOp):
     def written_out(self) -> WrittenOut:
         """This kernel as a reader that needs its every operation takes it (:class:`WrittenOut`)."""
         return WrittenOut(**{f.name: getattr(self, f.name) for f in fields(self)})
+
+    def _body_identity(self, *, structural: bool = True, typed: bool = False):
+        """Override :meth:`Op._body_identity`: a kernel's identity is of what it computes, its body written out.
+        What stays a subroutine says nothing of that, and the tile lifted from this kernel, which reads it written
+        out, digests the same statements: every stage of one rewrite chain keys off one content."""
+        return written_out(self.body).identity(structural=structural, types=buffer_types(self) if typed else None)
 
     def rename_buffers(self, rename: dict[str, str]) -> LoopOp:
         """Return this canonical LoopOp with only external buffer names changed.

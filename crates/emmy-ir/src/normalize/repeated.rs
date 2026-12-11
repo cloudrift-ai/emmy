@@ -319,19 +319,16 @@ pub(super) fn under(body: &Body, around: &[Arc<Axis>]) -> Body {
 /// `roots` the values read from outside it.
 ///
 /// Values are one computation where they number alike over the same buffers, their coordinates left out
-/// ([`value_numbers`]). Such a group is repeated work where its values are read twice or more between them, or where
-/// a loop repeats one of them. It is not where another group carries it: each value has one reader, and the readers
-/// are the values of one computation themselves, or a reader is repeated with the value it reads. The repeated work
-/// is then the readers', which are the values to name.
+/// ([`value_numbers`]), and such a group is repeated work where [`Reads::repeated`] says so.
 ///
-/// With the groups comes how each of their values is read ([`Read`]): the outline makes one subroutine of the
-/// values that are one computation over the tests they take too, which a number leaves out, and the values of one
-/// subroutine are repeated work between them on the same terms.
-fn heads(
-    body: &Body,
-    around: &[Arc<Axis>],
+/// With the groups comes how every value is read ([`Reads`]): the outline makes one subroutine of the values that
+/// are one computation over the tests they take too, which a number leaves out, and the same question is asked of
+/// the values of each subroutine it would make.
+fn heads<'a>(
+    body: &'a Body,
+    around: &'a [Arc<Axis>],
     roots: &[Name],
-) -> Result<(Vec<Vec<Name>>, HashMap<Name, Read>)> {
+) -> Result<(Vec<Vec<Name>>, Reads<'a>)> {
     let reading = Readers::of(body, around);
     let outside: Vec<(Name, usize)> = roots.iter().map(|root| (*root, 1)).collect();
     // Every value that computes, with the coordinates around it.
@@ -395,103 +392,122 @@ fn heads(
         }
     });
     // The groups, by the place of their first value.
-    let mut groups: Vec<Group> = Vec::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut group_of: HashMap<Number, usize> = HashMap::new();
     for (index, (name, _)) in values.iter().enumerate() {
         match number_of
             .get(name)
             .map(|number| *group_of.entry(*number).or_insert(groups.len()))
         {
-            Some(group) if group < groups.len() => groups[group].values.push(index),
-            _ => groups.push(Group {
-                values: vec![index],
-                ..Group::default()
-            }),
+            Some(group) if group < groups.len() => groups[group].push(index),
+            _ => groups.push(vec![index]),
         }
     }
-    let mut reads: HashMap<Name, Read> = HashMap::new();
-    for group in &mut groups {
-        let mut readers = Some(Vec::new());
-        for index in &group.values {
-            let (name, stack) = &values[*index];
-            let mut read_from = Vec::new();
-            reading.of_value(*name, &outside, &mut read_from);
-            let read = Read {
-                uses: read_from.len(),
-                repeated: !read_from.is_empty()
-                    && names_the_repetition(
-                        &repeating(stack, &reading.read(*name), &reading.moved(*name)),
-                        reading.reader_moves(&read_from).as_ref(),
-                    ),
-            };
-            group.uses += read.uses;
-            group.repeated |= read.repeated;
-            reads.insert(*name, read);
-            readers = match (readers, &read_from[..]) {
-                (Some(mut held), [Some(ordinal)]) if !held.contains(ordinal) => {
-                    held.push(*ordinal);
-                    Some(held)
-                }
-                _ => None,
-            };
-        }
-        group.readers = readers;
-    }
-    let mut found: Vec<Vec<usize>> = Vec::new();
-    for group in &groups {
-        // Carried: each value has its one reader, and the readers are the values of one computation themselves.
-        // The repeated work is then the readers', which are the values to name. Readers are one computation where
-        // they number alike, or where the outline tells them one, which it makes one subroutine of: a sum read at a
-        // group and at the quotient of a column by the group's width number apart.
-        let carried = || -> Result<bool> {
-            let Some(readers) = &group.readers else {
-                return Ok(false);
-            };
-            let defined: Option<Vec<Name>> = readers
-                .iter()
-                .map(|ordinal| reading.stmts[*ordinal].defines().first().copied())
-                .collect();
-            let Some(defined) = defined.filter(|defined| !defined.is_empty()) else {
-                return Ok(false);
-            };
-            let numbers: Vec<Option<&Number>> =
-                defined.iter().map(|name| number_of.get(name)).collect();
-            if numbers[0].is_some() && numbers.iter().all(|number| *number == numbers[0]) {
-                return Ok(true);
-            }
-            let first = computation(body, defined[0], around)?;
-            if first.is_none() {
-                return Ok(false);
-            }
-            for name in &defined[1..] {
-                if computation(body, *name, around)? != first {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
+    let mut of: HashMap<Name, Read> = HashMap::new();
+    for (name, stack) in &values {
+        let mut read_from = Vec::new();
+        reading.of_value(*name, &outside, &mut read_from);
+        let repeated = !read_from.is_empty()
+            && names_the_repetition(
+                &repeating(stack, &reading.read(*name), &reading.moved(*name)),
+                reading.reader_moves(&read_from).as_ref(),
+            );
+        let reader = match &read_from[..] {
+            [Some(place)] => Some((*place, reading.stmts[*place].defines().first().copied())),
+            _ => None,
         };
-        if group.repeated || (group.uses >= 2 && !carried()?) {
-            found.push(group.values.clone());
+        of.insert(
+            *name,
+            Read {
+                uses: read_from.len(),
+                repeated,
+                reader,
+            },
+        );
+    }
+    let reads = Reads {
+        body,
+        around,
+        of,
+        number_of,
+    };
+    let mut found: Vec<Vec<usize>> = Vec::new();
+    for group in groups {
+        let names: Vec<Name> = group.iter().map(|index| values[*index].0).collect();
+        if reads.repeated(&names)? {
+            found.push(group);
         }
     }
     Ok((ordered(found, &values, &reading), reads))
 }
 
-/// How one value is read: by how many statements, and whether a loop repeats it under a reader that moves with
-/// that loop.
+/// How one value is read: by how many statements, whether a loop repeats it under a reader that moves with that
+/// loop, and its reader where one statement is all that reads it: that statement's place and the value it defines.
 struct Read {
     uses: usize,
     repeated: bool,
+    reader: Option<(usize, Option<Name>)>,
 }
 
-/// One group of values that number alike: where they stand among the values, how often they are read between
-/// them, whether a loop repeats one, and the statement that reads each where each has one reader of its own.
-#[derive(Default)]
-struct Group {
-    values: Vec<usize>,
-    uses: usize,
-    repeated: bool,
-    readers: Option<Vec<usize>>,
+/// How the values of one body are read, and their numbers.
+struct Reads<'a> {
+    body: &'a Body,
+    around: &'a [Arc<Axis>],
+    of: HashMap<Name, Read>,
+    number_of: HashMap<Name, Number>,
+}
+
+impl Reads<'_> {
+    /// Whether `values`, one computation at other coordinates, are repeated work: a loop repeats one of them, or
+    /// they are read twice or more between them and no other computation carries them.
+    fn repeated(&self, values: &[Name]) -> Result<bool> {
+        let read: Vec<&Read> = values.iter().filter_map(|name| self.of.get(name)).collect();
+        if read.iter().any(|read| read.repeated) {
+            return Ok(true);
+        }
+        Ok(read.iter().map(|read| read.uses).sum::<usize>() >= 2 && !self.carried(&read)?)
+    }
+
+    /// Whether another computation carries the values read as `read`: each has its one reader, and the readers are
+    /// the values of one computation themselves. The repeated work is then the readers', which are the values to
+    /// name. Readers are one computation where they number alike, or where the outline tells them one, which it
+    /// makes one subroutine of: a sum read at a group and at the quotient of a column by the group's width number
+    /// apart.
+    fn carried(&self, read: &[&Read]) -> Result<bool> {
+        let mut places: Vec<usize> = Vec::new();
+        let mut defined: Vec<Name> = Vec::new();
+        for read in read {
+            let Some((place, Some(name))) = read.reader else {
+                return Ok(false);
+            };
+            if places.contains(&place) {
+                return Ok(false);
+            }
+            places.push(place);
+            defined.push(name);
+        }
+        let Some(first) = defined.first() else {
+            return Ok(false);
+        };
+        let number = self.number_of.get(first);
+        if number.is_some()
+            && defined
+                .iter()
+                .all(|name| self.number_of.get(name) == number)
+        {
+            return Ok(true);
+        }
+        let first = computation(self.body, *first, self.around)?;
+        if first.is_none() {
+            return Ok(false);
+        }
+        for name in &defined[1..] {
+            if computation(self.body, *name, self.around)? != first {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// The groups `found`, each as the names of its values, in an order that puts a group after the groups its values
@@ -579,15 +595,16 @@ impl Places {
             }))
         })?;
         let mut out = out;
-        let (groups, reads) = heads(&out, around, roots)?;
-        // Values the outline makes one subroutine are repeated work where one of them is, or where they are read
-        // twice between them: three reads of a padded row under three tests are three values read once each.
-        let repeated = |values: &[Name]| {
-            let read = || values.iter().filter_map(|name| reads.get(name));
-            read().any(|read| read.repeated) || read().map(|read| read.uses).sum::<usize>() >= 2
-        };
+        let read = out.clone();
+        let (groups, reads) = heads(&read, around, roots)?;
+        // The values the outline makes one subroutine are asked what their group was: three reads of a padded row
+        // under three tests are three values read once each, and the reads of one of them at three places are
+        // carried by the products that read them.
         for group in groups {
-            if let Some((kept, _)) = outline_values(&out, &group, around, roots, &repeated)? {
+            let made = outline_values(&out, &group, around, roots, &|values| {
+                reads.repeated(values)
+            })?;
+            if let Some((kept, _)) = made {
                 out = kept;
             }
         }
@@ -779,6 +796,32 @@ mod tests {
             "{seen}"
         );
         assert_eq!(seen.matches(" <- add(").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn a_value_that_reads_an_accumulator_while_it_runs_is_no_subroutine() {
+        // A running maximum, read at each step by the weight of a sum the same loop folds, under a loop the
+        // weights do not read. The weight is repeated by that loop, and it is no value of its coordinates: it reads
+        // the maximum as far as the loop has run. A subroutine of it would hold the accumulation with no loop,
+        // and written out again the kernel would fold the maximum twice.
+        let given = "for i in 0..4:
+  for c in 0..8:
+    for j in 0..16:
+      x = load X[i, j]
+      m = maximum(run, x)
+      d = run - m
+      run <- maximum(run, x) over j
+      e = exp(d)
+      v = load V[j, c]
+      p = v * e
+      s <- add(s, p) over j
+    out[i, c] = s
+    top[i, c] = run";
+        let seen = formed(given);
+        assert!(!seen.contains("sub "), "{seen}");
+        let normal = normalize_body(&body(given)).unwrap();
+        let written = text(&crate::normalize::written_out(&normal).unwrap());
+        assert_eq!(written.matches(" <- maximum(").count(), 1, "{written}");
     }
 
     #[test]

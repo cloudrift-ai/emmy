@@ -79,7 +79,8 @@ def test_a_kernel_keeps_its_subroutines_and_reads_its_buffers_through_them():
 
 def test_a_kernel_is_stored_with_its_subroutines_and_reads_back_as_itself():
     """A kernel's stored definition is the body fusion built, its subroutines kept. It reads back as that body and
-    lifts to the kernel it was, which is the kernel the same body written out lifts to: the lift reads it so."""
+    lifts to the kernel it was, which is the kernel the same body written out lifts to: the lift reads it so. What
+    stays a subroutine is no part of the kernel's identity, which the Loop kernel and its tile read off one body."""
     from emmy.compiler.wire import kernel_identity, kernel_wire
 
     def lifted(op: LoopOp) -> TileOp:
@@ -93,7 +94,7 @@ def test_a_kernel_is_stored_with_its_subroutines_and_reads_back_as_itself():
     assert back.body == kernel.body and len(definitions(back.body)) == 1
     assert kernel_identity(lifted(back)) == kernel_identity(tile)
     flat = kernel.written_out()
-    assert not definitions(flat.body) and flat.identity_key(structural=False) != kernel.identity_key(structural=False)
+    assert not definitions(flat.body) and flat.identity_key(structural=False) == kernel.identity_key(structural=False)
     assert kernel_identity(lifted(flat)) == kernel_identity(tile)
 
 

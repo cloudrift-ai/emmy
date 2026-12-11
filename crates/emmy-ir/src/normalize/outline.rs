@@ -351,7 +351,14 @@ fn cone_of(
         .free()
         .iter()
         .any(|read| !bound.contains(read) && body.defined().contains(read));
-    if running || recurs || unfinished {
+    // So is an accumulation the cone holds beside the value and not under a loop of its own: the value stands in
+    // the loop that folds it and reads it as far as that loop has run, which is no value of the coordinates alone.
+    let carried = parts.iter().any(|part| {
+        part.stmts()
+            .iter()
+            .any(|stmt| matches!(**stmt, Statement::Accum(_)))
+    });
+    if running || recurs || unfinished || carried {
         return Ok(None);
     }
     Ok(Some((
@@ -841,7 +848,7 @@ pub fn outline_values(
     names: &[Name],
     around: &[Arc<Axis>],
     roots: &[Name],
-    kept: &dyn Fn(&[Name]) -> bool,
+    kept: &dyn Fn(&[Name]) -> Result<bool>,
 ) -> Result<Option<(Body, Vec<(Arc<Subroutine>, Vec<Name>)>)>> {
     let values =
         |part: &Part| -> Vec<Name> { part.sites.iter().map(|index| names[*index]).collect() };
@@ -856,12 +863,11 @@ pub fn outline_values(
             .flatten()
             .flat_map(|site| site.params.iter())
             .all(|parameter| parameter.as_var().is_some());
-        if let Some(mut parts) = planned(found)? {
-            parts.retain(|part| kept(&values(part)));
+        if let Some(parts) = planned(found)? {
             let total = parts.iter().fold(0u128, |total, part| {
                 total.saturating_add(cells(&part.extents))
             });
-            if !parts.is_empty() && chosen.as_ref().is_none_or(|held| total < held.1) {
+            if chosen.as_ref().is_none_or(|held| total < held.1) {
                 chosen = Some((parts, total));
             }
         }
@@ -870,9 +876,20 @@ pub fn outline_values(
             break;
         }
     }
-    let Some((parts, _)) = chosen else {
+    // The reading is chosen over every value, and a value `kept` leaves where it is costs its cells all the same.
+    let Some((mut parts, _)) = chosen else {
         return Ok(None);
     };
+    let mut held = Vec::with_capacity(parts.len());
+    for part in parts.drain(..) {
+        if kept(&values(&part))? {
+            held.push(part);
+        }
+    }
+    let parts = held;
+    if parts.is_empty() {
+        return Ok(None);
+    }
     let mut rewritten = body.clone();
     let mut made = Vec::with_capacity(parts.len());
     for part in &parts {
@@ -935,7 +952,7 @@ pub fn outline_value(
     around: &[Arc<Axis>],
     roots: &[Name],
 ) -> Result<Option<(Body, Arc<Subroutine>)>> {
-    Ok(outline_values(body, &[name], around, roots, &|_| true)?
+    Ok(outline_values(body, &[name], around, roots, &|_| Ok(true))?
         .and_then(|(kept, made)| Some((kept, made.into_iter().next()?.0))))
 }
 
