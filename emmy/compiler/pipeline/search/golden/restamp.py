@@ -5,7 +5,8 @@ the model. When the compiler starts lowering a program differently the two drift
 while serving builds kernels none of them describes. :func:`restamp` rewrites the golden onto the fresh lowering:
 every target kernel takes the body a fresh lowering of its program gives it; every kernel-set decision is taken
 again on the fresh parent, so the pieces it mints take theirs; every row follows its kernel; and no program loses its
-kernels: a program no stored target stands in takes every kernel its fresh lowering writes. A file the restamp leaves unchanged is current, which is what ``emmy golden check`` and the suite ask.
+kernels: a program no stored target stands in takes every kernel its fresh lowering writes. A file the restamp
+leaves unchanged is current, which is what ``emmy golden check`` and the suite ask.
 GPU-free.
 
 What a restamp keeps is decided per row, never guessed: a target stands for the fresh kernel that writes its outputs,
