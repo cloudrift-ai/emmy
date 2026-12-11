@@ -827,12 +827,16 @@ its seed is a place of its own, its parameters the coordinates around it. The gr
 order of what they read, so a subroutine calls the ones its value reads.
 
 **How a value is made a subroutine** (`outline_value`, the one way). The subroutine is the value with everything it
-reads, down to the loads and to the calls of other subroutines. Its parameters are what it reads of the coordinates
-bound outside it:
+reads, down to the loads and to the calls of other subroutines. A value is a subroutine only where it is a value of
+its coordinates: not under a condition, not an accumulator another statement reads while it runs or a later loop goes
+on folding, not a value that reads such an accumulator as far as its loop has run, and not one that reads a
+recurrence a step back. Its parameters are what it reads of the coordinates bound outside it:
 - **Expressions, not coordinates.** A parameter is a whole expression of the outside coordinates (`h / 2`, a column
   `2 * c + 1`), never a test. Values of one computation at other expressions are then one subroutine, called at each.
   Where bare coordinates give fewer cells (a value that reads one coordinate through two expressions), the
-  parameters are the coordinates.
+  parameters are the coordinates. Ahead of the cells comes how many values a reading leaves where they are, as no
+  repeated work on their own: a reading that makes each value a subroutine of its own names nothing where the
+  other makes them one.
 - **Sites are told one computation by their numbers.** Each value's statements, the expressions made parameters, are
   numbered as the normal form numbers equal values; two sites of one number are one subroutine.
 - **The order of the parameters is their roles'.** A parameter's role is the number of the value with that parameter

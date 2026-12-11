@@ -178,8 +178,8 @@ whether it is repeated work (`Reads::repeated`), and the same question asked of 
 one subroutine. `normalize/outline.rs` makes a value a subroutine, in two layers as well: `value_subroutine`, the
 value over the bare coordinates it reads, and `outline_values`, the canonical subroutines of values that are one
 computation at other coordinates, with their parameters chosen, ordered by role and made as small as their sites
-allow. A value that stands under a condition, that reads an accumulator while it runs or that reads a recurrence a
-step back is no subroutine. `normalize/subroutines.rs` holds the canonical form of a subroutine and the one object
+allow. A value that stands under a condition, that is an accumulation a later loop goes on folding, that reads an
+accumulator while it runs or that reads a recurrence a step back is no subroutine. `normalize/subroutines.rs` holds the canonical form of a subroutine and the one object
 per content and buffer binding; a body's text does not say which of its subroutines are canonical, so
 `canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is the
 crate's because the normal form runs it: no knob, pin or evidence reaches it.

@@ -841,9 +841,10 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
 /// parameters of the subroutine it is the body of, none for a kernel's own.
 ///
 /// The parameters are the expressions the values read of those coordinates, or the coordinates themselves:
-/// whichever gives subroutines of fewer cells between them, the expressions where the two tie. A key head read at
-/// `h / 2` is a value over the key heads, and a column read at `2 * c + 1` beside `2 * c` one value over the columns;
-/// a value that reads one coordinate through two expressions is over that coordinate.
+/// whichever leaves fewer values where they are (see `kept`), then whichever gives subroutines of fewer cells
+/// between them, the expressions where the two tie. A key head read at `h / 2` is a value over the key heads, and a
+/// column read at `2 * c + 1` beside `2 * c` one value over the columns; a value that reads one coordinate through
+/// two expressions is over that coordinate.
 ///
 /// Each subroutine is canonical: named by its content, its parameters in the order of their roles in it
 /// ([`Site::ordered`]), which is one order for every site of one computation wherever its statements stand in
@@ -854,8 +855,8 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
 /// repeated work between them, and a value that is not stays where it is.
 ///
 /// `None` where no value is made a subroutine: the first stands under a condition, it is an accumulator another
-/// statement reads while it runs, it reads a recurrence a step back, which only the recurrence's own body does, or
-/// `kept` keeps none.
+/// statement reads while it runs or a later loop goes on folding, it reads such an accumulator as far as its loop
+/// has run, it reads a recurrence a step back, which only the recurrence's own body does, or `kept` keeps none.
 pub fn outline_values(
     body: &Body,
     names: &[Name],

@@ -404,6 +404,11 @@ goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in
   and the outline does not: values that number alike and take other tests were made a subroutine each, called once.
 - **A value that reads an accumulator while it runs is no subroutine.** It is no value of its coordinates. The
   stored wire of a twisted piece held such subroutines, and written out again folded its running maximum twice.
+  Nor is an accumulation a later loop goes on folding: as a subroutine it hid two operations on one accumulator
+  from the Loop kernel's validation.
+- **The outline takes the reading of a group's parameters that leaves fewer values behind**, then the one of fewer
+  cells. By cells alone, which reading won followed the sizes, and the chunked gated delta rule held other
+  statements at four chunks than at eight.
 - **A Loop kernel's identity reads its body written out.** It digested the kept body, so a kernel that keeps a
   subroutine and the tile lifted from it had two identities, and the wire of a kernel formed from no loop op was no
   longer keyed as the tile it was written from.
