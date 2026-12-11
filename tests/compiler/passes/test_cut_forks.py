@@ -20,12 +20,12 @@ from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Accum, Call, Load, parse_body
+from emmy.compiler.ir.stmt import Call, Load, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
 from emmy.compiler.pipeline.fork import Fork
-from emmy.compiler.pipeline.passes.tile._subroutine import Seam, _fuse_sibling_producers, cuttable_seams, realize, stored_as
+from emmy.compiler.pipeline.passes.tile._subroutine import Seam, _fuse_sibling_producers, cuttable_seams, realize, reduction, stored_as
 from emmy.compiler.pipeline.pipeline import Run, _is_structural_option
 from emmy.compiler.pipeline.search.db import RoutingRow, SearchDB
 from emmy.compiler.pipeline.search.golden import Measurements, Row, evidence_scope, import_rows, mint, restamp
@@ -62,8 +62,8 @@ def _match(graph: Graph, node: Node) -> Match:
 
 
 def _reduces(seam: Seam) -> bool:
-    """Whether ``seam`` is a subroutine whose value is a reduction."""
-    return seam.target is not None and isinstance(seam.target.body.definitions[seam.target.result], Accum)
+    """Whether ``seam`` is a subroutine whose value is a reduction, as it is folded or as its reader rounds it."""
+    return seam.target is not None and reduction(seam.target) is not None
 
 
 def _products(tile: TileOp) -> list[Seam]:
@@ -1279,8 +1279,7 @@ def _scaled_products(tile: TileOp) -> list[Seam]:
     return [
         seam
         for seam in cuttable_seams(tile)
-        if _reduces(seam)
-        and any(not isinstance(call.target.body.definitions[call.target.result], Accum) for call in seam.target.body.iter_of_type(Call))
+        if _reduces(seam) and any(reduction(call.target) is None for call in seam.target.body.iter_of_type(Call))
     ]
 
 

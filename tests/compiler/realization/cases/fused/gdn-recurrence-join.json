@@ -187,7 +187,7 @@
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@s_de67be2dbd00+store.2":"cut"},"children":[1,2]}
+  {"parent":0,"arm":{"PLACE@s_2ae20a294621+store.2":"cut"},"children":[1,2]}
  ],
  "rows": [
   {"name":"k_mean_a43cda.8a4af0c2b2de",

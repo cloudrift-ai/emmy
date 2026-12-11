@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use emmy_ir::Name;
 use emmy_ir::body::{Body, StmtRef, Subroutine, exposed_defines, free_names};
+use emmy_ir::normalize::{canonical_contents, with_content, with_contents};
 use emmy_ir::statement::Statement;
 use emmy_ir::text::{body_lines, body_text, parse_body as parse_body_text};
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
@@ -325,11 +326,14 @@ impl PyBody {
         PyBody::wrap(py, &Body::new(stmts))
     }
 
-    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<(Bound<'py, PyAny>, (String,))> {
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(Bound<'py, PyAny>, (String, Contents))> {
         let module = slf.py().import("emmy.emmy_ir")?;
+        let body = &slf.get().body;
         Ok((
-            module.getattr("parse_body")?,
-            (body_text(&slf.get().body).py()?,),
+            module.getattr("_body_from_text")?,
+            (body_text(body).py()?, contents_of(body)),
         ))
     }
 
@@ -808,19 +812,23 @@ impl PySubroutine {
 
     fn __reduce__<'py>(
         slf: &Bound<'py, Self>,
-    ) -> PyResult<(Bound<'py, PyType>, Bound<'py, PyTuple>)> {
+    ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let this = slf.get();
+        let py = slf.py();
         let parts = [
-            this.name(slf.py())?,
-            this.axes(slf.py())?,
-            this.body(slf.py())?,
-            this.result(slf.py())?,
-            this.seed(slf.py())?.map_or_else(
-                || slf.py().None().into_bound(slf.py()),
-                |seed| seed.into_any(),
-            ),
+            this.name(py)?,
+            this.axes(py)?,
+            this.body(py)?,
+            this.result(py)?,
+            this.seed(py)?
+                .map_or_else(|| py.None().into_bound(py), |seed| seed.into_any()),
+            this.sub.canonical.as_deref().into_pyobject(py)?,
         ];
-        Ok((slf.get_type(), PyTuple::new(slf.py(), parts)?))
+        let module = py.import("emmy.emmy_ir")?;
+        Ok((
+            module.getattr("_subroutine_from_parts")?,
+            PyTuple::new(py, parts)?,
+        ))
     }
 
     fn __repr__(&self) -> String {
@@ -834,6 +842,58 @@ impl PySubroutine {
 #[pyfunction]
 pub fn parse_body<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyBody>> {
     PyBody::wrap(py, &parse_body_text(text).py()?)
+}
+
+/// The canonical subroutines a body calls, by name with the content of each: what a pickle carries beside the
+/// body's text, which holds their statements and not that they are canonical.
+pub type Contents = Vec<(String, String)>;
+
+pub fn contents_of(body: &Body) -> Contents {
+    canonical_contents(body)
+        .into_iter()
+        .map(|(name, content)| (name.to_string(), content.to_string()))
+        .collect()
+}
+
+/// `body`, read back from the text of a body whose canonical subroutines were `contents`, as that body.
+pub fn read_back(body: &Body, contents: Contents) -> PyResult<Body> {
+    let contents: Vec<(Name, Arc<str>)> = contents
+        .iter()
+        .map(|(name, content)| (Name::from(name.as_str()), Arc::from(content.as_str())))
+        .collect();
+    with_contents(body, &contents).py()
+}
+
+/// A pickled body: its text, and its canonical subroutines (`Contents`).
+#[pyfunction]
+pub fn _body_from_text<'py>(
+    py: Python<'py>,
+    text: &str,
+    contents: Contents,
+) -> PyResult<Bound<'py, PyBody>> {
+    PyBody::wrap(py, &read_back(&parse_body_text(text).py()?, contents)?)
+}
+
+/// A pickled subroutine: its parts, each read back already, and its content where it was canonical.
+#[pyfunction]
+#[pyo3(signature = (name, axes, body, result, seed, content))]
+pub fn _subroutine_from_parts<'py>(
+    py: Python<'py>,
+    name: &str,
+    axes: &Bound<'py, PyAny>,
+    body: &Bound<'py, PyAny>,
+    result: &str,
+    seed: Option<&Bound<'py, PySubroutine>>,
+    content: Option<&str>,
+) -> PyResult<Bound<'py, PySubroutine>> {
+    let sub = PySubroutine::new(name, axes, body, result, seed)?.sub;
+    PySubroutine::wrap(
+        py,
+        &match content {
+            Some(content) => with_content(&sub, Arc::from(content)),
+            None => sub,
+        },
+    )
 }
 
 /// The lines of a body's text, each starting with `indent`.
@@ -1179,6 +1239,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySubroutine>()?;
     m.add_class::<PyAdvance>()?;
     m.add_function(wrap_pyfunction!(parse_body, m)?)?;
+    m.add_function(wrap_pyfunction!(_body_from_text, m)?)?;
+    m.add_function(wrap_pyfunction!(_subroutine_from_parts, m)?)?;
     m.add_function(wrap_pyfunction!(pretty_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_body, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_subroutine, m)?)?;

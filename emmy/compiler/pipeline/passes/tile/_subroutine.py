@@ -171,30 +171,31 @@ def _only(body: Body, outputs: tuple[str, ...]) -> Body:
     return body.map(lambda stmt: () if isinstance(stmt, Write) and stmt.output not in outputs else stmt).pruned(())
 
 
+def reduction(target: Subroutine) -> Accum | None:
+    """The reduction ``target``'s value is, or ``None``: what it folds, or what it folds rounded as its reader takes it
+    (``_folded``)."""
+    value = target.body.definitions[target.result]
+    if isinstance(value, Assign) and isinstance(value.value, Var):
+        value = target.body.definitions.get(value.value.name)
+    return value if isinstance(value, Accum) else None
+
+
 def _regions(body: Body) -> tuple[tuple[str, ...], ...]:
     """The kernel's outputs, grouped by what their stores compute in common past the reductions, in store order: a
     statement both read, or a pointwise value both call. Two outputs of one group cannot be stored by two kernels
     without computing that twice. A reduction two stores call does not join them: each piece is a kernel around its
-    own reductions, and a cut of that one is a seam of its own. Nor does a copy or a conversion of a value both
-    read, which computes nothing."""
+    own reductions, and a cut of that one is a seam of its own."""
     groups: list[tuple[list[str], set]] = []
     for output in dict.fromkeys(write.output for write in body.iter_of_type(Write)):
         only = _only(body, (output,))
-        computed: set = {
-            name
-            for stmt in only.iter()
-            if isinstance(stmt, (Accum, Select)) or (isinstance(stmt, Assign) and not isinstance(stmt.value, Var))
-            for name in stmt.defines()
-        }
+        computed: set = {name for stmt in only.iter() if isinstance(stmt, (Assign, Accum, Select)) for name in stmt.defines()}
         frontier = [only]
         while frontier:  # the pointwise values the store calls, through one another; a reduction or a scalar ends the walk
             found = {
                 call.target
                 for stmts in frontier
                 for call in stmts.iter_of_type(Call)
-                if call.target not in computed
-                and call.target.axes
-                and not isinstance(call.target.body.definitions[call.target.result], Accum)
+                if call.target not in computed and call.target.axes and reduction(call.target) is None
             }
             computed.update(found)
             frontier = [target.body for target in found]
@@ -206,7 +207,8 @@ def _regions(body: Body) -> tuple[tuple[str, ...], ...]:
 
 def outlined(tile: TileOp) -> Body:
     """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. The subroutines are the
-    kernel's own, and each reduction it reads once, which the kernel keeps written out, is made one here."""
+    kernel's own, and each reduction it reads once, which the kernel keeps written out, is made one here, as its
+    reader takes it (``_folded``)."""
     body = tile.loop.body
     return _outlined(body.exact_hash, body)
 
@@ -220,7 +222,7 @@ def _outlined(exact: int, body: Body) -> Body:
     def place(stmts: Body, around: tuple, roots: tuple[str, ...]) -> Body:
         """One place of the kernel: the subroutines it calls first, then each reduction it folds itself."""
         stmts = stmts.map(lambda stmt: stmt.replace(target=over(stmt.target)) if isinstance(stmt, Call) else stmt)
-        for name in _reductions(stmts):
+        for name in _folded(stmts):
             if name not in roots and (found := outline_value(stmts, name, around, list(roots))) is not None:
                 stmts = found[0]
         return stmts
@@ -236,9 +238,16 @@ def _outlined(exact: int, body: Body) -> Body:
     return _stored_as_codes(place(body, (), ()))
 
 
-def _reductions(body: Body) -> list[str]:
-    """The accumulators ``body`` folds, at any depth, each after the ones its loop holds."""
+def _folded(body: Body) -> list[str]:
+    """The value of each reduction ``body`` folds, at any depth, each after the ones its loop holds: the accumulator,
+    or its rounding where that is its one reader. A reduction's carrier is f32, and the rounding its source program
+    performed is part of the value its reader takes, so the two are one seam."""
     found: list[str] = []
+    readers: dict[str, list[Statement]] = {}
+    for stmt in body.iter():
+        if not stmt.nested():
+            for name in Body((stmt,)).ssa_uses:
+                readers.setdefault(name, []).append(stmt)
 
     def walk(stmts: Body) -> None:
         for stmt in stmts:
@@ -247,8 +256,13 @@ def _reductions(body: Body) -> list[str]:
             if isinstance(stmt, Accum) and stmt.name not in found:
                 found.append(stmt.name)
 
+    def taken(name: str) -> str:
+        read = [stmt for stmt in readers.get(name, ()) if not (isinstance(stmt, Accum) and stmt.name == name)]
+        rounds = len(read) == 1 and isinstance(read[0], Assign) and read[0].value == Var(name) and read[0].dtype is not None
+        return read[0].name if rounds and read[0].dtype.nbytes < 4 else name
+
     walk(body)
-    return found
+    return [taken(name) for name in found]
 
 
 def _codes(target: Subroutine) -> Subroutine | None:
@@ -323,15 +337,15 @@ def _stored_whole(body: Body) -> set[Subroutine]:
             (written if isinstance(stmt, Write) else read).update(used)
         if result in called:
             read.add(called[result])
-    return {target for target in written - read if not isinstance(target.body.definitions[target.result], Accum)}
+    return {target for target in written - read if reduction(target) is None}
 
 
-def _only_copied(body: Body, target: Subroutine, narrow) -> bool:
+def _only_copied(body: Body, target: Subroutine) -> bool:
     """Whether cutting ``target`` alone leaves a kernel that only copies its workspace out: ``target`` is every value
     ``body`` stores, each store at the coordinates it is computed at, in whatever order the subroutine's parameters
-    stand, converted at most to the dtype the workspace already holds (``narrow``) or by the store itself. The piece
-    is then the kernel itself, so the cut is no decision: its price is the kernel's own plus a copy, and a stored
-    decision whose piece is its parent prices itself without end."""
+    stand, converted at most by the store itself. The piece is then the kernel itself, so the cut is no decision: its
+    price is the kernel's own plus a copy, and a stored decision whose piece is its parent prices itself without
+    end."""
     _, rest = cut_subroutines(body, {target: "_"})
     read: tuple | None = None
     for stmt in rest.iter():
@@ -340,7 +354,7 @@ def _only_copied(body: Body, target: Subroutine, narrow) -> bool:
         elif isinstance(stmt, Write):
             if read is None or sorted(str(at) for at in stmt.index if not isinstance(at, Literal)) != sorted(map(str, read)):
                 return False
-        elif not (isinstance(stmt, Loop) or (isinstance(stmt, Assign) and isinstance(stmt.value, Var) and stmt.dtype == narrow)):
+        elif not isinstance(stmt, Loop):
             return False
     return read is not None
 
@@ -358,7 +372,6 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     carried = recurrences(body)
     states = {*carried, *(target.seed for target in carried)}
     stored = _stored_whole(body)
-    narrowed = _narrowed(body)
     offered = [
         target
         for target in definitions(body)
@@ -367,7 +380,7 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         and target not in states
         and not recurrences(target.body)
         and not all(isinstance(stmt, Load) for stmt in target.body.iter())
-        and not _only_copied(body, target, narrowed.get(target))
+        and not _only_copied(body, target)
     ]
     listed = _listed(tile)
     alike: dict[str, list[Subroutine]] = {}
@@ -457,8 +470,8 @@ def _ahead_of_a_sweep(body: Body) -> set[Subroutine]:
 
 def _sums_products(target: Subroutine) -> bool:
     """Whether ``target`` is a sum of products: the reduction a kernel of its own runs on tensor cores."""
-    folded = target.body.definitions[target.result]
-    if not isinstance(folded, Accum) or folded.op.name != "add" or not isinstance(folded.value, Var):
+    folded = reduction(target)
+    if folded is None or folded.op.name != "add" or not isinstance(folded.value, Var):
         return False
     product = target.body.definitions.get(folded.value.name)
     return isinstance(product, Assign) and getattr(product.value, "op", None) == "*"
@@ -480,9 +493,7 @@ def full_projection_seams(tile: TileOp, seams) -> tuple[Seam, ...]:
     reductions = tuple(
         seam
         for seam in seams
-        if seam.target is not None
-        and isinstance(seam.target.body.definitions[seam.target.result], Accum)
-        and (seam.target in ahead or _sums_products(seam.target))
+        if seam.target is not None and reduction(seam.target) is not None and (seam.target in ahead or _sums_products(seam.target))
     )
     chosen = (*reductions, *region_seams(tile, tuple(seam.target for seam in reductions)))
     return chosen if len(chosen) > 1 else ()
@@ -508,7 +519,6 @@ def join_pairs(tile: TileOp, seams) -> tuple[tuple[Seam, Seam], ...]:
     body = outlined(tile)
     offered = {seam.target for seam in seams if seam.target is not None}
     outputs = tuple(dict.fromkeys(write.output for write in body.iter_of_type(Write)))
-    narrowed = _narrowed(body)
     pairs = []
     for producer in (seam for seam in seams if seam.target is not None):
         inside = set(definitions(producer.target.body))
@@ -517,26 +527,9 @@ def join_pairs(tile: TileOp, seams) -> tuple[tuple[Seam, Seam], ...]:
             if producer.target in within or not within & inside & offered:
                 continue
             others = _only(body, tuple(name for name in outputs if name not in region.outputs))
-            if not _only_copied(others, producer.target, narrowed.get(producer.target)):
+            if not _only_copied(others, producer.target):
                 pairs.append((producer, region))
     return tuple(pairs)
-
-
-def _narrowed(body: Body) -> dict[Subroutine, object]:
-    """Each subroutine of ``body`` whose every call is read only through a conversion to one narrower dtype, with
-    that dtype. A reduction's result is an f32 accumulator; the rounding its source program performed reads it back
-    through such a conversion."""
-    casts: dict[Subroutine, set] = {}
-    for stmts, result in ((body, None), *((target.body, target.result) for target in definitions(body))):
-        called = {call.name: call.target for call in stmts.iter_of_type(Call)}
-        for stmt in (stmt for stmt in stmts.iter() if not stmt.nested()):
-            narrowing = isinstance(stmt, Assign) and isinstance(stmt.value, Var) and stmt.dtype is not None and stmt.dtype.nbytes < 4
-            for name in Body((stmt,)).ssa_uses:
-                if name in called:
-                    casts.setdefault(called[name], set()).add(stmt.dtype if narrowing else None)
-        if result in called:
-            casts.setdefault(called[result], set()).add(None)
-    return {target: dtype for target, found in casts.items() if len(found) == 1 and (dtype := next(iter(found))) is not None}
 
 
 def value_dtype(target: Subroutine, inputs, known: dict[Subroutine, object]):
@@ -574,22 +567,21 @@ def value_dtype(target: Subroutine, inputs, known: dict[Subroutine, object]):
     return known[target]
 
 
-def workspace_dtype(target: Subroutine, inputs, narrowed: dict[Subroutine, object], known: dict[Subroutine, object]):
+def workspace_dtype(target: Subroutine, inputs, known: dict[Subroutine, object]):
     """The dtype a workspace holds ``target``'s value at. A reduction's carrier is f32 until lowering decides it,
-    whatever it folds; one every reader only converts to one narrower dtype (``narrowed``) is stored at that dtype:
-    the conversion happens once in the piece, the value is the same, and a 16-bit workspace is one a warp atom's copy
-    transports can stage. Any other value is stored at the type it is computed at (:func:`value_dtype`)."""
+    whatever it folds. Any other value is stored at the type it is computed at (:func:`value_dtype`): a reduction its
+    reader rounds is the rounded value, so the conversion happens once in the piece, and a 16-bit workspace is one a
+    warp atom's copy transports can stage."""
     if isinstance(target.body.definitions[target.result], Accum):
-        return narrowed.get(target, F32)
+        return F32
     return value_dtype(target, inputs, known)
 
 
 def stored_as(tile: TileOp, seams) -> dict[Seam, tuple[str, tuple]]:
     """What the workspace of each subroutine among ``seams`` holds: its dtype, and the extents it is stored over."""
-    narrowed = _narrowed(outlined(tile))
     known: dict[Subroutine, object] = {}
     return {
-        seam: (str(workspace_dtype(seam.target, tile.inputs, narrowed, known)), tuple(axis.extent for axis in seam.target.axes))
+        seam: (str(workspace_dtype(seam.target, tile.inputs, known)), tuple(axis.extent for axis in seam.target.axes))
         for seam in seams
         if seam.target is not None
     }
@@ -656,12 +648,11 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     orders = workspace_orders(body, tuple(workspaces), units)
     pieces, rest = cut_subroutines(body, workspaces, orders)
     known: dict[Subroutine, object] = {}
-    narrowed = _narrowed(body)
     tensors = {
         workspace: Tensor(
             name=workspace,
             shape=tuple(Dim(1) if position is None else target.axes[position].extent for position in orders[target]) or (Dim(1),),
-            dtype=workspace_dtype(target, tile.inputs, narrowed, known),
+            dtype=workspace_dtype(target, tile.inputs, known),
         )
         for target, workspace in workspaces.items()
     }

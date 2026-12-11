@@ -355,7 +355,7 @@ pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;
 pub(crate) use subroutines::canonical_calls;
-pub use subroutines::canonical_subroutine;
+pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
 
 #[cfg(test)]
 mod tests {

@@ -39,7 +39,7 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
 
 /// Whether `stmt` computes a value: it folds, selects, applies an operation, or rounds a value to a narrower type.
 /// `types` are the types the values of the body say.
-fn computes(stmt: &Statement, types: &Types) -> bool {
+fn computes(stmt: &Statement, types: &HashMap<Name, DType>) -> bool {
     match stmt {
         Statement::Accum(_) | Statement::Select(_) => true,
         Statement::Assign(assign) => match assign.value.as_var() {
@@ -52,17 +52,13 @@ fn computes(stmt: &Statement, types: &Types) -> bool {
 
 /// Whether `assign`, which defines its value as another, rounds it: it says a type that holds less than the type the
 /// other is computed at, which is `f32` where the other says none. Such a conversion is part of the value it gives:
-/// a square rounded to `bf16` is the rounded square to every reader. A conversion that loses nothing is a copy, and
-/// so is the rounding of a reduction's result: a reduction is its `f32` carrier, and the type it is rounded to is
-/// its store's, which the cut gives its workspace where every reader rounds it alike.
-fn narrows(assign: &Assign, types: &Types) -> bool {
+/// a square rounded to `bf16` is the rounded square to every reader, and so is a sum rounded to `f16`. A conversion
+/// that loses nothing is a copy.
+fn narrows(assign: &Assign, types: &HashMap<Name, DType>) -> bool {
     let (Some(to), Some(from)) = (assign.dtype, assign.value.as_var()) else {
         return false;
     };
-    if types.folded.contains(from) {
-        return false;
-    }
-    let from = types.said.get(from).copied().unwrap_or(DType::F32);
+    let from = types.get(from).copied().unwrap_or(DType::F32);
     match (held(to), held(from)) {
         (Some(to), Some(from)) => to.0 != from.0 || to.1 < from.1,
         _ => to != from,
@@ -86,26 +82,12 @@ fn held(dtype: DType) -> Option<(bool, u8)> {
     })
 }
 
-/// The type each value of a body says, and the values that are a reduction's result.
-struct Types {
-    said: HashMap<Name, DType>,
-    folded: HashSet<Name>,
-}
-
-/// The types of `body`'s values, at any depth.
-fn said(body: &Body) -> Types {
-    let mut types = Types {
-        said: HashMap::new(),
-        folded: HashSet::new(),
-    };
+/// The type each value of `body` says, at any depth.
+fn said(body: &Body) -> HashMap<Name, DType> {
+    let mut types = HashMap::new();
     for stmt in body.iter_stmts() {
         if let Some(dtype) = stmt.dtype() {
-            types
-                .said
-                .extend(stmt.defines().into_iter().map(|name| (name, *dtype)));
-        }
-        if let Statement::Accum(accum) = &*stmt {
-            types.folded.insert(accum.name);
+            types.extend(stmt.defines().into_iter().map(|name| (name, *dtype)));
         }
     }
     types
@@ -341,7 +323,15 @@ pub(super) fn under(body: &Body, around: &[Arc<Axis>]) -> Body {
 /// a loop repeats one of them. It is not where another group carries it: each value has one reader, and the readers
 /// are the values of one computation themselves, or a reader is repeated with the value it reads. The repeated work
 /// is then the readers', which are the values to name.
-fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Name>>> {
+///
+/// With the groups comes how each of their values is read ([`Read`]): the outline makes one subroutine of the
+/// values that are one computation over the tests they take too, which a number leaves out, and the values of one
+/// subroutine are repeated work between them on the same terms.
+fn heads(
+    body: &Body,
+    around: &[Arc<Axis>],
+    roots: &[Name],
+) -> Result<(Vec<Vec<Name>>, HashMap<Name, Read>)> {
     let reading = Readers::of(body, around);
     let outside: Vec<(Name, usize)> = roots.iter().map(|root| (*root, 1)).collect();
     // Every value that computes, with the coordinates around it.
@@ -419,18 +409,24 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Na
             }),
         }
     }
+    let mut reads: HashMap<Name, Read> = HashMap::new();
     for group in &mut groups {
         let mut readers = Some(Vec::new());
         for index in &group.values {
             let (name, stack) = &values[*index];
             let mut read_from = Vec::new();
             reading.of_value(*name, &outside, &mut read_from);
-            group.uses += read_from.len();
-            group.repeated |= !read_from.is_empty()
-                && names_the_repetition(
-                    &repeating(stack, &reading.read(*name), &reading.moved(*name)),
-                    reading.reader_moves(&read_from).as_ref(),
-                );
+            let read = Read {
+                uses: read_from.len(),
+                repeated: !read_from.is_empty()
+                    && names_the_repetition(
+                        &repeating(stack, &reading.read(*name), &reading.moved(*name)),
+                        reading.reader_moves(&read_from).as_ref(),
+                    ),
+            };
+            group.uses += read.uses;
+            group.repeated |= read.repeated;
+            reads.insert(*name, read);
             readers = match (readers, &read_from[..]) {
                 (Some(mut held), [Some(ordinal)]) if !held.contains(ordinal) => {
                     held.push(*ordinal);
@@ -478,7 +474,14 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Na
             found.push(group.values.clone());
         }
     }
-    Ok(ordered(found, &values, &reading))
+    Ok((ordered(found, &values, &reading), reads))
+}
+
+/// How one value is read: by how many statements, and whether a loop repeats it under a reader that moves with
+/// that loop.
+struct Read {
+    uses: usize,
+    repeated: bool,
 }
 
 /// One group of values that number alike: where they stand among the values, how often they are read between
@@ -576,8 +579,15 @@ impl Places {
             }))
         })?;
         let mut out = out;
-        for group in heads(&out, around, roots)? {
-            if let Some((kept, _)) = outline_values(&out, &group, around, roots)? {
+        let (groups, reads) = heads(&out, around, roots)?;
+        // Values the outline makes one subroutine are repeated work where one of them is, or where they are read
+        // twice between them: three reads of a padded row under three tests are three values read once each.
+        let repeated = |values: &[Name]| {
+            let read = || values.iter().filter_map(|name| reads.get(name));
+            read().any(|read| read.repeated) || read().map(|read| read.uses).sum::<usize>() >= 2
+        };
+        for group in groups {
+            if let Some((kept, _)) = outline_values(&out, &group, around, roots, &repeated)? {
                 out = kept;
             }
         }
@@ -769,5 +779,32 @@ mod tests {
             "{seen}"
         );
         assert_eq!(seen.matches(" <- add(").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn values_that_number_alike_under_other_tests_are_each_read_once() {
+        // Two taps of a padded row. The two reads number alike, since a number leaves out the tests they take, and
+        // each takes its own test: they are no one subroutine, and each is read once, so neither is repeated work.
+        let seen = formed(
+            "for t in 0..12:
+  for c in 0..16:
+    a = load H[c, t < 3 ? t + 1 : 0]
+    b = load X[c, t < 3 ? 0 : t - 3]
+    s = select:
+      a when t < 3
+      b when true
+    d = load H[c, t < 2 ? t + 2 : 0]
+    e = load X[c, t < 2 ? 0 : t - 2]
+    u = select:
+      d when t < 2
+      e when true
+    w = load P[c, 0]
+    y = load P[c, 1]
+    f = w * s
+    g = y * u
+    v = f + g
+    out[t, c] = v",
+        );
+        assert!(!seen.contains("sub "), "{seen}");
     }
 }

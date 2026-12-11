@@ -15,7 +15,7 @@ use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyString, PyTuple, PyType};
 
-use crate::body::PyBody;
+use crate::body::{Contents, PyBody, contents_of, read_back};
 use crate::convert::{
     IntoPyErr, PyField, STATEMENT_FROM_TEXT, Slots, axis_from_py, axis_to_py, cached,
     expression_from_py, located, slots, statement_from_py, str_tuple,
@@ -347,10 +347,16 @@ impl PyStatement {
         hasher.finish()
     }
 
-    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<(Bound<'py, PyAny>, (String,))> {
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(Bound<'py, PyAny>, (String, Contents))> {
+        let stmt = &slf.get().stmt;
         Ok((
             STATEMENT_FROM_TEXT.get(slf.py())?.clone(),
-            (statement_text(&slf.get().stmt).py()?,),
+            (
+                statement_text(stmt).py()?,
+                contents_of(&Body::new(vec![stmt.clone()])),
+            ),
         ))
     }
 
@@ -360,10 +366,11 @@ impl PyStatement {
     }
 }
 
-/// A statement's text read back.
+/// A pickled statement: its text, and the canonical subroutines it calls (`Contents`).
 #[pyfunction]
-pub fn _statement_from_text(py: Python<'_>, text: &str) -> PyResult<Py<PyAny>> {
-    wrap_statement(py, &parse_statement(text).py()?)
+pub fn _statement_from_text(py: Python<'_>, text: &str, contents: Contents) -> PyResult<Py<PyAny>> {
+    let read = read_back(&Body::new(vec![parse_statement(text).py()?]), contents)?;
+    wrap_statement(py, &read.stmts()[0])
 }
 
 fn too_many(type_name: &str, count: usize) -> PyErr {

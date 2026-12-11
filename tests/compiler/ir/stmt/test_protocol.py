@@ -32,6 +32,7 @@ from emmy.compiler.ir.stmt import (
     Subroutine,
     Write,
     ZeroPrologue,
+    canonical_subroutine,
     fields_of,
     normalize_body,
     parse_body,
@@ -263,6 +264,35 @@ def test_a_statement_survives_the_wire_form_and_pickling(stmt) -> None:
     body = Body((stmt,))
     assert Body.from_wire(body.to_wire()) == body
     assert pickle.loads(pickle.dumps(body)) == body
+
+
+def test_a_pickled_body_calls_the_canonical_subroutines_it_called() -> None:
+    """A body's text holds its subroutines' statements and not that they are canonical, so its pickle carries that
+    beside the text. A kernel a worker process hands back then calls the objects a kernel formed here calls: two
+    calls of one subroutine agree by object, which is how a cut tells that two stores share a value."""
+    body = normalize_body(
+        parse_body(
+            """
+            for a0 in 0..32:
+                in0 = load r[a0]
+                for a1 in 0..64:
+                    for a2 in 0..128:
+                        in1 = load w[a1, a2]
+                        in2 = load x[a0, a2]
+                        acc0 <- add(acc0, exp(in2) * in0 * in1) over a2
+                    out[a0, a1] = acc0
+            """
+        )
+    )
+    (call,) = body.iter_of_type(Call)
+    assert canonical_subroutine(call.target) is call.target
+    (read,) = pickle.loads(pickle.dumps(body)).iter_of_type(Call)
+    assert read.target is call.target
+    assert pickle.loads(pickle.dumps(call)).target is call.target
+    assert pickle.loads(pickle.dumps(call.target)) is call.target
+    # A subroutine that is no canonical form reads back as no canonical form.
+    (loose,) = parse_body(str(body)).iter_of_type(Call)
+    assert canonical_subroutine(pickle.loads(pickle.dumps(loose)).target) is call.target and loose.target is not call.target
 
 
 def test_a_body_is_an_immutable_sequence_of_its_statements() -> None:

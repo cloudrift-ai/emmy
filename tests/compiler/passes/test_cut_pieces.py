@@ -18,7 +18,7 @@ from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Accum, Select, Statement, parse_body
+from emmy.compiler.ir.stmt import Select, Statement, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
@@ -29,6 +29,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     cuttable_seams,
     full_projection_seams,
     realize,
+    reduction,
     rootmost,
     stored_as,
 )
@@ -70,8 +71,8 @@ def _lifted(body: str, inputs: dict, outputs: dict, dtype: str = "f16", *, store
 
 
 def _is_reduction(seam: Seam) -> bool:
-    """Whether ``seam`` is a subroutine whose value is a reduction."""
-    return seam.target is not None and isinstance(seam.target.body.definitions[seam.target.result], Accum)
+    """Whether ``seam`` is a subroutine whose value is a reduction, as it is folded or as its reader rounds it."""
+    return seam.target is not None and reduction(seam.target) is not None
 
 
 def _match(graph: Graph, node: Node) -> Match:

@@ -427,7 +427,8 @@ def joined(
 ) -> Body:
     """The loops of a region as one body. The value a loop stores is a subroutine over the coordinates it reads
     (``value_subroutine``: the normal form writes it out at once, so it is given no canonical parameters and no
-    name), and a load of a buffer another loop of the region stores is a call of it at the cell the load names. ``edges`` says which loads those are, ``(loop, buffer)`` to the loop and the output that stores it.
+    name), and a load of a buffer another loop of the region stores is a call of it at the cell the load names.
+    ``edges`` says which loads those are, ``(loop, buffer)`` to the loop and the output that stores it.
     ``roots`` are the stores the body keeps, ``(loop, output)``: each root loop stands in the body as it is, with
     its reads of the other loops calls. Nothing is written out where it is read: what stays a subroutine is the
     normal form's to say.

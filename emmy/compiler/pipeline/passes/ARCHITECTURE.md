@@ -135,6 +135,9 @@ one place, with no search:
 - **Each reduction the kernel folds itself**, in its own statements and in the subroutines it keeps. A reduction read
   once is no repeated work, and it is a seam all the same: the boundary between two kernels. The cut makes it a
   subroutine where it reads the kernel (`outlined`), by the step the normal form makes one with (`outline_value`).
+  It is the value its reader takes: where a rounding is the reduction's one reader, the seam is the rounded
+  reduction, as the normal form names it where that value is repeated work, so a reduction and its rounding are
+  never two seams over the same cells.
 
 `outlined` gives the body with every seam a call, and `cuttable_seams` lists them: the cut offers exactly those. A
 value the kernel decodes from codes it computed itself (a quantized FP8 activation) is a call of the subroutine of
@@ -160,8 +163,9 @@ kernel computes in passing (a one-row kernel's statistic has no parameter either
 that only loads copies global memory; a recurrence and its seed are the kernel's state; one that calls a recurrence
 runs inside the step, after the step before it; a pointwise value the kernel only stores is the value of an output,
 which a cut would store and copy; and one the kernel only copies to its outputs is the kernel itself: every store
-writes it at the coordinates it is computed at and at most converts it. That last cut is no decision, and a stored
-decision whose piece is its parent would price itself without end, which the tune DB refuses to store. Where the kernel
+writes it at the coordinates it is computed at, and converts it at most by storing it. That last cut is no decision,
+and a stored decision whose piece is its parent would price itself without end, which the tune DB refuses to store.
+Where the kernel
 does more with the value (f32 sums that one statement rounds and another reads) the piece is another kernel and the
 seam stays offered.
 
@@ -183,9 +187,9 @@ it, whatever order the parameters stand in. It also keeps the size-one axes the 
 row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what a
 program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters only
 index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace holds the f32
-carrier, or the one narrower dtype every reader converts it to: that conversion is then performed once by the piece, and
-a 16-bit workspace is one a warp atom's copy transports can stage. Any other value is stored at the dtype it is computed
-at, the way the lift types a term's results, so a later output encode cannot choose an earlier value's type. Each piece
+carrier. Any other value is stored at the dtype it is computed at, the way the lift types a term's results, so a later
+output encode cannot choose an earlier value's type. A reduction its reader rounds is such a value: the piece rounds it
+once and stores the narrower dtype, and a 16-bit workspace is one a warp atom's copy transports can stage. Each piece
 is a Loop kernel like any other: its normal form says what stays a subroutine in it, so a further cut is the same
 rewrite of its own body; it is lifted once, from its own body, through the same entry as `010_lift`, and its sites are
 the ones that body earns. A recurrence the kernel carries stays a recurrence in the rest: a subroutine its step calls
@@ -932,8 +936,8 @@ that canonical input:
   downstream output encode cannot choose that earlier operand's precision: a BF16 operand feeding an FP8 output remains
   BF16 at the cut. An operand decoded from codes the kernel itself quantized is stored as its codes, at the storage
   dtype, and each reader decodes them; a packed dtype's codes are not (the packed buffer discussion above). A
-  reduction's workspace holds the f32 carrier, except where every reader only converts it to one narrower dtype (the
-  spelled store rounding above): the piece then stores the converted dtype and each reader loads it as it is, so the
+  reduction's workspace holds the f32 carrier. Where a rounding is its one reader (the spelled store rounding above)
+  the seam is the rounded reduction: the piece stores the converted dtype and each reader loads it as it is, so the
   edge stays a slab the copy transports and the chunk tier's streamed value accept. The new producer and consumer are
   fresh unmapped TileOps, so further legal cuts and schedules use the same ordinary passes. Cross-CTA partial workspaces
   order their free axes by output storage layout. An unpinned cut may expose more cut choices. A pinned cut decides the

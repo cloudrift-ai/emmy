@@ -805,10 +805,9 @@ parameters and captured input buffers; a symbolic dim an index names is no coord
 as it reads a buffer. Repeated work is:
 - a recurrence, with its seed, which stay as they are;
 - a value more than one statement reads. Every reader counts, two at one cell are two, a store is one, and a copy
-  passes its readers on to what it copies. A conversion that loses nothing is a copy. One that rounds a pointwise
-  value to a narrower type computes: a square rounded to `bf16` is the rounded square to every reader, and the
-  seam's value. The rounding of a reduction's result is a copy again: a reduction is its `f32` carrier, and the cut
-  stores its workspace at the type every reader rounds it to;
+  passes its readers on to what it copies. A conversion that loses nothing is a copy. One that rounds to a narrower
+  type computes: a square rounded to `bf16` is the rounded square to every reader, a sum rounded to `f16` the
+  rounded sum, and that is the seam's value;
 - a value a loop repeats that placement cannot move out of that loop. It reads a coordinate bound further in, and that
   loop's own not at all, or only as a quotient or a remainder that takes fewer values than the loop has trips (a key
   head read at half the query head). Its reader does move with that loop: where the reader is repeated with it, the

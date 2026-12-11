@@ -684,13 +684,13 @@ fn cells(extents: &[Dim]) -> u128 {
     })
 }
 
-/// The subroutines `found` are calls of, where each of the names asked for is a site or none, and how many cells
-/// they have between them. Sites are one subroutine where their values, the outside expressions parameters in the
-/// order of their roles, number alike ([`Site::content`]). Each parameter is then what its sites multiply and add to alike
-/// ([`scaled`]), spans what they read of it, and is computed in the body where the others give it ([`given`]).
+/// The subroutines `found` are calls of, where each of the names asked for is a site or none. Sites are one
+/// subroutine where their values, the outside expressions parameters in the order of their roles, number alike
+/// ([`Site::content`]). Each parameter is then what its sites multiply and add to alike ([`scaled`]), spans what
+/// they read of it, and is computed in the body where the others give it ([`given`]).
 /// `None` where the first name is no site, a parameter has no extent to stand over, or two sites of one subroutine
 /// read a parameter over extents that do not compare.
-fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
+fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
     if found.first().is_none_or(Option::is_none) {
         return Ok(None);
     }
@@ -720,7 +720,6 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
     }
     let found = sites;
     let mut parts = Vec::with_capacity(alike.len());
-    let mut total = 0u128;
     for (_, indices) in alike {
         let mut sites: Vec<Site> = indices
             .iter()
@@ -796,7 +795,6 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
             .iter()
             .map(|position| extents[*position].clone())
             .collect();
-        total = total.saturating_add(cells(&kept_extents));
         parts.push(Part {
             cone,
             result: first.name,
@@ -812,7 +810,7 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
             sites: indices,
         });
     }
-    Ok(Some((parts, total)))
+    Ok(Some(parts))
 }
 
 /// `body` with the values `names`, which number as one computation at other coordinates, calls of subroutines, and
@@ -832,14 +830,21 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
 /// `body`.
 /// [`value_subroutine`] is the layer under this one, the making alone.
 ///
-/// `None` where the first value is no subroutine: it stands under a condition, it is an accumulator another
-/// statement reads while it runs, or it reads a recurrence a step back, which only the recurrence's own body does.
+/// `kept` says whether the values that would be calls of one subroutine are to be: the rule asks whether they are
+/// repeated work between them, and a value that is not stays where it is.
+///
+/// `None` where no value is made a subroutine: the first stands under a condition, it is an accumulator another
+/// statement reads while it runs, it reads a recurrence a step back, which only the recurrence's own body does, or
+/// `kept` keeps none.
 pub fn outline_values(
     body: &Body,
     names: &[Name],
     around: &[Arc<Axis>],
     roots: &[Name],
+    kept: &dyn Fn(&[Name]) -> bool,
 ) -> Result<Option<(Body, Vec<(Arc<Subroutine>, Vec<Name>)>)>> {
+    let values =
+        |part: &Part| -> Vec<Name> { part.sites.iter().map(|index| names[*index]).collect() };
     let mut chosen: Option<(Vec<Part>, u128)> = None;
     for whole in [true, false] {
         let found = names
@@ -851,10 +856,14 @@ pub fn outline_values(
             .flatten()
             .flat_map(|site| site.params.iter())
             .all(|parameter| parameter.as_var().is_some());
-        if let Some(plan) = planned(found)?
-            && chosen.as_ref().is_none_or(|held| plan.1 < held.1)
-        {
-            chosen = Some(plan);
+        if let Some(mut parts) = planned(found)? {
+            parts.retain(|part| kept(&values(part)));
+            let total = parts.iter().fold(0u128, |total, part| {
+                total.saturating_add(cells(&part.extents))
+            });
+            if !parts.is_empty() && chosen.as_ref().is_none_or(|held| total < held.1) {
+                chosen = Some((parts, total));
+            }
         }
         // Values that read the coordinates as they are have one reading.
         if bare {
@@ -881,10 +890,7 @@ pub fn outline_values(
             }));
             rewritten = called(&rewritten, names[*index], call);
         }
-        made.push((
-            target,
-            part.sites.iter().map(|index| names[*index]).collect(),
-        ));
+        made.push((target, values(part)));
     }
     Ok(Some((rewritten.pruned(roots)?, made)))
 }
@@ -929,7 +935,7 @@ pub fn outline_value(
     around: &[Arc<Axis>],
     roots: &[Name],
 ) -> Result<Option<(Body, Arc<Subroutine>)>> {
-    Ok(outline_values(body, &[name], around, roots)?
+    Ok(outline_values(body, &[name], around, roots, &|_| true)?
         .and_then(|(kept, made)| Some((kept, made.into_iter().next()?.0))))
 }
 

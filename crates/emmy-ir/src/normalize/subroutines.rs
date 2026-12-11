@@ -66,6 +66,109 @@ fn canonical_calls_in(body: &Body, formed: &mut Formed) -> Result<Body> {
     })
 }
 
+/// The content of every canonical subroutine `body` calls, at any depth, by name: what `body`'s text leaves out of
+/// them, and [`with_contents`] puts back.
+pub fn canonical_contents(body: &Body) -> Vec<(Name, Arc<str>)> {
+    fn called(body: &Body, seen: &mut Vec<usize>, out: &mut Vec<(Name, Arc<str>)>) {
+        for here in body.of_types(&[StatementType::Call]) {
+            if let Statement::Call(call) = &**here.stmt() {
+                held(&call.target.0, seen, out);
+            }
+        }
+    }
+    fn held(sub: &Arc<Subroutine>, seen: &mut Vec<usize>, out: &mut Vec<(Name, Arc<str>)>) {
+        let key = Arc::as_ptr(sub) as usize;
+        if seen.contains(&key) {
+            return;
+        }
+        seen.push(key);
+        if let Some(seed) = &sub.seed {
+            held(seed, seen, out);
+        }
+        called(&sub.body, seen, out);
+        if let Some(content) = &sub.canonical {
+            out.push((sub.name, content.clone()));
+        }
+    }
+    let mut out = Vec::new();
+    called(body, &mut Vec::new(), &mut out);
+    out
+}
+
+/// `body`, read back from the text of a body whose canonical subroutines had `contents`, with each of them the
+/// canonical object again. A text holds a subroutine's every statement and not that it is the canonical form, so a
+/// body read back from its text alone calls other objects than the body it was: two calls of one subroutine no
+/// longer agree by object with a call formed beside them.
+pub fn with_contents(body: &Body, contents: &[(Name, Arc<str>)]) -> Result<Body> {
+    let contents: HashMap<Name, Arc<str>> = contents.iter().cloned().collect();
+    with_contents_in(body, &contents, &mut Formed::new())
+}
+
+fn with_contents_in(
+    body: &Body,
+    contents: &HashMap<Name, Arc<str>>,
+    formed: &mut Formed,
+) -> Result<Body> {
+    body.try_map_stmts(&mut |stmt| {
+        let Statement::Call(call) = &**stmt else {
+            return Ok(Some(stmt.clone()));
+        };
+        let target = with_content_in(&call.target.0, contents, formed)?;
+        Ok(Some(Arc::new(Statement::Call(Call {
+            target: SubroutineRef(target),
+            ..call.clone()
+        }))))
+    })
+}
+
+/// `given` with the content `contents` names for it, its seed and the subroutines it calls first.
+fn with_content_in(
+    given: &Arc<Subroutine>,
+    contents: &HashMap<Name, Arc<str>>,
+    formed: &mut Formed,
+) -> Result<Arc<Subroutine>> {
+    if given.canonical.is_some() {
+        return Ok(given.clone());
+    }
+    let key = Arc::as_ptr(given) as usize;
+    if let Some(known) = formed.get(&key) {
+        return Ok(known.clone());
+    }
+    let seed = given
+        .seed
+        .as_ref()
+        .map(|seed| with_content_in(seed, contents, formed))
+        .transpose()?;
+    let read = Arc::new(Subroutine {
+        name: given.name,
+        axes: given.axes.clone(),
+        body: with_contents_in(&given.body, contents, formed)?,
+        result: given.result,
+        seed,
+        buffers: given.buffers.clone(),
+        canonical: None,
+    });
+    let read = match contents.get(&given.name) {
+        Some(content) => with_content(&read, content.clone()),
+        None => read,
+    };
+    formed.insert(key, read.clone());
+    Ok(read)
+}
+
+/// `sub`, built again from the parts of a canonical subroutine of `content`, as the canonical object of it.
+pub fn with_content(sub: &Subroutine, content: Arc<str>) -> Arc<Subroutine> {
+    interned(Arc::new(Subroutine {
+        name: sub.name,
+        axes: sub.axes.clone(),
+        body: sub.body.clone(),
+        result: sub.result,
+        seed: sub.seed.clone(),
+        buffers: sub.buffers.clone(),
+        canonical: Some(content),
+    }))
+}
+
 /// The canonical form of `sub`: itself when it is one.
 pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     canonical_in(sub, &mut Formed::new())
@@ -301,4 +404,45 @@ fn stores(body: &Body) -> bool {
     body.iter_stmts().iter().any(
         |stmt| matches!(&**stmt, Statement::Write(write) if write.output == Name::from(RETURN)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::normalize::normalize_body;
+    use crate::normalize::testing::*;
+
+    fn called(body: &Body) -> Arc<Subroutine> {
+        let calls = body.of_types(&[StatementType::Call]);
+        match &**calls[0].stmt() {
+            Statement::Call(call) => call.target.0.clone(),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_body_read_back_from_its_text_with_its_contents_calls_the_objects_it_called() {
+        // A scaled operand a column loop repeats: the normal form keeps it a subroutine. Its text read back calls
+        // another object, which is no canonical form; with the contents beside the text it is the object again.
+        let normal = normalize_body(&body(
+            "for i in 0..4:
+  r = load R[i]
+  for j in 0..8:
+    for k in 0..16:
+      w = load W[j, k]
+      x = load X[i, k]
+      e = exp(x)
+      n = e * r
+      p = n * w
+      s <- add(s, p) over k
+    out[i, j] = s",
+        ))
+        .unwrap();
+        let kept = called(&normal);
+        assert!(kept.canonical.is_some(), "{}", text(&normal));
+        let read = body(&text(&normal));
+        assert!(called(&read).canonical.is_none());
+        let back = with_contents(&read, &canonical_contents(&normal)).unwrap();
+        assert!(Arc::ptr_eq(&called(&back), &kept));
+    }
 }
