@@ -932,6 +932,27 @@ mod tests {
     }
 
     #[test]
+    fn an_accumulation_a_later_loop_goes_on_folding_is_no_subroutine() {
+        // One accumulator, folded by two loops over other ranges and read under a loop it does not move with. The
+        // value after the first loop is part of the accumulation, which stays whole in the kernel.
+        let seen = formed(
+            "for i in 0..4:
+  for j in 0..3:
+    x = load X[i, j]
+    s <- add(s, x) over j
+  for k in 0..5:
+    y = load Y[i, k]
+    s <- add(s, y) over k
+  for c in 0..8:
+    w = load W[c]
+    v = w * s
+    out[i, c] = v",
+        );
+        assert_eq!(seen.matches(" <- add(").count(), 2, "{seen}");
+        assert!(!seen.contains("call "), "{seen}");
+    }
+
+    #[test]
     fn values_that_number_alike_under_other_tests_are_each_read_once() {
         // Two taps of a padded row. The two reads number alike, since a number leaves out the tests they take, and
         // each takes its own test: they are no one subroutine, and each is read once, so neither is repeated work.

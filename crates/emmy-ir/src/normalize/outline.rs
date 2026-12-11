@@ -362,7 +362,12 @@ fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>]) -> Result<Option<Cone>
             .iter()
             .any(|stmt| matches!(**stmt, Statement::Accum(_)))
     });
-    if running || recurs || unfinished || carried {
+    // And so is an accumulation a later loop goes on folding: the value after its first loop is part of one
+    // accumulation, which the kernel holds whole.
+    let continued = scopes[loops.len()].stmts()[at + 1..]
+        .iter()
+        .any(|stmt| matches!(&**stmt, Statement::Loop(later) if folded(later, name).is_some()));
+    if running || recurs || unfinished || carried || continued {
         return Ok(None);
     }
     Ok(Some((
@@ -860,7 +865,8 @@ pub fn outline_values(
 ) -> Result<Option<Outlined>> {
     let values =
         |part: &Part| -> Vec<Name> { part.sites.iter().map(|index| names[*index]).collect() };
-    let mut chosen: Option<(Vec<Part>, u128)> = None;
+    // The parts of the reading chosen, the values it leaves where they are counted, and its cells.
+    let mut chosen: Option<(Vec<Part>, usize, u128)> = None;
     // A value's cone is the same for both readings of its parameters.
     let cones = names
         .iter()
@@ -878,11 +884,26 @@ pub fn outline_values(
             .flat_map(|site| site.params.iter())
             .all(|parameter| parameter.as_var().is_some());
         if let Some(parts) = planned(found)? {
+            // A value `kept` leaves where it is costs its cells all the same, so the cells are every part's. The
+            // reading that leaves fewer values behind comes first: one that makes each value a part of its own
+            // names no repeated work where the other makes them one subroutine.
             let total = parts.iter().fold(0u128, |total, part| {
                 total.saturating_add(cells(&part.extents))
             });
-            if chosen.as_ref().is_none_or(|held| total < held.1) {
-                chosen = Some((parts, total));
+            let mut held = Vec::with_capacity(parts.len());
+            let mut left = 0;
+            for part in parts {
+                if kept(&values(&part))? {
+                    held.push(part);
+                } else {
+                    left += part.sites.len();
+                }
+            }
+            if chosen
+                .as_ref()
+                .is_none_or(|(_, fewest, cells)| (left, total) < (*fewest, *cells))
+            {
+                chosen = Some((held, left, total));
             }
         }
         // Values that read the coordinates as they are have one reading.
@@ -890,20 +911,9 @@ pub fn outline_values(
             break;
         }
     }
-    // The reading is chosen over every value, and a value `kept` leaves where it is costs its cells all the same.
-    let Some((mut parts, _)) = chosen else {
+    let Some((parts, _, _)) = chosen.filter(|(parts, _, _)| !parts.is_empty()) else {
         return Ok(None);
     };
-    let mut held = Vec::with_capacity(parts.len());
-    for part in parts.drain(..) {
-        if kept(&values(&part))? {
-            held.push(part);
-        }
-    }
-    let parts = held;
-    if parts.is_empty() {
-        return Ok(None);
-    }
     let mut rewritten = body.clone();
     let mut made = Vec::with_capacity(parts.len());
     for part in &parts {
