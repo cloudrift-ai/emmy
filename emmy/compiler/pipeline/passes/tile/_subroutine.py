@@ -431,15 +431,27 @@ def rootmost(tile: TileOp, seams) -> Seam | None:
 
 
 def _ahead_of_a_sweep(body: Body) -> set[Subroutine]:
-    """The subroutines of ``body`` some call reads under more loops than it names coordinates: a value computed once
-    ahead of a sweep that does not move it, like a row's statistic."""
+    """The subroutines of ``body`` some statement reads under more loops than the call names coordinates: a value
+    computed once ahead of a sweep that does not move it, like a row's statistic. The call itself stands where
+    placement holds it, ahead of the sweep; its reader is what stands inside."""
     found: set[Subroutine] = set()
     for stmts, bound in ((body, ()), *((target.body, target.axes) for target in definitions(body))):
-        scopes = BodyAnalysis.from_body(stmts, bound).scopes
-        for call in stmts.iter_of_type(Call):
-            named = {name for arg in call.args for name in arg.free_vars()}
-            if len({axis.name for axis in (*bound, *scopes[call.name].enclosing)}) > len(named):
-                found.add(call.target)
+        called = {call.name: call for call in stmts.iter_of_type(Call)}
+
+        def walk(scope: Body, around: tuple[str, ...], called=called) -> None:
+            for stmt in scope:
+                inner = (*around, stmt.axis.name) if isinstance(stmt, Loop) else around
+                for nested in stmt.nested():
+                    walk(nested, inner)
+                if stmt.nested():
+                    continue
+                for name in Body((stmt,)).ssa_uses:
+                    if (call := called.get(name)) is not None:
+                        named = {name for arg in call.args for name in arg.free_vars()}
+                        if len(set(around)) > len(named):
+                            found.add(call.target)
+
+        walk(stmts, tuple(axis.name for axis in bound))
     return found
 
 

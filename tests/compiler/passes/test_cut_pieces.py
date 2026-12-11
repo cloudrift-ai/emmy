@@ -995,13 +995,12 @@ def test_the_cut_takes_a_row_statistic_but_leaves_a_per_cell_fold() -> None:
 
 
 def _nested_norm_residual_cuts():
-    """The norm-and-residual program's inventory with two recorded decisions: its kernel cut at the matmul and at the
-    norm's factor, and the piece that stores the factor cut again at the statistic it holds. Returns the document and
-    the nested routing row."""
+    """The norm-and-residual program's inventory with two recorded decisions: its kernel cut at the matmul, and the
+    piece that reads the matmul's workspace cut again at the statistic it holds. Returns the document and the nested
+    routing row."""
     document = inventory_document(_norm_residual_graph())
     [target] = document.targets()
-    (factor,) = [seam for seam in cuttable_seams(target.op()) if not _is_reduction(seam)]
-    document, route = _routed(document, {factor.spelling: "cut", _matmul(target.op()).spelling: "cut"})
+    document, route = _routed(document, {_matmul(target.op()).spelling: "cut"})
     assert route is not None
     # The parent route alone keeps the norm statistic fused. A route on that fresh piece
     # takes its cut; unrelated pieces remain whole under the replay's ordinary decisions.
@@ -1012,6 +1011,7 @@ def _nested_norm_residual_cuts():
         for kernel in map(document.kernel, route.children)
         if any("__place_" in name for name in kernel.op().inputs)
         for seam in cuttable_seams(kernel.op())
+        if _is_reduction(seam)
     ]
     document, nested = _routed(document, {statistic.spelling: "cut"}, target=child)
     assert nested is not None
