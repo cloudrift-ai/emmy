@@ -103,20 +103,36 @@ const ANY_EXTENT: i64 = 1 << 40;
 
 /// One value of a body as a subroutine would hold it: where it is defined, what it is computed from with every
 /// expression it reads of the coordinates outside it a parameter, and those expressions.
+#[derive(Clone)]
 struct Site {
     name: Name,
     /// The value's cone with each outside expression a parameter `_q<n>`.
     cone: Body,
     /// The expressions, in the order the cone states them.
     params: Vec<Expression>,
-    /// The extent each parameter needs here: its own axis where it is a bare coordinate, else one past the largest
-    /// value the expression takes.
-    extents: Vec<Dim>,
-    /// The ranges of the coordinates around the value.
+    /// The extent each parameter needs here ([`Site::extent`]), where it has one.
+    extents: Vec<Option<Dim>>,
+    /// The coordinates around the value, and their ranges.
+    axes: HashMap<Name, Arc<Axis>>,
     ctx: SimplifyCtx,
 }
 
 impl Site {
+    /// The extent a parameter that is `expression` here needs: its own axis where it is a bare coordinate, else one
+    /// past the largest value the expression takes. `None` where it has none to stand over: it reads a symbolic
+    /// coordinate, or it runs below zero.
+    fn extent(&self, expression: &Expression) -> Option<Dim> {
+        if let Some(coordinate) = expression.as_var() {
+            return Some(self.axes[coordinate].extent.clone());
+        }
+        let symbolic = expression
+            .free_vars()
+            .iter()
+            .any(|name| !self.axes[name].extent.is_static());
+        let range = expression.range(&self.ctx).filter(|_| !symbolic)?;
+        (range.lo >= 0 && range.hi < ANY_EXTENT as i128).then(|| Dim::static_(range.hi as i64 + 1))
+    }
+
     /// The site as a subroutine over parameters of any extent, canonical: what tells its computation from another.
     fn content(&self) -> Result<Arc<Subroutine>> {
         let any: Vec<Dim> = self
@@ -378,8 +394,7 @@ impl Rewriter for Abstraction<'_> {
 }
 
 /// The value `name` of `body` as a site, its parameters whole expressions or, with `whole` off, the bare coordinates;
-/// `None` where it is no subroutine, or where a whole expression has no extent to stand over (it reads a symbolic
-/// coordinate, or it runs below zero).
+/// `None` where it is no subroutine.
 fn site(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Option<Site>> {
     let Some((cone, loops)) = cone_of(body, name, around)? else {
         return Ok(None);
@@ -403,32 +418,20 @@ fn site(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Op
         params: Vec::new(),
     };
     let cone = abstraction.scope(&cone);
-    let params = abstraction.params;
-    let mut extents = Vec::with_capacity(params.len());
-    for expression in &params {
-        extents.push(match expression.as_var() {
-            Some(coordinate) => axes[coordinate].extent.clone(),
-            None => {
-                let symbolic = expression
-                    .free_vars()
-                    .iter()
-                    .any(|name| !axes[name].extent.is_static());
-                match expression.range(&ctx) {
-                    Some(range) if !symbolic && range.lo >= 0 && range.hi < ANY_EXTENT as i128 => {
-                        Dim::static_(range.hi as i64 + 1)
-                    }
-                    _ => return Ok(None),
-                }
-            }
-        });
-    }
-    Ok(Some(Site {
+    let mut site = Site {
         name,
         cone,
-        params,
-        extents,
+        params: abstraction.params,
+        extents: Vec::new(),
+        axes,
         ctx,
-    }))
+    };
+    site.extents = site
+        .params
+        .iter()
+        .map(|expression| site.extent(expression))
+        .collect();
+    Ok(Some(site))
 }
 
 /// The subroutine of `cone` over parameters of `extents`, each named by `named`, called after its value and not yet
@@ -460,6 +463,28 @@ fn alike(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> bool {
         Some((sum, form.offset as i64))
     };
     matches!((terms(left), terms(right)), (Some(ours), Some(theirs)) if ours == theirs)
+}
+
+/// The multiple and the offset every one of `sites` reads its parameter at `position` as, and what each multiplies:
+/// `None` where they do not agree on one, or the parameter is read as it is.
+fn scaled(sites: &[Site], position: usize) -> Option<(i64, i64, Vec<Expression>)> {
+    let mut common: Option<(i64, i64)> = None;
+    let mut cores = Vec::with_capacity(sites.len());
+    for site in sites {
+        let simplified = site.params[position].simplify(&site.ctx).ok()?;
+        let form = affine_terms(&simplified, ExprClass::Index);
+        let [(scale, core)] = &form.terms[..] else {
+            return None;
+        };
+        let read = (*scale as i64, form.offset as i64);
+        if common.is_some_and(|held| held != read) {
+            return None;
+        }
+        common = Some(read);
+        cores.push(core.clone());
+    }
+    let (scale, offset) = common?;
+    (scale != 1 || offset != 0).then_some((scale, offset, cores))
 }
 
 /// An index expression as a quotient by a positive integer: what is divided, and by what.
@@ -566,9 +591,10 @@ fn cells(extents: &[Dim]) -> u128 {
 
 /// The subroutines `found` are calls of, where each of the names asked for is a site or none, and how many cells
 /// they have between them. Sites are one subroutine where their cones, the outside expressions parameters in their
-/// canonical order, are one canonical subroutine; each parameter then spans what its sites read, and one the others
-/// give is computed in the body. `None` where the first name is no site, or two sites of one subroutine read a
-/// parameter over extents that do not compare.
+/// canonical order, are one canonical subroutine. Each parameter is then what its sites multiply and add to alike
+/// ([`scaled`]), spans what they read of it, and is computed in the body where the others give it ([`given`]).
+/// `None` where the first name is no site, a parameter has no extent to stand over, or two sites of one subroutine
+/// read a parameter over extents that do not compare.
 fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
     if found.first().is_none_or(Option::is_none) {
         return Ok(None);
@@ -594,15 +620,43 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
     let mut parts = Vec::with_capacity(alike.len());
     let mut total = 0u128;
     for (_, indices) in alike {
-        let sites: Vec<&Site> = indices
+        let mut sites: Vec<Site> = indices
             .iter()
-            .filter_map(|index| found[*index].as_ref())
+            .filter_map(|index| found[*index].clone())
             .collect();
+        // A parameter every site reads as one multiple of an expression plus one offset is that expression, and the
+        // body multiplies and adds: a group read at sixteen times its number is a value over the groups.
+        let mut cone = sites[0].cone.clone();
+        for position in 0..sites[0].params.len() {
+            let Some((scale, offset, cores)) = scaled(&sites, position) else {
+                continue;
+            };
+            let read = Expression::binary(
+                Operation::Add,
+                Expression::binary(
+                    Operation::Multiply,
+                    Expression::int(scale),
+                    Expression::var(&parameter(position)),
+                ),
+                Expression::int(offset),
+            );
+            cone = substituted(&cone, &HashMap::from([(parameter(position), read)]));
+            for (site, core) in sites.iter_mut().zip(cores) {
+                site.extents[position] = site.extent(&core);
+                site.params[position] = core;
+            }
+        }
+        let sites: Vec<&Site> = sites.iter().collect();
         let first = sites[0];
         // Each parameter spans what the sites read between them.
-        let mut extents = first.extents.clone();
+        let Some(mut extents) = first.extents.iter().cloned().collect::<Option<Vec<Dim>>>() else {
+            return Ok(None);
+        };
         for other in &sites[1..] {
             for (extent, theirs) in extents.iter_mut().zip(&other.extents) {
+                let Some(theirs) = theirs else {
+                    return Ok(None);
+                };
                 match (extent.as_static(), theirs.as_static()) {
                     (Some(ours), Some(more)) if more > ours => *extent = theirs.clone(),
                     (Some(_), Some(_)) => {}
@@ -635,7 +689,7 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
                 (parameter(position), value)
             })
             .collect();
-        let cone = substituted(&first.cone, &rename);
+        let cone = substituted(&cone, &rename);
         let kept_extents: Vec<Dim> = kept
             .iter()
             .map(|position| extents[*position].clone())
@@ -660,7 +714,8 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
 }
 
 /// `body` with the values `names`, which number as one computation at other coordinates, calls of subroutines, and
-/// the subroutine of the first: each value with everything it reads, down to the loads and to the calls of other
+/// each subroutine with the values that are calls of it, the first value's first: each value with everything it
+/// reads, down to the loads and to the calls of other
 /// subroutines, over what it reads of the coordinates bound outside it. What only the values read leaves `body`,
 /// which keeps what `roots` and its stores still read. `around` are the coordinates bound around `body`: the
 /// parameters of the subroutine it is the body of, none for a kernel's own.
@@ -681,17 +736,13 @@ pub fn outline_values(
     names: &[Name],
     around: &[Arc<Axis>],
     roots: &[Name],
-) -> Result<Option<(Body, Arc<Subroutine>)>> {
+) -> Result<Option<(Body, Vec<(Arc<Subroutine>, Vec<Name>)>)>> {
     let mut chosen: Option<(Vec<Part>, u128)> = None;
     for whole in [true, false] {
         let found = names
             .iter()
             .map(|name| site(body, *name, around, whole))
             .collect::<Result<Vec<_>>>()?;
-        // An expression with no extent to stand over leaves the coordinates for every site.
-        if whole && found.iter().any(Option::is_none) {
-            continue;
-        }
         let bare = found
             .iter()
             .flatten()
@@ -711,7 +762,7 @@ pub fn outline_values(
         return Ok(None);
     };
     let mut rewritten = body.clone();
-    let mut first = None;
+    let mut made = Vec::with_capacity(parts.len());
     for part in &parts {
         let target = canonical_subroutine(&subroutine(
             &part.cone,
@@ -727,12 +778,12 @@ pub fn outline_values(
             }));
             rewritten = called(&rewritten, names[*index], call);
         }
-        first.get_or_insert(target);
+        made.push((
+            target,
+            part.sites.iter().map(|index| names[*index]).collect(),
+        ));
     }
-    match first {
-        Some(target) => Ok(Some((rewritten.pruned(roots)?, target))),
-        None => Ok(None),
-    }
+    Ok(Some((rewritten.pruned(roots)?, made)))
 }
 
 /// The value `name` of `body` as a subroutine over the coordinates it reads of the loops around it, and those
@@ -752,7 +803,9 @@ pub fn value_subroutine(
     let Some(site) = site(body, name, around, false)? else {
         return Ok(None);
     };
-    let target = subroutine(&site.cone, site.name, &site.extents, parameter)?;
+    // A bare coordinate stands over its own axis.
+    let extents: Vec<Dim> = site.extents.iter().flatten().cloned().collect();
+    let target = subroutine(&site.cone, site.name, &extents, parameter)?;
     Ok(Some((target, site.params.into())))
 }
 
@@ -763,7 +816,8 @@ pub fn outline_value(
     around: &[Arc<Axis>],
     roots: &[Name],
 ) -> Result<Option<(Body, Arc<Subroutine>)>> {
-    outline_values(body, &[name], around, roots)
+    Ok(outline_values(body, &[name], around, roots)?
+        .and_then(|(kept, made)| Some((kept, made.into_iter().next()?.0))))
 }
 
 /// `body` with `call` where the value `name` was defined: in place of its definition, or ahead of the loop that

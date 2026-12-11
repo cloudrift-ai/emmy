@@ -2,8 +2,9 @@
 //!
 //! The rule reads a kernel written out, where every operation stands at the outermost loop that binds what it reads
 //! and equal values are one value. Repeated work there is a value read more than once, and a value a loop repeats
-//! that placement cannot move out of that loop (it reads a coordinate bound further in, and not that loop's). Every
-//! use counts: two readers at one cell are two, and a store is one. A copy passes its readers on to what it copies. A
+//! that placement cannot move out of that loop: it reads a coordinate bound further in, and that loop's not at all
+//! or only as a quotient or a remainder that takes fewer values than the loop has trips (a key head read at half
+//! the query head). Every use counts: two readers at one cell are two, and a store is one. A copy passes its readers on to what it copies. A
 //! load, a constant and a copy compute nothing and are never a subroutine. A recurrence and its seed stay as they
 //! are, and the rule reads the body of each as a place of its own, its parameters the coordinates around it.
 //!
@@ -13,11 +14,15 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::affine_terms;
 use super::calls::object;
 use super::canonical_subroutine;
 use super::outline::{folded, outline_values, without_accum};
+use super::{extend_simplify_ctx, inner_ctx};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
+use crate::elementwise::Operation;
+use crate::expr::{ExprClass, Expression, SimplifyCtx};
 use crate::field::SubroutineRef;
 use crate::numbering::{Chains, Number, spelled_key, value_numbers};
 use crate::statement::{Call, Loop, Statement};
@@ -49,8 +54,13 @@ struct Readers {
     stmts: Vec<Arc<Statement>>,
     /// Per value, the coordinates it reads, of the loops of the body and of the frame around it.
     reads: HashMap<Name, HashSet<Name>>,
-    /// Every coordinate: the frame's and the body's own loops'.
+    /// Per value, the coordinates it moves with at every step ([`moved_by`]).
+    moves: HashMap<Name, HashSet<Name>>,
+    /// The ranges of every coordinate.
+    ctx: SimplifyCtx,
+    /// Every coordinate, the frame's and the body's own loops', and the extent of each that has a static one.
     bound: HashSet<Name>,
+    extents: HashMap<Name, i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -85,16 +95,53 @@ impl Readers {
                 by.entry(name).or_default().push(reader);
             }
         }
-        let bound = frame
+        let bound: HashSet<Name> = frame
             .iter()
             .map(|axis| axis.name)
             .chain(body.axis_names().iter().copied())
             .collect();
+        let extents: HashMap<Name, i64> = frame
+            .iter()
+            .cloned()
+            .chain(stmts.iter().flat_map(|stmt| stmt.bound_axes()))
+            .filter_map(|axis| Some((axis.name, axis.extent.as_static()?)))
+            .collect();
+        let ctx = stmts.iter().fold(
+            frame.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
+                extend_simplify_ctx(&ctx, axis)
+            }),
+            |ctx, stmt| inner_ctx(&ctx, stmt),
+        );
+        // What each value moves with: what its own expressions do, and what the values it reads do. A statement
+        // stands after what it reads, so one pass in order sees every operand first.
+        let reads = under(body, frame).axis_dependencies();
+        let mut moves: HashMap<Name, HashSet<Name>> = HashMap::new();
+        for stmt in stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
+            let mut moved: HashSet<Name> = HashSet::new();
+            for expression in stmt.own_expressions() {
+                moved_by(&expression, &ctx, &bound, &extents, &mut moved);
+            }
+            for name in stmt.deps() {
+                moved.extend(moves.get(&name).into_iter().flatten().copied());
+            }
+            for name in stmt.defines() {
+                // A reduction does not move with the axis it folds, which the coordinates it reads leave out.
+                let read = reads.get(&name);
+                let kept = moved
+                    .iter()
+                    .filter(|axis| read.is_some_and(|read| read.contains(axis)))
+                    .copied();
+                moves.entry(name).or_default().extend(kept);
+            }
+        }
         Readers {
             by,
             stmts,
-            reads: under(body, frame).axis_dependencies(),
+            reads,
+            moves,
+            ctx,
             bound,
+            extents,
         }
     }
 
@@ -117,8 +164,13 @@ impl Readers {
         self.reads.get(&name).cloned().unwrap_or_default()
     }
 
+    /// The coordinates the value `name` moves with at every step.
+    fn moved(&self, name: Name) -> HashSet<Name> {
+        self.moves.get(&name).cloned().unwrap_or_default()
+    }
+
     /// The coordinates the one reader of a value moves with, where it has one in the body and that is no store:
-    /// what its operands read and what its own expressions name. `None` for a value read from outside, by a store
+    /// what its operands move with and what its own expressions do. `None` for a value read from outside, by a store
     /// or by several statements, which moves with every coordinate around it.
     fn reader_moves(&self, readers: &[Option<usize>]) -> Option<HashSet<Name>> {
         let [Some(ordinal)] = readers else {
@@ -130,17 +182,45 @@ impl Readers {
         }
         let mut out: HashSet<Name> = HashSet::new();
         for name in stmt.deps() {
-            out.extend(self.read(name));
+            out.extend(self.moved(name));
         }
         for expression in stmt.expressions() {
-            out.extend(
-                expression
-                    .free_vars()
-                    .into_iter()
-                    .filter(|name| self.bound.contains(name)),
-            );
+            moved_by(&expression, &self.ctx, &self.bound, &self.extents, &mut out);
         }
         Some(out)
+    }
+}
+
+/// The coordinates `expression` moves with at every step, into `out`: every coordinate of `extents` and of
+/// `symbolic` it reads, but the one a term reads only as a quotient or a remainder that takes fewer values than the
+/// coordinate has. A comparison, a clamp and a term over two coordinates move with what they read.
+fn moved_by(
+    expression: &Expression,
+    ctx: &SimplifyCtx,
+    bound: &HashSet<Name>,
+    extents: &HashMap<Name, i64>,
+    out: &mut HashSet<Name>,
+) {
+    for (_, term) in affine_terms(expression, ExprClass::Index).terms {
+        let read: HashSet<Name> = term
+            .free_vars()
+            .into_iter()
+            .filter(|name| bound.contains(name))
+            .collect();
+        let coarse = term.as_binary().is_some_and(|(op, _, by)| {
+            (op.is_division() || op == Operation::Remainder)
+                && by.int_literal().is_some()
+                && read.len() == 1
+                && read.iter().all(|coordinate| {
+                    extents.get(coordinate).is_some_and(|extent| {
+                        term.range(ctx)
+                            .is_some_and(|range| range.hi - range.lo + 1 < *extent as i128)
+                    })
+                })
+        });
+        if !coarse {
+            out.extend(read);
+        }
     }
 }
 
@@ -152,16 +232,16 @@ fn names_the_repetition(repeating: &[Name], reader: Option<&HashSet<Name>>) -> b
         && reader.is_none_or(|moves| repeating.iter().any(|name| moves.contains(name)))
 }
 
-/// The loops of `around` that repeat a value which reads the coordinates `read`: the ones outside the innermost
-/// coordinate it reads that it does not read. Placement holds a value at the innermost loop it reads, so it runs
-/// once for every trip of these.
-fn repeating(around: &[Name], read: &HashSet<Name>) -> Vec<Name> {
+/// The loops of `around` that repeat a value which reads the coordinates `read` and moves with `moved` of them: the
+/// ones down to the innermost coordinate it reads that it does not move with. Placement holds a value at the
+/// innermost loop it reads, so it runs once for every trip of these, and takes a value it took before.
+fn repeating(around: &[Name], read: &HashSet<Name>, moved: &HashSet<Name>) -> Vec<Name> {
     let Some(innermost) = around.iter().rposition(|name| read.contains(name)) else {
         return Vec::new();
     };
-    around[..innermost]
+    around[..=innermost]
         .iter()
-        .filter(|name| !read.contains(name))
+        .filter(|name| !moved.contains(name))
         .copied()
         .collect()
 }
@@ -280,7 +360,7 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Vec<Vec<Name>> {
             uses += read_from.len();
             repeated |= !read_from.is_empty()
                 && names_the_repetition(
-                    &repeating(stack, &readers.read(*name)),
+                    &repeating(stack, &readers.read(*name), &readers.moved(*name)),
                     readers.reader_moves(&read_from).as_ref(),
                 );
             let reader = match read_from[..] {
@@ -305,6 +385,97 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Vec<Vec<Name>> {
     found
 }
 
+/// The coordinates around the statement of `body` that defines `name`, the ones of `frame` first; `None` where
+/// `body` holds no such statement.
+fn standing(body: &Body, frame: &[Arc<Axis>], name: Name) -> Option<Vec<Name>> {
+    fn find(scope: &Body, name: Name, stack: &mut Vec<Name>) -> bool {
+        for stmt in scope.stmts() {
+            let nested = stmt.nested();
+            if nested.is_empty() {
+                if stmt.defines().contains(&name) {
+                    return true;
+                }
+                continue;
+            }
+            let bound = stmt.binds_axes();
+            stack.extend(bound.iter().copied());
+            if nested.iter().any(|child| find(child, name, stack)) {
+                return true;
+            }
+            stack.truncate(stack.len() - bound.len());
+        }
+        false
+    }
+    let mut stack: Vec<Name> = frame.iter().map(|axis| axis.name).collect();
+    find(body, name, &mut stack).then_some(stack)
+}
+
+/// The values behind the subroutines of `made` that name no repeated work after all: the subroutine is called by one
+/// statement of the kernel, which one statement reads and no loop repeats. Values are made subroutines before their
+/// readers are, so a value two readers read is one whether or not the two readers then prove one computation, read
+/// at two cells of one subroutine. `body` is the place with the subroutines made, under `around`, read from outside
+/// at `roots`.
+fn lone(
+    body: &Body,
+    around: &[Arc<Axis>],
+    roots: &[Name],
+    made: &[(Arc<Subroutine>, Vec<Name>)],
+) -> Vec<Name> {
+    // Every place a call can stand in: the body, and the body of each subroutine made. Two values made apart can be
+    // one subroutine, which is one place.
+    let mut targets: Vec<&Arc<Subroutine>> = Vec::new();
+    for (target, _) in made {
+        if !targets.iter().any(|held| Arc::ptr_eq(held, target)) {
+            targets.push(target);
+        }
+    }
+    let places: Vec<(&Body, &[Arc<Axis>], Vec<Name>)> =
+        std::iter::once((body, around, roots.to_vec()))
+            .chain(
+                targets
+                    .iter()
+                    .map(|target| (&target.body, &target.axes[..], vec![target.result])),
+            )
+            .collect();
+    let mut found = Vec::new();
+    for (target, names) in made {
+        let calls: Vec<(usize, Name)> = places
+            .iter()
+            .enumerate()
+            .flat_map(|(place, (stmts, _, _))| {
+                stmts
+                    .iter_stmts()
+                    .into_iter()
+                    .filter_map(move |stmt| match &*stmt {
+                        Statement::Call(call) if Arc::ptr_eq(&call.target.0, target) => {
+                            Some((place, call.name))
+                        }
+                        _ => None,
+                    })
+            })
+            .collect();
+        let [(place, name)] = calls[..] else {
+            continue;
+        };
+        let (stmts, frame, outside) = &places[place];
+        let Some(stack) = standing(stmts, frame, name) else {
+            continue;
+        };
+        let readers = Readers::of(stmts, frame);
+        let outside: Vec<(Name, usize)> = outside.iter().map(|root| (*root, 1)).collect();
+        let mut read_from = Vec::new();
+        readers.of_value(name, &outside, &mut read_from);
+        let repeated = names_the_repetition(
+            &repeating(&stack, &readers.read(name), &readers.moved(name)),
+            readers.reader_moves(&read_from).as_ref(),
+        );
+        if read_from.len() < 2 && !repeated {
+            found.extend(names.iter().copied());
+        }
+    }
+    found
+}
+
 /// The places of one kernel with the values that are repeated work made subroutines: the subroutines rebuilt, by
 /// the object each was.
 #[derive(Default)]
@@ -315,7 +486,7 @@ struct Places {
 impl Places {
     /// One place: the subroutines it calls rebuilt first, then its own values.
     fn place(&mut self, body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Body> {
-        let mut out = body.try_map_stmts(&mut |stmt| {
+        let out = body.try_map_stmts(&mut |stmt| {
             let Statement::Call(call) = &**stmt else {
                 return Ok(Some(stmt.clone()));
             };
@@ -329,12 +500,28 @@ impl Places {
                 }))
             }))
         })?;
-        for group in heads(&out, around, roots) {
-            if let Some((kept, _)) = outline_values(&out, &group, around, roots)? {
-                out = kept;
+        let groups = heads(&out, around, roots);
+        // A subroutine one call alone ends up reading names no repeated work: its values are written where they are
+        // read, and the others are made again without it.
+        let mut written: HashSet<Name> = HashSet::new();
+        loop {
+            let mut kept = out.clone();
+            let mut made = Vec::new();
+            let staying = groups
+                .iter()
+                .filter(|group| !group.iter().any(|name| written.contains(name)));
+            for group in staying {
+                if let Some((with, targets)) = outline_values(&kept, group, around, roots)? {
+                    kept = with;
+                    made.extend(targets);
+                }
             }
+            let lone = lone(&kept, around, roots, &made);
+            if lone.is_empty() {
+                return Ok(kept);
+            }
+            written.extend(lone);
         }
-        Ok(out)
     }
 
     fn subroutine(&mut self, sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
