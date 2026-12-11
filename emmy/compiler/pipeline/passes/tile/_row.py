@@ -23,7 +23,6 @@ from math import prod
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import written_out
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.pure.lam import Lambda
 from emmy.compiler.ir.sigma import Sigma
@@ -134,8 +133,7 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None) -> TileOp:
     shapes = io_shapes(loop) if shapes is None else shapes
     # The lift forms a fold from a reduce loop, and which reductions share a loop is settled by the normal form of
     # the kernel with its subroutines written out: each is computed where it is read.
-    if (body := written_out(loop.body)) is not loop.body:
-        loop = replace(loop, body=body)
+    loop = loop.written_out()
     if (body := canonical_free_axes(loop.body, shapes)) is not None:
         loop = replace(loop, body=body)
     tile = lift_loop_op(loop)
