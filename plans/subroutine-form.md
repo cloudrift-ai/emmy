@@ -425,6 +425,16 @@ goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in
 - **A restamp writes the fresh body of a kernel that kept its identity.** An identity is of a body written out, so a
   stored body can hold it and keep other subroutines. Main's stored pieces of the gated delta rule read back in a
   form that was not final.
+- **Terms that read one coordinate move with it together.** A row read as its quotient by one load and as its
+  remainder by another was taken for repeated work: neither load moves with the row, and the rule did not count the
+  two together. A projection over flattened rows became a subroutine called once a cell.
+- **A nest beside a scalar is ordered as one that stands alone.** The normal form put a kernel's free loops in the
+  order of its store only where the nest was the whole body. A scalar the kernel loads ahead of its nest kept the
+  loops as they came, the rule moved the scalar's reader into a subroutine, the nest stood alone and was ordered,
+  and written out again it kept that order beside the scalar: two written-out forms, and a split piece whose live
+  tile and stored definition had two identities.
+- **The CPU backend reads a kernel written out**, as every reader that translates each operation does. It cuts at
+  every seam, so the seams the rule adds are kernels there: a product two statements read, a softmax's exponent.
 - **The range of a select follows its test.** The range analysis answered nothing for a select, so a test of a clamp
   (`(t < 4 ? t : 0) + 4 < 10`) stood in the kernel written out and was decided only once the clamp was a
   subroutine's parameter with an extent. One corpus kernel (the convolution of the gated delta rule under a clamped

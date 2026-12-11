@@ -385,17 +385,20 @@ def test_a_several_seam_cut_is_walked_one_seam_at_a_time():
     from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, walk_placement
 
     golden = GoldenFile.load(Path(__file__).parents[5] / "recipes" / "DeepSeek-V4-Flash-0731" / "golden" / "v100_sm70.json")
-    target = "k_f05458509c34"  # cut at three seams by its recorded route
+    # The first kernel of the file a recorded route cuts at several seams: named by its place, so a re-key moves nothing.
+    several = next(route for route in golden.routing if sum(value == "cut" for value in route.arm.values()) > 1)
+    target = golden.kernel(several.parent).name
     row = next(row for row in golden.rows if any(golden.kernel(route.parent).name == target for route in golden.path_to(row.kernel)))
     db = SearchDB()
     import_rows(db, regime_context(golden, row.pins), golden, [row], source="golden:case")
     pools = placement_pools(db, golden_pools(db)[0])
     parent = next(pool for pool in pools if pool.kernel.name == target and pool.rows)
-    assert sum(value == "cut" for value in parent.rows[0].knobs.values()) == 3
+    seams = sum(value == "cut" for value in parent.rows[0].knobs.values())
+    assert seams == len(several.arm) > 1
 
     forks, unmatched = walk_placement(parent, pool_context(parent), placement_decisions(pools, parent), own=True)
 
-    assert unmatched == [] and [fork.tier for fork in forks] == ["place"] * 4
+    assert unmatched == [] and [fork.tier for fork in forks] == ["place"] * (seams + 1)
     assert all(" " not in label for fork in forks for label in fork.labels), "no arm cuts several seams at once"
     # One seam a fork on the way to the set, then the last piece stays whole.
     assert all(fork.positives and fork.pick == fork.positives[0] for fork in forks)
@@ -415,10 +418,12 @@ def test_a_piece_reached_through_its_parents_pool_carries_the_next_recorded_cut(
     from emmy.compiler.pipeline.search.ranking import placement_decisions, pool_context, walk_placement
 
     golden = GoldenFile.load(Path(__file__).parents[5] / "emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json")
-    piece = "k_fc4af1065e31"
-    [ref] = [kernel.ref for kernel in golden.kernels if kernel.name == piece]
     # The pieces its successive cuts left to cut further, each a kernel of its own name.
     cut = {route.parent for route in golden.routing if "cut" in route.arm.values()}
+    left = {child for route in golden.routing if "cut" in route.arm.values() for child in route.children}
+    # The first piece of the file a cut left that is cut again twice below: named by its place, so a re-key moves nothing.
+    ref = next(ref for ref in sorted(cut & left) if len(set(golden.kernel_set(ref)) & cut) > 2)
+    piece = golden.kernel(ref).name
     deeper_names = {golden.kernel(below).name for below in golden.kernel_set(ref) if below in cut and below != ref}
     rows = [row for row in golden.rows if row.kernel in golden.kernel_set(ref)]
     db = SearchDB()

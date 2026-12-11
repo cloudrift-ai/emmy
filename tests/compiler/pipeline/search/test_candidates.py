@@ -19,6 +19,7 @@ from emmy.compiler.pipeline.search.candidates import (
     _schedule,
     build,
     candidate_paths,
+    capped,
     golden_groups,
     target,
 )
@@ -76,6 +77,30 @@ def test_a_build_takes_a_spread_of_the_measured_rows_and_keeps_what_the_file_hol
     without = replace(golden, rows=[row for row in golden.rows if row.kernel != head.kernel])
     left, _ = build(without, _measured(golden, other, [7.0]), document)
     assert [row.measurements.emmy_us for row in left.rows] == [7.0]
+
+
+def test_a_group_two_kernels_merged_into_keeps_the_most_one_holds(monkeypatch) -> None:
+    """A restamp that makes two kernels one leaves their candidates in one group. A build keeps the most a group
+    holds, the fastest and the slowest among them, in the order the file held them."""
+    golden = GoldenFile.load(_RECORDS_DIR / "rtx4080_sm89.json")
+    monkeypatch.setattr(candidates, "space_size", lambda pool: LARGE)
+    head = next(row for row in golden.rows if row.measured and row.knobs)
+    document, _ = build(golden, _measured(golden, head, [float(us) for us in range(10, 10 + MOST)]))
+    more = [
+        replace(document.rows[0], name=f"other.c{n}", knobs={**head.knobs, "WORK": f"w{n + 500}x1"}, measurements=Measurements(emmy_us=us))
+        for n, us in enumerate([1.0, 2.0, 100.0])
+    ]
+    merged = replace(document, rows=[*document.rows, *more])
+
+    kept, _ = build(golden, None, merged)
+    times = [row.measurements.emmy_us for row in kept.rows]
+    assert len(times) == MOST and min(times) == 1.0 and max(times) == 100.0
+    assert times == [us for us in (row.measurements.emmy_us for row in merged.rows) if us in times]
+    # A restamp of the candidate file ends with the same rows, and a row with no time gives way to a measured one.
+    assert capped(merged).rows == kept.rows
+    untimed = replace(merged, rows=[replace(merged.rows[0], measurements=None), *merged.rows[1:]])
+    assert merged.rows[0].name not in {row.name for row in capped(untimed).rows}
+    assert capped(document) is document
 
 
 def test_a_candidate_faster_than_its_golden_is_kept_and_reported(monkeypatch) -> None:

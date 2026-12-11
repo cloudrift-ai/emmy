@@ -161,15 +161,35 @@ def _others(pool: GoldenPool, taken: set[tuple]) -> int:
     return len({_key(row) for row in enumerate_pool(pool, pool_context(pool)).rows} - taken)
 
 
-def _spread(rows: list[tuple[dict, dict, float]], count: int) -> list[tuple[dict, dict, float]]:
-    """``count`` of ``rows`` (the sizes, the schedule row and the µs of a measurement) at evenly spaced ranks of
-    their latency, the fastest and the slowest among them."""
-    rows = sorted(rows, key=lambda row: (row[2], _key(row[1])))
+def _spread(rows: list, count: int, latency) -> list:
+    """``count`` of ``rows`` at evenly spaced ranks of their ``latency`` (the µs of each, then its schedule), the
+    fastest and the slowest among them."""
+    rows = sorted(rows, key=latency)
     if count >= len(rows):
         return rows
     if count == 1:
         return rows[:1]
     return [rows[round(index * (len(rows) - 1) / (count - 1))] for index in range(count)]
+
+
+def _most(rows: list[Row]) -> list[Row]:
+    """The rows a group keeps where it holds more than the most: its measured rows across their latency, then rows
+    with no time, in the order the file held them. A restamp that makes two kernels one leaves the candidates of both
+    in one group."""
+    if len(rows) <= MOST:
+        return rows
+    timed = _spread([row for row in rows if row.measured], MOST, lambda row: (row.measurements.emmy_us, _schedule(row)))
+    kept = [*timed, *[row for row in rows if not row.measured][: MOST - len(timed)]]
+    return [row for row in rows if any(row is other for other in kept)]
+
+
+def capped(document: GoldenFile) -> GoldenFile:
+    """``document`` with no group over the most one holds (:func:`_most`): what a restamp of a candidate file ends
+    with."""
+    groups = _groups(document)
+    kept = {id(row) for rows in groups.values() for row in _most(rows)}
+    over = {id(row) for rows in groups.values() for row in rows} - kept
+    return replace(document, rows=[row for row in document.rows if id(row) not in over]) if over else document
 
 
 @dataclass
@@ -216,6 +236,7 @@ def build(golden: GoldenFile, db: SearchDB | None = None, existing: GoldenFile |
             wanted = min(wanted, _others(pool, taken))
         # A candidate is a measurement: a row a restamp left with a schedule and no time is dropped, and a tune refills.
         kept = [row for row in _of_group(held, key) if row.measured and _schedule(row) not in taken]
+        kept = _most(kept)
         taken.update(_schedule(row) for row in kept)
         # One measurement per schedule the group does not hold yet. A golden row that records no sizes counts at every
         # size of its kernel, and a candidate taken for it names the sizes it was measured at.
@@ -235,7 +256,7 @@ def build(golden: GoldenFile, db: SearchDB | None = None, existing: GoldenFile |
                 knobs=knobs,
                 measurements=Measurements(emmy_us=us),
             )
-            for sizes, knobs, us in _spread(list(fresh.values()), max(0, wanted - len(kept)))
+            for sizes, knobs, us in _spread(list(fresh.values()), max(0, wanted - len(kept)), lambda row: (row[2], _key(row[1])))
         ]
         # A restamp of the golden can re-key a kernel; a kept row names it as the golden's file does now.
         group = [replace(row, kernel=head.kernel) for row in kept] + added

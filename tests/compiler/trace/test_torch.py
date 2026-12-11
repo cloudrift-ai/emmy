@@ -2150,7 +2150,9 @@ def test_trace_a_scatter_whose_index_is_computed_fuses_the_computation_and_keeps
     compiled = backend.compile(graph)
     (kernel,) = [node for node in compiled.nodes.values() if isinstance(node.op, LoopOp)]
     guards = [stmt for stmt in kernel.op.body.iter() if isinstance(stmt, Cond) and any(isinstance(s, Write) for s in stmt.body)]
-    assert len(guards) == 1 and "idx" in {load.input for load in kernel.op.loads}, kernel.op.pretty_body()
+    # The shifted index is read by the guard and by the store, so the kernel keeps it as a subroutine: its load of
+    # ``idx`` is the kernel's, read with the kernel written out.
+    assert len(guards) == 1 and "idx" in {load.input for load in kernel.op.written_out().loads}, kernel.op.pretty_body()
     result, _ = backend.run(compiled, input_data={"x": x.numpy(), "idx": idx.numpy(), "v": v.numpy()})
     np.testing.assert_array_equal(next(iter(result.outputs.values())), Shifted()(x, idx, v).numpy())
 

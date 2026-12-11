@@ -814,8 +814,9 @@ as it reads a buffer. Repeated work is:
   rounded sum, and that is the seam's value;
 - a value a loop repeats that placement cannot move out of that loop. It reads a coordinate bound further in, and that
   loop's own not at all, or only as a quotient or a remainder that takes fewer values than the loop has trips (a key
-  head read at half the query head). Its reader does move with that loop: where the reader is repeated with it, the
-  repeated work is the reader's.
+  head read at half the query head). The terms a value reads one coordinate through count together: a row read as
+  its quotient by one load and as its remainder by another is read at every row, and repeats nothing. Its reader
+  does move with that loop: where the reader is repeated with it, the repeated work is the reader's.
 
 Values are one computation where they number alike with their coordinates left out, and such a group is one question:
 it is repeated work where its values are read twice between them, or a loop repeats one. It is not where another
@@ -891,7 +892,8 @@ writes the chain out, and the answer is the roll, never a smaller region.
 - `canonicalize_free_axis_order` — sort outer free Loops by their row-major position in boundary writes, so output
   storage geometry rather than axis spelling decides the nest. When the writes cannot totally order the chain, axis
   roles and the least complete alpha-renamed form decide the order. Role expressions use a fixed coordinate order,
-  independent of the current nest, so affine expression ordering cannot make the loops swap on every round.
+  independent of the current nest, so affine expression ordering cannot make the loops swap on every round. A nest
+  that stands beside other statements (a scalar the kernel loads ahead of it) is ordered as one that stands alone.
   A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes
   it partitions without a naming convention.
 
