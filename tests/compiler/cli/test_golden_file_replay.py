@@ -359,7 +359,11 @@ def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
     from tests.compiler.realization import helpers as corpus
 
     document = corpus.load_case(corpus.CASES_DIR / "attention/rmsnorm-qk-sdpa-composed-cut.json").document
-    [kernel] = [kernel for kernel in document.kernels if not kernel.formed]
+    # The norms' piece of the composed cut, which still holds a seam, stored as a kernel formed from no loop op: the
+    # selector then replays the route to it. No stored file holds such a piece that takes a cut of its own.
+    [route] = document.routing
+    kernel = document.kernel(route.children[0])
+    document = replace(document, kernels=[replace(held, formed=False) if held.ref == kernel.ref else held for held in document.kernels])
     path = tmp_path / "working.json"
     document.dump(path)
     args = _args(path, realization=None, kernel=kernel.name)

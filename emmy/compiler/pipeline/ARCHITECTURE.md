@@ -1214,7 +1214,9 @@ decisions shared that one of them now mints as another kernel is re-pointed by t
 fresh identity (a stored one, or the fresh piece stored anew) while the decisions that still mint the stored kernel
 keep it and its rows, whatever order the file lists them in (when none does, the decision replayed first keeps it,
 re-keyed), and a piece that only
-a decision outside the restamp's scope still reaches is carried through unchanged; a target stands for the fresh
+a decision outside the restamp's scope still reaches is carried through unchanged (a kernel no program of the file
+reaches has no fresh lowering at all, and a restamp of the whole file stores it as a loop op reads it, re-written
+where an older compiler stored another body); a target stands for the fresh
 kernel that writes its outputs, re-keyed when that kernel writes more (targets the fresh lowering merges are one kernel,
 stored once, their rows proposals on it); a target whose outputs took another name — the lift names the buffer a
 recurrence is stored in after the recurrence — stands for the fresh kernel of its own exact identity and keeps its

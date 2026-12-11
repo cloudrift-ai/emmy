@@ -4,11 +4,11 @@ best known one, for each group a hardware golden holds (``search/candidates``).
 ``build`` fills each hardware golden's candidate file from the measurements a DB instance holds on the same card —
 the tune DB of the machine the tunes ran on — keeping the rows the file already holds, and says which groups are still
 under their target: what a tune on the card must fill, as JSON with ``--json``. With no ``--db`` it adds nothing: the
-file takes its golden's tables again, which is what follows a change to the golden.
+file takes its golden's tables again, which is what follows a change to the golden. Where a restamp made two kernels
+one, their group keeps the most one holds and no schedule the golden's rows of either spell.
 ``check``, ``restamp`` and ``realize`` are ``emmy golden``'s, over the candidate files: a candidate file is in the
 golden file format and carries its golden's programs, so it is checked against a fresh lowering, restamped onto it and
-pruned of the rows the compiler no longer realizes exactly as a golden is. A restamp also holds each group to the
-most one holds, where it made two kernels one. All four are GPU-free.
+pruned of the rows the compiler no longer realizes exactly as a golden is. All four are GPU-free.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def register_candidates_command(subparsers) -> None:
     pr.add_argument("paths", nargs="*", help=files)
     pr.add_argument("--ptx-baseline", metavar="DIR", help="Decide every time by the code, against the PTX `realize --ptx DIR` wrote.")
     pr.add_argument("--jobs", type=int, help="Worker processes compiling rows for --ptx-baseline (default: EMMY_WORKERS).")
-    pr.set_defaults(func=handle_candidates_restamp)
+    pr.set_defaults(func=_over_candidates(handle_golden_restamp))
 
     pz = sub.add_parser("realize", help="Compile every candidate row under its schedule and say which the compiler no longer realizes")
     pz.add_argument("paths", nargs="*", help=files)
@@ -77,22 +77,6 @@ def _over_candidates(handler):
             handler(args)
 
     return handle
-
-
-def handle_candidates_restamp(args) -> None:
-    """``emmy golden restamp`` over the candidate files, then each file's groups held to the most one holds: a restamp
-    that makes two kernels one leaves the candidates of both in one group."""
-    from emmy.commands.golden import _goldens  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.candidates import capped  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.golden import GoldenFile  # noqa: PLC0415
-
-    _over_candidates(handle_golden_restamp)(args)
-    for path in _goldens(args.paths):
-        document = GoldenFile.load(path)
-        held = capped(document)
-        if held is not document:
-            logger.info("%s: %d candidates over the most a group holds dropped", path, len(document.rows) - len(held.rows))
-            held.dump(path, overwrite=True)
 
 
 def handle_candidates_build(args) -> None:

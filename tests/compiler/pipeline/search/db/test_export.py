@@ -421,8 +421,15 @@ def test_a_piece_reached_through_its_parents_pool_carries_the_next_recorded_cut(
     # The pieces its successive cuts left to cut further, each a kernel of its own name.
     cut = {route.parent for route in golden.routing if "cut" in route.arm.values()}
     left = {child for route in golden.routing if "cut" in route.arm.values() for child in route.children}
-    # The first piece of the file a cut left that is cut again twice below: named by its place, so a re-key moves nothing.
-    ref = next(ref for ref in sorted(cut & left) if len(set(golden.kernel_set(ref)) & cut) > 2)
+
+    def thrice(ref: int) -> bool:
+        """Whether the kernel set under ``ref`` is cut three times, one seam and one decision a kernel."""
+        below = [route for route in golden.routing if route.parent in golden.kernel_set(ref)]
+        return len(below) == 3 == len({route.parent for route in below}) and all(list(route.arm.values()) == ["cut"] for route in below)
+
+    # The first piece of the file a cut left that is cut three times this way: named by its place, so a re-key moves
+    # nothing.
+    ref = next(ref for ref in sorted(cut & left) if thrice(ref))
     piece = golden.kernel(ref).name
     deeper_names = {golden.kernel(below).name for below in golden.kernel_set(ref) if below in cut and below != ref}
     rows = [row for row in golden.rows if row.kernel in golden.kernel_set(ref)]

@@ -322,8 +322,9 @@ class Report:
 def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenFile, Report]:
     """The golden rewritten onto the fresh lowering of its programs — of traced program ``traced`` alone when
     given — and what that decided. Kernels outside the selected programs carry through unchanged, and so does a
-    whole-target latency none of whose kernels is in scope. A file no row survives in comes back with no rows:
-    deleting it or re-recording it on the card is a decision, not a restamp.
+    whole-target latency none of whose kernels is in scope. A kernel no program of the file reaches has no fresh
+    lowering: a restamp of the whole file stores it as a loop op reads it. A file no row survives in comes back with
+    no rows: deleting it or re-recording it on the card is a decision, not a restamp.
 
     A latency written before it named its kernel set (:attr:`Latency.kernels` empty) is filled here, once, with the
     kernels the file's decisions reach from the row's target — the set a restamp swept before the field existed —
@@ -521,7 +522,12 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     stored_as: dict[int, int] = {}  # every surviving kernel's ref -> the ref it is stored under
     by_identity: dict[str, Kernel] = {}
     for kernel in (*document.kernels, *added):
-        rekeyed = kernel if kernel.ref not in scope or (kernel.ref not in fresh and kernel.ref in carried) else fresh.get(kernel.ref)
+        if kernel.ref not in scope or (kernel.ref not in fresh and kernel.ref in carried):
+            # No fresh lowering stands for it. A restamp of the file stores it as it reads; one of a program leaves
+            # the other programs' kernels as they are.
+            rekeyed = _settled(kernel, report) if traced is None else kernel
+        else:
+            rekeyed = fresh.get(kernel.ref)
         if rekeyed is None:  # dropped, or a piece no decision of the file reaches
             continue
         identity = _identity(rekeyed)
@@ -1088,6 +1094,26 @@ def _rekeyed(stored: Kernel, fresh: Kernel, report: Report) -> Kernel:
         report.rewritten.append(out.name)
     else:
         report.rekeyed.append(f"{_label(stored)} -> {out.name}")
+    return out
+
+
+def _settled(kernel: Kernel, report: Report) -> Kernel:
+    """``kernel``, which no fresh lowering stands for (one recorded with no program, or a piece of one), stored as a
+    loop op reads its body, and reported re-written where that is another body. The body an older compiler stored
+    reads as its normal form, and that reading can take a second to settle: the rule reads the loops in the order the
+    stored body wrote them, and the normal form then orders a nest the rule made perfect by its stores. No body
+    fusion builds is one, so only a stored one is settled."""
+    out = kernel
+    for _ in range(3):
+        if all(as_read for _, as_read in _form(out)):
+            break
+        nodes = [
+            {**node, "attrs": LoopOp.from_wire(node["attrs"], "loop").to_wire()} if wire_class(node["op"]) is LoopOp else node
+            for node in out.loop_ir["nodes"]
+        ]
+        out = replace(out, loop_ir={**out.loop_ir, "nodes": nodes})
+    if out is not kernel:
+        report.rewritten.append(_label(kernel))
     return out
 
 

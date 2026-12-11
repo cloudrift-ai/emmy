@@ -173,23 +173,12 @@ def _spread(rows: list, count: int, latency) -> list:
 
 
 def _most(rows: list[Row]) -> list[Row]:
-    """The rows a group keeps where it holds more than the most: its measured rows across their latency, then rows
-    with no time, in the order the file held them. A restamp that makes two kernels one leaves the candidates of both
-    in one group."""
+    """The measured rows a group keeps where it holds more than the most: the ones across their latency, in the order
+    the file held them. A restamp that makes two kernels one leaves the candidates of both in one group."""
     if len(rows) <= MOST:
         return rows
-    timed = _spread([row for row in rows if row.measured], MOST, lambda row: (row.measurements.emmy_us, _schedule(row)))
-    kept = [*timed, *[row for row in rows if not row.measured][: MOST - len(timed)]]
+    kept = _spread(rows, MOST, lambda row: (row.measurements.emmy_us, _schedule(row)))
     return [row for row in rows if any(row is other for other in kept)]
-
-
-def capped(document: GoldenFile) -> GoldenFile:
-    """``document`` with no group over the most one holds (:func:`_most`): what a restamp of a candidate file ends
-    with."""
-    groups = _groups(document)
-    kept = {id(row) for rows in groups.values() for row in _most(rows)}
-    over = {id(row) for rows in groups.values() for row in rows} - kept
-    return replace(document, rows=[row for row in document.rows if id(row) not in over]) if over else document
 
 
 @dataclass
@@ -236,7 +225,12 @@ def build(golden: GoldenFile, db: SearchDB | None = None, existing: GoldenFile |
             wanted = min(wanted, _others(pool, taken))
         # A candidate is a measurement: a row a restamp left with a schedule and no time is dropped, and a tune refills.
         kept = [row for row in _of_group(held, key) if row.measured and _schedule(row) not in taken]
-        kept = _most(kept)
+        # A group is the kernel at one size: a golden row that records no sizes takes the candidates of every size.
+        sized: dict[str, list[Row]] = {}
+        for row in kept:
+            sized.setdefault(knobs_json(row.bindings), []).append(row)
+        most = {id(row) for rows in sized.values() for row in _most(rows)}
+        kept = [row for row in kept if id(row) in most]
         taken.update(_schedule(row) for row in kept)
         # One measurement per schedule the group does not hold yet. A golden row that records no sizes counts at every
         # size of its kernel, and a candidate taken for it names the sizes it was measured at.
