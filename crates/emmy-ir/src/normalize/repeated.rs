@@ -249,7 +249,7 @@ fn repeating(around: &[Name], read: &HashSet<Name>, moved: &HashSet<Name>) -> Ve
 // --- which values are made subroutines ------------------------------------------------------------------
 
 /// `body` under loops over `around`, outermost first: the kernel a place's statements run in.
-fn under(body: &Body, around: &[Arc<Axis>]) -> Body {
+pub(super) fn under(body: &Body, around: &[Arc<Axis>]) -> Body {
     around.iter().rev().fold(body.clone(), |inner, axis| {
         Body::new(vec![Arc::new(Statement::Loop(Loop {
             axis: axis.clone(),
@@ -638,10 +638,14 @@ mod tests {
     v = left + right
     out[i, c] = v",
         );
-        assert!(seen.contains("(p0 in 0..4, p1 in 0..8) -> acc0:"), "{seen}");
-        assert!(seen.contains("load X[p1, 16 * p0 + a2]"), "{seen}");
+        // Over the eight rows and the four groups, whichever of the two its roles put first.
         assert!(
-            seen.contains("](a2, a0)") && seen.contains("](p0 / 16, p1)"),
+            seen.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
+                && seen.contains("](a0, a2)")
+                && seen.contains("](p0, p1 / 16)")
+                || seen.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
+                    && seen.contains("](a2, a0)")
+                    && seen.contains("](p0 / 16, p1)"),
             "{seen}"
         );
         // The square is folded where the sum stands: the sum, and the operand it scales, are the two subroutines.

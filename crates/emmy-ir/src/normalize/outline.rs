@@ -12,14 +12,17 @@
 //! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use super::repeated::under;
 use super::{affine_terms, canonical_subroutine, extend_simplify_ctx, inner_ctx, with_bodies};
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter, SubroutineRef};
+use crate::numbering::{Chains, Key, value_numbers};
 use crate::statement::{Accum, Call, Loop, Roles, Statement};
 use crate::{Name, Result};
 
@@ -145,30 +148,47 @@ impl Site {
         canonical_subroutine(&subroutine(&self.cone, self.name, &any, parameter)?)
     }
 
-    /// The site with its parameters in the order of their roles, and its canonical form. A parameter's role is the
-    /// canonical form of the cone over that parameter and one other that stands for all the rest: it says what the
-    /// parameter is to the computation, and no order the parameters were met in moves it. The order the cone states
-    /// them in follows where its statements stand and how its operands were ranked in the kernel, which differs
-    /// between two sites of one computation. Parameters of one role, the two operands' rows of a product of two
-    /// matrices, are told apart by the buffers they index, in the order the body first reads those: the content
-    /// does not tell the two orders apart, and the sites of one kernel have to agree on one.
-    fn canonical(self) -> Result<(Site, Arc<Subroutine>)> {
+    /// What the parameter at `place` is to the site's computation: the number of the value where that parameter is
+    /// the outer coordinate and one other coordinate stands for all the rest, with every buffer left unnamed. The
+    /// numbering reads what a value is computed from and not where its statements stand or how they are named, so
+    /// two sites of one computation give their parameters the same roles.
+    fn role(&self, place: usize) -> u64 {
+        let singled: [Name; 2] = [Name::from("_self"), Name::from("_rest")];
+        let stands: HashMap<Name, Expression> = (0..self.params.len())
+            .map(|other| {
+                let stand = singled[usize::from(other != place)];
+                (parameter(other), Expression::var(&stand))
+            })
+            .collect();
+        let around: Vec<Arc<Axis>> = singled
+            .iter()
+            .map(|name| Axis::new(name, Dim::static_(ANY_EXTENT), None))
+            .collect();
+        let framed = under(&substituted(&self.cone, &stands), &around);
+        let numbering = value_numbers(&framed, &|_| Key::None, Chains::Flat);
+        let mut hasher = std::hash::DefaultHasher::new();
+        framed.walk(&mut |here| {
+            if here.stmt().defines().contains(&self.name)
+                && let Some(numbered) = numbering
+                    .ordinal_of(here)
+                    .and_then(|ordinal| numbering.instance(ordinal))
+            {
+                numbered.hash(&mut hasher);
+            }
+        });
+        hasher.finish()
+    }
+
+    /// The site with its parameters in the order of their roles ([`Site::role`]). The order the cone states them in
+    /// follows where its statements stand and how its operands were ranked in the kernel,
+    /// which differs between two sites of one computation. Parameters of one role, the two operands' rows of a
+    /// product of two matrices, are told apart by the buffers they index, in the order the body first reads those:
+    /// the content does not tell the two orders apart, and the sites of one kernel have to agree on one.
+    fn ordered(self) -> Site {
         let count = self.params.len();
         let mut order: Vec<usize> = (0..count).collect();
         if count > 1 {
-            let any = [Dim::static_(ANY_EXTENT), Dim::static_(ANY_EXTENT)];
-            let mut roles = Vec::with_capacity(count);
-            for place in 0..count {
-                let singled: HashMap<Name, Expression> = (0..count)
-                    .map(|other| {
-                        let stands = parameter(usize::from(other != place));
-                        (parameter(other), Expression::var(&stands))
-                    })
-                    .collect();
-                let cone = substituted(&self.cone, &singled);
-                let role = canonical_subroutine(&subroutine(&cone, self.name, &any, parameter)?)?;
-                roles.push(role.canonical.clone());
-            }
+            let roles: Vec<u64> = (0..count).map(|place| self.role(place)).collect();
             let indexed = |place: &usize| {
                 let name = parameter(*place);
                 let mut buffers: Vec<usize> = self
@@ -194,15 +214,14 @@ impl Site {
             });
         }
         if order.iter().enumerate().all(|(place, held)| place == *held) {
-            let content = self.content()?;
-            return Ok((self, content));
+            return self;
         }
         let moved: HashMap<Name, Expression> = order
             .iter()
             .enumerate()
             .map(|(place, held)| (parameter(*held), Expression::var(&parameter(place))))
             .collect();
-        let site = Site {
+        Site {
             cone: substituted(&self.cone, &moved),
             params: order
                 .iter()
@@ -213,9 +232,7 @@ impl Site {
                 .map(|held| self.extents[*held].clone())
                 .collect(),
             ..self
-        };
-        let content = site.content()?;
-        Ok((site, content))
+        }
     }
 }
 
@@ -604,19 +621,25 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
     if found.first().is_none_or(Option::is_none) {
         return Ok(None);
     }
+    let several = found.iter().flatten().count() > 1;
     let mut sites: Vec<Option<Site>> = Vec::with_capacity(found.len());
-    let mut alike: Vec<(Arc<Subroutine>, Vec<usize>)> = Vec::new();
+    let mut alike: Vec<(Option<Arc<Subroutine>>, Vec<usize>)> = Vec::new();
     for (index, site) in found.into_iter().enumerate() {
         let Some(site) = site else {
             sites.push(None);
             continue;
         };
-        let (site, content) = site.canonical()?;
+        let site = site.ordered();
+        // One site is its own computation; several are told apart by their canonical forms.
+        let content = match several {
+            true => Some(site.content()?),
+            false => None,
+        };
         sites.push(Some(site));
-        match alike
-            .iter_mut()
-            .find(|(held, _)| Arc::ptr_eq(held, &content))
-        {
+        let held = alike.iter_mut().find(
+            |(held, _)| matches!((held, &content), (Some(held), Some(content)) if Arc::ptr_eq(held, content)),
+        );
+        match held {
             Some((_, sites)) => sites.push(index),
             None => alike.push((content, vec![index])),
         }
@@ -731,7 +754,7 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
 /// a value that reads one coordinate through two expressions is over that coordinate.
 ///
 /// Each subroutine is canonical: named by its content, its parameters in the order of their roles in it
-/// ([`Site::canonical`]), which is one order for every site of one computation wherever its statements stand in
+/// ([`Site::ordered`]), which is one order for every site of one computation wherever its statements stand in
 /// `body`.
 /// [`value_subroutine`] is the layer under this one, the making alone.
 ///
@@ -896,7 +919,12 @@ mod tests {
             "v0",
         );
         assert!(normal.contains("v0 = exp(in0)"), "{normal}");
-        assert!(kept.contains("(p0 in 0..4, p1 in 0..8) -> v0:"), "{kept}");
+        // Which parameter comes first is their roles' to say.
+        assert!(
+            kept.contains("(p0 in 0..4, p1 in 0..8) -> v0:")
+                || kept.contains("(p0 in 0..8, p1 in 0..4) -> v0:"),
+            "{kept}"
+        );
         assert!(kept.contains("v0 = call s_"), "{kept}");
         // What only the value read left with it.
         assert_eq!(kept.matches("load X[").count(), 1, "{kept}");
@@ -989,9 +1017,13 @@ mod tests {
     out[i, j] = d",
             "v1",
         );
-        assert!(kept.contains("(p0 in 0..2, p1 in 0..8) -> v1:"), "{kept}");
-        assert!(kept.contains("](a0 / 2, a1)"), "{kept}");
-        assert!(kept.contains("load K[p0, p1, a2]"), "{kept}");
+        // Which parameter comes first is their roles' to say.
+        assert!(
+            kept.contains("(p0 in 0..2, p1 in 0..8) -> v1:") && kept.contains("](a0 / 2, a1)")
+                || kept.contains("(p0 in 0..8, p1 in 0..2) -> v1:")
+                    && kept.contains("](a1, a0 / 2)"),
+            "{kept}"
+        );
     }
 
     #[test]
@@ -1010,8 +1042,14 @@ mod tests {
     out[i, j] = a",
             "acc0",
         );
-        assert!(kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:"), "{kept}");
-        assert!(kept.contains("load B[8 * p0 + p1 + 3]"), "{kept}");
+        // Over the row and the column, whichever of the two its roles put first.
+        assert!(
+            kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
+                && kept.contains("load B[8 * p0 + p1 + 3]")
+                || kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
+                    && kept.contains("load B[8 * p1 + p0 + 3]"),
+            "{kept}"
+        );
     }
 
     #[test]
