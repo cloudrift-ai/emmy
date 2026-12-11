@@ -18,7 +18,7 @@ use super::repeated::under;
 use super::{affine_terms, canonical_subroutine, extend_simplify_ctx, inner_ctx, with_bodies};
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, Subroutine};
-use crate::elementwise::Operation;
+use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{Expr, ExprClass, Expression, Num, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter, SubroutineRef};
 use crate::numbering::{Chains, Key, Number, Param, spelled_key, value_numbers};
@@ -396,8 +396,16 @@ impl Abstraction<'_> {
         if !free.iter().any(|name| self.outside(name)) {
             return expression.clone();
         }
+        // A test is no coordinate: what it compares is. A subroutine over a test would be stored at one, and no
+        // index is a comparison.
+        let test = matches!(
+            &**expression,
+            Expr::Apply(ElementwiseOp::Known(op), _)
+                if op.is_comparison()
+                    || matches!(op, Operation::LogicalAnd | Operation::LogicalOr)
+        );
         if matches!(**expression, Expr::Var(_))
-            || (self.whole && free.iter().all(|name| self.outside(name)))
+            || (self.whole && !test && free.iter().all(|name| self.outside(name)))
         {
             return self.param(expression);
         }
