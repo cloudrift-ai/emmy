@@ -14,6 +14,7 @@ from emmy.compiler.ir.stmt import (
     Accum,
     Assign,
     Body,
+    Call,
     Cond,
     Init,
     Let,
@@ -25,6 +26,7 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Write,
     ZeroPrologue,
+    normalize_body,
     parse_body,
 )
 from tests.compiler.realization import helpers
@@ -118,12 +120,22 @@ def _stored_bodies(value) -> list:
 
 
 def test_every_corpus_kernel_reads_back_from_its_text():
+    """A stored kernel's text reads back as the body it was written from. A call compares its subroutine by object,
+    and a subroutine is one object once it is canonical: a kernel stored with its subroutines is compared in its
+    normal form, which is the form it was stored in."""
     stored = [Body.from_wire(wire) for path in helpers.case_files() for wire in _stored_bodies(helpers.load_case(path).document.to_wire())]
     assert len(stored) > 200
+    kept = 0
     for body in stored:
         back = parse_body(str(body))
-        assert _exact(back) == _exact(body)
         assert str(back) == str(body)
+        if any(isinstance(stmt, Call) for stmt in body.iter()):
+            kept += 1
+            formed, back = normalize_body(body), normalize_body(back)
+            assert str(formed) == str(body)
+            body = formed
+        assert _exact(back) == _exact(body)
+    assert kept, "the corpus holds a kernel stored with its subroutines"
 
 
 #: Six cases whose Kernel IR reaches every statement type the corpus lowers to; ``SetMaxNReg`` is in no corpus kernel.
