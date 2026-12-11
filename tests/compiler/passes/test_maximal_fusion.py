@@ -203,9 +203,10 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
 
 def test_a_chain_the_roller_does_not_roll_is_an_error_not_a_smaller_region():
     """Every stage of this chain has a shape of its own, so no two are states of one recurrence
-    and nothing rolls. Fusion joins the whole chain into one kernel, each stage a subroutine read at two cells, and
-    the lift, which reads the kernel written out, is refused at the bound: the chain multiplies there. Nothing
-    catches it, and the kernel set is never a fall-through."""
+    and nothing rolls; the region the chain multiplies in raises where it is written out, at the bound.
+    Nothing catches it — the kernel set is never a fall-through."""
+    from emmy.compiler.ir.loop import UnfusableStmt
+
     stages: dict[str, LoopOp] = {}
     for k in range(16):
         src = "b0" if k == 0 else f"s{k - 1}"
@@ -221,10 +222,8 @@ def test_a_chain_the_roller_does_not_roll_is_an_error_not_a_smaller_region():
             )
         )
     graph, _ = _chain_beside_a_sibling(stages, widths={f"s{k}": 8 + k for k in range(16)})
-    fused = Pipeline.build(["loop/fusion"]).run(graph)
-    assert sum(isinstance(node.op, LoopOp) for node in fused.nodes.values()) == 1, "the chain and its sibling are one kernel"
-    with pytest.raises(ValueError, match="a recurrence the roll did not find"):
-        Pipeline.build(["tile/lift"]).run(fused)
+    with pytest.raises(UnfusableStmt, match="a recurrence the roll did not find"):
+        Pipeline.build(["loop/fusion"]).run(graph)
 
 
 _SIDE_BY_SIDE = """

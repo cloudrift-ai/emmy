@@ -2,10 +2,11 @@
 //! entry points over them, each memoized by the body's exact form. Normalization answers to no knob, pin or evidence;
 //! a transform something decides is a pipeline pass.
 //!
-//! The normal form is two layers. The first is the normal form of a body's operations, its calls taken as they are
-//! (`operations`): what an identity digests. The second is the rule for what stays a subroutine ([`repeated`]),
-//! which reads the first and is followed by it again until neither changes the body: [`normalize_body`]. A reader
-//! that needs every operation takes the first layer of the body with every call expanded: [`written_out`].
+//! The normal form is two layers. The first is the body written out ([`written_out`]): every call of a subroutine
+//! expanded and the operations in normal form (`operations`, which takes a body's calls as they are and is what an
+//! identity digests). The second is the rule for what is a subroutine ([`repeated`]), which reads the first once and
+//! makes the subroutines: [`normalize_body`]. So the form follows from the computation alone, whatever calls the body
+//! was given. A reader that needs every operation takes the first layer.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -186,18 +187,15 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
     unsettled(&stmts, "the optimized form")
 }
 
-/// The normal form, computed afresh: the normal form of the operations, then the rule for what stays a subroutine
-/// and the operations again, until the rule leaves the body alone.
+/// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it once, and
+/// the operations of the body the rule leaves in normal form.
 pub fn normalize_uncached(body: &Body) -> Result<Body> {
-    let mut stmts = operations(body)?;
-    for _ in 0..8 {
-        let ruled = repeated_work(&stmts)?;
-        if ruled.ptr_eq(&stmts) {
-            return Ok(stmts);
-        }
-        stmts = operations(&ruled)?;
+    let written = written_out(body)?;
+    let ruled = repeated_work(&written)?;
+    if ruled.ptr_eq(&written) {
+        return Ok(written);
     }
-    unsettled(&stmts, "the rule for what stays a subroutine")
+    operations(&ruled)
 }
 
 /// [`operations`], computed afresh.
@@ -348,7 +346,7 @@ pub use congruent::*;
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
-pub use outline::outline_value;
+pub use outline::{outline_value, outline_values};
 pub use place::*;
 pub use ranges::*;
 use repeated::repeated_work;
@@ -387,7 +385,13 @@ for k in 0..3:
         let normal = normalize_body(&parse_body(&text("project", "row")).unwrap()).unwrap();
         let spelled = body_text(&normal).unwrap();
         assert!(spelled.starts_with("sub s_"), "{spelled}");
-        assert!(spelled.contains("(p0 in 0..3, p1 in 0..8)"), "{spelled}");
+        // One subroutine for the two columns, over the weight's rows and the rows of `x`, called at each.
+        assert!(spelled.contains("(p0 in 0..8, p1 in 0..3)"), "{spelled}");
+        assert_eq!(spelled.matches(" = call s_").count(), 2, "{spelled}");
+        assert!(
+            spelled.contains("]((a1 + 4) % 8, a0)") && spelled.contains("](a1, a0)"),
+            "{spelled}"
+        );
         // The spelling of the subroutine and of its parameters decides nothing, and the form reads back as itself.
         let other = normalize_body(&parse_body(&text("dot", "r")).unwrap()).unwrap();
         assert_eq!(spelled, body_text(&other).unwrap());
@@ -581,23 +585,9 @@ for a0 in 0..5:
     for a2 in 0..8:
       v0 = call walk[start](a0, a1, a2)
       out[a1, a2] = v0";
+        // The seed's value is written out where the step reads it, like every call: here a load of its buffer.
         let seen = body_text(&normalize_body(&parse_body(text).unwrap()).unwrap()).unwrap();
-        let seed = seen
-            .lines()
-            .next()
-            .unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .split('(')
-            .next()
-            .unwrap();
-        assert_eq!(
-            seen.matches(&format!("call {seed}[start](p0 + 2, "))
-                .count(),
-            2,
-            "{seen}"
-        );
+        assert_eq!(seen.matches("load start[p0 + 2, ").count(), 2, "{seen}");
         // The rows above may have been defined, and the cell a step keeps is any cell: both stay reads a step back.
         assert_eq!(seen.matches("recur(p0 - 1, ").count(), 2, "{seen}");
     }

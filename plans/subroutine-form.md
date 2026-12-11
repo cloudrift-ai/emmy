@@ -17,6 +17,10 @@ and the last PR records every hardware golden again.
 
 ## The shape
 
+What the form is for, in the user's words (2026-12-11): "What we need is the representation with the following
+properties: Minimal and unique. Exposes all relevant seams, but no more. All seams are easy to enumerate. All
+schedule sites are easy to enumerate." Every choice below is held to these four.
+
 1. **A kernel keeps its subroutines**, from fusion to the stored file, and the identity of the Loop kernel is read
    from that body, calls and all. **A reader that needs every operation reads it written out**: each call expanded
    and the normal form taken again. The Tile lift is the first such reader, because it forms a fold from a reduce
@@ -107,8 +111,9 @@ removes the one it replaces.
 An order that kept every measured row would need these, and this one does not:
 - **A second copy of each kernel, written out, kept beside it.** A kernel has one body, the one with its
   subroutines. What a reader takes written out is computed where it is read and kept nowhere.
-- **A normal form that may write a call out but may not make a subroutine**, so that a kernel written out stays its
-  own normal form. The rule and the making of a subroutine land together, in PR 4.
+- **A normal form with a switch that turns the making of a subroutine off**, so that a kernel written out stays its
+  own normal form. The normal form is two layers instead (PR 4, accepted by the user): the written-out form is the
+  first, the rule reads it, and a reader that needs every operation takes the first alone.
 - **The cut keeping its own search beside the kernel's subroutines**, to hold the names of the seams still. It
   switches in PR 4, and a decision on a seam that is gone is dropped.
 - **The new roll held to f32** until the old one is gone. It takes a state of any type from its first commit.
@@ -121,9 +126,9 @@ is the Loop body with the call written out and the normal form taken again, as a
 storing kernel. Two things follow, and later PRs meet them:
 - **A Tile kernel's identity reads no call** until the normal form makes subroutines. PR 3 re-keys only the few
   kernels the normal form spells another way when it runs ahead of the writing out.
-- **From PR 4 the written-out form is a form of its own.** With the rule in the normal form, the normal form of a
-  written-out body makes the subroutines again. What the lift reads is then the body written out under the normal
-  form's other steps: PR 4 says how.
+- **From PR 4 the written-out form is the first layer of the normal form.** With the rule in the normal form, the
+  normal form of a written-out body makes the subroutines again. What the lift reads is the layer under the rule:
+  every call written out and the operations in normal form.
 
 What is left between PRs is unfinished, not provisional:
 - From PR 3 a kernel keeps the subroutines the splice builds today, a reduction each. PR 4 changes which ones a
@@ -352,32 +357,42 @@ again, so this PR also says which form the written-out reading takes: the normal
 rule. The plan listed "a normal form that may write a call out but may not make a subroutine" as a thing to avoid;
 stage 3.0 found the lift cannot form its folds without it.
 
-**How the written-out form is one reading (settled in this PR).** The normal form is two layers. The first is the
-normal form of a body's operations, its calls taken as they are. The second is the rule, in rounds with the first.
-`normalize_body` is both. `written_out` is the first over the body with every call expanded, and the crate exports
-it beside `normalize_body`. No caller passes a flag, no step is turned off and no step is written twice: a reader
-that needs every operation takes the form one layer earlier. Every identity digests the first layer, so the rule
-moves no Tile kernel's identity. A `LoopOp` read written out is a `WrittenOut`, formed written out, because the
-lift rewrites the kernel it reads and forming a `LoopOp` makes the subroutines again.
+**How the written-out form is one reading (decided by the user, 2026-12-11: "Accept").** The normal form is two
+layers. The first is the written-out form: every call but a recurrence's written out, then the steps the normal form
+had before this PR, the operations in normal form. The second is the rule, which reads the first once and makes the
+subroutines. `normalize_body` is both. `written_out` is the first alone, and the crate exports it beside
+`normalize_body`. No caller passes a flag, no step is turned off and no step is written twice: a reader that needs
+every operation takes the form one layer earlier. Who reads `written_out`: the lift, a recurrence's storing kernel
+(so the host runner and the structural features), the pass that cuts a recurrence out of a step and the roll's proof
+of a step. Every identity digests the first layer, so the rule moves no Tile kernel's identity. The crate names a
+subroutine through the first layer directly, never through the public entry, so nothing has to tell a subroutine's
+storing kernel from a kernel by its shape. A `LoopOp` read written out is a `WrittenOut`, formed written out,
+because the lift rewrites the kernel it reads and forming a `LoopOp` makes the subroutines again.
+
+**The form is read off the computation alone (the user's four properties, above).** The rule does not read the calls
+fusion gave: they are one spelling of the computation, written out before the rule runs. So the form is unique by
+construction where writing it out gives the written-out kernel back, and that is checked over every kernel the
+goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in the rule. Two things follow:
+- **The parameters are part of how the crate makes a value a subroutine (4.0).** A subroutine is over the coordinate
+  expressions its value reads of what is bound outside it (`h / 2`, not `h`; a column expression, not the column),
+  and values that are one computation at other coordinates are one subroutine, called at each of them. Nothing
+  searches for parameters in the cut and nothing takes them from fusion.
+- **There is one enumeration of seams, read off the form in one place**, and the cut offers exactly that. A
+  subroutine is one schedule site, named by its content. A decision read from the DB joins on the Tile kernel's
+  identity, which names the same kernel as the kept body, so it always finds its seam.
 
 **Where the PR differs from the stages below, and why:**
-- **"One kernel has one form" is restated.** The stages hold the form to this check: write it out, take the normal
-  form again, and it is the form. That needs the form read off the written-out kernel. But written out, a
-  subroutine fusion made over a producer's own cells is a copy at each reader's coordinates: a key statistic over 2
-  heads called at `h / 2`, one projection over 32 columns called at `2c`, `2c + 1` and `16g + c`. Getting it back is
-  the cut's search, which this PR removes. So the rule reads the calls fusion gave, as 4.2 says, and the form
-  follows the body it was given. What is held instead: the form is final; written out, it is the kernel it was; and
-  a stored kernel holds its subroutines, so the restamp writes the fresh body where the stored text differs, with
-  the rows kept where the Tile kernel's identity holds.
+- **4.2 has no rounds.** The rule runs once on the written-out kernel. "From the kernel's body down, callers ahead
+  of what they call" and "it settles with the rest of the normal form" described a rule on fusion's calls and no
+  longer apply.
 - **4.1 and 4.2 are one commit.** The cut's old outline normalizes a body whose every seam is a call, which the rule
   writes out. Keeping it alive for one commit needs a normal form without the rule.
-- **A call whose one reader is repeated with it is no repeated work**, the same test a value takes. Without it the
-  squares a row statistic sums stayed a subroutine inside the subroutine that holds the statistic.
+- **A value whose one reader is repeated with it is no repeated work.** The repeated work is the reader's, which is
+  the value to name. Without it every statement of a repeated chain was a subroutine of its own.
 - **A chain of subroutines is refused where it is written out**, at 256 statements for each statement of the kernel
   and its subroutines. Joined, a chain is as many subroutines as it has links. The splicer's bound on bindings goes
   with the splice of several loops.
-- **The split of a fused pair is gone, as 4.2 says, and what it bought is not replaced**: a reduction read once is
-  made a subroutine where it stands, over the reader's coordinates.
+- **PR 5's roll runs ahead of the writing out** (see PR 5, step 1).
 
 **Where each part lives:**
 - **The crate's normal form**: the rule for what stays a subroutine, with the two steps it needs: writing a call out
@@ -483,10 +498,14 @@ with a float offset, masks and extents that grow, and forward substitution rolle
 cell reads twice stayed straight-line code.
 
 Steps:
-1. **Bring the draft's roll onto PR 4's tree.** It runs in the normal form's fixed point after the rule of 4.2: once
-   what is no repeated work is written out, a step is one subroutine over the state's cells that calls the one
-   before. It needs no writing out of its own. While the roll over the graph still runs ahead of the join, no chain
-   reaches it.
+1. **Bring the draft's roll onto PR 4's tree. Changed by PR 4's decision:** it runs ahead of the writing out, as
+   the first step of the normal form, and reads the chain as fusion joined it. It cannot run after the rule: the
+   rule reads the kernel written out, and a chain written out doubles a link, which PR 4 refuses with an error. So
+   the roll collapses each step itself: what a step holds between one state and the next is written out with the
+   call of the state before kept. This is the one exception to "what the join gives decides nothing about the
+   form", for PR 5's session to examine. "One kernel has one form" still holds past it: a recurrence is not written
+   out, so the form written out and normalized again is the form. While the roll over the graph still runs ahead of
+   the join, no chain reaches it.
 2. **The proof.** Alike states are found and ordered by which reaches which. Each is held to the step proof with its
    call of the state before read as a load of one buffer. The recurrence is the step with its place as a parameter.
    Its seed is the state the first step reads, never an assumed zero.

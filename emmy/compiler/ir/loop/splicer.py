@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var, affine_form
 from emmy.compiler.ir.loop.assembly import NotSupported, UnfusableStmt, definitions, joined
 from emmy.compiler.ir.loop.ir import Load, Loop, LoopOp, Write
+from emmy.compiler.ir.stmt import written_out
 
 logger = logging.getLogger(__name__)
 
@@ -88,15 +89,24 @@ def splice_loops(
     if not roots:
         return None
     try:
-        return LoopOp(body=joined({tag: op.body for tag, op in loops.items()}, splice_edges, roots, close=close))
-    except (NotSupported, ValueError) as exc:
-        # NotSupported = splicer hit an unsupported pattern (σ-solve, scope).
-        # ValueError = LoopOp construction validation rejected the emitted body.
-        # Both surface to callers as None; debug log preserves which one for
-        # future investigation without polluting normal output. A doomed
-        # statement is raised: fusion answers it with an error, the roller by declining.
+        body = joined({tag: op.body for tag, op in loops.items()}, splice_edges, roots, close=close)
+    except NotSupported as exc:
+        # The join hit an unsupported pattern (σ-solve, a store that is no subroutine): it surfaces as None, and the
+        # debug log says which. A doomed statement is raised: fusion answers it with an error, the roller by declining.
         if isinstance(exc, UnfusableStmt):
             raise
+        logger.debug("splice_loops rejected pattern: %s: %s", type(exc).__name__, exc)
+        return None
+    try:
+        # A kernel is formed from its body written out. A region no reader could take written out is no kernel: a
+        # chain of loops each read at several cells, which only a recurrence holds.
+        written_out(body)
+    except ValueError as doom:
+        raise UnfusableStmt(str(doom), origin=roots[0][0]) from doom
+    try:
+        return LoopOp(body=body)
+    except ValueError as exc:
+        # LoopOp construction validation rejected the joined body.
         logger.debug("splice_loops rejected pattern: %s: %s", type(exc).__name__, exc)
         return None
 

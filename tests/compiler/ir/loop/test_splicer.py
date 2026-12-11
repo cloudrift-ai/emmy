@@ -1008,16 +1008,13 @@ def test_shallow_affine_recurrence_still_fuses():
     assert _count_type(merged, Write) == 1  # one root — every stage inlined
 
 
-def test_a_deep_affine_recurrence_joins_and_is_refused_where_it_is_written_out():
-    """Depth 16 is 32768 copies of the first stage written out. Joined, the chain is sixteen subroutines, each read
-    at two cells, and that is the kernel. Writing it out is hopeless, so the reader that needs every operation is
-    refused at the bound instead of multiplying statements without end: a chain that multiplies is the roller's to
-    roll."""
+def test_deep_affine_recurrence_raises_past_the_written_out_bound():
+    """Depth 16 is 32768 copies of the first stage written out: forming the kernel is hopeless, so the join raises at
+    the bound instead of multiplying statements without end. Fusion never catches it — a chain that multiplies is the
+    roller's to roll — so the doom names a loop."""
     loops, edges, roots = _affine_recurrence_chain(16)
-    merged = loop_ir.splice_loops(loops=loops, splice_edges=edges, roots=roots)
-    assert len(definitions(merged.body)) == 15
-    with pytest.raises(ValueError, match="a recurrence the roll did not find"):
-        merged.written_out()
+    with pytest.raises(UnfusableStmt, match="a recurrence the roll did not find"):
+        splice_loops(loops=loops, splice_edges=edges, roots=roots)
 
 
 _LAST = """

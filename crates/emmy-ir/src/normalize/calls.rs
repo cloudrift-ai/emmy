@@ -33,19 +33,12 @@ const WRITTEN_OUT_RATIO: usize = 256;
 /// calls of its own body expanded. The calls are placed first, so equal calls are one call and a subroutine is
 /// expanded once per demand. A body that holds no call to expand is returned as it is.
 pub fn expand_calls(body: &Body) -> Result<Body> {
-    expand_but(body, &HashSet::new())
-}
-
-/// [`expand_calls`] with the subroutines of `stay`, by object, left calls like a recurrence: each is named with the
-/// calls of its own body expanded, in its canonical form.
-pub(crate) fn expand_but(body: &Body, stay: &HashSet<usize>) -> Result<Body> {
     let mut expansion = Expansion {
-        stay: stay.clone(),
         done: HashMap::new(),
         written: 0,
         bound: 0,
     };
-    if !expansion.expands(body, &mut HashSet::new()) {
+    if !expands(body, &mut HashSet::new()) {
         return Ok(body.clone());
     }
     expansion.bound = WRITTEN_OUT_RATIO * source_statements(body, &mut HashSet::new());
@@ -68,16 +61,33 @@ fn source_statements(body: &Body, seen: &mut HashSet<usize>) -> usize {
     count
 }
 
-/// The key of a subroutine among the ones that stay: its object.
+/// Whether `body` holds a call to expand: a call of a subroutine that is no recurrence, in `body`, or in the body or
+/// the seed of a recurrence it calls. `seen` holds the recurrences already looked into, by object.
+fn expands(body: &Body, seen: &mut HashSet<usize>) -> bool {
+    body.of_types(&[StatementType::Call])
+        .iter()
+        .any(|here| match &**here.stmt() {
+            Statement::Call(call) => {
+                !call.target.is_recurrence()
+                    || (seen.insert(object(&call.target.0))
+                        && (expands(&call.target.body, seen)
+                            || call
+                                .target
+                                .seed
+                                .as_ref()
+                                .is_some_and(|seed| expands(&seed.body, seen))))
+            }
+            _ => false,
+        })
+}
+
+/// What tells one subroutine from another in a table of them: its object.
 pub(crate) fn object(sub: &Arc<Subroutine>) -> usize {
     Arc::as_ptr(sub) as usize
 }
 
-/// One expansion: the subroutines that stay calls, and the subroutines met, by object, each with the calls of its
-/// own body expanded.
+/// One expansion: the subroutines met, by object, each with the calls of its own body expanded.
 struct Expansion {
-    /// The subroutines that stay calls, by object: the ones given and each of them as this expansion rebuilt it.
-    stay: HashSet<usize>,
     done: HashMap<usize, Arc<Subroutine>>,
     /// The statements written out so far, and the most the expansion may write ([`WRITTEN_OUT_RATIO`]).
     written: usize,
@@ -96,34 +106,9 @@ struct Scope {
 type Placed = (Vec<Arc<Statement>>, Vec<(usize, Arc<Statement>)>);
 
 impl Expansion {
-    /// Whether a call of `sub` stays a call: it is a recurrence, or one of the subroutines that stay.
-    fn stays(&self, sub: &Arc<Subroutine>) -> bool {
-        sub.is_recurrence() || self.stay.contains(&object(sub))
-    }
-
-    /// Whether `body` holds a call to expand: a call of a subroutine that does not stay, in `body` or in the body of
-    /// a subroutine it calls that does. `seen` holds the subroutines already looked into, by object.
-    fn expands(&self, body: &Body, seen: &mut HashSet<usize>) -> bool {
-        body.of_types(&[StatementType::Call])
-            .iter()
-            .any(|here| match &**here.stmt() {
-                Statement::Call(call) => {
-                    !self.stays(&call.target.0)
-                        || (seen.insert(object(&call.target.0))
-                            && (self.expands(&call.target.body, seen)
-                                || call
-                                    .target
-                                    .seed
-                                    .as_ref()
-                                    .is_some_and(|seed| self.expands(&seed.body, seen))))
-                }
-                _ => false,
-            })
-    }
-
     /// `body` with its calls expanded, the names of each expanded body ones `body` does not hold.
     fn body(&mut self, body: &Body) -> Result<Body> {
-        if !self.expands(body, &mut HashSet::new()) {
+        if !expands(body, &mut HashSet::new()) {
             return Ok(body.clone());
         }
         let mut scopes = vec![Scope {
@@ -181,7 +166,7 @@ impl Expansion {
             };
             let target = self.subroutine(&call.target.0)?;
             scopes[depth].names.insert(call.name);
-            if self.stays(&call.target.0) {
+            if target.is_recurrence() {
                 kept.push(if Arc::ptr_eq(&target, &call.target.0) {
                     stmt.clone()
                 } else {
@@ -212,15 +197,14 @@ impl Expansion {
         Ok((kept, leaving))
     }
 
-    /// `sub` with the calls of its body expanded. One that stays a call is formed again; forming a recurrence can
-    /// leave a call of its seed, so a recurrence is expanded again while it does.
+    /// `sub` with the calls of its body expanded; a recurrence is formed again, its seed expanded like any body,
+    /// and expanded again while forming it leaves a call.
     fn subroutine(&mut self, sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         let key = object(sub);
         if let Some(known) = self.done.get(&key) {
             return Ok(known.clone());
         }
-        let stays = self.stays(sub);
-        // A seed is no call: it is what its recurrence starts from, and holds the calls that stay like any body.
+        // A seed is no call: it is what its recurrence starts from, and is written out like any body.
         let seed = sub
             .seed
             .as_ref()
@@ -248,16 +232,10 @@ impl Expansion {
                 out.seed.clone()
             };
             out = Subroutine::new(out.name, out.axes.clone(), body, out.result, seed)?;
-            if !stays {
-                break;
-            }
-            out = canonical_subroutine(&out)?;
             if !out.is_recurrence() {
                 break;
             }
-        }
-        if stays {
-            self.stay.insert(object(&out));
+            out = canonical_subroutine(&out)?;
         }
         self.done.insert(key, out.clone());
         Ok(out)

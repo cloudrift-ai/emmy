@@ -57,12 +57,12 @@ class NotSupported(Exception):
 
 
 class UnfusableStmt(NotSupported):
-    """One named loop's statement cannot be spliced, and no other loop in the region is implicated.
-    Two reasons reach it: ``origin``'s statements multiply σ-bindings past the construction bound
-    instead of deduplicating (a recurrence the roller did not roll), and a Write of ``origin`` that
-    observes a running accumulator (a scan), whose order no merged body preserves. Raised, never
-    folded into ``None``: fusion decides its regions before it splices, so a region it cannot build
-    is a compiler bug to fix, and the roller declines a step it cannot splice."""
+    """A region cannot be one kernel, and no smaller region is the answer. Two reasons reach it: the region written
+    out multiplies its statements past the bound instead of sharing them (a chain of loops each read at several
+    cells: a recurrence the roller did not roll), and a Write of ``origin`` that observes a running accumulator (a
+    scan), whose order no merged body preserves. Raised, never folded into ``None``: fusion decides its regions
+    before it joins them, so a region it cannot build is a compiler bug to fix, and the roller declines a step it
+    cannot join."""
 
     def __init__(self, message: str, origin: str) -> None:
         super().__init__(message)
@@ -443,7 +443,7 @@ def joined(
     }
     program = Program({tag: BodyAnalysis.from_body(body) for tag, body in loops.items()})
     members: dict[str, Body] = {}
-    values: dict[tuple[str, str], tuple[Subroutine, tuple[str, ...]]] = {}
+    values: dict[tuple[str, str], tuple[Subroutine, tuple[Expression, ...]]] = {}
     over: dict[tuple[str, Subroutine], Subroutine] = {}
 
     def member(tag: str) -> Body:
@@ -462,7 +462,7 @@ def joined(
         _, sigma = program.stored(origin, output, stmt.index)
         target, at = value(origin, output)
         (name,) = stmt.names
-        return Call(name, target, tuple(sigma.apply(Var(axis)) for axis in at))
+        return Call(name, target, tuple(sigma.apply(arg) for arg in at))
 
     def called(tag: str, target: Subroutine) -> Subroutine:
         """``target``, a subroutine of loop ``tag``, reading the region's other loops by calls, at any depth."""
@@ -477,9 +477,9 @@ def joined(
                 over[key] = target if same else Subroutine(target.name, target.axes, body, target.result, seed)
         return over[key]
 
-    def value(tag: str, output: str) -> tuple[Subroutine, tuple[str, ...]]:
-        """The value loop ``tag`` stores to ``output`` as a subroutine, and the coordinates of the loop its
-        parameters are."""
+    def value(tag: str, output: str) -> tuple[Subroutine, tuple[Expression, ...]]:
+        """The value loop ``tag`` stores to ``output`` as a subroutine, and what its parameters are over the loop's
+        coordinates."""
         key = (tag, output)
         if key not in values:
             (write,) = (write for write, _ in program.loops[tag].writes if write.output == output)
@@ -488,7 +488,7 @@ def joined(
                 raise NotSupported(f"the value loop {tag!r} stores to {output!r} is no subroutine")
             kept, target = found
             (call,) = (stmt for stmt in kept.iter_of_type(Call) if stmt.name == write.values[0])
-            values[key] = (target, tuple(arg.name for arg in call.args))
+            values[key] = (target, call.args)
         return values[key]
 
     seeds = {name for body in loops.values() for name in seed_buffers(body)}
