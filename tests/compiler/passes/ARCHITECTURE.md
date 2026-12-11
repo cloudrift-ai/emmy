@@ -94,16 +94,19 @@ entry. `tests/compiler/conftest.py` owns the `run_graph` parametrized fixture.
 ### Lowering to loops and fusion (`passes/loop/lowering/` + `passes/loop/fusion/`)
 
 Lowering wraps each surviving tensor primitive (elementwise / reduce / scan / indexmap / gather) in a single-op
-`LoopOp`. Fusion takes a maximal downstream region; separate terminal branches become output ports, and
-one splicer worklist inlines common producers once across all roots. `test_fusion_rules.py` runs lowering followed by
-fusion as a single pass; `tests/compiler/ir/loop/test_splicer.py` covers the multi-root worklist and scope rules
-and output equivalence clusters directly, while the pass tests exercise the resulting graph through Loop and CUDA
-lowering.
-`test_roll_recurrence.py` keeps a chain that re-derives no state when fused (`x * x * x`, `tanh(tanh(x))`) in that
-fused region, while chains that read their state at another cell, or whose states are read outside the chain, roll.
-`test_chunk_loop.py` holds a Python loop over chunks to one copy of its work: the fused kernel of a loop with no
-state has the same statements at 4 and at 8 chunks, the chunked gated delta rule's output is one body beside the first
-chunk's, and both match eager on the host runner.
+`LoopOp`. Fusion takes a maximal downstream region; separate terminal branches become output ports, and one splicer
+worklist inlines common producers once across all roots. `test_fusion_rules.py` runs lowering followed by fusion as a
+single pass; `tests/compiler/ir/loop/test_splicer.py` covers the multi-root worklist and scope rules and output
+equivalence clusters directly, while the pass tests exercise the resulting graph through Loop and CUDA lowering. A fused
+kernel keeps each reduction as a call of its subroutine, so a test that counts the statements of what was fused reads
+the kernel with its subroutines written out (`LoopOp.written_out()`), as the lift does;
+`tests/compiler/ir/loop/test_subroutine.py` holds two projections against one operand to two calls kept and one
+reduction written out, and `test_subroutine_seams.py` holds a kernel to its stored definition, calls and all.
+`test_roll_recurrence.py` keeps a chain that re-derives no state when fused (`x * x * x`, `tanh(tanh(x))`) in that fused
+region, while chains that read their state at another cell, or whose states are read outside the chain, roll.
+`test_chunk_loop.py` holds a Python loop over chunks to one copy of its work: the fused kernel of a loop with no state,
+written out, has the same statements at 4 and at 8 chunks, the chunked gated delta rule's output is one body beside the
+first chunk's, and both match eager on the host runner.
 
 | Rule file                                    | Op                                     | Tested via                                                                         |
 |----------------------------------------------|----------------------------------------|------------------------------------------------------------------------------------|

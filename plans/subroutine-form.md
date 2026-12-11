@@ -320,8 +320,10 @@ of a kernel written out is kept beside it. The Loop kernel's identity reads the 
 the written-out body, so its identity moves only where the normal form, run ahead of the writing out, spells the
 kernel another way.
 
-**3.3 A kernel is stored as it is.** Golden files, candidate files, corpus cases and the tune DB hold the body with
-its subroutines, and building a kernel from its stored text changes nothing.
+**3.3 A kernel is stored as it is.** A kernel written to a golden file, a candidate file, a corpus case or the tune
+DB holds its subroutines, and building a kernel from its stored text changes nothing. A restamp keeps a stored kernel
+whose identity holds, so a file changes only where a kernel is re-keyed, and every other stored kernel keeps the
+written-out text it has until a record writes it again.
 
 **3.4 The select merge takes copies that call different subroutines: built, and not in the PR.** The closed draft's
 part of the step proof was ported and does what it says: the kept body of a chunk loop with no state is one copy at 4
