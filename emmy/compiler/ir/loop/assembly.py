@@ -597,7 +597,6 @@ class Splicer(BodyBuilder):
             logger.debug("Compact fusion:\n%s", body)
         return body
 
-
     # -- Seed: every selected root Write, with its value queued -------------
 
     def _sinks(self) -> None:

@@ -15,9 +15,9 @@ import pytest
 
 from emmy.compiler.dtype import F16, DataType
 from emmy.compiler.graph import Graph
+from emmy.compiler.ir import loop as loop_ir
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Var, affine_node, affine_terms
-from emmy.compiler.ir import loop as loop_ir
 from emmy.compiler.ir.loop import Accum, Assign, Load, Loop, LoopOp, UnfusableStmt, Write
 from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.stmt import parse_body
