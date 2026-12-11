@@ -11,9 +11,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{assign, canonical_subroutine, prepare_body, with_bodies};
+use super::{
+    assign, canonical_subroutine, extend_simplify_ctx, inner_ctx, prepare_body, with_bodies,
+};
+use crate::axis::Axis;
 use crate::body::{Body, Subroutine, free_names, ordered_sibling_defs};
-use crate::expr::Expression;
+use crate::expr::{Expression, SimplifyCtx};
 use crate::field::{Exprs, SubroutineRef};
 use crate::statement::{Call, Statement, StatementType};
 use crate::{Error, Name, Result};
@@ -46,7 +49,7 @@ pub fn expand_calls(body: &Body) -> Result<Body> {
         return Ok(body.clone());
     }
     expansion.bound = WRITTEN_OUT_RATIO * source_statements(body, &mut HashSet::new());
-    expansion.body(&prepare_body(body)?)
+    expansion.body(&prepare_body(body)?, &[])
 }
 
 /// How many statements `body` and the subroutines it reaches hold, each subroutine once.
@@ -111,30 +114,37 @@ struct Scope {
     number: usize,
     names: HashSet<Name>,
     open: bool,
+    /// The ranges of the coordinates bound around what stands in it.
+    ctx: SimplifyCtx,
 }
 
 /// The statements a scope keeps, and the ones that leave it, each with the depth of the scope it stands in.
 type Placed = (Vec<Arc<Statement>>, Vec<(usize, Arc<Statement>)>);
 
 impl Expansion {
-    /// `body` with its calls expanded, the names of each expanded body ones `body` does not hold.
-    fn body(&mut self, body: &Body) -> Result<Body> {
+    /// `body`, which stands under the coordinates `around`, with its calls expanded, the names of each expanded
+    /// body ones `body` does not hold.
+    fn body(&mut self, body: &Body, around: &[Arc<Axis>]) -> Result<Body> {
         if !expands(body, &mut HashSet::new()) {
             return Ok(body.clone());
         }
-        let mut scopes = vec![self.scope_of(HashSet::new(), false)];
+        let ctx = around.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
+            extend_simplify_ctx(&ctx, axis)
+        });
+        let mut scopes = vec![self.scope_of(HashSet::new(), false, ctx)];
         let written: HashSet<Name> = body.buffers().1.iter().copied().collect();
         let (stmts, _) = self.scope(body, &mut scopes, &written, &mut names(body))?;
         Ok(body.rebuilt(stmts))
     }
 
     /// A scope that binds `names`, under a number no other scope of this expansion has.
-    fn scope_of(&mut self, names: HashSet<Name>, open: bool) -> Scope {
+    fn scope_of(&mut self, names: HashSet<Name>, open: bool, ctx: SimplifyCtx) -> Scope {
         self.opened += 1;
         Scope {
             number: self.opened,
             names,
             open,
+            ctx,
         }
     }
 
@@ -176,7 +186,8 @@ impl Expansion {
             let mut bodies = Vec::with_capacity(nested.len());
             for child in &nested {
                 let bound = stmt.binds_axes().into_iter().collect();
-                scopes.push(self.scope_of(bound, matches!(**stmt, Statement::Loop(_))));
+                let ctx = inner_ctx(&scopes[depth].ctx, stmt);
+                scopes.push(self.scope_of(bound, matches!(**stmt, Statement::Loop(_)), ctx));
                 let (inner, left) = self.scope(child, scopes, written, taken)?;
                 scopes.pop();
                 for (to, moved) in left {
@@ -226,6 +237,19 @@ impl Expansion {
         taken: &mut HashSet<Name>,
         placed: &mut Placed,
     ) -> Result<Name> {
+        // The arguments in normal form under the loops around the call. An argument is written into the arguments
+        // of the calls the body makes, level after level: left as it is written, an index through a few reshapes
+        // doubles at each. In normal form, equal cells are also spelled alike, and are one demand.
+        let ctx = &scopes[scopes.len() - 1].ctx;
+        let args: Exprs = call
+            .args
+            .iter()
+            .map(|arg| arg.simplify(ctx))
+            .collect::<Result<_>>()?;
+        let call = &Call {
+            args,
+            ..call.clone()
+        };
         let key = (object(&call.target.0), call.args.clone());
         if let Some((result, scope)) = self.demands.get(&key)
             && scopes.iter().any(|around| around.number == *scope)
@@ -280,7 +304,7 @@ impl Expansion {
             .any(|(new, old)| !Arc::ptr_eq(new, old));
         let mut out = sub.clone();
         for round in 0.. {
-            let body = self.body(&out.body)?;
+            let body = self.body(&out.body, &out.axes)?;
             if body.ptr_eq(&out.body) && !(round == 0 && reseeded) {
                 break;
             }
