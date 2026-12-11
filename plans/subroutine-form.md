@@ -446,6 +446,10 @@ goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in
 - **A restamp stores a kernel no program reaches as it reads.** Such a kernel has no fresh lowering, and the
   restamp left it as stored. The goldens hold 300 of them on main, in main's form, and one read back in a form that
   was not final (the second item below).
+- **A recurrence whose step reads decoded codes keeps its seed.** The cut reads a value decoded from codes the
+  kernel quantized through the subroutine of the codes, and rebuilds each subroutine that calls one. It rebuilt a
+  recurrence without its seed, and the cut refused six kernels of the goldens' programs (the gated delta rule over
+  quantized activations). The seam count found it: no test compiled such a kernel through the cut.
 - **A candidate group's cap is the build's, at each size.** A restamp that makes two kernels one leaves the
   candidates of both in one group; `emmy candidates build`, which follows a restamp of a hardware golden, keeps the
   most a group holds, across their latency.
