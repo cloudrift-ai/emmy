@@ -149,14 +149,21 @@ Tile kernel is lifted from the written-out body, of which the kept body is the o
 recorded on and the kernel it is read for offer the same seams under the same names, whatever their buffers are
 called and whatever program they were fused in.
 
-Against the cut's earlier search, one kind of seam is new and two are gone:
+Against the cut's earlier search, one kind of seam is new, one is gone, and three are spelled another way:
 - **New: a pointwise value with two readers** (a softmax's exponent, which the sum and the quotient both read). It is
   repeated work, so it is a subroutine, and stored it is computed once.
 - **Gone: a pointwise value computed once ahead of a sweep that reads it** (the row operand of an outer product, the
   scale after a row statistic). Placement holds it outside the sweep, so the kernel computes it once and a store
   saves no work. The statistic itself is a reduction, and stays a seam.
+- **One seam where the search had two: a reduction and its rounding.** The search offered the reduction, its
+  workspace stored at the type every reader rounded it to, and beside it the rounded value. They are one value over
+  the same cells, and the seam is the rounded reduction.
 - **The same cells under more parameters.** A row read as its quotient and its remainder by one divisor is two
   parameters where the search stored one row.
+- **Fewer cells: a value read through a clamp is stored over its own cells.** The search stored a projection read at
+  `p < 4 ? p : 0` over its readers' cells, the clamp inside. It is a subroutine over its own columns, called at the
+  clamp. A restamp matches a stored workspace by its dtype and size, so it does not carry a decision stored on the
+  wider workspace.
 
 Every subroutine is a seam (`cuttable_seams`) but six kinds: one with no parameter that folds nothing is a scalar the
 kernel computes in passing (a one-row kernel's statistic has no parameter either, and is a seam stored in one cell); one

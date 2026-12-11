@@ -799,6 +799,77 @@ mod tests {
     }
 
     #[test]
+    fn a_sum_rounded_to_a_narrower_type_is_repeated_work_with_its_rounding() {
+        // The rounded sum is what the two readers take: one subroutine, the rounding its last statement.
+        let seen = formed(
+            "for i in 0..4:
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[i, k]
+      w = load W[j, k]
+      p = x * w
+      s <- add(s, p) over k
+    f16 r = s
+    a = exp(r)
+    b = a * r
+    out[i, j] = b",
+        );
+        assert_eq!(seen.matches(") -> ").count(), 1, "{seen}");
+        let kernel = seen.find("\nfor ").unwrap();
+        assert!(
+            seen[..kernel].contains("f16 v") && !seen[kernel..].contains("f16 "),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_value_read_through_a_clamp_is_over_the_cells_the_clamp_takes() {
+        // A projection of a row read at `j < 4 ? j : 0`: the row is the parameter, over the four rows the clamp
+        // takes, and the sixty-four columns that read it call it at the clamp.
+        let seen = formed(
+            "for i in 0..4:
+  for j in 0..64:
+    for k in 0..16:
+      x = load X[j < 4 ? j : 0, k]
+      w = load W[k, i]
+      p = x * w
+      s <- add(s, p) over k
+    a = exp(s)
+    b = a * s
+    out[i, j] = b",
+        );
+        assert!(seen.contains("(p0 in 0..4, p1 in 0..4) -> acc0:"), "{seen}");
+        assert!(seen.contains("a1 < 4 ? a1 : 0"), "{seen}");
+    }
+
+    #[test]
+    fn a_test_a_value_takes_is_no_parameter() {
+        // A padded read, read twice: its two indices are expressions of the column and its test reads the column
+        // itself. A test is no parameter, so the value is over the row and the column.
+        let seen = formed(
+            "for i in 0..4:
+  for j in 0..8:
+    a = load H[i, j < 3 ? j + 1 : 0]
+    b = load X[i, j < 3 ? 0 : j - 3]
+    s = select:
+      a when j < 3
+      b when true
+    e = exp(s)
+    v = e * s
+    out[i, j] = v",
+        );
+        assert!(
+            seen.contains("(p0 in 0..4, p1 in 0..8) -> v0:")
+                || seen.contains("(p0 in 0..8, p1 in 0..4) -> v0:"),
+            "{seen}"
+        );
+        assert!(
+            seen.contains(" when p0 < 3") || seen.contains(" when p1 < 3"),
+            "{seen}"
+        );
+    }
+
+    #[test]
     fn a_value_that_reads_an_accumulator_while_it_runs_is_no_subroutine() {
         // A running maximum, read at each step by the weight of a sum the same loop folds, under a loop the
         // weights do not read. The weight is repeated by that loop, and it is no value of its coordinates: it reads
