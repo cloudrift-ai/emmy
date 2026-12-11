@@ -11,13 +11,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{
-    assign, canonical_subroutine, extend_simplify_ctx, inner_ctx, prepare_body, with_bodies,
-};
+use super::{assign, canonical_subroutine, extend_simplify_ctx, inner_ctx, with_bodies};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine, free_names, ordered_sibling_defs};
 use crate::expr::{Expression, SimplifyCtx};
 use crate::field::{Exprs, SubroutineRef};
+use crate::order::topological_sort;
 use crate::statement::{Call, Statement, StatementType};
 use crate::{Error, Name, Result};
 
@@ -34,8 +33,9 @@ const WRITTEN_OUT_RATIO: usize = 256;
 
 /// `body` with every call of a subroutine expanded: the subroutine's body at the call's arguments. A call of a
 /// recurrence stays, since a value that reads itself has no body to expand into, and names the recurrence with the
-/// calls of its own body expanded. The calls are placed first, so equal calls are one call and a subroutine is
-/// expanded once per demand. A body that holds no call to expand is returned as it is.
+/// calls of its own body expanded. The statements are taken in dependency order, and nothing else is done to them
+/// first: a region as fusion joins it is hundreds of subroutines deep, and placing its calls would number each by
+/// everything under it. A body that holds no call to expand is returned as it is.
 pub fn expand_calls(body: &Body) -> Result<Body> {
     let mut expansion = Expansion {
         done: HashMap::new(),
@@ -49,7 +49,7 @@ pub fn expand_calls(body: &Body) -> Result<Body> {
         return Ok(body.clone());
     }
     expansion.bound = WRITTEN_OUT_RATIO * source_statements(body, &mut HashSet::new());
-    expansion.body(&prepare_body(body)?, &[])
+    expansion.body(&topological_sort(body)?, &[])
 }
 
 /// How many statements `body` and the subroutines it reaches hold, each subroutine once.

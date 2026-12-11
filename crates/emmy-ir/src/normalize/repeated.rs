@@ -638,16 +638,15 @@ mod tests {
     v = left + right
     out[i, c] = v",
         );
-        // Over the eight rows and the four groups, whichever of the two its roles put first.
+        // Over the eight rows and the four groups, whichever of the two its roles put first: read at the group, and
+        // at the quotient of the column.
         assert!(
             seen.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
-                && seen.contains("](a0, a2)")
-                && seen.contains("](p0, p1 / 16)")
-                || seen.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
-                    && seen.contains("](a2, a0)")
-                    && seen.contains("](p0 / 16, p1)"),
+                || seen.contains("(p0 in 0..4, p1 in 0..8) -> acc0:"),
             "{seen}"
         );
+        assert!(seen.contains(", a2)") || seen.contains("](a2, "), "{seen}");
+        assert_eq!(seen.matches(" / 16").count(), 1, "{seen}");
         // The square is folded where the sum stands: the sum, and the operand it scales, are the two subroutines.
         assert_eq!(seen.matches(") -> ").count(), 2, "{seen}");
     }

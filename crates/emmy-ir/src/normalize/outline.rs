@@ -527,11 +527,39 @@ fn divided(expression: &Expression) -> Option<(&Expression, i64)> {
     op.is_division().then_some((dividend, by))
 }
 
+/// `expression` over the parameters of `site` at `places`: each part of it that is one of their expressions is that
+/// parameter, and `from` takes the ones it reads. `None` where a coordinate is left over that no parameter is.
+fn over(
+    expression: &Expression,
+    site: &Site,
+    places: &[usize],
+    from: &mut Vec<usize>,
+) -> Option<Expression> {
+    if let Some(place) = places
+        .iter()
+        .find(|place| site.params[**place] == *expression)
+    {
+        from.push(*place);
+        return Some(Expression::var(&parameter(*place)));
+    }
+    if expression.as_var().is_some() {
+        return None;
+    }
+    let mut left = false;
+    let rebuilt = expression.map_children(&mut |child| {
+        over(child, site, places, from).unwrap_or_else(|| {
+            left = true;
+            child.clone()
+        })
+    });
+    (!left).then_some(rebuilt)
+}
+
 /// The parameters of `sites` the others give, each with what gives it over the others: `(position, expression over
 /// the parameters)`. A parameter is given where the same expression of the others gives it at every site. That
-/// expression is read off one site: the parameter over the others it needs, where they are bare coordinates there (a
-/// flat index beside its row and its column, a head's group beside the head), or its quotient of another parameter
-/// (a row's group of eight beside its group of four). The parameter of the largest extent goes first, so the
+/// expression is read off one site: the parameter with each part that is another parameter there named so (a flat
+/// index beside its row and its column, a head's group beside the head, the test of a chunk beside the chunk), or
+/// its quotient of another parameter (a row's group of eight beside its group of four). The parameter of the largest extent goes first, so the
 /// subroutine is over the fewest cells.
 fn given(sites: &[&Site], extents: &[Dim]) -> Vec<(usize, Expression)> {
     let count = extents.len();
@@ -565,17 +593,11 @@ fn given(sites: &[&Site], extents: &[Dim]) -> Vec<(usize, Expression)> {
             if asked.as_var().is_some() {
                 return None;
             }
-            let over_coordinates = || {
-                let mut over: HashMap<Name, Expression> = HashMap::new();
+            let over_others = || {
+                let others: Vec<usize> = (0..count).filter(kept).collect();
                 let mut from = Vec::new();
-                for name in asked.free_vars() {
-                    let position = (0..count)
-                        .filter(kept)
-                        .find(|position| reference.params[*position].as_var() == Some(&name))?;
-                    over.insert(name, Expression::var(&parameter(position)));
-                    from.push(position);
-                }
-                Some((asked.substitute(&over), from))
+                let gives = over(asked, reference, &others, &mut from)?;
+                Some((gives, from))
             };
             let quotient = || {
                 let (dividend, by) = divided(asked)?;
@@ -591,7 +613,7 @@ fn given(sites: &[&Site], extents: &[Dim]) -> Vec<(usize, Expression)> {
                     })
                 })
             };
-            over_coordinates()
+            over_others()
                 .filter(|(gives, _)| holds(gives))
                 .or_else(|| quotient().filter(|(gives, _)| holds(gives)))
         });

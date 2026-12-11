@@ -1250,7 +1250,8 @@ def test_a_value_read_at_a_flat_coordinates_remainder_is_one_seam_with_its_copy_
     lifted, root = _lifted(_head_norm_graph())
     products = _products(root.op)
     _assert_cut_computes_the_kernel(lifted, realize(root, tuple(products)), seed=3)
-    assert [_extents(seam) for seam in products] == [(4, 8, 12)], [seam.spelling for seam in products]
+    # One cell per row, head and column: the row is read as its chunk and its place in the chunk, two parameters.
+    assert [math.prod(_extents(seam)) for seam in products] == [8 * 4 * 12], [seam.spelling for seam in products]
     _assert_one_producer_serves_every_reader(root, products[0])
 
 
