@@ -249,6 +249,9 @@ class _NotTaken(Exception):
 class Report:
     kernels: int = 0
     rekeyed: list[str] = field(default_factory=list)
+    #: The kernels that kept their identity and take the body the fresh lowering forms: the same kernel, stored
+    #: with the subroutines it keeps now.
+    reformed: list[str] = field(default_factory=list)
     dropped_kernels: list[str] = field(default_factory=list)
     #: The kernels the fresh lowering of a program writes that the file did not hold, now its targets.
     added: list[str] = field(default_factory=list)
@@ -273,6 +276,7 @@ class Report:
         return any(
             (
                 self.rekeyed,
+                self.reformed,
                 self.dropped_kernels,
                 self.added,
                 self.dropped_routes,
@@ -294,6 +298,8 @@ class Report:
             f"{len(self.added)} added, {len(self.dropped_routes)} decisions dropped, {len(self.demoted)} measured rows demoted"
         ]
         out.extend(f"re-keyed {name}" for name in self.rekeyed)
+        if self.reformed:
+            out.append(f"stored {len(self.reformed)} kernels as the fresh lowering forms them, their identities kept")
         out.extend(f"re-pointed {name}" for name in self.repointed)
         out.extend(f"dropped kernel {reason}" for reason in self.dropped_kernels)
         out.extend(f"added kernel {reason}" for reason in self.added)
@@ -1066,11 +1072,16 @@ def _label(kernel: Kernel) -> str:
 
 
 def _rekeyed(stored: Kernel, fresh: Kernel, report: Report) -> Kernel:
-    """``stored`` as the fresh lowering defines it. A kernel that kept its identity keeps its entry; one the fresh
-    lowering makes another kernel takes the fresh body, known by the stored ``ref``, and is reported."""
+    """``stored`` as the fresh lowering defines it: it takes the fresh body, known by the stored ``ref``. A kernel
+    that kept its identity keeps its rows, and is the kernel it was: a stored kernel is cut by the subroutines its
+    text holds, so the text is the one the lowering forms. One the fresh lowering makes another kernel is reported
+    as re-keyed."""
     old = _identity(stored)
     if fresh.exact_identity == old:
-        return stored
+        if stored.loop_ir == fresh.loop_ir:
+            return stored
+        report.reformed.append(_label(stored))
+        return replace(stored, loop_ir=fresh.loop_ir, formed=fresh.formed)
     out = replace(stored, loop_ir=fresh.loop_ir, formed=fresh.formed).keyed(fresh.exact_identity)
     report.rekeyed.append(f"{_label(stored)} -> {out.name}")
     return out

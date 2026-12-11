@@ -792,29 +792,59 @@ normalization step calls, and `ir/` to no pipeline import.
 validation. A `KernelOp` takes `optimize_body`, the optimizing steps of the normal form without its canonical order
 and names: no identity reads a kernel body, and its listing keeps the order and the names its passes wrote.
 
-**A kernel keeps its subroutines.** Fusion builds a region as a body of scalar `Call` statements. Each references one
-read-only `Subroutine` with explicit coordinate parameters and captured input buffers, one per source reduction. A
-symbolic dim an index names is no coordinate, so the definition reads it free, as it reads a buffer. That body is the
-kernel: forming a `LoopOp` writes no call out, its normal form is the normal form of a body with calls (each subroutine
-it calls canonical and named by its content, `s_<12 hex>`; identical calls of one definition share by argument
-structure), its identity reads the calls, and its stored text spells them. A region of one loop is not spliced, so
-such a kernel holds its reduction in its own statements. Subroutine boundaries never limit fusion.
+**The normal form is two layers.** The first is the normal form of a body's operations, its calls taken as they are:
+every exact simplification, every value once at the shallowest scope that can hold it, sibling reduce loops over one
+range merged, the canonical order and names, and each subroutine a call names canonical (named by its content,
+`s_<12 hex>`). Every identity digests this layer, and so does the kernel that stores a subroutine, which is built to
+name it. The second layer is the rule for what stays a subroutine. `normalize_body` runs the first, then the rule, then
+the first again, until the rule leaves the body alone.
 
-**A reader that needs every operation reads the kernel written out** (`written_out` in `loop/assembly`): each call
-expanded by `expand_calls`, the one way a call is expanded, a step of the statement crate the package exports beside
-`normalize_body`, and the normal form taken again. The step puts the subroutine's body in place of the call, at the
-call's arguments, under names of its own. Each statement of the body stands at the outermost loop around the call that
-binds every coordinate it reads, and no further out than a condition. The step shares nothing itself. The normal form
-does: placement keeps one of every equal value, so what a call computes from fewer coordinates than it is called at is
-one value for two calls that differ in the others, and the merge of sibling reduce loops makes independent reductions
-that walk one range one loop. Two projections against one operand are then one reduction with two accumulators, which
-is the loop the Tile lift forms one fold from. So the lift reads a kernel written out, and so do the pass that cuts a
-recurrence out of a step, the cut's outline, the roll's proof of a step, the host runner and the structural features. A
-statement keeps the place it has among the others: a call that stands after a store reads the buffer as the store left
-it, so a builder writes a read ahead of the store it must not see. A call of a recurrence stays (its steps are a loop),
-and the calls its body holds are expanded; a body that holds no call to expand comes back untouched, not placed or
-simplified. A Tile kernel is lifted from the written-out body, so its term holds no call, and its identity, the key of
-measured evidence, is the lowering of that term.
+**A subroutine stays only where it names repeated work.** A `Subroutine` is a read-only value with explicit coordinate
+parameters and captured input buffers; a symbolic dim an index names is no coordinate, so the definition reads it free,
+as it reads a buffer. Repeated work is:
+- a recurrence, with its seed;
+- a value more than one statement reads. Every reader counts, two at one cell are two, a store is one, and a copy (a
+  conversion included) passes its readers on to what it copies;
+- a value a loop repeats that placement cannot move out of that loop: it reads a coordinate bound further in and not
+  that loop's own, and its reader does read that loop's. Where the reader is repeated with it, the repeated work is
+  the reader's.
+
+A subroutine that computes nothing (a load, a constant, a copy, another subroutine's value) never stays. The rule reads
+the whole kernel, callers ahead of what they call. A subroutine that stays is a place of its own, its parameters the
+coordinates around its body. One that goes is read where each of its calls stood, so what it calls is counted there.
+Every call that names no repeated work is written out (`expand_calls`), and a value that is repeated work and that no
+subroutine holds is made one (`outline_value`): the value with everything it reads, down to the loads and to the calls
+of other subroutines, over the coordinates it reads. So a kernel built with no call at all, a hand-written one or a
+piece of a cut, keeps subroutines too. One value can be a subroutine in one kernel and written out in another.
+Subroutine boundaries never limit fusion.
+
+The form follows the calls the body was given: a subroutine fusion made over a producer's own cells stays over those
+cells, called at the cell each reader names (`call s(a0 / 2, a3)`). The same computation given written out keeps only
+what the rule finds there, over the reader's coordinates. A stored kernel therefore holds its subroutines, and reads
+back as itself.
+
+**A reader that needs every operation reads the kernel written out** (`written_out`, the statement crate's): each call
+expanded by `expand_calls`, the one way a call is expanded, and the first layer of the normal form taken, with no
+subroutine made. It is no switch on the normal form: the reader takes the form one layer earlier. The expansion puts
+the subroutine's body in place of the call, at the call's arguments, under names of its own. Each statement of the body
+stands at the outermost loop around the call that binds every coordinate it reads, and no further out than a
+condition. The expansion shares nothing itself. The normal form does: placement keeps one of every equal value, so what
+a call computes from fewer coordinates than it is called at is one value for two calls that differ in the others, and
+the merge of sibling reduce loops makes independent reductions that walk one range one loop. Two projections against
+one operand are then one reduction with two accumulators, which is the loop the Tile lift forms one fold from. So the
+lift reads a kernel written out, and so do the pass that cuts a recurrence out of a step, the roll's proof of a step,
+the host runner and the structural features. A `LoopOp` read so is a `WrittenOut`: the same kernel, whose body is
+formed written out, so a reader that rewrites it gets a kernel written out back. No graph node and no stored file
+holds one. A statement keeps the place it has among the others: a call that stands after a store reads the buffer as
+the store left it, so a builder writes a read ahead of the store it must not see. A call of a recurrence stays (its
+steps are a loop), and the calls its body and its seed hold are expanded. A Tile kernel is lifted from the written-out
+body, so its term holds no call, and its identity, the key of measured evidence, is the lowering of that term: the rule
+moves no Tile kernel's identity.
+
+A chain of subroutines each read at several cells is as many subroutines as it has links, and written out it doubles
+a link. Such a chain is a recurrence the roll did not find. The expansion counts what it writes and stops at 256
+statements for each statement of the kernel and its subroutines, with an error that says so: no budget writes the
+chain out, and the answer is the roll, never a smaller region.
 
 - `topological_sort` — stable Kahn reorder so SSA defs precede their uses
   within each body (fixes splicer-produced use-before-def).
@@ -1117,23 +1147,22 @@ The machinery `pipeline/passes/loop/fusion/010_merge_loop_ops.py` calls to splic
 (from `ir/sigma.py`) is the axis-substitution bookkeeping threaded through the merge.
 
 `splice_graph` resolves each internal Load through `Graph.producer(buffer)`, so primary and secondary output buffers
-use the same path. Every graph output supplies an explicit `(loop tag, Write.output)` root. Separate terminal loops
-therefore seed one worklist; its one binding table shares equal upstream demands across output ports instead of
-inlining a shared producer per consumer. The single-sink convenience form still derives the unique terminal loop and
-selects all its Writes. Every `NotSupported` carries a reason string, logged at DEBUG by `splice_loops` —
-`compile -vv` shows which pattern a rejected edge hit.
+use the same path. Every graph output supplies an explicit `(loop tag, Write.output)` root. The single-sink
+convenience form still derives the unique terminal loop and selects all its Writes. Every `NotSupported` carries a
+reason string, logged at DEBUG by `splice_loops` — `compile -vv` shows which pattern a rejected edge hit.
 
-The splicer forms one subroutine per demanded source reduction, with nested reductions represented by calls to their
-own shared definitions. Equal calls reuse the same demand; different coordinates retain distinct calls.
-The Loop IR listing and a persisted kernel print that form: `sub name(buffers, coordinates):` ahead of the statements,
-and one-line calls.
+**A region is joined, not written out** (`joined` in `loop/assembly.py`). The value each loop of the region stores is a
+subroutine over the coordinates it reads, and a load of a buffer another loop of the region stores is a call of it at
+the cell the load names, in the loop's own statements and in the subroutines it holds (a recurrence's step and seed).
+Each root loop stands in the body as it is, its values spelled apart from the other loops', and the roots share the
+free loops they agree on, so what two of them read at one cell is one value there. Fusion writes nothing out at a
+read: the kernel's normal form says which subroutines stay. The Loop IR listing and a persisted kernel print that form:
+`sub name(buffers, coordinates):` ahead of the statements, and one-line calls.
 
-Body analysis, mutable construction and demand reconstruction are fusion's body assembly (`loop/assembly.py`). It
-consumes bodies and splice edges, and uses the statement module through its exported interface. The splicer chooses
-graph regions and wraps the reconstructed body in a validated `LoopOp`, calls and all: the assembly builds a region
-with calls and expands none. Every legal fusion region is still built whole. Run over one kernel's body written out,
-with `Program.values`, the same reconstruction makes a call of every value a cut can store besides the reductions, one
-call for a value however many stores read it, ahead of every store: the kernel's outlined body, which the cut reads.
+Body analysis and the join are fusion's body assembly (`loop/assembly.py`). It consumes bodies and splice edges, and
+uses the statement module through its exported interface. The splicer chooses graph regions and wraps the joined body
+in a validated `LoopOp`. Every legal fusion region is still built whole. The worklist (`Splicer`) is left with one
+job: it outlines the value a recurrence's storing kernel stores, which `recurrence` forms the recurrence from.
 
 Before dependency reconstruction, `splice_graph` finds output equivalence clusters: single-owner copy chains ending
 at a terminal graph output, with the same dtype and element count and an exact symbolic proof that the source and

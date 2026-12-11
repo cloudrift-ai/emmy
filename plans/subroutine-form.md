@@ -352,6 +352,33 @@ again, so this PR also says which form the written-out reading takes: the normal
 rule. The plan listed "a normal form that may write a call out but may not make a subroutine" as a thing to avoid;
 stage 3.0 found the lift cannot form its folds without it.
 
+**How the written-out form is one reading (settled in this PR).** The normal form is two layers. The first is the
+normal form of a body's operations, its calls taken as they are. The second is the rule, in rounds with the first.
+`normalize_body` is both. `written_out` is the first over the body with every call expanded, and the crate exports
+it beside `normalize_body`. No caller passes a flag, no step is turned off and no step is written twice: a reader
+that needs every operation takes the form one layer earlier. Every identity digests the first layer, so the rule
+moves no Tile kernel's identity. A `LoopOp` read written out is a `WrittenOut`, formed written out, because the
+lift rewrites the kernel it reads and forming a `LoopOp` makes the subroutines again.
+
+**Where the PR differs from the stages below, and why:**
+- **"One kernel has one form" is restated.** The stages hold the form to this check: write it out, take the normal
+  form again, and it is the form. That needs the form read off the written-out kernel. But written out, a
+  subroutine fusion made over a producer's own cells is a copy at each reader's coordinates: a key statistic over 2
+  heads called at `h / 2`, one projection over 32 columns called at `2c`, `2c + 1` and `16g + c`. Getting it back is
+  the cut's search, which this PR removes. So the rule reads the calls fusion gave, as 4.2 says, and the form
+  follows the body it was given. What is held instead: the form is final; written out, it is the kernel it was; and
+  a stored kernel holds its subroutines, so the restamp writes the fresh body where the stored text differs, with
+  the rows kept where the Tile kernel's identity holds.
+- **4.1 and 4.2 are one commit.** The cut's old outline normalizes a body whose every seam is a call, which the rule
+  writes out. Keeping it alive for one commit needs a normal form without the rule.
+- **A call whose one reader is repeated with it is no repeated work**, the same test a value takes. Without it the
+  squares a row statistic sums stayed a subroutine inside the subroutine that holds the statistic.
+- **A chain of subroutines is refused where it is written out**, at 256 statements for each statement of the kernel
+  and its subroutines. Joined, a chain is as many subroutines as it has links. The splicer's bound on bindings goes
+  with the splice of several loops.
+- **The split of a fused pair is gone, as 4.2 says, and what it bought is not replaced**: a reduction read once is
+  made a subroutine where it stands, over the reader's coordinates.
+
 **Where each part lives:**
 - **The crate's normal form**: the rule for what stays a subroutine, with the two steps it needs: writing a call out
   (PR 2) and making a value a subroutine (4.0). All run inside `normalize_body`.

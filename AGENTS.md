@@ -87,18 +87,25 @@ The passes `ARCHITECTURE.md` owns the design; `tests/compiler/passes/test_maxima
 ## Compiler Invariant: Normalization Carries No Knob
 
 Body normalization (the `normalize` module of the `emmy-ir` crate, behind the one entry point `normalize_body` the
-`ir/stmt` package exports) is the canonical form every Loop IR body takes at construction and inside every identity
-digest. Beside it the package exports `expand_calls`, the one way a subroutine call is expanded. A kernel keeps its
-subroutines, and a reader that needs every operation (the Tile lift, the cut, the host runner) reads it with each call
-expanded and the normal form taken again. It runs the same on every body, so it answers to no knob, pin or evidence, and
-nothing under `ir/` imports the pipeline that holds them. A Kernel IR body takes its optimizing steps alone
-(`optimize_body`: the exact simplifications and every value computed once): no identity reads a kernel body, so it keeps
-the order and the names its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
+`ir/stmt` package exports) is the canonical form every Loop IR body takes at construction. It is two layers. The first
+is the normal form of the body's operations, its calls taken as they are: what every identity digests. The second is
+the rule for what stays a subroutine: a call that names no repeated work is written out, and a value that is repeated
+work is made a subroutine. `normalize_body` is both, in rounds until neither changes the body. A reader that needs
+every operation (the Tile lift, the host runner, the proof of a recurrence's step) takes `written_out`: the first layer
+of the body with every call expanded. That is no switch on the normal form: no caller passes a flag, no step is turned
+off and no step is written twice. The reader takes the form one layer earlier. Beside the two the package exports
+`expand_calls`, the one way a subroutine call is expanded, and `outline_value`, the one way a value is made a
+subroutine. Normalization runs the same on every body, so it answers to no knob, pin or evidence, and nothing under
+`ir/` imports the pipeline that holds them. A Kernel IR body takes its optimizing steps alone (`optimize_body`: the
+exact simplifications and every value computed once): no identity reads a kernel body, so it keeps the order and the
+names its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
 
 - **A transform that something decides is a pipeline pass.** A knob the search sets, a pin, a pass stage: the
   transform lives in the pass file that owns the decision under `pipeline/passes/`, even when it is a pure body → body
-  function another pass could reuse. Every step of the crate's `normalize` module runs inside `normalize_body`, and
-  `expand_calls` on every kernel a reader takes written out; one that does neither is a pass in the wrong place.
+  function another pass could reuse. Every step of the crate's `normalize` module runs inside `normalize_body` or
+  `written_out`; one that does neither is a pass in the wrong place.
+- **What stays a subroutine follows from the computation.** A recurrence, a value read more than once, a value a loop
+  repeats and placement cannot move out. No size, cost or speed decides it, and no caller asks for another answer.
 - **A pass may call a normalization step; normalization never calls a pass.**
 - **Nothing is added to normalization to make a kernel faster.** A canonical form moves every kernel identity and
   every golden; whether a transform pays is the knob's evidence question. A simplification that always removes work

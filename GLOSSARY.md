@@ -84,10 +84,10 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   loader stores (`<w>`, folded) or from the checkpoint's own layout with its reads reversed (`<w>__source`, source).
 - **Multi-output node (MIMO)** — One graph node or kernel that writes several output buffers. Independent terminal
   branches may fuse into one MIMO kernel while retaining one output port per observable value.
-- **Seam** — A place a kernel can be cut. A Loop kernel keeps the subroutines fusion built, a reduction each; the cut
-  reads it with them written out and computes from that the body with each seam a call of a subroutine. A subroutine is
-  one: a reduction, a value read at more coordinates than it is computed over, or a value the kernel both stores and
-  reads. A piece stores its value in a workspace that every call then loads. It is spelled by the subroutine's content,
+- **Seam** — A place a kernel can be cut. A Loop kernel keeps a subroutine where it names repeated work (a
+  recurrence, a value read more than once, a value a loop repeats and placement cannot move out), and each is a seam.
+  A reduction the kernel reads once is a seam too, which the cut makes a subroutine where it reads the kernel. A piece
+  stores the subroutine's value in a workspace that every call then loads. It is spelled by the subroutine's content,
   `PLACE@s_<12 hex>`, so a key does not move when the rest of the kernel changes. An output region is the other kind
   (see Output-owning cut).
 - **Output-owning cut** — A placement cut whose piece writes some of the kernel's OWN output buffers rather than a
@@ -119,9 +119,11 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   backend turns a lower-level representation into executable code for a target such as CUDA.
 - **Pass** — One ordered compiler phase. A pass searches for known patterns and rewrites them into a form suitable
   for the next phase.
-- **Body normalization** — The canonical form every Loop IR body takes at construction and inside every identity
-  digest, so two spellings of one program key the same. It answers to no knob, pin or evidence; a transform that
-  something decides is a pass, not a normalization step.
+- **Body normalization** — The canonical form every Loop IR body takes at construction. Its first layer is the
+  normal form of the body's operations, which every identity digests, so two spellings of one program key the same.
+  Its second is the rule for what stays a subroutine. A **kernel written out** is the first layer with every
+  subroutine call expanded: what a reader that needs every operation takes. Normalization answers to no knob, pin or
+  evidence; a transform that something decides is a pass, not a normalization step.
 - **Body optimization** — The steps of body normalization that remove work: the exact simplifications, every value
   computed once at the shallowest scope that holds its operands, unread values dropped. A Kernel IR body takes these
   alone at construction (`optimize_body`) and keeps the loops, the order and the names its passes wrote, since no

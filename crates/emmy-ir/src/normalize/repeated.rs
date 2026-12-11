@@ -329,35 +329,6 @@ fn staying(body: &Body) -> HashSet<usize> {
         if works && (read >= 2 || found.iter().any(Site::repeated)) {
             stay.insert(key);
         }
-        if std::env::var("EMMY_DEBUG_RULE").is_ok() {
-            eprintln!(
-                "STAY {} works={works} uses={read} sites={:?} stays={}",
-                sub.name,
-                found
-                    .iter()
-                    .map(|site| (
-                        site.around
-                            .iter()
-                            .map(|n| n.to_string())
-                            .collect::<Vec<_>>()
-                            .join(","),
-                        site.args
-                            .iter()
-                            .map(|a| a.text())
-                            .collect::<Vec<_>>()
-                            .join(","),
-                        site.uses,
-                        site.reader.as_ref().map(|r| {
-                            let mut v: Vec<String> = r.iter().map(|n| n.to_string()).collect();
-                            v.sort();
-                            v.join(",")
-                        }),
-                        site.repeated()
-                    ))
-                    .collect::<Vec<_>>(),
-                stay.contains(&key)
-            );
-        }
         if stay.contains(&key) {
             // A place of its own: its value is computed at each of its cells, and read from there once.
             let place = Read {
@@ -487,21 +458,7 @@ impl Places {
             }))
         })?;
         for head in heads(&out, around, roots) {
-            if let Some((kept, target)) = outline_value(&out, head, around, roots)? {
-                if std::env::var("EMMY_DEBUG_RULE").is_ok() {
-                    eprintln!(
-                        "HEAD {head} in place of {} stmts around {:?} -> {}\n{}",
-                        out.statement_count(),
-                        around
-                            .iter()
-                            .map(|a| a.name.to_string())
-                            .collect::<Vec<_>>(),
-                        target.name,
-                        crate::text::definition_text(&target)
-                            .unwrap_or_default()
-                            .join("\n")
-                    );
-                }
+            if let Some((kept, _)) = outline_value(&out, head, around, roots)? {
                 out = kept;
             }
         }

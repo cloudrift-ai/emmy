@@ -599,7 +599,7 @@ def test_a_region_the_splicer_cannot_build_raises(monkeypatch) -> None:
 
     # The pass loads its rule module afresh, so the rule imports the refusing splice.
     monkeypatch.setattr(_region, "build_merged_region", lambda *_, **__: None)
-    with pytest.raises(ValueError, match="fusion cannot splice the region"):
+    with pytest.raises(ValueError, match="fusion cannot join the region"):
         Pipeline.build(LOOP_PASSES).run(_chained_matmuls())
 
 

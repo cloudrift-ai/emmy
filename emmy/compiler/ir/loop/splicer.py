@@ -1,6 +1,6 @@
-"""Worklist-driven splicer for a DAG of ``LoopOp``s.
+"""Joining a DAG of ``LoopOp``s into one kernel.
 
-Two entry points wrap the same underlying statement reconstruction engine:
+Two entry points wrap the join of a region (``assembly.joined``):
 
 - :func:`splice_loops` — tag-generic N-way: caller supplies ``loops``
   (tag → ``LoopOp``), ``splice_edges`` ((origin_tag, src) →
@@ -9,54 +9,20 @@ Two entry points wrap the same underlying statement reconstruction engine:
   classifies each Load by its node.inputs edge (LoopOp → splice,
   otherwise → external slot in first-seen order).
 
-Before seeding roots, ``splice_graph`` collapses each output equivalence
+Before choosing roots, ``splice_graph`` collapses each output equivalence
 cluster: a single-owner chain of same-dtype copies proven to be reshape/axis-
 permutation bijections. The computed source's Write retargets through the
-layout chain, so a terminal layout does not force reduction reconstruction at
-its loads.
+layout chain, so a terminal layout is no loop of the region.
 
-Algorithm. Seed: every selected root ``Write``. Each iteration pops
-one pending dep and emits its def, queueing that def's own deps.
-Resolution dispatches on the statement type:
-
-- **Load on a splice edge** — emit a copy alias at the demand scope;
-  σ is solved by pairing target's ``Write.index`` against the reader's
-  σ-substituted index, and the target's ``Write.value`` is queued under
-  the solved σ. The alias is dtype-free: a narrowing store spells its rounding
-  as an ordinary ``Assign`` conversion ahead of the Write
-  (``loop/lowering/090_spell_store_rounding``), so inlining the value chain
-  carries it with no special case here. The target's expression
-  chain reconstructs piecemeal.
-- **Accum** — form one shared subroutine per source reduction and emit a call under the
-  demanded coordinates. Building that definition queues the contribution under σ extended
-  with the reduce binding, in a reduce loop of its own. Nested reductions are calls too, and
-  the kernel keeps them: a reader that needs every operation reads it with them written out
-  (``written_out``), where the normal form makes independent reductions over one range one loop.
-- **Plain Assign / Select / Load** (non-splice source) — ``rewrite``
-  the original stmt through ``(rename_ssa, sigma)`` and insert at the
-  demand scope.
-
-Unified dedup. A single table keyed on
-``(origin, name, emit_scope, σ.restrict(live_axes))`` decides whether
-to share an existing emission or allocate a fresh one. ``live_axes``
-comes from ``BodyAnalysis`` and is the set of axes transitively reachable
-through the stmt's Expression subtrees — σ bindings outside that set are
-irrelevant and collapsed. Same key → share; different emit scope or
-different live-σ → emit twice. This handles plain-stmt and subroutine-call sharing, Accum
-scope multiplicity (SDPA QK^T at softmax-max vs softmax-output), and
-multi-output splice targets uniformly.
-
-``BodyBuilder.insert`` is pure tree-splicing: descend the body along
-the enclosure path, creating ``Loop`` nodes if missing, prepend at the
-leaf. The worklist resolves deps in reverse-topological order so
-consumers demand before producers — that *usually* yields defined-
-before-use. The exception is the dedup case: when a stmt's operand
-hits an existing binding emitted earlier in the worklist, the new stmt
-still prepends above the existing one — landing above its own dep.
-That sibling inversion is fixed up by the generic
-``topological_sort`` step of body normalization,
-which runs inside ``LoopOp.__post_init__`` — so the splicer doesn't
-need its own ordering pass; constructing the ``LoopOp`` is enough.
+The join writes nothing out. The value a loop stores is a subroutine over the
+coordinates it reads, and a load on a splice edge is a call of it: σ is solved
+by pairing the target's ``Write.index`` against the reader's index, and the
+call's arguments are the target's coordinates under σ. A narrowing store spells
+its rounding as an ordinary ``Assign`` conversion ahead of the Write
+(``loop/lowering/090_spell_store_rounding``), so the subroutine carries it with
+no special case here. Each root loop stands in the body as it is, and the roots
+share the free loops they agree on. Constructing the ``LoopOp`` gives the body
+its normal form, which says what stays a subroutine and writes the rest out.
 """
 
 from __future__ import annotations
