@@ -299,8 +299,11 @@ def _stored_as_codes(body: Body) -> Body:
         found = rewritten.get(target)
         if found is None:
             inner = target.body.map(call)
-            same = inner == target.body
-            found = rewritten[target] = target if same else canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result))
+            seed = None if target.seed is None else over(target.seed)
+            same = inner == target.body and seed is target.seed
+            found = rewritten[target] = (
+                target if same else canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result, seed))
+            )
         return found
 
     def call(stmt: Statement):

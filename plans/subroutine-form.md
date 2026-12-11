@@ -439,6 +439,16 @@ goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in
   (`(t < 4 ? t : 0) + 4 < 10`) stood in the kernel written out and was decided only once the clamp was a
   subroutine's parameter with an extent. One corpus kernel (the convolution of the gated delta rule under a clamped
   step) was written out in two forms. The range is the hull of the branches, each under its side of the test.
+- **The placement walk follows the seam the golden cut a kernel at.** A seam is named by its content, so the seam a
+  piece was cut at is offered at the kernel the piece was carved from too. The walk took the first seam that carves
+  a recorded piece, and cutting a piece's seam first leaves other kernels than the golden's: 2 of the 12 nested
+  routes of the RTX 5090 golden did not reach their recorded set.
+- **A restamp stores a kernel no program reaches as it reads.** Such a kernel has no fresh lowering, and the
+  restamp left it as stored. The goldens hold 300 of them on main, in main's form, and one read back in a form that
+  was not final (the second item below).
+- **A candidate group's cap is the build's, at each size.** A restamp that makes two kernels one leaves the
+  candidates of both in one group; `emmy candidates build`, which follows a restamp of a hardware golden, keeps the
+  most a group holds, across their latency.
 
 **Left open by this PR:**
 - **A reduction merged into a loop it does not move with stays there.** The normal form merges sibling reduce loops
@@ -446,6 +456,15 @@ goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in
   the rule makes the reduction part of a larger value, and written out again the reduction stands outside the loop.
   No fresh lowering writes such a body; main's stored pieces did. The fix is to place a reduction out of a merged
   loop as a value is placed.
+- **A nest with a value between its loops keeps the order it arrives in.** The normal form orders a kernel's free
+  loops by its stores where they stand one inside the other with nothing between. A value one loop repeats stands
+  between them once placed, so the kernel written out keeps the order it came in, and the rule reads that order:
+  with the 64 rows outside and the 48 heads inside, a value of the head alone is repeated work, and with the heads
+  outside it is not. Once the rule made the values between the loops subroutines the nest is ordered by its stores,
+  so the normal form of a body that arrives in the other order is not final. No fresh lowering writes such a body
+  (fusion's join writes the loops in the store's order); a stored kernel no program reaches did, and a restamp
+  stores it as it reads, which settles in two readings. The fix is to order the free loops before placement moves
+  a value between them.
 - **A select's extent as a parameter is taken from its values, up to 4096 cells.** Past that the value is not a
   subroutine over the select. The hull of a select's branches can hold cells no site reads, and a subroutine stored
   over such a cell would load past its buffers, so the outline does not take the hull. A range analysis that says

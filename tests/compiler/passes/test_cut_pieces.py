@@ -18,6 +18,7 @@ from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.stmt import Select, Statement, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
@@ -28,6 +29,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     Seam,
     cuttable_seams,
     full_projection_seams,
+    outlined,
     realize,
     reduction,
     rootmost,
@@ -1427,3 +1429,34 @@ for m in 0..2:
     assert stored_as(root.op, (codes,))[codes][0] == "f8e4m3"
     pieces = [node.op.loop.body for node in realize(root, (codes,)).nodes.values() if isinstance(node.op, TileOp)]
     assert sorted("from_f8e4m3" in str(body) for body in pieces) == [False, True]
+
+
+def test_a_recurrence_whose_step_reads_decoded_codes_keeps_its_seed() -> None:
+    """The codes a kernel quantized are a seam inside a recurrence's step too. Reading the step through the codes
+    gives the recurrence another step and the seed it had: a recurrence without one is no subroutine."""
+    _, root = _lifted(
+        """
+sub zero(p0 in 0..4) -> v0:
+  let f16 v0 = 0.0
+sub state(p0 in 0..3, p1 in 0..4) -> v3 seed zero[]:
+  for k in 0..8:
+    xv = load x[p0, k]
+    squared = multiply(xv, xv)
+    f8e4m3 codes = to_f8e4m3(squared)
+    f16 decoded = from_f8e4m3(codes)
+    wv = load w[k, p1]
+    p = multiply(decoded, wv)
+    acc <- add(acc, p) over k
+  v1 = recur(p0 - 1, p1)
+  f16 v3 = acc + v1
+for a0 in 0..3:
+  for a1 in 0..4:
+    v0 = call state[x, w](a0, a1)
+    out[a0, a1] = v0
+""",
+        {"x": (3, 8), "w": (8, 4)},
+        {"out": (3, 4)},
+    )
+    (codes,) = [seam for seam in cuttable_seams(root.op) if not _is_reduction(seam)]
+    assert stored_as(root.op, (codes,))[codes][0] == "f8e4m3"
+    assert len([target for target in definitions(outlined(root.op)) if target.seed is not None]) == 1
