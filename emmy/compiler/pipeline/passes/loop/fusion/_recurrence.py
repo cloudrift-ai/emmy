@@ -301,7 +301,7 @@ def _closed(body: Body, walk: Axis) -> Body:
     stored = {write.output: write for write, _ in analysis.writes if write.output in seeds}
     if not stored:
         return body
-    program = Program({"root": analysis}, {})
+    program = Program({"root": analysis})
     outlined = {name: program.subroutine("root", write.values[0]) for name, write in stored.items()}
     if any(_STATE in value.buffers for value in outlined.values()):
         raise RuleSkipped("a recurrence the step holds starts from the state")

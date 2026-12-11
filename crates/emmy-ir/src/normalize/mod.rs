@@ -190,10 +190,53 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
 /// and the operations again, until the rule leaves the body alone.
 pub fn normalize_uncached(body: &Body) -> Result<Body> {
     let mut stmts = operations(body)?;
-    for _ in 0..8 {
+    for round in 0..8 {
         let ruled = repeated_work(&stmts)?;
         if ruled.ptr_eq(&stmts) {
             return Ok(stmts);
+        }
+        if std::env::var("EMMY_DEBUG_RULE").is_ok() {
+            let names = |body: &Body| {
+                let mut out: Vec<String> = Vec::new();
+                fn visit(body: &Body, out: &mut Vec<String>) {
+                    for stmt in body.iter_stmts() {
+                        if let Statement::Call(call) = &*stmt {
+                            let name = format!(
+                                "{}/{}",
+                                call.target.name,
+                                call.target.body.statement_count()
+                            );
+                            if !out.contains(&name) {
+                                out.push(name);
+                                visit(&call.target.body, out);
+                            }
+                        }
+                    }
+                }
+                visit(body, &mut out);
+                out.sort();
+                out
+            };
+            eprintln!(
+                "RULE round {round}: {} stmts, subs before {:?}",
+                stmts.statement_count(),
+                names(&stmts)
+            );
+            eprintln!(
+                "RULE round {round}: {} stmts, subs ruled  {:?}",
+                ruled.statement_count(),
+                names(&ruled)
+            );
+            if round == 3 {
+                eprintln!(
+                    "RULE-BEFORE\n{}",
+                    crate::text::body_text(&stmts).unwrap_or_default()
+                );
+                eprintln!(
+                    "RULE-AFTER\n{}",
+                    crate::text::body_text(&ruled).unwrap_or_default()
+                );
+            }
         }
         stmts = operations(&ruled)?;
     }

@@ -1,10 +1,10 @@
-"""Body assembly for fusion: demand reconstruction over statement analyses and splice edges.
+"""Body assembly for fusion: a region joined as one body, and a recurrence read from its storing kernel.
 
-It builds a region with each source reduction a call of a shared subroutine, and that is the body the kernel keeps.
-A reader that needs every operation reads it with each subroutine as its storage says (``written_out``,
-``stored_in_place``). The same reconstruction over one kernel's body written out, with every value a cut can store a
-call too (``Program.values``), is the body a cut rewrites. It consumes analyses and edges, never graph nodes or
-LoopOps: the splicer chooses graph regions and wraps the resulting Body in a validated LoopOp.
+A region's loops are joined (``joined``): the value each stores is a subroutine and a load of another loop's buffer a
+call of it, and the kernel's normal form says which stay. A reader that needs every operation reads the kernel with
+each subroutine as its storage says (``stmt.written_out``, ``stored_in_place``). The worklist (``Splicer``) outlines
+one loop's value, which a recurrence is formed from. It consumes analyses and edges, never graph nodes or LoopOps: the
+splicer chooses graph regions and wraps the resulting Body in a validated LoopOp.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, TernaryExpression, Var
+from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, TernaryExpression, Var
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope
 from emmy.compiler.ir.loop.builder import BodyBuilder
 from emmy.compiler.ir.sigma import Sigma
@@ -390,7 +390,7 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
         (isinstance(entry, Var) and entry.name in by_name) or entry == Literal(0, "int") for entry in write.index
     ):
         raise NotSupported(f"the state {state!r} is not stored one value per step and cell")
-    outlined = Program({"root": analysis}, {}).subroutine("root", write.values[0])
+    outlined = Program({"root": analysis}).subroutine("root", write.values[0])
     # A ``0`` is a size-one dim of the state: an axis of one position.
     axes = tuple(
         by_name[entry.name] if isinstance(entry, Var) else Axis(f"_unit{position}", 1) for position, entry in enumerate(write.index)
@@ -436,7 +436,12 @@ def joined(
     With ``close`` a recurrence of a loop reads the region's other loops by calls too, in its step and in its seed,
     as a kernel that keeps no buffer between its loops must. Without, it loads the buffers ``roots`` keeps, and the
     store of such a buffer stands ahead of every other root."""
-    program = Program({tag: BodyAnalysis.from_body(body) for tag, body in loops.items()}, edges)
+    # Each loop names its values its own way, and the roots stand in one body: a loop's values are spelled apart.
+    loops = {
+        tag: Body(stmt.rename({name: f"{name}__{at}" for name in body.defined}) for stmt in body)
+        for at, (tag, body) in enumerate(loops.items())
+    }
+    program = Program({tag: BodyAnalysis.from_body(body) for tag, body in loops.items()})
     members: dict[str, Body] = {}
     values: dict[tuple[str, str], tuple[Subroutine, tuple[str, ...]]] = {}
     over: dict[tuple[str, Subroutine], Subroutine] = {}
@@ -488,6 +493,7 @@ def joined(
 
     seeds = {name for body in loops.values() for name in seed_buffers(body)}
     nests: list[Statement] = []
+    apart = 0
     for ahead in (True, False):
         for tag in dict.fromkeys(tag for tag, output in roots if (output in seeds) is ahead):
             if tag not in loops:
@@ -504,7 +510,31 @@ def joined(
                         origin=tag,
                     )
             nests.extend(_storing(member(tag), kept))
-    return Body(nests)
+        if ahead:
+            # A buffer a recurrence loads is stored whole, in loops of its own, before any reader runs.
+            apart = len(nests)
+    return Body((*nests[:apart], *_sharing_loops(nests[apart:])))
+
+
+def _sharing_loops(stmts: Collection[Statement]) -> tuple[Statement, ...]:
+    """``stmts`` with the free loops over one axis one loop, at every depth: the roots of a region share the loops
+    they agree on, so what two of them read at one cell is one value there."""
+    out: list[Statement] = []
+    for stmt in stmts:
+        twin = None
+        if isinstance(stmt, Loop) and not stmt.is_reduce:
+            alike = (Loop, stmt.axis, stmt.range, stmt.step)
+            twin = next((at for at, held in enumerate(out) if (type(held), *_walk(held)) == alike and not held.is_reduce), None)
+        if twin is None:
+            out.append(stmt)
+        else:
+            out[twin] = out[twin].replace(body=Body(_sharing_loops((*out[twin].body, *stmt.body))))
+    return tuple(out)
+
+
+def _walk(stmt: Statement) -> tuple:
+    """How a loop walks: its axis, its range and its step; nothing for any other statement."""
+    return (stmt.axis, stmt.range, stmt.step) if isinstance(stmt, Loop) else ()
 
 
 def _storing(body: Body, outputs: Collection[str]) -> Body:
@@ -514,27 +544,9 @@ def _storing(body: Body, outputs: Collection[str]) -> Body:
 
 @dataclass(frozen=True)
 class Program:
-    """The source DAG and its shared reduction definitions for one complete splice."""
+    """The loops of a region by tag: where each stores a buffer, and the worklist's outline of one loop's value."""
 
     loops: dict[str, BodyAnalysis]
-    splice_edges: dict[tuple[str, str], tuple[str, str]]
-    #: Whether a value read at more coordinates than it is computed over is a subroutine too, beside every
-    #: reduction: the body a cut rewrites, where each such value is one it can store.
-    values: bool = False
-
-    @cached_method
-    def shared_values(self, tag: str) -> frozenset[str]:
-        """The values of loop ``tag`` that are subroutines beside its reductions: one an operation reads at more
-        coordinates than it is computed over (a row statistic with its scalar tail, a computed operand of a product),
-        and one the loop both stores and reads, which its store and its readers then call as one."""
-        meta = self.loops[tag]
-        if not self.values:
-            return frozenset()
-        pointwise = {name for name, stmt in meta.defs.items() if isinstance(stmt, (Assign, Select))}
-        read = {name: reader.name for reader in meta.defs.values() for name in reader.deps() if name in pointwise}
-        wider = {name for name, reader in read.items() if meta.live_axes[name] < meta.live_axes[reader]}
-        stored = {value for write, _ in meta.writes for value in write.values}
-        return frozenset(wider | (stored & read.keys()))
 
     @cached_property
     def used_names(self) -> set[str]:
@@ -573,30 +585,6 @@ class Program:
             sigma = sigma.extend(axis.name, BinaryExpression("-", axis.extent.expression, Literal(1, "int")))
         return write, sigma
 
-    @cached_method
-    def closed(self, origin: str, target: Subroutine) -> Subroutine:
-        """The recurrence ``target`` of loop ``origin`` (or its seed) with each load of a buffer another loop of the
-        region stores a call of the value stored there, at the coordinates the load names: a recurrence is a value
-        of its arguments over the kernel's inputs, and a merged kernel keeps no buffer between its loops. A
-        recurrence the stored value reads stays a call, so one recurrence that feeds another is called from it."""
-        edges = {source: edge for (tag, source), edge in self.splice_edges.items() if tag == origin}
-        if not edges.keys() & set(target.buffers):
-            return target
-
-        def read(stmt: Statement) -> Statement:
-            if isinstance(stmt, Call):
-                return stmt.replace(target=self.closed(origin, stmt.target))
-            if not isinstance(stmt, Load) or stmt.input not in edges:
-                return stmt
-            tag, output = edges[stmt.input]
-            write, sigma = self.stored(tag, output, stmt.index)
-            value = self.subroutine(tag, write.values[0])
-            (name,) = stmt.names
-            return Call(name, value, tuple(sigma.apply(Var(param)) for param in value.params))
-
-        seed = None if target.seed is None else self.closed(origin, target.seed)
-        return canonical_subroutine(Subroutine(target.name, target.axes, expand_calls(target.body.map(read)), target.result, seed))
-
     @cached_property
     def source_stmts(self) -> int:
         return sum(1 for meta in self.loops.values() for _ in meta.body.iter())
@@ -606,7 +594,7 @@ class Program:
         meta = self.loops[origin]
         scope = meta.scopes[name]
         params = tuple(axis for axis in scope.enclosing if axis.name in meta.live_axes[name])
-        builder = Splicer(self, roots=(), outline=(origin, name))
+        builder = Splicer(self, outline=(origin, name))
         result = builder._ensure_dep(name, origin, Sigma.IDENTITY, scope)
         builder.resolve()
         # A temporary output keeps the returned value live while aliases and unit reductions
@@ -617,27 +605,20 @@ class Program:
 
 
 class Splicer(BodyBuilder):
-    """Build a maximal region, each reduction cone a call of a shared subroutine.
+    """Outline one value of a loop (``outline``) as a subroutine's body, each other reduction it reads a call of
+    its own.
 
     Worklist dep-resolution is reverse-topological — producers demanded after consumers — so
     the builder's prepend-at-leaf behavior yields defined-before-use ordering. Reusing an already
     emitted producer can invert siblings; normalization restores their topological order.
     """
 
-    def __init__(
-        self,
-        program: Program,
-        *,
-        roots: tuple[tuple[str, str], ...],
-        outline: tuple[str, str] | None = None,
-    ) -> None:
+    def __init__(self, program: Program, *, outline: tuple[str, str]) -> None:
         super().__init__(used_names=program.used_names)
         self.program = program
         self.loops = program.loops
-        self.splice_edges = program.splice_edges
-        self.roots = roots
         self.outline = outline
-        self.bound = frozenset(axis.name for axis in self.loops[outline[0]].scopes[outline[1]].enclosing) if outline else frozenset()
+        self.bound = frozenset(axis.name for axis in self.loops[outline[0]].scopes[outline[1]].enclosing)
         self._pending: deque[_Demand] = deque()
         self._binding: dict[_BindKey, str] = {}
         self._free_vars_by_expression_id: dict[int, tuple[Expression, frozenset[str]]] = {}
@@ -664,80 +645,6 @@ class Splicer(BodyBuilder):
     def resolve(self) -> None:
         while self._pending:
             self._resolve(self._pending.popleft())
-
-    def compact(self) -> Body:
-        """The region with every reduction a call of its shared subroutine, the body its kernel keeps, and with
-        ``Program.values`` every value a cut can store too: the body a cut rewrites."""
-        self._sinks()
-        self.resolve()
-        # Body normalization restores sibling order when a consumer prepends above
-        # an already-emitted producer. Reconstruction itself only orders new demands.
-        body = Body.coerce(self.finish())
-        if logger.isEnabledFor(logging.DEBUG):
-            logger.debug("Compact fusion:\n%s", body)
-        return body
-
-    # -- Seed: every selected root Write, with its value queued -------------
-
-    def _sinks(self) -> None:
-        """Emit what the body is for: its stores. A new statement goes ahead of the ones emitted before it, so the
-        store of a buffer that seeds a recurrence is emitted last, in loops of its own: it is stored before the
-        statements that call the recurrence run."""
-        seeds = {name for loop in self.loops.values() for name in seed_buffers(loop.body)}
-        self._seed([root for root in self.roots if root[1] not in seeds], apart=False)
-        self._seed([root for root in self.roots if root[1] in seeds], apart=True)
-
-    def _seed(self, roots: list[tuple[str, str]], apart: bool) -> None:
-        calls: list[tuple[Call, Scope]] = []
-        for root_tag, output in roots:
-            root = self.loops.get(root_tag)
-            if root is None:
-                raise NotSupported(f"root names unknown loop {root_tag!r}")
-            found = next(((write, scope) for write, scope in root.writes if write.output == output), None)
-            if found is None:
-                raise NotSupported(f"root loop {root_tag!r} has no Write to {output!r}")
-            w, scope = found
-            if root.observes_running_accumulator(w, scope):
-                raise UnfusableStmt(
-                    f"root Write to {w.output!r} observes running accumulator {w.value!r}; ordered loop cannot be spliced",
-                    origin=root_tag,
-                )
-            sigma = Sigma()
-            if apart:
-                # Loops of its own, which no reader's loop shares: the seed is stored whole before any reader runs.
-                axes = {axis: Axis(self.fresh(axis.name), axis.extent) for axis in scope.enclosing}
-                sigma = Sigma({axis.name: Var(fresh.name) for axis, fresh in axes.items()})
-                scope = Scope(tuple(axes.values()))
-            if self.program.values and not apart and isinstance(root.defs[w.value], (Assign, Select)):
-                # The stored value is the subroutine its readers call (``Program.shared_values``): a value the body
-                # stores and reads is one value, and a seam. Two stores of it in one scope read one call.
-                key = (root_tag, w.value, scope, sigma)
-                v_bound = self._binding.get(key)
-                if v_bound is None:
-                    v_bound = self._binding[key] = self.fresh(w.value)
-                    definition = self.program.subroutine(root_tag, w.value)
-                    calls.append((Call(v_bound, definition, tuple(Var(name) for name in definition.params)), scope))
-            else:
-                v_bound = self._ensure_dep(w.value, root_tag, sigma, scope)
-            # A scatter's index and guard read values of the body too: they are demanded like the stored
-            # value, and the store keeps its guard.
-            guard = root.guards.get(id(w))
-            read = {name for expression in (*w.index, *(() if guard is None else (guard,))) for name in expression.free_vars()}
-            rename = {name: Var(self._ensure_dep(name, root_tag, sigma, scope)) for name in read if name in root.defs}
-            store = Write(
-                output=w.output,
-                index=tuple(sigma.apply(e).substitute(rename) for e in w.index),
-                values=(v_bound,),
-                value_dtype=w.value_dtype,
-                atomic=w.atomic,
-                swizzle=w.swizzle,
-            )
-            if guard is not None:
-                store = Cond(cond=sigma.apply(guard).substitute(rename), body=(store,))
-            self.insert(store, scope)
-        # A call stands ahead of every store: a value that reads a buffer the body stores reads it as it was.
-        for call, scope in calls:
-            self.insert(call, scope)
 
     # -- Dep binding: look up or queue --------------------------------------
 
@@ -793,13 +700,8 @@ class Splicer(BodyBuilder):
         stmt = self.loops[d.origin].defs[d.name]
 
         if isinstance(stmt, Load):
-            edge = self.splice_edges.get((d.origin, stmt.input))
-            if edge is not None:
-                target_tag, target_output_buf = edge
-                self._resolve_splice_load(stmt, d, target_tag, target_output_buf)
-            else:
-                self._resolve_plain(stmt, d)
-        elif (d.origin, d.name) != self.outline and (isinstance(stmt, Accum) or d.name in self.program.shared_values(d.origin)):
+            self._resolve_plain(stmt, d)
+        elif (d.origin, d.name) != self.outline and isinstance(stmt, Accum):
             target = self.program.subroutine(d.origin, d.name)
             args = tuple(d.sigma.apply(Var(name)) for name in target.params)
             self.insert(Call(d.bound_as, target, args), d.demand_scope)
@@ -817,21 +719,6 @@ class Splicer(BodyBuilder):
         rename = {v: self._ensure_dep(v, d.origin, d.sigma, d.demand_scope) for v in stmt.deps() if v in meta.defs}
         rename[stmt.name] = d.bound_as
         self.insert(stmt.rewrite(lambda n: rename.get(n, n), d.sigma), d.demand_scope)
-
-    def _resolve_splice_load(self, stmt: Load, d: _Demand, target_tag: str, target_output_buf: str) -> None:
-        """A Load that's a splice edge to another registered loop — emit a
-        copy alias and queue the target loop's ``Write.value`` under the
-        solved σ. The target's expression chain reconstructs piecemeal over
-        subsequent iterations. ``target_output_buf`` selects which ``Write``
-        of the target is the splice source when the target has multiple outputs."""
-        source_meta = self.loops[d.origin]
-        index_rename = {
-            name: Var(self._ensure_dep(name, d.origin, d.sigma, d.demand_scope)) for name in stmt.deps() if name in source_meta.defs
-        }
-        effective_index = tuple(d.sigma.apply(e).substitute(index_rename) for e in stmt.index)
-        target_write, sigma = self.program.stored(target_tag, target_output_buf, effective_index)
-        v_bound = self._ensure_dep(target_write.value, target_tag, _canonical(sigma, d.demand_scope), d.demand_scope)
-        self.insert(Assign(d.bound_as, Var(v_bound)), d.demand_scope)
 
     def _resolve_accum(self, stmt: Accum, d: _Demand) -> None:
         """Queue the value of the reduction a subroutine is outlined from, under a reduce loop of its own that walks
@@ -854,18 +741,6 @@ class Splicer(BodyBuilder):
 # ---------------------------------------------------------------------------
 # Pure helpers
 # ---------------------------------------------------------------------------
-
-
-def _canonical(sigma: Sigma, scope: Scope) -> Sigma:
-    """``sigma`` with each binding simplified under the ranges of ``scope``'s axes, so two readers
-    that spell one address differently — the block of the even nibble, ``2·a / 16``, and of the odd,
-    ``(2·a + 1) / 16`` — demand one binding, not two: the dedup table keys on the spelling."""
-    ctx = SimplifyCtx.empty()
-    for axis in scope.enclosing:
-        if axis.extent.is_static:
-            extent = axis.extent.as_static()
-            ctx = ctx.extend(axis.name, Interval(0, extent - 1), Literal(extent, "int"))
-    return Sigma({name: expression.simplify(ctx) for name, expression in sigma.mapping.items()})
 
 
 def _scope_for_axes(ref_scope: Scope, required: tuple[str, ...]) -> Scope:

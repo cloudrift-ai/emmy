@@ -21,6 +21,13 @@ use crate::{Error, Name, Result};
 /// reads its seed by a call where no earlier step defined the cell, which is one more call to expand.
 const ROUNDS: usize = 8;
 
+/// How many statements a body written out may hold for each statement of the kernel and of the subroutines it
+/// reaches. A subroutine read at several cells is written out once per cell, and a chain of such subroutines once per
+/// path through it: the count doubles a link. Such a chain is a recurrence the roll did not find, and no budget
+/// writes it out, so the first statement past the bound is an error. Whole layers take over a hundred copies of a
+/// statement, the tracer unrolling per-head work into copies that each derive the shared input again: hence 256.
+const WRITTEN_OUT_RATIO: usize = 256;
+
 /// `body` with every call of a subroutine expanded: the subroutine's body at the call's arguments. A call of a
 /// recurrence stays, since a value that reads itself has no body to expand into, and names the recurrence with the
 /// calls of its own body expanded. The calls are placed first, so equal calls are one call and a subroutine is
@@ -33,13 +40,32 @@ pub fn expand_calls(body: &Body) -> Result<Body> {
 /// calls of its own body expanded, in its canonical form.
 pub(crate) fn expand_but(body: &Body, stay: &HashSet<usize>) -> Result<Body> {
     let mut expansion = Expansion {
-        stay,
+        stay: stay.clone(),
         done: HashMap::new(),
+        written: 0,
+        bound: 0,
     };
     if !expansion.expands(body, &mut HashSet::new()) {
         return Ok(body.clone());
     }
+    expansion.bound = WRITTEN_OUT_RATIO * source_statements(body, &mut HashSet::new());
     expansion.body(&prepare_body(body)?)
+}
+
+/// How many statements `body` and the subroutines it reaches hold, each subroutine once.
+fn source_statements(body: &Body, seen: &mut HashSet<usize>) -> usize {
+    let mut count = 0;
+    for stmt in body.iter_stmts() {
+        count += 1;
+        if let Statement::Call(call) = &*stmt {
+            let mut reach = Some(&call.target.0);
+            while let Some(sub) = reach.filter(|sub| seen.insert(object(sub))) {
+                count += source_statements(&sub.body, seen);
+                reach = sub.seed.as_ref();
+            }
+        }
+    }
+    count
 }
 
 /// The key of a subroutine among the ones that stay: its object.
@@ -49,9 +75,13 @@ pub(crate) fn object(sub: &Arc<Subroutine>) -> usize {
 
 /// One expansion: the subroutines that stay calls, and the subroutines met, by object, each with the calls of its
 /// own body expanded.
-struct Expansion<'a> {
-    stay: &'a HashSet<usize>,
+struct Expansion {
+    /// The subroutines that stay calls, by object: the ones given and each of them as this expansion rebuilt it.
+    stay: HashSet<usize>,
     done: HashMap<usize, Arc<Subroutine>>,
+    /// The statements written out so far, and the most the expansion may write ([`WRITTEN_OUT_RATIO`]).
+    written: usize,
+    bound: usize,
 }
 
 /// One scope around a call: the names it binds and the ones defined in it ahead of the call, and whether a
@@ -65,7 +95,7 @@ struct Scope {
 /// The statements a scope keeps, and the ones that leave it, each with the depth of the scope it stands in.
 type Placed = (Vec<Arc<Statement>>, Vec<(usize, Arc<Statement>)>);
 
-impl Expansion<'_> {
+impl Expansion {
     /// Whether a call of `sub` stays a call: it is a recurrence, or one of the subroutines that stay.
     fn stays(&self, sub: &Arc<Subroutine>) -> bool {
         sub.is_recurrence() || self.stay.contains(&object(sub))
@@ -162,6 +192,15 @@ impl Expansion<'_> {
                 });
                 continue;
             }
+            self.written += target.body.statement_count();
+            if self.written > self.bound {
+                return Err(Error::Value(format!(
+                    "the body written out takes over {WRITTEN_OUT_RATIO} statements for each statement of the kernel \
+                     and its subroutines, at a call of {}: a chain of subroutines each read at several cells, a \
+                     recurrence the roll did not find",
+                    call.target.name
+                )));
+            }
             let (expanded, result) = expanded(call, &target, taken);
             for moved in expanded {
                 let to = bound_at(&moved, scopes, written);
@@ -216,6 +255,9 @@ impl Expansion<'_> {
             if !out.is_recurrence() {
                 break;
             }
+        }
+        if stays {
+            self.stay.insert(object(&out));
         }
         self.done.insert(key, out.clone());
         Ok(out)
@@ -458,6 +500,31 @@ for t in 0..3:
         ));
         assert_eq!(out.matches("for ").count(), 3, "{out}");
         assert_eq!(out.matches(" <- add(").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn a_chain_of_subroutines_each_read_at_two_cells_is_not_written_out() {
+        // Each link reads the one before at two cells, so written out the chain doubles a link: an error, where a
+        // chain read at one cell is as many statements as it has links.
+        let chain = |second: &str| {
+            let mut text = String::from("sub s0(i in 0..64) -> v:\n  v = load x[i]\n");
+            for link in 1..16 {
+                text += &format!(
+                    "sub s{link}(i in 0..64) -> v:\n  a = call s{before}[x](i)\n  b = {second}\n  v = a + b\n",
+                    before = link - 1,
+                    second = second.replace("{before}", &(link - 1).to_string())
+                );
+            }
+            body(&format!(
+                "{text}for i in 0..64:\n  v = call s15[x](i)\n  out[i] = v"
+            ))
+        };
+        let refused = expand_calls(&chain("call s{before}[x]((i + 1) % 64)")).unwrap_err();
+        assert!(
+            format!("{refused}").contains("a recurrence the roll did not find"),
+            "{refused}"
+        );
+        assert!(expand_calls(&chain("load x[i]")).is_ok());
     }
 
     #[test]

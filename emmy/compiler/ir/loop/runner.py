@@ -118,6 +118,8 @@ def render_loopop_cpp(
 def _with_states(body: Body) -> tuple[Body, dict[str, tuple[int, ...]]]:
     """``body``'s storing kernel (``stored_in_place``), with each state's seed stored at step ``-1`` ahead of the
     first statement that stores or reads the state, and each state's extents."""
+    # A recurrence is named by its content once the body is written out, and its state by the recurrence.
+    body = written_out(body)
     plain, seeds = stored_in_place(body)
     stmts: list[Statement] = list(plain)
     for name, seed in seeds.items():
