@@ -849,6 +849,16 @@ pub fn outline_values(
     Ok(Some((rewritten.pruned(roots)?, made)))
 }
 
+/// What tells the value `name` of `body` from another computation, where it is a subroutine over the expressions
+/// it reads ([`Site::content`]): two values of one are made one subroutine, called at each.
+pub(super) fn computation(
+    body: &Body,
+    name: Name,
+    around: &[Arc<Axis>],
+) -> Result<Option<(Number, Vec<Param>)>> {
+    Ok(site(body, name, around, true)?.and_then(|site| site.ordered().content()))
+}
+
 /// The value `name` of `body` as a subroutine over the coordinates it reads of the loops around it, and those
 /// coordinates: the value with everything it reads, down to the loads and to the calls of other subroutines. `None`
 /// where it is no subroutine ([`outline_values`]).

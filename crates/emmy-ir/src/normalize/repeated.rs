@@ -17,7 +17,7 @@ use std::sync::Arc;
 use super::affine_terms;
 use super::calls::object;
 use super::canonical_subroutine;
-use super::outline::{folded, outline_values, without_accum};
+use super::outline::{computation, folded, outline_values, without_accum};
 use super::{extend_simplify_ctx, inner_ctx};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
@@ -272,8 +272,8 @@ pub(super) fn under(body: &Body, around: &[Arc<Axis>]) -> Body {
 /// a loop repeats one of them. It is not where another group carries it: each value has one reader, and the readers
 /// are the values of one computation themselves, or a reader is repeated with the value it reads. The repeated work
 /// is then the readers', which are the values to name.
-fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Vec<Vec<Name>> {
-    let readers = Readers::of(body, around);
+fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Name>>> {
+    let reading = Readers::of(body, around);
     let outside: Vec<(Name, usize)> = roots.iter().map(|root| (*root, 1)).collect();
     // Every value that computes, with the coordinates around it.
     let mut values: Vec<(Name, Vec<Name>)> = Vec::new();
@@ -335,145 +335,150 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Vec<Vec<Name>> {
         }
     });
     // The groups, by the place of their first value.
-    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     let mut group_of: HashMap<Number, usize> = HashMap::new();
     for (index, (name, _)) in values.iter().enumerate() {
         match number_of
             .get(name)
             .map(|number| *group_of.entry(*number).or_insert(groups.len()))
         {
-            Some(group) if group < groups.len() => groups[group].push(index),
-            _ => groups.push(vec![index]),
+            Some(group) if group < groups.len() => groups[group].values.push(index),
+            _ => groups.push(Group {
+                values: vec![index],
+                ..Group::default()
+            }),
         }
     }
-    let mut found = Vec::new();
-    for group in groups {
-        let mut uses = 0;
-        let mut repeated = false;
-        // The one computation that reads every value of the group once, while there is one.
-        let mut carrier: Option<Option<Number>> = None;
-        let mut carrying: HashSet<usize> = HashSet::new();
-        for index in &group {
+    for group in &mut groups {
+        let mut readers = Some(Vec::new());
+        for index in &group.values {
             let (name, stack) = &values[*index];
             let mut read_from = Vec::new();
-            readers.of_value(*name, &outside, &mut read_from);
-            uses += read_from.len();
-            repeated |= !read_from.is_empty()
+            reading.of_value(*name, &outside, &mut read_from);
+            group.uses += read_from.len();
+            group.repeated |= !read_from.is_empty()
                 && names_the_repetition(
-                    &repeating(stack, &readers.read(*name), &readers.moved(*name)),
-                    readers.reader_moves(&read_from).as_ref(),
+                    &repeating(stack, &reading.read(*name), &reading.moved(*name)),
+                    reading.reader_moves(&read_from).as_ref(),
                 );
-            let reader = match read_from[..] {
-                [Some(ordinal)] if carrying.insert(ordinal) => readers.stmts[ordinal]
-                    .defines()
-                    .first()
-                    .and_then(|defined| number_of.get(defined))
-                    .copied(),
+            readers = match (readers, &read_from[..]) {
+                (Some(mut held), [Some(ordinal)]) if !held.contains(ordinal) => {
+                    held.push(*ordinal);
+                    Some(held)
+                }
                 _ => None,
             };
-            carrier = match carrier {
-                None => Some(reader),
-                Some(held) if held == reader => Some(held),
-                Some(_) => Some(None),
+        }
+        group.readers = readers;
+    }
+    let mut found: Vec<Vec<usize>> = Vec::new();
+    for group in &groups {
+        // Carried: each value has its one reader, and the readers are the values of one computation themselves.
+        // The repeated work is then the readers', which are the values to name. Readers are one computation where
+        // they number alike, or where the outline tells them one, which it makes one subroutine of: a sum read at a
+        // group and at the quotient of a column by the group's width number apart.
+        let carried = || -> Result<bool> {
+            let Some(readers) = &group.readers else {
+                return Ok(false);
             };
-        }
-        let carried = matches!(carrier, Some(Some(_)));
-        if repeated || (uses >= 2 && !carried) {
-            found.push(group.iter().map(|index| values[*index].0).collect());
-        }
-    }
-    found
-}
-
-/// The coordinates around the statement of `body` that defines `name`, the ones of `frame` first; `None` where
-/// `body` holds no such statement.
-fn standing(body: &Body, frame: &[Arc<Axis>], name: Name) -> Option<Vec<Name>> {
-    fn find(scope: &Body, name: Name, stack: &mut Vec<Name>) -> bool {
-        for stmt in scope.stmts() {
-            let nested = stmt.nested();
-            if nested.is_empty() {
-                if stmt.defines().contains(&name) {
-                    return true;
+            let defined: Option<Vec<Name>> = readers
+                .iter()
+                .map(|ordinal| reading.stmts[*ordinal].defines().first().copied())
+                .collect();
+            let Some(defined) = defined.filter(|defined| !defined.is_empty()) else {
+                return Ok(false);
+            };
+            let numbers: Vec<Option<&Number>> =
+                defined.iter().map(|name| number_of.get(name)).collect();
+            if numbers[0].is_some() && numbers.iter().all(|number| *number == numbers[0]) {
+                return Ok(true);
+            }
+            let first = computation(body, defined[0], around)?;
+            if first.is_none() {
+                return Ok(false);
+            }
+            for name in &defined[1..] {
+                if computation(body, *name, around)? != first {
+                    return Ok(false);
                 }
-                continue;
             }
-            let bound = stmt.binds_axes();
-            stack.extend(bound.iter().copied());
-            if nested.iter().any(|child| find(child, name, stack)) {
-                return true;
-            }
-            stack.truncate(stack.len() - bound.len());
+            Ok(true)
+        };
+        if group.repeated || (group.uses >= 2 && !carried()?) {
+            found.push(group.values.clone());
         }
-        false
     }
-    let mut stack: Vec<Name> = frame.iter().map(|axis| axis.name).collect();
-    find(body, name, &mut stack).then_some(stack)
+    Ok(ordered(found, &values, &reading))
 }
 
-/// The values behind the subroutines of `made` that name no repeated work after all: the subroutine is called by one
-/// statement of the kernel, which one statement reads and no loop repeats. Values are made subroutines before their
-/// readers are, so a value two readers read is one whether or not the two readers then prove one computation, read
-/// at two cells of one subroutine. `body` is the place with the subroutines made, under `around`, read from outside
-/// at `roots`.
-fn lone(
-    body: &Body,
-    around: &[Arc<Axis>],
-    roots: &[Name],
-    made: &[(Arc<Subroutine>, Vec<Name>)],
-) -> Vec<Name> {
-    // Every place a call can stand in: the body, and the body of each subroutine made. Two values made apart can be
-    // one subroutine, which is one place.
-    let mut targets: Vec<&Arc<Subroutine>> = Vec::new();
-    for (target, _) in made {
-        if !targets.iter().any(|held| Arc::ptr_eq(held, target)) {
-            targets.push(target);
+/// One group of values that number alike: where they stand among the values, how often they are read between
+/// them, whether a loop repeats one, and the statement that reads each where each has one reader of its own.
+#[derive(Default)]
+struct Group {
+    values: Vec<usize>,
+    uses: usize,
+    repeated: bool,
+    readers: Option<Vec<usize>>,
+}
+
+/// The groups `found`, each as the names of its values, in an order that puts a group after the groups its values
+/// are computed from, so the subroutine of each calls the ones its values read. Groups that read each other, which
+/// one computation at two depths can, keep the order of their first values.
+fn ordered(
+    found: Vec<Vec<usize>>,
+    values: &[(Name, Vec<Name>)],
+    reading: &Readers,
+) -> Vec<Vec<Name>> {
+    let group_of: HashMap<Name, usize> = found
+        .iter()
+        .enumerate()
+        .flat_map(|(at, group)| group.iter().map(move |index| (values[*index].0, at)))
+        .collect();
+    // The groups each value is computed from, through the values of no group.
+    let mut reaches: HashMap<Name, HashSet<usize>> = HashMap::new();
+    for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
+        let defined = stmt.defines();
+        let mut reached: HashSet<usize> = HashSet::new();
+        for name in stmt.deps().iter().filter(|name| !defined.contains(name)) {
+            reached.extend(reaches.get(name).into_iter().flatten().copied());
+            reached.extend(group_of.get(name).copied());
+        }
+        for name in defined {
+            reaches
+                .entry(name)
+                .or_default()
+                .extend(reached.iter().copied());
         }
     }
-    let places: Vec<(&Body, &[Arc<Axis>], Vec<Name>)> =
-        std::iter::once((body, around, roots.to_vec()))
-            .chain(
-                targets
-                    .iter()
-                    .map(|target| (&target.body, &target.axes[..], vec![target.result])),
-            )
-            .collect();
-    let mut found = Vec::new();
-    for (target, names) in made {
-        let calls: Vec<(usize, Name)> = places
-            .iter()
-            .enumerate()
-            .flat_map(|(place, (stmts, _, _))| {
-                stmts
-                    .iter_stmts()
-                    .into_iter()
-                    .filter_map(move |stmt| match &*stmt {
-                        Statement::Call(call) if Arc::ptr_eq(&call.target.0, target) => {
-                            Some((place, call.name))
-                        }
-                        _ => None,
-                    })
-            })
-            .collect();
-        let [(place, name)] = calls[..] else {
-            continue;
-        };
-        let (stmts, frame, outside) = &places[place];
-        let Some(stack) = standing(stmts, frame, name) else {
-            continue;
-        };
-        let readers = Readers::of(stmts, frame);
-        let outside: Vec<(Name, usize)> = outside.iter().map(|root| (*root, 1)).collect();
-        let mut read_from = Vec::new();
-        readers.of_value(name, &outside, &mut read_from);
-        let repeated = names_the_repetition(
-            &repeating(&stack, &readers.read(name), &readers.moved(name)),
-            readers.reader_moves(&read_from).as_ref(),
-        );
-        if read_from.len() < 2 && !repeated {
-            found.extend(names.iter().copied());
-        }
+    let needs: Vec<HashSet<usize>> = found
+        .iter()
+        .enumerate()
+        .map(|(at, group)| {
+            group
+                .iter()
+                .flat_map(|index| {
+                    reaches
+                        .get(&values[*index].0)
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                })
+                .filter(|other| *other != at)
+                .collect()
+        })
+        .collect();
+    let mut placed: Vec<usize> = Vec::with_capacity(found.len());
+    while placed.len() < found.len() {
+        let waiting = (0..found.len()).filter(|at| !placed.contains(at));
+        let ready = waiting
+            .clone()
+            .find(|at| needs[*at].iter().all(|other| placed.contains(other)));
+        placed.extend(ready.or_else(|| waiting.clone().next()));
     }
-    found
+    placed
+        .into_iter()
+        .map(|at| found[at].iter().map(|index| values[*index].0).collect())
+        .collect()
 }
 
 /// The places of one kernel with the values that are repeated work made subroutines: the subroutines rebuilt, by
@@ -500,28 +505,13 @@ impl Places {
                 }))
             }))
         })?;
-        let groups = heads(&out, around, roots);
-        // A subroutine one call alone ends up reading names no repeated work: its values are written where they are
-        // read, and the others are made again without it.
-        let mut written: HashSet<Name> = HashSet::new();
-        loop {
-            let mut kept = out.clone();
-            let mut made = Vec::new();
-            let staying = groups
-                .iter()
-                .filter(|group| !group.iter().any(|name| written.contains(name)));
-            for group in staying {
-                if let Some((with, targets)) = outline_values(&kept, group, around, roots)? {
-                    kept = with;
-                    made.extend(targets);
-                }
+        let mut out = out;
+        for group in heads(&out, around, roots)? {
+            if let Some((kept, _)) = outline_values(&out, &group, around, roots)? {
+                out = kept;
             }
-            let lone = lone(&kept, around, roots, &made);
-            if lone.is_empty() {
-                return Ok(kept);
-            }
-            written.extend(lone);
         }
+        Ok(out)
     }
 
     fn subroutine(&mut self, sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
