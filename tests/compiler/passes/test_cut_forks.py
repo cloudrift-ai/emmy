@@ -370,33 +370,35 @@ def _norm_residual_graph(m: int = 16) -> Graph:
 
 
 def test_a_composed_cut_orders_a_chain_of_workspaces_whichever_order_its_seams_are_named_in() -> None:
-    """The norm's scale reads its statistic's workspace, and the statistic the product's: each piece follows the
-    piece that writes what it reads, in whatever order the composed decision names the three seams."""
+    """The norm's statistic reads the product's workspace: its piece follows the piece that writes what it reads,
+    in whichever order the composed decision names the two seams."""
     _, root = _lifted(_norm_residual_graph())
     seams = cuttable_seams(root.op)
-    assert len(seams) == 3
+    assert len(seams) == 2
     for order in permutations(seams):
         fragment = realize(root, order)
         fragment.validate()
         position = {node_id: at for at, node_id in enumerate(fragment.topological_order())}
         producers = _producers(fragment)
-        assert len(producers) == 3
+        assert len(producers) == 2
         chain = sorted(producers, key=lambda node: position[node.id])
-        assert [len(set(node.inputs) & {other.id for other in producers}) for node in chain] == [0, 1, 1]
+        assert [len(set(node.inputs) & {other.id for other in producers}) for node in chain] == [0, 1]
 
 
 @pytest.mark.parametrize(
     ("operands", "seams"),
     [
         ("x[:, None] * y[None, :]", 0),
-        ("torch.sigmoid(x)[:, None] * y[None, :]", 1),
-        ("torch.sigmoid(x)[:, None] * torch.tanh(y)[None, :]", 2),
+        ("torch.sigmoid(x)[:, None] * y[None, :]", 0),
+        ("x[:, None] * torch.tanh(y)[None, :]", 1),
+        ("torch.sigmoid(x)[:, None] * torch.tanh(y)[None, :]", 1),
     ],
-    ids=["loads", "one-computed", "both-computed"],
+    ids=["loads", "row-computed", "column-computed", "both-computed"],
 )
 def test_a_value_that_only_loads_is_no_seam(operands: str, seams: int) -> None:
-    """Each operand of an outer product is read at more coordinates than it is computed over. One that only loads
-    copies global memory, and storing it removes no work: only a computed operand is a seam."""
+    """The column operand of an outer product is computed again at every row: it is repeated work, and a seam where
+    it computes. One that only loads copies global memory, and storing it removes no work. The row operand is
+    computed once ahead of its row's columns, which is no repeated work."""
     _, root = _lifted(_traced(f"(lambda x, y: {operands})(torch.randn(8, dtype=torch.float16), torch.randn(16, dtype=torch.float16))"))
     assert len(cuttable_seams(root.op)) == seams
 
@@ -800,11 +802,14 @@ def _pieces_minted(target, arm: dict) -> set[str]:
 @requires_cuda
 def test_softmax_statistic_cut_is_offered_and_pinned_cut_lowers() -> None:
     _, root = _lifted(_softmax_graph())
-    maximum, denominator = cuttable_seams(root.op)
-    assert _reduces(maximum) and _reduces(denominator) and denominator.target.body.iter_of_type(Call)
+    # The row's maximum, which every exponent of the row reads; the exponent, which the sum and the quotient both
+    # read; and the sum, a reduction read once.
+    maximum, exponent, denominator = cuttable_seams(root.op)
+    assert _reduces(maximum) and not _reduces(exponent) and _reduces(denominator)
+    assert [call.target for call in denominator.target.body.iter_of_type(Call)] == [exponent.target]
     offered = _offered(_softmax_graph())
-    assert {"PLACE": "fuse"} in offered and {maximum.spelling: "cut"} in offered and {denominator.spelling: "cut"} in offered
-    lowered = _lower_cut(_softmax_graph(), "PLACE", Context.probe())  # the root-most seam: the maximum
+    assert {"PLACE": "fuse"} in offered and all({seam.spelling: "cut"} in offered for seam in (maximum, exponent, denominator))
+    lowered = _lower_cut(_softmax_graph(), "PLACE", Context.probe())  # the root-most seam: the exponent
     cuda = _kernels(lowered)
     assert len(cuda) == 2
     values = np.linspace(-3, 3, 128, dtype=np.float16).reshape(4, 32)

@@ -177,11 +177,17 @@ def _regions(body: Body) -> tuple[tuple[str, ...], ...]:
     """The kernel's outputs, grouped by what their stores compute in common past the reductions, in store order: a
     statement both read, or a pointwise value both call. Two outputs of one group cannot be stored by two kernels
     without computing that twice. A reduction two stores call does not join them: each piece is a kernel around its
-    own reductions, and a cut of that one is a seam of its own."""
+    own reductions, and a cut of that one is a seam of its own. Nor does a copy or a conversion of a value both
+    read, which computes nothing."""
     groups: list[tuple[list[str], set]] = []
     for output in dict.fromkeys(write.output for write in body.iter_of_type(Write)):
         only = _only(body, (output,))
-        computed: set = {name for stmt in only.iter() if isinstance(stmt, (Assign, Accum, Select)) for name in stmt.defines()}
+        computed: set = {
+            name
+            for stmt in only.iter()
+            if isinstance(stmt, (Accum, Select)) or (isinstance(stmt, Assign) and not isinstance(stmt.value, Var))
+            for name in stmt.defines()
+        }
         frontier = [only]
         while frontier:  # the pointwise values the store calls, through one another; a reduction or a scalar ends the walk
             found = {
