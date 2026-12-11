@@ -857,7 +857,7 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
 /// `None` where no value is made a subroutine: the first stands under a condition, it is an accumulator another
 /// statement reads while it runs or a later loop goes on folding, it reads such an accumulator as far as its loop
 /// has run, it reads a recurrence a step back, which only the recurrence's own body does, or `kept` keeps none.
-pub fn outline_values(
+pub(super) fn outline_values(
     body: &Body,
     names: &[Name],
     around: &[Arc<Axis>],

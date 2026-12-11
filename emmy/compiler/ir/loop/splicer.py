@@ -102,7 +102,7 @@ def splice_loops(
         # chain of loops each read at several cells, which only a recurrence holds.
         written_out(body)
     except ValueError as doom:
-        raise UnfusableStmt(str(doom), origin=roots[0][0]) from doom
+        raise UnfusableStmt(str(doom)) from doom
     try:
         return LoopOp(body=body)
     except ValueError as exc:

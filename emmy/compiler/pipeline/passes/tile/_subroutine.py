@@ -23,7 +23,7 @@ from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
-from emmy.compiler.ir.loop.assembly import cut_subroutines, definitions, recurrences
+from emmy.compiler.ir.loop.assembly import cut_subroutines, definitions, recurrences, storing
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Accum,
@@ -61,9 +61,6 @@ PIECE = "cut.piece"
 #: One suffix per rewrite (``_split`` mints ``__split``), so a fragment's names say which decision
 #: minted them.
 _PLACED = "__placed"
-
-#: The most coordinates an argument of a value read at other coordinates is evaluated at, to hold it in range.
-_POINTS = 1 << 16
 
 #: Joins the two seams of a JOINED key, ``PLACE@<subroutine>+<output region>``.
 JOIN = "+"
@@ -166,11 +163,6 @@ def seam_token(parent: TileOp, spelling: str) -> str:
     return digest(parent.identity_key(structural=False) or "", spelling)[:10]
 
 
-def _only(body: Body, outputs: tuple[str, ...]) -> Body:
-    """``body`` storing ``outputs`` alone, with what only its other stores read gone."""
-    return body.map(lambda stmt: () if isinstance(stmt, Write) and stmt.output not in outputs else stmt).pruned(())
-
-
 def reduction(target: Subroutine) -> Accum | None:
     """The reduction ``target``'s value is, or ``None``: what it folds, or what it folds rounded as its reader takes it
     (``_folded``)."""
@@ -187,7 +179,7 @@ def _regions(body: Body) -> tuple[tuple[str, ...], ...]:
     own reductions, and a cut of that one is a seam of its own."""
     groups: list[tuple[list[str], set]] = []
     for output in dict.fromkeys(write.output for write in body.iter_of_type(Write)):
-        only = _only(body, (output,))
+        only = storing(body, (output,))
         computed: set = {name for stmt in only.iter() if isinstance(stmt, (Assign, Accum, Select)) for name in stmt.defines()}
         frontier = [only]
         while frontier:  # the pointwise values the store calls, through one another; a reduction or a scalar ends the walk
@@ -523,10 +515,10 @@ def join_pairs(tile: TileOp, seams) -> tuple[tuple[Seam, Seam], ...]:
     for producer in (seam for seam in seams if seam.target is not None):
         inside = set(definitions(producer.target.body))
         for region in region_seams(tile, (producer.target,)):
-            within = set(definitions(_only(body, region.outputs)))
+            within = set(definitions(storing(body, region.outputs)))
             if producer.target in within or not within & inside & offered:
                 continue
-            others = _only(body, tuple(name for name in outputs if name not in region.outputs))
+            others = storing(body, tuple(name for name in outputs if name not in region.outputs))
             if not _only_copied(others, producer.target):
                 pairs.append((producer, region))
     return tuple(pairs)
@@ -676,7 +668,7 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     for outputs in (*(seam.outputs for seam in owning), kept):
         if not outputs:
             continue  # a composed decision may hand every output away: no piece keeps the rest
-        piece = LoopOp(body=_only(rest, outputs) if owning else rest)
+        piece = LoopOp(body=storing(rest, outputs) if owning else rest)
         ordered = tuple(name for name in root.buffer_names() if name in outputs)
         ports = tuple(replace(by_name[name], name=name if index == 0 else renamed[name]) for index, name in enumerate(ordered))
         # A buffer an output is stored over is an edge the body never loads; it stays an input.

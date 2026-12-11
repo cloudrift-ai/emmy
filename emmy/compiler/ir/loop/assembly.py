@@ -59,14 +59,9 @@ class NotSupported(Exception):
 class UnfusableStmt(NotSupported):
     """A region cannot be one kernel, and no smaller region is the answer. Two reasons reach it: the region written
     out multiplies its statements past the bound instead of sharing them (a chain of loops each read at several
-    cells: a recurrence the roller did not roll), and a Write of ``origin`` that observes a running accumulator (a
-    scan), whose order no merged body preserves. Raised, never folded into ``None``: fusion decides its regions
-    before it joins them, so a region it cannot build is a compiler bug to fix, and the roller declines a step it
-    cannot join."""
-
-    def __init__(self, message: str, origin: str) -> None:
-        super().__init__(message)
-        self.origin = origin
+    cells: a recurrence the roller did not roll), and a Write that observes a running accumulator (a scan), whose
+    order no merged body preserves. Raised, never folded into ``None``: fusion decides its regions before it joins
+    them, so a region it cannot build is a compiler bug to fix, and the roller declines a step it cannot join."""
 
 
 # Unified binding key: ``(origin, name, emit_scope, sigma.restrict(enclosing))``.
@@ -483,7 +478,7 @@ def joined(
         key = (tag, output)
         if key not in values:
             (write,) = (write for write, _ in program.loops[tag].writes if write.output == output)
-            found = value_subroutine(_storing(member(tag), (output,)), write.values[0])
+            found = value_subroutine(storing(member(tag), (output,)), write.values[0])
             if found is None:
                 raise NotSupported(f"the value loop {tag!r} stores to {output!r} is no subroutine")
             values[key] = found
@@ -504,10 +499,10 @@ def joined(
                     raise NotSupported(f"root loop {tag!r} has no Write to {output!r}")
                 if analysis.observes_running_accumulator(*found):
                     raise UnfusableStmt(
-                        f"root Write to {output!r} observes running accumulator {found[0].value!r}; ordered loop cannot be spliced",
-                        origin=tag,
+                        f"root Write to {output!r} of loop {tag!r} observes running accumulator {found[0].value!r}; "
+                        "ordered loop cannot be spliced"
                     )
-            nests.extend(_storing(member(tag), kept))
+            nests.extend(storing(member(tag), kept))
         if ahead:
             # A buffer a recurrence loads is stored whole, in loops of its own, before any reader runs.
             apart = len(nests)
@@ -535,7 +530,7 @@ def _walk(stmt: Statement) -> tuple:
     return (stmt.axis, stmt.range, stmt.step) if isinstance(stmt, Loop) else ()
 
 
-def _storing(body: Body, outputs: Collection[str]) -> Body:
+def storing(body: Body, outputs: Collection[str]) -> Body:
     """``body`` storing ``outputs`` alone, with what only its other stores read gone."""
     return body.map(lambda stmt: () if isinstance(stmt, Write) and stmt.output not in outputs else stmt).pruned(())
 
@@ -567,10 +562,7 @@ class Program:
             )
         write, scope = found
         if target.observes_running_accumulator(write, scope):
-            raise UnfusableStmt(
-                f"splice edge into {tag!r} observes running accumulator {write.value!r}; ordered loop cannot be spliced",
-                origin=tag,
-            )
+            raise UnfusableStmt(f"splice edge into {tag!r} observes running accumulator {write.value!r}; ordered loop cannot be spliced")
         sigma = _solve_sigma(write.index, index, target.body.axis_names)
         if sigma is None:
             raise NotSupported(f"σ-solve failed pairing target write index {write.index} against reader index {index}")
@@ -582,10 +574,6 @@ class Program:
         for axis in overwritten:
             sigma = sigma.extend(axis.name, BinaryExpression("-", axis.extent.expression, Literal(1, "int")))
         return write, sigma
-
-    @cached_property
-    def source_stmts(self) -> int:
-        return sum(1 for meta in self.loops.values() for _ in meta.body.iter())
 
     @cached_method
     def subroutine(self, origin: str, name: str) -> Subroutine:
@@ -620,21 +608,6 @@ class Splicer(BodyBuilder):
         self._pending: deque[_Demand] = deque()
         self._binding: dict[_BindKey, str] = {}
         self._free_vars_by_expression_id: dict[int, tuple[Expression, frozenset[str]]] = {}
-
-    # Construction bound: how many DISTINCT bindings the merged body may take per source
-    # statement. The dedup table shares each (stmt, emit scope, σ) binding, and a legitimate
-    # splice emits about one binding per input statement — a value read at a few offsets a
-    # few. A recurrence left unrolled breaks that sharing: each stage is re-demanded under
-    # COMPOSITIONS of σs, so bindings multiply per stage instead of deduplicating (DeepSeek-V4's
-    # 20-iteration Sinkhorn chain drove 4.5M distinct bindings from 2,287 input statements and
-    # never finished). Such a merge cannot be constructed at any budget; the first binding past
-    # the bound raises, and the answer is the roller (``loop/fusion/_recurrence``), never
-    # a smaller region — a termination bound, not a fusion-quality gate: placement still owns
-    # every cut on a merge that CAN be built.
-    # Whole layers legitimately take over a hundred bindings per source statement: the tracer
-    # unrolls per-head work into copies that each re-derive the shared input. Hence 256, rather
-    # than a bound that would reject those layers; a chain left unrolled doubles per stage.
-    _BINDING_RATIO = 256
 
     def insert(self, stmt: Statement, enclosure: Scope) -> None:
         # A definition's parameters are bound by its call, not by loops in its body.
@@ -671,12 +644,6 @@ class Splicer(BodyBuilder):
         existing = self._binding.get(key)
         if existing is not None:
             return existing
-        if len(self._binding) >= self._BINDING_RATIO * self.program.source_stmts:
-            raise UnfusableStmt(
-                f"the merged body takes over {self._BINDING_RATIO} bindings per source statement, at {name!r} of loop "
-                f"{origin!r} — the region's σ-bindings multiply instead of deduplicating: a recurrence the roller did not roll",
-                origin=origin,
-            )
         bound = self.fresh(name)
         self._binding[key] = bound
         self._pending.append(_Demand(name=name, origin=origin, sigma=sigma, demand_scope=emit_scope, bound_as=bound))

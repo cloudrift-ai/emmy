@@ -149,22 +149,6 @@ Tile kernel is lifted from the written-out body, of which the kept body is the o
 recorded on and the kernel it is read for offer the same seams under the same names, whatever their buffers are
 called and whatever program they were fused in.
 
-Against the cut's earlier search, one kind of seam is new, one is gone, and three are spelled another way:
-- **New: a pointwise value with two readers** (a softmax's exponent, which the sum and the quotient both read). It is
-  repeated work, so it is a subroutine, and stored it is computed once.
-- **Gone: a pointwise value computed once ahead of a sweep that reads it** (the row operand of an outer product, the
-  scale after a row statistic). Placement holds it outside the sweep, so the kernel computes it once and a store
-  saves no work. The statistic itself is a reduction, and stays a seam.
-- **One seam where the search had two: a reduction and its rounding.** The search offered the reduction, its
-  workspace stored at the type every reader rounded it to, and beside it the rounded value. They are one value over
-  the same cells, and the seam is the rounded reduction.
-- **The same cells under more parameters.** A row read as its quotient and its remainder by one divisor is two
-  parameters where the search stored one row.
-- **Fewer cells: a value read through a clamp is stored over its own cells.** The search stored a projection read at
-  `p < 4 ? p : 0` over its readers' cells, the clamp inside. It is a subroutine over its own columns, called at the
-  clamp. A restamp matches a stored workspace by its dtype and size, so it does not carry a decision stored on the
-  wider workspace.
-
 Every subroutine is a seam (`cuttable_seams`) but six kinds: one with no parameter that folds nothing is a scalar the
 kernel computes in passing (a one-row kernel's statistic has no parameter either, and is a seam stored in one cell); one
 that only loads copies global memory; a recurrence and its seed are the kernel's state; one that calls a recurrence
@@ -172,9 +156,8 @@ runs inside the step, after the step before it; a pointwise value the kernel onl
 which a cut would store and copy; and one the kernel only copies to its outputs is the kernel itself: every store
 writes it at the coordinates it is computed at, and converts it at most by storing it. That last cut is no decision,
 and a stored decision whose piece is its parent would price itself without end, which the tune DB refuses to store.
-Where the kernel
-does more with the value (f32 sums that one statement rounds and another reads) the piece is another kernel and the
-seam stays offered.
+Where the kernel does more with the value (f32 sums that one statement rounds and another reads) the piece is another
+kernel and the seam stays offered.
 
 A seam is spelled by its subroutine's name, `PLACE@s_<12 hex>`: the digest of the subroutine's content, its buffers
 placeholders and its size hints and the types its loads say left out, as a kernel's identity leaves them out. The
@@ -689,12 +672,12 @@ another adds to the depth, so the loops of one depth are convex together and no 
 other's outputs. Loops that only sit side by side — a router's two fills, two state write-backs, projections of one
 stored activation — are then one kernel, and `030_cut` offers each output region back. Regions of different extents
 share no outer loop, so the kernel lifted whole is one thread block that sweeps each output in turn; evidence decides
-between that and the cut. One rewrite splices one region: non-reconvergent consumers become output ports of one
-multi-output `LoopOp`, and all terminal Writes seed one splicer worklist, whose shared binding table emits an equal
-upstream demand once across every port. The partition is a function of the graph alone, so the kernel set is the same
-whatever order the producers are visited in — what a walk that grew a region from each producer and shrank it on a
-refusal could not promise. A region the splicer cannot build is an error (`ir/ARCHITECTURE.md`, the construction bound),
-never a smaller region. That maximal result is final: no later placement rule cuts it apart.
+between that and the cut. One rewrite joins one region: non-reconvergent consumers become output ports of one
+multi-output `LoopOp`, and a value several ports read is one subroutine each of them calls. The partition is a
+function of the graph alone, so the kernel set is the same whatever order the producers are visited in — what a walk
+that grew a region from each producer and shrank it on a refusal could not promise. A region the join cannot build is
+an error (`ir/ARCHITECTURE.md`, the bound on writing a region out), never a smaller region. That maximal result is
+final: no later placement rule cuts it apart.
 
 **A fused kernel's loads say their types** (`020_type_loads`). What a kernel still loads after fusion is storage
 another kernel or the program wrote, at its tensor's type, and the rule writes that type on the load, in the kernel's
@@ -910,11 +893,11 @@ the storing kernel stores ahead of the inner loop, once per outer step and with 
 that stays apart from one that moves even where one expression node spells both, and lays the sides of a commutative
 operation alike in every step before it pairs them.
 
-What the roll leaves unrolled, fusion splices whole, up to the splicer's construction bound.
+What the roll leaves unrolled, fusion joins whole, up to the bound on writing a region out.
 
 **A region across a stored edge.** A rolled kernel stores its states, and its neighbours read and feed those stores.
-The region holds them all, and the splice reads each stored edge as what it computes (`closed_over`): a reader of a
-state's stored steps is a call of the recurrence at that step, or at its last where the store kept the last alone; a
+The region holds them all, and the join reads each stored edge as what it computes: a reader of a state's stored
+steps is a call of the recurrence at that step, or at its last where the store kept the last alone; a
 buffer a recurrence's step or seed reads from a member is the member's value, inline in the step; a recurrence that
 feeds another is called from the other's step. The merged kernel holds every recurrence of the region and no store of
 a state. Storing is the cut's work at the lift (above): which recurrences become kernels of their own steps follows

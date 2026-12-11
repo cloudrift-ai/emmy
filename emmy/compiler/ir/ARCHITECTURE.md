@@ -826,7 +826,7 @@ subroutine. A load, a constant and a copy compute nothing and are never a subrou
 its seed is a place of its own, its parameters the coordinates around it. The groups are made subroutines in the
 order of what they read, so a subroutine calls the ones its value reads.
 
-**How a value is made a subroutine** (`outline_value`, the one way). The subroutine is the value with everything it
+**How a value is made a subroutine** (`outline_value`). The subroutine is the value with everything it
 reads, down to the loads and to the calls of other subroutines. A value is a subroutine only where it is a value of
 its coordinates: not under a condition, not an accumulator another statement reads while it runs or a later loop goes
 on folding, not a value that reads such an accumulator as far as its loop has run, and not one that reads a
@@ -1234,15 +1234,14 @@ normalization and softmax therefore retain f32 internal state rather than narrow
 `splice_graph` then preserves the explicit conversion through its ordinary statement path and reconstructs no dtype
 boundary from source provenance or graph topology.
 
-Construction is bounded as a ratio: the dedup table shares each `(stmt, emit scope, σ)` binding, and a legitimate
-splice emits a few bindings per source statement at most (a value read at several offsets takes one each). A
-recurrence left unrolled — each stage re-demanded under compositions of σs, DeepSeek-V4's 20-iteration Sinkhorn chain
-being the live case — multiplies bindings per stage instead of deduplicating, and such a merge cannot be constructed
-at any budget. The first binding past `_BINDING_RATIO` times the region's statement count raises `UnfusableStmt`,
-which names the loop. Fusion never catches it: its regions are decided before any is spliced, so a region that
-multiplies is a recurrence for the merge rule to roll (`loop/fusion/_recurrence`), not a region to shrink —
-shrinking made the kernel set depend on the order the producers were visited in. This is a termination bound, not a
-fusion-quality gate: placement still owns every cut on a merge that CAN be built.
+Writing a region out is bounded as a ratio (`expand_calls`, in the crate): a body written out may hold 256 statements
+for each statement of the kernel and of the subroutines it reaches. A subroutine read at several cells is written out
+once per cell, and a chain of such subroutines doubles a link, a recurrence left unrolled, DeepSeek-V4's 20-iteration
+Sinkhorn chain being the live case. Such a region is written out at no budget, and the first statement past the bound
+raises, which the join reports as `UnfusableStmt`. Fusion never catches it: its regions are decided before any is
+joined, so a region that multiplies is a recurrence for the merge rule to roll (`loop/fusion/_recurrence`), not a region
+to shrink: shrinking made the kernel set depend on the order the producers were visited in. This is a termination
+bound, not a fusion-quality gate: placement still owns every cut on a merge that CAN be built.
 
 Each splice memoizes `Expression.free_vars()` by expression identity while placing dependencies. Sigma expressions
 remain live for the splice, and identity avoids both repeated coordinate-tree walks and the recursive structural hashing

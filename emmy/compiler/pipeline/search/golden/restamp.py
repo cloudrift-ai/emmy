@@ -22,8 +22,11 @@ identity and whose keys name the same sites keeps its measurement, and one whose
 scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
 — a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
 fresh lowering are two kernels: their exact identities, both computed now, differ. A change to how identity is
-computed therefore re-keys nothing. A kernel that kept its identity keeps its stored body too: one identity can be
-minted by several parents, each spelling the body's buffers its own way. When the decisions that name one stored
+computed therefore re-keys nothing. A kernel that kept its identity keeps its stored body where that body is the fresh
+one up to its buffers' names: one identity can be minted by several parents, each spelling the body's buffers its own
+way. An identity is of a body written out, so a stored body can hold the fresh kernel's identity and keep other
+subroutines; such a kernel takes the fresh body and is reported re-written, its rows as they are. When the decisions
+that name one stored
 piece (two programs' kernel sets sharing a kernel, say) now mint different kernels, the decisions that still mint
 the stored kernel keep it and its rows, whatever order the file lists them in, and every other decision is
 re-pointed to the kernel it mints; so a restamp of one program and of the whole file agree on whether that
@@ -249,6 +252,8 @@ class _NotTaken(Exception):
 class Report:
     kernels: int = 0
     rekeyed: list[str] = field(default_factory=list)
+    #: The kernels that kept their identity and took the body a fresh lowering writes in place of the stored one.
+    rewritten: list[str] = field(default_factory=list)
     dropped_kernels: list[str] = field(default_factory=list)
     #: The kernels the fresh lowering of a program writes that the file did not hold, now its targets.
     added: list[str] = field(default_factory=list)
@@ -273,6 +278,7 @@ class Report:
         return any(
             (
                 self.rekeyed,
+                self.rewritten,
                 self.dropped_kernels,
                 self.added,
                 self.dropped_routes,
@@ -294,6 +300,7 @@ class Report:
             f"{len(self.added)} added, {len(self.dropped_routes)} decisions dropped, {len(self.demoted)} measured rows demoted"
         ]
         out.extend(f"re-keyed {name}" for name in self.rekeyed)
+        out.extend(f"re-wrote the body of {name}" for name in self.rewritten)
         out.extend(f"re-pointed {name}" for name in self.repointed)
         out.extend(f"dropped kernel {reason}" for reason in self.dropped_kernels)
         out.extend(f"added kernel {reason}" for reason in self.added)
@@ -551,7 +558,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         """Why the stored kernel ``ref`` is no longer what a compile builds: gone, or re-keyed; ``None`` when it is."""
         if ref not in stored_as:
             return f"{_label(document.kernel(ref))} is gone"
-        return f"{_label(document.kernel(ref))} was re-keyed" if fresh.get(ref) not in (None, document.kernel(ref)) else None
+        moved = fresh.get(ref) is not None and fresh[ref].exact_identity != _identity(document.kernel(ref))
+        return f"{_label(document.kernel(ref))} was re-keyed" if moved else None
 
     def keys_of(ref: int) -> frozenset[str] | None:
         """The schedule keys the surviving kernel ``ref`` offers: the row keys of the tile this restamp built it as, in
@@ -1066,11 +1074,24 @@ def _label(kernel: Kernel) -> str:
 
 
 def _rekeyed(stored: Kernel, fresh: Kernel, report: Report) -> Kernel:
-    """``stored`` as the fresh lowering defines it. A kernel that kept its identity keeps its entry; one the fresh
-    lowering makes another kernel takes the fresh body, known by the stored ``ref``, and is reported."""
-    old = _identity(stored)
-    if fresh.exact_identity == old:
+    """``stored`` as the fresh lowering defines it: its entry takes the fresh body, known by the stored ``ref``. One
+    the fresh lowering makes another kernel is reported re-keyed. An identity is of what a kernel computes, its body
+    written out, so two bodies can hold one: a kernel that kept its identity and is stored as another body takes the
+    fresh one too, and is reported re-written."""
+    kept = fresh.exact_identity == _identity(stored)
+    if kept and _form(fresh) == _form(stored):
         return stored
     out = replace(stored, loop_ir=fresh.loop_ir, formed=fresh.formed).keyed(fresh.exact_identity)
-    report.rekeyed.append(f"{_label(stored)} -> {out.name}")
+    if kept:
+        report.rewritten.append(out.name)
+    else:
+        report.rekeyed.append(f"{_label(stored)} -> {out.name}")
     return out
+
+
+def _form(kernel: Kernel) -> tuple[str, ...]:
+    """The form of the body ``kernel`` stores, with the subroutines it keeps: what two bodies of one kernel that name
+    their buffers apart share (one identity is minted by several parents, each spelling the buffers its own way), and
+    two that keep other subroutines do not."""
+    nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
+    return tuple(LoopOp.from_wire(node["attrs"], "loop").body.identity(structural=False).key for node in nodes)

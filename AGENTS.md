@@ -94,12 +94,13 @@ subroutine. `normalize_body` is both. A reader that needs every operation (the T
 a recurrence's step) takes `written_out`, the first layer alone. That is no switch on the normal form: no caller
 passes a flag, no step is turned off and no step is written twice. The reader takes the form one layer earlier.
 Beside the two the package exports `expand_calls`, the one way a subroutine call is expanded, and `outline_value`,
-the one way a value is made a subroutine. Making a subroutine is two layers as well: the making, and its canonical
-parameters and name. Fusion's join takes the first alone (`value_subroutine`), since what it joins is written out at
-once. Normalization runs the same on every body, so it answers to no knob, pin or evidence, and nothing under `ir/`
-imports the pipeline that holds them. A Kernel IR body takes its optimizing steps alone (`optimize_body`: the exact
-simplifications and every value computed once): no identity reads a kernel body, so it keeps the order and the names
-its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
+the way the normal form and the cut make a value a subroutine. Making a subroutine is two layers as well: the making,
+and its canonical parameters and name. Fusion's join takes the first alone (`value_subroutine`), since what it joins
+is written out at once. Forming a recurrence still outlines its step's value in Python (the worklist of
+`loop/assembly`). Normalization runs the same on every body, so it answers to no knob, pin or evidence, and nothing
+under `ir/` imports the pipeline that holds them. A Kernel IR body takes its optimizing steps alone (`optimize_body`:
+the exact simplifications and every value computed once): no identity reads a kernel body, so it keeps the order and
+the names its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
 
 - **A transform that something decides is a pipeline pass.** A knob the search sets, a pin, a pass stage: the
   transform lives in the pass file that owns the decision under `pipeline/passes/`, even when it is a pure body → body
