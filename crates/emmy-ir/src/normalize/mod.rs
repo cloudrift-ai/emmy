@@ -212,7 +212,7 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     // turn spells by: the form is final when one whole round leaves the body alone.
     for _ in 0..8 {
         let prepared = prepare_body(&stmts)?;
-        let split = one_operation_per_definition(&fold_trivial_selects(&prepared), &HashSet::new());
+        let split = one_region_per_sum(&fold_trivial_selects(&prepared));
         if split != prepared {
             stmts = split;
             continue;
@@ -969,8 +969,7 @@ v3 = exp(v2)",
             let mut settled = false;
             for _ in 0..8 {
                 prepared = prepare_body(&prepared).unwrap();
-                let split =
-                    one_operation_per_definition(&fold_trivial_selects(&prepared), &HashSet::new());
+                let split = one_region_per_sum(&fold_trivial_selects(&prepared));
                 if split == prepared {
                     settled = true;
                     break;

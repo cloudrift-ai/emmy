@@ -925,7 +925,13 @@ writes the chain out, and the answer is the roll, never a smaller region.
   division, since whether it becomes a product by a rounded reciprocal is the division knob's choice. A chain of named
   temps and one tree are one body up to the single-reader guard — a sum two statements read stays a definition — so
   the readers of the normal form (the tile lift, the kernel passes, the code generators) read one operation per
-  statement; the host renderer spells a nested value as temps of its own.
+  statement; the host renderer spells a nested value as temps of its own. In a Loop IR body the reader may stand in
+  a scope under the definition's: a sum is one region wherever its terms stand. Which scope holds a term follows from
+  the loops around the value, so a sum joined in one scope alone was spelled one way where a loop held two of its
+  terms outside and another way where all stood together, and the rule for what is a subroutine, which reads values
+  as they are spelled, made the one computation two subroutines. The price is one addition a cell where a part of a
+  sum stood outside a loop. A kernel's scopes are its schedule, so in a Kernel IR body (`optimize_body`) a sum joins
+  its reader in its own scope alone.
 - `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
   it, no range where it is the whole axis, and the extent the least bound the analysis proves of the end.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:

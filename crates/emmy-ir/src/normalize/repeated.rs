@@ -978,4 +978,40 @@ mod tests {
         );
         assert!(!seen.contains("sub "), "{seen}");
     }
+
+    #[test]
+    fn a_value_under_other_loops_is_the_same_subroutine() {
+        // One value, the sum of two loads and a reduction, at two places. At the first its reduction shares a loop
+        // with one that moves with the columns, so it stands under the column loop while the sum of the loads stands
+        // outside it. At the second the three stand in one scope. A sum is one region wherever its terms stand, so
+        // the two are spelled alike and are one subroutine.
+        let seen = formed(
+            "for i in 0..4:
+  a = load A[i]
+  b = load B[i]
+  t = a + b
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[i, k]
+      s <- add(s, x) over k
+      y = load Y[j, k]
+      r <- add(r, y) over k
+    v = t + s
+    w = exp(v)
+    u = w * r
+    out[i, j] = u
+for m in 0..4:
+  d = load A[m]
+  e = load B[m]
+  for n in 0..16:
+    z = load X[m, n]
+    q <- add(q, z) over n
+  f = d + e + q
+  g = exp(f)
+  low[m] = g",
+        );
+        // The value, and the reduction that moves with the columns, which the rows repeat.
+        assert_eq!(seen.matches("sub ").count(), 2, "{seen}");
+        assert_eq!(seen.matches("[X, A, B](").count(), 2, "{seen}");
+    }
 }
