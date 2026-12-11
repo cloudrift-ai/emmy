@@ -39,7 +39,7 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
 
 /// Whether `stmt` computes a value: it folds, selects, applies an operation, or rounds a value to a narrower type.
 /// `types` are the types the values of the body say.
-fn computes(stmt: &Statement, types: &HashMap<Name, DType>) -> bool {
+fn computes(stmt: &Statement, types: &Types) -> bool {
     match stmt {
         Statement::Accum(_) | Statement::Select(_) => true,
         Statement::Assign(assign) => match assign.value.as_var() {
@@ -52,12 +52,17 @@ fn computes(stmt: &Statement, types: &HashMap<Name, DType>) -> bool {
 
 /// Whether `assign`, which defines its value as another, rounds it: it says a type that holds less than the type the
 /// other is computed at, which is `f32` where the other says none. Such a conversion is part of the value it gives:
-/// a product rounded to `bf16` is the rounded product to every reader. A conversion that loses nothing is a copy.
-fn narrows(assign: &Assign, types: &HashMap<Name, DType>) -> bool {
+/// a square rounded to `bf16` is the rounded square to every reader. A conversion that loses nothing is a copy, and
+/// so is the rounding of a reduction's result: a reduction is its `f32` carrier, and the type it is rounded to is
+/// its store's, which the cut gives its workspace where every reader rounds it alike.
+fn narrows(assign: &Assign, types: &Types) -> bool {
     let (Some(to), Some(from)) = (assign.dtype, assign.value.as_var()) else {
         return false;
     };
-    let from = types.get(from).copied().unwrap_or(DType::F32);
+    if types.folded.contains(from) {
+        return false;
+    }
+    let from = types.said.get(from).copied().unwrap_or(DType::F32);
     match (held(to), held(from)) {
         (Some(to), Some(from)) => to.0 != from.0 || to.1 < from.1,
         _ => to != from,
@@ -81,12 +86,26 @@ fn held(dtype: DType) -> Option<(bool, u8)> {
     })
 }
 
-/// The type each value of `body` says, at any depth.
-fn said(body: &Body) -> HashMap<Name, DType> {
-    let mut types = HashMap::new();
+/// The type each value of a body says, and the values that are a reduction's result.
+struct Types {
+    said: HashMap<Name, DType>,
+    folded: HashSet<Name>,
+}
+
+/// The types of `body`'s values, at any depth.
+fn said(body: &Body) -> Types {
+    let mut types = Types {
+        said: HashMap::new(),
+        folded: HashSet::new(),
+    };
     for stmt in body.iter_stmts() {
         if let Some(dtype) = stmt.dtype() {
-            types.extend(stmt.defines().into_iter().map(|name| (name, *dtype)));
+            types
+                .said
+                .extend(stmt.defines().into_iter().map(|name| (name, *dtype)));
+        }
+        if let Statement::Accum(accum) = &*stmt {
+            types.folded.insert(accum.name);
         }
     }
     types
