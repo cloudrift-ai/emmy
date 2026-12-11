@@ -119,7 +119,11 @@ domain and choices are described in [`ir/schedule/ARCHITECTURE.md`](../schedule/
 
 ## Total lift
 
-`pipeline/passes/tile/_fromloop.py` implements the only loop conversion:
+`pipeline/passes/tile/_fromloop.py` implements the only loop conversion. A Loop kernel keeps its subroutines, a
+reduction each, and the lift reads it with them written out and the normal form taken again (`written_out`,
+`ir/ARCHITECTURE.md`): a fold is formed from a reduce loop, and which reductions share a loop is settled by that normal
+form. Two projections against one operand are one loop with two accumulators there, and so one fold with two states.
+The term holds no call. On that body the conversion is:
 
 1. recursively lift nested reductions in place;
 2. remove the current loop's `Accum` statements from its step body;
@@ -513,7 +517,7 @@ consumes the typed schedule, so neither layer defines schedule membership.
 
 The single `tile/cut/030_cut` pass reaches a fixpoint over kernel-set alternatives before scheduling: placement,
 transposed-constant layout, then cross-CTA reduction splitting. `PLACE` names a subroutine of the kernel's outlined
-body — the body the cut computes from the stored kernel, which holds no call, with every seam a call — or one of its
+body — the body the cut computes from the kernel written out, with every seam a call — or one of its
 output regions. The fused sibling keeps the kernel whole; a cut sibling rewrites the outlined body before the lift:
 one piece computes the subroutine and writes it to a workspace over its parameters, and every call of it becomes an
 ordinary `Load`. Producer and consumer are fresh unmapped `TileOp`s, each lifted from its own body. Unpinned cuts

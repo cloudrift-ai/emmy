@@ -1,10 +1,10 @@
 """Body assembly for fusion: demand reconstruction over statement analyses and splice edges.
 
-It keeps each source reduction as a call to a shared subroutine while it builds a region, and the region leaves with
-its calls expanded (``expand_calls``, a step of the statement crate). The same reconstruction over one kernel's body,
-with every value a cut can store a call too (``Program.values``), is the body a cut rewrites. It consumes analyses and
-edges, never graph nodes or LoopOps: the splicer chooses graph regions and wraps the resulting Body in a validated
-LoopOp.
+It builds a region with each source reduction a call of a shared subroutine, and that is the body the kernel keeps.
+A reader that needs every operation reads it with each subroutine as its storage says (``written_out``,
+``stored_in_place``). The same reconstruction over one kernel's body written out, with every value a cut can store a
+call too (``Program.values``), is the body a cut rewrites. It consumes analyses and edges, never graph nodes or
+LoopOps: the splicer chooses graph regions and wraps the resulting Body in a validated LoopOp.
 """
 
 from __future__ import annotations
@@ -155,6 +155,20 @@ def in_steps(body: Body) -> set[Subroutine]:
         return len(runs) == 1 and all(call.args in runs or earlier(call.args[0]) for call in calls[target])
 
     return {target for target in calls if one(target)} - fed(recurrences(body))
+
+
+def written_out(body: Body) -> Body:
+    """``body`` with every subroutine computed where it is read: each call written out (``expand_calls``, the
+    statement crate's step) and the normal form taken again. The normal form is what makes the written-out bodies
+    one kernel: it keeps one of every equal value, and sibling reductions that walk one range become one loop, so
+    two projections against one operand are one reduction with two accumulators. A recurrence's call stays, since
+    its steps are a loop and its storage is its storing kernel's (``stored_in_place``). The normal form reads a
+    recurrence's seed by a call where no earlier step defined the cell, and that call is written out like any other.
+    A body that calls nothing but recurrences comes back as it is."""
+    if all(target.seed is not None for target in definitions(body)):
+        return body
+    body = normalize_body(expand_calls(body))
+    return normalize_body(expand_calls(body)) if any(target.seed is None for target in definitions(body)) else body
 
 
 def seed_buffers(body: Body) -> set[str]:
@@ -324,13 +338,15 @@ def _steps_first(stmt: Statement, states: Collection[str]) -> Statement:
 
 
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
-    """``body`` with every recurrence it reaches read from a state of its own, named as the recurrence: the
-    recurrence's body runs where ``body`` calls it at plain coordinates and stores the state there, and every other
-    call, and every read of the recurrence in its own body, reads the state, one step back from the step it is at.
-    A recurrence ``body`` does not run step by step (``in_steps``) — one inside the step of another, one a seed
-    reads, one read at a step of the reader's choice — runs its steps ahead of the rest, over its cells. The state's
-    seed (``Subroutine.seed``) is what a read finds before the first step: the second value, by state, each reading
-    the states of the recurrences it calls."""
+    """``body`` as a reader that needs every operation reads it, each subroutine as its storage says. A subroutine
+    that is no recurrence is computed where it is read (``written_out``). Every recurrence ``body`` reaches is read
+    from a state of its own, named as the recurrence: the recurrence's body runs where ``body`` calls it at plain
+    coordinates and stores the state there, and every other call, and every read of the recurrence in its own body,
+    reads the state, one step back from the step it is at. A recurrence ``body`` does not run step by step
+    (``in_steps``) — one inside the step of another, one a seed reads, one read at a step of the reader's choice —
+    runs its steps ahead of the rest, over its cells. The state's seed (``Subroutine.seed``) is what a read finds
+    before the first step: the second value, by state, each reading the states of the recurrences it calls."""
+    body = written_out(body)
     cuts = {target: target.name for target in recurrences(body)}
     if not cuts:
         return body, {}
@@ -521,7 +537,7 @@ class Program:
 
 
 class Splicer(BodyBuilder):
-    """Build a maximal region, keeping reduction cones as shared calls until the region is whole.
+    """Build a maximal region, each reduction cone a call of a shared subroutine.
 
     Worklist dep-resolution is reverse-topological — producers demanded after consumers — so
     the builder's prepend-at-leaf behavior yields defined-before-use ordering. Reusing an already
@@ -570,8 +586,8 @@ class Splicer(BodyBuilder):
             self._resolve(self._pending.popleft())
 
     def compact(self) -> Body:
-        """The region with every reduction a call of its shared subroutine, and with ``Program.values`` every value
-        a cut can store too: the body a cut rewrites."""
+        """The region with every reduction a call of its shared subroutine, the body its kernel keeps, and with
+        ``Program.values`` every value a cut can store too: the body a cut rewrites."""
         self._sinks()
         self.resolve()
         # Body normalization restores sibling order when a consumer prepends above
@@ -580,10 +596,6 @@ class Splicer(BodyBuilder):
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("Compact fusion:\n%s", body)
         return body
-
-    def run(self) -> Body:
-        # Calls are storage sharing while the region is built: the body that leaves holds every operation.
-        return expand_calls(self.compact())
 
     # -- Seed: every selected root Write, with its value queued -------------
 

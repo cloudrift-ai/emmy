@@ -35,6 +35,7 @@ from emmy.compiler.ir.loop.assembly import (
     definitions,
     recurrence,
     stored_in_place,
+    written_out,
 )
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
@@ -247,7 +248,7 @@ def _stores(target: Subroutine, axes: tuple, args: tuple) -> Body:
     stmts: tuple[Statement, ...] = (Call(target.result, target, args), Write("_", tuple(Var(axis.name) for axis in axes), (target.result,)))
     for axis in reversed(axes):
         stmts = (Loop(axis, stmts),)
-    return LoopOp(body=Body(stmts)).body
+    return written_out(LoopOp(body=Body(stmts)).body)
 
 
 @lru_cache(maxsize=1 << 18)
@@ -987,8 +988,9 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     }
 
     fragment = input_fragment(root, tile.inputs.__getitem__)
-    # Each piece is formed once: forming a kernel normalizes its body, the cost of a cut of a large kernel.
-    pending = {workspace: LoopOp(body=piece) for workspace, piece in pieces.items()}
+    # The outline's calls are the cut's own: each piece is a kernel with them written out. Each piece is formed once:
+    # forming a kernel normalizes its body, the cost of a cut of a large kernel.
+    pending = {workspace: LoopOp(body=written_out(piece)) for workspace, piece in pieces.items()}
     while pending:  # a piece that reads another's workspace follows the node that writes it
         ready = {workspace: piece for workspace, piece in pending.items() if not set(_reads(piece, pending)) - {workspace}}
         assert ready, "cut pieces read each other's workspaces in a cycle"
@@ -1006,7 +1008,7 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     for outputs in (*(seam.outputs for seam in owning), kept):
         if not outputs:
             continue  # a composed decision may hand every output away: no piece keeps the rest
-        piece = LoopOp(body=_only(rest, outputs) if owning else rest)
+        piece = LoopOp(body=written_out(_only(rest, outputs) if owning else rest))
         ordered = tuple(name for name in root.buffer_names() if name in outputs)
         ports = tuple(replace(by_name[name], name=name if index == 0 else renamed[name]) for index, name in enumerate(ordered))
         # A buffer an output is stored over is an edge the body never loads; it stays an input.

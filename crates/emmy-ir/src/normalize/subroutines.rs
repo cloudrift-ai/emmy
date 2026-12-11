@@ -40,22 +40,21 @@ fn table() -> &'static Table {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// The canonical subroutines formed in one walk, each by the object it was given as: the walk holds that object.
+type Formed = HashMap<usize, Arc<Subroutine>>;
+
 /// `body` with every call, at any depth, naming the canonical form of its subroutine.
 pub(crate) fn canonical_calls(body: &Body) -> Result<Body> {
-    let mut seen: HashMap<usize, Arc<Subroutine>> = HashMap::new();
+    canonical_calls_in(body, &mut Formed::new())
+}
+
+/// [`canonical_calls`] in a walk that has formed `formed` already.
+fn canonical_calls_in(body: &Body, formed: &mut Formed) -> Result<Body> {
     body.try_map_stmts(&mut |stmt| {
         let Statement::Call(call) = &**stmt else {
             return Ok(Some(stmt.clone()));
         };
-        let key = Arc::as_ptr(&call.target.0) as usize;
-        let target = match seen.get(&key) {
-            Some(target) => target.clone(),
-            None => {
-                let target = canonical_subroutine(&call.target.0)?;
-                seen.insert(key, target.clone());
-                target
-            }
-        };
+        let target = canonical_in(&call.target.0, formed)?;
         Ok(Some(if Arc::ptr_eq(&target, &call.target.0) {
             stmt.clone()
         } else {
@@ -69,16 +68,31 @@ pub(crate) fn canonical_calls(body: &Body) -> Result<Body> {
 
 /// The canonical form of `sub`: itself when it is one.
 pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-    if sub.canonical.is_some() {
-        return Ok(sub.clone());
+    canonical_in(sub, &mut Formed::new())
+}
+
+/// [`canonical_subroutine`] in a walk that has formed `formed` already. A subroutine is reached once by every call
+/// of it and every recurrence it seeds, at any depth, and it is formed once.
+fn canonical_in(given: &Arc<Subroutine>, formed: &mut Formed) -> Result<Arc<Subroutine>> {
+    if given.canonical.is_some() {
+        return Ok(given.clone());
     }
-    // The subroutines it calls are formed first, so each is formed once however deep it lies.
+    let key = Arc::as_ptr(given) as usize;
+    if let Some(known) = formed.get(&key) {
+        return Ok(known.clone());
+    }
+    // The subroutines it calls and its seed are formed first.
+    let seed = given
+        .seed
+        .as_ref()
+        .map(|seed| canonical_in(seed, formed))
+        .transpose()?;
     let sub = &Subroutine::new(
-        sub.name,
-        sub.axes.clone(),
-        canonical_calls(&sub.body)?,
-        sub.result,
-        sub.seed.clone(),
+        given.name,
+        given.axes.clone(),
+        canonical_calls_in(&given.body, formed)?,
+        given.result,
+        seed,
     )?;
     // Formed over stand-ins, one per buffer in the order the identity of its storing kernel ranks them, and bound
     // back: one kernel offers the same seams whatever its buffers are called, and a recurrence, which stays in a
@@ -105,8 +119,11 @@ pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         .map(|(name, stand_in)| (*stand_in, *name))
         .collect();
     let spelled = sub.with_buffers(sub.buffers.iter().map(|name| stand_ins[name]).collect());
-    let formed = formed(&spelled)?;
-    Ok(formed.with_buffers(formed.buffers.iter().map(|name| back[name]).collect()))
+    let canonical = self::formed(&spelled)?;
+    let canonical =
+        canonical.with_buffers(canonical.buffers.iter().map(|name| back[name]).collect());
+    formed.insert(key, canonical.clone());
+    Ok(canonical)
 }
 
 /// The kernel that stores `sub`: its body under loops over its parameters, with one store of its result at them, in

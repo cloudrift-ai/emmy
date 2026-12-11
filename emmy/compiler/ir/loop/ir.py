@@ -43,7 +43,7 @@ from emmy.compiler.ir.body_op import BodyOp
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope  # noqa: F401 — public Loop IR aliases
-from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.loop.assembly import written_out as _written_out
 from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  # noqa: F401 — public Loop IR aliases
     Accum,
     Assign,
@@ -58,7 +58,6 @@ from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  #
     SelectBranch,
     Statement,
     Write,
-    expand_calls,
     normalize_body,
     pretty_body,
 )
@@ -90,19 +89,21 @@ class LoopOp(BodyOp):
     wire_tag = "loop"
 
     def __post_init__(self) -> None:
-        body = Body.coerce(self.body)
-        # A kernel holds every operation: a body with calls (a cut's piece, a kernel stored with them) forms the
-        # kernel with each call expanded.
-        object.__setattr__(self, "body", expand_calls(body))
         super().__post_init__()
         _validate(self)
 
     @staticmethod
     def _formed(body: Body) -> Body:
-        """The normal form, every call expanded that can be: a recurrence's normal form reads its seed by a call
-        where no earlier step defined the cell (``normalize::seeds``), and that call expands like any other."""
-        body = normalize_body(body)
-        return normalize_body(expand_calls(body)) if any(target.seed is None for target in definitions(body)) else body
+        """The normal form of the body as it was built, its subroutines kept: a reader that needs every operation
+        reads the kernel with them written out (``written_out``)."""
+        return normalize_body(body)
+
+    def written_out(self) -> LoopOp:
+        """This kernel with every subroutine but a recurrence computed where it is read (``assembly.written_out``):
+        the kernel a reader that needs its every operation takes. The lift forms its folds from it, a splice takes
+        a member so and shares across the region again, and the reference runs it."""
+        body = _written_out(self.body)
+        return self if body is self.body else replace(self, body=body)
 
     def rename_buffers(self, rename: dict[str, str]) -> LoopOp:
         """Return this canonical LoopOp with only external buffer names changed.
@@ -199,7 +200,8 @@ class LoopOp(BodyOp):
         if len(inputs) != len(bufs):
             raise ValueError(f"LoopOp.forward: expected {len(bufs)} inputs (matching input_bufs={list(bufs)}), got {len(inputs)}")
         input_arrays = {name: np.asarray(x, dtype=np.float32) for name, x in zip(bufs, inputs, strict=True)}
-        loop = _specialize_symbolic_axes(self, input_arrays)
+        # The reference runs every operation where it is read: its loops and loads are the kernel's own statements.
+        loop = _specialize_symbolic_axes(self.written_out(), input_arrays)
         aliased = {name: np.asarray(x, dtype=np.float32) for name, x in (aliased or {}).items()}
         out_shapes = {**loop._infer_write_shapes(skip=aliased), **{name: x.shape for name, x in aliased.items()}}
         return execute_loop_op_cpp(loop, input_arrays, out_shapes, initial=aliased)
@@ -393,7 +395,7 @@ def _validate(loop: LoopOp) -> None:
                 defined.add(stmt.name)
                 exported_accs.add(stmt.name)
             elif isinstance(stmt, Call):
-                # A recurrence's value, the one call a stored kernel holds.
+                # The value of a subroutine at the call's coordinates.
                 defined.add(stmt.name)
             elif isinstance(stmt, Let):
                 # A pure expression binding. Scoped like an Assign: a def, not an accumulator.

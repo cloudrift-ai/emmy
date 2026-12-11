@@ -468,26 +468,25 @@ the steps OUTSIDE the cells and the state kept across them. A recurrence spells 
 parameter is the step and the rest the cell, and whose body reads itself one step back with `Recur` (`v = recur(p0 - 1,
 k, p2)`), at any cell; its `seed` is a subroutine over the cells, the value before the first step (`sub S(...) -> v seed
 T[b]:`, the buffers the seed reads). A `Recur` names no target, so a subroutine never holds itself. The body around it
-reads the recurrence at a step with a `Call` like any subroutine. A stored kernel keeps each recurrence and its calls,
-and every other call expanded (`recurrence` in `loop/assembly` writes that form from a body that stores the state at its
-step and reads it one step back). Several states are one recurrence each, and a recurrence may be called from inside the
-step of another: its state starts from its seed at every call. A fused kernel holds every recurrence of its region:
-one a reader calls at any step, one called from another's step or seed, a seed a producer computes (`recurrences`
-lists them in dependency order). The Tile lift cuts out each one the kernel does not run step by step (`in_steps`: its
-calls stand at one step of its own or read a step back from it, and no other recurrence reads it) into the kernel of
-its steps (`pipeline/passes/ARCHITECTURE.md`).
+reads the recurrence at a step with a `Call` like any subroutine. A recurrence's own body holds every operation
+(`recurrence` in `loop/assembly` writes it from a body that stores the state at its step and reads it one step back).
+Several states are one recurrence each, and a recurrence may be called from inside the step of another: its state starts
+from its seed at every call. A fused kernel holds every recurrence of its region: one a reader calls at any step, one
+called from another's step or seed, a seed a producer computes (`recurrences` lists them in dependency order). The Tile
+lift cuts out each one the kernel does not run step by step (`in_steps`: its calls stand at one step of its own or read
+a step back from it, and no other recurrence reads it) into the kernel of its steps (`pipeline/passes/ARCHITECTURE.md`).
 
-Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`): the one
-writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores the recurrence's value at its step
-and cell into a buffer the subroutine names, and a `Recur` becomes a load of that buffer one step back. The step is
-the buffer's first coordinate, its shape the loops over the cells. The store of a step is the last statement of its
-scope: every other read of the state there is of a step before, and stands ahead of it. A recurrence the kernel does
-not run step by step runs its steps in a nest of its own, ahead of the rest, and every call of it reads the state
-there, a call at the step's own coordinates too: one nest stores each state. The seed comes back beside it, and the host
-runner, the lift and both storages read it from there. The Tile lift takes the loop of the step as the kernel's
-serial axis: the term is one step, the store into the state one of the kernel's stores, and a load of the state a
-slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes the steps as launches in order over a state buffer,
-or, where the row's `STAGE` keeps the state in shared memory or registers, inside a CTA as a loop.
+Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`, which reads every
+other subroutine written out): the one writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores
+the recurrence's value at its step and cell into a buffer the subroutine names, and a `Recur` becomes a load of that
+buffer one step back. The step is the buffer's first coordinate, its shape the loops over the cells. The store of a step
+is the last statement of its scope: every other read of the state there is of a step before, and stands ahead of it. A
+recurrence the kernel does not run step by step runs its steps in a nest of its own, ahead of the rest, and every call
+of it reads the state there, a call at the step's own coordinates too: one nest stores each state. The seed comes back
+beside it, and the host runner, the lift and both storages read it from there. The Tile lift takes the loop of the step
+as the kernel's serial axis: the term is one step, the store into the state one of the kernel's stores, and a load of
+the state a slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes the steps as launches in order over a state
+buffer, or, where the row's `STAGE` keeps the state in shared memory or registers, inside a CTA as a loop.
 
 **A loop may walk a range.** A `Loop` states where its axis walks when that is not all of it: a start and an exclusive
 end (`axis::Range`), each over the coordinates around the loop and the symbolic dims, affine or a `min` / `max` of
@@ -793,25 +792,29 @@ normalization step calls, and `ir/` to no pipeline import.
 validation. A `KernelOp` takes `optimize_body`, the optimizing steps of the normal form without its canonical order
 and names: no identity reads a kernel body, and its listing keeps the order and the names its passes wrote.
 
-While it builds a region, fusion holds a compact body containing scalar `Call` statements. Each references one read-only
-`Subroutine` with explicit coordinate parameters and captured input buffers. A symbolic dim an index names is no
-coordinate, so the definition reads it free, as it reads a buffer. Fusion runs `prepare_body` on the compact body:
-ordering, placement and coordinate simplification operate on the calls, and on each shared definition once. Identical
-calls to the same definition share by argument structure without searching their bodies. Fusion then expands the calls
-with `expand_calls`, the one way a call is expanded, a step of the statement crate the package exports beside
-`normalize_body`: the subroutine's body in place of the call, at the call's arguments, under names of its own. Each
-statement of the body stands at the outermost loop around the call that binds every coordinate it reads, and no
-further out than a condition. The step shares nothing itself. Placement keeps one of every equal value, so what a call
-computes from fewer coordinates than it is called at is one value for two calls that differ in the others, and the
-merge of sibling reduce loops makes independent reductions that walk one range one loop. A statement keeps the place
-it has among the others: a call that stands after a store reads the buffer as the store left it, so a builder writes
-a read ahead of the store it must not see. A call of a recurrence stays (its steps are a loop), and the calls its body
-holds are expanded; a body that holds no call to expand comes back untouched, not placed or simplified. The expanded
-body is the only form that leaves fusion, and a `LoopOp` formed from a body with calls expands them at construction: a
-stored kernel holds every operation and no call but a recurrence's. A body with calls has a normal form of its own, each
-subroutine it calls canonical and named by its content (`s_<12 hex>`); it is the form a cut computes from a stored
-kernel and rewrites, and the form a kernel with a recurrence stores. Placement then shares common producers across
-definitions, and operation clustering starts from that CSE form. Subroutine boundaries never limit fusion.
+**A kernel keeps its subroutines.** Fusion builds a region as a body of scalar `Call` statements. Each references one
+read-only `Subroutine` with explicit coordinate parameters and captured input buffers, one per source reduction. A
+symbolic dim an index names is no coordinate, so the definition reads it free, as it reads a buffer. That body is the
+kernel: forming a `LoopOp` writes no call out, its normal form is the normal form of a body with calls (each subroutine
+it calls canonical and named by its content, `s_<12 hex>`; identical calls of one definition share by argument
+structure), its identity reads the calls, and its stored text spells them. A region of one loop is not spliced, so
+such a kernel holds its reduction in its own statements. Subroutine boundaries never limit fusion.
+
+**A reader that needs every operation reads the kernel written out** (`written_out` in `loop/assembly`): each call
+expanded by `expand_calls`, the one way a call is expanded, a step of the statement crate the package exports beside
+`normalize_body`, and the normal form taken again. The step puts the subroutine's body in place of the call, at the
+call's arguments, under names of its own. Each statement of the body stands at the outermost loop around the call that
+binds every coordinate it reads, and no further out than a condition. The step shares nothing itself. The normal form
+does: placement keeps one of every equal value, so what a call computes from fewer coordinates than it is called at is
+one value for two calls that differ in the others, and the merge of sibling reduce loops makes independent reductions
+that walk one range one loop. Two projections against one operand are then one reduction with two accumulators, which
+is the loop the Tile lift forms one fold from. So the lift reads a kernel written out, and so do the pass that cuts a
+recurrence out of a step, the cut's outline, the roll's proof of a step, the host runner and the structural features. A
+statement keeps the place it has among the others: a call that stands after a store reads the buffer as the store left
+it, so a builder writes a read ahead of the store it must not see. A call of a recurrence stays (its steps are a loop),
+and the calls its body holds are expanded; a body that holds no call to expand comes back untouched, not placed or
+simplified. A Tile kernel is lifted from the written-out body, so its term holds no call, and its identity, the key of
+measured evidence, is the lowering of that term.
 
 - `topological_sort` — stable Kahn reorder so SSA defs precede their uses
   within each body (fixes splicer-produced use-before-def).
@@ -1122,17 +1125,15 @@ selects all its Writes. Every `NotSupported` carries a reason string, logged at 
 
 The splicer forms one subroutine per demanded source reduction, with nested reductions represented by calls to their
 own shared definitions. Equal calls reuse the same demand; different coordinates retain distinct calls.
-`compile -vv` prints this intermediate form as `sub name(buffers, coordinates):` and one-line calls.
-The final Loop IR listing is expanded and fully CSE'd, as are all persisted kernels.
+The Loop IR listing and a persisted kernel print that form: `sub name(buffers, coordinates):` ahead of the statements,
+and one-line calls.
 
 Body analysis, mutable construction and demand reconstruction are fusion's body assembly (`loop/assembly.py`). It
 consumes bodies and splice edges, and uses the statement module through its exported interface. The splicer chooses
-graph regions and wraps the reconstructed body in a validated `LoopOp`. The body leaves with its calls expanded by
-`expand_calls`, the statement crate's step: the assembly builds a region with calls and expands none itself. Every
-legal fusion region is still built whole; subroutine boundaries do not affect final CSE. Run over one kernel's body
-with `Program.values`, the same reconstruction leaves the calls in place and makes a call of every value a cut can
-store besides the reductions, one call for a value however many stores read it, ahead of every store: the kernel's
-outlined body, which the cut reads.
+graph regions and wraps the reconstructed body in a validated `LoopOp`, calls and all: the assembly builds a region
+with calls and expands none. Every legal fusion region is still built whole. Run over one kernel's body written out,
+with `Program.values`, the same reconstruction makes a call of every value a cut can store besides the reductions, one
+call for a value however many stores read it, ahead of every store: the kernel's outlined body, which the cut reads.
 
 Before dependency reconstruction, `splice_graph` finds output equivalence clusters: single-owner copy chains ending
 at a terminal graph output, with the same dtype and element count and an exact symbolic proof that the source and

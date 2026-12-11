@@ -149,13 +149,14 @@ def test_an_ops_knobs_hold_decisions_only() -> None:
 
 
 def test_a_kernels_stamps_are_computed_from_its_own_body() -> None:
-    """A loop kernel's ``S_*`` row is the features of its body, with its dtypes read off its own io — computed
-    where it is read, the same on every read."""
+    """A loop kernel's ``S_*`` row is the features of its body with its subroutines written out, with its dtypes read
+    off its own io — computed where it is read, the same on every read."""
     out, _ = _resolve(LOOP_PASSES, _matmul())
     loops = [node.op.with_io(out, node) for node in out.nodes.values() if isinstance(node.op, LoopOp)]
     assert loops
     for op in loops:
-        assert stamps(op) == structure_features(op.body, {**op.outputs, **op.inputs}) and stamps(op)["S_dtype_f16"] == 2.0
+        written = op.written_out().body
+        assert stamps(op) == structure_features(written, {**op.outputs, **op.inputs}) and stamps(op)["S_dtype_f16"] == 2.0
         assert kernel_tile(op) is None and kernel_identity(op) is None, "a kernel is named by its tile, and none stands behind it yet"
 
 

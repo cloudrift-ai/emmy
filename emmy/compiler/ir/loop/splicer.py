@@ -29,9 +29,9 @@ Resolution dispatches on the statement type:
   chain reconstructs piecemeal.
 - **Accum** — form one shared subroutine per source reduction and emit a call under the
   demanded coordinates. Building that definition queues the contribution under σ extended
-  with the reduce binding, in a reduce loop of its own. Nested reductions remain calls during
-  construction, and the region leaves with every call expanded by the statement crate's
-  ``expand_calls``, where the normal form makes independent reductions over one range one loop.
+  with the reduce binding, in a reduce loop of its own. Nested reductions are calls too, and
+  the kernel keeps them: a reader that needs every operation reads it with them written out
+  (``written_out``), where the normal form makes independent reductions over one range one loop.
 - **Plain Assign / Select / Load** (non-splice source) — ``rewrite``
   the original stmt through ``(rename_ssa, sigma)`` and insert at the
   demand scope.
@@ -122,8 +122,10 @@ def splice_loops(
     if not roots:
         return None
     try:
-        analyses = {tag: op.analyze() for tag, op in loops.items()}
-        body = Splicer(Program(analyses, splice_edges), roots=roots).run()
+        # A member that is a fused kernel is read with its subroutines written out: the region's demands are shared
+        # over every member's operations, and the region gets subroutines of its own.
+        analyses = {tag: op.written_out().analyze() for tag, op in loops.items()}
+        body = Splicer(Program(analyses, splice_edges), roots=roots).compact()
         return LoopOp(body=body)
     except (NotSupported, ValueError) as exc:
         # NotSupported = splicer hit an unsupported pattern (σ-solve, scope).
@@ -159,7 +161,7 @@ def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
         return None
 
     loop_nodes = {n.id: n for n in graph.nodes.values() if isinstance(n.op, LoopOp)}
-    loops = {nid: node.op for nid, node in loop_nodes.items()}
+    loops = {nid: node.op.written_out() for nid, node in loop_nodes.items()}
     root_overrides: dict[str, tuple[str, str]] = {}
     collapsed: set[str] = set()
     for cluster in _output_equivalence_clusters(graph, loop_nodes):
@@ -215,7 +217,8 @@ def closed_over(graph, node_id: str, op: LoopOp) -> LoopOp:
     (``Program.closed``). The loops are to be one kernel, which keeps no buffer between them, and the splice reads a
     subroutine as a value it calls, never a body it reconstructs. The loops of ``graph`` are closed already, so a
     recurrence a stored value reads is too."""
-    loops = {node.id: node.op for node in graph.nodes.values() if isinstance(node.op, LoopOp)} | {node_id: op}
+    op = op.written_out()
+    loops = {node.id: node.op.written_out() for node in graph.nodes.values() if isinstance(node.op, LoopOp)} | {node_id: op}
     edges, _ = _edges(graph, loops)
     if not any((node_id, name) in edges for target in definitions(op.body) for name in target.buffers):
         return op

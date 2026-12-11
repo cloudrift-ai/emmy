@@ -19,7 +19,7 @@ from emmy.compiler.context import Context
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions, in_steps, stored_in_place
+from emmy.compiler.ir.loop.assembly import definitions, in_steps, stored_in_place, written_out
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Call, Loop, parse_body
 from emmy.compiler.ir.tile import TileOp
@@ -53,7 +53,8 @@ def _delta(b: int = 2, t: int = 16, d: int = 8, chunk: int = 4, cat: bool = Fals
 
 
 def _recurrences(body) -> list:
-    return [target for target in definitions(body) if target.seed is not None]
+    """The recurrences ``body`` holds, read with every other subroutine written out."""
+    return [target for target in definitions(written_out(body)) if target.seed is not None]
 
 
 def _carriers(graph) -> list[LoopOp]:
@@ -71,7 +72,8 @@ def _lifted(graph):
 
 def _steps_read(kernel: LoopOp) -> list[int]:
     """The steps of its recurrences ``kernel`` reads outside them, each a literal."""
-    return sorted({stmt.args[0].value for stmt in kernel.body.iter() if isinstance(stmt, Call) and stmt.target.seed is not None})
+    calls = (stmt for stmt in written_out(kernel.body).iter() if isinstance(stmt, Call) and stmt.target.seed is not None)
+    return sorted({stmt.args[0].value for stmt in calls})
 
 
 @pytest.mark.parametrize(

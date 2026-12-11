@@ -229,7 +229,7 @@ def test_a_shared_activation_reaches_its_matmuls_as_packed_codes(tmp_path):
     readers = [
         node
         for node in lowered.nodes.values()
-        if isinstance(node.op, LoopOp) and any(isinstance(s, Load) and s.input == codes[0] for s in node.op.body.iter())
+        if isinstance(node.op, LoopOp) and any(isinstance(s, Load) and s.input == codes[0] for s in node.op.written_out().body.iter())
     ]
     # No path joins the three linears, so they are one kernel that stores three outputs.
     assert [len(node.outputs) for node in readers] == [3], f"each marked linear must read the shared codes, got {readers}"
