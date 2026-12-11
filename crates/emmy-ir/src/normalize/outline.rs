@@ -12,7 +12,6 @@
 //! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use super::repeated::under;
@@ -184,7 +183,7 @@ impl Site {
     /// What the parameter at `place` is to the site's computation: the number of the value where that parameter is
     /// the outer coordinate and one other coordinate stands for all the rest, with every buffer left unnamed. Two
     /// sites of one computation give their parameters the same roles.
-    fn role(&self, place: usize) -> u64 {
+    fn role(&self, place: usize) -> Option<(Number, Vec<Param>)> {
         let singled = [Name::from("_self"), Name::from("_rest")];
         let stands: HashMap<Name, Expression> = (0..self.params.len())
             .map(|other| {
@@ -192,10 +191,7 @@ impl Site {
                 (parameter(other), Expression::var(&stand))
             })
             .collect();
-        let mut hasher = std::hash::DefaultHasher::new();
         self.numbered(&stands, &singled, &|_| Key::None)
-            .hash(&mut hasher);
-        hasher.finish()
     }
 
     /// The site with its parameters in the order of their roles ([`Site::role`]). The order the cone states them in
@@ -207,7 +203,9 @@ impl Site {
         let count = self.params.len();
         let mut order: Vec<usize> = (0..count).collect();
         if count > 1 {
-            let roles: Vec<u64> = (0..count).map(|place| self.role(place)).collect();
+            // Roles are compared by what they hold, which is the same in every process: a name hashes by where it
+            // is kept, and no order may follow that.
+            let roles: Vec<_> = (0..count).map(|place| self.role(place)).collect();
             let indexed = |place: &usize| {
                 let name = parameter(*place);
                 let mut buffers: Vec<usize> = self
