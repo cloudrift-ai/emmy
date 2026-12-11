@@ -9,7 +9,7 @@ and the last PR records every hardware golden again.
 | ahead | Constants as expressions (#1543), typed loads (#1545), three follow-ups (#1546, #1547, #1548) | merged |
 | 1 | Undo an unrolled loop: the branches of a select that are one body become that body | merged (#1550) |
 | 2 | The crate writes a call out, and Python's way goes | #1551, not merged |
-| 3 | A kernel keeps its subroutines from fusion to the stored file, and a reader that needs every operation reads it written out | #1553, in progress |
+| 3 | A kernel keeps its subroutines from fusion to the stored file, and a reader that needs every operation reads it written out | #1553, not merged |
 | 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | not started |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | not started |
 | 6 | Scheduling and realization on the GPU | not started |
