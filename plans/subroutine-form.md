@@ -412,9 +412,6 @@ goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in
   subroutines, saw two objects of one and split an output region that shares a value.
 - **The storing kernel reads a written-out kernel as it is given.** The lift's row binding hands it a body the
   normal form would undo.
-- **A subroutine's form is taken with each statement under the parameters it reads.** Flat, the normal form folded
-  a partial sum the kernel held in an outer loop, and 21 of the goldens' 505 programs lifted to another Tile kernel
-  than on main.
 
 **Where each part lives:**
 - **The crate's normal form**: the rule for what stays a subroutine, with the two steps it needs: writing a call out
