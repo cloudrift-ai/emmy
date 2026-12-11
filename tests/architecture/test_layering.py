@@ -138,8 +138,9 @@ def test_ir_does_not_import_pipeline() -> None:
 def test_normalization_has_one_entry_point() -> None:
     """Body normalization is the canonical form every Loop IR body and every identity digest takes; it answers to no
     knob, pin or evidence. It lives in the ``emmy-ir`` crate behind one entry point, ``normalize_body``; the package
-    exports beside it the one way a call is expanded (``expand_calls``, which nothing under ``emmy/`` writes again)
-    and the steps a pass may run on its own, and holds no transform of its own."""
+    exports beside it the one way a call is expanded (``expand_calls``, which nothing under ``emmy/`` writes again:
+    a reader that needs a kernel's every operation takes it through that step) and the steps a pass may run on its
+    own, and holds no transform of its own."""
     import emmy.compiler.ir.stmt as stmt
 
     steps = {name for name in stmt.__all__ if name in _STEPS}
