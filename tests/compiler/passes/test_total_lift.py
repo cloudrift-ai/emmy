@@ -556,7 +556,8 @@ def test_a_tree_spelling_and_its_chain_lift_to_one_fold_tree() -> None:
     )
     op, spelled = LoopOp(body=tree), LoopOp(body=chain)  # normalized at construction
     assert op.body == spelled.body
-    assert "acc0 <- add(acc0, v2) over a2" in str(op.body) and "v4 = in3 + v3" in str(op.body), str(op.body)
+    written = str(op.written_out().body)  # what the lift reads
+    assert "acc0 <- add(acc0, v2) over a2" in written and "v4 = in3 + v3" in written, written
     lifted, from_chain = lift_loop_op(op), lift_loop_op(spelled, body=chain)
     assert lifted.op.canonical() == from_chain.op.canonical()
     seams, from_chain_seams = cuttable_seams(replace(lifted, loop=op)), cuttable_seams(replace(from_chain, loop=spelled))

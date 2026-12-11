@@ -943,7 +943,7 @@ def _root_results(body: Body) -> tuple[str, ...]:
 
 
 def lift_loop_op(op: LoopOp, *, body: Body | None = None) -> TileOp:
-    """Peel free axes and lift the complete remaining nest as one Fold tree.
+    """Peel free axes and lift the complete remaining nest of ``op`` written out as one Fold tree.
 
     ``body`` lifts a rewritten spelling of ``op``'s program instead of the stored one. Constructing
     a ``LoopOp`` around such a spelling would not preserve it — Loop-IR normalization is what drops
@@ -966,7 +966,7 @@ def peeled_steps(body: Body) -> tuple[dict[str, State], list, list, list]:
 
 
 def _lift_loop_op(op: LoopOp, body) -> TileOp:
-    states, free, serial, cell = peeled_steps(op.body if body is None else Body.coerce(body))
+    states, free, serial, cell = peeled_steps(op.written_out().body if body is None else Body.coerce(body))
     edges, stmts = lift_body(cell, tuple(free))
     split = extract_output_specs(stmts)
     if split is None:

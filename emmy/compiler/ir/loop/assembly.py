@@ -325,15 +325,14 @@ def _steps_first(stmt: Statement, states: Collection[str]) -> Statement:
 
 
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
-    """``body`` as a reader that needs every operation reads it, each subroutine as its storage says. A subroutine
-    that is no recurrence is computed where it is read (``written_out``). Every recurrence ``body`` reaches is read
+    """``body``, a kernel written out (``written_out``), with each recurrence as its storage says. It is read as it
+    is given: a reader that rewrote the written-out kernel keeps its spelling. Every recurrence ``body`` reaches is read
     from a state of its own, named as the recurrence: the recurrence's body runs where ``body`` calls it at plain
     coordinates and stores the state there, and every other call, and every read of the recurrence in its own body,
     reads the state, one step back from the step it is at. A recurrence ``body`` does not run step by step
     (``in_steps``) — one inside the step of another, one a seed reads, one read at a step of the reader's choice —
     runs its steps ahead of the rest, over its cells. The state's seed (``Subroutine.seed``) is what a read finds
     before the first step: the second value, by state, each reading the states of the recurrences it calls."""
-    body = written_out(body)
     cuts = {target: target.name for target in recurrences(body)}
     if not cuts:
         return body, {}
