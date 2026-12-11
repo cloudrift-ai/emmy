@@ -469,6 +469,23 @@ goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in
   (fusion's join writes the loops in the store's order); a stored kernel no program reaches did, and a restamp
   stores it as it reads, which settles in two readings. The fix is to order the free loops before placement moves
   a value between them.
+- **Seams with measured rows that the form offers over more cells, or not at all.** The restamp drops 209 stored
+  cut decisions at their own kernel (and 435 more under a dropped parent). For 150 of the 209 the kernel still
+  offers each seam, by name or over the same cells and dtype: the decision is not carried because its pieces are
+  other kernels now, and the re-record measures them. For 58 a buffer the stored pieces hand each other has no seam
+  of its cells now, and 41 of those were the only or the fastest price their kernel had:
+  - **A projection the gated delta rule reads through a clamp** (`k_aed190e285a0`, on the A100, H100 and RTX 5090
+    goldens; the cut ran 5 to 6 times faster than the kernel uncut). Main stored each projection once, 1024 and 2048
+    cells. The form offers it over 2048 by 128 cells, the first limit of 4.0. Thirteen more kernels hold a value over
+    twice its cells for the same reason.
+  - **A per-row value ahead of a sweep** (the scale after a row statistic), about a dozen kernels, none the fastest
+    of several options. The rule holds it outside the sweep, so it is no repeated work.
+  - **A reduction cut from the copy of its own result** (`k_efb36fbc8ba1`, 3.7 times faster than uncut on the A100).
+    The form offers no cut whose one side only copies; the cut the stored pieces took next, at the dequantized
+    weight, is offered at the kernel itself.
+  The first is a relevant seam by its rows and comes back with the first limit of 4.0. The lists are
+  `pr4/minimal/lost12.txt` and `pr4/minimal/moved12.txt` in the stack's scratch on berserk. To settle before the
+  re-record: each of the 41, by name.
 - **A select's extent as a parameter is taken from its values, up to 4096 cells.** Past that the value is not a
   subroutine over the select. The hull of a select's branches can hold cells no site reads, and a subroutine stored
   over such a cell would load past its buffers, so the outline does not take the hull. A range analysis that says
