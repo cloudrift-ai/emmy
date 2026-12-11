@@ -142,7 +142,8 @@ pub(crate) fn written_forms() -> &'static Memo<MemoKey, Body> {
 /// defined the cell, which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
     written_forms().get_or_try_insert(&MemoKey(body.clone()), || {
-        let mut out = operations(body)?;
+        // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
+        let mut out = operations(&expand_calls(body)?)?;
         for _ in 0..8 {
             let expanded = expand_calls(&out)?;
             if expanded.ptr_eq(&out) {

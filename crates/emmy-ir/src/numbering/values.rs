@@ -632,7 +632,9 @@ impl Context<'_> {
             body_lines(&Body::new(vec![shell.clone()]), "", &mut line),
         ) {
             (Some(definitions), Ok(())) => format!("{definitions}\n{}", line.join("\n")),
-            _ => format!("{shell:?}"),
+            // Definitions with no text (two subroutines not yet named by their content share a name): the call is
+            // told by its subroutine's object, so it equals no call of another.
+            _ => format!("{shell:?} of {:p}", Arc::as_ptr(given)),
         }
     }
 

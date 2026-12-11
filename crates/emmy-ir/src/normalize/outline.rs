@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{affine_terms, canonical_subroutine, extend_simplify_ctx, inner_ctx, with_bodies};
-use crate::axis::{Axis, Dim};
+use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
@@ -336,7 +336,8 @@ fn site(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Op
     }))
 }
 
-/// The subroutine of `cone` over parameters of `extents`, each named by `named`, canonical.
+/// The subroutine of `cone` over parameters of `extents`, each named by `named`. It is called after its value, not
+/// by its content: the normal form names it ([`canonical_subroutine`]).
 fn subroutine(
     cone: &Body,
     result: Name,
@@ -348,13 +349,7 @@ fn subroutine(
         .enumerate()
         .map(|(position, extent)| Axis::new(&named(position), extent.clone(), None))
         .collect();
-    canonical_subroutine(&Subroutine::new(
-        Name::from("value"),
-        axes,
-        cone.clone(),
-        result,
-        None,
-    )?)
+    Subroutine::new(result, axes, cone.clone(), result, None)
 }
 
 /// Whether two index expressions are one value under `ctx`: one sum of the same terms, however each is written.
@@ -429,12 +424,140 @@ fn given(sites: &[&Site], extents: &[Dim]) -> Vec<(usize, Expression)> {
     dropped
 }
 
-/// `body` with the values `names`, which are one computation at other coordinates, calls of one subroutine, and
-/// that subroutine, canonical: the value with everything it reads, down to the loads and to the calls of other
-/// subroutines, over the coordinate expressions it reads of what is bound outside it. A name whose value is another
-/// computation after all is left as it stands. What only the values read leaves `body`, which keeps what `roots` and
-/// its stores still read. `around` are the coordinates bound around `body`: the parameters of the subroutine it is
-/// the body of, none for a kernel's own.
+/// The values of some sites as calls of one subroutine: the sites, by their place among the names asked for, the
+/// subroutine, and each site's arguments.
+struct Part {
+    sites: Vec<usize>,
+    target: Arc<Subroutine>,
+    args: Vec<Exprs>,
+}
+
+/// How many cells a subroutine over `extents` has; a symbolic extent counts as its bound.
+fn cells(extents: &[Dim]) -> u128 {
+    extents.iter().fold(1u128, |product, extent| {
+        let extent = extent.as_static().map_or(SYMBOLIC_AXIS_HI, i128::from);
+        product.saturating_mul(extent.max(1) as u128)
+    })
+}
+
+/// The subroutines `found` are calls of, where each of the names asked for is a site or none, and how many cells
+/// they have between them. Sites are one subroutine where their cones, the outside expressions parameters, are one
+/// canonical subroutine; each parameter then spans what its sites read, and one the others give is computed in the
+/// body. `None` where the first name is no site, or two sites of one subroutine read a parameter over extents that
+/// do not compare.
+fn planned(found: &[Option<Site>]) -> Result<Option<(Vec<Part>, u128)>> {
+    if found.first().is_none_or(Option::is_none) {
+        return Ok(None);
+    }
+    // The sites of each computation. One site is its own; several are told apart by their canonical forms over
+    // parameters of any extent.
+    let several = found.iter().flatten().count() > 1;
+    let mut alike: Vec<(Option<Arc<Subroutine>>, Vec<usize>)> = Vec::new();
+    for (index, site) in found.iter().enumerate() {
+        let Some(site) = site else { continue };
+        let content = match several {
+            false => None,
+            true => {
+                let any: Vec<Dim> = site
+                    .params
+                    .iter()
+                    .map(|_| Dim::static_(ANY_EXTENT))
+                    .collect();
+                Some(canonical_subroutine(&subroutine(
+                    &site.cone, site.name, &any, parameter,
+                )?)?)
+            }
+        };
+        let held = alike.iter_mut().find(
+            |(held, _)| matches!((held, &content), (Some(held), Some(content)) if Arc::ptr_eq(held, content)),
+        );
+        match held {
+            Some((_, sites)) => sites.push(index),
+            None => alike.push((content, vec![index])),
+        }
+    }
+    let mut parts = Vec::with_capacity(alike.len());
+    let mut total = 0u128;
+    for (_, indices) in alike {
+        let sites: Vec<&Site> = indices
+            .iter()
+            .filter_map(|index| found[*index].as_ref())
+            .collect();
+        let first = sites[0];
+        // Each parameter spans what the sites read between them.
+        let mut extents = first.extents.clone();
+        for other in &sites[1..] {
+            for (extent, theirs) in extents.iter_mut().zip(&other.extents) {
+                match (extent.as_static(), theirs.as_static()) {
+                    (Some(ours), Some(more)) if more > ours => *extent = theirs.clone(),
+                    (Some(_), Some(_)) => {}
+                    _ if *extent == *theirs => {}
+                    _ => return Ok(None),
+                }
+            }
+        }
+        let dropped = given(&sites, &extents);
+        let kept: Vec<usize> = (0..extents.len())
+            .filter(|position| !dropped.iter().any(|(gone, _)| gone == position))
+            .collect();
+        // Each parameter under the place it keeps, and each one given as what gives it over those.
+        let places: HashMap<Name, Expression> = kept
+            .iter()
+            .enumerate()
+            .map(|(place, position)| {
+                (
+                    parameter(*position),
+                    Expression::var(&kept_parameter(place)),
+                )
+            })
+            .collect();
+        let rename: HashMap<Name, Expression> = (0..extents.len())
+            .map(|position| {
+                let value = match dropped.iter().find(|(gone, _)| *gone == position) {
+                    None => places[&parameter(position)].clone(),
+                    Some((_, gives)) => gives.substitute(&places),
+                };
+                (parameter(position), value)
+            })
+            .collect();
+        let cone = first
+            .cone
+            .map_stmts(&mut |stmt| Some(Statement::substitute(stmt, &rename)));
+        let kept_extents: Vec<Dim> = kept
+            .iter()
+            .map(|position| extents[*position].clone())
+            .collect();
+        total = total.saturating_add(cells(&kept_extents));
+        parts.push(Part {
+            target: subroutine(&cone, first.name, &kept_extents, kept_parameter)?,
+            args: sites
+                .iter()
+                .map(|site| {
+                    kept.iter()
+                        .map(|position| site.params[*position].clone())
+                        .collect()
+                })
+                .collect(),
+            sites: indices,
+        });
+    }
+    Ok(Some((parts, total)))
+}
+
+/// `body` with the values `names`, which number as one computation at other coordinates, calls of subroutines, and
+/// the subroutine of the first: each value with everything it reads, down to the loads and to the calls of other
+/// subroutines, over what it reads of the coordinates bound outside it. What only the values read leaves `body`,
+/// which keeps what `roots` and its stores still read. `around` are the coordinates bound around `body`: the
+/// parameters of the subroutine it is the body of, none for a kernel's own.
+///
+/// The parameters are the expressions the values read of those coordinates, or the coordinates themselves:
+/// whichever gives subroutines of fewer cells between them, the expressions where the two tie. A key head read at
+/// `h / 2` is a value over the key heads, and a column read at `2 * c + 1` beside `2 * c` one value over the columns;
+/// a value that reads one coordinate through two expressions is over that coordinate.
+///
+/// A subroutine made here is not named by its content. The normal form names the subroutines of every body it
+/// forms, and [`canonical_subroutine`] names one: a subroutine that is written out again, as each loop of a region
+/// fusion joins is, is never named.
 ///
 /// `None` where the first value is no subroutine: it stands under a condition, it is an accumulator another
 /// statement reads while it runs, or it reads a recurrence a step back, which only the recurrence's own body does.
@@ -444,99 +567,42 @@ pub fn outline_values(
     around: &[Arc<Axis>],
     roots: &[Name],
 ) -> Result<Option<(Body, Arc<Subroutine>)>> {
-    // Whole expressions where every site has an extent for them, else the bare coordinates for all.
-    let mut found = Vec::new();
+    let mut chosen: Option<(Vec<Part>, u128)> = None;
     for whole in [true, false] {
-        found = names
+        let found = names
             .iter()
             .map(|name| site(body, *name, around, whole))
             .collect::<Result<Vec<_>>>()?;
-        if found.iter().all(Option::is_some) || !whole {
+        // An expression with no extent to stand over leaves the coordinates for every site.
+        if whole && found.iter().any(Option::is_none) {
+            continue;
+        }
+        if let Some(plan) = planned(&found)?
+            && chosen.as_ref().is_none_or(|held| plan.1 < held.1)
+        {
+            chosen = Some(plan);
+        }
+        // Values that read the coordinates as they are have one reading.
+        let mut read = found.iter().flatten().flat_map(|site| site.params.iter());
+        if read.all(|parameter| parameter.as_var().is_some()) {
             break;
         }
     }
-    let Some(Some(first)) = found.first() else {
+    let Some((parts, _)) = chosen else {
         return Ok(None);
     };
-    // The values that are the first one's computation: one canonical subroutine over parameters of any extent.
-    let any: Vec<Dim> = first
-        .params
-        .iter()
-        .map(|_| Dim::static_(ANY_EXTENT))
-        .collect();
-    let content = match names.len() {
-        1 => None,
-        _ => Some(subroutine(&first.cone, first.name, &any, parameter)?),
-    };
-    let mut sites: Vec<&Site> = vec![first];
-    for other in found[1..].iter().flatten() {
-        if other.params.len() == first.params.len()
-            && content.as_ref().is_some_and(|content| {
-                subroutine(&other.cone, other.name, &any, parameter)
-                    .is_ok_and(|theirs| Arc::ptr_eq(&theirs, content))
-            })
-        {
-            sites.push(other);
-        }
-    }
-    // Each parameter spans what the sites read between them.
-    let mut extents = first.extents.clone();
-    for other in &sites[1..] {
-        for (extent, theirs) in extents.iter_mut().zip(&other.extents) {
-            match (extent.as_static(), theirs.as_static()) {
-                (Some(ours), Some(more)) if more > ours => *extent = theirs.clone(),
-                (Some(_), Some(_)) => {}
-                _ if *extent == *theirs => {}
-                _ => return Ok(None),
-            }
-        }
-    }
-    let dropped = given(&sites, &extents);
-    let kept: Vec<usize> = (0..extents.len())
-        .filter(|position| !dropped.iter().any(|(gone, _)| gone == position))
-        .collect();
-    // Each parameter under the place it keeps, and each one given as what gives it over those.
-    let places: HashMap<Name, Expression> = kept
-        .iter()
-        .enumerate()
-        .map(|(place, position)| {
-            (
-                parameter(*position),
-                Expression::var(&kept_parameter(place)),
-            )
-        })
-        .collect();
-    let rename: HashMap<Name, Expression> = (0..extents.len())
-        .map(|position| {
-            let value = match dropped.iter().find(|(gone, _)| *gone == position) {
-                None => places[&parameter(position)].clone(),
-                Some((_, gives)) => gives.substitute(&places),
-            };
-            (parameter(position), value)
-        })
-        .collect();
-    let cone = first
-        .cone
-        .map_stmts(&mut |stmt| Some(Statement::substitute(stmt, &rename)));
-    let kept_extents: Vec<Dim> = kept
-        .iter()
-        .map(|position| extents[*position].clone())
-        .collect();
-    let target = subroutine(&cone, first.name, &kept_extents, kept_parameter)?;
     let mut rewritten = body.clone();
-    for site in &sites {
-        let args: Exprs = kept
-            .iter()
-            .map(|position| site.params[*position].clone())
-            .collect();
-        let call = Arc::new(Statement::Call(Call {
-            name: site.name,
-            target: SubroutineRef(target.clone()),
-            args,
-        }));
-        rewritten = called(&rewritten, site.name, call);
+    for part in &parts {
+        for (index, args) in part.sites.iter().zip(&part.args) {
+            let call = Arc::new(Statement::Call(Call {
+                name: names[*index],
+                target: SubroutineRef(part.target.clone()),
+                args: args.clone(),
+            }));
+            rewritten = called(&rewritten, names[*index], call);
+        }
     }
-    Ok(Some((rewritten.pruned(roots)?, target)))
+    Ok(Some((rewritten.pruned(roots)?, parts[0].target.clone())))
 }
 
 /// [`outline_values`] of one value.
@@ -583,21 +649,23 @@ mod tests {
     use crate::Name;
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
-    use crate::normalize::written_out;
+    use crate::normalize::{canonical_calls, written_out};
     use crate::statement::Statement;
 
-    /// `given` with `name` outlined, as text, beside `given` written out; the outlined body written out again is
-    /// the kernel it was. Two reductions that read buffers of one role stand in the order they were given in, so
-    /// the two are held to one identity and not to one text.
+    /// `given` with `name` outlined and the subroutine named, as text, beside `given` written out; the outlined
+    /// body written out again is the kernel it was. Two reductions that read buffers of one role stand in the order
+    /// they were given in, so the two are held to one identity and not to one text.
     fn outlined(given: &str, name: &str) -> (String, String) {
         let normal = written_out(&body(given)).unwrap();
-        let (kept, _) = outline_value(&normal, Name::from(name), &[], &[])
+        let (kept, made) = outline_value(&normal, Name::from(name), &[], &[])
             .unwrap()
             .unwrap_or_else(|| panic!("{name} is not outlined in\n{}", text(&normal)));
+        // The outline names nothing: the normal form does.
+        assert!(made.canonical.is_none(), "{}", text(&kept));
         let key = |body| canonicalize_identity(body, false, None).unwrap().key;
         let back = written_out(&kept).unwrap();
         assert_eq!(key(&back), key(&normal), "{}", text(&kept));
-        (text(&kept), text(&normal))
+        (text(&canonical_calls(&kept).unwrap()), text(&normal))
     }
 
     #[test]
@@ -784,6 +852,7 @@ for t in 0..4:
                 .iter()
                 .any(|stmt| matches!(**stmt, Statement::Call(_)))
         );
-        assert_eq!(text(&kept).matches("call s_").count(), 2, "{}", text(&kept));
+        let kept = text(&canonical_calls(&kept).unwrap());
+        assert_eq!(kept.matches("call s_").count(), 2, "{kept}");
     }
 }

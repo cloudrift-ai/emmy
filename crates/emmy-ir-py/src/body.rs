@@ -916,8 +916,10 @@ pub fn written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>
 }
 
 /// A body with one of its values a call of a subroutine, and that subroutine: the value with everything it reads,
-/// over the coordinates it reads (`emmy_ir::normalize::outline_value`). `around` are the coordinates bound around the
-/// body and `roots` the values read from outside it. `None` where the value is no subroutine.
+/// over what it reads of the coordinates around it (`emmy_ir::normalize::outline_value`). `around` are the
+/// coordinates bound around the body and `roots` the values read from outside it. The subroutine is not named by its
+/// content: the normal form names the subroutines of a body it forms, and `canonical_subroutine` names one. `None`
+/// where the value is no subroutine.
 #[pyfunction]
 #[pyo3(signature = (body, name, around=None, roots=Vec::new()))]
 pub fn outline_value<'py>(
