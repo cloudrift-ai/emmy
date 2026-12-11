@@ -843,6 +843,10 @@ bound outside it:
   what is multiplied (`16 * (k / 16)` is a value over `k / 16`). One the others give is computed in the body (a flat
   index beside its row and column; `m / 8` beside `m / 4`). Each spans what its sites read of it; the extent of a
   clamp is taken from its values.
+- **Its form is taken with each statement under the parameters it reads**, as the statement stood under their
+  loops in the kernel. The normal form simplifies ahead of placing, so a sum of two values an outer loop holds, read
+  by a sum an inner loop takes, would otherwise be one sum in the inner loop, and the subroutine written out again
+  another kernel than the one it was made from.
 - **The name is the content's** (`s_<12 hex>`), and one content is one object.
 
 Making a subroutine is two layers, as the normal form is. `value_subroutine` is the first alone: the value over the

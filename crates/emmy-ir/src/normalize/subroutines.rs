@@ -229,8 +229,8 @@ fn canonical_in(given: &Arc<Subroutine>, formed: &mut Formed) -> Result<Arc<Subr
     Ok(canonical)
 }
 
-/// The kernel that stores `sub`: its body under loops over its parameters, with one store of its result at them, in
-/// normal form.
+/// The kernel that stores `sub`: its body under loops over its parameters, each statement under the ones it reads,
+/// with one store of its result at them, in normal form.
 fn storing(sub: &Subroutine) -> Result<Body> {
     let at: Exprs = sub
         .axes
@@ -258,7 +258,11 @@ fn storing(sub: &Subroutine) -> Result<Body> {
             step: None,
         }))]);
     }
-    let mut stored = operations(&stored)?;
+    // Each statement stands under the parameters it reads before the form is taken, as it stands under their loops in
+    // the kernel the subroutine was a value of. The normal form simplifies ahead of placing, and a sum of two values
+    // an outer loop holds, read by a sum an inner loop takes, would be one sum in the inner loop: the subroutine
+    // written out again would be another kernel than the one it was made from.
+    let mut stored = operations(&super::place_values(&stored)?)?;
     if let Some(seed) = &sub.seed {
         // A read of a recurrence at a cell no earlier step defined is a read of its seed.
         let read = read_recurrence_seeds(&stored, seed)?;
