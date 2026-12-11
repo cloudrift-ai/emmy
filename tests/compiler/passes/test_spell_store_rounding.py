@@ -227,4 +227,4 @@ def test_a_reshaped_matmul_result_keeps_its_rounding_into_the_next_matmul() -> N
     )
     lowered = Pipeline.build(LOOP_PASSES).run(graph_from_code(code)[0], ctx=Context.from_target((12, 0)))
     (kernel,) = [node.op for node in lowered.nodes.values() if isinstance(node.op, LoopOp)]
-    assert F16 in _conversions(kernel)
+    assert F16 in _conversions(kernel.written_out())

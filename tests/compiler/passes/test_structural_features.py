@@ -276,7 +276,8 @@ def test_triple_matmul_features_include_both_nested_reductions():
     fused, loops = _fused_loops(g)
     assert len(loops) == 1
     struct = stamps(loops[0])
-    assert struct == structure_features(loops[0].body, loops[0].inputs), "a loop kernel's S_* row is its own body's"
+    written = loops[0].written_out().body
+    assert struct == structure_features(written, loops[0].inputs), "a loop kernel's S_* row is its own body's, written out"
     assert not loops[0].knobs, "and nothing writes it onto the op"
     assert struct["S_n_reduce_loop"] == 2.0
     assert struct["S_ext_n_reduce_axis"] == 2.0
