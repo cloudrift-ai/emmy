@@ -84,13 +84,13 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   loader stores (`<w>`, folded) or from the checkpoint's own layout with its reads reversed (`<w>__source`, source).
 - **Multi-output node (MIMO)** — One graph node or kernel that writes several output buffers. Independent terminal
   branches may fuse into one MIMO kernel while retaining one output port per observable value.
-- **Seam** — A place a kernel can be cut: a subroutine of the kernel, or a reduction it folds. A Loop kernel keeps
-  a subroutine where a value is repeated work (a recurrence, a value read more than once, a value a loop repeats and
-  placement cannot move out). A reduction the kernel reads once is the boundary between two kernels, and the cut
-  makes it a subroutine where it reads the kernel. The seams are read off the kernel's one form, with no search. A
-  piece stores the subroutine's value in a workspace that every call then loads. A seam is spelled by the
-  subroutine's content, `PLACE@s_<12 hex>`, so a key does not move when the rest of the kernel changes. An output
-  region is the other kind (see Output-owning cut).
+- **Seam** — A place a kernel can be cut: a subroutine of the kernel, or a reduction it folds. A Loop kernel keeps a
+  subroutine where a value is repeated work (a recurrence, a value read more than once, a value a loop repeats and
+  placement cannot move out). A reduction the kernel reads once is the boundary between two kernels, and the cut makes
+  it a subroutine where it reads the kernel, with its rounding where a rounding is all that reads it. The seams are
+  read off the kernel's one form, with no search. A piece stores the subroutine's value in a workspace that every call
+  then loads. A seam is spelled by the subroutine's content, `PLACE@s_<12 hex>`, so a key does not move when the rest
+  of the kernel changes. An output region is the other kind (see Output-owning cut).
 - **Output-owning cut** — A placement cut whose piece writes some of the kernel's OWN output buffers rather than a
   workspace: the cut of an output region, spelled `PLACE@store.<n>`. Outputs whose stores share a statement or a
   pointwise value are one region. Offered including when the pieces use the same grid.
