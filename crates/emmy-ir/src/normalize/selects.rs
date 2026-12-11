@@ -856,10 +856,12 @@ for s in 0..5:
                 .iter()
                 .map(|n| format!("\n    other{n}[c, i] = p{n}"))
                 .collect();
-            normal(
-                &chunks(["exp"; 4], ["q"; 4])
-                    .replace("    out[c, i] = v", &format!("    out[c, i] = v{stores}")),
-            )
+            // Read written out: the exponent is read at four cells, and the normal form keeps it as one subroutine.
+            let given = chunks(["exp"; 4], ["q"; 4])
+                .replace("    out[c, i] = v", &format!("    out[c, i] = v{stores}"));
+            normal(&given);
+            let formed = crate::normalize::normalize_body(&body(&given)).unwrap();
+            text(&crate::normalize::written_out(&formed).unwrap())
         };
         let kept = stored(&[0, 1, 2]);
         assert_eq!(kept.matches(" when ").count(), 4, "{kept}");

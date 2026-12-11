@@ -20,7 +20,7 @@ use super::{affine_terms, canonical_subroutine, extend_simplify_ctx, inner_ctx, 
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
+use crate::expr::{Expr, ExprClass, Expression, Num, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter, SubroutineRef};
 use crate::numbering::{Chains, Key, Number, Param, spelled_key, value_numbers};
 use crate::statement::{Accum, Call, Loop, Roles, Statement};
@@ -130,12 +130,20 @@ impl Site {
         if let Some(coordinate) = expression.as_var() {
             return Some(self.axes[coordinate].extent.clone());
         }
-        let symbolic = expression
-            .free_vars()
+        let mut read = expression.free_vars();
+        read.sort_unstable();
+        read.dedup();
+        let trips: Vec<i64> = read
             .iter()
-            .any(|name| !self.axes[name].extent.is_static());
-        let range = expression.range(&self.ctx).filter(|_| !symbolic)?;
-        (range.lo >= 0 && range.hi < ANY_EXTENT as i128).then(|| Dim::static_(range.hi as i64 + 1))
+            .map(|name| self.axes[name].extent.as_static())
+            .collect::<Option<_>>()?;
+        let (lo, hi) = match expression.range(&self.ctx) {
+            Some(range) if range.lo >= 0 => (range.lo, range.hi),
+            // A range follows no test: a clamp runs below zero in it where its test fails. Where the coordinates
+            // are few, the values are taken one by one.
+            _ => taken(expression, &read, &trips)?,
+        };
+        (lo >= 0 && hi < ANY_EXTENT as i128).then(|| Dim::static_(hi as i64 + 1))
     }
 
     /// The number of the site's value and the coordinate expressions it is read at, where each parameter is what
@@ -245,6 +253,32 @@ impl Site {
             ..self
         }
     }
+}
+
+/// The least and the largest value the index `expression` takes over the coordinates `read`, each of as many
+/// `trips`; `None` where they are too many to take one by one, or the expression is no integer of them alone.
+fn taken(expression: &Expression, read: &[Name], trips: &[i64]) -> Option<(i128, i128)> {
+    const MOST: i64 = 4096;
+    let cells = trips
+        .iter()
+        .try_fold(1i64, |cells, trips| cells.checked_mul(*trips))
+        .filter(|cells| (1..=MOST).contains(cells))?;
+    let mut bounds: Option<(i128, i128)> = None;
+    for cell in 0..cells {
+        let mut left = cell;
+        let at: HashMap<Name, Num> = read
+            .iter()
+            .zip(trips)
+            .map(|(name, trips)| {
+                let here = left % trips;
+                left /= trips;
+                (*name, Num::Int(here))
+            })
+            .collect();
+        let value = expression.eval(&at).ok()?.as_int().ok()? as i128;
+        bounds = Some(bounds.map_or((value, value), |(lo, hi)| (lo.min(value), hi.max(value))));
+    }
+    bounds
 }
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
