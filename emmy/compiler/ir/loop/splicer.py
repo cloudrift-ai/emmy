@@ -29,9 +29,9 @@ Resolution dispatches on the statement type:
   chain reconstructs piecemeal.
 - **Accum** — form one shared subroutine per source reduction and emit a call under the
   demanded coordinates. Building that definition queues the contribution under σ extended
-  with the reduce binding, in a reduce loop of its own. Nested reductions remain calls during
-  construction, and the region leaves with every call expanded by the statement crate's
-  ``expand_calls``, where the normal form makes independent reductions over one range one loop.
+  with the reduce binding, in a reduce loop of its own. Nested reductions are calls too, and
+  the kernel keeps them: a reader that needs every operation reads it with them written out
+  (``written_out``), where the normal form makes independent reductions over one range one loop.
 - **Plain Assign / Select / Load** (non-splice source) — ``rewrite``
   the original stmt through ``(rename_ssa, sigma)`` and insert at the
   demand scope.
@@ -123,7 +123,7 @@ def splice_loops(
         return None
     try:
         analyses = {tag: op.analyze() for tag, op in loops.items()}
-        body = Splicer(Program(analyses, splice_edges), roots=roots).run()
+        body = Splicer(Program(analyses, splice_edges), roots=roots).compact()
         return LoopOp(body=body)
     except (NotSupported, ValueError) as exc:
         # NotSupported = splicer hit an unsupported pattern (σ-solve, scope).

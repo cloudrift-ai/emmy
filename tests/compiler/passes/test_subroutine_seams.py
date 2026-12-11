@@ -1,6 +1,6 @@
-"""A cut is a rewrite of a kernel's outlined body: the body computed from the stored kernel with every seam a call.
-The subroutine is the seam, its piece stores the value over the subroutine's parameters, and every call of it reads
-that store. The stored kernel itself holds no call."""
+"""A cut is a rewrite of a kernel's outlined body: the body computed from the kernel written out, with every seam a
+call. The subroutine is the seam, its piece stores the value over the subroutine's parameters, and every call of it
+reads that store. The kernel itself keeps the subroutines fusion built, a reduction each."""
 
 from dataclasses import replace
 
@@ -10,7 +10,7 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp, splice_loops
-from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.loop.assembly import definitions, written_out
 from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, expand_calls, normalize_body, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
@@ -65,12 +65,13 @@ def _inputs() -> dict[str, np.ndarray]:
     return {"x": rng.standard_normal((4, 5)).astype(np.float32), "w": rng.standard_normal((6, 5)).astype(np.float32)}
 
 
-def test_a_kernel_holds_no_call():
-    """Fusion expands every call before the kernel leaves it, and a body with calls forms the kernel with each call
-    expanded: the outlined body is the kernel it was computed from."""
+def test_a_kernel_keeps_its_subroutines_and_reads_its_buffers_through_them():
+    """Fusion leaves each reduction a call of its subroutine, and forming a kernel writes none out. The kernel's
+    inputs are read through them, and the outlined body, written out, is the kernel written out."""
     kernel = _kernel()
-    assert not definitions(kernel.body) and set(kernel.inputs) == {"x", "w"}
-    assert LoopOp(body=_outlined()).body.structural_key() == kernel.body.structural_key()
+    assert len(definitions(kernel.body)) == 2 and set(kernel.inputs) == {"x", "w"}
+    assert LoopOp(body=kernel.body).body == kernel.body
+    assert written_out(_outlined()).structural_key() == written_out(kernel.body).structural_key()
 
 
 def test_the_outlined_body_calls_every_seam_named_by_its_content():
@@ -169,13 +170,14 @@ def test_the_outlined_body_expands_to_the_stored_kernel():
     kernel, body, arrays = _kernel(), _outlined(), _inputs()
     pieces, rest = cut_subroutines(body, {})
     assert not pieces
-    assert LoopOp(body=expand_calls(rest)).body.structural_key() == kernel.body.structural_key()
+    assert LoopOp(body=expand_calls(rest)).body.structural_key() == written_out(kernel.body).structural_key()
     np.testing.assert_allclose(kernel.forward(*(arrays[name] for name in kernel.inputs)), _run(body, arrays), rtol=1e-6)
 
 
 def test_a_size_hint_changes_no_seam_name_and_each_outlined_body_keeps_its_own():
     """A size hint guides tuning and is no part of a kernel's identity, so a kernel offers the same seams whatever
-    size its program was hinted at. Two such kernels are equal bodies, and each is outlined with its own hint."""
+    size its program was hinted at. Two such kernels, written out, are equal bodies, and each is outlined with its
+    own hint."""
 
     def kernel(extent: str) -> LoopOp:
         text = {"h": _PRODUCT.replace("0..4", f"0..{extent}"), "y": _NORM.replace("0..4", f"0..{extent}")}
@@ -183,7 +185,8 @@ def test_a_size_hint_changes_no_seam_name_and_each_outlined_body_keeps_its_own()
         return splice_loops(loops, {("y", "h"): ("h", "h")}, roots=(("y", "y"),))
 
     plain, hinted = kernel("rows"), kernel("rows~4096")
-    assert plain.body == hinted.body and plain.body.exact_hash != hinted.body.exact_hash
+    assert written_out(plain.body) == written_out(hinted.body)
+    assert written_out(plain.body).exact_hash != written_out(hinted.body).exact_hash
     first, second = outlined(_tile(plain)), outlined(_tile(hinted))
     assert [target.name for target in definitions(first)] == [target.name for target in definitions(second)]
     assert "~4096" not in str(first) and "~4096" in str(second)

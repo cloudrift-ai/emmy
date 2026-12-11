@@ -43,7 +43,7 @@ from emmy.compiler.ir.body_op import BodyOp
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope  # noqa: F401 — public Loop IR aliases
-from emmy.compiler.ir.loop.assembly import definitions, written_out
+from emmy.compiler.ir.loop.assembly import written_out
 from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  # noqa: F401 — public Loop IR aliases
     Accum,
     Assign,
@@ -58,7 +58,6 @@ from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  #
     SelectBranch,
     Statement,
     Write,
-    expand_calls,
     normalize_body,
     pretty_body,
 )
@@ -90,19 +89,14 @@ class LoopOp(BodyOp):
     wire_tag = "loop"
 
     def __post_init__(self) -> None:
-        body = Body.coerce(self.body)
-        # A kernel holds every operation: a body with calls (a cut's piece, a kernel stored with them) forms the
-        # kernel with each call expanded.
-        object.__setattr__(self, "body", expand_calls(body))
         super().__post_init__()
         _validate(self)
 
     @staticmethod
     def _formed(body: Body) -> Body:
-        """The normal form, every call expanded that can be: a recurrence's normal form reads its seed by a call
-        where no earlier step defined the cell (``normalize::seeds``), and that call expands like any other."""
-        body = normalize_body(body)
-        return normalize_body(expand_calls(body)) if any(target.seed is None for target in definitions(body)) else body
+        """The normal form of the body as it was built, its subroutines kept: a reader that needs every operation
+        reads the kernel with them written out (``written_out``)."""
+        return normalize_body(body)
 
     def rename_buffers(self, rename: dict[str, str]) -> LoopOp:
         """Return this canonical LoopOp with only external buffer names changed.
@@ -395,7 +389,7 @@ def _validate(loop: LoopOp) -> None:
                 defined.add(stmt.name)
                 exported_accs.add(stmt.name)
             elif isinstance(stmt, Call):
-                # A recurrence's value, the one call a stored kernel holds.
+                # The value of a subroutine at the call's coordinates.
                 defined.add(stmt.name)
             elif isinstance(stmt, Let):
                 # A pure expression binding. Scoped like an Assign: a def, not an accumulator.

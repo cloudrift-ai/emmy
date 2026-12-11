@@ -1,10 +1,10 @@
 """Body assembly for fusion: demand reconstruction over statement analyses and splice edges.
 
-It keeps each source reduction as a call to a shared subroutine while it builds a region, and the region leaves with
-its calls expanded (``expand_calls``, a step of the statement crate). The same reconstruction over one kernel's body,
-with every value a cut can store a call too (``Program.values``), is the body a cut rewrites. It consumes analyses and
-edges, never graph nodes or LoopOps: the splicer chooses graph regions and wraps the resulting Body in a validated
-LoopOp.
+It builds a region with each source reduction a call of a shared subroutine, and that is the body the kernel keeps.
+A reader that needs every operation reads it with each subroutine as its storage says (``written_out``,
+``stored_in_place``). The same reconstruction over one kernel's body written out, with every value a cut can store a
+call too (``Program.values``), is the body a cut rewrites. It consumes analyses and edges, never graph nodes or
+LoopOps: the splicer chooses graph regions and wraps the resulting Body in a validated LoopOp.
 """
 
 from __future__ import annotations
@@ -537,7 +537,7 @@ class Program:
 
 
 class Splicer(BodyBuilder):
-    """Build a maximal region, keeping reduction cones as shared calls until the region is whole.
+    """Build a maximal region, each reduction cone a call of a shared subroutine.
 
     Worklist dep-resolution is reverse-topological — producers demanded after consumers — so
     the builder's prepend-at-leaf behavior yields defined-before-use ordering. Reusing an already
@@ -586,8 +586,8 @@ class Splicer(BodyBuilder):
             self._resolve(self._pending.popleft())
 
     def compact(self) -> Body:
-        """The region with every reduction a call of its shared subroutine, and with ``Program.values`` every value
-        a cut can store too: the body a cut rewrites."""
+        """The region with every reduction a call of its shared subroutine, the body its kernel keeps, and with
+        ``Program.values`` every value a cut can store too: the body a cut rewrites."""
         self._sinks()
         self.resolve()
         # Body normalization restores sibling order when a consumer prepends above
@@ -597,9 +597,6 @@ class Splicer(BodyBuilder):
             logger.debug("Compact fusion:\n%s", body)
         return body
 
-    def run(self) -> Body:
-        # Calls are storage sharing while the region is built: the body that leaves holds every operation.
-        return expand_calls(self.compact())
 
     # -- Seed: every selected root Write, with its value queued -------------
 

@@ -14,7 +14,7 @@ import torch
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.loop.assembly import definitions, written_out
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from tests.compiler.passes.test_roll_recurrence import _GATED_DELTA_RULE
@@ -41,8 +41,9 @@ _JOINS = {
 
 
 def _statements(code: str, inputs: tuple[str, ...]) -> list[str]:
-    """The statements of the one Loop kernel ``code`` fuses into, and of the subroutines it calls, by type. The
-    kernel is held to eager on the host first: the module's own output on random inputs."""
+    """The statements of the one Loop kernel ``code`` fuses into, read with its subroutines written out, and of the
+    recurrences it then calls, by type. The kernel is held to eager on the host first: the module's own output on
+    random inputs."""
     graph, _, (module, _, _) = graph_from_code(code)
     fused = Pipeline.build(LOOP_PASSES).run(graph)
     (kernel,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
@@ -57,7 +58,8 @@ def _statements(code: str, inputs: tuple[str, ...]) -> list[str]:
     (out,) = fused.outputs
     got = execute_loop_op_cpp(kernel, arrays, {out: reference.shape})
     np.testing.assert_allclose(np.asarray(got).reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
-    bodies = (kernel.body, *(target.body for target in definitions(kernel.body)))
+    body = written_out(kernel.body)
+    bodies = (body, *(target.body for target in definitions(body)))
     # The order of two operands that commute may follow the extents: the statements are compared, not their text.
     return sorted(type(stmt).__name__ for body in bodies for stmt in body.iter())
 
