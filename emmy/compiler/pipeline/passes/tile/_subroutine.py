@@ -82,8 +82,9 @@ class Seam:
 
 def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[Subroutine, tuple[int | None, ...]]:
     """For each of ``targets``, the order its parameters index its workspace in: the order the parameters and loops
-    around its first call bind the coordinates the call names, so a workspace is laid out as the kernel that reads it
-    walks it. A call that names something else than one coordinate per parameter keeps the parameters' own order.
+    around its first call bind the coordinates its arguments read, each argument by the innermost one it reads, so a
+    workspace is laid out as the kernel that reads it walks it. Arguments that read to the same loop (a row's
+    quotient and its remainder) keep the order of their parameters, and one that reads none comes last.
 
     ``units`` are the size-one axes the kernel's placement holds, each as the number of the placement's other axes
     ahead of it: the row the lift binds back, a matvec's unit row. A workspace keeps them, as the value has them in
@@ -99,11 +100,8 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
             if call.target in out or not any(call.target is target for target in targets):
                 continue
             depth = {axis.name: at for at, axis in enumerate((*bound, *scopes[call.name].enclosing))}
-            named = [arg.name if isinstance(arg, Var) else None for arg in call.args]
-            if None in named or len(set(named)) < len(named) or any(name not in depth for name in named):
-                out[call.target] = tuple(range(len(named)))
-            else:
-                out[call.target] = tuple(sorted(range(len(named)), key=lambda position: depth[named[position]]))
+            reached = [max((depth[name] for name in arg.free_vars() if name in depth), default=len(depth)) for arg in call.args]
+            out[call.target] = tuple(sorted(range(len(reached)), key=lambda position: (reached[position], position)))
     if not units:
         return out
     held = _held_coordinates(body)

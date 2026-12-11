@@ -8,9 +8,9 @@ and the last PR records every hardware golden again.
 | --- | --- | --- |
 | ahead | Constants as expressions (#1543), typed loads (#1545), three follow-ups (#1546, #1547, #1548) | merged |
 | 1 | Undo an unrolled loop: the branches of a select that are one body become that body | merged (#1550) |
-| 2 | The crate writes a call out, and Python's way goes | #1551, not merged |
-| 3 | A kernel keeps its subroutines from fusion to the stored file, and a reader that needs every operation reads it written out | #1553, not merged |
-| 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | not started |
+| 2 | The crate writes a call out, and Python's way goes | merged (#1551) |
+| 3 | A kernel keeps its subroutines from fusion to the stored file, and a reader that needs every operation reads it written out | merged (#1553) |
+| 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | #1554, not merged |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | not started |
 | 6 | Scheduling and realization on the GPU | not started |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
@@ -364,9 +364,9 @@ subroutines. `normalize_body` is both. `written_out` is the first alone, and the
 `normalize_body`. No caller passes a flag, no step is turned off and no step is written twice: a reader that needs
 every operation takes the form one layer earlier. Who reads `written_out`: the lift, a recurrence's storing kernel
 (so the host runner and the structural features), the pass that cuts a recurrence out of a step and the roll's proof
-of a step. Every identity digests the first layer, so the rule moves no Tile kernel's identity. The crate names a
-subroutine through the first layer directly, never through the public entry, so nothing has to tell a subroutine's
-storing kernel from a kernel by its shape. A `LoopOp` read written out is a `WrittenOut`, formed written out,
+of a step. A Tile kernel is lifted from the first layer, so the rule moves no Tile kernel's identity. The crate names
+a subroutine through the normal form of its operations directly, never through the public entry, so nothing has to
+tell a subroutine's storing kernel from a kernel by its shape. A `LoopOp` read written out is a `WrittenOut`, formed written out,
 because the lift rewrites the kernel it reads and forming a `LoopOp` makes the subroutines again.
 
 **The form is read off the computation alone (the user's four properties, above).** The rule does not read the calls
@@ -381,17 +381,20 @@ goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in
   subroutine is one schedule site, named by its content. A decision read from the DB joins on the Tile kernel's
   identity, which names the same kernel as the kept body, so it always finds its seam.
 
-**Where the PR differs from the stages below, and why:**
-- **4.2 has no rounds.** The rule runs once on the written-out kernel. "From the kernel's body down, callers ahead
-  of what they call" and "it settles with the rest of the normal form" described a rule on fusion's calls and no
-  longer apply.
+**What building it added to the stages below, and why:**
 - **4.1 and 4.2 are one commit.** The cut's old outline normalizes a body whose every seam is a call, which the rule
   writes out. Keeping it alive for one commit needs a normal form without the rule.
 - **A value whose one reader is repeated with it is no repeated work.** The repeated work is the reader's, which is
   the value to name. Without it every statement of a repeated chain was a subroutine of its own.
+- **The write-out expands a subroutine once per demand, and simplifies a call's arguments first.** With every loop
+  of a region a subroutine, a shared producer was copied once per path through the layer (2.5 million statements
+  for one program), and an index through a few reshapes doubled at each level (48 GB for another).
 - **A chain of subroutines is refused where it is written out**, at 256 statements for each statement of the kernel
   and its subroutines. Joined, a chain is as many subroutines as it has links. The splicer's bound on bindings goes
   with the splice of several loops.
+- **A call of a canonical subroutine is numbered by the subroutine's name.** Spelled out, each call printed
+  everything under it, and a kernel's subroutines call one another a hundred deep. A recurrence is still spelled
+  out, so the identity of a kernel written out, which Tile kernels are lifted from, does not move.
 - **PR 5's roll runs ahead of the writing out** (see PR 5, step 1).
 
 **Where each part lives:**
@@ -416,7 +419,20 @@ subroutine was part of it.
 The stages are in the order that keeps the tree compiling at every commit.
 
 **4.0 The crate makes a value a subroutine.** The value with everything only it reads, down to the loads and to the
-calls of other subroutines, over the coordinates it reads.
+calls of other subroutines, over what it reads of the coordinates bound outside it. As built, it is two layers, as
+the normal form is:
+- **The making** (`value_subroutine`): the value over the bare coordinates it reads, with no canonical parameters
+  and no name. The join takes this layer alone: what it joins is written out at once, and naming each loop of a
+  region cost about as much as the whole of fusion.
+- **The canonical subroutine** (`outline_value`): what the rule and the cut take.
+  - Parameters are whole expressions of the outside coordinates (never a test), or the bare coordinates where those
+    give fewer cells.
+  - Sites are one computation where their values number alike, the expressions made parameters.
+  - The order of the parameters is their roles': the number of the value with that parameter singled out, compared
+    by content. No order read off the kernel is the same for two sites, since operands stand in the order of value
+    hashes there.
+  - A parameter every site reads as the same multiple plus the same offset is what is multiplied; one the others
+    give is computed in the body; each spans what its sites read; a clamp's extent is taken from its values.
 
 Done when: for every kernel the goldens' programs fuse into, making each value used more than once a subroutine and
 writing it out again gives the kernel it was.
@@ -424,36 +440,33 @@ writing it out again gives the kernel it was.
 **4.1 The cut reads the kernel's own subroutines.** They are its seams. For a value it offers that the kernel does
 not keep, it makes the subroutine with 4.0 and hands it to its writer with no normal form in between. A reduction read
 once is such a value: that seam is a boundary between two kernels, not repeated work. The cut's outline of a kernel
-written out goes. Its search for the values a kernel stores stays until 4.2 makes them subroutines.
+written out, its search for the values a kernel stores and the split of a fused pair go, in one commit with 4.2.
 
-**4.2 The rule is a step of the normal form.** A call stays where its subroutine is a recurrence or its seed, where
-it is read more than once, or where a loop repeats it and placement cannot hoist it. A subroutine that computes
-nothing (a load, a constant, a copy) never stays, but a recurrence's seed stays whatever it computes. Every other call
-is written out.
+**4.2 The rule is a step of the normal form.** It reads the kernel written out, once. A value is repeated work, and so
+a subroutine, where it is read more than once, or where a loop repeats it and placement cannot hoist it. A recurrence
+and its seed stay as they are. A load, a constant and a copy compute nothing and are never a subroutine.
 - **Every use counts.** Two uses at one cell are two, and a kernel's store of a value is one. A sigmoid that one
   output stores and another reads is a subroutine, and so a seam. So is one that two outputs read and none stores.
-- **The sharing of equal values extracts it.** Where the normal form finds one value with two uses, it makes it a
-  subroutine, by 4.0, whether fusion made it one or not. So a value used more than once heads a subroutine and a
-  value used once is written into its one user, whatever loops the region had.
-- **It reads the whole kernel.** From the kernel's body down, callers ahead of what they call, it counts the places a
-  value is read at in what stays. A subroutine that stays is such a place, with its parameters as coordinates around
-  its body. So one value can be a subroutine in one kernel and written out in another.
-- **It leaves a subroutine's own form alone.** The normal form builds the kernel that stores a subroutine to name
-  it, and that kernel takes its calls as they are. The rule tells that kernel by the store of its result, as the
-  draft's roll does, and decides in the kernel that holds the subroutine.
-- **It settles with the rest of the normal form.** It reads the order placement gives, and writing a call out can
-  leave another with one reader. A round is the normal form, then the rule, until nothing more changes.
+- **Values of one computation are one question.** They are grouped by their numbers, coordinates left out. A group
+  is repeated work where its values are read twice between them or a loop repeats one, and not where another
+  computation carries it: each value has one reader, and the readers are one computation themselves.
+- **A loop repeats what does not move with it.** That is a value that does not read the loop's coordinate, or reads
+  it only as a quotient or a remainder that takes fewer values than the loop has trips. Its reader must move with
+  the loop: where the reader is repeated too, the repeated work is the reader's.
+- **A place is a body with the coordinates around it.** The kernel's body is one, and so is the body of each
+  recurrence and of each seed, its parameters the coordinates around it.
 - **One kernel has one form.** Writing a kernel's form out and taking the normal form again gives the form, for
-  every kernel the goldens' programs fuse into. The result must not follow the order the calls were written out in:
-  the draft met one such case, a kernel that ends with no subroutine.
+  every kernel the goldens' programs fuse into. Nothing follows the subroutines a body was given, since they are
+  written out before the rule reads it.
 - **The seams are counted.** The subroutines each kernel of the goldens keeps, against the seams the cut offers it
   today. Each is a seam the kernel-set fork prices.
 
-With the rule in, a value a kernel stores and also reads is a subroutine by its store. The cut's search for a
-kernel's values and the split of a fused pair go.
+With the rule in, a value a kernel stores and also reads is a subroutine by its store.
 
-**4.3 The join.** Fusion writes the value each loop of a region stores as a subroutine over its cells, and a load of
-another loop's buffer as a call at the cell it names. It is one function. A store through layout copies is retargeted
+**4.3 The join.** Fusion writes the value each loop of a region stores as a subroutine over its cells
+(`value_subroutine`), and a load of another loop's buffer as a call at the cell it names. It is one function. The
+loads of what the region does not compute are typed where the region is joined, so the merged kernel is formed
+once. A store through layout copies is retargeted
 as today, and a scatter's store is written with what it reads. The splice of several loops through splice edges
 leaves the worklist, which keeps outlining one loop's value. In the draft the join alone moved four large Gated
 DeltaNet programs: each one that moves here is explained in the PR body.

@@ -124,23 +124,36 @@ pass runs to a fixpoint over three ordered domains: the placement of the kernel'
 transposed weight, and the cross-CTA reduce split. A selected cut or split replaces the kernel with fresh unmapped
 pieces, and every piece re-enters the three domains.
 
-**A subroutine is a seam.** The lifted tile keeps the Loop kernel it was lifted from (`TileOp.loop`), and the cut is a
-rewrite of that kernel's body, before the lift (`tile/_subroutine.py`). A kernel keeps a subroutine where it names
-repeated work (the IR `ARCHITECTURE.md` owns the rule), and each is a seam: its parameters are the cells of the loop
-that computed it where fusion made it, so a key head's value read by two query heads is a subroutine over the key
-heads, called at half the query head's index, and its workspace is stored once per key head. The cut has no search of
-its own. It adds one thing where it reads the kernel (`outlined`): each reduction the kernel folds itself, in its own
-statements and in the subroutines it keeps, is made a subroutine (`outline_value`), over the coordinates it reads
-where it stands. A reduction read once is no repeated work, and it is a seam all the same: the boundary between two
-kernels. A value the kernel decodes from codes it computed itself (a quantized FP8 activation) is a call of the
-subroutine of the codes, so the codes are the seam and every reader decodes them. The outlined body is the cut's own
-working body and takes no normal form, which would write the reductions back.
+**What a seam is.** A seam is a subroutine of the kernel, or a reduction it folds: a value over cells that one kernel
+can store and the rest read. The lifted tile keeps the Loop kernel it was lifted from (`TileOp.loop`), and the cut is
+a rewrite of that kernel's body, before the lift (`tile/_subroutine.py`). The seams are read off the kernel's form in
+one place, with no search:
+- **The kernel's own subroutines.** A kernel keeps a subroutine where a value is repeated work (the IR
+  `ARCHITECTURE.md` owns the rule and how its parameters are found). A key head's value read by two query heads is a
+  subroutine over the key heads, called at half the query head's index, and its workspace is stored once per key
+  head. One projection read at several columns is one subroutine over its own columns, called at each.
+- **Each reduction the kernel folds itself**, in its own statements and in the subroutines it keeps. A reduction read
+  once is no repeated work, and it is a seam all the same: the boundary between two kernels. The cut makes it a
+  subroutine where it reads the kernel (`outlined`), by the step the normal form makes one with (`outline_value`).
 
-Two kinds of seam the cut had before are gone with its search. A value the reader's own loops hoist and that is read
-once (a row statistic with its scalar tail, the row operand of an outer product) is no subroutine: it is computed
-once where it stands, and its reduction is still a seam. And one value read at several coordinates of the reader is one
-subroutine only where fusion made it one, over the producing loop's cells; a kernel given written out (a hand-written
-body, a piece) offers each read as it stands.
+`outlined` gives the body with every seam a call, and `cuttable_seams` lists them: the cut offers exactly those. A
+value the kernel decodes from codes it computed itself (a quantized FP8 activation) is a call of the subroutine of
+the codes, so the codes are the seam and every reader decodes them. The outlined body is the cut's own working body
+and takes no normal form, which would write the reductions back.
+
+**A stored decision finds its seam.** A decision read from the DB joins on the Tile kernel's exact identity, and a
+Tile kernel is lifted from the written-out body, of which the kept body is the one form. So the kernel a decision was
+recorded on and the kernel it is read for offer the same seams under the same names, whatever their buffers are
+called and whatever program they were fused in.
+
+Against the cut's earlier search, one kind of seam is new and two are gone:
+- **New: a pointwise value with two readers** (a softmax's exponent, which the sum and the quotient both read). It is
+  repeated work, so it is a subroutine, and stored it is computed once.
+- **Gone: a pointwise value computed once ahead of a sweep that reads it** (the row operand of an outer product, the
+  scale after a row statistic). Placement holds it outside the sweep, so the kernel computes it once and a store
+  saves no work. The statistic itself is a reduction, and stays a seam.
+- **The same cells under more parameters.** A row read as its quotient and its remainder by one divisor is two
+  parameters where the search stored one row.
 
 Every subroutine is a seam (`cuttable_seams`) but six kinds: one with no parameter that folds nothing is a scalar the
 kernel computes in passing (a one-row kernel's statistic has no parameter either, and is a seam stored in one cell); one
@@ -164,8 +177,9 @@ two kernels of one identity offer the same keys.
 **The cut** (`realize`) leaves one piece per subroutine: the subroutine under a loop over its parameters, storing its
 value in a workspace. Every call of it becomes a load of the workspace at the call's arguments, in the rest of the
 kernel, in the other subroutines and in the other pieces. A piece that reads another's workspace follows the node that
-writes it. The workspace spans the subroutine's parameters, in the order the loops around its first call bind them, so
-it is laid out as the kernel that reads it walks it. It also keeps the size-one axes the kernel's placement holds (the
+writes it. The workspace spans the subroutine's parameters, in the order the loops around its first call bind what
+its arguments read (each argument by the innermost loop it reads), so it is laid out as the kernel that reads it walks
+it, whatever order the parameters stand in. It also keeps the size-one axes the kernel's placement holds (the
 row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what a
 program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters only
 index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace holds the f32
@@ -912,7 +926,8 @@ that canonical input:
   subroutines that read no state: such a value is the same at whichever step reads it, so its kernel computes every
   step's cells ahead, the step among the workspace's coordinates where the value reads it, and the kernel that keeps the
   state reads them back. A value that reads the state runs inside the step and is no seam. A workspace spans its
-  subroutine's parameters, in the order the loops around its first call bind them, and nothing else. A pointwise
+  subroutine's parameters, in the order the loops around its first call bind what its arguments read, and nothing
+  else. A pointwise
   subroutine's workspace keeps the dtype the value is computed at, including any explicit rounding in the producer. A
   downstream output encode cannot choose that earlier operand's precision: a BF16 operand feeding an FP8 output remains
   BF16 at the cut. An operand decoded from codes the kernel itself quantized is stored as its codes, at the storage
