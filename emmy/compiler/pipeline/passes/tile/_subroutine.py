@@ -330,17 +330,17 @@ def _stored_whole(body: Body) -> set[Subroutine]:
 
 def _only_copied(body: Body, target: Subroutine, narrow) -> bool:
     """Whether cutting ``target`` alone leaves a kernel that only copies its workspace out: ``target`` is every value
-    ``body`` stores, each store at the coordinates it is computed at, converted at most to the dtype the workspace
-    already holds (``narrow``) or by the store itself. The piece is then the kernel itself, so the cut is no decision:
-    its price is the kernel's own plus a copy, and a stored decision whose piece is its parent prices itself without
-    end."""
+    ``body`` stores, each store at the coordinates it is computed at, in whatever order the subroutine's parameters
+    stand, converted at most to the dtype the workspace already holds (``narrow``) or by the store itself. The piece
+    is then the kernel itself, so the cut is no decision: its price is the kernel's own plus a copy, and a stored
+    decision whose piece is its parent prices itself without end."""
     _, rest = cut_subroutines(body, {target: "_"})
     read: tuple | None = None
     for stmt in rest.iter():
         if isinstance(stmt, Load) and stmt.input == "_" and read in (None, stmt.index if target.axes else ()):
             read = stmt.index if target.axes else ()
         elif isinstance(stmt, Write):
-            if tuple(at for at in stmt.index if not isinstance(at, Literal)) != read:
+            if read is None or sorted(str(at) for at in stmt.index if not isinstance(at, Literal)) != sorted(map(str, read)):
                 return False
         elif not (isinstance(stmt, Loop) or (isinstance(stmt, Assign) and isinstance(stmt.value, Var) and stmt.dtype == narrow)):
             return False

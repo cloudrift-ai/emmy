@@ -83,7 +83,10 @@ def _seam(tile: TileOp, *, reads: set[str], reduces: bool, extents: tuple[int, .
     found = [
         seam
         for seam in cuttable_seams(tile)
-        if seam.target is not None and set(seam.target.buffers) == reads and _reduces(seam) == reduces and extents in (None, _extents(seam))
+        if seam.target is not None
+        and set(seam.target.buffers) == reads
+        and _reduces(seam) == reduces
+        and (extents is None or tuple(sorted(extents)) == _extents(seam))
     ]
     assert len(found) == 1, [seam.spelling for seam in found]
     return found[0]
@@ -578,14 +581,19 @@ def _target_seams(document) -> tuple[Seam, ...]:
 
 
 def test_a_moved_seam_over_a_re_keyed_piece_keeps_the_cut_whose_other_pieces_it_minted() -> None:
-    """The two computed operands of an outer product of one input with itself cut into pieces that read and write
-    alike, so that match alone cannot tell their cuts apart. Of the matching cuts, the one that mints the most stored
-    pieces again is the decision: here the producer, whose stored body did not change, keeps its identity and its
-    measured row."""
+    """Two computed operands of an outer product of one input with itself, each computed again at every row above
+    it, cut into pieces that read and write alike, so that match alone cannot tell their cuts apart. Of the matching
+    cuts, the one that mints the most stored pieces again is the decision: here the producer, whose stored body did
+    not change, keeps its identity and its measured row."""
     import json
 
+    half = "dtype=torch.float16"
     document = inventory_document(
-        _traced("(lambda x: torch.sigmoid(x)[:, None] * torch.tanh(x)[None, :])(torch.randn(64, dtype=torch.float16))"), (12, 0)
+        _traced(
+            "(lambda x, y: y[:, None, None] * torch.sigmoid(x)[None, :, None] * torch.tanh(x)[None, None, :])"
+            f"(torch.randn(64, {half}), torch.randn(2, {half}))"
+        ),
+        (12, 0),
     )
     seams = _target_seams(document)
     (recorded,) = [seam.spelling for seam in seams if "sigmoid" in str(seam.target.body)]
@@ -1369,15 +1377,16 @@ def _flat_row_mix_graph() -> Graph:
 
 def test_a_flat_row_product_reads_a_nested_cut_at_its_own_coordinate() -> None:
     """The softmax's maximum, its denominator and its output read one product at the flat row: one seam, stored over
-    the 16 rows read. The normed vector cut inside it keeps its workspace over its own 64 elements, in the size-one
-    row the kernel holds; the product, a contraction over its own coordinates, keeps none. The product's piece loads the vector there, and
-    the cut computes what the fused kernel does."""
+    the 16 cells read, the block's four rows by its four columns. The normed vector cut inside it keeps its workspace
+    over its own 64 elements, in the size-one row the kernel holds; the product, a contraction over its own
+    coordinates, keeps none. The product's piece loads the vector there, and the cut computes what the fused kernel
+    does."""
     lifted, root = _lifted(_flat_row_mix_graph())
-    product = _seam(root.op, reads={"x0", "x1"}, reduces=True, extents=(16,))
+    product = _seam(root.op, reads={"x0", "x1"}, reduces=True, extents=(4, 4))
     normed = _seam(root.op, reads={"x0"}, reduces=False, extents=(64,))
     assert normed.target in {call.target for call in product.target.body.iter_of_type(Call)}
     fragment = realize(root, (product, normed))
-    assert sorted(_shape(node.output) for node in _producers(fragment)) == [(1, 64), (16,)]
+    assert sorted(_shape(node.output) for node in _producers(fragment)) == [(1, 64), (4, 4)]
     _assert_cut_computes_the_kernel(lifted, fragment, seed=3, atol=1e-6)
 
 
@@ -1414,16 +1423,16 @@ def test_re_keyed_pieces_pair_with_the_stored_pieces_that_read_the_same_inputs()
     """When every piece of a cut is re-keyed, no exact identity tells the stored pieces apart, and the fresh
     pieces need not come in the stored order. Each stored piece then takes the fresh piece that reads the same
     inputs of the target and writes outputs of the same type and size: the inputs keep their program names, so a q
-    and a k projection piece of one shape stay apart. Here the product alone reads an input, and the norm's scale and
-    the residual differ in what they write."""
+    and a k projection piece of one shape stay apart. Here the product alone reads an input, and the norm's
+    statistic and the residual differ in what they write."""
     import json
 
     from emmy.compiler.pipeline.search.golden.restamp import _writes
 
     _, root = _lifted(_norm_residual_graph())
     (product,) = _products(root.op)
-    (scale,) = [seam for seam in cuttable_seams(root.op) if not _reduces(seam)]
-    document, route = _routed(inventory_document(_norm_residual_graph()), {product.spelling: "cut", scale.spelling: "cut"})
+    (statistic,) = [seam for seam in cuttable_seams(root.op) if seam.spelling != product.spelling]
+    document, route = _routed(inventory_document(_norm_residual_graph()), {product.spelling: "cut", statistic.spelling: "cut"})
     [target] = document.targets()
     inputs = set(target.loop_ir["inputs"])
 
