@@ -115,6 +115,8 @@ struct Site {
     /// The coordinates around the value, and their ranges.
     axes: HashMap<Name, Arc<Axis>>,
     ctx: SimplifyCtx,
+    /// The place of each buffer the body reads, in the order the body first reads them.
+    ranks: Arc<HashMap<Name, usize>>,
 }
 
 impl Site {
@@ -143,13 +145,56 @@ impl Site {
         canonical_subroutine(&subroutine(&self.cone, self.name, &any, parameter)?)
     }
 
-    /// The site with its parameters in the order its canonical form reads them ([`read_order`]), and that form.
-    /// The order the cone states them in follows where its statements stand and how its operands were ranked in the
-    /// kernel, which differs between two sites of one computation; the canonical form's own order does not.
+    /// The site with its parameters in the order of their roles, and its canonical form. A parameter's role is the
+    /// canonical form of the cone over that parameter and one other that stands for all the rest: it says what the
+    /// parameter is to the computation, and no order the parameters were met in moves it. The order the cone states
+    /// them in follows where its statements stand and how its operands were ranked in the kernel, which differs
+    /// between two sites of one computation. Parameters of one role, the two operands' rows of a product of two
+    /// matrices, are told apart by the buffers they index, in the order the body first reads those: the content
+    /// does not tell the two orders apart, and the sites of one kernel have to agree on one.
     fn canonical(self) -> Result<(Site, Arc<Subroutine>)> {
-        let content = self.content()?;
-        let order = read_order(&content);
+        let count = self.params.len();
+        let mut order: Vec<usize> = (0..count).collect();
+        if count > 1 {
+            let any = [Dim::static_(ANY_EXTENT), Dim::static_(ANY_EXTENT)];
+            let mut roles = Vec::with_capacity(count);
+            for place in 0..count {
+                let singled: HashMap<Name, Expression> = (0..count)
+                    .map(|other| {
+                        let stands = parameter(usize::from(other != place));
+                        (parameter(other), Expression::var(&stands))
+                    })
+                    .collect();
+                let cone = substituted(&self.cone, &singled);
+                let role = canonical_subroutine(&subroutine(&cone, self.name, &any, parameter)?)?;
+                roles.push(role.canonical.clone());
+            }
+            let indexed = |place: &usize| {
+                let name = parameter(*place);
+                let mut buffers: Vec<usize> = self
+                    .cone
+                    .iter_stmts()
+                    .iter()
+                    .filter(|stmt| stmt.nested().is_empty())
+                    .filter(|stmt| {
+                        stmt.own_expressions()
+                            .iter()
+                            .any(|expression| expression.free_vars().contains(&name))
+                    })
+                    .flat_map(|stmt| stmt.external_reads())
+                    .filter_map(|buffer| self.ranks.get(&buffer).copied())
+                    .collect();
+                buffers.sort_unstable();
+                buffers
+            };
+            order.sort_by(|left, right| {
+                roles[*left]
+                    .cmp(&roles[*right])
+                    .then_with(|| indexed(left).cmp(&indexed(right)))
+            });
+        }
         if order.iter().enumerate().all(|(place, held)| place == *held) {
+            let content = self.content()?;
             return Ok((self, content));
         }
         let moved: HashMap<Name, Expression> = order
@@ -183,48 +228,6 @@ fn substituted(body: &Body, at: &HashMap<Name, Expression>) -> Body {
             .map(|stmt| Statement::substitute(stmt, at))
             .collect(),
     )
-}
-
-/// The parameters of `sub`, each by its place, in the order a walk from its result reads them: a statement's own
-/// expressions left to right, each name it reads followed to the statement that defines it, and a coordinate of the
-/// body's own to the loop that binds it. What the walk does not reach (the condition around a guarded statement)
-/// follows in the order it stands. In a canonical subroutine the operands of an operation stand in the order of their
-/// value numbers, which no parameter's place moves, so the walk reads the parameters of one computation in one
-/// order whatever order they were given in.
-fn read_order(sub: &Subroutine) -> Vec<usize> {
-    let params = sub.params();
-    let mut defined: HashMap<Name, Arc<Statement>> = HashMap::new();
-    for stmt in sub.body.iter_stmts() {
-        for name in stmt.defines().into_iter().chain(stmt.binds_axes()) {
-            defined.entry(name).or_insert_with(|| stmt.clone());
-        }
-    }
-    let mut order: Vec<usize> = Vec::with_capacity(params.len());
-    let mut seen: HashSet<Name> = HashSet::new();
-    let mut pending = vec![sub.result];
-    while let Some(name) = pending.pop() {
-        if let Some(place) = params.iter().position(|param| *param == name) {
-            if !order.contains(&place) {
-                order.push(place);
-            }
-            continue;
-        }
-        let Some(stmt) = defined.get(&name).filter(|_| seen.insert(name)) else {
-            continue;
-        };
-        // The last name read is followed last: the stack takes them in reverse.
-        let read: Vec<Name> = stmt
-            .own_expressions()
-            .iter()
-            .flat_map(Expression::free_vars)
-            .collect();
-        pending.extend(read.into_iter().rev());
-    }
-    let unread: Vec<usize> = (0..params.len())
-        .filter(|place| !order.contains(place))
-        .collect();
-    order.extend(unread);
-    order
 }
 
 /// The name of the `position`th expression a cone reads of the outside, while a subroutine is built.
@@ -418,6 +421,7 @@ fn site(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Op
         params: Vec::new(),
     };
     let cone = abstraction.scope(&cone);
+    let ranks = body.buffers().0.iter().copied().zip(0..).collect();
     let mut site = Site {
         name,
         cone,
@@ -425,6 +429,7 @@ fn site(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Op
         extents: Vec::new(),
         axes,
         ctx,
+        ranks: Arc::new(ranks),
     };
     site.extents = site
         .params
@@ -725,8 +730,9 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
 /// `h / 2` is a value over the key heads, and a column read at `2 * c + 1` beside `2 * c` one value over the columns;
 /// a value that reads one coordinate through two expressions is over that coordinate.
 ///
-/// Each subroutine is canonical: named by its content, its parameters in the order its canonical form reads them,
-/// which is one order for every site of one computation wherever its statements stand in `body`.
+/// Each subroutine is canonical: named by its content, its parameters in the order of their roles in it
+/// ([`Site::canonical`]), which is one order for every site of one computation wherever its statements stand in
+/// `body`.
 /// [`value_subroutine`] is the layer under this one, the making alone.
 ///
 /// `None` where the first value is no subroutine: it stands under a condition, it is an accumulator another

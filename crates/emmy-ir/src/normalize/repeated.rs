@@ -555,3 +555,120 @@ impl Places {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::normalize::normalize_body;
+    use crate::normalize::testing::*;
+
+    /// The normal form of `given`, as text; written out and normalized again it is itself.
+    fn formed(given: &str) -> String {
+        let normal = normalize_body(&body(given)).unwrap();
+        let again = normalize_body(&crate::normalize::written_out(&normal).unwrap()).unwrap();
+        assert!(
+            again == normal,
+            "{}\nagain:\n{}",
+            text(&normal),
+            text(&again)
+        );
+        text(&normal)
+    }
+
+    #[test]
+    fn the_two_halves_of_a_row_are_one_subroutine_over_the_row() {
+        // A projection read at its first eight columns and at the eight behind them, in one loop. The two operands
+        // of the product are indexed alike, so the content does not say which parameter is which: the sites agree
+        // by the buffers each parameter indexes.
+        let seen = formed(
+            "for i in 0..4:
+  for j in 0..8:
+    for k in 0..64:
+      x = load X[i, k]
+      low = load W[j, k]
+      high = load W[j + 8, k]
+      p = x * low
+      a <- add(a, p) over k
+      q = x * high
+      b <- add(b, q) over k
+    g = sigmoid(b)
+    v = a * g
+    out[i, j] = v",
+        );
+        assert_eq!(
+            seen.matches("\nsub ").count() + usize::from(seen.starts_with("sub ")),
+            1,
+            "{seen}"
+        );
+        assert!(
+            seen.contains("p0 in 0..16") && seen.contains("p1 in 0..4"),
+            "{seen}"
+        );
+        assert!(
+            seen.contains("](a1 + 8, a0)") && seen.contains("](a1, a0)"),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_value_read_at_a_quotient_of_a_coordinate_is_repeated_work_over_the_quotients() {
+        // The sum of a group of sixteen is read by every one of its sixteen columns, and once more at the group
+        // itself: one subroutine over the four groups. The square it folds has one reader once the two sums are
+        // one subroutine, and is written into it.
+        let seen = formed(
+            "for i in 0..8:
+  for c in 0..3:
+    for g in 0..4:
+      for e in 0..16:
+        x = load X[i, 16 * g + e]
+        s = x * x
+        t <- add(t, s) over e
+      w = load W2[g, c]
+      u = t * w
+      left <- add(left, u) over g
+    for k in 0..64:
+      for e in 0..16:
+        y = load X[i, 16 * (k / 16) + e]
+        r = y * y
+        z <- add(z, r) over e
+      own = load X[i, k]
+      scaled = z * own
+      m = load W1[k, c]
+      n = m * scaled
+      right <- add(right, n) over k
+    v = left + right
+    out[i, c] = v",
+        );
+        assert!(seen.contains("(p0 in 0..4, p1 in 0..8) -> acc0:"), "{seen}");
+        assert!(seen.contains("load X[p1, 16 * p0 + a2]"), "{seen}");
+        assert!(
+            seen.contains("](a2, a0)") && seen.contains("](p0 / 16, p1)"),
+            "{seen}"
+        );
+        // The square is folded where the sum stands: the sum, and the operand it scales, are the two subroutines.
+        assert_eq!(seen.matches(") -> ").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn a_row_read_as_two_quotients_is_a_value_over_the_finer_one() {
+        // The operand reads its row as `m / 4` and as `m / 8`: a value over the three quotients by four, which
+        // give the quotient by eight.
+        let seen = formed(
+            "for m in 0..10:
+  for j in 0..3:
+    for k in 0..7:
+      x = load X[m / 4, k]
+      y = load Y[m / 8, k]
+      p = x * y
+      w = load W[k, j]
+      q = p * w
+      acc <- add(acc, q) over k
+    out[m, j] = acc",
+        );
+        assert!(seen.contains("p0 in 0..3"), "{seen}");
+        assert!(
+            seen.contains("load Y[p0 / 2, ") || seen.contains("load Y[p1 / 2, "),
+            "{seen}"
+        );
+        assert!(seen.contains("a0 / 4"), "{seen}");
+    }
+}
