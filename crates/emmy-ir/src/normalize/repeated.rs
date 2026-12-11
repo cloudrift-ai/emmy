@@ -4,9 +4,11 @@
 //! and equal values are one value. Repeated work there is a value read more than once, and a value a loop repeats
 //! that placement cannot move out of that loop: it reads a coordinate bound further in, and that loop's not at all
 //! or only as a quotient or a remainder that takes fewer values than the loop has trips (a key head read at half
-//! the query head). Every use counts: two readers at one cell are two, and a store is one. A copy passes its readers on to what it copies. A
-//! load, a constant and a copy compute nothing and are never a subroutine. A recurrence and its seed stay as they
-//! are, and the rule reads the body of each as a place of its own, its parameters the coordinates around it.
+//! the query head). Every use counts: two readers at one cell are two, and a store is one. A copy passes its
+//! readers on to what it copies, and a conversion that loses nothing is a copy; one that rounds to a narrower type
+//! computes. A load, a constant and a copy compute nothing and are never a subroutine. A recurrence and its seed
+//! stay as they are, and the rule reads the body of each as a place of its own, its parameters the coordinates
+//! around it.
 //!
 //! Each such value is made a subroutine ([`super::outline`]), the values it reads first, so a subroutine calls the
 //! ones its value reads.
@@ -21,11 +23,12 @@ use super::outline::{computation, folded, outline_values, without_accum};
 use super::{extend_simplify_ctx, inner_ctx};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
+use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression, SimplifyCtx};
 use crate::field::SubroutineRef;
 use crate::numbering::{Chains, Number, spelled_key, value_numbers};
-use crate::statement::{Call, Loop, Statement};
+use crate::statement::{Assign, Call, Loop, Statement};
 use crate::{Name, Result};
 
 /// `body`, a kernel written out, with every value that is repeated work a call of a subroutine; `body` itself where
@@ -34,15 +37,59 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
     Places::default().place(body, &[], &[])
 }
 
-/// Whether `stmt` computes a value: it folds, selects or applies an operation.
-fn computes(stmt: &Statement) -> bool {
+/// Whether `stmt` computes a value: it folds, selects, applies an operation, or rounds a value to a narrower type.
+/// `types` are the types the values of the body say.
+fn computes(stmt: &Statement, types: &HashMap<Name, DType>) -> bool {
     match stmt {
         Statement::Accum(_) | Statement::Select(_) => true,
-        Statement::Assign(assign) => {
-            assign.value.as_var().is_none() && assign.value.as_literal().is_none()
-        }
+        Statement::Assign(assign) => match assign.value.as_var() {
+            Some(_) => narrows(assign, types),
+            None => assign.value.as_literal().is_none(),
+        },
         _ => false,
     }
+}
+
+/// Whether `assign`, which defines its value as another, rounds it: it says a type that holds less than the type the
+/// other is computed at, which is `f32` where the other says none. Such a conversion is part of the value it gives:
+/// a product rounded to `bf16` is the rounded product to every reader. A conversion that loses nothing is a copy.
+fn narrows(assign: &Assign, types: &HashMap<Name, DType>) -> bool {
+    let (Some(to), Some(from)) = (assign.dtype, assign.value.as_var()) else {
+        return false;
+    };
+    let from = types.get(from).copied().unwrap_or(DType::F32);
+    match (held(to), held(from)) {
+        (Some(to), Some(from)) => to.0 != from.0 || to.1 < from.1,
+        _ => to != from,
+    }
+}
+
+/// What a type holds: whether it is a float, and in how many bits. `None` for a pair packed in one element.
+fn held(dtype: DType) -> Option<(bool, u8)> {
+    use DType::*;
+    Some(match dtype {
+        F64 => (true, 64),
+        F32 => (true, 32),
+        F16 | BF16 => (true, 16),
+        F8E4M3 | F8E5M2 => (true, 8),
+        I64 | U64 => (false, 64),
+        I32 | U32 => (false, 32),
+        I16 | U16 => (false, 16),
+        U8 => (false, 8),
+        Bool => (false, 1),
+        F16x2 | F4E2M1x2 => return None,
+    })
+}
+
+/// The type each value of `body` says, at any depth.
+fn said(body: &Body) -> HashMap<Name, DType> {
+    let mut types = HashMap::new();
+    for stmt in body.iter_stmts() {
+        if let Some(dtype) = stmt.dtype() {
+            types.extend(stmt.defines().into_iter().map(|name| (name, *dtype)));
+        }
+    }
+    types
 }
 
 /// Who reads the values of one body, and which coordinates each value moves with.
@@ -74,6 +121,7 @@ impl Readers {
     fn of(body: &Body, frame: &[Arc<Axis>]) -> Readers {
         let defined: HashSet<Name> = body.defined().iter().copied().collect();
         let stmts = body.iter_stmts();
+        let types = said(body);
         let mut by: HashMap<Name, Vec<Reader>> = HashMap::new();
         for (ordinal, stmt) in stmts.iter().enumerate() {
             let own = match &**stmt {
@@ -81,7 +129,9 @@ impl Readers {
                 _ => None,
             };
             let reader = match &**stmt {
-                Statement::Assign(assign) if assign.value.as_var().is_some() => {
+                Statement::Assign(assign)
+                    if assign.value.as_var().is_some() && !narrows(assign, &types) =>
+                {
                     Reader::Copy(assign.name)
                 }
                 _ => Reader::Statement(ordinal),
@@ -278,8 +328,9 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Na
     // Every value that computes, with the coordinates around it.
     let mut values: Vec<(Name, Vec<Name>)> = Vec::new();
     let mut stack: Vec<Name> = around.iter().map(|axis| axis.name).collect();
+    let types = said(body);
     let mut consider = |name: Name, stmt: &Statement, stack: &[Name]| {
-        if computes(stmt) && !roots.contains(&name) {
+        if computes(stmt, &types) && !roots.contains(&name) {
             values.push((name, stack.to_vec()));
         }
     };

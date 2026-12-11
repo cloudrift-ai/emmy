@@ -804,8 +804,9 @@ one form whatever it was joined from. Written out and formed again, a kernel is 
 parameters and captured input buffers; a symbolic dim an index names is no coordinate, so the definition reads it free,
 as it reads a buffer. Repeated work is:
 - a recurrence, with its seed, which stay as they are;
-- a value more than one statement reads. Every reader counts, two at one cell are two, a store is one, and a copy (a
-  conversion included) passes its readers on to what it copies;
+- a value more than one statement reads. Every reader counts, two at one cell are two, a store is one, and a copy
+  passes its readers on to what it copies. A conversion that loses nothing is a copy. One that rounds to a narrower
+  type computes: a product rounded to `bf16` is the rounded product to every reader, and the seam's value;
 - a value a loop repeats that placement cannot move out of that loop. It reads a coordinate bound further in, and that
   loop's own not at all, or only as a quotient or a remainder that takes fewer values than the loop has trips (a key
   head read at half the query head). Its reader does move with that loop: where the reader is repeated with it, the
