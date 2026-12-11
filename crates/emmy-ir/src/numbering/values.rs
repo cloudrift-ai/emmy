@@ -609,6 +609,22 @@ impl Context<'_> {
             .iter()
             .map(|name| names.get(name).copied().unwrap_or(*name))
             .collect();
+        // A canonical subroutine that is no recurrence is spelled by its name, the digest of its content, which
+        // names what it calls in turn: a kernel's subroutines call one another a hundred deep, and spelled out each
+        // call would print everything under it. The name leaves out what an identity does: a size hint, and the
+        // type a load says. A recurrence is spelled out. A kernel written out calls nothing else, and its identity
+        // reads that spelling.
+        if given.canonical.is_some() && !given.is_recurrence() {
+            let spell =
+                |names: &mut dyn Iterator<Item = String>| names.collect::<Vec<_>>().join(", ");
+            return format!(
+                "{} = call {}[{}]({})",
+                call.name,
+                given.name,
+                spell(&mut buffers.iter().map(Name::to_string)),
+                spell(&mut call.args.iter().map(Expression::text)),
+            );
+        }
         let (target, definitions) = self
             .definitions
             .entry((Arc::as_ptr(given) as usize, buffers))
