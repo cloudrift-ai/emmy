@@ -143,10 +143,11 @@ def test_restamp_rewrites_the_golden_onto_the_fresh_lowering(golden, caplog):
     document = GoldenFile.load(golden)
     names = {row.name for row in document.rows}
     assert "matmul.square.2048" not in names, "a target no fresh kernel writes is dropped with its rows"
-    assert len(document.kernels) == 7 and len(document.programs) == 8, "the kernel goes; the traced program is provenance"
+    assert len(document.kernels) == 8 and len(document.programs) == 8, "the kernel goes; its program takes its fresh kernel"
+    assert not any(row.kernel == document.kernels[-1].ref for row in document.rows), "a kernel no stored kernel stands for has no row"
     proposals = {row.name for row in document.rows if not row.measured}
     assert proposals == {"matmul.square.512"}, "measured on another kernel: the row keeps its schedule only"
-    assert "1 of 8 kernels re-keyed, 1 dropped, 0 decisions dropped, 1 measured rows demoted" in caplog.text
+    assert "1 of 8 kernels re-keyed, 1 dropped, 1 added, 0 decisions dropped, 1 measured rows demoted" in caplog.text
 
     caplog.clear()
     with caplog.at_level("INFO"):
@@ -297,7 +298,7 @@ def test_restamp_drops_a_decision_the_fresh_parent_does_not_take(golden, caplog)
     assert all(row.kernel != orphan.ref for row in fresh.rows), "the piece's rows go with the decision"
 
 
-def test_restamp_refuses_to_write_a_golden_nothing_survives_in(golden, caplog):
+def test_restamp_refuses_to_write_a_golden_no_row_survives_in(golden, caplog):
     document = GoldenFile.load(golden)
     for index in range(len(document.programs)):
         document = _rename_output(document, index)
@@ -305,7 +306,7 @@ def test_restamp_refuses_to_write_a_golden_nothing_survives_in(golden, caplog):
     before = golden.read_bytes()
     with caplog.at_level("ERROR"), pytest.raises(SystemExit):
         handle_golden_restamp(Namespace(paths=[str(golden)]))
-    assert "no kernel survives" in caplog.text
+    assert "no row survives" in caplog.text
     assert golden.read_bytes() == before, "deleting or re-recording the file is a decision, not a restamp"
 
 

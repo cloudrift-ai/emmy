@@ -136,8 +136,8 @@ def handle_golden_restamp(args) -> None:
             continue
         for line in report.lines():
             logger.info("%s: %s", path, line)
-        if not fresh.kernels:
-            logger.error("%s: no kernel survives the fresh lowering; delete the file or re-record it on its card", path)
+        if document.rows and not fresh.rows:
+            logger.error("%s: no row survives the fresh lowering; delete the file or re-record it on its card", path)
             failed = True
             continue
         fresh.dump(path, overwrite=True)

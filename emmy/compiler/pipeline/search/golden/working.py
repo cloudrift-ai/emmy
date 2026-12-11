@@ -13,10 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from emmy import gpu
-from emmy.compiler import pipeline, provenance
 from emmy.compiler.context import Context
-from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.search.db import RoutingRow, is_placement_knob
 from emmy.compiler.pipeline.search.pins import measured_regime_pins
 from emmy.compiler.specialize import specialize_program
@@ -119,18 +116,11 @@ def _empty_inventory(ctx, *, model, model_quant_digest) -> tuple[GoldenFile, obj
     return document, ctx
 
 
-def whole_origins(coverage: Mapping, program) -> tuple[str, ...]:
-    """The traced ops a kernel computes, when it computes every one of them whole — the frontend slice that is the
-    kernel's exact Torch twin. Empty for a kernel holding part of an op."""
-    origins = tuple(sorted(origin for origin in coverage if origin in program.nodes))
-    return origins if origins and all(coverage[origin][2] for origin in origins) else ()
-
-
 def _append(graph, *, ctx, document: GoldenFile, name_prefix: str | None = None, realizations: list[dict] | None = None) -> int:
     """Append one traced program's kernels to ``document`` — at every set of sizes the row templates bind, since a
     kernel specialized at a size is a kernel of its own — and a row per kernel and template. Returns the kernels
     added."""
-    from .restamp import lift_targets  # noqa: PLC0415
+    from .restamp import lift_targets, target_origins  # noqa: PLC0415
 
     prepare_traced_graph(graph)
     traced = intern(document.programs, graph)
@@ -141,13 +131,7 @@ def _append(graph, *, ctx, document: GoldenFile, name_prefix: str | None = None,
     added = 0
     for bindings, group in by_bindings.items():
         program = specialize_program(graph, dict(bindings))
-        fused = Pipeline.build(pipeline.LOOP_PASSES).run(program.copy(), ctx=ctx, db=None)
-        totals = provenance.totals(fused)
-        origins = {
-            frozenset(node.buffer_names()): whole_origins(provenance.coverage(provenance.get(node), totals), graph)
-            for node in fused.nodes.values()
-            if isinstance(node.op, LoopOp)
-        }
+        origins = target_origins(graph, program, ctx)
         for outputs, tile in lift_targets(program, ctx).items():
             kernel = definition(tile, traced=traced, origins=origins.get(outputs, ()), bindings=dict(bindings))
             stored_before = len(document.kernels)

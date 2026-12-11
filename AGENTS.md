@@ -170,20 +170,23 @@ pytest session, `make test` or direct, also runs on a fresh tune DB (the root `t
 points `EMMY_TUNE_DB` at one unless the caller names one), so no test picks from a machine's stored measurements; a
 test that needs a DB sets its own.
 
-The suite holds every repository golden — the hardware goldens and each maintained recipe's model golden — to the
-fresh lowering of its own traced programs: a restamp (`emmy golden restamp`) must change nothing, one test node
-per traced program so the work scatters over the xdist workers and a failure names the kernels, decisions and rows the
-compiler now disagrees with. Lowering is GPU-free, so a stale golden is detectable on any machine. There is no list of
-expected failures. The fix is `emmy golden restamp PATH`: every kernel takes the body a fresh lowering gives it, every
-decision is taken again on the fresh parent, a row whose kernel was re-keyed — the stored body and the fresh one are
-two kernels — keeps its schedule and loses its microseconds (a proposal, no evidence until a record run on the card
-measures it again), a kernel no fresh kernel writes is dropped with its rows. A golden stores no identity, so a change
-to how identity is computed re-keys nothing. The `refresh-golden` skill owns the whole flow, including the
-record run and the delete-or-re-record decision. Never re-record a row to make a red node green. `make test`
-holds the RTX 5090's goldens; every other card's carry the off-lane `goldens` marker and run in the nightly refresh
-(`pytest tests/ -m goldens`), so run that before a change that may re-key them. The nightly `onboard-model` workflow
-still owns a model golden's exact-GPU replay. The one list of expected failures is `tests/stale_goldens.py`: the nodes
-a stack of PRs in flight re-keyed, which only that stack adds to and its last PR restamps and empties.
+The suite holds every repository golden — the hardware goldens and each maintained recipe's model golden — to the fresh
+lowering of its own traced programs: a restamp (`emmy golden restamp`) must change nothing, one test node per traced
+program so the work scatters over the xdist workers and a failure names the kernels, decisions and rows the compiler now
+disagrees with. Lowering is GPU-free, so a stale golden is detectable on any machine. There is no list of expected
+failures. The fix is `emmy golden restamp PATH`: every kernel takes the body a fresh lowering gives it, every decision
+is taken again on the fresh parent, a row whose kernel was re-keyed — the stored body and the fresh one are two kernels
+— keeps its schedule and loses its microseconds (a proposal, no evidence until a record run on the card measures it
+again), a stored kernel whose outputs the fresh lowering writes inside a bigger kernel is re-keyed to it, one whose
+outputs no fresh kernel writes all of is dropped with its rows, and the fresh kernels that write a split kernel's
+outputs, or every fresh kernel of a program no stored kernel stands in any more, are added with no row, so no program
+loses its kernels or its node. A golden stores no identity, so a change to how identity is computed re-keys nothing. The
+`refresh-golden` skill owns the whole flow, including the record run and the delete-or-re-record decision. Never
+re-record a row to make a red node green. `make test` holds the RTX 5090's goldens; every other card's carry the
+off-lane `goldens` marker and run in the nightly refresh (`pytest tests/ -m goldens`), so run that before a change that
+may re-key them. The nightly `onboard-model` workflow still owns a model golden's exact-GPU replay. The one list of
+expected failures is `tests/stale_goldens.py`: the nodes a stack of PRs in flight re-keyed, which only that stack adds
+to and its last PR restamps and empties.
 
 When running a large subset (e.g. `tests/compiler/`), pass the same `-n auto --dist=loadgroup` flags `make test` uses to
 parallelize (add `-p no:randomly` for a stable order):
