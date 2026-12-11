@@ -3,7 +3,9 @@
 Each test builds producer/consumer ``LoopOp``s by hand and splices them
 directly, asserting on the merged body structure. This skips the usual
 frontend → tensor-IR → loop-IR pipeline so failures point at the splicer
-itself rather than some upstream lowering quirk.
+itself rather than some upstream lowering quirk. A spliced kernel keeps each
+reduction as a call of its subroutine; the tests read the statements of what was
+spliced, so they take it written out.
 """
 
 from __future__ import annotations
@@ -15,7 +17,8 @@ from emmy.compiler.dtype import F16, DataType
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Var, affine_node, affine_terms
-from emmy.compiler.ir.loop import Accum, Assign, Load, Loop, LoopOp, UnfusableStmt, Write, splice_graph, splice_loops
+from emmy.compiler.ir import loop as loop_ir
+from emmy.compiler.ir.loop import Accum, Assign, Load, Loop, LoopOp, UnfusableStmt, Write
 from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.tensor import Tensor
@@ -29,6 +32,18 @@ from tests.compiler.helpers import recurrent
 def _loop(text: str) -> LoopOp:
     """A Loop op over the body ``text`` states."""
     return LoopOp(body=parse_body(text))
+
+
+def splice_loops(*args, **kwargs) -> LoopOp | None:
+    """The kernel the splice builds, written out."""
+    merged = loop_ir.splice_loops(*args, **kwargs)
+    return None if merged is None else merged.written_out()
+
+
+def splice_graph(graph: Graph) -> tuple[LoopOp, list[str]] | None:
+    """The kernel the splice of ``graph`` builds, written out, and its external buffers."""
+    result = loop_ir.splice_graph(graph)
+    return None if result is None else (result[0].written_out(), result[1])
 
 
 def _count_type(op: LoopOp, cls: type) -> int:
