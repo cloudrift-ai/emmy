@@ -174,15 +174,15 @@ in scope, one walk a scope, and joins sibling reduce loops that walk alike and s
 whose load positions overlap.
 
 `normalize/repeated.rs` is the rule: the values of the written-out body grouped by their numbers, each group asked
-whether it is repeated work (`Reads::repeated`), and the same question asked of the values the outline would make
-one subroutine. `normalize/outline.rs` makes a value a subroutine, in two layers as well: `value_subroutine`, the
-value over the bare coordinates it reads, and `outline_values`, the canonical subroutines of values that are one
-computation at other coordinates, with their parameters chosen, ordered by role and made as small as their sites
-allow. A value that stands under a condition, that is an accumulation a later loop goes on folding, that reads an
-accumulator while it runs or that reads a recurrence a step back is no subroutine. `normalize/subroutines.rs` holds the canonical form of a subroutine and the one object
-per content and buffer binding; a body's text does not say which of its subroutines are canonical, so
-`canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is the
-crate's because the normal form runs it: no knob, pin or evidence reaches it.
+whether it is repeated work (`Reads::repeated`), and the same question asked of the values the outline would make one
+subroutine. `normalize/outline.rs` makes a value a subroutine, in two layers as well: `value_subroutine`, the value
+over the bare coordinates it reads, and `outline_values`, the canonical subroutines of values that are one computation
+at other coordinates, with their parameters chosen, ordered by role and made as small as their sites allow. A value
+that stands under a condition, that is an accumulation a later loop goes on folding, that reads an accumulator while
+it runs or that reads a recurrence a step back is no subroutine. `normalize/subroutines.rs` holds the canonical form
+of a subroutine and the one object per content and buffer binding; a body's text does not say which of its subroutines
+are canonical, so `canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every
+step is the crate's because the normal form runs it: no knob, pin or evidence reaches it.
 Under the numbering with integers apart the order reads an integer taken apart as one mark first, whatever it is,
 so the copies of one step lay their sides alike; the integer added to a choice between coordinates (`c ? i : 0`)
 is taken apart as an affine form's is. The proof tells a place by its expression node, so it first gives every place
