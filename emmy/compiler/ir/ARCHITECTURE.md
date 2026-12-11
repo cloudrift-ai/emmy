@@ -865,9 +865,13 @@ the place it has among the others: a call that stands after a store reads the bu
 a recurrence stays (its steps are a loop), and the calls its body and its seed hold are expanded.
 
 **Identity.** A Tile kernel is lifted from the written-out body, so its term holds no call but a recurrence's, and its
-identity, the key of measured evidence, is the lowering of that term: the rule moves no Tile kernel's identity. Where
-a body that keeps calls is numbered, a call of a canonical subroutine is spelled by the subroutine's name, the digest
-of its content. A recurrence is spelled out, which is what a written-out kernel's identity reads.
+identity, the key of measured evidence, is the lowering of that term: the rule moves no Tile kernel's identity. A
+Loop kernel's identity reads its body written out as well (`LoopOp._body_identity`): what stays a subroutine is no
+part of what a kernel computes, so a Loop kernel and the tile lifted from it key off one content, and the wire of a
+kernel formed from no loop op, which is a loop op over its derived body, has the identity of the tile it was written
+from. Where a body that keeps calls is numbered, for the order and the names of its own normal form, a call of a
+canonical subroutine is spelled by the subroutine's name, the digest of its content. A recurrence is spelled out,
+which is what a written-out kernel's identity reads.
 
 A chain of subroutines each read at cells no other path reaches is as many subroutines as it has links, and written
 out it doubles a link. Such a chain is a recurrence the roll did not find. The expansion counts what it writes and
