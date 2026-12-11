@@ -62,6 +62,11 @@ def _inputs() -> dict[str, np.ndarray]:
     return {"x": rng.standard_normal((4, 5)).astype(np.float32), "w": rng.standard_normal((6, 5)).astype(np.float32)}
 
 
+def _stored(piece: Body, target, arrays: dict[str, np.ndarray]) -> np.ndarray:
+    """What ``piece`` stores of ``target``: its value over the subroutine's parameters, in their order."""
+    return _run(piece, arrays).reshape([axis.extent.as_static() for axis in target.axes])
+
+
 def test_a_kernel_keeps_its_subroutines_and_reads_its_buffers_through_them():
     """The kernel keeps the product, which its output and its row statistic both read, and writes out the statistic,
     which is read once. Its inputs are read through the subroutine, and the outlined body, written out, is the
@@ -153,7 +158,7 @@ def test_a_cut_stores_the_subroutine_and_every_call_reads_the_store():
     assert set(reader.inputs) == {"ws"}
     arrays = _inputs()
     want = _run(body, arrays)
-    arrays["ws"] = _run(pieces["ws"], arrays).reshape(4, 6)
+    arrays["ws"] = _stored(pieces["ws"], product, arrays)
     np.testing.assert_allclose(_run(rest, arrays), want, rtol=1e-6, atol=1e-6)
 
 
@@ -165,8 +170,8 @@ def test_cuts_compose_and_a_piece_reads_another_pieces_store():
     assert set(LoopOp(body=expand_calls(rest)).inputs) == {"ws_h", "ws_m"}
     arrays = _inputs()
     want = _run(body, arrays)
-    arrays["ws_h"] = _run(pieces["ws_h"], arrays).reshape(4, 6)
-    arrays["ws_m"] = _run(pieces["ws_m"], arrays).reshape(4)
+    arrays["ws_h"] = _stored(pieces["ws_h"], product, arrays)
+    arrays["ws_m"] = _stored(pieces["ws_m"], statistic, arrays)
     np.testing.assert_allclose(_run(rest, arrays), want, rtol=1e-6, atol=1e-6)
 
 
@@ -176,7 +181,7 @@ def test_the_outlined_body_expands_to_the_stored_kernel():
     kernel, body, arrays = _kernel(), _outlined(), _inputs()
     pieces, rest = cut_subroutines(body, {})
     assert not pieces
-    assert LoopOp(body=expand_calls(rest)).body.structural_key() == written_out(kernel.body).structural_key()
+    assert written_out(rest).structural_key() == written_out(kernel.body).structural_key()
     np.testing.assert_allclose(kernel.forward(*(arrays[name] for name in kernel.inputs)), _run(body, arrays), rtol=1e-6)
 
 

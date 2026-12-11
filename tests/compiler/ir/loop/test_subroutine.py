@@ -1,13 +1,13 @@
-"""A kernel keeps the subroutines it is built with, computes what their calls compute, and a buffer renaming keeps a
-shared definition one. A reader that needs every operation reads it written out. The expansion itself is the
-statement crate's step, tested beside it."""
+"""A kernel keeps a subroutine where it names repeated work, computes what its calls compute, and a buffer renaming
+keeps a shared definition one. A reader that needs every operation reads the kernel written out. The expansion and
+the rule are the statement crate's, tested beside it."""
 
 import numpy as np
 import pytest
 
 from emmy.compiler.ir.loop import LoopOp, splice_loops
 from emmy.compiler.ir.loop.assembly import definitions
-from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, expand_calls, parse_body, prepare_body
+from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, parse_body, prepare_body, written_out
 
 _PROJECT = """
 sub project(row in 0..3, col in 0..8) -> sum:
@@ -41,10 +41,15 @@ def test_shifted_calls_preserve_values_and_share_common_loads(offset):
     assert len(definitions(prepared)) == 1
     assert len(tuple(prepared.iter_of_type(Call))) == (1 if offset == 0 else 2)
 
-    op = LoopOp(body=expand_calls(body))
-    assert not tuple(op.body.iter_of_type(Call))
-    assert len(op.body.accums) == (1 if offset == 0 else 2)
-    assert len([load for load in op.body.loads if load.input == "x"]) == 1
+    # The kernel keeps the projection its sum reads at two columns. Read twice at one cell it is one use, since the
+    # sum of a value with itself is twice it, and no repeated work.
+    op = LoopOp(body=body)
+    assert len(tuple(op.body.iter_of_type(Call))) == (0 if offset == 0 else 2)
+    assert len(definitions(op.body)) == (0 if offset == 0 else 1)
+    flat = op.written_out().body
+    assert not tuple(flat.iter_of_type(Call))
+    assert len(flat.accums) == (1 if offset == 0 else 2)
+    assert len([load for load in flat.loads if load.input == "x"]) == 1
     x = np.linspace(-1, 1, 48, dtype=np.float32).reshape(3, 16)
     weight = np.linspace(-0.5, 0.5, 128, dtype=np.float32).reshape(8, 16)
     inputs = {"x": x, "weight": weight}
@@ -58,8 +63,8 @@ def test_buffer_renaming_preserves_shared_definitions():
     renamed = compact.rename_buffers({"x": "input", "weight": "matrix", "out": "output"})
     assert len(definitions(renamed)) == 1
     assert definitions(renamed)[0].buffers == ("input", "matrix")
-    expanded = LoopOp(body=expand_calls(compact)).body.rename_buffers({"x": "input", "weight": "matrix", "out": "output"})
-    assert expand_calls(renamed).structural_key() == expanded.structural_key()
+    expanded = written_out(compact).rename_buffers({"x": "input", "weight": "matrix", "out": "output"})
+    assert written_out(renamed).structural_key() == expanded.structural_key()
 
 
 _PROJECTION = """
@@ -83,10 +88,10 @@ for i in 0..4:
 """
 
 
-def test_two_projections_against_one_operand_are_two_calls_kept_and_one_reduction_written_out():
-    """Fusion makes each reduction a call of its subroutine, and the kernel keeps both. Written out, the normal form
-    makes the two one loop that loads the shared operand once, and that loop is what the lift forms one fold with two
-    states from. So the lift reads a kernel written out, and a call is no node of its term."""
+def test_two_projections_against_one_operand_are_one_reduction_and_no_subroutine():
+    """Fusion joins each projection as a call of its subroutine. Each is read once, so neither is repeated work and
+    the kernel keeps no subroutine: the normal form makes the two one loop that loads the shared operand once, and
+    that loop is what the lift forms one fold with two states from."""
     from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 
     loops = {
@@ -95,9 +100,10 @@ def test_two_projections_against_one_operand_are_two_calls_kept_and_one_reductio
         "out": LoopOp(body=parse_body(_PRODUCT)),
     }
     kernel = splice_loops(loops, {("out", "gate"): ("gate", "gate"), ("out", "up"): ("up", "up")}, roots=(("out", "out"),))
-    assert len(kernel.body.iter_of_type(Call)) == 2 and not kernel.body.iter_of_type(Accum)
+    assert not kernel.body.iter_of_type(Call)
 
     flat = kernel.written_out()
+    assert flat.body == kernel.body
     (reduction,) = (loop for loop in flat.body.iter_of_type(Loop) if loop.is_reduce)
     assert len([stmt for stmt in reduction.body if isinstance(stmt, Accum)]) == 2
     assert [load.input for load in flat.body.loads].count("x") == 1

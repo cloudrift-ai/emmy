@@ -916,10 +916,9 @@ pub fn written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>
 }
 
 /// A body with one of its values a call of a subroutine, and that subroutine: the value with everything it reads,
-/// over what it reads of the coordinates around it (`emmy_ir::normalize::outline_value`). `around` are the
-/// coordinates bound around the body and `roots` the values read from outside it. The subroutine is not named by its
-/// content: the normal form names the subroutines of a body it forms, and `canonical_subroutine` names one. `None`
-/// where the value is no subroutine.
+/// over what it reads of the coordinates around it, canonical (`emmy_ir::normalize::outline_value`). `around` are
+/// the coordinates bound around the body and `roots` the values read from outside it. `None` where the value is no
+/// subroutine.
 #[pyfunction]
 #[pyo3(signature = (body, name, around=None, roots=Vec::new()))]
 pub fn outline_value<'py>(
@@ -948,6 +947,26 @@ pub fn outline_value<'py>(
             ))
         })
         .transpose()
+}
+
+/// One value of a body as a subroutine over the coordinates it reads, and those coordinates: the first layer of
+/// `outline_value`, the making alone, with no canonical parameters and no name by content
+/// (`emmy_ir::normalize::value_subroutine`). `None` where the value is no subroutine.
+#[pyfunction]
+pub fn value_subroutine<'py>(
+    body: &Bound<'py, PyAny>,
+    name: &str,
+) -> PyResult<Option<(Bound<'py, PySubroutine>, Py<PyAny>)>> {
+    let made =
+        emmy_ir::normalize::value_subroutine(&PyBody::from_iterable(body)?, Name::new(name), &[])
+            .py()?;
+    made.map(|(target, at)| {
+        Ok((
+            PySubroutine::wrap(body.py(), &target)?,
+            at.to_py(body.py())?,
+        ))
+    })
+    .transpose()
 }
 
 #[pyfunction]
@@ -1170,6 +1189,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(prepare_body, m)?)?;
     m.add_function(wrap_pyfunction!(expand_calls, m)?)?;
     m.add_function(wrap_pyfunction!(outline_value, m)?)?;
+    m.add_function(wrap_pyfunction!(value_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(written_out, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(one_operation_per_definition, m)?)?;

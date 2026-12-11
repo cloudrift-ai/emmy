@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls::object;
+use super::canonical_subroutine;
 use super::outline::{folded, outline_values, without_accum};
-use super::{canonical_calls, canonical_subroutine};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
 use crate::field::SubroutineRef;
@@ -330,9 +330,8 @@ impl Places {
             }))
         })?;
         for group in heads(&out, around, roots) {
-            // Named as it is made: the next value's subroutine calls it, and is told from others by its content.
             if let Some((kept, _)) = outline_values(&out, &group, around, roots)? {
-                out = canonical_calls(&kept)?;
+                out = kept;
             }
         }
         Ok(out)

@@ -39,6 +39,7 @@ pretty_body = _ir.pretty_body
 normalize_body = _ir.normalize_body
 expand_calls = _ir.expand_calls
 outline_value = _ir.outline_value
+value_subroutine = _ir.value_subroutine
 written_out = _ir.written_out
 canonical_subroutine = _ir.canonical_subroutine
 prove_steps = _ir.prove_steps
@@ -90,6 +91,7 @@ __all__ = [
     "normalize_body",
     "expand_calls",
     "outline_value",
+    "value_subroutine",
     "written_out",
     "canonical_subroutine",
     "normalize_lambda_body",

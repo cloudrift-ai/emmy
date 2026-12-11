@@ -347,7 +347,7 @@ pub use congruent::*;
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
-pub use outline::{outline_value, outline_values};
+pub use outline::{outline_value, outline_values, value_subroutine};
 pub use place::*;
 pub use ranges::*;
 use repeated::repeated_work;

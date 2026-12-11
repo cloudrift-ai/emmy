@@ -72,8 +72,9 @@ def _products(tile: TileOp) -> list[Seam]:
 
 
 def _extents(seam: Seam) -> tuple[int, ...]:
-    """The extents of the parameters ``seam``'s subroutine is stored over."""
-    return tuple(axis.extent.as_static() for axis in seam.target.axes)
+    """The extents of the parameters ``seam``'s subroutine is stored over, the least first: which parameter comes
+    first is the subroutine's content, and no test of a seam's cells guards it."""
+    return tuple(sorted(axis.extent.as_static() for axis in seam.target.axes))
 
 
 def _seam(tile: TileOp, *, reads: set[str], reduces: bool, extents: tuple[int, ...] | None = None) -> Seam:
@@ -1197,7 +1198,7 @@ def test_a_value_stored_once_per_group_of_a_flattened_axis_is_one_seam_with_its_
     the copy over the stream axis. Cut once, both read one workspace and the values stay."""
     lifted, root = _lifted(_stream_statistic_graph(gated))
     statistics = _products(root.op)
-    assert [_extents(seam) for seam in statistics] == [(8, 4)], [seam.spelling for seam in statistics]
+    assert [_extents(seam) for seam in statistics] == [(4, 8)], [seam.spelling for seam in statistics]
     fragment = realize(root, tuple(statistics))
     (producer,) = _producers(fragment)
     assert all(producer.id in node.inputs for node in _pieces(fragment) if node is not producer)
@@ -1244,7 +1245,7 @@ def test_a_value_read_at_a_flat_coordinates_remainder_is_one_seam_with_its_copy_
     lifted, root = _lifted(_head_norm_graph())
     products = _products(root.op)
     _assert_cut_computes_the_kernel(lifted, realize(root, tuple(products)), seed=3)
-    assert [_extents(seam) for seam in products] == [(8, 4, 12)], [seam.spelling for seam in products]
+    assert [_extents(seam) for seam in products] == [(4, 8, 12)], [seam.spelling for seam in products]
     _assert_one_producer_serves_every_reader(root, products[0])
 
 
@@ -1348,7 +1349,7 @@ def test_a_product_read_through_a_window_clamp_is_stored_over_its_tokens() -> No
     two tokens, each window position loads the token it clamps to, and the cut computes what the fused kernel does."""
     lifted, root = _lifted(_history_window_projection_graph())
     _assert_cut_computes_the_kernel(lifted, realize(root, cuttable_seams(root.op)), seed=11, atol=1e-6)
-    assert sorted(_extents(_seam(root.op, reads={"x0", "x1"}, reduces=True))) == [2, 16]
+    assert _extents(_seam(root.op, reads={"x0", "x1"}, reduces=True)) == (2, 16)
 
 
 def _flat_row_mix_graph() -> Graph:

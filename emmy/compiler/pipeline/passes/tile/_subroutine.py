@@ -214,19 +214,19 @@ def _outlined(exact: int, body: Body) -> Body:
     formed: dict[Subroutine, Subroutine] = {}
 
     def place(stmts: Body, around: tuple, roots: tuple[str, ...]) -> Body:
-        """One place of the kernel: each reduction it folds itself a subroutine, then every subroutine it calls with
-        the places of its own body and named by its content."""
+        """One place of the kernel: the subroutines it calls first, then each reduction it folds itself."""
+        stmts = stmts.map(lambda stmt: stmt.replace(target=over(stmt.target)) if isinstance(stmt, Call) else stmt)
         for name in _reductions(stmts):
             if name not in roots and (found := outline_value(stmts, name, around, list(roots))) is not None:
                 stmts = found[0]
-        return stmts.map(lambda stmt: stmt.replace(target=over(stmt.target)) if isinstance(stmt, Call) else stmt)
+        return stmts
 
     def over(target: Subroutine) -> Subroutine:
         if target not in formed:
             inner = place(target.body, target.axes, (target.result,))
             seed = None if target.seed is None else over(target.seed)
             same = inner == target.body and seed is target.seed
-            formed[target] = canonical_subroutine(target if same else Subroutine(target.name, target.axes, inner, target.result, seed))
+            formed[target] = target if same else canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result, seed))
         return formed[target]
 
     return _stored_as_codes(place(body, (), ()))

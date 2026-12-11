@@ -37,8 +37,8 @@ from emmy.compiler.ir.stmt import (
     Write,
     canonical_subroutine,
     expand_calls,
-    outline_value,
     prepare_body,
+    value_subroutine,
     written_out,
 )
 from emmy.utils import cached_method
@@ -427,8 +427,8 @@ def joined(
     close: bool = True,
 ) -> Body:
     """The loops of a region as one body. The value a loop stores is a subroutine over the coordinates it reads
-    (``outline_value``), and a load of a buffer another loop of the region stores is a call of it at the cell the
-    load names. ``edges`` says which loads those are, ``(loop, buffer)`` to the loop and the output that stores it.
+    (``value_subroutine``: the normal form writes it out at once, so it is given no canonical parameters and no
+    name), and a load of a buffer another loop of the region stores is a call of it at the cell the load names. ``edges`` says which loads those are, ``(loop, buffer)`` to the loop and the output that stores it.
     ``roots`` are the stores the body keeps, ``(loop, output)``: each root loop stands in the body as it is, with
     its reads of the other loops calls. Nothing is written out where it is read: what stays a subroutine is the
     normal form's to say.
@@ -483,12 +483,10 @@ def joined(
         key = (tag, output)
         if key not in values:
             (write,) = (write for write, _ in program.loops[tag].writes if write.output == output)
-            found = outline_value(_storing(member(tag), (output,)), write.values[0])
+            found = value_subroutine(_storing(member(tag), (output,)), write.values[0])
             if found is None:
                 raise NotSupported(f"the value loop {tag!r} stores to {output!r} is no subroutine")
-            kept, target = found
-            (call,) = (stmt for stmt in kept.iter_of_type(Call) if stmt.name == write.values[0])
-            values[key] = (target, call.args)
+            values[key] = found
         return values[key]
 
     seeds = {name for body in loops.values() for name in seed_buffers(body)}
