@@ -159,13 +159,30 @@ once to learn the order on state rolled back, once in it, so a parameter or buff
 index the content gives it. Two loads of one buffer that tie on rank order the normal form by their names, and the
 identity stays the same whatever the buffers are called.
 
+The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies: `written_out`, every
+call but a recurrence's expanded and the normal form of the operations taken (`operations`, which is private), and
+the rule for what is a subroutine (`normalize/repeated.rs`), read off that once; `normalize_body` is both.
+
 `normalize/calls.rs` expands a call (`expand_calls`): the subroutine's body in place of the call, at its arguments,
-under names of its own, each statement at the outermost loop around the call that binds what it reads. It keeps no
-table of what it wrote: the calls are placed first, so equal calls are one, and placement and the merge of sibling
-reduce loops share what two expanded bodies have in common. That merge (`normalize/siblings.rs`) reads the reduction
-depth of every name in scope, one walk a scope, and joins sibling reduce loops that walk alike and stand at one depth
-beside the ones whose load positions overlap. The step is the crate's because the normal form will run it: no knob,
-pin or evidence reaches it.
+under names of its own, each statement at the outermost loop around the call that binds what it reads. A subroutine
+is expanded once per demand: a second call at the same arguments, simplified under the loops around it, reads the
+value of the first for as long as the scope that holds it is open, since a layer reads one producer along many
+paths. A body that would grow past 256 statements for each statement it has is refused: a chain of subroutines each
+read at several cells, which only a recurrence holds. Placement and the merge of sibling reduce loops then share
+what two expanded bodies have in common. That merge (`normalize/siblings.rs`) reads the reduction depth of every name
+in scope, one walk a scope, and joins sibling reduce loops that walk alike and stand at one depth beside the ones
+whose load positions overlap.
+
+`normalize/repeated.rs` is the rule: the values of the written-out body grouped by their numbers, each group asked
+whether it is repeated work (`Reads::repeated`), and the same question asked of the values the outline would make
+one subroutine. `normalize/outline.rs` makes a value a subroutine, in two layers as well: `value_subroutine`, the
+value over the bare coordinates it reads, and `outline_values`, the canonical subroutines of values that are one
+computation at other coordinates, with their parameters chosen, ordered by role and made as small as their sites
+allow. A value that stands under a condition, that reads an accumulator while it runs or that reads a recurrence a
+step back is no subroutine. `normalize/subroutines.rs` holds the canonical form of a subroutine and the one object
+per content and buffer binding; a body's text does not say which of its subroutines are canonical, so
+`canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is the
+crate's because the normal form runs it: no knob, pin or evidence reaches it.
 Under the numbering with integers apart the order reads an integer taken apart as one mark first, whatever it is,
 so the copies of one step lay their sides alike; the integer added to a choice between coordinates (`c ? i : 0`)
 is taken apart as an affine form's is. The proof tells a place by its expression node, so it first gives every place
