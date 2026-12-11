@@ -396,6 +396,22 @@ goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in
   everything under it, and a kernel's subroutines call one another a hundred deep. A recurrence is still spelled
   out, so the identity of a kernel written out, which Tile kernels are lifted from, does not move.
 - **PR 5's roll runs ahead of the writing out** (see PR 5, step 1).
+- **A rounding is part of its value, a reduction's too.** With the rounding of a reduction a copy, the cut stored
+  the reduction's workspace at the rounded type and each reader kept a conversion after its load, which a
+  contraction's operand does not read through. The cut offers a reduction as its reader takes it, and its analysis of
+  a workspace every reader narrows is gone.
+- **The question is asked of the values that become one subroutine.** A number leaves out the tests a value takes,
+  and the outline does not: values that number alike and take other tests were made a subroutine each, called once.
+- **A value that reads an accumulator while it runs is no subroutine.** It is no value of its coordinates. The
+  stored wire of a twisted piece held such subroutines, and written out again folded its running maximum twice.
+- **A Loop kernel's identity reads its body written out.** It digested the kept body, so a kernel that keeps a
+  subroutine and the tile lifted from it had two identities, and the wire of a kernel formed from no loop op was no
+  longer keyed as the tile it was written from.
+- **A pickled body keeps its canonical subroutines.** The pipeline expands forks in worker processes. A body came
+  back through its text, its subroutines no canonical objects, and the cut, which reads the kernel's own
+  subroutines, saw two objects of one and split an output region that shares a value.
+- **The storing kernel reads a written-out kernel as it is given.** The lift's row binding hands it a body the
+  normal form would undo.
 
 **Where each part lives:**
 - **The crate's normal form**: the rule for what stays a subroutine, with the two steps it needs: writing a call out
