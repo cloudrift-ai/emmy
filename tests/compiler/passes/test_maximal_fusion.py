@@ -45,7 +45,7 @@ def test_chained_matmuls_fuse_into_one_nested_reduction() -> None:
     result = Pipeline.build(LOOP_PASSES).run(_chained_matmuls())
     kernels = [node for node in result.nodes.values() if isinstance(node.op, LoopOp)]
     assert [node.id for node in kernels] == ["y"]
-    assert _nests_reduce(kernels[0].op)
+    assert _nests_reduce(kernels[0].op.written_out())
 
 
 def test_nested_reduction_fusion_preserves_numerics() -> None:
@@ -104,7 +104,7 @@ def test_a_reduction_reading_at_a_symbolic_dim_fuses(kind: str) -> None:
     fused = Pipeline.build(LOOP_PASSES).run(_reduction_reading_at_a_symbolic_dim(kind))
     # The exported ``heads`` is a loop beside the reduction, so the one kernel stores both.
     (kernel,) = [node for node in fused.nodes.values() if isinstance(node.op, LoopOp)]
-    assert any("num_tokens" in index.free_vars() for load in kernel.op.body.loads for index in load.index)
+    assert any("num_tokens" in index.free_vars() for load in kernel.op.written_out().body.loads for index in load.index)
     bound = specialize_program(fused, {"num_tokens": len(x)})
     got = backend.run(backend.compile(bound), input_data={"x": x})[0].outputs["y"]
     want = (x[-1:] if kind == "last_row" else x[None]) ** 2

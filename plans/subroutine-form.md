@@ -9,7 +9,7 @@ and the last PR records every hardware golden again.
 | ahead | Constants as expressions (#1543), typed loads (#1545), three follow-ups (#1546, #1547, #1548) | merged |
 | 1 | Undo an unrolled loop: the branches of a select that are one body become that body | merged (#1550) |
 | 2 | The crate writes a call out, and Python's way goes | #1551, not merged |
-| 3 | No flattening, end to end: a kernel keeps its subroutines through the lift, and identity reads them | #1553, stopped at 3.0: the lift's forming of a fold needs a third answer, the order is back with the user |
+| 3 | A kernel keeps its subroutines from fusion to the stored file, and a reader that needs every operation reads it written out | #1553, in progress |
 | 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | not started |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | not started |
 | 6 | Scheduling and realization on the GPU | not started |
@@ -17,8 +17,12 @@ and the last PR records every hardware golden again.
 
 ## The shape
 
-1. **Nothing flattens a kernel.** It keeps its subroutines from fusion through the lift to the stored file, and its
-   identity is read from that body, calls and all. This is PR 3.
+1. **A kernel keeps its subroutines**, from fusion to the stored file, and the identity of the Loop kernel is read
+   from that body, calls and all. **A reader that needs every operation reads it written out**: each call expanded
+   and the normal form taken again. The Tile lift is the first such reader, because it forms a fold from a reduce
+   loop and the normal form of the written-out body is what makes two reductions over one range one loop. A splice
+   that takes a fused kernel as a member, the cut, the roll and the host runner read it the same way. The term holds
+   no call, and a Tile kernel's identity, the key of measured evidence, is the lowering of its term. This is PR 3.
 2. **A region is joined, not written out.** Fusion writes each member of a region as a subroutine over its output's
    cells, and a reader's load of that buffer as a call. Fusion writes nothing out at a read: what is written out is
    settled once the region is whole, by the next rule. This is PR 4.
@@ -101,10 +105,8 @@ nothing has to turn the new form back into the old one for a stage that is not r
 removes the one it replaces.
 
 An order that kept every measured row would need these, and this one does not:
-- **A second copy of each kernel, written out, for identity to read.** Identity reads the body a kernel has, from
-  PR 3 on.
-- **The lift writing every call out at its top**, and a normal form that must not run inside the lift. The lift takes
-  a call (PR 3) before the normal form decides what stays one (PR 4).
+- **A second copy of each kernel, written out, kept beside it.** A kernel has one body, the one with its
+  subroutines. What a reader takes written out is computed where it is read and kept nowhere.
 - **A normal form that may write a call out but may not make a subroutine**, so that a kernel written out stays its
   own normal form. The rule and the making of a subroutine land together, in PR 4.
 - **The cut keeping its own search beside the kernel's subroutines**, to hold the names of the seams still. It
@@ -112,10 +114,22 @@ An order that kept every measured row would need these, and this one does not:
 - **The new roll held to f32** until the old one is gone. It takes a state of any type from its first commit.
 - **A stale list kept program by program**, and a restamp of one program. Every PR restamps whole files.
 
+**The lift reads a kernel written out, and that was chosen** (stage 3.0, by the user). The plan first had the term
+hold a call as a node. Then two reductions that the written-out normal form makes one loop, the gate and up
+projections of a gated MLP for one, would be two folds: other sites and other code. So "computed where it is read"
+is the Loop body with the call written out and the normal form taken again, as a recurrence is read from its
+storing kernel. Two things follow, and later PRs meet them:
+- **A Tile kernel's identity reads no call** until the normal form makes subroutines. PR 3 re-keys only the few
+  kernels the normal form spells another way when it runs ahead of the writing out.
+- **From PR 4 the written-out form is a form of its own.** With the rule in the normal form, the normal form of a
+  written-out body makes the subroutines again. What the lift reads is then the body written out under the normal
+  form's other steps: PR 4 says how.
+
 What is left between PRs is unfinished, not provisional:
 - From PR 3 a kernel keeps the subroutines the splice builds today, a reduction each. PR 4 changes which ones a
   kernel has, not how any stage takes them.
-- From PR 3 a subroutine has a storage site with one value, computed where it is read. PR 6 adds the others.
+- From PR 3 a subroutine that is no recurrence has one storage: computed where it is read. PR 6 adds the others,
+  each a reading of the Loop body, as the storing kernel of a recurrence is.
 - The roll over the graph and the pass that cuts a recurrence out of a step are today's code. They go in PR 5 and
   PR 6, when what replaces them lands.
 
@@ -175,7 +189,8 @@ and the native modules (#1548), and a static half-precision scalar as a typed li
 - **After fusion every load of a kernel says its buffer's type.** A load a later pass builds (a cut's workspace, a
   split's map, a recurrence's seed) carries none. No identity reads a load's type.
 - **A load's value key still holds an empty place where its type would go**, kept only so that no kernel re-keyed.
-  PR 3 re-keys every kernel with a reduction, so PR 3 drops it.
+  Dropping it moves every value number, and the normal form orders the operands of a sum by them, so every kernel's
+  text and operand order move with it. It goes in the PR that re-keys every kernel: PR 3 does not.
 - **Stored kernels still hold untyped text.** Every kernel's text changes at the next restamp, with the same
   identity.
 - **A static FP16 or BF16 scalar, and a nonfinite FP32, FP16 or BF16 one, is a typed `Let` literal** in the kernel
@@ -266,72 +281,74 @@ This is new code under every kernel, so the done test of 2.0 runs before 2.1 rem
 
 Done when: nothing under `emmy/` writes a call out but through the crate, and CI is green.
 
-## PR 3: a kernel keeps its subroutines, end to end
+## PR 3: a kernel keeps its subroutines, and its readers read it written out
 
 `main` has a subroutine form already: the splice builds a region with every reduction a call of its shared subroutine,
-and the kernel's construction writes every call out but a recurrence's. This PR keeps that body, from fusion through
-the lift to the stored file, and identity reads it. It is the form the splice writes today: PR 4 decides what stays a
-subroutine.
+and the kernel's construction writes every call out but a recurrence's. This PR keeps that body, from fusion to the
+stored file, and the Loop kernel's identity reads it. It is the form the splice writes today: PR 4 decides what stays
+a subroutine.
 
-The lift goes first. It takes a call before a kernel hands it one, so nothing has to write calls out at its top.
+**3.0 Read first.** Every place that reads a kernel's body as written out was listed, each with one of two answers:
+it takes a body with calls, or it is a recognizer that reads the body with its subroutines written out by PR 2's step
+and whose result takes the normal form again. The list is in the PR body. One reader fit neither answer, **the
+lift's forming of a fold**:
+- The lift makes one fold from one reduce loop, and every accumulator of the loop is a state of it.
+- Which reductions share a loop is settled by the normal form of the kernel written out. The gate and up projections
+  of a gated MLP are two calls in the splice's body and one loop with two accumulators written out. 19 of the 260
+  corpus cases and 471 of the 1,922 stored kernels of the RTX 5090 hardware golden hold such a loop.
+- A call held as a node of the term would be a fold of its own: other sites and other code. PR 4's rule does not
+  remove the case, since the gate is read twice by its activation.
 
-**3.0 Read first.** List every place that reads a kernel's body as written out: the lift and what it recognizes by
-reading loads (a twist recipe, a contraction's spine, the order of free axes, the binding of rows), the pass that cuts
-a recurrence out of a step, the cut's outline, the host runner, a splice that takes a fused kernel as a member, and
-each pass that rewrites a body after the splice. Each gets one of two answers, and both are final:
-- **It takes a body with calls.**
-- **It is a recognizer.** It reads the body with its subroutines written out, by PR 2's step, and its result takes
-  the normal form again. A twist recipe is checked this way.
+The user chose: inline and share again. So the stage settled:
+- **How the lift takes a subroutine.** It reads the kernel written out, each call expanded and the normal form taken
+  again. The term holds no call.
+- **How a kernel reads its inputs, its outputs and its axes through calls.** Its buffers read through a subroutine.
+  Its own loops are those of its own statements, and a reader that needs every loop reads the subroutines too.
+- **What a file stores when two programs reach one kernel through two bodies.** The body each was formed from.
+  Measured evidence joins on the Tile kernel's identity, which is read from the term, so the two are one kernel with
+  two stored texts.
 
-The stage also settles:
-- How the term holds a subroutine its readers share, and writes it back as a call.
-- How a kernel reads its inputs, its outputs and its axes through calls.
-- What a file stores when two programs reach one kernel through two bodies.
-
-Done when: each reader has its answer and none needs a third. If one does, the PR stops and the order is taken back
-to the user.
-
-**3.1 The lift takes a call.** A call is one node of the term that its readers share, and the term writes it back as
-a call, whatever the number of its readers. The recognizers read through it as 3.0 says. A subroutine gets its
-storage site, the carried state's `STAGE` site at the subroutine's route, with one value for now: computed where it is
-read. The lowering writes the value out at each reader, which is the code every kernel has today. A recurrence keeps
-the storages it has.
-
-Done when: hand-written kernels with calls, and the splice's own body taken before its calls are written out, lift,
-read back as themselves and lower to the code of the same kernel written out.
+**3.1 The readers read a kernel written out.** One reading (`written_out`: the calls expanded by PR 2's step, then
+the normal form) is taken by the lift's entry, the storing kernel of a recurrence (so the host runner, the cut's
+outline and the structural features), the pass that cuts a recurrence out of a step, the roll's proof of a step, a
+splice that takes a fused kernel as a member, and the pieces a cut writes. A subroutine that is no recurrence has
+this one storage, computed where it is read, and it has no schedule key while it has no second value. A recurrence
+keeps the storages it has.
 
 **3.2 The kernel keeps the body the splice built.** Nothing writes a call out where a kernel is formed, and no copy
-of a kernel written out is kept beside it. The cut, the host runner and the passes after the splice take the body as
-3.0 says. Identity is computed as it is today, on the body the kernel has, so it reads the calls: every kernel that
-holds a reduction is re-keyed, and the tune DB's version moves.
+of a kernel written out is kept beside it. The Loop kernel's identity reads the calls. A Tile kernel is lifted from
+the written-out body, so its identity moves only where the normal form, run ahead of the writing out, spells the
+kernel another way.
 
 **3.3 A kernel is stored as it is.** Golden files, candidate files, corpus cases and the tune DB hold the body with
-its subroutines. Building a kernel from its stored text changes nothing, for every kernel the goldens' programs fuse
-into.
+its subroutines, and building a kernel from its stored text changes nothing.
 
-**3.4 The select merge takes copies that call different subroutines.** Where a chunk's work holds a reduction, the
-kept body of a chunk loop calls one subroutine per chunk, so PR 1's step sees copies that differ in what they call.
-Where those subroutines are one body at a stride too, the merged body calls one subroutine with the stride as an
-argument. The closed draft has it in the step proof (commit 4b1974493). Without it a chunk loop's body keeps one copy
-per chunk.
+**3.4 The select merge takes copies that call different subroutines: built, and not in the PR.** The closed draft's
+part of the step proof was ported and does what it says: the kept body of a chunk loop with no state is one copy at 4
+and at 8 chunks, calling one subroutine with the chunk as its first argument. But the kernel the lift reads is the
+kept body written out, and for the chunked gated delta rule that kernel then holds 11 more reductions (522 lines
+against 435). So the kept body of a chunk loop keeps one call per chunk, and written out it is one copy, as it is
+today. The patch is with the stack's notes. It belongs with whatever makes the written-out form of a merged family
+the kernel it is today.
 
-Done when: the stored body of a chunk loop with no state is one copy of its work at 4 and at 8 chunks.
-
-**3.5 Audit the tests.** Read again the tests that pin a fused kernel's text as written out, the splicer's own tests
-of its expansion, and the tests of how a kernel is stored.
+**3.5 Audit the tests.** The tests that pin a fused kernel's text as written out, the splicer's own tests of its
+expansion, and the tests of how a kernel is stored.
 
 Held to: every program matches eager, each corpus case lowers to the code it had, a stored kernel reads back as
 itself, and the time of the Loop passes and of the lift.
 
-Done when: a kernel reaches the lowering and the stored file with its subroutines, no place writes a kernel out to
-hand it on, and CI is green.
+Done when: a kernel reaches the stored file with its subroutines, every reader that needs its operations reads it
+through the one written-out reading, and CI is green.
 
 ## PR 4: only repeated work stays a subroutine
 
-PR 3 left a kernel with the subroutines the splice builds, a reduction each, and every stage taking a call. This PR
-makes the normal form decide which subroutines a kernel has, makes fusion join a region instead of writing it out,
-and makes the cut read the kernel's own subroutines. Nothing downstream changes: the lift takes whatever calls the
-body holds.
+PR 3 left a kernel with the subroutines the splice builds, a reduction each, and every reader that needs its
+operations reading it written out. This PR makes the normal form decide which subroutines a kernel has, makes fusion
+join a region instead of writing it out, and makes the cut read the kernel's own subroutines. The lift still reads a
+kernel written out. With the rule in the normal form, the normal form of a written-out body makes the subroutines
+again, so this PR also says which form the written-out reading takes: the normal form's other steps, without the
+rule. The plan listed "a normal form that may write a call out but may not make a subroutine" as a thing to avoid;
+stage 3.0 found the lift cannot form its folds without it.
 
 **Where each part lives:**
 - **The crate's normal form**: the rule for what stays a subroutine, with the two steps it needs: writing a call out
@@ -628,9 +645,11 @@ and pass the reproduction gate, and the stale list is empty.
 
 ## Risks
 
-- **PR 3 is the largest unknown.** The lift and the term take a call before anything has handed them one, and how
-  much of the lift reads loads is not counted yet. Its first stage counts, and stops the PR if a reader needs a
-  workaround.
+- **The written-out form and the kept form can drift.** A step of the normal form that merges or shares in the kept
+  body changes what the body is written out to. PR 3 met it twice: a kernel fused in two rounds shared less until a
+  splice read its members written out, and the select merge over copies that call different subroutines (3.4) left
+  the gated delta rule with more work. PR 4's rule and PR 5's roll run on the kept body and are held to the same
+  check: the kernel written out is the kernel it was.
 - **The crate's writing out of a call is new code under every kernel.** PR 2 holds it to Python's on every kernel of
   the goldens before Python's goes.
 - **Main runs without measured evidence until PR 7.** Every PR restamps and drops the times of what it re-keys, and

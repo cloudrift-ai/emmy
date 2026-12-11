@@ -11,6 +11,8 @@ outputs — this validates the full decomposition+optimization+fusion chain
 preserves semantics without needing a GPU.
 """
 
+from dataclasses import replace
+
 import numpy as np
 
 from emmy.compiler.backend.numpy import NumpyBackend
@@ -134,7 +136,8 @@ def _has_write(body) -> bool:
 
 
 def _loop_nodes(graph: Graph) -> list:
-    return [n for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
+    """The Loop kernels of ``graph``, each with its subroutines written out: the statements these tests read."""
+    return [replace(n, op=n.op.written_out()) for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
 
 
 def test_pointwise_add():

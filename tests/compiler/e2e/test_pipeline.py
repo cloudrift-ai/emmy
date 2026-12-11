@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from emmy.compiler.backend.cuda.backend import CudaBackend
@@ -30,7 +32,8 @@ def _pointwise_chain_graph() -> Graph:
 
 
 def _loop_nodes(graph: Graph) -> list:
-    return [n for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
+    """The Loop kernels of ``graph``, each with its subroutines written out: the statements these tests read."""
+    return [replace(n, op=n.op.written_out()) for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
 
 
 def test_compile_fuses_matmul():

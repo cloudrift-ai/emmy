@@ -9,7 +9,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.frontend.ir import ReshapeOp, SliceOp
-from emmy.compiler.ir.stmt import Body
+from emmy.compiler.ir.stmt import Body, Call, Statement, Subroutine
 from emmy.compiler.wire import rewrite
 
 
@@ -22,11 +22,24 @@ def _rewrite_graph(graph: Graph, fn: Callable[[object], object | None]) -> Graph
     return out
 
 
-def _rewrite_body(body: Body, fn: Callable[[object], object | None]) -> Body:
-    """``body`` with ``fn`` applied to every expression and inside every loop axis: what the rewrite reaches in a
-    body, which is no wire object's fields but the statement module's own."""
-    mapped = body.map(lambda stmt: stmt.map_expressions(lambda expression: rewrite(expression, fn)))
-    return Body(stmt.rewrite(lambda name: name, axis_fn=lambda axis: rewrite(axis, fn)) for stmt in mapped)
+def _rewrite_body(body: Body, fn: Callable[[object], object | None], done: dict | None = None) -> Body:
+    """``body`` with ``fn`` applied to every expression and inside every loop axis, in its own statements and in
+    every subroutine it calls, each rewritten once: what the rewrite reaches in a body, which is no wire object's
+    fields but the statement module's own."""
+    done = {} if done is None else done
+
+    def over(target: Subroutine) -> Subroutine:
+        if target not in done:
+            axes = tuple(rewrite(axis, fn) for axis in target.axes)
+            seed = None if target.seed is None else over(target.seed)
+            done[target] = Subroutine(target.name, axes, _rewrite_body(target.body, fn, done), target.result, seed)
+        return done[target]
+
+    def visit(stmt: Statement) -> Statement:
+        stmt = stmt.map_expressions(lambda expression: rewrite(expression, fn))
+        return stmt.replace(target=over(stmt.target)) if isinstance(stmt, Call) else stmt
+
+    return Body(stmt.rewrite(lambda name: name, axis_fn=lambda axis: rewrite(axis, fn)) for stmt in body.map(visit))
 
 
 def _bound_expression(expression: Expression, bindings: Mapping[str, int], *, extent: bool) -> Expression:

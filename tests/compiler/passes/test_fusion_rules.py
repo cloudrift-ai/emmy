@@ -7,6 +7,8 @@ numeric correctness through ``NumpyBackend``. ``LoopOp.forward`` executes
 multi-output fused kernels without a GPU.
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -56,7 +58,8 @@ def _assert_correctness(make_graph, inputs):
 
 
 def _kernel_nodes(graph: Graph) -> list:
-    return [n for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
+    """The fused kernels of ``graph``, each with its subroutines written out: the statements these tests count."""
+    return [replace(n, op=n.op.written_out()) for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
 
 
 def _is_copy(stmt) -> bool:
