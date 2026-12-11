@@ -13,13 +13,15 @@
 //! Each such value is made a subroutine ([`super::outline`]), the values it reads first, so a subroutine calls the
 //! ones its value reads.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::affine_terms;
 use super::calls::object;
 use super::canonical_subroutine;
-use super::outline::{computation, folded, outline_values, without_accum};
+use super::outline::{Content, Reading, folded, outline_values, reading, without_accum};
 use super::{extend_simplify_ctx, inner_ctx};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
@@ -430,6 +432,8 @@ fn heads<'a>(
         around,
         of,
         number_of,
+        readings: RefCell::default(),
+        contents: RefCell::default(),
     };
     let mut found: Vec<Vec<usize>> = Vec::new();
     for group in groups {
@@ -455,6 +459,10 @@ struct Reads<'a> {
     around: &'a [Arc<Axis>],
     of: HashMap<Name, Read>,
     number_of: HashMap<Name, Number>,
+    /// Each reader asked about as the outline reads it ([`reading`]), and what tells it from another computation,
+    /// kept: a group and the subroutines the outline makes of it ask about the same readers.
+    readings: RefCell<HashMap<Name, Option<Rc<Reading>>>>,
+    contents: RefCell<HashMap<Name, Option<Content>>>,
 }
 
 impl Reads<'_> {
@@ -497,16 +505,44 @@ impl Reads<'_> {
         {
             return Ok(true);
         }
-        let first = computation(self.body, *first, self.around)?;
+        // Two values of one computation are computed with as many statements over as many parameters, which is
+        // read off each with no numbering: most readers are told apart there.
+        let Some(size) = self.reading(*first)?.map(|reading| reading.size()) else {
+            return Ok(false);
+        };
+        for name in &defined[1..] {
+            if self.reading(*name)?.map(|reading| reading.size()) != Some(size) {
+                return Ok(false);
+            }
+        }
+        let first = self.content(*first)?;
         if first.is_none() {
             return Ok(false);
         }
         for name in &defined[1..] {
-            if computation(self.body, *name, self.around)? != first {
+            if self.content(*name)? != first {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    fn reading(&self, name: Name) -> Result<Option<Rc<Reading>>> {
+        if let Some(known) = self.readings.borrow().get(&name) {
+            return Ok(known.clone());
+        }
+        let found = reading(self.body, name, self.around)?.map(Rc::new);
+        self.readings.borrow_mut().insert(name, found.clone());
+        Ok(found)
+    }
+
+    fn content(&self, name: Name) -> Result<Option<Content>> {
+        if let Some(known) = self.contents.borrow().get(&name) {
+            return Ok(known.clone());
+        }
+        let found = self.reading(name)?.and_then(|reading| reading.content());
+        self.contents.borrow_mut().insert(name, found.clone());
+        Ok(found)
     }
 }
 

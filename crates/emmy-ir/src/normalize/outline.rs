@@ -154,7 +154,7 @@ impl Site {
         stands: &HashMap<Name, Expression>,
         around: &[Name],
         buffer: &dyn Fn(&Name) -> Key,
-    ) -> Option<(Number, Vec<Param>)> {
+    ) -> Option<Content> {
         let around: Vec<Arc<Axis>> = around
             .iter()
             .map(|name| Axis::new(name, Dim::static_(ANY_EXTENT), None))
@@ -175,7 +175,7 @@ impl Site {
 
     /// What tells the site's computation from another: its value's number over its parameters, each a coordinate
     /// of any extent, and over the buffers it reads. Two sites of one key are one subroutine at other arguments.
-    fn content(&self) -> Option<(Number, Vec<Param>)> {
+    fn content(&self) -> Option<Content> {
         let around: Vec<Name> = (0..self.params.len()).map(parameter).collect();
         self.numbered(&HashMap::new(), &around, &spelled_key)
     }
@@ -183,7 +183,7 @@ impl Site {
     /// What the parameter at `place` is to the site's computation: the number of the value where that parameter is
     /// the outer coordinate and one other coordinate stands for all the rest, with every buffer left unnamed. Two
     /// sites of one computation give their parameters the same roles.
-    fn role(&self, place: usize) -> Option<(Number, Vec<Param>)> {
+    fn role(&self, place: usize) -> Option<Content> {
         let singled = [Name::from("_self"), Name::from("_rest")];
         let stands: HashMap<Name, Expression> = (0..self.params.len())
             .map(|other| {
@@ -301,14 +301,18 @@ fn kept_parameter(place: usize) -> Name {
     Name::new(&format!("_p{place}"))
 }
 
-/// The cone of the value `name` of `body`, scope by scope, and the loops around its definition; `None` where the
-/// value is no subroutine (see [`outline_values`]).
-#[allow(clippy::type_complexity)]
-fn cone_of(
-    body: &Body,
-    name: Name,
-    around: &[Arc<Axis>],
-) -> Result<Option<(Body, Vec<Arc<Statement>>)>> {
+/// A value's cone, scope by scope, and the loops around its definition.
+type Cone = (Body, Vec<Arc<Statement>>);
+
+/// What tells a value from another computation ([`Site::content`]).
+pub(super) type Content = (Number, Vec<Param>);
+
+/// A body with some of its values calls, and each subroutine made with the values that are calls of it.
+type Outlined = (Body, Vec<(Arc<Subroutine>, Vec<Name>)>);
+
+/// The cone of the value `name` of `body` ([`Cone`]); `None` where the value is no subroutine (see
+/// [`outline_values`]).
+fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>]) -> Result<Option<Cone>> {
     let mut loops = Vec::new();
     let Search::At(at) = locate(body, name, &mut loops) else {
         return Ok(None);
@@ -474,9 +478,13 @@ impl Rewriter for Abstraction<'_> {
 /// The value `name` of `body` as a site, its parameters whole expressions or, with `whole` off, the bare coordinates;
 /// `None` where it is no subroutine.
 fn site(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Option<Site>> {
-    let Some((cone, loops)) = cone_of(body, name, around)? else {
-        return Ok(None);
-    };
+    Ok(cone_of(body, name, around)?.map(|cone| site_over(body, name, around, &cone, whole)))
+}
+
+/// The value `name` of `body`, whose cone and the loops around it are `found` ([`cone_of`]), as a site: its
+/// parameters whole expressions or, with `whole` off, the bare coordinates. The cone is the same for both readings.
+fn site_over(body: &Body, name: Name, around: &[Arc<Axis>], found: &Cone, whole: bool) -> Site {
+    let (cone, loops) = found;
     let mut axes: HashMap<Name, Arc<Axis>> = around
         .iter()
         .map(|axis| (axis.name, axis.clone()))
@@ -484,7 +492,7 @@ fn site(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Op
     let mut ctx = around.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
         extend_simplify_ctx(&ctx, axis)
     });
-    for stmt in &loops {
+    for stmt in loops {
         axes.extend(stmt.bound_axes().into_iter().map(|axis| (axis.name, axis)));
         ctx = inner_ctx(&ctx, stmt);
     }
@@ -495,7 +503,7 @@ fn site(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Op
         whole,
         params: Vec::new(),
     };
-    let cone = abstraction.scope(&cone);
+    let cone = abstraction.scope(cone);
     let ranks = body.buffers().0.iter().copied().zip(0..).collect();
     let mut site = Site {
         name,
@@ -511,7 +519,7 @@ fn site(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Op
         .iter()
         .map(|expression| site.extent(expression))
         .collect();
-    Ok(Some(site))
+    site
 }
 
 /// The subroutine of `cone` over parameters of `extents`, each named by `named`, called after its value and not yet
@@ -703,7 +711,7 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
     }
     let several = found.iter().flatten().count() > 1;
     let mut sites: Vec<Option<Site>> = Vec::with_capacity(found.len());
-    let mut alike: Vec<(Option<(Number, Vec<Param>)>, Vec<usize>)> = Vec::new();
+    let mut alike: Vec<(Option<Content>, Vec<usize>)> = Vec::new();
     for (index, site) in found.into_iter().enumerate() {
         let Some(site) = site else {
             sites.push(None);
@@ -849,15 +857,21 @@ pub fn outline_values(
     around: &[Arc<Axis>],
     roots: &[Name],
     kept: &dyn Fn(&[Name]) -> Result<bool>,
-) -> Result<Option<(Body, Vec<(Arc<Subroutine>, Vec<Name>)>)>> {
+) -> Result<Option<Outlined>> {
     let values =
         |part: &Part| -> Vec<Name> { part.sites.iter().map(|index| names[*index]).collect() };
     let mut chosen: Option<(Vec<Part>, u128)> = None;
+    // A value's cone is the same for both readings of its parameters.
+    let cones = names
+        .iter()
+        .map(|name| cone_of(body, *name, around))
+        .collect::<Result<Vec<_>>>()?;
     for whole in [true, false] {
-        let found = names
+        let found: Vec<Option<Site>> = names
             .iter()
-            .map(|name| site(body, *name, around, whole))
-            .collect::<Result<Vec<_>>>()?;
+            .zip(&cones)
+            .map(|(name, cone)| Some(site_over(body, *name, around, cone.as_ref()?, whole)))
+            .collect();
         let bare = found
             .iter()
             .flatten()
@@ -912,14 +926,26 @@ pub fn outline_values(
     Ok(Some((rewritten.pruned(roots)?, made)))
 }
 
-/// What tells the value `name` of `body` from another computation, where it is a subroutine over the expressions
-/// it reads ([`Site::content`]): two values of one are made one subroutine, called at each.
-pub(super) fn computation(
-    body: &Body,
-    name: Name,
-    around: &[Arc<Axis>],
-) -> Result<Option<(Number, Vec<Param>)>> {
-    Ok(site(body, name, around, true)?.and_then(|site| site.ordered().content()))
+/// The value `name` of `body` as the outline reads it where it is a subroutine over the expressions it reads, for
+/// telling it from another computation: two values of one are made one subroutine, called at each.
+pub(super) fn reading(body: &Body, name: Name, around: &[Arc<Axis>]) -> Result<Option<Reading>> {
+    Ok(site(body, name, around, true)?.map(Reading))
+}
+
+/// One value as the outline reads it ([`reading`]).
+pub(super) struct Reading(Site);
+
+impl Reading {
+    /// How many statements the value is computed with and how many parameters it reads: two values of one
+    /// computation agree on both, and this is read off the value with no numbering.
+    pub(super) fn size(&self) -> (usize, usize) {
+        (self.0.cone.statement_count(), self.0.params.len())
+    }
+
+    /// What tells the value from another computation ([`Site::content`]).
+    pub(super) fn content(&self) -> Option<Content> {
+        self.0.clone().ordered().content()
+    }
 }
 
 /// The value `name` of `body` as a subroutine over the coordinates it reads of the loops around it, and those
