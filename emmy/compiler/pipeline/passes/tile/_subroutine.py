@@ -1,42 +1,29 @@
-"""The cut as a rewrite of a kernel's outlined body.
+"""The cut as a rewrite of a kernel's body.
 
-A stored Loop kernel holds every operation. Its outlined body (:func:`outlined`) is computed from it where a cut reads
-it: every seam a call of a subroutine, named by its content. Cutting a subroutine leaves a piece that stores the
-subroutine's value over its parameters into a workspace, and turns every call of it into a load of that workspace at
-the call's arguments: in the root, in the other subroutines, and in the other pieces. A kernel that stores outputs
-with nothing computed in common has a second kind of seam: the outputs one piece takes, with what only they read. No
-buffer is added for that one.
+A Loop kernel keeps a subroutine where it names repeated work, and each is a seam. A reduction the kernel reads once
+is a seam too, the boundary between two kernels: the cut makes it a subroutine where it reads the kernel
+(:func:`outlined`). Cutting a subroutine leaves a piece that stores the subroutine's value over its parameters into
+a workspace, and turns every call of it into a load of that workspace at the call's arguments: in the root, in the
+other subroutines, and in the other pieces. A kernel that stores outputs with nothing computed in common has a
+second kind of seam: the outputs one piece takes, with what only they read. No buffer is added for that one.
 
-Each body that comes back forms a kernel like any other, its calls expanded: it is lifted once, from its own body, and
-a further cut of it is the same rewrite of its own outlined body.
+Each body that comes back forms a kernel like any other, which keeps the subroutines the rule names: it is lifted
+once, from its own body, and a further cut of it is the same rewrite of that body.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, replace
 from functools import lru_cache
-
-import numpy as np
 
 from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.graph import Graph, Node
-from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var
+from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
-from emmy.compiler.ir.loop.assembly import (
-    Program,
-    Splicer,
-    UnfusableStmt,
-    cut_subroutines,
-    definitions,
-    recurrence,
-    stored_in_place,
-    written_out,
-)
+from emmy.compiler.ir.loop.assembly import cut_subroutines, definitions, recurrences
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Accum,
@@ -51,10 +38,10 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Subroutine,
     Write,
+    canonical_subroutine,
     dtype_promote,
     expand_calls,
-    normalize_body,
-    simplify_body,
+    outline_value,
 )
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
@@ -214,244 +201,50 @@ def _regions(body: Body) -> tuple[tuple[str, ...], ...]:
 
 
 def outlined(tile: TileOp) -> Body:
-    """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. It is computed from the
-    kernel the lift took, which holds every operation, so one kernel offers the same seams however fusion built it."""
+    """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. The subroutines are the
+    kernel's own, and each reduction it reads once, which the kernel keeps written out, is made one here."""
     body = tile.loop.body
-    return _outlined(body.exact_hash, body)[0]
-
-
-def _recurrences(tile: TileOp) -> dict[str, Subroutine]:
-    """The seed of every recurrence ``tile``'s kernel runs, by the state :func:`outlined` stores it in."""
-    body = tile.loop.body
-    return _outlined(body.exact_hash, body)[1]
+    return _outlined(body.exact_hash, body)
 
 
 @lru_cache(maxsize=256)
-def _outlined(exact: int, body: Body) -> tuple[Body, dict[str, Subroutine]]:
+def _outlined(exact: int, body: Body) -> Body:
     # ``exact`` keys the memo beside the body: two bodies that differ in a size hint alone are equal, and each
-    # keeps its own hint in the body outlined from it. A recurrence is outlined from its storing kernel: its state
-    # a buffer the step stores and reads one step back, so a value of the step is a subroutine like any other.
-    plain, seeds = stored_in_place(body)
-    analysis = BodyAnalysis.from_body(plain)
-    roots = tuple(("kernel", write.output) for write, _ in analysis.writes)
-    try:
-        compact = Splicer(Program({"kernel": analysis}, {}, values=True), roots=roots).compact()
-    except UnfusableStmt:
-        return plain, seeds  # an ordered loop is stored as it runs: no value of it is a subroutine
-    return _stored_as_codes(_one_per_value(normalize_body(compact))), seeds
+    # keeps its own hint in the body outlined from it.
+    formed: dict[Subroutine, Subroutine] = {}
 
-
-@lru_cache(maxsize=4096)
-def _stores(target: Subroutine, axes: tuple, args: tuple) -> Body:
-    """The kernel that stores ``target`` at ``args`` over ``axes``: its body, every call expanded. Remembered: a
-    subroutine stored at its own parameters is one side of every comparison it takes part in."""
-    stmts: tuple[Statement, ...] = (Call(target.result, target, args), Write("_", tuple(Var(axis.name) for axis in axes), (target.result,)))
-    for axis in reversed(axes):
-        stmts = (Loop(axis, stmts),)
-    return written_out(LoopOp(body=Body(stmts)).body)
-
-
-@lru_cache(maxsize=1 << 18)
-def _at_other_coordinates(wide: Subroutine, other: Subroutine) -> tuple[Subroutine, tuple] | None:
-    """``wide`` and the arguments it gives ``other``'s value at, over ``other``'s parameters, or ``None`` where
-    ``other`` is not ``wide`` read at other coordinates: a view of the value at every second column, at a row of a
-    reshaped buffer, at a transposed pair. The arguments are read off the loads the two bodies hold in the same places
-    with every call put back in, so a reader that calls a value and one that computes it in place compare as one; they
-    hold only where the two kernels they describe are one.
-
-    Where ``other`` reads one coordinate right past ``wide``'s extent (the second half of a row whose first half is
-    ``wide``), the subroutine returned is ``wide`` over both: one value, stored once over the whole row.
-
-    Remembered by the pair: a subroutine of a normal form is one object per content and buffer binding, and every
-    round of :func:`_one_per_value`, and every piece a cut leaves, compares the pairs its kernel's parent compared."""
-    if wide.name == other.name or set(wide.buffers) != set(other.buffers):
-        return None
-
-    # The reads of one buffer pair in the order each body holds them: the normal form orders the reads of different
-    # buffers by their spelling, which differs between the two.
-    ours, theirs = _loads(wide), _loads(other)
-    if ours.keys() != theirs.keys() or any(len(ours[key]) != len(theirs[key]) for key in ours):
-        return None
-    bound: dict[str, object] = {}
-    for key, mine in ours.items():
-        for here_at, there_at in zip(mine, theirs[key], strict=True):
-            if len(here_at) != len(there_at):
-                return None
-            for here, there in zip(here_at, there_at, strict=True):
-                if isinstance(here, Var) and here.name in wide.params and bound.setdefault(here.name, there) != there:
-                    return None
-    # A parameter no read names alone keeps its own coordinate; the two kernels compared below decide.
-    args = tuple(bound.get(name, Var(name) if name in other.params else None) for name in wide.params)
-    if None in args or any(not arg.free_vars() <= set(other.params) for arg in args):
-        return None
-    ctx = SimplifyCtx.empty()
-    extents = {axis.name: axis.extent.as_static() for axis in other.axes if axis.extent.is_static}
-    for name, extent in extents.items():
-        ctx = ctx.extend(name, Interval(0, extent - 1), Literal(extent, "int"))
-    same = {axis.name: axis.extent for axis in other.axes}
-    over: list[Axis] = []
-    widened = False
-    for axis, arg in zip(wide.axes, args, strict=True):
-        if isinstance(arg, Var) and same.get(arg.name) == axis.extent:
-            over.append(axis)  # the coordinate itself, whatever its extent: a symbolic row count
-            continue
-        if not arg.free_vars() <= extents.keys():
-            return None
-        span = arg.exact_range(ctx, _POINTS)  # a clamped or shifted window stays inside where an interval does not
-        if span is None or not axis.extent.is_static or span.lo < 0:
-            return None
-        extent = axis.extent.as_static()
-        if span.hi >= extent:
-            names = sorted(arg.free_vars())
-            past = len(names) == 1 and np.array_equal(
-                np.asarray(arg.eval({names[0]: np.arange(extents[names[0]])})), extent + np.arange(extents[names[0]])
-            )
-            if not past or widened:
-                return None  # only one coordinate, read right past the extent, widens it
-            axis, widened = Axis(axis.name, span.hi + 1), True
-        over.append(axis)
-    if widened:
-        wide = Subroutine(wide.name, tuple(over), wide.body, wide.result)
-    at = tuple(Var(axis.name) for axis in other.axes)
-    return (wide, args) if _stores(wide, other.axes, args) == _stores(other, other.axes, at) else None
-
-
-@lru_cache(maxsize=1024)
-def _loads(target: Subroutine) -> dict[object, list[tuple]]:
-    """The indices ``target`` loads each buffer at, every call it makes put back in."""
-    found: dict[object, list[tuple]] = {}
-    for stmt in expand_calls(target.body).iter():
-        if isinstance(stmt, Load):
-            found.setdefault(stmt.input, []).append(stmt.index)
-    return found
-
-
-def _swapped(expression: Expression, old: Expression, new: Expression) -> Expression:
-    """``expression`` with every ``old`` in it ``new``."""
-    return expression.rebuild(lambda term: new if term == old else term)
-
-
-def _over_what_it_reads(target: Subroutine) -> tuple[Subroutine, tuple] | None:
-    """``target`` over the coordinates its body reads, and the arguments that give its value at its own. Parameters
-    every read names through one expression become that expression's value: a key head read at half the query head's
-    index, a row clamped at an edge, a block and an element in it read as one feature. The value is then stored once
-    per coordinate it differs at, over the fewest coordinates that name them."""
-    expressions = [expression for stmt in target.body.iter() for expression in stmt.expressions()]
-    extents = {axis.name: axis.extent.as_static() for axis in target.axes if axis.extent.is_static}
-    found: tuple | None = None
-    for term in dict.fromkeys(term for expression in expressions for term in expression.subterms()):
-        names = term.free_vars()
-        if isinstance(term, Var) or not names or not names <= extents.keys():
-            continue
-        points = math.prod(extents[name] for name in names)
-        if points > _POINTS or any(names & _swapped(expression, term, Var("_")).free_vars() for expression in expressions):
-            continue  # too many coordinates to walk, or a read names one of the parameters some other way
-        over = [name for name in target.params if name in names]
-        grids = np.meshgrid(*(np.arange(extents[name]) for name in over), indexing="ij")
-        values = np.unique(np.asarray(term.eval(dict(zip(over, grids, strict=True)))))
-        if values.dtype.kind not in "iu" or not (values == np.arange(len(values))).all():
-            continue
-        if len(values) < points or len(names) > 1:
-            rank = (len(values) / points, -len(names))
-            if found is None or rank < found[0]:
-                found = (rank, term, over, len(values))
-    if found is None:
-        return None
-    _, read, over, extent = found
-    own = Var(over[0])
-    axes = tuple(Axis(axis.name, extent) if axis.name == over[0] else axis for axis in target.axes if axis.name not in over[1:])
-    stmts = target.body.map(lambda stmt: stmt.map_expressions(lambda expression: _swapped(expression, read, own)))
-    return Subroutine(target.name, axes, stmts, target.result), tuple(read if axis.name == over[0] else Var(axis.name) for axis in axes)
-
-
-def _over_quotients(target: Subroutine) -> tuple[Subroutine, tuple] | None:
-    """``target`` over the quotient of a parameter its body reads only inside floor divisions by constants, and the
-    arguments that give its value at its own; ``None`` where it reads none that way. The parameter becomes its
-    quotient by the greatest common divisor ``d`` of those constants, over ``ceil(extent / d)``, and the body reads it
-    divided by what is left of each (``p / 256`` becomes ``p / 2``). That is exact because a coordinate is never
-    negative: ``(p / d) / (k / d) == p / k`` for floor division when ``d`` divides ``k``. A value of one head read at
-    every column of it is then a value over the head, stored once per head. A call passes the quotient, so a caller
-    whose only use of a coordinate is such a call takes the quotient in the next round (:func:`_one_per_value`)."""
-    expressions = [expression for stmt in target.body.iter() for expression in stmt.expressions()]
-
-    def divisor(term, name: str) -> int | None:
-        if getattr(term, "op", None) != "/" or term.left != Var(name) or not isinstance(term.right, Literal):
-            return None
-        return int(term.right.value) if int(term.right.value) > 0 else None
-
-    def elsewhere(expression: Expression, name: str) -> bool:
-        """Whether ``expression`` reads ``name`` other than as the left of a division by a constant."""
-        return name in expression.rebuild(lambda term: Var("_") if divisor(term, name) else term).free_vars()
-
-    for axis in target.axes:
-        name = axis.name
-        found = {d for expression in expressions for term in expression.subterms() if (d := divisor(term, name)) is not None}
-        if not found or any(elsewhere(expression, name) for expression in expressions):
-            continue
-        common = math.gcd(*found)
-        if common == 1 or not axis.extent.is_static:
-            continue
-
-        def coarse(term, name=name, common=common):
-            if (d := divisor(term, name)) is None:
-                return term
-            return Var(name) if d == common else Var(name) / Literal(d // common, "int")
-
-        stmts = target.body.map(lambda stmt, coarse=coarse: stmt.map_expressions(lambda read: read.rebuild(coarse)))
-        axes = tuple(Axis(name, -(-axis.extent.as_static() // common)) if other is axis else other for other in target.axes)
-        args = tuple(Var(name) / Literal(common, "int") if other is axis else Var(other.name) for other in target.axes)
-        return Subroutine(target.name, axes, stmts, target.result), args
-    return None
-
-
-def _one_per_value(body: Body) -> Body:
-    """``body`` with a value read at several coordinates one subroutine, over the coordinates it differs at: each
-    subroutine that is another read at other coordinates becomes a call of that one at them, so a cut stores the value
-    once for all its readers. To fixpoint: two readers of one value are one subroutine only once the value they call
-    is."""
-    while (merged := _merged_once(body)) is not body:
-        body = merged
-    return body
-
-
-def _merged_once(body: Body) -> Body:
-    # The value is kept over the fewest coordinates that give it: a read clamped at an edge or repeated along a
-    # loop is a call of the smaller one.
-    targets = sorted(
-        definitions(body),
-        key=lambda target: (math.prod(axis.extent.as_static() if axis.extent.is_static else 1 for axis in target.axes), target.name),
-    )
-    into: dict[Subroutine, tuple[Subroutine, tuple]] = {}
-    for other in reversed(targets):
-        if (narrowed := _over_what_it_reads(other) or _over_quotients(other)) is not None:
-            into[other] = narrowed
-            continue
-        for wide in targets:
-            if wide is not other and wide not in into and (found := _at_other_coordinates(wide, other)) is not None:
-                into[other] = found
-                if found[0] is not wide:  # the value over both: its first readers call that one too
-                    into[wide] = (found[0], tuple(Var(axis.name) for axis in wide.axes))
-                break
-    if not into:
-        return body
-    rewritten: dict[Subroutine, Subroutine] = {}
+    def place(stmts: Body, around: tuple, roots: tuple[str, ...]) -> Body:
+        """One place of the kernel: the subroutines it calls first, then each reduction it folds itself."""
+        stmts = stmts.map(lambda stmt: stmt.replace(target=over(stmt.target)) if isinstance(stmt, Call) else stmt)
+        for name in _reductions(stmts):
+            if name not in roots and (found := outline_value(stmts, name, around, list(roots))) is not None:
+                stmts = found[0]
+        return stmts
 
     def over(target: Subroutine) -> Subroutine:
-        found = rewritten.get(target)
-        if found is None:
-            found = rewritten[target] = Subroutine(target.name, target.axes, target.body.map(call), target.result)
-        return found
+        if target not in formed:
+            inner = place(target.body, target.axes, (target.result,))
+            seed = None if target.seed is None else over(target.seed)
+            same = inner == target.body and seed is target.seed
+            formed[target] = target if same else canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result, seed))
+        return formed[target]
 
-    def call(stmt: Statement):
-        if not isinstance(stmt, Call):
-            return stmt
-        if stmt.target not in into:
-            return (stmt.replace(target=over(stmt.target)),)
-        wide, args = into[stmt.target]
-        given = dict(zip(stmt.target.params, stmt.args, strict=True))
-        return (Call(stmt.name, over(wide), tuple(arg.substitute(given) for arg in args)),)
+    return _stored_as_codes(place(body, (), ()))
 
-    return normalize_body(body.map(call))
+
+def _reductions(body: Body) -> list[str]:
+    """The accumulators ``body`` folds, at any depth, each after the ones its loop holds."""
+    found: list[str] = []
+
+    def walk(stmts: Body) -> None:
+        for stmt in stmts:
+            for nested in stmt.nested():
+                walk(nested)
+            if isinstance(stmt, Accum) and stmt.name not in found:
+                found.append(stmt.name)
+
+    walk(body)
+    return found
 
 
 def _codes(target: Subroutine) -> Subroutine | None:
@@ -478,7 +271,7 @@ def _codes(target: Subroutine) -> Subroutine | None:
     if not set(target.params) <= named:
         return None
     rest = Body(stmt for stmt in body if codes not in stmt.defines()).backward_cone((target.result,)).members
-    stored = Subroutine(f"{target.name}_codes", target.axes, prefix, codes)  # named by its content at normalization
+    stored = canonical_subroutine(Subroutine(f"{target.name}_codes", target.axes, prefix, codes))
     read = Call(codes, stored, tuple(Var(axis.name) for axis in target.axes))
     return Subroutine(target.name, target.axes, Body((read, *rest)), target.result)
 
@@ -495,7 +288,9 @@ def _stored_as_codes(body: Body) -> Body:
     def over(target: Subroutine) -> Subroutine:
         found = rewritten.get(target)
         if found is None:
-            found = rewritten[target] = Subroutine(target.name, target.axes, target.body.map(call), target.result)
+            inner = target.body.map(call)
+            same = inner == target.body
+            found = rewritten[target] = target if same else canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result))
         return found
 
     def call(stmt: Statement):
@@ -509,7 +304,7 @@ def _stored_as_codes(body: Body) -> Body:
         given = Sigma(dict(zip(read.params, stmt.args, strict=True)))
         return (*(inner.rename(rename).substitute(given) for inner in read.body.map(call)), Assign(stmt.name, Var(rename[read.result])))
 
-    return normalize_body(body.map(call))
+    return body.map(call)
 
 
 def _stored_whole(body: Body) -> set[Subroutine]:
@@ -547,15 +342,17 @@ def _only_copied(body: Body, target: Subroutine, narrow) -> bool:
 
 
 def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
-    """Every seam of ``tile``'s kernel: the reductions of its body and the values it reads again, at any depth, and
-    its output regions where it has several. A subroutine with no parameter that folds nothing is a scalar the kernel
-    computes in passing, and one that only loads copies global memory: storing either removes no work. One that reads
-    a recurrence's state runs inside the step, after the step before it, so its own kernel would run every step ahead
-    of the first. One the kernel only copies to its outputs is the kernel itself (:func:`_only_copied`)."""
+    """Every seam of ``tile``'s kernel: the subroutines it keeps and the reductions it folds, at any depth, and its
+    output regions where it has several. A subroutine with no parameter that folds nothing is a scalar the kernel
+    computes in passing, and one that only loads copies global memory: storing either removes no work. A recurrence
+    and its seed are the kernel's state, and a subroutine that calls a recurrence runs inside the step, after the
+    step before it, so its own kernel would run every step ahead of the first. One the kernel only copies to its
+    outputs is the kernel itself (:func:`_only_copied`)."""
     if tile.loop is None:
         return ()
     body = outlined(tile)
-    states = set(_recurrences(tile))
+    carried = recurrences(body)
+    states = {*carried, *(target.seed for target in carried)}
     stored = _stored_whole(body)
     narrowed = _narrowed(body)
     offered = [
@@ -563,7 +360,8 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         for target in definitions(body)
         if target not in stored
         and (target.axes or _folds(target))
-        and not states & set(target.buffers)
+        and target not in states
+        and not recurrences(target.body)
         and not all(isinstance(stmt, Load) for stmt in target.body.iter())
         and not _only_copied(body, target, narrowed.get(target))
     ]
@@ -599,9 +397,9 @@ def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
     outputs whose stores compute nothing in common with the other stores, each group a seam. ``store.<n>`` is the
     region of the kernel's ``n``-th output. A value two stores call keeps them in one region until a cut of the same
     decision stores it; then each reads the workspace and they part. A kernel that carries a state has no region."""
-    if _recurrences(tile):
-        return ()
     body = outlined(tile)
+    if recurrences(body):
+        return ()
     if cut:
         _, body = cut_subroutines(body, {target: f"_{at}" for at, target in enumerate(cut)})
     regions = _regions(body)
@@ -792,137 +590,6 @@ def _reads(kernel: LoopOp, buffers) -> list[str]:
     return [name for name in buffers if name in read]
 
 
-def _divided(expression: Expression, name: str) -> int | None:
-    """What ``expression`` divides the bare coordinate ``name`` by through positive integer divisions, or ``None``."""
-    if expression == Var(name):
-        return 1
-    if not (isinstance(expression, BinaryExpression) and expression.op in ("/", "//") and isinstance(expression.right, Literal)):
-        return None
-    if expression.right.dtype != "int" or expression.right.value <= 0 or (inner := _divided(expression.left, name)) is None:
-        return None
-    return inner * int(expression.right.value)
-
-
-def _divmod_reads(expression: Expression, name: str) -> list[tuple[str, int]]:
-    """How ``expression`` reads the coordinate ``name``: ``("/", d)`` per outermost chain of integer divisions
-    (``(i / a) / b`` reads ``i / (a * b)``), ``("%", m)`` per remainder, ``("", 1)`` per bare use."""
-    parts = tuple(expression.subterms())
-    chains = {
-        id(part): divisor
-        for part in parts
-        if isinstance(part, BinaryExpression) and (divisor := _divided(part, name)) is not None and divisor > 1
-    }
-    inner = {id(part.left) for part in parts if id(part) in chains}
-    reads = [("/", divisor) for key, divisor in chains.items() if key not in inner]
-    reads += [
-        ("%", int(part.right.value))
-        for part in parts
-        if isinstance(part, BinaryExpression)
-        and part.op == "%"
-        and part.left == Var(name)
-        and isinstance(part.right, Literal)
-        and part.right.dtype == "int"
-        and isinstance(part.right.value, int)
-        and part.right.value > 1
-    ]
-    uses = sum(isinstance(part, Var) and part.name == name for part in parts)
-    return reads + [("", 1)] * (uses - len(reads))
-
-
-def _loops(body: Body, enclosing: tuple[Loop, ...] = ()):
-    """Every loop of ``body`` with the loops around it, outermost first."""
-    for stmt in body:
-        if isinstance(stmt, Loop):
-            yield stmt, enclosing
-            yield from _loops(stmt.body, (*enclosing, stmt))
-
-
-def _cone(children: tuple[Statement, ...], value: str) -> list[Statement]:
-    """The statements of ``children`` that ``value`` is computed through, the one that defines it first."""
-    found: list[Statement] = []
-    pending = [value]
-    while pending:
-        wanted = pending.pop()
-        for child in children:
-            if not any(child is seen for seen in found) and any(wanted in stmt.defines() for stmt in Body((child,)).iter()):
-                found.append(child)
-                pending.extend(var for stmt in Body((child,)).iter() for var in stmt.deps())
-    return found
-
-
-def _straddles_a_contraction(body: Body, name: str, factor: int) -> bool:
-    """Whether one contraction of ``body`` reads ``name / factor`` on one operand and ``name``'s low part (``name %
-    factor``, or ``name`` itself, which depends on both halves) on another. The operand read at the quotient then
-    depends on the coordinate the other contracts into, so the contraction is not a matmul the warp tier can tile.
-    The operands are the values the accumulated value is computed from, each with the statements of the reduction it
-    is computed through: a weight and its block scale read for one operand straddle nothing. A division by a multiple
-    of ``factor`` reads the quotient again (GQA's k at the head's group)."""
-    for loop, enclosing in _loops(body):
-        if not loop.is_reduce or len(enclosing) < 2:
-            continue
-        children = tuple(loop.body)
-        for accum in (child for child in children if isinstance(child, Accum)):
-            producer = next(iter(_cone(children, next(iter(accum.deps()), ""))), None)
-            if producer is None:
-                continue
-            divs, mods = set(), set()
-            for position, operand in enumerate(sorted(set(producer.deps()))):
-                for stmt in (inner for child in _cone(children, operand) for inner in Body((child,)).iter()):
-                    for expression in stmt.expressions():
-                        for op, value in _divmod_reads(expression, name):
-                            (divs if op == "/" and value % factor == 0 else mods).add(position)
-            if divs and mods and divs != mods:
-                return True
-    return False
-
-
-def _split_fused_pair(body: Body, workspace: str) -> Body:
-    """``body``, the piece that stores ``workspace``, with one loop around the store split in two where its coordinate
-    ``i`` is two coordinates under one name: read as ``i / c`` beside ``i % c`` or ``i`` itself, every division a
-    multiple of ``c``, with one contraction straddling the pair (:func:`_straddles_a_contraction`). The loop becomes
-    its quotient over ``extent / c`` around its remainder over ``c``, and the contraction's operands read the bare
-    coordinates. Attention's (chunk, position) and (head, head-dim) pairs arrive fused that way: a reshape downstream
-    flattened them, and the kernel the cut reads keeps that spelling.
-
-    Only the first such loop around the store, outermost first, is split. The store keeps the fused index, so the
-    workspace and the piece that reads it are unchanged. A contraction with fewer than two loops around it does not
-    count: there the split invents its second free axis, and the DeepSeek V4 post block measured what that costs, a
-    piece that did not complete one iteration in 90 s."""
-    around = next(
-        ((*enclosing, loop) for loop, enclosing in _loops(body) if any(isinstance(s, Write) and s.output == workspace for s in loop.body)),
-        (),
-    )
-    for loop in around:
-        axis, name = loop.axis, loop.axis.name
-        if loop.is_reduce or axis.window is not None or not axis.extent.is_static:
-            continue
-        extent = axis.extent.as_static()
-        reads = {read for stmt in loop.body.iter() for expression in stmt.expressions() for read in _divmod_reads(expression, name)}
-        divisors = {value for op, value in reads if op == "/"}
-        remainders = {value for op, value in reads if op == "%"}
-        factor = min(divisors, default=0)
-        if not divisors or any(value % factor for value in divisors) or not remainders <= {factor}:
-            continue
-        if not (remainders or ("", 1) in reads) or not (1 < factor < extent and extent % factor == 0):
-            continue
-        if not _straddles_a_contraction(body, name, factor):
-            continue
-        quotient = name + "_quotient"
-        while quotient in body.axis_names:
-            quotient += "_"
-        sigma = Sigma({name: Var(quotient) * Literal(factor, "int") + Var(name)})
-        inner = loop.replace(axis=Axis(name, factor), body=Body(stmt.substitute(sigma) for stmt in loop.body))
-        (split,) = simplify_body((Loop(Axis(quotient, extent // factor), Body((inner,)), unroll=loop.unroll, seed=loop.seed),))
-
-        def placed(stmts: Body, loop=loop, split=split) -> Body:
-            return Body(
-                split if stmt is loop else stmt.replace(body=placed(stmt.body)) if isinstance(stmt, Loop) else stmt for stmt in stmts
-            )
-
-        return placed(body)
-    return body
-
-
 def _splice_pieces(fragment: Graph, members: set[str], workspaces: tuple[str, ...], parent: TileOp) -> None:
     """Replace the piece nodes ``members`` with one piece: their bodies spliced by the fusion splicer."""
     live = live_outputs_of(fragment, members)
@@ -972,10 +639,6 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     units = tuple(sum(other.extent != 1 for other in held[:at]) for at, axis in enumerate(held) if axis.extent == 1)
     orders = workspace_orders(body, tuple(workspaces), units)
     pieces, rest = cut_subroutines(body, workspaces, orders)
-    if recurrences := _recurrences(tile):  # the rest stores each state: it runs the recurrence again
-        rest = normalize_body(expand_calls(rest))
-        for state, seed in recurrences.items():
-            rest = recurrence(rest, state, seed)
     known: dict[Subroutine, object] = {}
     narrowed = _narrowed(body)
     tensors = {
@@ -988,17 +651,15 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     }
 
     fragment = input_fragment(root, tile.inputs.__getitem__)
-    # The outline's calls are the cut's own: each piece is a kernel with them written out. Each piece is formed once:
-    # forming a kernel normalizes its body, the cost of a cut of a large kernel.
-    pending = {workspace: LoopOp(body=written_out(piece)) for workspace, piece in pieces.items()}
+    # Each piece forms a kernel like any other, which says for itself what stays a subroutine in it. Each is formed
+    # once: forming a kernel normalizes its body, the cost of a cut of a large kernel.
+    pending = {workspace: LoopOp(body=piece) for workspace, piece in pieces.items()}
     while pending:  # a piece that reads another's workspace follows the node that writes it
         ready = {workspace: piece for workspace, piece in pending.items() if not set(_reads(piece, pending)) - {workspace}}
         assert ready, "cut pieces read each other's workspaces in a cycle"
         for workspace, piece in ready.items():
             inputs = [*_reads(piece, tensors), *_reads(piece, root.inputs)]
-            split = _split_fused_pair(piece.body, workspace)
-            op = piece if split is piece.body else LoopOp(body=split)
-            fragment.add_node(op=op, inputs=inputs, outputs=(tensors[workspace],), node_id=workspace)
+            fragment.add_node(op=piece, inputs=inputs, outputs=(tensors[workspace],), node_id=workspace)
             del pending[workspace]
 
     renamed = output_map(root)
@@ -1008,7 +669,7 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     for outputs in (*(seam.outputs for seam in owning), kept):
         if not outputs:
             continue  # a composed decision may hand every output away: no piece keeps the rest
-        piece = LoopOp(body=written_out(_only(rest, outputs) if owning else rest))
+        piece = LoopOp(body=_only(rest, outputs) if owning else rest)
         ordered = tuple(name for name in root.buffer_names() if name in outputs)
         ports = tuple(replace(by_name[name], name=name if index == 0 else renamed[name]) for index, name in enumerate(ordered))
         # A buffer an output is stored over is an edge the body never loads; it stays an input.

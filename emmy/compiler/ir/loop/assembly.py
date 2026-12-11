@@ -37,8 +37,9 @@ from emmy.compiler.ir.stmt import (
     Write,
     canonical_subroutine,
     expand_calls,
-    normalize_body,
+    outline_value,
     prepare_body,
+    written_out,
 )
 from emmy.utils import cached_method
 
@@ -155,20 +156,6 @@ def in_steps(body: Body) -> set[Subroutine]:
         return len(runs) == 1 and all(call.args in runs or earlier(call.args[0]) for call in calls[target])
 
     return {target for target in calls if one(target)} - fed(recurrences(body))
-
-
-def written_out(body: Body) -> Body:
-    """``body`` with every subroutine computed where it is read: each call written out (``expand_calls``, the
-    statement crate's step) and the normal form taken again. The normal form is what makes the written-out bodies
-    one kernel: it keeps one of every equal value, and sibling reductions that walk one range become one loop, so
-    two projections against one operand are one reduction with two accumulators. A recurrence's call stays, since
-    its steps are a loop and its storage is its storing kernel's (``stored_in_place``). The normal form reads a
-    recurrence's seed by a call where no earlier step defined the cell, and that call is written out like any other.
-    A body that calls nothing but recurrences comes back as it is."""
-    if all(target.seed is not None for target in definitions(body)):
-        return body
-    body = normalize_body(expand_calls(body))
-    return normalize_body(expand_calls(body)) if any(target.seed is None for target in definitions(body)) else body
 
 
 def seed_buffers(body: Body) -> set[str]:
@@ -353,7 +340,7 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     in_place = frozenset(cuts)
     ahead, rest = cut_subroutines(body, cuts, in_place=in_place)
     # Each nest is expanded alone, among its own loops; the normal form of the whole then shares what two nests hold.
-    stored = normalize_body(Body(tuple(stmt for part in (*ahead.values(), rest) for stmt in expand_calls(part))))
+    stored = written_out(Body(tuple(stmt for part in (*ahead.values(), rest) for stmt in expand_calls(part))))
 
     def over_states(seed: Subroutine) -> Subroutine:
         at = tuple(Var(axis.name) for axis in seed.axes)
@@ -430,6 +417,99 @@ def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
         return (*first, stmt.replace(values=tuple(value if name == write.values[0] else name for name in stmt.values)))
 
     return body.map(call).pruned(())
+
+
+def joined(
+    loops: dict[str, Body],
+    edges: dict[tuple[str, str], tuple[str, str]],
+    roots: tuple[tuple[str, str], ...],
+    *,
+    close: bool = True,
+) -> Body:
+    """The loops of a region as one body. The value a loop stores is a subroutine over the coordinates it reads
+    (``outline_value``), and a load of a buffer another loop of the region stores is a call of it at the cell the
+    load names. ``edges`` says which loads those are, ``(loop, buffer)`` to the loop and the output that stores it.
+    ``roots`` are the stores the body keeps, ``(loop, output)``: each root loop stands in the body as it is, with
+    its reads of the other loops calls. Nothing is written out where it is read: what stays a subroutine is the
+    normal form's to say.
+
+    With ``close`` a recurrence of a loop reads the region's other loops by calls too, in its step and in its seed,
+    as a kernel that keeps no buffer between its loops must. Without, it loads the buffers ``roots`` keeps, and the
+    store of such a buffer stands ahead of every other root."""
+    program = Program({tag: BodyAnalysis.from_body(body) for tag, body in loops.items()}, edges)
+    members: dict[str, Body] = {}
+    values: dict[tuple[str, str], tuple[Subroutine, tuple[str, ...]]] = {}
+    over: dict[tuple[str, Subroutine], Subroutine] = {}
+
+    def member(tag: str) -> Body:
+        """Loop ``tag`` with each read of another loop of the region a call."""
+        if tag not in members:
+            members[tag] = loops[tag].map(lambda stmt: read(tag, stmt))
+        return members[tag]
+
+    def read(tag: str, stmt: Statement) -> Statement:
+        if isinstance(stmt, Call):
+            target = called(tag, stmt.target)
+            return stmt if target is stmt.target else stmt.replace(target=target)
+        if not isinstance(stmt, Load) or (tag, stmt.input) not in edges:
+            return stmt
+        origin, output = edges[tag, stmt.input]
+        _, sigma = program.stored(origin, output, stmt.index)
+        target, at = value(origin, output)
+        (name,) = stmt.names
+        return Call(name, target, tuple(sigma.apply(Var(axis)) for axis in at))
+
+    def called(tag: str, target: Subroutine) -> Subroutine:
+        """``target``, a subroutine of loop ``tag``, reading the region's other loops by calls, at any depth."""
+        key = (tag, target)
+        if key not in over:
+            if target.seed is not None and not close:
+                over[key] = target
+            else:
+                body = target.body.map(lambda stmt: read(tag, stmt))
+                seed = None if target.seed is None else called(tag, target.seed)
+                same = body == target.body and seed is target.seed
+                over[key] = target if same else Subroutine(target.name, target.axes, body, target.result, seed)
+        return over[key]
+
+    def value(tag: str, output: str) -> tuple[Subroutine, tuple[str, ...]]:
+        """The value loop ``tag`` stores to ``output`` as a subroutine, and the coordinates of the loop its
+        parameters are."""
+        key = (tag, output)
+        if key not in values:
+            (write,) = (write for write, _ in program.loops[tag].writes if write.output == output)
+            found = outline_value(_storing(member(tag), (output,)), write.values[0])
+            if found is None:
+                raise NotSupported(f"the value loop {tag!r} stores to {output!r} is no subroutine")
+            kept, target = found
+            (call,) = (stmt for stmt in kept.iter_of_type(Call) if stmt.name == write.values[0])
+            values[key] = (target, tuple(arg.name for arg in call.args))
+        return values[key]
+
+    seeds = {name for body in loops.values() for name in seed_buffers(body)}
+    nests: list[Statement] = []
+    for ahead in (True, False):
+        for tag in dict.fromkeys(tag for tag, output in roots if (output in seeds) is ahead):
+            if tag not in loops:
+                raise NotSupported(f"root names unknown loop {tag!r}")
+            kept = tuple(output for root, output in roots if root == tag and (output in seeds) is ahead)
+            analysis = program.loops[tag]
+            for output in kept:
+                found = next(((write, scope) for write, scope in analysis.writes if write.output == output), None)
+                if found is None:
+                    raise NotSupported(f"root loop {tag!r} has no Write to {output!r}")
+                if analysis.observes_running_accumulator(*found):
+                    raise UnfusableStmt(
+                        f"root Write to {output!r} observes running accumulator {found[0].value!r}; ordered loop cannot be spliced",
+                        origin=tag,
+                    )
+            nests.extend(_storing(member(tag), kept))
+    return Body(nests)
+
+
+def _storing(body: Body, outputs: Collection[str]) -> Body:
+    """``body`` storing ``outputs`` alone, with what only its other stores read gone."""
+    return body.map(lambda stmt: () if isinstance(stmt, Write) and stmt.output not in outputs else stmt).pruned(())
 
 
 @dataclass(frozen=True)

@@ -403,8 +403,8 @@ pub fn merge_sibling_reduce_loops(body: &Body) -> Result<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
+    use crate::normalize::written_out;
 
     fn lines<S: AsRef<str>>(parts: &[S]) -> String {
         parts
@@ -554,7 +554,7 @@ mod tests {
     }
 
     fn normal(text: &str) -> String {
-        crate::text::body_text(&normalize_body(&body(text)).unwrap()).unwrap()
+        crate::text::body_text(&written_out(&body(text)).unwrap()).unwrap()
     }
 
     #[test]
@@ -622,7 +622,7 @@ mod tests {
             ";
         assert_eq!(normal(between), normal(above));
         assert_eq!(
-            loop_axes(&normalize_body(&body(between)).unwrap()).len(),
+            loop_axes(&written_out(&body(between)).unwrap()).len(),
             2,
             "the other reduce, then one merged loop"
         );
@@ -878,7 +878,7 @@ mod tests {
     #[test]
     fn unify_then_merge_collapses_two_readers_of_one_packed_stream() {
         // The two-channel contraction a fused gate/up pair over a 4-bit activation lowers to.
-        let out = normalize_body(&body(&lines(&[
+        let out = written_out(&body(&lines(&[
             packed_stream_reduce("i", &two_codes_per_byte, "Wg"),
             packed_stream_reduce("j", &two_codes_per_byte, "Wu"),
         ])))
@@ -968,7 +968,7 @@ mod tests {
     #[test]
     fn normalize_closes_reductions_exposed_by_hoisting() {
         // A reduction hoisted beside an existing sibling merges in the same normalization.
-        let normalized = normalize_body(&body(
+        let normalized = written_out(&body(
             "
       for i in 0..2:
         for k0 in 0..4:
@@ -990,7 +990,7 @@ mod tests {
         assert_eq!(reduce_loops.len(), 1, "{}", text(&normalized));
         assert_eq!(inner(reduce_loops[0]).loads().len(), 1);
         assert_eq!(
-            normalize_body(&Body::new(normalized.stmts().to_vec())).unwrap(),
+            written_out(&Body::new(normalized.stmts().to_vec())).unwrap(),
             normalized
         );
     }

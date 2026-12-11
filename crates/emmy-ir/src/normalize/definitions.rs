@@ -335,7 +335,7 @@ mod tests {
         let loads =
             "for i in 0..8:\n  x = load X[i]\n  s = load S[i]\n  y = load Y[i]\n  z = load Z[i]\n";
         let shared = text(
-            &normalize_body(&body(&format!(
+            &crate::normalize::written_out(&body(&format!(
                 "{loads}  t = add(x, s)\n  u = add(t, y)\n  v = subtract(t, z)\n  O[i] = u\n  P[i] = v"
             )))
             .unwrap(),

@@ -41,7 +41,7 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Subroutine,
     Write,
-    normalize_body,
+    written_out,
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
 from emmy.compiler.ir.tile.ir import guarded_store
@@ -801,7 +801,7 @@ def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
         summed = _as_reductions(_steps_innermost(body, steps), sums, None, apart)
         apart |= _unobserved(summed, {call.name: target for target in sums for call in calls[target]})
         if not apart:
-            return (normalize_body(summed), frozenset(sums)) if sums else (body, frozenset())
+            return (written_out(summed), frozenset(sums)) if sums else (body, frozenset())
         added = {target: found for target, found in sums.items() if target not in apart}
     return body, frozenset()
 
@@ -825,7 +825,7 @@ def as_recurrences(body: Body, seeds: dict[str, Subroutine]) -> Body:
     """``body``, a storing kernel of the states ``seeds`` names, with each a recurrence (``recurrence``). A lowered
     term defines a value where each reader stands, a scope and one inside it alike; the normal form keeps one
     definition, which is what the outlining of a state's value reads by name."""
-    body = normalize_body(body)
+    body = written_out(body)
     for state, seed in seeds.items():
         body = recurrence(body, state, seed)
     return body

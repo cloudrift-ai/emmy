@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use sha2::Digest;
 
-use super::normalize_body;
+use super::operations;
 use super::seeds::read_recurrence_seeds;
 use crate::body::{Body, Subroutine};
 use crate::expr::Expression;
@@ -155,12 +155,12 @@ fn storing(sub: &Subroutine) -> Result<Body> {
             step: None,
         }))]);
     }
-    let mut stored = normalize_body(&stored)?;
+    let mut stored = operations(&stored)?;
     if let Some(seed) = &sub.seed {
         // A read of a recurrence at a cell no earlier step defined is a read of its seed.
         let read = read_recurrence_seeds(&stored, seed)?;
         if !read.ptr_eq(&stored) {
-            stored = normalize_body(&read)?;
+            stored = operations(&read)?;
         }
     }
     Ok(stored)

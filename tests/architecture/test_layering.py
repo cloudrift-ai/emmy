@@ -37,6 +37,7 @@ _STEPS = (
     "normalize_body",
     "expand_calls",
     "outline_value",
+    "written_out",
     "optimize_body",
     "one_operation_per_definition",
     "normalize_lambda_body",

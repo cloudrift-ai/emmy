@@ -34,6 +34,8 @@ impl<K, V> Weighter<K, V> for Weigh<K, V> {
 /// kept alive is freed, and a body met again is computed again: a memo holds nothing its key does not compute.
 pub fn clear_all() {
     crate::normalize::normal_forms().clear();
+    crate::normalize::operation_forms().clear();
+    crate::normalize::written_forms().clear();
     crate::normalize::optimized_forms().clear();
     crate::identity::identities().clear();
     crate::identity::apart_identities().clear();

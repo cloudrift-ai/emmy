@@ -904,6 +904,17 @@ pub fn check_input(
     emmy_ir::input::check_input(&PyBody::from_iterable(body)?, &buffers.py()?, &paged).py()
 }
 
+/// A body with every subroutine computed where it is read: each call expanded and the normal form of the operations
+/// taken, with no subroutine made (`emmy_ir::normalize::written_out`). The body itself when that is what it is.
+#[pyfunction]
+pub fn written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let written = emmy_ir::normalize::written_out(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&written) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &written),
+    }
+}
+
 /// A body with one of its values a call of a subroutine, and that subroutine: the value with everything it reads,
 /// over the coordinates it reads (`emmy_ir::normalize::outline_value`). `around` are the coordinates bound around the
 /// body and `roots` the values read from outside it. `None` where the value is no subroutine.
@@ -1157,6 +1168,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(prepare_body, m)?)?;
     m.add_function(wrap_pyfunction!(expand_calls, m)?)?;
     m.add_function(wrap_pyfunction!(outline_value, m)?)?;
+    m.add_function(wrap_pyfunction!(written_out, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(one_operation_per_definition, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

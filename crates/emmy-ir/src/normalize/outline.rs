@@ -28,7 +28,7 @@ enum Search {
 
 /// The accumulation of `name` that `l` folds: it stands in the loop's body, or in a loop of that body which folds
 /// it over this loop's axis too.
-fn folded(l: &Loop, name: Name) -> Option<&Accum> {
+pub(super) fn folded(l: &Loop, name: Name) -> Option<&Accum> {
     l.body.stmts().iter().find_map(|stmt| match &**stmt {
         Statement::Accum(a) if a.name == name => Some(a),
         Statement::Loop(inner) => folded(inner, name).filter(|a| a.axes.contains(&l.axis.name)),
@@ -193,18 +193,22 @@ pub fn outline_value(
 mod tests {
     use super::outline_value;
     use crate::Name;
+    use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
-    use crate::normalize::{expand_calls, normalize_body};
+    use crate::normalize::written_out;
     use crate::statement::Statement;
 
-    /// `given` with `name` outlined, as text, and written out again in normal form.
+    /// `given` with `name` outlined, as text, beside `given` written out; the outlined body written out again is
+    /// the kernel it was. Two reductions that read buffers of one role stand in the order they were given in, so
+    /// the two are held to one identity and not to one text.
     fn outlined(given: &str, name: &str) -> (String, String) {
-        let normal = normalize_body(&body(given)).unwrap();
+        let normal = written_out(&body(given)).unwrap();
         let (kept, _) = outline_value(&normal, Name::from(name), &[], &[])
             .unwrap()
             .unwrap_or_else(|| panic!("{name} is not outlined in\n{}", text(&normal)));
-        let back = normalize_body(&expand_calls(&kept).unwrap()).unwrap();
-        assert_eq!(text(&back), text(&normal), "{}", text(&kept));
+        let key = |body| canonicalize_identity(body, false, None).unwrap().key;
+        let back = written_out(&kept).unwrap();
+        assert_eq!(key(&back), key(&normal), "{}", text(&kept));
         (text(&kept), text(&normal))
     }
 
@@ -328,7 +332,7 @@ for t in 0..4:
     b = y * a
     out[t, i] = b",
         );
-        let normal = normalize_body(&given).unwrap();
+        let normal = written_out(&given).unwrap();
         let value = normal
             .iter_stmts()
             .iter()
