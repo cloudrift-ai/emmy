@@ -514,6 +514,25 @@ the normal form is:
   - A parameter every site reads as the same multiple plus the same offset is what is multiplied; one the others
     give is computed in the body; each spans what its sites read; a clamp's extent is taken from its values.
 
+**Where the form is unique and not minimal.** Counted over the 506 unique programs of the goldens, by the outline
+saying each time it took the bare coordinates because an expression had no extent, and by counting the cells each
+kept subroutine's calls read:
+- **A select over more than 4096 cells has no extent as a parameter.** A value read through a clamp over a wide
+  axis keeps the bare coordinate. Two normalized halves of 5120 columns joined into 10240 are read at
+  `c < 5120 ? c : 0` and `c < 5120 ? 0 : c - 5120`: each is a subroutine over the 10240 columns where its value
+  has 5120, and the two, one computation, are two subroutines. 905 subroutines in 28 programs, every whole-model one
+  among them, where about half of a kernel's subroutines are such (176 of 366 in the whole layer of the A100
+  golden). It costs a seam over more cells than its value has. What closes it: a range for a select that says when
+  it is exact. A clamp's is: its branches are intervals that meet. The count of 4096 then goes.
+- **A parameter the others give is found where it is an expression of the others, or a quotient of one as
+  written.** A coordinate beside a flat index of it is not found: `p` beside `128 * p + a`, where `p` is the index
+  over 128, which takes the range of `a` to see. The subroutine stands over both, 16 to 49,152 times the cells its
+  calls read (301,989,888 cells for 6,144 read, in one). 41 subroutines in 17 programs of the gated delta rule,
+  counted where a call reads at most 4096 cells, which is a quarter of the kept subroutines. It costs a seam whose
+  workspace no cut would pay for. What closes it: `given` takes a parameter as another's quotient where the rest of
+  the sum stays under the divisor.
+- **No program falls back for a symbolic size.** A symbolic coordinate is read as it is in every one of them.
+
 Done when: for every kernel the goldens' programs fuse into, making each value used more than once a subroutine and
 writing it out again gives the kernel it was.
 
@@ -522,17 +541,27 @@ not keep, it makes the subroutine with 4.0 and hands it to its writer with no no
 once is such a value: that seam is a boundary between two kernels, not repeated work. The cut's outline of a kernel
 written out, its search for the values a kernel stores and the split of a fused pair go, in one commit with 4.2.
 
-**4.2 The rule is a step of the normal form.** It reads the kernel written out, once. A value is repeated work, and so
-a subroutine, where it is read more than once, or where a loop repeats it and placement cannot hoist it. A recurrence
-and its seed stay as they are. A load, a constant and a copy compute nothing and are never a subroutine.
+**4.2 The rule is a step of the normal form.** It reads the kernel written out, once: the groups of values that are
+repeated work are found on that one reading, and each is then made a subroutine, the values it reads first. Nothing
+the rule makes is read again to find more, so the form is a function of the written-out kernel alone. A value is
+repeated work, and so a subroutine, where it is read more than once, or where a loop repeats it and placement cannot
+hoist it. A recurrence and its seed stay as they are. A load, a constant and a copy compute nothing and are never a
+subroutine.
+- **A rounding is part of its value.** A conversion to a narrower type computes, a reduction's too: the rounded sum
+  is the value every reader takes. A conversion that loses nothing is a copy, and a copy passes its readers on to
+  what it copies.
 - **Every use counts.** Two uses at one cell are two, and a kernel's store of a value is one. A sigmoid that one
   output stores and another reads is a subroutine, and so a seam. So is one that two outputs read and none stores.
 - **Values of one computation are one question.** They are grouped by their numbers, coordinates left out. A group
   is repeated work where its values are read twice between them or a loop repeats one, and not where another
   computation carries it: each value has one reader, and the readers are one computation themselves.
 - **A loop repeats what does not move with it.** That is a value that does not read the loop's coordinate, or reads
-  it only as a quotient or a remainder that takes fewer values than the loop has trips. Its reader must move with
-  the loop: where the reader is repeated too, the repeated work is the reader's.
+  it only as a quotient or a remainder that takes fewer values than the loop has trips. The terms that read one
+  coordinate are counted together: a row read as its quotient by one load and as its remainder by another moves
+  with the row. Its reader must move with the loop: where the reader is repeated too, the repeated work is the
+  reader's.
+- **A value that reads an accumulator while it runs is no subroutine.** It is no value of its coordinates. Nor is
+  an accumulation a later loop goes on folding.
 - **A place is a body with the coordinates around it.** The kernel's body is one, and so is the body of each
   recurrence and of each seed, its parameters the coordinates around it.
 - **One kernel has one form.** Writing a kernel's form out and taking the normal form again gives the form, for
