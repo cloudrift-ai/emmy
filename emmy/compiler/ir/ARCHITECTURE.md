@@ -480,9 +480,10 @@ its steps (`pipeline/passes/ARCHITECTURE.md`).
 Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`): the one
 writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores the recurrence's value at its step
 and cell into a buffer the subroutine names, and a `Recur` becomes a load of that buffer one step back. The step is
-the buffer's first coordinate, its shape the loops over the cells. A recurrence the kernel does not run step by step
-runs its steps in a nest of its own, ahead of the rest, and every call of it reads the state there, a call at the
-step's own coordinates too: one nest stores each state. The seed comes back beside it, and the host
+the buffer's first coordinate, its shape the loops over the cells. The store of a step is the last statement of its
+scope: every other read of the state there is of a step before, and stands ahead of it. A recurrence the kernel does
+not run step by step runs its steps in a nest of its own, ahead of the rest, and every call of it reads the state
+there, a call at the step's own coordinates too: one nest stores each state. The seed comes back beside it, and the host
 runner, the lift and both storages read it from there. The Tile lift takes the loop of the step as the kernel's
 serial axis: the term is one step, the store into the state one of the kernel's stores, and a load of the state a
 slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes the steps as launches in order over a state buffer,
@@ -797,15 +798,20 @@ While it builds a region, fusion holds a compact body containing scalar `Call` s
 coordinate, so the definition reads it free, as it reads a buffer. Fusion runs `prepare_body` on the compact body:
 ordering, placement and coordinate simplification operate on the calls, and on each shared definition once. Identical
 calls to the same definition share by argument structure without searching their bodies. Fusion then expands the calls
-with the demand reconstruction that built the region. Independent reductions with equal extents and reduction depths
-that walk the same range share axes (a reduce loop's range travels with it, read at the coordinates the reader binds);
-coordinate substitutions keep different arguments distinct. Terminal values also seed expansion, so a body without
-output writes expands too. The expanded body is the only form that leaves fusion, and a `LoopOp` formed from a body with
-calls expands them at construction: a stored kernel holds every operation and no call but a recurrence's (a recurrence
-cannot be expanded: its steps are a loop). A body with calls has a normal form of its own, each subroutine it calls
-canonical and named by its content (`s_<12 hex>`); it is the form a cut computes from a stored kernel and rewrites, and
-the form a kernel with a recurrence stores. Placement then shares common producers across definitions, and operation
-clustering starts from that CSE form. Subroutine boundaries never limit fusion.
+with `expand_calls`, the one way a call is expanded, a step of the statement crate the package exports beside
+`normalize_body`: the subroutine's body in place of the call, at the call's arguments, under names of its own. Each
+statement of the body stands at the outermost loop around the call that binds every coordinate it reads, and no
+further out than a condition. The step shares nothing itself. Placement keeps one of every equal value, so what a call
+computes from fewer coordinates than it is called at is one value for two calls that differ in the others, and the
+merge of sibling reduce loops makes independent reductions that walk one range one loop. A statement keeps the place
+it has among the others: a call that stands after a store reads the buffer as the store left it, so a builder writes
+a read ahead of the store it must not see. A call of a recurrence stays (its steps are a loop), and the calls its body
+holds are expanded; a body that holds no call to expand comes back untouched, not placed or simplified. The expanded
+body is the only form that leaves fusion, and a `LoopOp` formed from a body with calls expands them at construction: a
+stored kernel holds every operation and no call but a recurrence's. A body with calls has a normal form of its own, each
+subroutine it calls canonical and named by its content (`s_<12 hex>`); it is the form a cut computes from a stored
+kernel and rewrites, and the form a kernel with a recurrence stores. Placement then shares common producers across
+definitions, and operation clustering starts from that CSE form. Subroutine boundaries never limit fusion.
 
 - `topological_sort` — stable Kahn reorder so SSA defs precede their uses
   within each body (fixes splicer-produced use-before-def).
@@ -918,13 +924,18 @@ clustering starts from that CSE form. Subroutine boundaries never limit fusion.
   and the step is affine in what is. Which copy of the value a kernel reads is where its bytes come from, and that is
   a lowering's to say: a kernel that keeps its state in shared memory serves such a read from the state it holds
   (`lowering/kernel/035_shared_carry`).
-- `merge_sibling_reduce_loops` — unify sibling reduce axes whose Load positions overlap, then merge matching Loops
-  before descending into their children. Two loops match when they walk one extent and one range. A parent merge therefore exposes child reductions to the same walk.
-  Overlapping reductions share one canonical axis name (softmax's max + sum sweeps; the two matmul reductions in
-  `silu(x@Wg) * (x@Wu)` that both index `x` at the same K slot). A position is `(source, dim, anchor, coefficient)`,
-  read through `affine_form`: a blocked reduce indexes its stream at `o·B + i` and still walks that dimension, while
-  the anchor keeps `o·B + i` apart from `o·B + 32 + j`, which walk different halves. Union-find groups all
-  transitively-overlapping Loops at one scope.
+- `merge_sibling_reduce_loops` — unify the axes of sibling reduce loops that are one loop, then merge matching Loops
+  before descending into their children. Two loops match when they walk one extent and one range. A parent merge
+  therefore exposes child reductions to the same walk. Two sibling reduce loops that walk alike are one loop on
+  either of two grounds, and union-find groups every loop joined through them at one scope.
+  They stand at one reduction depth: an accumulation is one deeper than the deepest reduction it reads, so two at one
+  depth read nothing of each other, whatever buffers they load (the stores of two rows of a weight, the statistics of
+  two inputs).
+  Or their Load positions overlap: overlapping reductions share one canonical axis name at any depth (softmax's max +
+  sum sweeps; the two matmul reductions in `silu(x@Wg) * (x@Wu)` that both index `x` at the same K slot). A position
+  is `(source, dim, anchor, coefficient)`, read through `affine_form`: a blocked reduce indexes its stream at
+  `o·B + i` and still walks that dimension, while the anchor keeps `o·B + i` apart from `o·B + 32 + j`, which walk
+  different halves.
   Sibling reduce Loops that share `axis.name` / `extent` concatenate into one Loop body.
   Every gate is phrased over what the second Loop reads from its ENCLOSING scope (`free_names` — what it uses and does
   not bind itself): it must read no name the first body defines (blocking softmax-style sequential reduces where
@@ -1110,18 +1121,18 @@ selects all its Writes. Every `NotSupported` carries a reason string, logged at 
 `compile -vv` shows which pattern a rejected edge hit.
 
 The splicer forms one subroutine per demanded source reduction, with nested reductions represented by calls to their
-own shared definitions. Equal calls reuse the same demand before expanding their bodies; different coordinates retain
-distinct calls. `compile -vv` prints this intermediate form as `sub name(buffers, coordinates):` and one-line calls.
+own shared definitions. Equal calls reuse the same demand; different coordinates retain distinct calls.
+`compile -vv` prints this intermediate form as `sub name(buffers, coordinates):` and one-line calls.
 The final Loop IR listing is expanded and fully CSE'd, as are all persisted kernels.
 
 Body analysis, mutable construction and demand reconstruction are fusion's body assembly (`loop/assembly.py`). It
 consumes bodies and splice edges, and uses the statement module through its exported interface. The splicer chooses
-graph regions and wraps the reconstructed body in a validated `LoopOp`. The same engine expands the subroutine calls
-before the body leaves, sharing equal demands before constructing duplicate cones. Fresh names and coordinate
-substitution prevent capture; equal reduction depth keeps a reduction that reads another's finalized value in a
-separate sweep. Every legal fusion region is still built whole; subroutine boundaries do not affect final CSE. Run
-over one kernel's body with `Program.values`, the same reconstruction leaves the calls in place and makes a call of
-every value a cut can store besides the reductions: the kernel's outlined body, which the cut reads.
+graph regions and wraps the reconstructed body in a validated `LoopOp`. The body leaves with its calls expanded by
+`expand_calls`, the statement crate's step: the assembly builds a region with calls and expands none itself. Every
+legal fusion region is still built whole; subroutine boundaries do not affect final CSE. Run over one kernel's body
+with `Program.values`, the same reconstruction leaves the calls in place and makes a call of every value a cut can
+store besides the reductions, one call for a value however many stores read it, ahead of every store: the kernel's
+outlined body, which the cut reads.
 
 Before dependency reconstruction, `splice_graph` finds output equivalence clusters: single-owner copy chains ending
 at a terminal graph output, with the same dtype and element count and an exact symbolic proof that the source and
@@ -1181,7 +1192,7 @@ like any pre-fusion graph.
 
 ### `loop/builder.py` — body construction
 
-`BodyBuilder` constructs bodies for fusion and subroutine expansion without spelling out every `Loop(Axis(…))`
+`BodyBuilder` constructs bodies for fusion without spelling out every `Loop(Axis(…))`
 nest. Construction is mutable — descent is a dict lookup per scope level and a prepend is an append to a
 reverse-ordered list — and the immutable body is materialized once by `finish()`. Rebuilding the tuple tree per
 insert is quadratic in program size and re-runs each level's `Loop` construction normalization per insert, which is

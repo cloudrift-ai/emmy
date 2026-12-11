@@ -31,9 +31,11 @@ _POST_DECOMPOSITION_ROOTS = (
 )
 
 
-# The two entry points (the normal form, and its optimizing half) and the steps a pass may run on its own.
+# The entry points (the normal form, its optimizing half, and the expansion of calls) and the steps a pass may run on
+# its own.
 _STEPS = (
     "normalize_body",
+    "expand_calls",
     "optimize_body",
     "one_operation_per_definition",
     "normalize_lambda_body",
@@ -136,7 +138,8 @@ def test_ir_does_not_import_pipeline() -> None:
 def test_normalization_has_one_entry_point() -> None:
     """Body normalization is the canonical form every Loop IR body and every identity digest takes; it answers to no
     knob, pin or evidence. It lives in the ``emmy-ir`` crate behind one entry point, ``normalize_body``; the package
-    exports beside it only the steps a pass may run on its own, and holds no transform of its own."""
+    exports beside it the one way a call is expanded (``expand_calls``, which nothing under ``emmy/`` writes again)
+    and the steps a pass may run on its own, and holds no transform of its own."""
     import emmy.compiler.ir.stmt as stmt
 
     steps = {name for name in stmt.__all__ if name in _STEPS}
@@ -144,8 +147,11 @@ def test_normalization_has_one_entry_point() -> None:
     package = _REPO_ROOT / "emmy" / "compiler" / "ir" / "stmt"
     modules = sorted(path.name for path in package.glob("*.py"))
     assert modules == ["__init__.py", "glue.py"], "the statement package is its exports and the glue"
-    crate = (_REPO_ROOT / "crates" / "emmy-ir" / "src" / "normalize" / "mod.rs").read_text()
-    assert "pub fn normalize_body(" in crate
+    crate = _REPO_ROOT / "crates" / "emmy-ir" / "src" / "normalize"
+    assert "pub fn normalize_body(" in (crate / "mod.rs").read_text()
+    assert "pub fn expand_calls(" in (crate / "calls.rs").read_text()
+    written = [str(path.relative_to(_REPO_ROOT)) for path in (_REPO_ROOT / "emmy").rglob("*.py") if "def expand_calls" in path.read_text()]
+    assert not written, f"a call is expanded by the crate's step alone, not by {written}"
 
 
 def test_a_kernel_body_takes_the_optimizing_half_of_the_normal_form() -> None:

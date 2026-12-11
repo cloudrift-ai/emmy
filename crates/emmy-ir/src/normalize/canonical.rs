@@ -336,16 +336,7 @@ pub fn canonical_order(body: &Body) -> Result<Body> {
     let listed = canonical_under(&result, &[], &|name, _| operand_key(name), true);
     // Sequential naming separates lexical binders. Restore shared reduction dimensions without merging dependent
     // loops or changing the order.
-    let unified = listed.try_map_stmts(&mut |stmt| {
-        let nested = stmt.nested();
-        if nested.is_empty() {
-            return Ok(Some(stmt.clone()));
-        }
-        let bodies: Result<Vec<Body>> = nested.iter().map(unify_siblings).collect();
-        Ok(Some(with_bodies(stmt, bodies?)))
-    })?;
-    // Every scope was ordered under its dependencies and effects, and the renaming keeps each read's binding.
-    let canonical = unify_siblings(&unified)?;
+    let canonical = unify_siblings(&listed)?;
     canonical.mark_sorted();
     Ok(canonical)
 }

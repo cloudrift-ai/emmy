@@ -10,8 +10,8 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp, splice_loops
-from emmy.compiler.ir.loop.assembly import definitions, expand_calls
-from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, normalize_body, parse_body
+from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, expand_calls, normalize_body, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel

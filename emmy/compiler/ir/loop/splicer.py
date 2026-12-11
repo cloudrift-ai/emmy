@@ -28,9 +28,10 @@ Resolution dispatches on the statement type:
   carries it with no special case here. The target's expression
   chain reconstructs piecemeal.
 - **Accum** — form one shared subroutine per source reduction and emit a call under the
-  demanded coordinates. Building that definition, or expanding calls before full CSE, shares
-  equal-extent axes between independent reductions at one scope and queues the contribution
-  under σ extended with the reduce binding. Nested reductions remain calls during construction.
+  demanded coordinates. Building that definition queues the contribution under σ extended
+  with the reduce binding, in a reduce loop of its own. Nested reductions remain calls during
+  construction, and the region leaves with every call expanded by the statement crate's
+  ``expand_calls``, where the normal form makes independent reductions over one range one loop.
 - **Plain Assign / Select / Load** (non-splice source) — ``rewrite``
   the original stmt through ``(rename_ssa, sigma)`` and insert at the
   demand scope.

@@ -37,6 +37,7 @@ ZeroPrologue = _ir.ZeroPrologue
 parse_body = _ir.parse_body
 pretty_body = _ir.pretty_body
 normalize_body = _ir.normalize_body
+expand_calls = _ir.expand_calls
 canonical_subroutine = _ir.canonical_subroutine
 prove_steps = _ir.prove_steps
 optimize_body = _ir.optimize_body
@@ -85,6 +86,7 @@ __all__ = [
     "one_operation_per_definition",
     "free_names",
     "normalize_body",
+    "expand_calls",
     "canonical_subroutine",
     "normalize_lambda_body",
     "optimize_body",

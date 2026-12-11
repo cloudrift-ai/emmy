@@ -7,9 +7,9 @@ of the normalization steps sit beside the steps there. The extension beside it, 
 module those two Python packages re-export from (and `ir/pure`, from the `emmy-pure` crate beside this one, which
 holds the pure terms over this vocabulary: `crates/emmy-pure/ARCHITECTURE.md`); `make setup` builds it into the package
 like the runtime extension.
-It exports the driver, `normalize_body`, the steps a pass calls on its own (`one_operation_per_definition`,
-`simplify_body`, `prepare_body`) and the lambda normalization (`normalize_lambda_body`: `fragment_order`, then
-`canonical_values`), no other step. Design: `ir/ARCHITECTURE.md` owns what a
+It exports the driver, `normalize_body`, the step that expands a call (`expand_calls`), the steps a pass calls on its
+own (`one_operation_per_definition`, `simplify_body`, `prepare_body`) and the lambda normalization
+(`normalize_lambda_body`: `fragment_order`, then `canonical_values`), no other step. Design: `ir/ARCHITECTURE.md` owns what a
 statement, a body and the normal form ARE; this file says how the crate holds them.
 
 ## Layout
@@ -158,6 +158,14 @@ two sides enter the digest in content order (an operand's whole value, its numbe
 once to learn the order on state rolled back, once in it, so a parameter or buffer first met inside the node takes the
 index the content gives it. Two loads of one buffer that tie on rank order the normal form by their names, and the
 identity stays the same whatever the buffers are called.
+
+`normalize/calls.rs` expands a call (`expand_calls`): the subroutine's body in place of the call, at its arguments,
+under names of its own, each statement at the outermost loop around the call that binds what it reads. It keeps no
+table of what it wrote: the calls are placed first, so equal calls are one, and placement and the merge of sibling
+reduce loops share what two expanded bodies have in common. That merge (`normalize/siblings.rs`) reads the reduction
+depth of every name in scope, one walk a scope, and joins sibling reduce loops that walk alike and stand at one depth
+beside the ones whose load positions overlap. The step is the crate's because the normal form will run it: no knob,
+pin or evidence reaches it.
 Under the numbering with integers apart the order reads an integer taken apart as one mark first, whatever it is,
 so the copies of one step lay their sides alike; the integer added to a choice between coordinates (`c ? i : 0`)
 is taken apart as an affine form's is. The proof tells a place by its expression node, so it first gives every place

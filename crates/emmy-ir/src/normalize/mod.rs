@@ -252,6 +252,7 @@ fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement
 }
 
 pub mod axes;
+pub mod calls;
 pub mod canonical;
 pub mod congruent;
 pub mod definitions;
@@ -267,6 +268,7 @@ pub mod subroutines;
 pub mod ties;
 
 pub use axes::*;
+pub use calls::expand_calls;
 pub use canonical::*;
 pub use congruent::*;
 pub use definitions::*;
