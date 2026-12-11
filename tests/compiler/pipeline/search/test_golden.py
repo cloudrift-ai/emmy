@@ -322,12 +322,14 @@ def test_restamp_drops_what_the_fresh_lowering_no_longer_writes(tmp_path) -> Non
     proposals; a decision whose parent is gone goes with it. Staged on the smallest hardware golden."""
     document = GoldenFile.load(_RECORDS_DIR / "rtx4080_sm89.json")
     programs = [dict(program) for program in document.programs]
-    # Program 2's traced output takes another name: no fresh kernel writes the stored output set.
+    # Program 2's traced output takes another name and other sizes: no fresh kernel writes the stored output set, and
+    # none is the stored kernel under another name.
     renamed = {**programs[2], "outputs": ["product"], "nodes": [dict(node) for node in programs[2]["nodes"]]}
     for node in renamed["nodes"]:
         if node["id"] == "matmul":
             node["id"] = "product"
             node["outputs"] = [["product", *node["outputs"][0][1:]]]
+        node["outputs"] = [[name, dtype, [3 * dim for dim in dims]] for name, dtype, dims in node["outputs"]]
     programs[2] = renamed
     # Program 0 shrinks: the fresh kernel writes the same output set from another body.
     shrunk = {**programs[0], "nodes": [dict(node) for node in programs[0]["nodes"]]}
@@ -357,6 +359,35 @@ def test_restamp_drops_what_the_fresh_lowering_no_longer_writes(tmp_path) -> Non
     again, report2 = restamp(fresh)
     assert again == fresh and not report2.changed, "a restamped file is current"
     fresh.dump(tmp_path / "golden.json", repository=True)
+
+
+def test_restamp_keeps_a_target_the_fresh_lowering_stores_under_another_name() -> None:
+    """The lift names the buffer a recurrence is stored in after the recurrence, so a change to how a recurrence is
+    written renames the buffer of a kernel that is still the same kernel. A stored target no fresh kernel writes the
+    outputs of stands for the fresh kernel of its own identity: the file is current, and the target keeps its rows."""
+    import json
+
+    from emmy.commands.trace import graph_from_code
+    from tests.compiler.helpers import inventory_document
+
+    graph, _, _ = graph_from_code(_STORED_RECURRENCE)
+    document = inventory_document(graph)
+    traced = {buffer for node in document.program(0).nodes.values() for buffer in node.buffer_names()}
+    stored = {name for kernel in document.targets() for name in kernel.loop_ir["outputs"]} - traced
+    assert stored, "the lift stores the state in a kernel of its own"
+
+    def spelled(kernel):
+        wire = json.dumps(kernel.loop_ir)
+        for name in sorted(stored, key=len, reverse=True):
+            wire = wire.replace(name, f"{name}_before")
+        return replace(kernel, loop_ir=json.loads(wire))
+
+    stale = replace(document, kernels=[spelled(kernel) for kernel in document.kernels])
+    assert {row.kernel for row in stale.rows} == {kernel.ref for kernel in stale.kernels}
+    assert [kernel.exact_identity for kernel in stale.kernels] == [kernel.exact_identity for kernel in document.kernels]
+
+    fresh, report = restamp(stale, traced=0)
+    assert fresh == stale and not report.changed, "\n".join(report.lines())
 
 
 _TWO_OUTPUTS = """

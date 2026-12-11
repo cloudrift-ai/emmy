@@ -178,8 +178,9 @@ disagrees with. Lowering is GPU-free, so a stale golden is detectable on any mac
 failures. The fix is `emmy golden restamp PATH`: every kernel takes the body a fresh lowering gives it, every decision
 is taken again on the fresh parent, a row whose kernel was re-keyed — the stored body and the fresh one are two kernels
 — keeps its schedule and loses its microseconds (a proposal, no evidence until a record run on the card measures it
-again), a stored kernel whose outputs the fresh lowering writes inside a bigger kernel is re-keyed to it, one whose
-outputs no fresh kernel writes all of is dropped with its rows, and the fresh kernels that write a split kernel's
+again), a stored kernel whose outputs the fresh lowering writes inside a bigger kernel is re-keyed to it, one the fresh
+lowering writes under other buffer names stands as it is with its rows, one whose outputs no fresh kernel writes all
+of and that none is under another name is dropped with its rows, and the fresh kernels that write a split kernel's
 outputs, or every fresh kernel of a program no stored kernel stands in any more, are added with no row, so no program
 loses its kernels or its node. A golden stores no identity, so a change to how identity is computed re-keys nothing. The
 `refresh-golden` skill owns the whole flow, including the record run and the delete-or-re-record decision. Never

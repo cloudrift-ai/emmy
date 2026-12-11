@@ -11,8 +11,10 @@ GPU-free.
 
 What a restamp keeps is decided per row, never guessed: a target stands for the fresh kernel that writes its outputs,
 and is re-keyed to it when that kernel writes more (the layer regrouped: two stored targets the fresh lowering merges
-are one kernel, stored once, with the rows of both); a target no fresh kernel writes all the outputs of (the layer
-split) is dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that
+are one kernel, stored once, with the rows of both); a target whose outputs took another name (the lift names the
+buffer a recurrence is stored in after the recurrence) stands for the fresh kernel of its own identity, and keeps its
+body and its rows; a target no fresh kernel writes all the outputs of, and none is under another name (the layer
+split), is dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that
 write its outputs are added with no row; a decision the fresh parent no longer
 takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
 keys moved and another cut of the fresh parent mints exactly its stored pieces (:func:`_respelled`); a row whose kernel kept its
@@ -365,15 +367,28 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         specialized = specialize_program(program, dict(bindings))
         lifted = lift_targets(specialized, ctx)
         origins, stood_for, split = None, set(), set()
+        stands = {kernel.ref: next((outputs for outputs in lifted if wire_writes(kernel.loop_ir) <= outputs), None) for kernel in kernels}
+        # The lowering names the buffer a recurrence is stored in after the recurrence, so a kernel can come back as it
+        # was under another name: a target no fresh kernel writes the outputs of stands for the fresh kernel of its
+        # own identity that no other target stands for.
         for kernel in kernels:
-            writes = wire_writes(kernel.loop_ir)
-            outputs = next((outputs for outputs in lifted if writes <= outputs), None)
+            if stands[kernel.ref] is None and (identity := _identity(kernel)) is not None:
+                stands[kernel.ref] = next(
+                    (
+                        outputs
+                        for outputs, tile in lifted.items()
+                        if outputs not in stands.values() and tile.identity_key(structural=False, with_io=True) == identity
+                    ),
+                    None,
+                )
+        for kernel in kernels:
+            writes, outputs = wire_writes(kernel.loop_ir), stands[kernel.ref]
             if outputs is None:
                 fresh[kernel.ref] = None
                 split |= writes
                 report.dropped_kernels.append(f"{_label(kernel)}: no fresh kernel writes its outputs")
                 continue
-            if outputs != writes:  # the fresh kernel writes more: it computes other ops of the program too
+            if writes < outputs:  # the fresh kernel writes more: it computes other ops of the program too
                 origins = origins if origins is not None else target_origins(program, specialized, ctx)
                 kernel = replace(kernel, origins=origins.get(outputs, ()))
             tile = lifted[outputs]

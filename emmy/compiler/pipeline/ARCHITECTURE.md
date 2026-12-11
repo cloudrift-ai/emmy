@@ -1214,7 +1214,9 @@ keep it and its rows, whatever order the file lists them in (when none does, the
 re-keyed), and a piece that only
 a decision outside the restamp's scope still reaches is carried through unchanged; a target stands for the fresh
 kernel that writes its outputs, re-keyed when that kernel writes more (targets the fresh lowering merges are one kernel,
-stored once, their rows proposals on it); a target no fresh kernel writes all the outputs of is dropped with its
+stored once, their rows proposals on it); a target whose outputs took another name — the lift names the buffer a
+recurrence is stored in after the recurrence — stands for the fresh kernel of its own exact identity and keeps its
+body and rows; a target no fresh kernel writes all the outputs of, and none is under another name, is dropped with its
 decisions and rows; the fresh kernels that write a split target's outputs, and every fresh kernel of a program no
 stored target stands in, become targets with no row, so no traced program loses its kernels (one that holds some of
 its kernels on purpose, as a realization case does, keeps just those);

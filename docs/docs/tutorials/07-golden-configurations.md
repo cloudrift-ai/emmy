@@ -190,8 +190,9 @@ re-keyed kernel — the stored body and the fresh one are two different kernels 
 schedule stays, the microseconds go, and a record run on the card measures them again. Both identities are computed at
 restamp time, so a change to how identity is computed re-keys nothing. A cut whose seam addresses moved — they are
 operand positions, and a compiler change can reorder operands — is spelled again at the seams that cut the same pieces.
-Kernels the fresh lowering merges into one are that kernel, re-keyed, with the rows of each as proposals. A kernel no
-fresh kernel writes all the outputs of, and a decision the fresh parent no longer takes the same way, are dropped with
+Kernels the fresh lowering merges into one are that kernel, re-keyed, with the rows of each as proposals. A kernel the
+fresh lowering writes under other buffer names is still that kernel, and keeps its rows. A kernel no fresh kernel
+writes all the outputs of, and a decision the fresh parent no longer takes the same way, are dropped with
 their rows and named; the fresh kernels that write a split kernel's outputs, or all of a program's that no stored kernel
 stands in any more, are added with no row, so no traced program loses its kernels. A program that holds only some of its
 kernels on purpose, such as a realization case, keeps just those. A file the restamp would leave unchanged is current,
