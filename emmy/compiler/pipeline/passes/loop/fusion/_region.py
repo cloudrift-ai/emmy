@@ -7,8 +7,9 @@ from dataclasses import replace
 
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.loop import LoopOp, splice_graph
+from emmy.compiler.ir.loop import Load, LoopOp, splice_graph
 from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.stmt import Body, Call, Statement, Subroutine
 
 
 def carries_state(op: LoopOp) -> bool:
@@ -35,6 +36,32 @@ def live_outputs_of(graph: Graph, region: set[str], kept: Collection[str] = ()) 
     return tuple(live)
 
 
+def typed(body: Body, types: dict, done: dict[Subroutine, Subroutine] | None = None) -> Body:
+    """``body`` with each load of a buffer of ``types`` that says no type saying that one, at any depth and in every
+    subroutine it calls."""
+    done = {} if done is None else done
+
+    def over(target: Subroutine) -> Subroutine:
+        if target not in done:
+            inner = typed(target.body, types, done)
+            seed = None if target.seed is None else over(target.seed)
+            same = inner == target.body and seed is target.seed
+            done[target] = target if same else Subroutine(target.name, target.axes, inner, target.result, seed)
+        return done[target]
+
+    def visit(stmt: Statement) -> Statement:
+        if isinstance(stmt, Load) and stmt.input in types:
+            if stmt.dtype not in (None, types[stmt.input]):
+                raise ValueError(f"the load of {stmt.input!r} says {stmt.dtype}, and its buffer is {types[stmt.input]}")
+            return stmt if stmt.dtype is not None else stmt.replace(dtype=types[stmt.input])
+        if isinstance(stmt, Call):
+            target = over(stmt.target)
+            return stmt if target is stmt.target else Call(stmt.name, target, stmt.args)
+        return stmt
+
+    return body.map(visit)
+
+
 def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...], *, close: bool = False) -> LoopOp | None:
     """Join one maximal region into a kernel (``assembly.joined``). With ``close`` a recurrence of the region reads
     what the region's other loops store by calls of their values, as a kernel that keeps no buffer between its loops
@@ -48,13 +75,20 @@ def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str,
             assert producer is not None
             if producer.id not in region and inp not in external:
                 external.append(inp)
+    types = {}
     for ext_id in external:
         ext_t = graph.buffer(ext_id)
         assert ext_t is not None
         sub.add_node(InputOp(), [], ext_t, node_id=ext_id)
+        types[ext_id] = ext_t.dtype
     for nid in order:
         node = graph.nodes[nid]
-        sub.add_node(node.op, list(node.inputs), outputs=node.outputs, node_id=nid)
+        # A load of what the region does not compute says its buffer's type before the region is joined: the kernel
+        # is formed once, from the whole computation.
+        op = node.op
+        if isinstance(op, LoopOp) and (body := typed(op.body, types)) != op.body:
+            op = replace(op, body=body)
+        sub.add_node(op, list(node.inputs), outputs=node.outputs, node_id=nid)
     sub.outputs = list(live_outputs)
 
     result = splice_graph(sub, close=close)
