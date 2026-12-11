@@ -74,6 +74,26 @@ def test_a_kernel_keeps_its_subroutines_and_reads_its_buffers_through_them():
     assert written_out(_outlined()).structural_key() == written_out(kernel.body).structural_key()
 
 
+def test_a_kernel_is_stored_with_its_subroutines_and_reads_back_as_itself():
+    """A kernel's stored definition is the body fusion built, its subroutines kept. It reads back as that body and
+    lifts to the kernel it was, which is the kernel the same body written out lifts to: the lift reads it so."""
+    from emmy.compiler.wire import kernel_identity, kernel_wire
+
+    def lifted(op: LoopOp) -> TileOp:
+        return replace(lift_kernel(op), loop=op, outputs=dict(op.outputs))
+
+    kernel = _kernel()
+    tile = lifted(kernel)
+    stored = Graph.from_wire(kernel_wire(tile))
+    (node,) = (node for node in stored.nodes.values() if isinstance(node.op, LoopOp))
+    back = node.op.with_io(stored, node)
+    assert back.body == kernel.body and len(definitions(back.body)) == 2
+    assert kernel_identity(lifted(back)) == kernel_identity(tile)
+    flat = kernel.written_out()
+    assert not definitions(flat.body) and flat.identity_key(structural=False) != kernel.identity_key(structural=False)
+    assert kernel_identity(lifted(flat)) == kernel_identity(tile)
+
+
 def test_the_outlined_body_calls_every_seam_named_by_its_content():
     """The outlined body calls the product, which its output and its row statistic both read, the statistic, which
     every element of a row reads, and the value the kernel stores. A subroutine is named by its content, with the

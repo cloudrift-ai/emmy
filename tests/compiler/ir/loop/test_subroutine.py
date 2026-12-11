@@ -1,12 +1,13 @@
-"""A kernel formed from a body with subroutine calls computes what the calls compute, and a buffer renaming keeps a
-shared definition one. The expansion itself is the statement crate's step, tested beside it."""
+"""A kernel keeps the subroutines it is built with, computes what their calls compute, and a buffer renaming keeps a
+shared definition one. A reader that needs every operation reads it written out. The expansion itself is the
+statement crate's step, tested beside it."""
 
 import numpy as np
 import pytest
 
-from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop import LoopOp, splice_loops
 from emmy.compiler.ir.loop.assembly import definitions
-from emmy.compiler.ir.stmt import Body, Call, expand_calls, parse_body, prepare_body
+from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, expand_calls, parse_body, prepare_body
 
 _PROJECT = """
 sub project(row in 0..3, col in 0..8) -> sum:
@@ -59,3 +60,52 @@ def test_buffer_renaming_preserves_shared_definitions():
     assert definitions(renamed)[0].buffers == ("input", "matrix")
     expanded = LoopOp(body=expand_calls(compact)).body.rename_buffers({"x": "input", "weight": "matrix", "out": "output"})
     assert expand_calls(renamed).structural_key() == expanded.structural_key()
+
+
+_PROJECTION = """
+for i in 0..4:
+    for j in 0..6:
+        for k in 0..8:
+            xv = load x[i, k]
+            wv = load {weight}[j, k]
+            p = multiply(xv, wv)
+            s <- add(s, p) over k
+        {out}[i, j] = s
+"""
+
+_PRODUCT = """
+for i in 0..4:
+    for j in 0..6:
+        gv = load gate[i, j]
+        uv = load up[i, j]
+        y = multiply(gv, uv)
+        out[i, j] = y
+"""
+
+
+def test_two_projections_against_one_operand_are_two_calls_kept_and_one_reduction_written_out():
+    """Fusion makes each reduction a call of its subroutine, and the kernel keeps both. Written out, the normal form
+    makes the two one loop that loads the shared operand once, and that loop is what the lift forms one fold with two
+    states from. So the lift reads a kernel written out, and a call is no node of its term."""
+    from emmy.compiler.pipeline.passes.tile._row import lift_kernel
+
+    loops = {
+        "gate": LoopOp(body=parse_body(_PROJECTION.format(weight="wg", out="gate"))),
+        "up": LoopOp(body=parse_body(_PROJECTION.format(weight="wu", out="up"))),
+        "out": LoopOp(body=parse_body(_PRODUCT)),
+    }
+    kernel = splice_loops(loops, {("out", "gate"): ("gate", "gate"), ("out", "up"): ("up", "up")}, roots=(("out", "out"),))
+    assert len(kernel.body.iter_of_type(Call)) == 2 and not kernel.body.iter_of_type(Accum)
+
+    flat = kernel.written_out()
+    (reduction,) = (loop for loop in flat.body.iter_of_type(Loop) if loop.is_reduce)
+    assert len([stmt for stmt in reduction.body if isinstance(stmt, Accum)]) == 2
+    assert [load.input for load in flat.body.loads].count("x") == 1
+
+    tile = lift_kernel(kernel)
+    assert [len(view.exposes) for view in tile.views if view.axis is not None] == [2]
+    rng = np.random.default_rng(0)
+    arrays = {"x": rng.standard_normal((4, 8)), "wg": rng.standard_normal((6, 8)), "wu": rng.standard_normal((6, 8))}
+    arrays = {name: value.astype(np.float32) for name, value in arrays.items()}
+    got = kernel.forward(*(arrays[name] for name in kernel.inputs))
+    np.testing.assert_allclose(got, (arrays["x"] @ arrays["wg"].T) * (arrays["x"] @ arrays["wu"].T), rtol=1e-5, atol=1e-5)
