@@ -38,12 +38,14 @@ def _check(path) -> int:
 
 
 def _rename_output(document: GoldenFile, index: int) -> GoldenFile:
-    """Program ``index``'s traced output under another name: its fresh kernel writes an output set no stored kernel names."""
+    """Program ``index``'s traced output under another name, at three times its sizes: its fresh kernel writes an
+    output set no stored kernel names, and is no stored kernel under another name."""
     program = {**document.programs[index], "outputs": ["product"], "nodes": [dict(node) for node in document.programs[index]["nodes"]]}
     for node in program["nodes"]:
         if node["id"] == "matmul":
             node["id"] = "product"
             node["outputs"] = [["product", *node["outputs"][0][1:]]]
+        node["outputs"] = [[name, dtype, [3 * dim for dim in dims]] for name, dtype, dims in node["outputs"]]
     programs = [program if i == index else stored for i, stored in enumerate(document.programs)]
     kernels = [replace(kernel, origins=("product",)) if kernel.traced == index else kernel for kernel in document.kernels]
     return replace(document, programs=programs, kernels=kernels)
