@@ -98,6 +98,29 @@ def test_a_kernel_is_stored_with_its_subroutines_and_reads_back_as_itself():
     assert kernel_identity(lifted(flat)) == kernel_identity(tile)
 
 
+def test_a_stored_decision_finds_its_seam():
+    """A decision is stored under the kernel's exact identity and names a seam by its subroutine's content. The
+    kernel read back from its stored definition, the kernel over buffers of other names and the kernel fused from
+    its loops in another order have that identity and offer that seam under that name: the seams are read off the
+    kernel's one form."""
+    from emmy.compiler.wire import kernel_identity, kernel_wire
+
+    def offered(op: LoopOp) -> tuple[str, list[str]]:
+        tile = replace(lift_kernel(op), loop=op, outputs=dict(op.outputs))
+        return kernel_identity(tile), [seam.spelling for seam in cuttable_seams(tile)]
+
+    kernel = _kernel()
+    identity, seams = offered(kernel)
+    assert seams and all(seam.startswith("PLACE@s_") for seam in seams)
+    stored = Graph.from_wire(kernel_wire(replace(lift_kernel(kernel), loop=kernel, outputs=dict(kernel.outputs))))
+    (node,) = (node for node in stored.nodes.values() if isinstance(node.op, LoopOp))
+    assert offered(node.op.with_io(stored, node)) == (identity, seams)
+    assert offered(kernel.rename_buffers({"x": "tokens", "w": "weight", "y": "normed"})) == (identity, seams)
+    # The same two loops, the statistic's body written first: fusion's order of its members is no part of the form.
+    loops = {"y": LoopOp(body=parse_body(_NORM)), "h": LoopOp(body=parse_body(_PRODUCT))}
+    assert offered(splice_loops(loops, {("y", "h"): ("h", "h")}, roots=(("y", "y"),))) == (identity, seams)
+
+
 def test_the_outlined_body_calls_every_seam_named_by_its_content():
     """The outlined body calls the product, which the kernel keeps, and the statistic, a reduction the kernel reads
     once. A subroutine is named by its content, with the parameters a call binds."""
