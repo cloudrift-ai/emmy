@@ -904,6 +904,39 @@ pub fn check_input(
     emmy_ir::input::check_input(&PyBody::from_iterable(body)?, &buffers.py()?, &paged).py()
 }
 
+/// A body with one of its values a call of a subroutine, and that subroutine: the value with everything it reads,
+/// over the coordinates it reads (`emmy_ir::normalize::outline_value`). `around` are the coordinates bound around the
+/// body and `roots` the values read from outside it. `None` where the value is no subroutine.
+#[pyfunction]
+#[pyo3(signature = (body, name, around=None, roots=Vec::new()))]
+pub fn outline_value<'py>(
+    body: &Bound<'py, PyAny>,
+    name: &str,
+    around: Option<&Bound<'py, PyAny>>,
+    roots: Vec<String>,
+) -> PyResult<Option<(Bound<'py, PyBody>, Bound<'py, PySubroutine>)>> {
+    let around = match around {
+        Some(axes) => <emmy_ir::field::Axes as PyField>::from_py(axes)?.0,
+        None => Arc::from([]),
+    };
+    let roots: Vec<Name> = roots.iter().map(|root| Name::new(root)).collect();
+    let outlined = emmy_ir::normalize::outline_value(
+        &PyBody::from_iterable(body)?,
+        Name::new(name),
+        &around,
+        &roots,
+    )
+    .py()?;
+    outlined
+        .map(|(kept, target)| {
+            Ok((
+                PyBody::wrap(body.py(), &kept)?,
+                PySubroutine::wrap(body.py(), &target)?,
+            ))
+        })
+        .transpose()
+}
+
 #[pyfunction]
 pub fn prepare_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
     PyBody::wrap(
@@ -1123,6 +1156,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_input, m)?)?;
     m.add_function(wrap_pyfunction!(prepare_body, m)?)?;
     m.add_function(wrap_pyfunction!(expand_calls, m)?)?;
+    m.add_function(wrap_pyfunction!(outline_value, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(one_operation_per_definition, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

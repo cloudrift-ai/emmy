@@ -31,11 +31,12 @@ _POST_DECOMPOSITION_ROOTS = (
 )
 
 
-# The entry points (the normal form, its optimizing half, and the expansion of calls) and the steps a pass may run on
-# its own.
+# The entry points (the normal form, its optimizing half, the expansion of calls and its inverse, the making of a
+# value a subroutine) and the steps a pass may run on its own.
 _STEPS = (
     "normalize_body",
     "expand_calls",
+    "outline_value",
     "optimize_body",
     "one_operation_per_definition",
     "normalize_lambda_body",
