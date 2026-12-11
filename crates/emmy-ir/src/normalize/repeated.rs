@@ -715,4 +715,40 @@ mod tests {
         );
         assert!(seen.contains("a0 / 4"), "{seen}");
     }
+
+    #[test]
+    fn two_values_of_one_content_over_other_buffers_are_two_calls() {
+        // Two weights decoded alike, each read by its own product. The two decodes are one content, and a call
+        // is told from another by the buffers it is bound to: each output keeps its own weight.
+        let seen = formed(
+            "for i in 0..4:
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[i, k]
+      a = load A[j, k]
+      sa = load SA[0]
+      da = exp(a)
+      wa = da * sa
+      b = load B[j, k]
+      sb = load SB[0]
+      db = exp(b)
+      wb = db * sb
+      p = x * wa
+      s <- add(s, p) over k
+      q = x * wb
+      t <- add(t, q) over k
+    one[i, j] = s
+    two[i, j] = t",
+        );
+        assert_eq!(
+            seen.matches("\nsub ").count() + usize::from(seen.starts_with("sub ")),
+            1,
+            "{seen}"
+        );
+        assert!(
+            seen.contains("[SA, A](") && seen.contains("[SB, B]("),
+            "{seen}"
+        );
+        assert_eq!(seen.matches(" <- add(").count(), 2, "{seen}");
+    }
 }

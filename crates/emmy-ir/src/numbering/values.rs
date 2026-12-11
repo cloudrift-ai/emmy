@@ -615,14 +615,17 @@ impl Context<'_> {
         // type a load says. A recurrence is spelled out. A kernel written out calls nothing else, and its identity
         // reads that spelling.
         if given.canonical.is_some() && !given.is_recurrence() {
-            let spell =
-                |names: &mut dyn Iterator<Item = String>| names.collect::<Vec<_>>().join(", ");
+            // A buffer is a stand-in here, spelled between backticks as the printed text spells one: the caller
+            // puts what it stands for back ([`spelled_out`]), which is what tells two calls of one subroutine over
+            // other buffers apart.
+            let buffers: Vec<String> = buffers.iter().map(|name| format!("`{name}`")).collect();
+            let args: Vec<String> = call.args.iter().map(Expression::text).collect();
             return format!(
                 "{} = call {}[{}]({})",
                 call.name,
                 given.name,
-                spell(&mut buffers.iter().map(Name::to_string)),
-                spell(&mut call.args.iter().map(Expression::text)),
+                buffers.join(", "),
+                args.join(", "),
             );
         }
         let (target, definitions) = self
