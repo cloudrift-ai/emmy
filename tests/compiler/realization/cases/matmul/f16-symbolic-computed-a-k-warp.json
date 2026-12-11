@@ -1,11 +1,50 @@
 {"compute_cap": [12, 0],
  "note": "Softmax@V with a symbolic sequence length: the probabilities arrive as a stored input, so the carrier's A edge IS the score and the chunk tier gathers its fragments rather than contracting them. The row is the narrow tile, two register rows by two columns at k2.\n\nBoth halves of the tree are targets (`o` and `probs`), so the case also pins what the softmax kernel beside the expectation realizes.",
  "programs": [
-  {"inputs":["scores","v"],"outputs":["o"],"nodes":[{"id":"scores","op":"input","outputs":[["scores","f16",[16,{"sym":"seq_len","hint":512},{"sym":"seq_len","hint":512}]]]},{"id":"probs","op":"torch.softmax","inputs":["scores"],"outputs":[["probs","f16",[16,{"sym":"seq_len","hint":512},{"sym":"seq_len","hint":512}]]]},{"id":"v","op":"input","outputs":[["v","f16",[16,{"sym":"seq_len","hint":512},128]]]},{"id":"o","op":"torch.matmul","inputs":["probs","v"],"outputs":[["o","f16",[16,{"sym":"seq_len","hint":512},128]]]}]}
+  {"inputs":["scores","v"],"outputs":["o"],"nodes":[
+   {"id":"scores","op":"input","outputs":[["scores","f16",[16,{"sym":"seq_len","hint":512},{"sym":"seq_len","hint":512}]]]},
+   {"id":"probs","op":"torch.softmax","inputs":["scores"],"outputs":[["probs","f16",[16,{"sym":"seq_len","hint":512},{"sym":"seq_len","hint":512}]]]},
+   {"id":"v","op":"input","outputs":[["v","f16",[16,{"sym":"seq_len","hint":512},128]]]},
+   {"id":"o","op":"torch.matmul","inputs":["probs","v"],"outputs":[["o","f16",[16,{"sym":"seq_len","hint":512},128]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["scores","v"],"outputs":["o"],"nodes":[{"id":"scores","op":"input","outputs":[["scores","f16",[16,{"sym":"seq_len","hint":512},{"sym":"seq_len","hint":512}]]]},{"id":"v","op":"input","outputs":[["v","f16",[16,{"sym":"seq_len","hint":512},128]]]},{"id":"o","op":"loop","attrs":{"body":"for a0 in 0..16:\n    for a1 in 0..seq_len:\n        for a2 in 0..seq_len:\n            in0 = load scores[a0, a1, a2]\n            acc0 <- maximum(acc0, in0) over a2\n        for a2 in 0..seq_len:\n            in1 = load scores[a0, a1, a2]\n            v0 = subtract(in1, acc0)\n            v1 = exp(v0)\n            acc1 <- add(acc1, v1) over a2\n        for a4 in 0..128:\n            for a5 in 0..seq_len:\n                in2 = load scores[a0, a1, a5]\n                v2 = subtract(in2, acc0)\n                v3 = exp(v2)\n                v4 = divide(v3, acc1)\n                in3 = load v[a0, a5, a4]\n                f32 v5 = multiply(in3, v4)\n                acc2 <- add(acc2, v5) over a5\n            o[a0, a1, a4] = acc2"},"inputs":["scores","v"],"outputs":[["o","f16",[16,{"sym":"seq_len","hint":512},128]]]}]},"formed":true,"traced":0,"origins":["o","probs"]}
+  {"loop_ir":{"inputs":["scores","v"],"outputs":["o"],"nodes":[
+   {"id":"scores","op":"input","outputs":[["scores","f16",[16,{"sym":"seq_len","hint":512},{"sym":"seq_len","hint":512}]]]},
+   {"id":"v","op":"input","outputs":[["v","f16",[16,{"sym":"seq_len","hint":512},128]]]},
+   {"id":"o","op":"loop","attrs":{"body":[
+    "sub s_378de6e3cad5(p0 in 0..16, p1 in 0..seq_len) -> acc0:",
+    "  for a2 in 0..seq_len:",
+    "    f16 in0 = load scores[p0, p1, a2]",
+    "    acc0 <- maximum(acc0, in0) over a2",
+    "sub s_70a3ca122dd9(p0 in 0..seq_len, p1 in 0..16, p2 in 0..seq_len) -> v2:",
+    "  v0 = call s_378de6e3cad5[scores](p1, p2)",
+    "  f16 in0 = load scores[p1, p2, p0]",
+    "  v1 = in0 - v0",
+    "  v2 = exp(v1)",
+    "sub s_f7c78407fedc(p0 in 0..seq_len, p1 in 0..seq_len, p2 in 0..16) -> v2:",
+    "  for a3 in 0..seq_len:",
+    "    v0 = call s_70a3ca122dd9[scores](a3, p2, p1)",
+    "    acc0 <- add(acc0, v0) over a3",
+    "  v1 = call s_70a3ca122dd9[scores](p0, p2, p1)",
+    "  v2 = v1 / acc0",
+    "for a0 in 0..16:",
+    "  for a1 in 0..seq_len:",
+    "    for a2 in 0..128:",
+    "      for a3 in 0..seq_len:",
+    "        v0 = call s_f7c78407fedc[scores](a3, a1, a0)",
+    "        f16 in0 = load v[a0, a3, a2]",
+    "        f32 v1 = in0 * v0",
+    "        acc0 <- add(acc0, v1) over a3",
+    "      o[a0, a1, a2] = acc0"
+   ]},"inputs":["scores","v"],"outputs":[["o","f16",[16,{"sym":"seq_len","hint":512},128]]]}
+  ]},"formed":true,"traced":0,"origins":["o","probs"]}
  ],
  "rows": [
-  {"name":"k_matmul_softmax_reduce_60ce07","kernel":0,"bindings":{"seq_len":512},"pins":{"FAST_MATH":false},"knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_f16_f32/f2x2/k2","REDUCE":""},"latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":33.37813218434651,"tcompile_us":14.322963025834826,"kernels":[0]}}}
+  {"name":"k_matmul_softmax_reduce_60ce07",
+   "kernel":0,
+   "bindings":{"seq_len":512},
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_f16_f32/f2x2/k2","REDUCE":""},
+   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":33.37813218434651,"tcompile_us":14.322963025834826,"kernels":[0]}}}
  ]}

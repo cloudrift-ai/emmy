@@ -27,7 +27,7 @@ use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{ExprClass, Expression, SimplifyCtx};
+use crate::expr::{ExprClass, Expression, Num, SimplifyCtx};
 use crate::field::SubroutineRef;
 use crate::numbering::{Chains, Number, spelled_key, value_numbers};
 use crate::statement::{Assign, Call, Loop, Statement};
@@ -106,6 +106,8 @@ struct Readers {
     reads: HashMap<Name, HashSet<Name>>,
     /// Per value, the coordinates it moves with at every step ([`moved_by`]).
     moves: HashMap<Name, HashSet<Name>>,
+    /// Per value, the terms through which it reads each coordinate it does not move with.
+    coarse: HashMap<Name, Coarse>,
     /// The ranges of every coordinate.
     ctx: SimplifyCtx,
     /// Every coordinate, the frame's and the body's own loops', and the extent of each that has a static one.
@@ -169,14 +171,9 @@ impl Readers {
         // stands after what it reads, so one pass in order sees every operand first.
         let reads = under(body, frame).axis_dependencies();
         let mut moves: HashMap<Name, HashSet<Name>> = HashMap::new();
+        let mut coarse: HashMap<Name, Coarse> = HashMap::new();
         for stmt in stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
-            let mut moved: HashSet<Name> = HashSet::new();
-            for expression in stmt.own_expressions() {
-                moved_by(&expression, &ctx, &bound, &extents, &mut moved);
-            }
-            for name in stmt.deps() {
-                moved.extend(moves.get(&name).into_iter().flatten().copied());
-            }
+            let (moved, through) = moved_of(stmt, &moves, &coarse, &ctx, &bound, &extents);
             for name in stmt.defines() {
                 // A reduction does not move with the axis it folds, which the coordinates it reads leave out.
                 let read = reads.get(&name);
@@ -185,6 +182,7 @@ impl Readers {
                     .filter(|axis| read.is_some_and(|read| read.contains(axis)))
                     .copied();
                 moves.entry(name).or_default().extend(kept);
+                coarse.insert(name, through.clone());
             }
         }
         Readers {
@@ -192,6 +190,7 @@ impl Readers {
             stmts,
             reads,
             moves,
+            coarse,
             ctx,
             bound,
             extents,
@@ -233,26 +232,87 @@ impl Readers {
         if matches!(**stmt, Statement::Write(_)) {
             return None;
         }
-        let mut out: HashSet<Name> = HashSet::new();
-        for name in stmt.deps() {
-            out.extend(self.moved(name));
-        }
-        for expression in stmt.expressions() {
-            moved_by(&expression, &self.ctx, &self.bound, &self.extents, &mut out);
-        }
-        Some(out)
+        let (moved, _) = moved_of(
+            stmt,
+            &self.moves,
+            &self.coarse,
+            &self.ctx,
+            &self.bound,
+            &self.extents,
+        );
+        Some(moved)
     }
+}
+
+/// The terms through which a value reads each coordinate it does not move with: a quotient or a remainder each.
+type Coarse = HashMap<Name, Vec<Expression>>;
+
+/// The coordinates the statement `stmt` moves with at every step, and the terms through which it reads the others:
+/// what its own expressions do ([`moved_by`]) and what the values it reads do. Terms that read one coordinate move
+/// with it together where no two of its values give them the same values: a row read as its quotient and as its
+/// remainder by one divisor is read at every row.
+fn moved_of(
+    stmt: &Statement,
+    moves: &HashMap<Name, HashSet<Name>>,
+    coarse: &HashMap<Name, Coarse>,
+    ctx: &SimplifyCtx,
+    bound: &HashSet<Name>,
+    extents: &HashMap<Name, i64>,
+) -> (HashSet<Name>, Coarse) {
+    let mut moved: HashSet<Name> = HashSet::new();
+    let mut through = Coarse::new();
+    for expression in stmt.own_expressions() {
+        moved_by(&expression, ctx, bound, extents, &mut moved, &mut through);
+    }
+    for name in stmt.deps() {
+        moved.extend(moves.get(&name).into_iter().flatten().copied());
+        for (coordinate, terms) in coarse.get(&name).into_iter().flatten() {
+            let held = through.entry(*coordinate).or_default();
+            held.extend(
+                terms
+                    .iter()
+                    .filter(|term| !held.contains(term))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    through.retain(|coordinate, terms| {
+        if !moved.contains(coordinate)
+            && terms.len() > 1
+            && together(terms, *coordinate, extents[coordinate])
+        {
+            moved.insert(*coordinate);
+        }
+        !moved.contains(coordinate)
+    });
+    (moved, through)
+}
+
+/// Whether `terms`, each of `coordinate` alone, take at each of its `extent` values what they take at no other.
+fn together(terms: &[Expression], coordinate: Name, extent: i64) -> bool {
+    let mut seen: HashSet<Vec<i64>> = HashSet::new();
+    (0..extent).all(|at| {
+        let here = HashMap::from([(coordinate, Num::Int(at))]);
+        let taken: Option<Vec<i64>> = terms
+            .iter()
+            .map(|term| term.eval(&here).ok()?.as_int().ok())
+            .collect();
+        taken.is_some_and(|taken| seen.insert(taken))
+    })
 }
 
 /// The coordinates `expression` moves with at every step, into `out`: every coordinate of `extents` and of
 /// `symbolic` it reads, but the one a term reads only as a quotient or a remainder that takes fewer values than the
-/// coordinate has. A comparison, a clamp and a term over two coordinates move with what they read.
+/// coordinate has, which goes to `through` under its coordinate. A comparison, a clamp and a term over two
+/// coordinates move with what they read.
 fn moved_by(
     expression: &Expression,
     ctx: &SimplifyCtx,
     bound: &HashSet<Name>,
     extents: &HashMap<Name, i64>,
     out: &mut HashSet<Name>,
+    through: &mut Coarse,
 ) {
     for (_, term) in affine_terms(expression, ExprClass::Index).terms {
         let read: HashSet<Name> = term
@@ -271,8 +331,14 @@ fn moved_by(
                     })
                 })
         });
-        if !coarse {
-            out.extend(read);
+        match read.iter().next().filter(|_| coarse) {
+            Some(coordinate) => {
+                let held = through.entry(*coordinate).or_default();
+                if !held.contains(&term) {
+                    held.push(term);
+                }
+            }
+            None => out.extend(read),
         }
     }
 }
@@ -975,6 +1041,24 @@ mod tests {
     g = y * u
     v = f + g
     out[t, c] = v",
+        );
+        assert!(!seen.contains("sub "), "{seen}");
+    }
+
+    #[test]
+    fn a_row_read_as_its_quotient_and_its_remainder_is_read_at_every_row() {
+        // A projection over rows flattened from eight rows of three heads: the activation is read at the row's
+        // quotient and the weight at its remainder. Neither load moves with the flat row, and the two together take
+        // every row once, so the reduction is no repeated work.
+        let seen = formed(
+            "for i in 0..24:
+  for d in 0..4:
+    for k in 0..16:
+      x = load X[0, i // 3, k]
+      w = load W[i % 3 * 4 + d, k]
+      p = x * w
+      a <- add(a, p) over k
+    out[i, d] = a",
         );
         assert!(!seen.contains("sub "), "{seen}");
     }

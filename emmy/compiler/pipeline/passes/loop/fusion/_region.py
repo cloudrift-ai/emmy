@@ -112,8 +112,10 @@ def wrap_multi_output_fragment(graph: Graph, merged: LoopOp, live_outputs: tuple
     # Root insertion may reorder sibling loop nests. Kernel ABI order follows
     # graph liveness, not incidental body order.
     merged = replace(merged, outputs=dict(zip(new_buffers, tensors, strict=True)))
-    # A buffer an output is stored over is an edge the body never loads; it stays an input.
-    inputs = [*merged.inputs, *(t.alias for t in tensors if t.alias is not None and t.alias not in merged.inputs)]
+    # A buffer an output is stored over is an edge the body never loads; it stays an input where the graph holds it.
+    # A constant the kernel states in its body is no buffer any more, and an output stored over one names it still.
+    stored_over = [t.alias for t in tensors if t.alias is not None and graph.buffer(t.alias) is not None]
+    inputs = [*merged.inputs, *(alias for alias in stored_over if alias not in merged.inputs)]
     frag = Graph()
     for inp_id in inputs:
         ext_t = graph.buffer(inp_id)

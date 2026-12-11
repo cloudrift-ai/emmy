@@ -9,24 +9,25 @@
   {"loop_ir":{"inputs":["x"],"outputs":["mean"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[4,1024]]]},
    {"id":"mean","op":"loop","attrs":{"body":[
-    "let f32 v0 = 1024.0",
     "for a0 in 0..4:",
-    "    for a1 in 0..1024:",
-    "        in0 = load x[a0, a1]",
-    "        acc0 <- add(acc0, in0) over a1",
-    "    v1 = divide(acc0, v0)",
-    "    mean[a0, 0] = v1"
+    "  for a1 in 0..1024:",
+    "    f32 in0 = load x[a0, a1]",
+    "    acc0 <- add(acc0, in0) over a1",
+    "  v0 = 0.0009765625 * acc0",
+    "  mean[a0, 0] = v0"
    ]},"inputs":["x"],"outputs":[["mean","f32",[4,1]]]}
   ]},"formed":true,"traced":0,"origins":["mean"]},
   {"loop_ir":{"inputs":["x"],"outputs":["mean"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[4,1024]]]},
    {"id":"mean","op":"loop","attrs":{"body":[
+    "sub s_2476d6b4a7b4(p0 in 0..4, p1 in 0..2) -> v0:",
+    "  for a2 in 512 * p1..512 * p1 + 512 of 1024 window(parent=a2 in 0..1024, partition=true):",
+    "    f32 in0 = load x[p0, a2]",
+    "    acc0 <- add(acc0, in0) over a2",
+    "  v0 = 0.0009765625 * acc0",
     "for a0 in 0..2:",
     "  for a1 in 0..4:",
-    "    for a2 in 512 * a0..512 * a0 + 512 of 1024 window(parent=a2 in 0..1024, partition=true):",
-    "      in0 = load x[a1, a2]",
-    "      acc0 <- add(acc0, in0) over a2",
-    "    v0 = 0.0009765625 * acc0",
+    "    v0 = call s_2476d6b4a7b4[x](a1, a0)",
     "    mean[a1, 0] += v0"
    ]},"inputs":["x"],"outputs":[["mean","f32",[4,1]]]}
   ]},"formed":true}

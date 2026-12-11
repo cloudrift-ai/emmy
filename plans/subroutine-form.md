@@ -417,6 +417,32 @@ goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in
   subroutines, saw two objects of one and split an output region that shares a value.
 - **The storing kernel reads a written-out kernel as it is given.** The lift's row binding hands it a body the
   normal form would undo.
+- **A Loop IR sum is one region wherever its terms stand.** The normal form joined a sum into its one reader only
+  where both stood in one scope, so one value was spelled two ways in the gated delta rule's step: under a loop
+  that held two of its terms outside, and whole. The rule made two chains of subroutines, and written out again they
+  were one: three kernels of the A100 golden were not final. The join now reaches a reader in a scope under the
+  sum's. A Kernel IR body keeps it in one scope.
+- **A restamp writes the fresh body of a kernel that kept its identity.** An identity is of a body written out, so a
+  stored body can hold it and keep other subroutines. Main's stored pieces of the gated delta rule read back in a
+  form that was not final.
+- **The range of a select follows its test.** The range analysis answered nothing for a select, so a test of a clamp
+  (`(t < 4 ? t : 0) + 4 < 10`) stood in the kernel written out and was decided only once the clamp was a
+  subroutine's parameter with an extent. One corpus kernel (the convolution of the gated delta rule under a clamped
+  step) was written out in two forms. The range is the hull of the branches, each under its side of the test.
+
+**Left open by this PR:**
+- **A reduction merged into a loop it does not move with stays there.** The normal form merges sibling reduce loops
+  before it places them, and placement moves a loop whole. The normal form of a body that arrives so is not final:
+  the rule makes the reduction part of a larger value, and written out again the reduction stands outside the loop.
+  No fresh lowering writes such a body; main's stored pieces did. The fix is to place a reduction out of a merged
+  loop as a value is placed.
+- **A select's extent as a parameter is taken from its values, up to 4096 cells.** Past that the value is not a
+  subroutine over the select. The hull of a select's branches can hold cells no site reads, and a subroutine stored
+  over such a cell would load past its buffers, so the outline does not take the hull. A range analysis that says
+  when its answer is exact removes the count.
+- **Forming a recurrence outlines its step's value in Python** (the worklist of `loop/assembly`), beside the crate's
+  `value_subroutine`. The cut asks two of the rule's questions again in Python: whether a rounding belongs to its
+  reduction, and the walk that outlines each reduction a kernel folds.
 
 **Where each part lives:**
 - **The crate's normal form**: the rule for what stays a subroutine, with the two steps it needs: writing a call out

@@ -8,27 +8,24 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["x","p_weight"],"outputs":["rms_norm"],"nodes":[
+  {"loop_ir":{"inputs":["p_weight","x"],"outputs":["rms_norm"],"nodes":[
    {"id":"p_weight","op":"input","outputs":[["p_weight","f32",[4096]]]},
    {"id":"x","op":"input","outputs":[["x","f32",[512,4096]]]},
    {"id":"rms_norm","op":"loop","attrs":{"body":[
-    "let f32 v0 = 4096.0",
-    "let f32 v1 = 9.999999974752427e-07",
     "for a0 in 0..512:",
-    "    for a1 in 0..4096:",
-    "        in0 = load x[a0, a1]",
-    "        v2 = multiply(in0, in0)",
-    "        acc0 <- add(acc0, v2) over a1",
-    "    v3 = divide(acc0, v0)",
-    "    v4 = add(v1, v3)",
-    "    v5 = rsqrt(v4)",
-    "    for a2 in 0..4096:",
-    "        in1 = load x[a0, a2]",
-    "        v6 = multiply(in1, v5)",
-    "        in2 = load p_weight[a2]",
-    "        v7 = multiply(in2, v6)",
-    "        rms_norm[a0, a2] = v7"
-   ]},"inputs":["x","p_weight"],"outputs":[["rms_norm","f32",[512,4096]]]}
+    "  for a1 in 0..4096:",
+    "    f32 in0 = load x[a0, a1]",
+    "    v0 = in0 * in0",
+    "    acc0 <- add(acc0, v0) over a1",
+    "  v1 = 0.000244140625 * acc0 + 9.999999974752427e-07",
+    "  v2 = rsqrt(v1)",
+    "  for a2 in 0..4096:",
+    "    f32 in1 = load x[a0, a2]",
+    "    v3 = in1 * v2",
+    "    f32 in2 = load p_weight[a2]",
+    "    v4 = in2 * v3",
+    "    rms_norm[a0, a2] = v4"
+   ]},"inputs":["p_weight","x"],"outputs":[["rms_norm","f32",[512,4096]]]}
   ]},"formed":true,"traced":0,"origins":["rms_norm"]},
   {"loop_ir":{"inputs":["x"],"outputs":["rms_norm__place_f1653181d7_0"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[512,4096]]]},

@@ -136,10 +136,11 @@ impl Site {
             .iter()
             .map(|name| self.axes[name].extent.as_static())
             .collect::<Option<_>>()?;
+        // A parameter spans the cells its expression takes and no more: the subroutine stored over a cell no site
+        // reads would load past its buffers. The range of a select is the hull of its branches, which can hold such
+        // cells, so a select's values are taken one by one, where the coordinates are few.
         let (lo, hi) = match expression.range(&self.ctx) {
-            Some(range) if range.lo >= 0 => (range.lo, range.hi),
-            // A range follows no test: a clamp runs below zero in it where its test fails. Where the coordinates
-            // are few, the values are taken one by one.
+            Some(range) if range.lo >= 0 && !selects(expression) => (range.lo, range.hi),
             _ => taken(expression, &read, &trips)?,
         };
         (lo >= 0 && hi < ANY_EXTENT as i128).then(|| Dim::static_(hi as i64 + 1))
@@ -251,6 +252,11 @@ impl Site {
             ..self
         }
     }
+}
+
+/// Whether `expression` holds a select at any depth.
+fn selects(expression: &Expression) -> bool {
+    matches!(**expression, Expr::Ternary(..)) || expression.children().iter().any(selects)
 }
 
 /// The least and the largest value the index `expression` takes over the coordinates `read`, each of as many

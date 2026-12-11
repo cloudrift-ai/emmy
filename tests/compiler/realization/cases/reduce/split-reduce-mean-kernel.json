@@ -9,36 +9,36 @@
   {"loop_ir":{"inputs":["x"],"outputs":["mean"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[4,1024]]]},
    {"id":"mean","op":"loop","attrs":{"body":[
-    "let f32 v0 = 1024.0",
     "for a0 in 0..4:",
-    "    for a1 in 0..1024:",
-    "        in0 = load x[a0, a1]",
-    "        acc0 <- add(acc0, in0) over a1",
-    "    v1 = divide(acc0, v0)",
-    "    mean[a0, 0] = v1"
+    "  for a1 in 0..1024:",
+    "    f32 in0 = load x[a0, a1]",
+    "    acc0 <- add(acc0, in0) over a1",
+    "  v0 = 0.0009765625 * acc0",
+    "  mean[a0, 0] = v0"
    ]},"inputs":["x"],"outputs":[["mean","f32",[4,1]]]}
   ]},"formed":true,"traced":0,"origins":["mean"]},
   {"loop_ir":{"inputs":["x"],"outputs":["mean__partial"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[4,1024]]]},
    {"id":"mean__partial","op":"loop","attrs":{"body":[
+    "sub s_0357497b77a6(p0 in 0..2, p1 in 0..4) -> acc0:",
+    "  for a2 in 512 * p0..512 * p0 + 512 of 1024 window(parent=a2 in 0..1024, partition=true):",
+    "    f32 in0 = load x[p1, a2]",
+    "    acc0 <- add(acc0, in0) over a2",
     "for a0 in 0..2:",
     "  for a1 in 0..4:",
-    "    for a2 in 512 * a0..512 * a0 + 512 of 1024 window(parent=a2 in 0..1024, partition=true):",
-    "      in0 = load x[a1, a2]",
-    "      acc0 <- add(acc0, in0) over a2",
-    "    mean__partial[a0, a1] = acc0"
+    "    v0 = call s_0357497b77a6[x](a0, a1)",
+    "    mean__partial[a0, a1] = v0"
    ]},"inputs":["x"],"outputs":[["mean__partial","f32",[2,4]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["mean__partial"],"outputs":["mean"],"nodes":[
    {"id":"mean__partial","op":"input","outputs":[["mean__partial","f32",[2,4]]]},
    {"id":"mean","op":"loop","attrs":{"body":[
-    "let f32 v0 = 1024.0",
     "for a0 in 0..4:",
-    "    for a1 in 0..2 window(parent=a1 in 0..2, partition=true):",
-    "        in0 = load mean__partial[a1, a0]",
-    "        acc0 <- add(acc0, in0) over a1",
-    "    v1 = divide(acc0, v0)",
-    "    mean[a0, 0] = v1"
+    "  for a1 in 0..2 window(parent=a1 in 0..2, partition=true):",
+    "    in0 = load mean__partial[a1, a0]",
+    "    acc0 <- add(acc0, in0) over a1",
+    "  v0 = 0.0009765625 * acc0",
+    "  mean[a0, 0] = v0"
    ]},"inputs":["mean__partial"],"outputs":[["mean","f32",[4,1]]]}
   ]},"formed":true}
  ],

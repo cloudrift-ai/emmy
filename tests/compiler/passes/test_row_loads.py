@@ -107,7 +107,7 @@ def test_sibling_lane_loops_over_one_cone_unroll_to_distinct_names() -> None:
 
     from emmy.compiler.ir.axis import Axis
     from emmy.compiler.ir.kernel.ir import Tile
-    from emmy.compiler.ir.stmt import Assign, Body, Load, normalize_body, parse_body
+    from emmy.compiler.ir.stmt import Assign, Body, Load, parse_body, written_out
     from emmy.compiler.pipeline.passes.lowering.kernel._unroll import unroll_where
 
     rule = importlib.import_module("emmy.compiler.pipeline.passes.lowering.kernel.047_reuse_lane_loads")
@@ -124,5 +124,5 @@ def test_sibling_lane_loops_over_one_cone_unroll_to_distinct_names() -> None:
     two = walk(parse_body(loop("a") + "\n" + loop("b")))
     names = [name for s in two for name in s.defines()]
     assert len(names) == len(set(names))
-    # The second cone reads each cell from the first's loads once the body takes its normal form.
-    assert sum(isinstance(s, Load) for s in normalize_body(two)) == 4
+    # The second cone reads each cell from the first's loads once the operations take their normal form.
+    assert sum(isinstance(s, Load) for s in written_out(two)) == 4

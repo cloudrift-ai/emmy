@@ -43,8 +43,9 @@ from tests.compiler.helpers import inventory_document
 
 def _seam_key(tile, what: str) -> str:
     """The ``PLACE`` key of one seam of ``tile``, a kernel that holds an RMS norm, named by what it stores: the
-    normalized value, which alone reads the norm's weight (``normalized``), the norm's statistic, a reduction
-    (``statistic``), or the scale of a row between them (``scale``)."""
+    normalized value, which alone reads the norm's weight (``normalized``), or the norm's statistic, a reduction
+    (``statistic``). The scale of a row between them is computed once ahead of the sweep that reads it, and is no
+    seam."""
     from emmy.compiler.ir.stmt import Accum  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
 
@@ -326,8 +327,8 @@ def test_kernel_selector_reconstructs_only_the_exact_derived_piece(tmp_path, cap
     from tests.compiler.realization import helpers as corpus
 
     path = tmp_path / "working.json"
-    document = corpus.load_case(corpus.CASES_DIR / "attention/rmsnorm-qk-sdpa-composed-cut.json").document
-    [kernel] = [kernel for kernel in document.kernels if not kernel.formed]
+    document = corpus.load_case(corpus.CASES_DIR / "attention/sdpa-gqa-decode-split-kv.json").document
+    kernel, _ = [kernel for kernel in document.kernels if not kernel.formed]  # the partial; the finalize is the other
     assert any(row.kernel == kernel.ref for row in document.rows)
     if corruption == "missing_route":
         document.routing.clear()
@@ -1292,7 +1293,7 @@ def test_recorded_composed_pick_is_picked_again_under_strict_evidence(tmp_path, 
     [row] = document.rows
     document = replace(document, rows=[replace(row, name="working.route", pins={"FAST_MATH": False})])
     document.dump(path)
-    both = {**_cut(), **_cut("scale")}
+    both = {**_cut(), **_cut("statistic")}
     picked, taken = _compile_pinned(document, {"FAST_MATH": False, **both})
     rows = _picked(picked)
     assert len(rows) >= 3 and taken[0][1] == both, "one composed decision minting at least two pieces"
@@ -1312,7 +1313,8 @@ def test_recorded_composed_pick_is_picked_again_under_strict_evidence(tmp_path, 
 
 
 def test_record_replays_a_cut_pinned_on_a_cut_piece(tmp_path, monkeypatch):
-    """A composed route leaves its fresh pieces eligible for their own recorded cut decisions."""
+    """A cut leaves its fresh pieces eligible for their own recorded cut decisions: the norm's piece, which the cut
+    of the normalized value mints, still holds the statistic as a seam."""
     from emmy import config  # noqa: PLC0415
     from emmy.commands.compile import golden_row, selected_decisions
     from emmy.commands.run import _applied_place_pins, _placement_knob_dicts
@@ -1324,9 +1326,9 @@ def test_record_replays_a_cut_pinned_on_a_cut_piece(tmp_path, monkeypatch):
     [row] = document.rows
     document = replace(document, rows=[replace(row, name="working.route", pins={"FAST_MATH": False})])
     document.dump(path)
-    both = {**_cut(), **_cut("scale")}
-    _, [(_, _, pieces)] = _compile_pinned(document, {"FAST_MATH": False, **both})
-    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **both, **_statistic_cut(pieces)})
+    root = _cut()
+    _, [(_, _, pieces)] = _compile_pinned(document, {"FAST_MATH": False, **root})
+    picked, taken = _compile_pinned(document, {"FAST_MATH": False, **root, **_statistic_cut(pieces)})
     assert len(taken) == 2, "the pin on the piece cuts it again as a decision of its own"
 
     record_greedy_pick(
@@ -1362,9 +1364,9 @@ def _branching_route_document():
     from emmy.compiler.pipeline.search.golden.restamp import definition
 
     document = inventory_document(_norm_matmul_graph(), (8, 9))
-    both = {**_cut(), **_cut("scale")}
-    _, [(_, _, pieces)] = _compile_pinned(document, {"FAST_MATH": False, **both})
-    _, taken = _compile_pinned(document, {"FAST_MATH": False, **both, **_statistic_cut(pieces), **_split()})
+    root = _cut()
+    _, [(_, _, pieces)] = _compile_pinned(document, {"FAST_MATH": False, **root})
+    _, taken = _compile_pinned(document, {"FAST_MATH": False, **root, **_statistic_cut(pieces), **_split()})
     for parent, arm, pieces in taken:
         stored = document.add_kernel(definition(parent))
         children = [document.add_kernel(definition(piece)) for piece in pieces]
@@ -1425,7 +1427,8 @@ def test_record_replays_conflicting_route_alternatives_separately(monkeypatch):
     from emmy.compiler.pipeline.search.golden.restamp import definition
 
     document = _branching_route_document()
-    _, taken = _compile_pinned(document, {"FAST_MATH": False, **_cut(), **_split()})
+    # Another decision on the root: the cut of the statistic, where the document cut the normalized value.
+    _, taken = _compile_pinned(document, {"FAST_MATH": False, **_cut("statistic")})
     parent, arm, pieces = taken[0]
     stored = document.add_kernel(definition(parent))
     children = [document.add_kernel(definition(piece)) for piece in pieces]

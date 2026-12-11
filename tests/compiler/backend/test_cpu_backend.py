@@ -75,13 +75,14 @@ def _rmsnorm(dtype):
 
 # Each graph and the strategies its cut pieces compile to.
 CASES = [
-    (_pointwise, ["pointwise"]),
+    (_pointwise, ["pointwise", "pointwise"]),  # the product the activation reads twice is a seam
     (_sum, ["full reduction"]),
     (_row_max, ["row reduction"]),
     (_matmul, ["contraction"]),
     (_matvec, ["contraction, split-K"]),
-    (_softmax, ["pointwise", "row reduction", "row reduction"]),  # the row maximum and the sum are seams of their own
-    (_rmsnorm, ["pointwise", "pointwise", "row reduction"]),
+    # The row maximum and the sum are seams of their own, and so is the exponent, which the sum and the quotient read.
+    (_softmax, ["pointwise", "pointwise", "row reduction", "row reduction"]),
+    (_rmsnorm, ["pointwise", "row reduction"]),  # the scale is computed once ahead of the sweep: no seam
 ]
 
 # Large enough that every piece splits across threads.
@@ -142,7 +143,7 @@ def test_parallel_launches_match_numpy(case):
     graph = build(dt.F32)
     data = _inputs(graph)
     program, got = _run(graph, data)
-    assert [(k.plan.strategy, k.plan.parallel) for k in program.kernels.values()] == [(strategy, True)]
+    assert {(k.plan.strategy, k.plan.parallel) for k in program.kernels.values()} == {(strategy, True)}
     _assert_close(got, _reference(graph, data), 1e-5)
 
 

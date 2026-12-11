@@ -52,6 +52,9 @@ Read the reason on each line:
 - `re-keyed OLD -> NEW` — the kernel still exists (same outputs), but its stored body and the fresh lowering are two
   kernels: their names, each computed from the exact identity, differ. A restamp gives the file's entry the fresh body,
   so the kernel takes the new name; each of its rows survives and loses its measurement.
+- `re-wrote the body of NAME` — the kernel kept its identity, which is of its body written out, and its stored body
+  keeps other subroutines than the fresh one. A restamp gives the entry the fresh body. Its rows keep their
+  measurements: the kernel is the one measured.
 - `dropped kernel NAME: no fresh kernel writes its outputs` — the layer regrouped (fused into a neighbour, split).
   The kernel and its rows describe no kernel; a restamp drops them, and the fresh kernels are unrecorded inventory.
 - `dropped decision PARENT ARM: the fresh parent does not take it the same way` — the seam the arm names moved (a

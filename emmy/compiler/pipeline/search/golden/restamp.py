@@ -25,7 +25,8 @@ fresh lowering are two kernels: their exact identities, both computed now, diffe
 computed therefore re-keys nothing. A kernel that kept its identity keeps its stored body where that body is the fresh
 one up to its buffers' names: one identity can be minted by several parents, each spelling the body's buffers its own
 way. An identity is of a body written out, so a stored body can hold the fresh kernel's identity and keep other
-subroutines; such a kernel takes the fresh body and is reported re-written, its rows as they are. When the decisions
+subroutines, or none where the fresh one keeps some; such a kernel takes the fresh body and is reported re-written,
+its rows as they are. When the decisions
 that name one stored
 piece (two programs' kernel sets sharing a kernel, say) now mint different kernels, the decisions that still mint
 the stored kernel keep it and its rows, whatever order the file lists them in, and every other decision is
@@ -56,6 +57,7 @@ from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
+from emmy.compiler.ir.stmt import Body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
@@ -1089,9 +1091,13 @@ def _rekeyed(stored: Kernel, fresh: Kernel, report: Report) -> Kernel:
     return out
 
 
-def _form(kernel: Kernel) -> tuple[str, ...]:
-    """The form of the body ``kernel`` stores, with the subroutines it keeps: what two bodies of one kernel that name
-    their buffers apart share (one identity is minted by several parents, each spelling the buffers its own way), and
-    two that keep other subroutines do not."""
-    nodes = [node for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
-    return tuple(LoopOp.from_wire(node["attrs"], "loop").body.identity(structural=False).key for node in nodes)
+def _form(kernel: Kernel) -> tuple[tuple[str, bool], ...]:
+    """The form of the body ``kernel`` stores, with the subroutines it keeps, and whether the file holds that body as
+    a loop op writes it: what two bodies of one kernel that name their buffers apart share (one identity is minted by
+    several parents, each spelling the buffers its own way), and two that keep other subroutines, or a body stored
+    in a form its normal form replaces, do not."""
+    stored = [node["attrs"] for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
+    formed = [LoopOp.from_wire(attrs, "loop").body for attrs in stored]
+    # Both texts are printed now: a body stored in an older spelling of the text form is the same body.
+    as_stored = [str(Body.from_wire(attrs["body"])) for attrs in stored]
+    return tuple((body.identity(structural=False).key, str(body) == text) for body, text in zip(formed, as_stored, strict=True))

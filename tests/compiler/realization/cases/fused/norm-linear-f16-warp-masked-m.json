@@ -9,32 +9,34 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["x","wn","w"],"outputs":["y"],"nodes":[
+  {"loop_ir":{"inputs":["wn","x","w"],"outputs":["y"],"nodes":[
    {"id":"w","op":"input","outputs":[["w","f16",[512,128]]]},
    {"id":"wn","op":"input","outputs":[["wn","f16",[128]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[1,32,128]]]},
    {"id":"y","op":"loop","attrs":{"body":[
-    "let f16 v0 = 1.0132789611816406e-06",
-    "let f16 v1 = 128.0",
-    "for a0 in 0..32:",
-    "  for a1 in 0..128:",
-    "    f16 in0 = load x[0, a0, a1]",
-    "    v2 = in0 * in0",
-    "    acc0 <- add(acc0, v2) over a1",
+    "sub s_cb85006507be(p0 in 0..128, p1 in 0..32) -> v7:",
+    "  let f16 v0 = 1.0132789611816406e-06",
+    "  let f16 v1 = 128.0",
+    "  f16 in0 = load wn[p0]",
+    "  for a2 in 0..128:",
+    "    f16 in1 = load x[0, p1, a2]",
+    "    v2 = in1 * in1",
+    "    acc0 <- add(acc0, v2) over a2",
     "  v3 = acc0 / v1",
     "  v4 = v3 + v0",
     "  v5 = rsqrt(v4)",
-    "  for a2 in 0..512:",
-    "    for a3 in 0..128:",
-    "      f16 in1 = load x[0, a0, a3]",
-    "      v6 = in1 * v5",
-    "      f16 in2 = load w[a2, a3]",
-    "      f16 in3 = load wn[a3]",
-    "      v7 = in3 * v6",
-    "      f32 v8 = in2 * v7",
-    "      acc1 <- add(acc1, v8) over a3",
-    "    y[0, a0, a2] = acc1"
-   ]},"inputs":["x","wn","w"],"outputs":[["y","f16",[1,32,512]]]}
+    "  f16 in2 = load x[0, p1, p0]",
+    "  v6 = in2 * v5",
+    "  v7 = in0 * v6",
+    "for a0 in 0..32:",
+    "  for a1 in 0..512:",
+    "    for a2 in 0..128:",
+    "      v0 = call s_cb85006507be[wn, x](a2, a0)",
+    "      f16 in0 = load w[a1, a2]",
+    "      f32 v1 = in0 * v0",
+    "      acc0 <- add(acc0, v1) over a2",
+    "    y[0, a0, a1] = acc0"
+   ]},"inputs":["wn","x","w"],"outputs":[["y","f16",[1,32,512]]]}
   ]},"formed":true,"traced":0,"origins":["xn","y"]}
  ],
  "rows": [

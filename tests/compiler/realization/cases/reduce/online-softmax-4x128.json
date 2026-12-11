@@ -1,10 +1,39 @@
 {"compute_cap": [12, 0],
  "programs": [
-  {"inputs":["x"],"outputs":["softmax"],"nodes":[{"id":"softmax_c1","op":"constant","attrs":{"name":"softmax_c1","value":-1.0},"outputs":[["softmax_c1","f32",[1]]]},{"id":"x","op":"input","outputs":[["x","f32",[4,128]]]},{"id":"softmax","op":"torch.softmax","inputs":["x"],"outputs":[["softmax","f32",[4,128]]]}]}
+  {"inputs":["x"],"outputs":["softmax"],"nodes":[
+   {"id":"softmax_c1","op":"constant","attrs":{"name":"softmax_c1","value":-1.0},"outputs":[["softmax_c1","f32",[1]]]},
+   {"id":"x","op":"input","outputs":[["x","f32",[4,128]]]},
+   {"id":"softmax","op":"torch.softmax","inputs":["x"],"outputs":[["softmax","f32",[4,128]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["x"],"outputs":["softmax"],"nodes":[{"id":"x","op":"input","outputs":[["x","f32",[4,128]]]},{"id":"softmax","op":"loop","attrs":{"body":"for a0 in 0..4:\n    for a1 in 0..128:\n        in0 = load x[a0, a1]\n        acc0 <- maximum(acc0, in0) over a1\n    for a1 in 0..128:\n        in1 = load x[a0, a1]\n        v0 = subtract(in1, acc0)\n        v1 = exp(v0)\n        acc1 <- add(acc1, v1) over a1\n    for a3 in 0..128:\n        in2 = load x[a0, a3]\n        v2 = subtract(in2, acc0)\n        v3 = exp(v2)\n        v4 = divide(v3, acc1)\n        softmax[a0, a3] = v4"},"inputs":["x"],"outputs":[["softmax","f32",[4,128]]]}]},"formed":true,"traced":0,"origins":["softmax"]}
+  {"loop_ir":{"inputs":["x"],"outputs":["softmax"],"nodes":[
+   {"id":"x","op":"input","outputs":[["x","f32",[4,128]]]},
+   {"id":"softmax","op":"loop","attrs":{"body":[
+    "sub s_f7c6ff085bf2(p0 in 0..4) -> acc0:",
+    "  for a1 in 0..128:",
+    "    f32 in0 = load x[p0, a1]",
+    "    acc0 <- maximum(acc0, in0) over a1",
+    "sub s_2c711d573c09(p0 in 0..4, p1 in 0..128) -> v2:",
+    "  v0 = call s_f7c6ff085bf2[x](p0)",
+    "  f32 in0 = load x[p0, p1]",
+    "  v1 = in0 - v0",
+    "  v2 = exp(v1)",
+    "for a0 in 0..4:",
+    "  for a1 in 0..128:",
+    "    v0 = call s_2c711d573c09[x](a0, a1)",
+    "    acc0 <- add(acc0, v0) over a1",
+    "  for a2 in 0..128:",
+    "    v1 = call s_2c711d573c09[x](a0, a2)",
+    "    v2 = v1 / acc0",
+    "    softmax[a0, a2] = v2"
+   ]},"inputs":["x"],"outputs":[["softmax","f32",[4,128]]]}
+  ]},"formed":true,"traced":0,"origins":["softmax"]}
  ],
  "rows": [
-  {"name":"k_softmax_9d407d","kernel":0,"pins":{"FAST_MATH":false},"knobs":{"WORK":"t128","REDUCE":"coop"},"latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":1.044631128899107,"tcompile_us":2.048936258911962,"kernels":[0]}}}
+  {"name":"k_softmax_9d407d",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"t128","REDUCE":"coop"},
+   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":1.044631128899107,"tcompile_us":2.048936258911962,"kernels":[0]}}}
  ]}

@@ -10,32 +10,34 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["x1","x2","x0"],"outputs":["linear"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1","x2"],"outputs":["linear"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[64,128]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[64,128]]]},
    {"id":"x2","op":"input","outputs":[["x2","f16",[128]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
-    "let f16 v0 = 1.0132789611816406e-06",
-    "let f16 v1 = 128.0",
+    "sub s_f8cb73c1a80f(p0 in 0..128, p1 in 0..64) -> v7:",
+    "  let f16 v0 = 1.0132789611816406e-06",
+    "  let f16 v1 = 128.0",
+    "  f16 in0 = load x2[p0]",
+    "  for a2 in 0..128:",
+    "    f16 in1 = load x1[p1, a2]",
+    "    v2 = in1 * in1",
+    "    acc0 <- add(acc0, v2) over a2",
+    "  v3 = acc0 / v1",
+    "  v4 = v0 + v3",
+    "  v5 = rsqrt(v4)",
+    "  f16 in2 = load x1[p1, p0]",
+    "  v6 = in2 * v5",
+    "  v7 = in0 * v6",
     "for a0 in 0..64:",
     "  for a1 in 0..64:",
     "    for a2 in 0..128:",
-    "      f16 in0 = load x1[a1, a2]",
-    "      v2 = in0 * in0",
-    "      acc0 <- add(acc0, v2) over a2",
-    "    v3 = acc0 / v1",
-    "    v4 = v0 + v3",
-    "    v5 = rsqrt(v4)",
-    "    for a2 in 0..128:",
-    "      f16 in1 = load x0[a0, a2]",
-    "      f16 in2 = load x1[a1, a2]",
-    "      v6 = in2 * v5",
-    "      f16 in3 = load x2[a2]",
-    "      v7 = in3 * v6",
-    "      f32 v8 = in1 * v7",
-    "      acc1 <- add(acc1, v8) over a2",
-    "    linear[a0, a1] = acc1"
-   ]},"inputs":["x1","x2","x0"],"outputs":[["linear","f16",[64,64]]]}
+    "      v0 = call s_f8cb73c1a80f[x2, x1](a2, a1)",
+    "      f16 in0 = load x0[a0, a2]",
+    "      f32 v1 = in0 * v0",
+    "      acc0 <- add(acc0, v1) over a2",
+    "    linear[a0, a1] = acc0"
+   ]},"inputs":["x0","x1","x2"],"outputs":[["linear","f16",[64,64]]]}
   ]},"formed":true,"traced":0,"origins":["linear","rms_norm"]}
  ],
  "rows": [

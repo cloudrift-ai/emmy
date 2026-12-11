@@ -420,8 +420,9 @@ def test_promoted_attention_output_sweep_closes_the_a100_b_seam_idempotently() -
     assert all(spec.sweep == () for spec in tile.output_specs)
     assert reconstructed.op is tile.op
     # The authored seam — the normalized K the score reads, per KV head, key and value-width element — is offered.
-    stored_over = [tuple(axis.extent for axis in seam.target.axes) for seam in cuttable_seams(tile) if seam.target is not None]
-    assert (Dim(2), Dim(4), Dim(16)) in stored_over
+    # A subroutine's parameters stand in the order of their roles, not of the kernel's loops.
+    stored_over = [sorted(axis.extent.as_static() for axis in seam.target.axes) for seam in cuttable_seams(tile) if seam.target is not None]
+    assert [2, 4, 16] in stored_over
 
 
 # ---- closure at formation ---------------------------------------------------------------------- #
