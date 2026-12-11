@@ -22,7 +22,7 @@ use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter, SubroutineRef};
-use crate::numbering::{Chains, Key, value_numbers};
+use crate::numbering::{Chains, Key, Number, Param, spelled_key, value_numbers};
 use crate::statement::{Accum, Call, Loop, Roles, Statement};
 use crate::{Name, Result};
 
@@ -138,44 +138,55 @@ impl Site {
         (range.lo >= 0 && range.hi < ANY_EXTENT as i128).then(|| Dim::static_(range.hi as i64 + 1))
     }
 
-    /// The site as a subroutine over parameters of any extent, canonical: what tells its computation from another.
-    fn content(&self) -> Result<Arc<Subroutine>> {
-        let any: Vec<Dim> = self
-            .params
+    /// The number of the site's value and the coordinate expressions it is read at, where each parameter is what
+    /// `stands` says, loops over `around` stand around the cone, and `buffer` spells a buffer. The numbering reads
+    /// what a value is computed from, and not where its statements stand or what they are called: it is what the
+    /// normal form shares equal values by.
+    fn numbered(
+        &self,
+        stands: &HashMap<Name, Expression>,
+        around: &[Name],
+        buffer: &dyn Fn(&Name) -> Key,
+    ) -> Option<(Number, Vec<Param>)> {
+        let around: Vec<Arc<Axis>> = around
             .iter()
-            .map(|_| Dim::static_(ANY_EXTENT))
+            .map(|name| Axis::new(name, Dim::static_(ANY_EXTENT), None))
             .collect();
-        canonical_subroutine(&subroutine(&self.cone, self.name, &any, parameter)?)
+        let framed = under(&substituted(&self.cone, stands), &around);
+        let numbering = value_numbers(&framed, buffer, Chains::Flat);
+        let mut found = None;
+        framed.walk(&mut |here| {
+            if here.stmt().defines().contains(&self.name) {
+                found = numbering
+                    .ordinal_of(here)
+                    .and_then(|ordinal| numbering.instance(ordinal))
+                    .cloned();
+            }
+        });
+        found
+    }
+
+    /// What tells the site's computation from another: its value's number over its parameters, each a coordinate
+    /// of any extent, and over the buffers it reads. Two sites of one key are one subroutine at other arguments.
+    fn content(&self) -> Option<(Number, Vec<Param>)> {
+        let around: Vec<Name> = (0..self.params.len()).map(parameter).collect();
+        self.numbered(&HashMap::new(), &around, &spelled_key)
     }
 
     /// What the parameter at `place` is to the site's computation: the number of the value where that parameter is
-    /// the outer coordinate and one other coordinate stands for all the rest, with every buffer left unnamed. The
-    /// numbering reads what a value is computed from and not where its statements stand or how they are named, so
-    /// two sites of one computation give their parameters the same roles.
+    /// the outer coordinate and one other coordinate stands for all the rest, with every buffer left unnamed. Two
+    /// sites of one computation give their parameters the same roles.
     fn role(&self, place: usize) -> u64 {
-        let singled: [Name; 2] = [Name::from("_self"), Name::from("_rest")];
+        let singled = [Name::from("_self"), Name::from("_rest")];
         let stands: HashMap<Name, Expression> = (0..self.params.len())
             .map(|other| {
                 let stand = singled[usize::from(other != place)];
                 (parameter(other), Expression::var(&stand))
             })
             .collect();
-        let around: Vec<Arc<Axis>> = singled
-            .iter()
-            .map(|name| Axis::new(name, Dim::static_(ANY_EXTENT), None))
-            .collect();
-        let framed = under(&substituted(&self.cone, &stands), &around);
-        let numbering = value_numbers(&framed, &|_| Key::None, Chains::Flat);
         let mut hasher = std::hash::DefaultHasher::new();
-        framed.walk(&mut |here| {
-            if here.stmt().defines().contains(&self.name)
-                && let Some(numbered) = numbering
-                    .ordinal_of(here)
-                    .and_then(|ordinal| numbering.instance(ordinal))
-            {
-                numbered.hash(&mut hasher);
-            }
-        });
+        self.numbered(&stands, &singled, &|_| Key::None)
+            .hash(&mut hasher);
         hasher.finish()
     }
 
@@ -612,8 +623,8 @@ fn cells(extents: &[Dim]) -> u128 {
 }
 
 /// The subroutines `found` are calls of, where each of the names asked for is a site or none, and how many cells
-/// they have between them. Sites are one subroutine where their cones, the outside expressions parameters in their
-/// canonical order, are one canonical subroutine. Each parameter is then what its sites multiply and add to alike
+/// they have between them. Sites are one subroutine where their values, the outside expressions parameters in the
+/// order of their roles, number alike ([`Site::content`]). Each parameter is then what its sites multiply and add to alike
 /// ([`scaled`]), spans what they read of it, and is computed in the body where the others give it ([`given`]).
 /// `None` where the first name is no site, a parameter has no extent to stand over, or two sites of one subroutine
 /// read a parameter over extents that do not compare.
@@ -623,22 +634,23 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<(Vec<Part>, u128)>> {
     }
     let several = found.iter().flatten().count() > 1;
     let mut sites: Vec<Option<Site>> = Vec::with_capacity(found.len());
-    let mut alike: Vec<(Option<Arc<Subroutine>>, Vec<usize>)> = Vec::new();
+    let mut alike: Vec<(Option<(Number, Vec<Param>)>, Vec<usize>)> = Vec::new();
     for (index, site) in found.into_iter().enumerate() {
         let Some(site) = site else {
             sites.push(None);
             continue;
         };
         let site = site.ordered();
-        // One site is its own computation; several are told apart by their canonical forms.
+        // One site is its own computation; several are one where their values number alike. A value with no
+        // number is its own.
         let content = match several {
-            true => Some(site.content()?),
+            true => site.content(),
             false => None,
         };
         sites.push(Some(site));
-        let held = alike.iter_mut().find(
-            |(held, _)| matches!((held, &content), (Some(held), Some(content)) if Arc::ptr_eq(held, content)),
-        );
+        let held = alike
+            .iter_mut()
+            .find(|(held, _)| content.is_some() && *held == content);
         match held {
             Some((_, sites)) => sites.push(index),
             None => alike.push((content, vec![index])),
