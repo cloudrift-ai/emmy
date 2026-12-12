@@ -10,6 +10,8 @@ spliced, so they take it written out.
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
@@ -972,25 +974,28 @@ def test_a_seed_the_region_computes_is_stored_ahead_of_the_state_it_starts() -> 
     np.testing.assert_allclose(np.asarray(got), state @ arrays["U"], rtol=1e-4, atol=1e-5)
 
 
-def _affine_recurrence_chain(depth: int) -> tuple[dict[str, LoopOp], dict, tuple]:
+def _affine_recurrence_chain(depth: int, *, apart: bool = False) -> tuple[dict[str, LoopOp], dict, tuple]:
     """A chain whose σs compose into exponentially many distinct bindings.
 
     Stage ``k`` reads stage ``k-1`` at ``2·i + 1`` and at ``3·i + 2``: two non-commuting affine
     maps generate a free monoid, so every path through ``depth`` stages composes to a DISTINCT
     map and stage 0's statements are demanded under ``2^(depth-1)`` different σs. This is the
     DeepSeek-V4 Sinkhorn shape minimized — the merge that made 4.5M distinct bindings from 2,287
-    input statements and never finished constructing.
+    input statements and never finished constructing. With ``apart`` each stage adds a buffer of its own, so the
+    stages are no one step taken again.
     """
     loops: dict[str, LoopOp] = {}
     edges: dict = {}
     for k in range(depth):
         src = "b0" if k == 0 else f"s{k - 1}"
+        own = f"w{k} = load w{k}[i]\n                v{k} = add(u{k}, w{k})" if apart else f"v{k} = u{k}"
         loops[f"s{k}"] = _loop(
             f"""
             for i in 0..8:
                 x{k} = load {src}[2 * i + 1]
                 y{k} = load {src}[3 * i + 2]
-                v{k} = add(x{k}, y{k})
+                u{k} = add(x{k}, y{k})
+                {own}
                 s{k}[i] = v{k}
             """
         )
@@ -1000,21 +1005,42 @@ def _affine_recurrence_chain(depth: int) -> tuple[dict[str, LoopOp], dict, tuple
     return loops, edges, roots
 
 
-def test_shallow_affine_recurrence_still_fuses():
+def _recurrences(op: LoopOp) -> list:
+    return [target for target in definitions(op.written_out().body) if target.seed is not None]
+
+
+def test_a_chain_of_one_step_is_one_recurrence_at_any_depth():
+    """Depth 16 is 32768 copies of the first stage written out. The stages are one step taken again, so the normal
+    form writes them as one recurrence, whose text does not grow with the depth."""
+    sizes = []
+    for depth in (4, 16):
+        loops, edges, roots = _affine_recurrence_chain(depth)
+        merged = splice_loops(loops=loops, splice_edges=edges, roots=roots)
+        (rolled,) = _recurrences(merged)
+        assert rolled.axes[0].extent.as_static() == depth, "every stage is a step, the first from the buffer it loads"
+        assert rolled.seed.buffers == ("b0",)
+        assert _count_type(merged, Write) == 1
+        sizes.append(len(str(merged.body).splitlines()))
+    assert sizes[0] == sizes[1]
+
+
+def test_a_shallow_chain_that_is_no_recurrence_is_written_out():
     """Depth 4 → at most 8 distinct bindings per stage-0 stmt — the suite-wide legitimate maximum."""
-    loops, edges, roots = _affine_recurrence_chain(4)
+    loops, edges, roots = _affine_recurrence_chain(4, apart=True)
     merged = splice_loops(loops=loops, splice_edges=edges, roots=roots)
     assert merged is not None
     assert _count_type(merged, Write) == 1  # one root — every stage inlined
+    assert not _recurrences(merged)
 
 
-def test_deep_affine_recurrence_raises_past_the_written_out_bound():
+def test_a_deep_chain_that_is_no_recurrence_raises_past_the_written_out_bound():
     """Depth 16 is 32768 copies of the first stage written out: forming the kernel is hopeless, so the join raises at
-    the bound instead of multiplying statements without end. Fusion never catches it — a chain that multiplies is the
-    roller's to roll — so the doom names a loop."""
-    loops, edges, roots = _affine_recurrence_chain(16)
-    with pytest.raises(UnfusableStmt, match="a recurrence the roll did not find"):
+    the bound instead of multiplying statements without end, and never answers with a smaller region. The error
+    says why the normal form found no recurrence in the chain."""
+    loops, edges, roots = _affine_recurrence_chain(16, apart=True)
+    with pytest.raises(UnfusableStmt, match="a recurrence the roll did not find") as doom:
         splice_loops(loops=loops, splice_edges=edges, roots=roots)
+    assert re.search(r"the step that ends in \S+ loads \[w\d+\] where the step that ends in \S+ loads \[w\d+\]", str(doom.value))
 
 
 _LAST = """

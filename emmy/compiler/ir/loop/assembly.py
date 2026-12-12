@@ -38,7 +38,7 @@ from emmy.compiler.ir.stmt import (
     canonical_subroutine,
     expand_calls,
     prepare_body,
-    value_subroutine,
+    stored_subroutine,
     written_out,
 )
 from emmy.utils import cached_method
@@ -422,8 +422,8 @@ def joined(
     *,
     close: bool = True,
 ) -> Body:
-    """The loops of a region as one body. The value a loop stores is a subroutine over the coordinates it reads
-    (``value_subroutine``: the normal form writes it out at once, so it is given no canonical parameters and no
+    """The loops of a region as one body. The value a loop stores is a subroutine over the cells it stores
+    (``stored_subroutine``: the normal form writes it out at once, so it is given no canonical parameters and no
     name), and a load of a buffer another loop of the region stores is a call of it at the cell the load names.
     ``edges`` says which loads those are, ``(loop, buffer)`` to the loop and the output that stores it.
     ``roots`` are the stores the body keeps, ``(loop, output)``: each root loop stands in the body as it is, with
@@ -457,9 +457,9 @@ def joined(
             return stmt
         origin, output = edges[tag, stmt.input]
         _, sigma = program.stored(origin, output, stmt.index)
-        target, at = value(origin, output)
+        target, others = value(origin, output)
         (name,) = stmt.names
-        return Call(name, target, tuple(sigma.apply(arg) for arg in at))
+        return Call(name, target, (*stmt.index, *(sigma.apply(arg) for arg in others)))
 
     def called(tag: str, target: Subroutine) -> Subroutine:
         """``target``, a subroutine of loop ``tag``, reading the region's other loops by calls, at any depth."""
@@ -475,12 +475,11 @@ def joined(
         return over[key]
 
     def value(tag: str, output: str) -> tuple[Subroutine, tuple[Expression, ...]]:
-        """The value loop ``tag`` stores to ``output`` as a subroutine, and what its parameters are over the loop's
-        coordinates."""
+        """The value loop ``tag`` stores to ``output`` as a subroutine over the cells of ``output``, and the
+        coordinates of the loop it reads beside them: its parameters after the cell."""
         key = (tag, output)
         if key not in values:
-            (write,) = (write for write, _ in program.loops[tag].writes if write.output == output)
-            found = value_subroutine(storing(member(tag), (output,)), write.values[0])
+            found = stored_subroutine(storing(member(tag), (output,)), output)
             if found is None:
                 raise NotSupported(f"the value loop {tag!r} stores to {output!r} is no subroutine")
             values[key] = found

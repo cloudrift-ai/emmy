@@ -1,4 +1,4 @@
-"""Fuse the Loop subgraph into its regions: roll the recurrence a region holds, and join the region into one kernel.
+"""Fuse the Loop subgraph into its regions: join each region into one kernel.
 
 A region is the set of ``LoopOp`` nodes one kernel computes, and the graph decides every region
 before any is merged (:func:`regions`): the partition is a function of the graph alone, so the
@@ -8,11 +8,10 @@ cannot build is a compiler bug it raises, never a smaller region.
 
 A region is joined, not written out (``assembly.joined``): the value each loop stores is a subroutine, and a load of
 another loop's buffer a call of it, in a loop's own statements and in a recurrence it holds. Which subroutines stay
-is the kernel's normal form's to say. An unrolled recurrence is not joined as it stands: each state would be a
-subroutine read at every cell of the next, and no reader could write the chain out. A roll proves the steps one
-(``_recurrence.roll``), so the rule asks for it first: before it joins any region it rolls the recurrences the
-regions hold, each into one recurrence. A kernel that holds a recurrence is a member of its region like any other.
-Which values of the merged kernel are stored, the states among them, is the cut's choice at the lift.
+is the kernel's normal form's to say, and so is what an unrolled recurrence becomes: joined, each of its states is a
+subroutine that calls the one before, and the normal form writes such a chain as one recurrence. A kernel that holds
+a recurrence is a member of its region like any other. Which values of the merged kernel are stored, the states
+among them, is the cut's choice at the lift.
 """
 
 from __future__ import annotations
@@ -20,7 +19,6 @@ from __future__ import annotations
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.loop.fusion._recurrence import roll
 from emmy.compiler.pipeline.passes.loop.fusion._region import (
     build_merged_region,
     live_outputs_of,
@@ -235,12 +233,9 @@ def _by_depth(graph: Graph, order: list[str], fusable: set[str], clash: dict[str
 
 def rewrite(match: Match, producer: Node) -> Graph:
     graph = match.graph
-    partition = regions(graph)
-    region = partition.get(producer.id)
+    region = regions(graph).get(producer.id)
     if region is None or len(region) < 2:
         raise RuleSkipped("the producer is a region of its own")
-    if (rolled := roll(match, partition)) is not None:
-        return rolled
     live_outputs = live_outputs_of(graph, region)
     if not live_outputs:
         raise RuleSkipped("nothing reads the region")

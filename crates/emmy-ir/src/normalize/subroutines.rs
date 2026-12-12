@@ -231,9 +231,8 @@ fn canonical_in(given: &Arc<Subroutine>, formed: &mut Formed) -> Result<Arc<Subr
     Ok(canonical)
 }
 
-/// The kernel that stores `sub`: its body under loops over its parameters, with one store of its result at them, in
-/// normal form.
-fn storing(sub: &Subroutine) -> Result<Body> {
+/// `sub`'s body under loops over its parameters, with one store of its result to `output` at them, as it stands.
+pub(crate) fn nest(sub: &Subroutine, output: &str) -> Body {
     let at: Exprs = sub
         .axes
         .iter()
@@ -241,7 +240,7 @@ fn storing(sub: &Subroutine) -> Result<Body> {
         .collect();
     let mut nest: Vec<Arc<Statement>> = sub.body.stmts().to_vec();
     nest.push(Arc::new(Statement::Write(Write {
-        output: Name::from(if sub.is_open() { VALUE } else { RETURN }),
+        output: Name::from(output),
         index: at,
         values: Arc::from([sub.result]),
         value_dtype: None,
@@ -260,7 +259,13 @@ fn storing(sub: &Subroutine) -> Result<Body> {
             step: None,
         }))]);
     }
-    let mut stored = operations(&stored)?;
+    stored
+}
+
+/// The kernel that stores `sub`: its body under loops over its parameters, with one store of its result at them, in
+/// normal form.
+fn storing(sub: &Subroutine) -> Result<Body> {
+    let mut stored = operations(&nest(sub, if sub.is_open() { VALUE } else { RETURN }))?;
     if let Some(seed) = &sub.seed {
         // A read of a recurrence at a cell no earlier step defined is a read of its seed.
         let read = read_recurrence_seeds(&stored, seed)?;
@@ -383,7 +388,7 @@ fn without_hints(text: &str) -> String {
 
 /// The statements of the storing kernel with the loops around its store taken off, the loops in `around` and the
 /// store returned.
-fn unnest(
+pub(crate) fn unnest(
     body: &Body,
     flat: &mut Vec<Arc<Statement>>,
     around: &mut Vec<Arc<crate::axis::Axis>>,

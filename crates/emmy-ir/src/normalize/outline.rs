@@ -1084,6 +1084,96 @@ pub fn value_subroutine(
     Ok(Some((target, site.params.into())))
 }
 
+/// The value `body` stores to `output` as a subroutine over the cells it is stored at, and what else it reads. Its
+/// first parameters are the store's index, entry by entry: the coordinate an entry names, or a parameter of one
+/// position where the entry names none (the `0` of a size-one dimension). After them come the other coordinates
+/// the value reads, returned as they stand. `None` where the value is no subroutine ([`value_subroutine`]), or
+/// `body` does not store `output` once, one value a cell.
+///
+/// A cell the value does not read is a parameter all the same: a call of the subroutine names the cell it reads
+/// whatever the value there is computed from, and names it as an index of the buffer does. What tells the states of
+/// a chain from one another is the cell each is read at, so the roll ([`super::roll`]) reads a region's loops, and
+/// a body's own stores, this way.
+pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
+    fn stores(
+        scope: &Body,
+        output: Name,
+        around: &mut Vec<Arc<Axis>>,
+        found: &mut Vec<(crate::statement::Write, Vec<Arc<Axis>>)>,
+    ) {
+        for stmt in scope.stmts() {
+            match &**stmt {
+                Statement::Write(write) if write.output == output => {
+                    found.push((write.clone(), around.clone()));
+                }
+                Statement::Loop(l) => {
+                    around.push(l.axis.clone());
+                    stores(&l.body, output, around, found);
+                    around.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    stores(body, output, &mut Vec::new(), &mut found);
+    let [(write, around)] = &found[..] else {
+        return Ok(None);
+    };
+    let [value] = &write.values[..] else {
+        return Ok(None);
+    };
+    let Some((target, at)) = value_subroutine(body, *value, &[])? else {
+        return Ok(None);
+    };
+    let read: Vec<Option<Name>> = at.iter().map(|held| held.as_var().copied()).collect();
+    let mut taken: Vec<bool> = vec![false; read.len()];
+    let mut fresh = target.axes.len();
+    let mut axes: Vec<Arc<Axis>> = Vec::with_capacity(write.index.len());
+    for entry in write.index.iter() {
+        // The coordinate the entry names, once: the parameter the value reads it by, or one it does not read.
+        let cell = entry
+            .as_var()
+            .filter(|name| around.iter().any(|axis| axis.name == **name));
+        let held = cell.and_then(|name| {
+            read.iter()
+                .position(|held| *held == Some(*name))
+                .filter(|position| !std::mem::replace(&mut taken[*position], true))
+        });
+        axes.push(match held {
+            Some(position) => target.axes[position].clone(),
+            None => {
+                let extent = match cell {
+                    Some(name) => around
+                        .iter()
+                        .rfind(|axis| axis.name == *name)
+                        .unwrap()
+                        .extent
+                        .clone(),
+                    None => Dim::static_(1),
+                };
+                fresh += 1;
+                Axis::new(&parameter(fresh - 1), extent, None)
+            }
+        });
+    }
+    let mut others: Vec<Expression> = Vec::new();
+    for (position, held) in taken.iter().enumerate() {
+        if !held {
+            axes.push(target.axes[position].clone());
+            others.push(at[position].clone());
+        }
+    }
+    let stored = Subroutine::new(
+        target.name,
+        axes.into(),
+        target.body.clone(),
+        target.result,
+        None,
+    )?;
+    Ok(Some((stored, others.into())))
+}
+
 /// [`outline_values`] of one value.
 pub fn outline_value(
     body: &Body,
