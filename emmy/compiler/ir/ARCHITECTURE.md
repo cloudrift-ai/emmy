@@ -845,9 +845,18 @@ recurrence a step back. Its parameters are what it reads of the coordinates boun
   which differs between two sites. Roles are compared by what they hold, never by a hash. Parameters of one role are
   told apart by the buffers they index.
 - **A parameter is as small as its sites allow.** One every site reads as the same multiple plus the same offset is
-  what is multiplied (`16 * (k / 16)` is a value over `k / 16`). One the others give is computed in the body (a flat
-  index beside its row and column; `m / 8` beside `m / 4`). Each spans what its sites read of it; the extent of a
-  clamp is taken from its values.
+  what is multiplied (`16 * (k / 16)` is a value over `k / 16`). One the others give is computed in the body: a flat
+  index beside its row and column, `m / 8` beside `m / 4`, and one whose coordinates another parameter tells. A flat
+  index tells its row (`p` beside `128 * p + a`, with `a` under 128, is the index divided by 128), and a shifted row
+  tells the row, so a padded row beside it is given. One that gave another and is given in turn passes on what gives
+  it. One the others give in part keeps what is its own: a flat index beside the head whose group it holds
+  (`128 * (h / 3) + c` beside `h`) is the column `c`. Each spans what its sites read of it: one past the largest
+  value its expression takes, which is its range where that is exact (`Expression::exact_range`, below). A clamp
+  has such a range, whatever the axis it clamps.
+- **Two parameters are one value where the normal form spells them alike.** What the body computes for a site comes
+  back as that site's own text when the kernel is written out, so nothing is held equal that the first layer does
+  not spell alike. A parameter does not start at the least value its sites take for the same reason: which sites
+  are one subroutine would then decide its body.
 - **The name is the content's** (`s_<12 hex>`), and one content is one object.
 
 Making a subroutine is two layers, as the normal form is. `value_subroutine` is the first alone: the value over the
@@ -894,6 +903,10 @@ writes the chain out, and the answer is the roll, never a smaller region.
   roles and the least complete alpha-renamed form decide the order. Role expressions use a fixed coordinate order,
   independent of the current nest, so affine expression ordering cannot make the loops swap on every round. A nest
   that stands beside other statements (a scalar the kernel loads ahead of it) is ordered as one that stands alone.
+  The nest is its free loops one inside the other through what placement holds between them, a value of the outer
+  loop alone or a reduction: where those stand follows the order of the loops, so a nest that arrives with them
+  between its loops is the nest that arrives with every statement in its innermost loop. The rule then reads one
+  order, whichever way a stored body wrote the loops.
   A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes
   it partitions without a naming convention.
 
@@ -946,7 +959,11 @@ writes the chain out, and the answer is the roll, never a smaller region.
   unrolled step stay one tree once their integers are left out (`value_numbers_apart`), which is how the roll finds
   them. The price is one addition where an end has no offset (`j <= i` is `j < i + 1`). The equalities stand first,
   then the bounds, by the coordinates they name from the outermost; a test that is no constraint follows, once, by
-  rank. A coordinate is an axis a loop binds. A comparison that reads any other name is no constraint and stays as it
+  rank. A coordinate is an axis a loop binds. An integer of coordinates that is no sum of them (a clamp, a
+  remainder, an index's quotient) stands in a constraint as a coordinate does, bound inside the innermost coordinate
+  it reads: `clamp + 1 < 4` is `clamp < 3`, as `p + 1 < 4` is `p < 3`. So a test has one spelling whether it
+  compares a coordinate or what a subroutine's parameter stands for, and a kernel written out again keeps its tests.
+  A comparison that reads any other name is no constraint and stays as it
   was written: a loaded value may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`; a symbolic size is
   an integer no loop binds, and is not read as a coordinate yet. The spelling is one per set of constraints, not per
   set of points: a bound that follows from two others on different sums stays, and a bound is not rewritten through
@@ -1036,8 +1053,12 @@ writes the chain out, and the answer is the roll, never a smaller region.
   A read of a buffer or carried state the body writes carries the version it read — the writes before it on its path,
   with a loop's write counted on the back edge and a branch's not — so it never merges with a read of another version
   nor moves above the write that made its own, and everything computed from it inherits the version. Stores,
-  reductions, seeds and carried updates stay where they are, an ordered execution protocol holds everything after it
-  behind it, and a binding rebound later represents no other value. Division keeps its own rounding even when its
+  seeds and carried updates stay where they are, an ordered execution protocol holds everything after it
+  behind it, and a binding rebound later represents no other value. A reduction is placed as a value is: a loop
+  that folds several (sibling reduce loops over one range are one loop) moves no further than the one that reads
+  most, so each of the others leaves it for the shallowest scope that binds what it reads, in a loop of its own
+  under names of its own. The loop keeps one reduction at the least, one another statement reads while it runs, and
+  one a second loop folds too. Division keeps its own rounding even when its
   denominator is invariant; reciprocal multiplication is not a normalization. Names are distinct across scopes when it
   runs, as the sequential renaming leaves them.
 - `merge_congruent_states` — two accumulators whose seeds agree and whose updates compute one value once the states
@@ -1173,6 +1194,20 @@ emits back to `i`, the symbolic-shape counterpart of the literal-divisor
 `_div_mod_decompose` cleanup (a static `seq_len` already constant-folds it).
 Symbolic-extent axes get `[0, sentinel]` ranges (non-negativity for the inner
 `(i*c + …)//c → i` div fold) instead of being dropped.
+
+**A range says where it is exact.** `Expression::range` is conservative: the hull of what the parts can take.
+`Expression::exact_range` is that range where both ends are values the expression takes, and nothing where the
+analysis cannot tell. The arithmetic is exact for a name, a quotient by an integer, a remainder that stays in one run
+of its divisor or whose operand takes every value of a run, a product of parts that read no name in common, and a
+sum or a difference whose parts reach their ends together (they read no name in common, or move one way with each
+name they share, as a row's quotient beside its remainder in one run). A select is read case by case: a comparison
+its test makes splits the range of one name it reads, in halves, until the ranges decide the comparison on each part
+or the part is one value, which then stands for the name. Every part is a box of the ranges, so the hull of the
+parts is exact where each part is. No count bounds the cases: a test of one name's rising expression costs the
+halvings that find where it turns, and a test of two names a case for each value of one where the other decides
+nothing. `range` of an expression that holds a select is its exact range wherever the cases tell it. A subroutine's
+parameter that stands for a clamp ranges over just what the clamp takes, so what the ranges decide of one they decide
+of the other, and a kernel written out again is the kernel it was.
 
 `_div_mod_decompose` also sees through a division standing in its way (`A / d`
 decomposes by `n` once `A` decomposes by `n·d`), and through a sum whose one

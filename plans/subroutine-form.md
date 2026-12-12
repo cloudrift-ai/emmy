@@ -11,6 +11,7 @@ and the last PR records every hardware golden again.
 | 2 | The crate writes a call out, and Python's way goes | merged (#1551) |
 | 3 | A kernel keeps its subroutines from fusion to the stored file, and a reader that needs every operation reads it written out | merged (#1553) |
 | 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | #1554, not merged |
+| 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | #1555, not merged |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | not started |
 | 6 | Scheduling and realization on the GPU | not started |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
@@ -454,45 +455,16 @@ goldens' programs fuse into. A kernel that fails is a gap in the rule, closed in
   candidates of both in one group; `emmy candidates build`, which follows a restamp of a hardware golden, keeps the
   most a group holds, across their latency.
 
-**Left open by this PR:**
-- **A reduction merged into a loop it does not move with stays there.** The normal form merges sibling reduce loops
-  before it places them, and placement moves a loop whole. The normal form of a body that arrives so is not final:
-  the rule makes the reduction part of a larger value, and written out again the reduction stands outside the loop.
-  No fresh lowering writes such a body; main's stored pieces did. The fix is to place a reduction out of a merged
-  loop as a value is placed.
-- **A nest with a value between its loops keeps the order it arrives in.** The normal form orders a kernel's free
-  loops by its stores where they stand one inside the other with nothing between. A value one loop repeats stands
-  between them once placed, so the kernel written out keeps the order it came in, and the rule reads that order:
-  with the 64 rows outside and the 48 heads inside, a value of the head alone is repeated work, and with the heads
-  outside it is not. Once the rule made the values between the loops subroutines the nest is ordered by its stores,
-  so the normal form of a body that arrives in the other order is not final. No fresh lowering writes such a body
-  (fusion's join writes the loops in the store's order); a stored kernel no program reaches did, and a restamp
-  stores it as it reads, which settles in two readings. The fix is to order the free loops before placement moves
-  a value between them.
-- **Seams with measured rows that the form offers over more cells, or not at all.** The restamp drops 209 stored
-  cut decisions at their own kernel (and 435 more under a dropped parent). For 150 of the 209 the kernel still
-  offers each seam, by name or over the same cells and dtype: the decision is not carried because its pieces are
-  other kernels now, and the re-record measures them. For 58 a buffer the stored pieces hand each other has no seam
-  of its cells now, and 41 of those were the only or the fastest price their kernel had:
-  - **A projection the gated delta rule reads through a clamp** (`k_aed190e285a0`, on the A100, H100 and RTX 5090
-    goldens; the cut ran 5 to 6 times faster than the kernel uncut). Main stored each projection once, 1024 and 2048
-    cells. The form offers it over 2048 by 128 cells, the first limit of 4.0. Thirteen more kernels hold a value over
-    twice its cells for the same reason.
-  - **A per-row value ahead of a sweep** (the scale after a row statistic), about a dozen kernels, none the fastest
-    of several options. The rule holds it outside the sweep, so it is no repeated work.
-  - **A reduction cut from the copy of its own result** (`k_efb36fbc8ba1`, 3.7 times faster than uncut on the A100).
-    The form offers no cut whose one side only copies; the cut the stored pieces took next, at the dequantized
-    weight, is offered at the kernel itself.
-  The first is a relevant seam by its rows and comes back with the first limit of 4.0. The lists are
-  `pr4/minimal/lost12.txt` and `pr4/minimal/moved12.txt` in the stack's scratch on berserk. To settle before the
-  re-record: each of the 41, by name.
-- **A select's extent as a parameter is taken from its values, up to 4096 cells.** Past that the value is not a
-  subroutine over the select. The hull of a select's branches can hold cells no site reads, and a subroutine stored
-  over such a cell would load past its buffers, so the outline does not take the hull. A range analysis that says
-  when its answer is exact removes the count.
+**Left open by this PR, and closed by PR 4b (below):** a reduction merged into a loop it does not move with, a
+nest with a value between its loops, a select's extent taken from up to 4096 of its values, and the seams the
+form offered over more cells than their values have.
+
+**Still open after PR 4b:**
 - **Forming a recurrence outlines its step's value in Python** (the worklist of `loop/assembly`), beside the crate's
   `value_subroutine`. The cut asks two of the rule's questions again in Python: whether a rounding belongs to its
   reduction, and the walk that outlines each reduction a kernel folds.
+- **A per-row value ahead of a sweep is no seam** (the scale after a row statistic). About a dozen stored cuts took
+  it, none the fastest of several options. The rule holds it outside the sweep, so it is no repeated work.
 
 **Where each part lives:**
 - **The crate's normal form**: the rule for what stays a subroutine, with the two steps it needs: writing a call out
@@ -531,24 +503,10 @@ the normal form is:
   - A parameter every site reads as the same multiple plus the same offset is what is multiplied; one the others
     give is computed in the body; each spans what its sites read; a clamp's extent is taken from its values.
 
-**Where the form is unique and not minimal.** Counted over the 506 unique programs of the goldens, by the outline
-saying each time it took the bare coordinates because an expression had no extent, and by counting the cells each
-kept subroutine's calls read:
-- **A select over more than 4096 cells has no extent as a parameter.** A value read through a clamp over a wide
-  axis keeps the bare coordinate. Two normalized halves of 5120 columns joined into 10240 are read at
-  `c < 5120 ? c : 0` and `c < 5120 ? 0 : c - 5120`: each is a subroutine over the 10240 columns where its value
-  has 5120, and the two, one computation, are two subroutines. 905 subroutines in 28 programs, every whole-model one
-  among them, where about half of a kernel's subroutines are such (176 of 366 in the whole layer of the A100
-  golden). It costs a seam over more cells than its value has. What closes it: a range for a select that says when
-  it is exact. A clamp's is: its branches are intervals that meet. The count of 4096 then goes.
-- **A parameter the others give is found where it is an expression of the others, or a quotient of one as
-  written.** A coordinate beside a flat index of it is not found: `p` beside `128 * p + a`, where `p` is the index
-  over 128, which takes the range of `a` to see. The subroutine stands over both, 16 to 49,152 times the cells its
-  calls read (301,989,888 cells for 6,144 read, in one). 41 subroutines in 17 programs of the gated delta rule,
-  counted where a call reads at most 4096 cells, which is a quarter of the kept subroutines. It costs a seam whose
-  workspace no cut would pay for. What closes it: `given` takes a parameter as another's quotient where the rest of
-  the sum stays under the divisor.
-- **No program falls back for a symbolic size.** A symbolic coordinate is read as it is in every one of them.
+**Where the form was unique and not minimal.** PR 4 counted two limits over the goldens' 506 programs: a select
+over more than 4096 cells had no extent as a parameter (905 subroutines in 28 programs), and a coordinate beside a
+flat index of it was not found as given (41 subroutines of the gated delta rule). PR 4b closes both and counts what
+is left.
 
 Done when: for every kernel the goldens' programs fuse into, making each value used more than once a subroutine and
 writing it out again gives the kernel it was.
@@ -607,6 +565,49 @@ largest Gated DeltaNet programs; and the count of seams.
 
 Done when: a kernel's subroutines are those the rule names and no others, fusion writes no producer out at a read,
 the cut has no search of its own, and CI is green.
+
+## PR 4b: the parameters are the least the sites allow, and the first layer is final
+
+PR 4 left the form unique and, in two counted places, not minimal, and final only on the kernels the compiler
+builds. This PR closes those limits before PR 5 builds on the form. It adds no capability and changes nothing
+outside the crate's normal form but the restamp's reading of a kernel no program reaches.
+
+**What decided each fork** (the four properties of "The shape"):
+- **A parameter's extent comes from an exact range, and no count is left** (minimal). The range analysis says where
+  its answer is exact: both ends are values the expression takes. A select is read case by case, a comparison its
+  test makes splitting one name's range in halves until the ranges decide it. So a clamp has an extent whatever the
+  axis, and so has a clamp inside a flat index, a pad, a test of a quotient or of a flat index. Where the analysis
+  cannot tell, the group takes the bare coordinates, as it did past 4096 cells: TBD_FALLBACKS.
+- **The range of a select is the exact one everywhere** (unique). With a clamp a parameter, the ranges decided
+  more of the parameter than of the clamp it stands for, and a clamp of a clamp stood in the kernel where the
+  subroutine had none. One range for both keeps the kernel written out again the kernel it was.
+- **A test has one spelling whether it compares a coordinate or an integer of coordinates** (unique). `clamp + 1 <
+  4` came back from a subroutine as `clamp < 3`. A clamp, a remainder or an index's quotient now stands in a
+  constraint as a coordinate does.
+- **A parameter the others give is computed in the body, however it is given** (minimal). A coordinate another
+  parameter tells is recovered from it (a row from a flat index of it, a column from the column shifted), a
+  parameter that gave another is given in turn, and a flat index beside what gives its group keeps the column.
+- **Two parameters are one value where the normal form spells them alike, and no further** (unique over minimal).
+  Holding two selects equal case by case made one subroutine of two spellings, whose body took one site's
+  spelling: the kernel written out again was another text. They are compared in the spelling the first layer gives
+  an index.
+- **A parameter does not start at the least value its sites take** (unique over minimal). Built and removed: which
+  sites are one subroutine then decided its body, and one whole-model kernel needed two readings. A parameter
+  every site reads at one offset is still what is added to it.
+- **A reduction is placed as a value is, and a nest is ordered through what placement holds between its loops**
+  (unique: final on every body). These are the two fixes PR 4 named. The loop a reduction leaves keeps the
+  statements both read, so the new loop binds names of its own: without that the merge of sibling loops took one
+  loop's axis for the other's in a stored piece of the gated delta rule.
+
+**What is left, counted** (TBD_MINIMAL).
+
+**The 41 dropped decisions, by name** (TBD_41).
+
+Held to: one kernel has one form, on every kernel of the goldens' programs and of the corpus, and every stored body
+is final after one reading; the two counts; the seams against main; the time of the Loop passes, the lift and a
+golden's import against PR 4's head; the line count under `emmy/` does not grow.
+
+Done when: the gates above pass, every stored file is restamped from main's, and CI is green.
 
 ## PR 5: a chain of subroutines is a recurrence
 
