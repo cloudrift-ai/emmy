@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use super::canonical::value_canonical;
 use super::repeated::under;
+use super::ties::unranked;
 use super::{affine_terms, canonical_subroutine, extend_simplify_ctx, inner_ctx, with_bodies};
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, Subroutine};
@@ -555,7 +557,16 @@ fn divided(expression: &Expression) -> Option<(&Expression, i64)> {
 
 /// The terms of the index `expression`, like terms as one, and its offset: `(multiple, what is multiplied)` each.
 fn terms(expression: &Expression, ctx: &SimplifyCtx) -> Result<(Vec<(i64, Expression)>, i64)> {
-    let form = affine_terms(&expression.simplify(ctx)?, ExprClass::Index);
+    // In the spelling the normal form gives an index, so two tests of one bound are one term: what the kernel
+    // written out would spell alike, and no more.
+    let coordinate = |name: Name| ctx.ranges.contains_key(&name).then_some(0);
+    let spelled = value_canonical(
+        &expression.simplify(ctx)?,
+        &|_| unranked(),
+        ExprClass::Index,
+        Some(&coordinate),
+    );
+    let form = affine_terms(&spelled, ExprClass::Index);
     let mut sum: BTreeMap<String, (i64, Expression)> = BTreeMap::new();
     for (scale, operand) in form.terms {
         sum.entry(operand.text()).or_insert((0, operand)).0 += scale as i64;
@@ -701,16 +712,6 @@ fn over(
     (!left).then_some(rebuilt)
 }
 
-/// Whether two index expressions are one value under `ctx`: they are spelled as one sum ([`alike`]), or their
-/// difference is no sum at all in every case of its selects, which tells one select from another spelling of it.
-fn one_value(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> bool {
-    alike(left, right, ctx)
-        || Expression::binary(Operation::Subtract, left.clone(), right.clone())
-            .in_every_case(ctx, &mut |difference, under| {
-                alike(difference, &Expression::int(0), under)
-            })
-}
-
 /// The parameters of `sites` the others give, each with what gives it over the ones kept: `(position, expression
 /// over the parameters)`. A parameter is given where the same expression of the others gives it at every site. That
 /// expression is read off one site: the parameter with each part that is another parameter there named so (a flat
@@ -740,7 +741,7 @@ fn given(sites: &[&Site], extents: &[Dim]) -> Vec<(usize, Expression)> {
                 let at: HashMap<Name, Expression> = (0..count)
                     .map(|position| (parameter(position), site.params[position].clone()))
                     .collect();
-                one_value(&gives.substitute(&at), &site.params[candidate], &site.ctx)
+                alike(&gives.substitute(&at), &site.params[candidate], &site.ctx)
             })
         };
         let found = sites.iter().find_map(|reference| {
@@ -773,39 +774,21 @@ fn given(sites: &[&Site], extents: &[Dim]) -> Vec<(usize, Expression)> {
     dropped
 }
 
-/// Each parameter of `sites` as what counts its values from zero in ones, where every site agrees, with `cone`
-/// computing the rest. A parameter every site reads as one multiple of an expression plus one offset is that
-/// expression: a group read at sixteen times its number is a value over the groups. And a parameter is read from
-/// the least value its sites take: a column that starts at 2048 at every site is what is added to 2048, and the
-/// subroutine holds no cell under it.
-fn from_zero_in_ones(sites: &mut [Site], cone: &mut Body) -> Result<()> {
+/// Each parameter of `sites` that every site reads as one multiple of an expression plus one offset as that
+/// expression, with `cone` multiplying and adding: a group read at sixteen times its number is a value over the
+/// groups.
+fn in_ones_from_zero(sites: &mut [Site], cone: &mut Body) {
     for position in 0..sites[0].params.len() {
-        if let Some((scale, offset, cores)) = scaled(sites, position) {
-            let read = sum_of([(scale, Expression::var(&parameter(position)))], offset);
-            *cone = substituted(cone, &HashMap::from([(parameter(position), read)]));
-            for (site, core) in sites.iter_mut().zip(cores) {
-                site.extents[position] = site.extent(&core);
-                site.params[position] = core;
-            }
-        }
-        let least = sites
-            .iter()
-            .map(|site| Some(site.params[position].exact_range(&site.ctx)?.lo))
-            .collect::<Option<Vec<i128>>>()
-            .and_then(|least| least.into_iter().min())
-            .and_then(|least| i64::try_from(least).ok());
-        let Some(least) = least.filter(|least| *least > 0) else {
+        let Some((scale, offset, cores)) = scaled(sites, position) else {
             continue;
         };
-        let read = sum_of([(1, Expression::var(&parameter(position)))], least);
+        let read = sum_of([(scale, Expression::var(&parameter(position)))], offset);
         *cone = substituted(cone, &HashMap::from([(parameter(position), read)]));
-        for site in sites.iter_mut() {
-            let from_least = less(&site.params[position], least, &site.ctx)?;
-            site.extents[position] = site.extent(&from_least);
-            site.params[position] = from_least;
+        for (site, core) in sites.iter_mut().zip(cores) {
+            site.extents[position] = site.extent(&core);
+            site.params[position] = core;
         }
     }
-    Ok(())
 }
 
 /// Each parameter of `sites` less the terms of it the others give, which `cone` then computes: a flat index beside
@@ -943,9 +926,10 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
             .filter_map(|index| found[*index].clone())
             .collect();
         let mut cone = sites[0].cone.clone();
-        from_zero_in_ones(&mut sites, &mut cone)?;
+        // What is left of a parameter the others give in part can be a multiple again.
+        in_ones_from_zero(&mut sites, &mut cone);
         less_what_is_given(&mut sites, &mut cone)?;
-        from_zero_in_ones(&mut sites, &mut cone)?;
+        in_ones_from_zero(&mut sites, &mut cone);
         let sites: Vec<&Site> = sites.iter().collect();
         let first = sites[0];
         // Each parameter spans what the sites read between them.
@@ -1399,25 +1383,6 @@ mod tests {
                     && kept.contains("load X[8 * p0 + p1, a2]"),
             "{kept}"
         );
-    }
-
-    #[test]
-    fn a_parameter_starts_at_the_least_value_it_is_read_at() {
-        // The weight's row starts at 32: the subroutine is over the 32 rows read, and the body adds the 32.
-        let (kept, _) = outlined(
-            "for i in 0..4:
-  for j in 0..8:
-    for k in 0..16:
-      w = load W[8 * i + j + 32, k]
-      s <- add(s, w) over k
-    e = exp(s)
-    a = e + s
-    out[i, j] = a",
-            "acc0",
-        );
-        assert!(kept.contains("(p0 in 0..32) -> acc0:"), "{kept}");
-        assert!(kept.contains("load W[p0 + 32, a1]"), "{kept}");
-        assert!(kept.contains("](8 * a0 + a1)"), "{kept}");
     }
 
     #[test]

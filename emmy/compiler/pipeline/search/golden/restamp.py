@@ -1100,21 +1100,15 @@ def _rekeyed(stored: Kernel, fresh: Kernel, report: Report) -> Kernel:
 def _settled(kernel: Kernel, report: Report) -> Kernel:
     """``kernel``, which no fresh lowering stands for (one recorded with no program, or a piece of one), stored as a
     loop op reads its body, and reported re-written where that is another body. The body an older compiler stored
-    reads as its normal form, and that reading can take a second to settle: the rule reads the loops in the order the
-    stored body wrote them, and the normal form then orders a nest the rule made perfect by its stores. No body
-    fusion builds is one, so only a stored one is settled."""
-    out = kernel
-    for _ in range(3):
-        if all(as_read for _, as_read in _form(out)):
-            break
-        nodes = [
-            {**node, "attrs": LoopOp.from_wire(node["attrs"], "loop").to_wire()} if wire_class(node["op"]) is LoopOp else node
-            for node in out.loop_ir["nodes"]
-        ]
-        out = replace(out, loop_ir={**out.loop_ir, "nodes": nodes})
-    if out is not kernel:
-        report.rewritten.append(_label(kernel))
-    return out
+    reads as its normal form, which one reading settles."""
+    if all(as_read for _, as_read in _form(kernel)):
+        return kernel
+    nodes = [
+        {**node, "attrs": LoopOp.from_wire(node["attrs"], "loop").to_wire()} if wire_class(node["op"]) is LoopOp else node
+        for node in kernel.loop_ir["nodes"]
+    ]
+    report.rewritten.append(_label(kernel))
+    return replace(kernel, loop_ir={**kernel.loop_ir, "nodes": nodes})
 
 
 def _form(kernel: Kernel) -> tuple[tuple[str, bool], ...]:

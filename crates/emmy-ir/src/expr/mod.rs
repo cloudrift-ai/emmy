@@ -1125,7 +1125,7 @@ impl Expression {
     /// part, under the ranges there; every part is a box of the ranges, and the parts are all of them. No count
     /// bounds the cases: a test of one name's rising expression costs the halvings that find where it turns, and
     /// a test of two names a case for each value of one where the other decides nothing.
-    pub fn in_every_case(
+    fn in_every_case(
         &self,
         ctx: &SimplifyCtx,
         holds: &mut dyn FnMut(&Expression, &SimplifyCtx) -> bool,

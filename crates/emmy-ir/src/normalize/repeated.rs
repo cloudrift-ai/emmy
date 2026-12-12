@@ -1119,9 +1119,10 @@ for m in 0..4:
   out[i] = v",
         );
         assert_eq!(seen.matches("sub ").count(), 1, "{seen}");
-        assert!(seen.contains("(p0 in 0..9) -> acc0:"), "{seen}");
+        assert!(seen.contains("(p0 in 0..11) -> acc0:"), "{seen}");
+        assert!(seen.contains("load T[p0 < 4 ? 0 : p0 - 4, "), "{seen}");
         assert!(
-            seen.contains("](a0 + 1)") && seen.contains("](a0)"),
+            seen.contains("](a0 + 3)") && seen.contains("](a0 + 2)"),
             "{seen}"
         );
     }
