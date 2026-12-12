@@ -20,14 +20,22 @@ use super::operations;
 use super::seeds::read_recurrence_seeds;
 use crate::body::{Body, Subroutine};
 use crate::expr::Expression;
-use crate::field::{Exprs, Names, SubroutineRef};
+use crate::field::{Exprs, Names};
 use crate::identity::canonicalize_identity;
-use crate::statement::{Call, Loop, Statement, StatementType, Write};
+use crate::statement::{Loop, Statement, StatementType, Write};
 use crate::text::definition_text;
 use crate::{Error, Name, Result};
 
 /// The buffer the storing kernel writes; no body reads it.
 pub(crate) const RETURN: &str = "_return";
+
+/// The buffer the storing kernel of a value of a step writes (`Subroutine::open`). Its `Recur`s read another
+/// subroutine, the recurrence, so the steps that read a recurrence's storing kernel by its store leave it alone.
+const VALUE: &str = "_value";
+
+fn is_store(name: &Name) -> bool {
+    *name == Name::from(RETURN) || *name == Name::from(VALUE)
+}
 
 /// How many digits of its content's digest a subroutine's name holds, as a kernel's name does.
 const NAME_DIGITS: usize = 12;
@@ -54,15 +62,8 @@ fn canonical_calls_in(body: &Body, formed: &mut Formed) -> Result<Body> {
         let Statement::Call(call) = &**stmt else {
             return Ok(Some(stmt.clone()));
         };
-        let target = canonical_in(&call.target.0, formed)?;
-        Ok(Some(if Arc::ptr_eq(&target, &call.target.0) {
-            stmt.clone()
-        } else {
-            Arc::new(Statement::Call(Call {
-                target: SubroutineRef(target),
-                ..call.clone()
-            }))
-        }))
+        call.try_map_subroutines(stmt, &mut |sub| canonical_in(sub, formed))
+            .map(Some)
     })
 }
 
@@ -72,7 +73,9 @@ pub fn canonical_contents(body: &Body) -> Vec<(Name, Arc<str>)> {
     fn called(body: &Body, seen: &mut Vec<usize>, out: &mut Vec<(Name, Arc<str>)>) {
         for here in body.of_types(&[StatementType::Call]) {
             if let Statement::Call(call) = &**here.stmt() {
-                held(&call.target.0, seen, out);
+                for sub in call.subroutines() {
+                    held(sub, seen, out);
+                }
             }
         }
     }
@@ -113,11 +116,8 @@ fn with_contents_in(
         let Statement::Call(call) = &**stmt else {
             return Ok(Some(stmt.clone()));
         };
-        let target = with_content_in(&call.target.0, contents, formed)?;
-        Ok(Some(Arc::new(Statement::Call(Call {
-            target: SubroutineRef(target),
-            ..call.clone()
-        }))))
+        call.try_map_subroutines(stmt, &mut |sub| with_content_in(sub, contents, formed))
+            .map(Some)
     })
 }
 
@@ -146,6 +146,7 @@ fn with_content_in(
         result: given.result,
         seed,
         buffers: given.buffers.clone(),
+        open: given.open,
         canonical: None,
     });
     let read = match contents.get(&given.name) {
@@ -165,6 +166,7 @@ pub fn with_content(sub: &Subroutine, content: Arc<str>) -> Arc<Subroutine> {
         result: sub.result,
         seed: sub.seed.clone(),
         buffers: sub.buffers.clone(),
+        open: sub.open,
         canonical: Some(content),
     }))
 }
@@ -239,7 +241,7 @@ fn storing(sub: &Subroutine) -> Result<Body> {
         .collect();
     let mut nest: Vec<Arc<Statement>> = sub.body.stmts().to_vec();
     nest.push(Arc::new(Statement::Write(Write {
-        output: Name::from(RETURN),
+        output: Name::from(if sub.is_open() { VALUE } else { RETURN }),
         index: at,
         values: Arc::from([sub.result]),
         value_dtype: None,
@@ -327,8 +329,10 @@ fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     let mut exact = text;
     for here in body.of_types(&[StatementType::Call]) {
         if let Statement::Call(call) = &**here.stmt() {
-            exact.push('\n');
-            exact.push_str(call.target.canonical.as_deref().unwrap_or_default());
+            for sub in call.subroutines() {
+                exact.push('\n');
+                exact.push_str(sub.canonical.as_deref().unwrap_or_default());
+            }
         }
     }
     if let Some(content) = seed.as_ref().and_then(|seed| seed.canonical.as_deref()) {
@@ -387,7 +391,7 @@ fn unnest(
     let mut store = None;
     for stmt in body.stmts() {
         match &**stmt {
-            Statement::Write(write) if write.output == Name::from(RETURN) => {
+            Statement::Write(write) if is_store(&write.output) => {
                 store = Some(write.clone());
             }
             Statement::Loop(l) if stores(&l.body) => {
@@ -401,9 +405,9 @@ fn unnest(
 }
 
 fn stores(body: &Body) -> bool {
-    body.iter_stmts().iter().any(
-        |stmt| matches!(&**stmt, Statement::Write(write) if write.output == Name::from(RETURN)),
-    )
+    body.iter_stmts()
+        .iter()
+        .any(|stmt| matches!(&**stmt, Statement::Write(write) if is_store(&write.output)))
 }
 
 #[cfg(test)]

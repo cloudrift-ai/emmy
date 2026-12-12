@@ -229,13 +229,7 @@ impl Line {
                 )));
             };
             // The seed's buffers, as the recurrence binds them: one seed text serves every binding.
-            self.parser.require("[")?;
-            let buffers = self.names(Some("]"))?;
-            Some(if buffers[..] == seed.buffers[..] {
-                seed
-            } else {
-                seed.with_buffers(buffers.into())
-            })
+            Some(self.bound(seed)?)
         } else {
             None
         };
@@ -243,6 +237,29 @@ impl Line {
         let body = block(nested, subs)?;
         let sub = Subroutine::new(name, axes.into(), body, result, seed)?;
         self.end(sub)
+    }
+
+    /// `sub` bound to the buffers the text lists next, `[a, b]`: one for each buffer it reads, in its own order.
+    fn bound(&mut self, sub: Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+        self.parser.require("[")?;
+        let buffers = self.names(Some("]"))?;
+        if buffers.len() != sub.buffers.len() {
+            return Err(self.parser.error(&format!(
+                "the subroutine {} reads {} buffers, [{}]",
+                crate::expr::python_repr(&sub.name),
+                sub.buffers.len(),
+                sub.buffers
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        Ok(if buffers[..] == sub.buffers[..] {
+            sub
+        } else {
+            sub.with_buffers(buffers.into())
+        })
     }
 
     fn window(&mut self) -> Result<Option<Window>> {
@@ -424,20 +441,28 @@ impl Line {
                     crate::expr::python_repr(&label)
                 )));
             };
-            self.parser.require("[")?;
-            let buffers = self.names(Some("]"))?;
+            let target = self.bound(target)?;
             self.parser.require("(")?;
-            let target = if buffers[..] == target.buffers[..] {
-                target
-            } else {
-                target.with_buffers(buffers.into())
-            };
             let args = self.parser.expressions(")")?;
+            let recur = if self.word("recur") {
+                let label = self.name()?;
+                let Some(held) = subs.get(&label).cloned() else {
+                    return Err(self.parser.error(&format!(
+                        "no subroutine {} is defined above",
+                        crate::expr::python_repr(&label)
+                    )));
+                };
+                Some(crate::field::SubroutineRef(self.bound(held)?))
+            } else {
+                None
+            };
             let call = Call {
                 name,
                 target: crate::field::SubroutineRef(target),
                 args: args.into(),
+                recur,
             };
+            call.validate()?;
             return self.end(Arc::new(Statement::Call(call)));
         }
         if self.parser.at_word("select", 0) && self.parser.at(":", 1) {

@@ -1030,6 +1030,7 @@ pub(super) fn outline_values(
                 name: names[*index],
                 target: SubroutineRef(target.clone()),
                 args: args.clone(),
+                recur: None,
             }));
             rewritten = called(&rewritten, names[*index], call);
         }

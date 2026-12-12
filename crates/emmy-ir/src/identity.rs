@@ -7,12 +7,11 @@ use std::sync::{Arc, OnceLock};
 use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression};
-use crate::field::SubroutineRef;
 use crate::memo::{BODY_MEMO_WEIGHT, Memo};
 use crate::normalize::canonical::affine_terms;
 use crate::normalize::operations;
 use crate::numbering::{Chains, digest, digest_apart, hex};
-use crate::statement::{Accum, Assign, Call, Statement};
+use crate::statement::{Accum, Assign, Statement};
 use crate::{Name, Result};
 
 /// What an identity was computed under: the clustered reading or the exact one, and each buffer's color.
@@ -60,26 +59,20 @@ fn canonicalize_op_clusters(body: &Body) -> Body {
             }
             // A call's operations are its subroutine's: the clustered subroutine is another content, which the
             // normal form names.
-            Statement::Call(call) => {
-                let body = canonicalize_op_clusters(&call.target.body);
-                if body.ptr_eq(&call.target.body) {
-                    stmt.clone()
-                } else {
-                    let target = &call.target;
-                    let clustered = Subroutine::new(
-                        target.name,
-                        target.axes.clone(),
-                        body,
-                        target.result,
-                        target.seed.clone(),
-                    )
-                    .expect("a clustered subroutine reads and defines what it did");
-                    Arc::new(Statement::Call(Call {
-                        target: SubroutineRef(clustered),
-                        ..call.clone()
-                    }))
+            Statement::Call(call) => call.map_subroutines(stmt, &mut |target| {
+                let body = canonicalize_op_clusters(&target.body);
+                if body.ptr_eq(&target.body) {
+                    return target.clone();
                 }
-            }
+                Subroutine::new(
+                    target.name,
+                    target.axes.clone(),
+                    body,
+                    target.result,
+                    target.seed.clone(),
+                )
+                .expect("a clustered subroutine reads and defines what it did")
+            }),
             other => match other.op() {
                 Some(op) => {
                     let representative = op.cluster_representative();

@@ -139,6 +139,7 @@ fn seeded_calls(
                     name: recur.name,
                     target: SubroutineRef(seed.clone()),
                     args: recur.args[1..].to_vec().into(),
+                    recur: None,
                 }));
             }
         }

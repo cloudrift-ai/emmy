@@ -88,16 +88,18 @@ class _Demand:
 
 
 def definitions(body: Body) -> tuple[Subroutine, ...]:
-    """Definitions in dependency order, each visited once regardless of the number of calls."""
+    """Definitions in dependency order, each visited once regardless of the number of calls. A call that names the
+    recurrence its target reads (``Call.recur``) reaches that recurrence too."""
     seen: set[Subroutine] = set()
     out: list[Subroutine] = []
 
     def visit(stmts: Body) -> None:
         for stmt in stmts.iter():
-            if isinstance(stmt, Call) and stmt.target not in seen:
-                seen.add(stmt.target)
-                visit(stmt.target.body)
-                out.append(stmt.target)
+            for target in (stmt.target, stmt.recur) if isinstance(stmt, Call) else ():
+                if target is not None and target not in seen:
+                    seen.add(target)
+                    visit(target.body)
+                    out.append(target)
 
     visit(body)
     return tuple(out)

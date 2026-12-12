@@ -7,9 +7,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::expr::{Expression, Num};
-use crate::field::{Axes, AxisRef, Names, SubroutineRef, Visitor};
+use crate::field::{Axes, AxisRef, Names, Visitor};
 use crate::numbering::key::{Key, expression_key};
-use crate::statement::{Call, Load, Roles, Statement, StatementType};
+use crate::statement::{Load, Roles, Statement, StatementType};
 use crate::{Error, Name, Result, infallible, locked};
 
 /// What `Body::map` applies: a statement to the statements that replace it, or `None` to drop it.
@@ -980,6 +980,10 @@ pub struct Subroutine {
     pub seed: Option<Arc<Subroutine>>,
     /// The buffers the body and the seed read, each once, in first appearance.
     pub buffers: Names,
+    /// How many arguments this subroutine reads a recurrence at, where it has no seed and reads one: a value of a
+    /// step. Its body holds a `Recur`, or calls a value of a step with no recurrence named. The recurrence is the
+    /// one its call names (`Call::recur`), or the one whose step holds the call.
+    pub open: Option<usize>,
     /// The digest of its content where this is the canonical form of it, what a normal form calls: its definition
     /// with the buffers as placeholders.
     pub canonical: Option<Arc<str>>,
@@ -1031,19 +1035,27 @@ impl Subroutine {
             ));
         }
         let stmts = body.iter_stmts();
+        // What the body reads of the recurrence it is a step of: its own `Recur`s, and those of the values of a
+        // step it calls with no recurrence named.
+        let mut read: Option<usize> = None;
         for stmt in &stmts {
-            if let Statement::Recur(recur) = &**stmt {
-                if seed.is_none() {
-                    return Err(Error::Value("only a recurrence reads itself".into()));
-                }
-                if recur.args.len() != axes.len() {
-                    return Err(Error::Value(format!(
-                        "a recurrence of {} parameters is read at {}",
-                        axes.len(),
-                        recur.args.len()
-                    )));
-                }
+            let at = match &**stmt {
+                Statement::Recur(recur) => recur.args.len(),
+                Statement::Call(call) if call.recur.is_none() => match call.target.open {
+                    Some(at) => at,
+                    None => continue,
+                },
+                _ => continue,
+            };
+            if read.is_some_and(|held| held != at)
+                || seed.as_ref().is_some_and(|_| at != axes.len())
+            {
+                return Err(Error::Value(format!(
+                    "a recurrence of {} parameters is read at {at}",
+                    read.unwrap_or(axes.len()),
+                )));
             }
+            read = Some(at);
         }
         if let Some(seed) = &seed {
             let cell: Vec<_> = axes.iter().skip(1).map(|axis| &axis.extent).collect();
@@ -1051,6 +1063,11 @@ impl Subroutine {
             if axes.is_empty() || cell != seeded {
                 return Err(Error::Value(
                     "a recurrence's seed is a subroutine over its cell: the parameters after the step".into(),
+                ));
+            }
+            if seed.is_open() {
+                return Err(Error::Value(
+                    "a recurrence's seed reads no recurrence: it is the value before the first step".into(),
                 ));
             }
         }
@@ -1061,6 +1078,7 @@ impl Subroutine {
                 .chain(seed.iter().flat_map(|seed| seed.buffers.iter().copied())),
         )
         .into();
+        let open = read.filter(|_| seed.is_none());
         Ok(Arc::new(Subroutine {
             name,
             axes,
@@ -1068,6 +1086,7 @@ impl Subroutine {
             result,
             seed,
             buffers,
+            open,
             canonical,
         }))
     }
@@ -1075,6 +1094,11 @@ impl Subroutine {
     /// Whether this is a recurrence: a subroutine with a seed, which its body reads one step back.
     pub fn is_recurrence(&self) -> bool {
         self.seed.is_some()
+    }
+
+    /// Whether this is a value of a step: a subroutine with no seed that reads a recurrence a step back.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
     }
 
     pub fn params(&self) -> Vec<Name> {
@@ -1103,6 +1127,7 @@ impl Subroutine {
             result: self.result,
             seed,
             buffers,
+            open: self.open,
             canonical: self.canonical.clone().filter(|_| distinct),
         });
         if renamed.canonical.is_some() {
@@ -1131,14 +1156,7 @@ impl Subroutine {
                     dtype: None,
                     ..load.clone()
                 })),
-                Statement::Call(call)
-                    if !Arc::ptr_eq(&call.target.0.untyped(done), &call.target.0) =>
-                {
-                    Arc::new(Statement::Call(Call {
-                        target: SubroutineRef(call.target.0.untyped(done)),
-                        ..call.clone()
-                    }))
-                }
+                Statement::Call(call) => call.map_subroutines(stmt, &mut |sub| sub.untyped(done)),
                 _ => stmt.clone(),
             })
         });
@@ -1155,6 +1173,7 @@ impl Subroutine {
                 result: self.result,
                 seed,
                 buffers: self.buffers.clone(),
+                open: self.open,
                 canonical: None,
             })
         };

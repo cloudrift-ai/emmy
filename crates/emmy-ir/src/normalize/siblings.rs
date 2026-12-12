@@ -86,7 +86,11 @@ impl Depths {
             .unwrap_or(0);
         let own = match stmt {
             Statement::Accum(_) => 1,
-            Statement::Call(call) => self.called(&call.target.0),
+            Statement::Call(call) => call
+                .subroutines()
+                .map(|sub| self.called(sub))
+                .max()
+                .unwrap_or(0),
             _ => 0,
         };
         for name in defines {
