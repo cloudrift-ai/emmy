@@ -1100,8 +1100,9 @@ impl Expression {
     }
 
     /// [`Expression::range`] where its two ends are values the expression takes, and `None` where the analysis
-    /// cannot tell. `ctx` holds each name's own range: every value of it, whatever the other names are. A name of a
-    /// symbolic size has no such range, and nothing that reads one is exact.
+    /// cannot tell. `ctx` holds each name's range, which it takes whatever the other names the expression reads
+    /// are: a name of a symbolic size has no such range, and neither have two names where one bounds the other, so
+    /// nothing that reads either is exact.
     ///
     /// A select is read case by case. A comparison its test makes splits the range of one name it reads, in halves,
     /// until the ranges decide the comparison on each part or the part is one value, which then stands for the
@@ -1115,6 +1116,9 @@ impl Expression {
     /// No count bounds the cases: a test of one name's rising expression costs the halvings that find where it
     /// turns, and a test of two names a case for each value of one where the other decides nothing.
     pub fn exact_range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
+        if !ctx.independent(&self.free_vars()) {
+            return None;
+        }
         let simplified = self.simplify(ctx).ok()?;
         if let Some((comparison, name)) = simplified.undecided_comparison(ctx) {
             let decided = |part: &SimplifyCtx| {
@@ -2132,6 +2136,15 @@ mod tests {
             assert_eq!(exact(text), None, "{text}");
             assert!(parse(text).unwrap().range(&ctx).is_some(), "{text}");
         }
+        // A loop that runs as far as an outer one has come takes its range where the outer one is not read with it.
+        let inner = ctx.extend("c", Interval::new(0, 8), Some(parse("a + 2").unwrap()));
+        let exact = |text: &str| parse(text).unwrap().exact_range(&inner);
+        assert_eq!(exact("c < 4 ? c : 0"), Some(Interval::new(0, 3)));
+        assert_eq!(exact("c + b"), Some(Interval::new(0, 23)));
+        assert_eq!(exact("c + a"), None);
+        // A symbolic size bounds a name that takes no range.
+        let symbolic = ctx.extend("s", Interval::new(0, 1 << 30), Some(parse("n").unwrap()));
+        assert_eq!(parse("s < 4 ? s : 0").unwrap().exact_range(&symbolic), None);
     }
 
     #[test]

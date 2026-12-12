@@ -810,8 +810,8 @@ fn cells(extents: &[Dim]) -> u128 {
 /// subroutine where their values, the outside expressions parameters in the order of their roles, number alike
 /// ([`Site::content`]). Each parameter is then what its sites multiply and add to alike ([`scaled`]), spans what
 /// they read of it, and is computed in the body where the others give it ([`given`]).
-/// `None` where the first name is no site, a parameter has no extent to stand over, or two sites of one subroutine
-/// read a parameter over extents that do not compare.
+/// `None` where the first name is no site, a parameter the subroutine keeps has no extent to stand over, or two
+/// sites of one subroutine read one over extents that do not compare.
 fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
     if found.first().is_none_or(Option::is_none) {
         return Ok(None);
@@ -854,26 +854,28 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
         let dropped = given(&mut sites, &mut cone)?;
         let sites: Vec<&Site> = sites.iter().collect();
         let first = sites[0];
-        // Each parameter spans what the sites read between them.
-        let Some(mut extents) = first.extents.iter().cloned().collect::<Option<Vec<Dim>>>() else {
-            return Ok(None);
-        };
-        for other in &sites[1..] {
-            for (extent, theirs) in extents.iter_mut().zip(&other.extents) {
-                let Some(theirs) = theirs else {
+        let kept: Vec<usize> = (0..first.params.len())
+            .filter(|position| !dropped.contains(position))
+            .collect();
+        // Each parameter kept spans what the sites read between them. One the others give needs no extent.
+        let mut kept_extents: Vec<Dim> = Vec::with_capacity(kept.len());
+        for position in &kept {
+            let Some(mut extent) = first.extents[*position].clone() else {
+                return Ok(None);
+            };
+            for other in &sites[1..] {
+                let Some(theirs) = &other.extents[*position] else {
                     return Ok(None);
                 };
                 match (extent.as_static(), theirs.as_static()) {
-                    (Some(ours), Some(more)) if more > ours => *extent = theirs.clone(),
+                    (Some(ours), Some(more)) if more > ours => extent = theirs.clone(),
                     (Some(_), Some(_)) => {}
-                    _ if *extent == *theirs => {}
+                    _ if extent == *theirs => {}
                     _ => return Ok(None),
                 }
             }
+            kept_extents.push(extent);
         }
-        let kept: Vec<usize> = (0..extents.len())
-            .filter(|position| !dropped.contains(position))
-            .collect();
         // Each parameter under the place it keeps.
         let places: HashMap<Name, Expression> = kept
             .iter()
@@ -886,10 +888,6 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
             })
             .collect();
         let cone = substituted(&cone, &places);
-        let kept_extents: Vec<Dim> = kept
-            .iter()
-            .map(|position| extents[*position].clone())
-            .collect();
         parts.push(Part {
             cone,
             result: first.name,

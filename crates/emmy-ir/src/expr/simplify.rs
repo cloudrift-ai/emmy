@@ -677,12 +677,31 @@ impl SimplifyCtx {
         SimplifyCtx::default()
     }
 
-    /// Whether `name` takes every value of its range, whatever the other names are: its range is its own, and no
-    /// symbolic size bounds it (a symbolic axis ranges to a sentinel no run reaches).
+    /// Whether `name` takes every value of its range: no symbolic size bounds it (a symbolic axis ranges to a
+    /// sentinel no run reaches). A bound that reads other coordinates, a loop that runs as far as an outer one has
+    /// come, is reached where they reach theirs.
     pub fn takes_its_range(&self, name: &Name) -> bool {
-        self.bounds
-            .get(name)
-            .is_none_or(|bound| bound.int_literal().is_some())
+        self.bounds.get(name).is_none_or(|bound| {
+            let reached =
+                |read: &Name| self.ranges.contains_key(read) && self.takes_its_range(read);
+            bound.free_vars().iter().all(reached)
+        })
+    }
+
+    /// Whether `name`'s bound reads `other`, through any chain of bounds.
+    fn bounded_by(&self, name: &Name, other: &Name) -> bool {
+        self.bounds.get(name).is_some_and(|bound| {
+            let reads = |read: &Name| read == other || self.bounded_by(read, other);
+            bound.free_vars().iter().any(reads)
+        })
+    }
+
+    /// Whether each of `names` takes its range whatever the others are: none is bounded by another of them.
+    pub fn independent(&self, names: &[Name]) -> bool {
+        names.iter().all(|name| {
+            let bounds = |other: &Name| other != name && self.bounded_by(name, other);
+            !names.iter().any(bounds)
+        })
     }
 
     pub fn extend(&self, name: &str, interval: Interval, bound: Option<Expression>) -> SimplifyCtx {
