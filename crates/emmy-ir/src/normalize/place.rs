@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use super::definitions::fresh;
 use super::outline::{folded, without_accum};
 use super::{refilled, with_bodies};
 use crate::body::{Body, free_names};
@@ -99,6 +100,8 @@ struct Placer<'a> {
     floor: Vec<usize>,
     /// The accumulators one statement of the body updates: each is one reduction, folded at one place.
     folded_once: HashSet<Name>,
+    /// Every name the body spells, and the ones made here ([`Placer::reductions_out`]).
+    spelled: HashSet<Name>,
 }
 /// The statements a scope keeps, each pure value with the key it is available under.
 type Kept = Vec<(Arc<Statement>, Option<PlaceKey>)>;
@@ -436,14 +439,29 @@ impl Placer<'_> {
                 continue;
             }
             let alone = Arc::new(Statement::Loop(Loop {
-                body: cone,
+                body: cone.clone(),
                 ..l.clone()
             }));
             let marks = self.taint.get(&name).cloned().unwrap_or_default();
             let target = self.target(depth, &free_names(&alone).into_iter().collect(), &marks);
             if target < where_ {
+                // The loop it leaves keeps the statements both read, and may come to stand in a loop beside this
+                // one: this one binds names of its own, so no later step takes one loop's names for the other's.
+                let mut bound: Vec<Name> = cone
+                    .definitions()
+                    .keys()
+                    .chain(cone.axis_names())
+                    .chain([&l.axis.name])
+                    .filter(|held| **held != name)
+                    .copied()
+                    .collect();
+                bound.sort_unstable();
+                let own: HashMap<Name, Name> = bound
+                    .into_iter()
+                    .map(|held| (held, fresh(&held, &mut self.spelled)))
+                    .collect();
                 self.settle(&[name], target, &marks);
-                up.push((target, alone));
+                up.push((target, Statement::rename(&alone, &own)));
                 built = rest;
                 held -= 1;
             }
@@ -538,6 +556,14 @@ pub fn place_values_numbered(body: &Body, numbering: &Numbering) -> Result<Body>
             .into_iter()
             .filter_map(|(name, count)| (count == 1).then_some(name))
             .collect(),
+        spelled: body
+            .definitions()
+            .keys()
+            .chain(body.axis_names())
+            .chain(body.ssa_uses())
+            .chain(body.free())
+            .copied()
+            .collect(),
         updated,
         numbering,
         written,
@@ -621,9 +647,9 @@ mod tests {
         assert_eq!(
             text(&out),
             "for i in 0..4:
-  for k in 0..16:
-    x = load X[i, k]
-    b <- add(b, x) over k
+  for k__e0 in 0..16:
+    x__e0 = load X[i, k__e0]
+    b <- add(b, x__e0) over k__e0
   for j in 0..8:
     for k in 0..16:
       x = load X[i, k]
@@ -632,6 +658,39 @@ mod tests {
       a <- add(a, p) over k
     v = a * b
     O[i, j] = v"
+        );
+        // The loop it leaves may come to stand in a loop of one range beside it. Written out, that loop still reads
+        // its own coordinate and the one around it: the kernel is the one with the sum written at the rows.
+        let nested = "for i in 0..4:
+  for j in 0..8:
+    for k in 0..8:
+      x = load X[i, k]
+      w = load W[k, j]
+      p = x * w
+      a <- add(a, p) over k
+      b <- add(b, x) over k
+    v = a * b
+    s <- add(s, v) over j
+  O[i] = s";
+        let at_the_rows = "for i in 0..4:
+  for k in 0..8:
+    x = load X[i, k]
+    b <- add(b, x) over k
+  for j in 0..8:
+    for m in 0..8:
+      y = load X[i, m]
+      w = load W[m, j]
+      p = y * w
+      a <- add(a, p) over m
+    v = a * b
+    s <- add(s, v) over j
+  O[i] = s";
+        let written = written_out(&body(nested)).unwrap();
+        assert_eq!(written, written_out(&body(at_the_rows)).unwrap());
+        assert!(
+            text(&written).contains("load W[a3, a2]"),
+            "{}",
+            text(&written)
         );
         // A sum another statement reads while it runs stays where that statement is, and so does the only one.
         unchanged(
