@@ -33,7 +33,7 @@ pub(crate) const RETURN: &str = "_return";
 /// subroutine, the recurrence, so the steps that read a recurrence's storing kernel by its store leave it alone.
 const VALUE: &str = "_value";
 
-fn is_store(name: &Name) -> bool {
+pub(crate) fn is_store(name: &Name) -> bool {
     *name == Name::from(RETURN) || *name == Name::from(VALUE)
 }
 
@@ -282,7 +282,7 @@ fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     // The parameter loops are the ones around the store; what lies beside them is the subroutine's body.
     let mut flat: Vec<Arc<Statement>> = Vec::new();
     let mut around: Vec<Arc<crate::axis::Axis>> = Vec::new();
-    let store = unnest(&stored, &mut flat, &mut around)?
+    let store = unnest(&stored, &mut flat, &mut around, &is_store)?
         .ok_or_else(|| Error::Value("a subroutine's storing kernel lost its store".into()))?;
     let mut rename: HashMap<Name, Name> = HashMap::new();
     let mut axes = Vec::with_capacity(sub.axes.len());
@@ -387,12 +387,18 @@ fn without_hints(text: &str) -> String {
 }
 
 /// The statements of the storing kernel with the loops around its store taken off, the loops in `around` and the
-/// store returned.
+/// store returned. `is_store` tells the store by the buffer it writes.
 pub(crate) fn unnest(
     body: &Body,
     flat: &mut Vec<Arc<Statement>>,
     around: &mut Vec<Arc<crate::axis::Axis>>,
+    is_store: &dyn Fn(&Name) -> bool,
 ) -> Result<Option<Write>> {
+    let stores = |body: &Body| {
+        body.iter_stmts()
+            .iter()
+            .any(|stmt| matches!(&**stmt, Statement::Write(write) if is_store(&write.output)))
+    };
     let mut store = None;
     for stmt in body.stmts() {
         match &**stmt {
@@ -401,18 +407,12 @@ pub(crate) fn unnest(
             }
             Statement::Loop(l) if stores(&l.body) => {
                 around.push(l.axis.clone());
-                store = unnest(&l.body, flat, around)?;
+                store = unnest(&l.body, flat, around, is_store)?;
             }
             _ => flat.push(stmt.clone()),
         }
     }
     Ok(store)
-}
-
-fn stores(body: &Body) -> bool {
-    body.iter_stmts()
-        .iter()
-        .any(|stmt| matches!(&**stmt, Statement::Write(write) if is_store(&write.output)))
 }
 
 #[cfg(test)]

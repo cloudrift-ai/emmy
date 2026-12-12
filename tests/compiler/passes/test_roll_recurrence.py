@@ -470,6 +470,12 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     (rolled,) = _kernels(fused)
     decays, chunks, rows = sorted(_recurrences(rolled.body), key=lambda target: len(target.axes))
     assert [target.axes[0].extent.as_static() for target in (decays, chunks, rows)] == [8, 3, 5]
+    # The value a chunk computes beside its state (``v_new``) is one subroutine: the state's step calls it, and the
+    # output calls it naming the state.
+    (named,) = (stmt for stmt in rolled.body.iter_of_type(Call) if stmt.recur is not None)
+    state = named.recur
+    assert named.target.open and [axis.extent.as_static() for axis in state.axes] == [axis.extent.as_static() for axis in chunks.axes]
+    assert [stmt.recur for stmt in state.body.iter_of_type(Call) if stmt.target is named.target] == [None]
 
     rng = np.random.default_rng(0)
     arrays: dict[str, np.ndarray] = {}

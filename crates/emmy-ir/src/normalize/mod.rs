@@ -169,6 +169,17 @@ pub(crate) fn expanded(body: &Body) -> Result<Body> {
     unsettled(&out, "the writing out of a body's calls")
 }
 
+/// `body`, a kernel in normal form, with the values of its steps computed where they are read
+/// ([`expand_step_values`]): its other subroutines stay, and its recurrences read themselves and one another by
+/// `Recur` and by calls alone. The cut reads a kernel so: a value of a step is no seam of it.
+pub fn steps_written_out(body: &Body) -> Result<Body> {
+    let expanded = expand_step_values(body)?;
+    if expanded.ptr_eq(body) {
+        return Ok(body.clone());
+    }
+    operations(&expanded)
+}
+
 /// The optimized forms of the bodies met in this process, by their exact form.
 pub fn optimized_forms() -> &'static Memo<MemoKey, Body> {
     static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
@@ -373,6 +384,7 @@ pub mod congruent;
 pub mod definitions;
 pub mod demand;
 pub mod fold;
+mod in_place;
 pub mod outline;
 pub mod place;
 pub mod ranges;
@@ -386,7 +398,7 @@ pub mod subroutines;
 pub mod ties;
 
 pub use axes::*;
-pub use calls::expand_calls;
+pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 pub use congruent::*;
 pub use definitions::*;

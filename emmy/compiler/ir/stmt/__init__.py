@@ -41,6 +41,7 @@ expand_calls = _ir.expand_calls
 outline_value = _ir.outline_value
 stored_subroutine = _ir.stored_subroutine
 written_out = _ir.written_out
+steps_written_out = _ir.steps_written_out
 canonical_subroutine = _ir.canonical_subroutine
 optimize_body = _ir.optimize_body
 check_types = _ir.check_types
@@ -92,6 +93,7 @@ __all__ = [
     "outline_value",
     "stored_subroutine",
     "written_out",
+    "steps_written_out",
     "canonical_subroutine",
     "normalize_lambda_body",
     "optimize_body",

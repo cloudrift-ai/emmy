@@ -42,6 +42,7 @@ from emmy.compiler.ir.stmt import (
     dtype_promote,
     expand_calls,
     outline_value,
+    steps_written_out,
 )
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
@@ -201,7 +202,8 @@ def outlined(tile: TileOp) -> Body:
     """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. The subroutines are the
     kernel's own, and each reduction it reads once, which the kernel keeps written out, is made one here, as its
     reader takes it (``_folded``)."""
-    body = tile.loop.body
+    # A value of a step is no seam: the cut reads the kernel with each computed where it is read.
+    body = steps_written_out(tile.loop.body)
     return _outlined(body.exact_hash, body)
 
 

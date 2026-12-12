@@ -27,7 +27,7 @@ use std::sync::Arc;
 use super::calls::object;
 use super::expanded;
 use super::outline::stored_subroutine;
-use super::subroutines::{RETURN, nest, unnest};
+use super::subroutines::{RETURN, is_store, nest, unnest};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
@@ -1356,7 +1356,7 @@ fn stored(walked: &Body, output: Name) -> Result<Stored> {
         })
         .pruned(&[])?;
     let (mut flat, mut around) = (Vec::new(), Vec::new());
-    let store = unnest(&alone, &mut flat, &mut around)?
+    let store = unnest(&alone, &mut flat, &mut around, &is_store)?
         .ok_or_else(|| Error::Value(format!("the kernel of a step lost its store of {output}")))?;
     let mut axes = Vec::with_capacity(store.index.len());
     for cell in store.index.iter() {

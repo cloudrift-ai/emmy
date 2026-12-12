@@ -7,8 +7,8 @@
 //! the query head). Every use counts: two readers at one cell are two, and a store is one. A copy passes its
 //! readers on to what it copies, and a conversion that loses nothing is a copy; one that rounds to a narrower type
 //! computes. A load, a constant and a copy compute nothing and are never a subroutine. A recurrence and its seed
-//! stay as they are, and the rule reads the body of each as a place of its own, its parameters the coordinates
-//! around it.
+//! stay what they are, and the rule reads each in place, as the nest that stores it ([`InPlace`]): a value a step
+//! computes and another place reads is one value read twice.
 //!
 //! Each such value is made a subroutine ([`super::outline`]), the values it reads first, so a subroutine calls the
 //! ones its value reads.
@@ -19,12 +19,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::affine_terms;
-use super::calls::object;
-use super::canonical_subroutine;
+use super::in_place::InPlace;
 use super::outline::{Content, Reading, outline_values, reading};
 use super::{extend_simplify_ctx, folded, inner_ctx, without_accum};
 use crate::axis::Axis;
-use crate::body::{Body, Subroutine};
+use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression, Num, SimplifyCtx};
@@ -35,7 +34,12 @@ use crate::{Name, Result};
 /// `body`, a kernel written out, with every value that is repeated work a call of a subroutine; `body` itself where
 /// it holds none.
 pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
-    Places::default().place(body, &[], &[])
+    let (reading, one) = InPlace::of(body)?;
+    let ruled = placed(&one)?;
+    if ruled.ptr_eq(&one) {
+        return Ok(body.clone());
+    }
+    reading.back(&ruled)
 }
 
 /// Whether `stmt` computes a value: it folds, selects, applies an operation, or rounds a value to a narrower type.
@@ -352,14 +356,20 @@ fn names_the_repetition(repeating: &[Name], reader: Option<&HashSet<Name>>) -> b
 
 /// The loops of `around` that repeat a value which reads the coordinates `read` and moves with `moved` of them: the
 /// ones down to the innermost coordinate it reads that it does not move with. Placement holds a value at the
-/// innermost loop it reads, so it runs once for every trip of these, and takes a value it took before.
-fn repeating(around: &[Name], read: &HashSet<Name>, moved: &HashSet<Name>) -> Vec<Name> {
+/// innermost loop it reads, so it runs once for every trip of these, and takes a value it took before. A loop of
+/// one trip, by `extents`, repeats nothing.
+fn repeating(
+    around: &[Name],
+    read: &HashSet<Name>,
+    moved: &HashSet<Name>,
+    extents: &HashMap<Name, i64>,
+) -> Vec<Name> {
     let Some(innermost) = around.iter().rposition(|name| read.contains(name)) else {
         return Vec::new();
     };
     around[..=innermost]
         .iter()
-        .filter(|name| !moved.contains(name))
+        .filter(|name| !moved.contains(name) && extents.get(name) != Some(&1))
         .copied()
         .collect()
 }
@@ -476,7 +486,12 @@ fn heads<'a>(
         reading.of_value(*name, &outside, &mut read_from);
         let repeated = !read_from.is_empty()
             && names_the_repetition(
-                &repeating(stack, &reading.read(*name), &reading.moved(*name)),
+                &repeating(
+                    stack,
+                    &reading.read(*name),
+                    &reading.moved(*name),
+                    &reading.extents,
+                ),
                 reading.reader_moves(&read_from).as_ref(),
             );
         let reader = match &read_from[..] {
@@ -671,70 +686,20 @@ fn ordered(
         .collect()
 }
 
-/// The places of one kernel with the values that are repeated work made subroutines: the subroutines rebuilt, by
-/// the object each was.
-#[derive(Default)]
-struct Places {
-    done: HashMap<usize, Arc<Subroutine>>,
-}
-
-impl Places {
-    /// One place: the subroutines it calls rebuilt first, then its own values.
-    fn place(&mut self, body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Body> {
-        let out = body.try_map_stmts(&mut |stmt| {
-            let Statement::Call(call) = &**stmt else {
-                return Ok(Some(stmt.clone()));
-            };
-            call.try_map_subroutines(stmt, &mut |sub| self.subroutine(sub))
-                .map(Some)
-        })?;
-        let mut out = out;
-        let read = out.clone();
-        let (groups, reads) = heads(&read, around, roots)?;
-        // The values the outline makes one subroutine are asked what their group was: three reads of a padded row
-        // under three tests are three values read once each, and the reads of one of them at three places are
-        // carried by the products that read them.
-        for group in groups {
-            let made = outline_values(&out, &group, around, roots, &|values| {
-                reads.repeated(values)
-            })?;
-            if let Some((kept, _)) = made {
-                out = kept;
-            }
+/// `body` with the values that are repeated work made subroutines; `body` itself where it holds none.
+fn placed(body: &Body) -> Result<Body> {
+    let (groups, reads) = heads(body, &[], &[])?;
+    let mut out = body.clone();
+    // The values the outline makes one subroutine are asked what their group was: three reads of a padded row
+    // under three tests are three values read once each, and the reads of one of them at three places are
+    // carried by the products that read them.
+    for group in groups {
+        let made = outline_values(&out, &group, &[], &[], &|values| reads.repeated(values))?;
+        if let Some((kept, _)) = made {
+            out = kept;
         }
-        Ok(out)
     }
-
-    fn subroutine(&mut self, sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-        let key = object(sub);
-        if let Some(known) = self.done.get(&key) {
-            return Ok(known.clone());
-        }
-        let body = self.place(&sub.body, &sub.axes, &[sub.result])?;
-        let seed = sub
-            .seed
-            .as_ref()
-            .map(|seed| self.subroutine(seed))
-            .transpose()?;
-        let same = body.ptr_eq(&sub.body)
-            && seed
-                .iter()
-                .zip(&sub.seed)
-                .all(|(new, old)| Arc::ptr_eq(new, old));
-        let out = if same {
-            sub.clone()
-        } else {
-            canonical_subroutine(&Subroutine::new(
-                sub.name,
-                sub.axes.clone(),
-                body,
-                sub.result,
-                seed,
-            )?)?
-        };
-        self.done.insert(key, out.clone());
-        Ok(out)
-    }
+    Ok(out)
 }
 
 #[cfg(test)]

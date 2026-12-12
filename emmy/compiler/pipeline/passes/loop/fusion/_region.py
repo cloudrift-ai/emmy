@@ -7,6 +7,7 @@ from dataclasses import replace
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import Load, LoopOp, splice_graph
+from emmy.compiler.ir.loop.assembly import over_subroutines
 from emmy.compiler.ir.stmt import Body, Call, Statement, Subroutine
 
 
@@ -47,8 +48,7 @@ def typed(body: Body, types: dict, done: dict[Subroutine, Subroutine] | None = N
                 raise ValueError(f"the load of {stmt.input!r} says {stmt.dtype}, and its buffer is {types[stmt.input]}")
             return stmt if stmt.dtype is not None else stmt.replace(dtype=types[stmt.input])
         if isinstance(stmt, Call):
-            target = over(stmt.target)
-            return stmt if target is stmt.target else Call(stmt.name, target, stmt.args)
+            return over_subroutines(stmt, over)
         return stmt
 
     return body.map(visit)

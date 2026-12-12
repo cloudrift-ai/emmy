@@ -974,6 +974,17 @@ pub fn written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>
     }
 }
 
+/// A kernel in normal form with the values of its steps computed where they are read, its other subroutines kept
+/// (`emmy_ir::normalize::steps_written_out`). The body itself when that is what it is.
+#[pyfunction]
+pub fn steps_written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let written = emmy_ir::normalize::steps_written_out(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&written) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &written),
+    }
+}
+
 /// A body with one of its values a call of a subroutine, and that subroutine: the value with everything it reads,
 /// over what it reads of the coordinates around it, canonical (`emmy_ir::normalize::outline_value`). `around` are
 /// the coordinates bound around the body and `roots` the values read from outside it. `None` where the value is no
@@ -1189,6 +1200,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(outline_value, m)?)?;
     m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(written_out, m)?)?;
+    m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(one_operation_per_definition, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

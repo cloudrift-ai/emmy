@@ -106,6 +106,14 @@ def definitions(body: Body) -> tuple[Subroutine, ...]:
     return tuple(out)
 
 
+def over_subroutines(stmt: Call, over: Callable[[Subroutine], Subroutine]) -> Call:
+    """``stmt`` with the subroutine it calls, and the recurrence it names (``Call.recur``), each what ``over`` gives
+    for it; ``stmt`` itself where they are what they were."""
+    target = over(stmt.target)
+    recur = None if stmt.recur is None else over(stmt.recur)
+    return stmt if target is stmt.target and recur is stmt.recur else stmt.replace(target=target, recur=recur)
+
+
 def recurrences(*bodies: Body) -> tuple[Subroutine, ...]:
     """Every recurrence ``bodies`` reach, through steps and seeds, each after the ones it reads."""
     out: list[Subroutine] = []
@@ -452,8 +460,7 @@ def joined(
 
     def read(tag: str, stmt: Statement) -> Statement:
         if isinstance(stmt, Call):
-            target = called(tag, stmt.target)
-            return stmt if target is stmt.target else stmt.replace(target=target)
+            return over_subroutines(stmt, lambda target: called(tag, target))
         if not isinstance(stmt, Load) or (tag, stmt.input) not in edges:
             return stmt
         origin, output = edges[tag, stmt.input]
