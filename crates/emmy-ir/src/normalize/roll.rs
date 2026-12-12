@@ -17,6 +17,7 @@
 //! then a call of the recurrence at its step.
 //!
 //! A chain no cell reads twice is left as it is: written out it derives no state again, so it is straight-line code.
+//! So is a chain of values that load no buffer: arithmetic on sizes holds no data to carry.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -247,6 +248,13 @@ impl Values {
 
     /// What lies between `before` and `at`: `at` and what it reaches that `before` neither is nor reaches. `None`
     /// where `at` does not reach `before`.
+    /// Whether value `at` loads a buffer, itself or through what it reaches. One that loads none is arithmetic on
+    /// sizes and coordinates, which every place states from what it has: it holds no data, and is no state.
+    fn loads(&self, at: usize) -> bool {
+        let loads = |at: &usize| !self.values[*at].loads.is_empty();
+        loads(&at) || self.reach[at].iter().any(loads)
+    }
+
     fn between(&self, at: usize, before: usize) -> Option<HashSet<usize>> {
         self.reach[at].contains(&before).then(|| {
             self.reach[at]
@@ -478,7 +486,7 @@ fn rolled_once(body: &Body, why: &mut Vec<String>) -> Result<Option<Body>> {
     let all = Values::of(body)?;
     let mut classes: HashMap<u64, Vec<usize>> = HashMap::new();
     for (at, value) in all.values.iter().enumerate() {
-        if value.computes() {
+        if value.computes() && all.loads(at) {
             classes.entry(shape(&value.sub)).or_default().push(at);
         }
     }
@@ -1557,5 +1565,40 @@ mod tests {
             let again = normalize_body(&written_out(&normal).unwrap()).unwrap();
             assert!(again == normal, "{}\n{}", text(&normal), text(&again));
         }
+    }
+
+    /// Three values, each the one before less one, and the body reads every one of them.
+    fn counts(seed: &str) -> String {
+        let buffers = if seed.contains("load") { "S" } else { "" };
+        let mut text = format!("sub start(i in 0..4) -> z:\n  {seed}\n");
+        let mut before = "start".to_string();
+        for step in 0..3 {
+            text.push_str(&format!(
+                "sub s{step}(i in 0..4) -> v:\n  x = call {before}[{buffers}](i)\n  v = x - 1.0\n"
+            ));
+            before = format!("s{step}");
+        }
+        text.push_str("for a in 0..4:\n");
+        for step in 0..3 {
+            text.push_str(&format!(
+                "  p{step} = call s{step}[{buffers}](a)\n  out{step}[a] = p{step}\n"
+            ));
+        }
+        text.trim_end().to_string()
+    }
+
+    #[test]
+    fn a_chain_of_values_that_load_no_buffer_is_no_recurrence() {
+        let (rolled, _) = roll_chains(&body(&counts("z = load S[i]"))).unwrap();
+        assert_eq!(
+            text(&rolled).matches(" seed ").count(),
+            1,
+            "{}",
+            text(&rolled)
+        );
+        // The same steps from a number: arithmetic every place states, with no data to carry.
+        let given = body(&counts("let f32 z = 4.0"));
+        let (rolled, _) = roll_chains(&given).unwrap();
+        assert!(rolled == given, "{}", text(&rolled));
     }
 }
