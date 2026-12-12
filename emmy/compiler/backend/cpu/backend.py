@@ -75,6 +75,8 @@ class CpuBackend(Backend):
                 node.op = LoopOp(body=node.op.loop_body)
             if not isinstance(node.op, LoopOp):
                 continue
+            # The generator translates every operation: it reads the kernel written out.
+            node.op = node.op.written_out()
             try:
                 kernels[nid] = _build(cut, node, schedule)
             except Unsupported as exc:

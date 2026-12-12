@@ -1,6 +1,6 @@
-"""Worklist-driven splicer for a DAG of ``LoopOp``s.
+"""Joining a DAG of ``LoopOp``s into one kernel.
 
-Two entry points wrap the same underlying statement reconstruction engine:
+Two entry points wrap the join of a region (``assembly.joined``):
 
 - :func:`splice_loops` — tag-generic N-way: caller supplies ``loops``
   (tag → ``LoopOp``), ``splice_edges`` ((origin_tag, src) →
@@ -9,66 +9,32 @@ Two entry points wrap the same underlying statement reconstruction engine:
   classifies each Load by its node.inputs edge (LoopOp → splice,
   otherwise → external slot in first-seen order).
 
-Before seeding roots, ``splice_graph`` collapses each output equivalence
+Before choosing roots, ``splice_graph`` collapses each output equivalence
 cluster: a single-owner chain of same-dtype copies proven to be reshape/axis-
 permutation bijections. The computed source's Write retargets through the
-layout chain, so a terminal layout does not force reduction reconstruction at
-its loads.
+layout chain, so a terminal layout is no loop of the region.
 
-Algorithm. Seed: every selected root ``Write``. Each iteration pops
-one pending dep and emits its def, queueing that def's own deps.
-Resolution dispatches on the statement type:
-
-- **Load on a splice edge** — emit a copy alias at the demand scope;
-  σ is solved by pairing target's ``Write.index`` against the reader's
-  σ-substituted index, and the target's ``Write.value`` is queued under
-  the solved σ. The alias is dtype-free: a narrowing store spells its rounding
-  as an ordinary ``Assign`` conversion ahead of the Write
-  (``loop/lowering/090_spell_store_rounding``), so inlining the value chain
-  carries it with no special case here. The target's expression
-  chain reconstructs piecemeal.
-- **Accum** — form one shared subroutine per source reduction and emit a call under the
-  demanded coordinates. Building that definition queues the contribution under σ extended
-  with the reduce binding, in a reduce loop of its own. Nested reductions are calls too, and
-  the kernel keeps them: a reader that needs every operation reads it with them written out
-  (``written_out``), where the normal form makes independent reductions over one range one loop.
-- **Plain Assign / Select / Load** (non-splice source) — ``rewrite``
-  the original stmt through ``(rename_ssa, sigma)`` and insert at the
-  demand scope.
-
-Unified dedup. A single table keyed on
-``(origin, name, emit_scope, σ.restrict(live_axes))`` decides whether
-to share an existing emission or allocate a fresh one. ``live_axes``
-comes from ``BodyAnalysis`` and is the set of axes transitively reachable
-through the stmt's Expression subtrees — σ bindings outside that set are
-irrelevant and collapsed. Same key → share; different emit scope or
-different live-σ → emit twice. This handles plain-stmt and subroutine-call sharing, Accum
-scope multiplicity (SDPA QK^T at softmax-max vs softmax-output), and
-multi-output splice targets uniformly.
-
-``BodyBuilder.insert`` is pure tree-splicing: descend the body along
-the enclosure path, creating ``Loop`` nodes if missing, prepend at the
-leaf. The worklist resolves deps in reverse-topological order so
-consumers demand before producers — that *usually* yields defined-
-before-use. The exception is the dedup case: when a stmt's operand
-hits an existing binding emitted earlier in the worklist, the new stmt
-still prepends above the existing one — landing above its own dep.
-That sibling inversion is fixed up by the generic
-``topological_sort`` step of body normalization,
-which runs inside ``LoopOp.__post_init__`` — so the splicer doesn't
-need its own ordering pass; constructing the ``LoopOp`` is enough.
+The join writes nothing out. The value a loop stores is a subroutine over the
+coordinates it reads, and a load on a splice edge is a call of it: σ is solved
+by pairing the target's ``Write.index`` against the reader's index, and the
+call's arguments are the target's coordinates under σ. A narrowing store spells
+its rounding as an ordinary ``Assign`` conversion ahead of the Write
+(``loop/lowering/090_spell_store_rounding``), so the subroutine carries it with
+no special case here. Each root loop stands in the body as it is, and the roots
+share the free loops they agree on. Constructing the ``LoopOp`` gives the body
+its normal form, which says what stays a subroutine and writes the rest out.
 """
 
 from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, Var, affine_form
-from emmy.compiler.ir.loop.assembly import NotSupported, Program, Splicer, UnfusableStmt, definitions
+from emmy.compiler.ir.loop.assembly import NotSupported, UnfusableStmt, definitions, joined
 from emmy.compiler.ir.loop.ir import Load, Loop, LoopOp, Write
-from emmy.compiler.ir.stmt import Call
+from emmy.compiler.ir.stmt import written_out
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +62,7 @@ def splice_loops(
     splice_edges: dict[tuple[str, str], tuple[str, str]],
     *,
     roots: tuple[tuple[str, str], ...] | None = None,
+    close: bool = True,
 ) -> LoopOp | None:
     """Splice a DAG of ``LoopOp``s into one merged kernel.
 
@@ -122,24 +89,29 @@ def splice_loops(
     if not roots:
         return None
     try:
-        # A member that is a fused kernel is read with its subroutines written out: the region's demands are shared
-        # over every member's operations, and the region gets subroutines of its own.
-        analyses = {tag: op.written_out().analyze() for tag, op in loops.items()}
-        body = Splicer(Program(analyses, splice_edges), roots=roots).compact()
-        return LoopOp(body=body)
-    except (NotSupported, ValueError) as exc:
-        # NotSupported = splicer hit an unsupported pattern (σ-solve, scope).
-        # ValueError = LoopOp construction validation rejected the emitted body.
-        # Both surface to callers as None; debug log preserves which one for
-        # future investigation without polluting normal output. A doomed
-        # statement is raised: fusion answers it with an error, the roller by declining.
+        body = joined({tag: op.body for tag, op in loops.items()}, splice_edges, roots, close=close)
+    except NotSupported as exc:
+        # The join hit an unsupported pattern (σ-solve, a store that is no subroutine): it surfaces as None, and the
+        # debug log says which. A doomed statement is raised: fusion answers it with an error, the roller by declining.
         if isinstance(exc, UnfusableStmt):
             raise
         logger.debug("splice_loops rejected pattern: %s: %s", type(exc).__name__, exc)
         return None
+    try:
+        # A kernel is formed from its body written out. A region no reader could take written out is no kernel: a
+        # chain of loops each read at several cells, which only a recurrence holds.
+        written_out(body)
+    except ValueError as doom:
+        raise UnfusableStmt(str(doom)) from doom
+    try:
+        return LoopOp(body=body)
+    except ValueError as exc:
+        # LoopOp construction validation rejected the joined body.
+        logger.debug("splice_loops rejected pattern: %s: %s", type(exc).__name__, exc)
+        return None
 
 
-def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
+def splice_graph(graph, *, close: bool = True) -> tuple[LoopOp, list[str]] | None:
     """Splice a subgraph of ``LoopOp`` nodes into one merged kernel.
 
     Each ``LoopOp`` node in ``graph`` becomes a registered loop tagged
@@ -161,7 +133,7 @@ def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
         return None
 
     loop_nodes = {n.id: n for n in graph.nodes.values() if isinstance(n.op, LoopOp)}
-    loops = {nid: node.op.written_out() for nid, node in loop_nodes.items()}
+    loops = {nid: node.op for nid, node in loop_nodes.items()}
     root_overrides: dict[str, tuple[str, str]] = {}
     collapsed: set[str] = set()
     for cluster in _output_equivalence_clusters(graph, loop_nodes):
@@ -188,7 +160,7 @@ def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
             return None
         roots.append((root_node.id, output))
     splice_edges, external_order = _edges(graph, loops)
-    merged = splice_loops(loops=loops, splice_edges=splice_edges, roots=tuple(roots))
+    merged = splice_loops(loops=loops, splice_edges=splice_edges, roots=tuple(roots), close=close)
     if merged is None:
         return None
     return merged, external_order
@@ -209,25 +181,6 @@ def _edges(graph, loops: dict[str, LoopOp]) -> tuple[dict[tuple[str, str], tuple
             elif inp not in external_order:
                 external_order.append(inp)
     return splice_edges, external_order
-
-
-def closed_over(graph, node_id: str, op: LoopOp) -> LoopOp:
-    """``op``, a loop that joins the loops of ``graph`` as ``node_id``, with each recurrence it holds closed over them:
-    a load of a buffer one of those loops stores, in a recurrence's body or its seed, becomes that loop's stored value
-    (``Program.closed``). The loops are to be one kernel, which keeps no buffer between them, and the splice reads a
-    subroutine as a value it calls, never a body it reconstructs. The loops of ``graph`` are closed already, so a
-    recurrence a stored value reads is too."""
-    op = op.written_out()
-    loops = {node.id: node.op.written_out() for node in graph.nodes.values() if isinstance(node.op, LoopOp)} | {node_id: op}
-    edges, _ = _edges(graph, loops)
-    if not any((node_id, name) in edges for target in definitions(op.body) for name in target.buffers):
-        return op
-    program = Program({tag: each.analyze() for tag, each in loops.items()}, edges)
-
-    def closed(stmt):
-        return stmt.replace(target=program.closed(node_id, stmt.target)) if isinstance(stmt, Call) else stmt
-
-    return replace(op, body=op.body.map(closed))
 
 
 def _output_equivalence_clusters(graph, loop_nodes: dict[str, object]) -> tuple[_OutputEquivalenceCluster, ...]:

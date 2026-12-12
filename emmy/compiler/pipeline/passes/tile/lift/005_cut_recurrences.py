@@ -28,8 +28,8 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.expression import Literal
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import cut_subroutines, fed, in_steps, recurrences, written_out
-from emmy.compiler.ir.stmt import Assign, Body, Call, Let, Load, Subroutine
+from emmy.compiler.ir.loop.assembly import cut_subroutines, fed, in_steps, recurrences
+from emmy.compiler.ir.stmt import Assign, Body, Call, Let, Load, Subroutine, written_out
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.tile._fromloop import NotOneSerialAxis, peeled_steps, running_sum, running_sums
 from emmy.compiler.pipeline.passes.tile._split import input_fragment

@@ -42,11 +42,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# pytest below 9.2 (verified 2026-12-02): 9.2.0 dropped the node field that pytest-xdist 3.8.0, the newest release,
-# writes a test's `xdist_group` into, so `--dist=loadgroup` routed every test alone and said nothing. The groups bound
+# pytest below 9.2 (verified 2026-12-02): 9.2.0 dropped the node field that pytest-xdist 3.8.0 writes a test's
+# `xdist_group` into, so `--dist=loadgroup` routed every test alone and said nothing. The groups bound
 # what the workers hold at once (the prior reproduction gate's pools); without them a CI runner ran out of memory.
-# `tests/test_xdist_groups.py` fails on a pair that loses the groups; lift the cap when it passes on a newer one.
-test = ["pytest<9.2", "pytest-asyncio", "pytest-xdist", "ruff"]
+# pytest-xdist below 3.9 (verified 2026-12-12): 3.9.0 loses the group with pytest 9.1 too.
+# `tests/test_xdist_groups.py` fails on a pair that loses the groups; lift the caps when it passes on a newer one.
+test = ["pytest<9.2", "pytest-asyncio", "pytest-xdist<3.9", "ruff"]
 # transformers window (verified 2026-10-15): 5.19, the version the 1Cat-vLLM v1.5.1 image ships, so a Qwen3.8-Flash-Next
 # (`qwen4_exp`, 5.16+) layer traces as it runs there. Serving images keep their own Transformers, so the GDN state wrapper
 # speaks the linear-attention cache protocol of 5.14 too. Known gap: vllm 0.23 (the `serving` extra) cannot build
@@ -67,7 +68,7 @@ eval = ["lm-eval[api]>=0.4.9"]
 visualize = ["playwright>=1.40"]
 # flash-attn requires torch at build time, install separately:
 #   pip install flash-attn --no-build-isolation
-dev = ["pytest<9.2", "pytest-asyncio", "pytest-xdist", "ruff", "matplotlib", "graphviz", "torch", "transformers>=5.19,<5.20", "diffusers>=0.39,<0.40", "cppyy==3.5.0", "safetensors", "llvmlite>=0.49,<0.50", "playwright>=1.40"]
+dev = ["pytest<9.2", "pytest-asyncio", "pytest-xdist<3.9", "ruff", "matplotlib", "graphviz", "torch", "transformers>=5.19,<5.20", "diffusers>=0.39,<0.40", "cppyy==3.5.0", "safetensors", "llvmlite>=0.49,<0.50", "playwright>=1.40"]
 
 [project.urls]
 Homepage = "https://github.com/cloudrift-ai/emmy"

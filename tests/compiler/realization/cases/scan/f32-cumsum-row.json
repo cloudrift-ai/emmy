@@ -1,10 +1,30 @@
 {"compute_cap": [12, 0],
  "programs": [
-  {"inputs":["x"],"outputs":["cumsum"],"nodes":[{"id":"x","op":"input","outputs":[["x","f32",[64,128]]]},{"id":"cumsum","op":"tensor.scan","attrs":{"axis":-1},"inputs":["x"],"outputs":[["cumsum","f32",[64,128]]]}]}
+  {"inputs":["x"],"outputs":["cumsum"],"nodes":[
+   {"id":"x","op":"input","outputs":[["x","f32",[64,128]]]},
+   {"id":"cumsum","op":"tensor.scan","attrs":{"axis":-1},"inputs":["x"],"outputs":[["cumsum","f32",[64,128]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["x"],"outputs":["cumsum"],"nodes":[{"id":"x","op":"input","outputs":[["x","f32",[64,128]]]},{"id":"cumsum","op":"loop","attrs":{"body":"for a0 in 0..64:\n    for a1 in 0..128:\n        in0 = load x[a0, a1]\n        acc0 <- add(acc0, in0) over a1\n        cumsum[a0, a1] = acc0"},"inputs":["x"],"outputs":[["cumsum","f32",[64,128]]]}]},"formed":true,"traced":0,"origins":["cumsum"]}
+  {"loop_ir":{"inputs":["x"],"outputs":["cumsum"],"nodes":[
+   {"id":"x","op":"input","outputs":[["x","f32",[64,128]]]},
+   {"id":"cumsum","op":"loop","attrs":{"body":[
+    "sub s_19a51ed8a114(p0 in 0..64) -> v0:",
+    "  let f32 v0 = 0.0",
+    "sub s_fb1092f7c982(p0 in 0..128, p1 in 0..64) -> v1 seed s_19a51ed8a114[]:",
+    "  f32 in0 = load x[p1, p0]",
+    "  v0 = recur(p0 - 1, p1)",
+    "  v1 = in0 + v0",
+    "for a0 in 0..64:",
+    "  for a1 in 0..128:",
+    "    v0 = call s_fb1092f7c982[x](a1, a0)",
+    "    cumsum[a0, a1] = v0"
+   ]},"inputs":["x"],"outputs":[["cumsum","f32",[64,128]]]}
+  ]},"formed":true,"traced":0,"origins":["cumsum"]}
  ],
  "rows": [
-  {"name":"k_cumsum_reduce","kernel":0,"pins":{"FAST_MATH":false},"knobs":{"WORK":"","REDUCE":""}}
+  {"name":"k_cumsum_reduce",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

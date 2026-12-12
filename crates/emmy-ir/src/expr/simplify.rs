@@ -680,6 +680,67 @@ impl SimplifyCtx {
         }
         out
     }
+
+    /// The ranges where the test `cond` holds, or fails: each name the test compares with a value of known range is
+    /// held to the side the test says. `None` where no value is left to a name, so the side is never reached. A
+    /// test that bounds no name (a disjunction that holds, a comparison of two expressions) leaves the ranges as
+    /// they are.
+    pub fn assuming(&self, cond: &Expression, holds: bool) -> Option<SimplifyCtx> {
+        let Some((op, [left, right])) = cond.operation() else {
+            return Some(self.clone());
+        };
+        match (op, holds) {
+            (Operation::LogicalAnd, true) | (Operation::LogicalOr, false) => {
+                self.assuming(left, holds)?.assuming(right, holds)
+            }
+            (Operation::LogicalAnd, false) | (Operation::LogicalOr, true) => Some(self.clone()),
+            _ => {
+                let mut out = self.clone();
+                // The test as `name op value`, read from either side.
+                for (side, value, mirrored) in [(left, right, false), (right, left, true)] {
+                    let (Some(name), Some(bound)) = (side.as_var(), value.range(self)) else {
+                        continue;
+                    };
+                    let Some(held) = out.ranges.get(name).copied() else {
+                        continue;
+                    };
+                    // What the name is to the value on this side of the test: `value < name` is `name > value`,
+                    // and where `name < value` fails `name >= value`.
+                    let relation = match (op, mirrored) {
+                        (Operation::Less, true) => Operation::Greater,
+                        (Operation::LessEqual, true) => Operation::GreaterEqual,
+                        (Operation::Greater, true) => Operation::Less,
+                        (Operation::GreaterEqual, true) => Operation::LessEqual,
+                        _ => op,
+                    };
+                    let relation = match (relation, holds) {
+                        (Operation::Less, false) => Operation::GreaterEqual,
+                        (Operation::LessEqual, false) => Operation::Greater,
+                        (Operation::Greater, false) => Operation::LessEqual,
+                        (Operation::GreaterEqual, false) => Operation::Less,
+                        (Operation::Equal, false) | (Operation::NotEqual, true) => continue,
+                        (Operation::NotEqual, false) => Operation::Equal,
+                        _ => relation,
+                    };
+                    let narrowed = match relation {
+                        Operation::Less => Interval::new(held.lo, held.hi.min(bound.hi - 1)),
+                        Operation::LessEqual => Interval::new(held.lo, held.hi.min(bound.hi)),
+                        Operation::Greater => Interval::new(held.lo.max(bound.lo + 1), held.hi),
+                        Operation::GreaterEqual => Interval::new(held.lo.max(bound.lo), held.hi),
+                        Operation::Equal => {
+                            Interval::new(held.lo.max(bound.lo), held.hi.min(bound.hi))
+                        }
+                        _ => continue,
+                    };
+                    if narrowed.lo > narrowed.hi {
+                        return None;
+                    }
+                    out.ranges.insert(*name, narrowed);
+                }
+                Some(out)
+            }
+        }
+    }
 }
 
 // --- the affine form ------------------------------------------------------------------------------

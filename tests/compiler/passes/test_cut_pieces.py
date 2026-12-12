@@ -18,7 +18,8 @@ from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Accum, Select, Statement, parse_body
+from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.stmt import Select, Statement, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
@@ -28,7 +29,9 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     Seam,
     cuttable_seams,
     full_projection_seams,
+    outlined,
     realize,
+    reduction,
     rootmost,
     stored_as,
 )
@@ -70,8 +73,8 @@ def _lifted(body: str, inputs: dict, outputs: dict, dtype: str = "f16", *, store
 
 
 def _is_reduction(seam: Seam) -> bool:
-    """Whether ``seam`` is a subroutine whose value is a reduction."""
-    return seam.target is not None and isinstance(seam.target.body.definitions[seam.target.result], Accum)
+    """Whether ``seam`` is a subroutine whose value is a reduction, as it is folded or as its reader rounds it."""
+    return seam.target is not None and reduction(seam.target) is not None
 
 
 def _match(graph: Graph, node: Node) -> Match:
@@ -995,13 +998,12 @@ def test_the_cut_takes_a_row_statistic_but_leaves_a_per_cell_fold() -> None:
 
 
 def _nested_norm_residual_cuts():
-    """The norm-and-residual program's inventory with two recorded decisions: its kernel cut at the matmul and at the
-    norm's factor, and the piece that stores the factor cut again at the statistic it holds. Returns the document and
-    the nested routing row."""
+    """The norm-and-residual program's inventory with two recorded decisions: its kernel cut at the matmul, and the
+    piece that reads the matmul's workspace cut again at the statistic it holds. Returns the document and the nested
+    routing row."""
     document = inventory_document(_norm_residual_graph())
     [target] = document.targets()
-    (factor,) = [seam for seam in cuttable_seams(target.op()) if not _is_reduction(seam)]
-    document, route = _routed(document, {factor.spelling: "cut", _matmul(target.op()).spelling: "cut"})
+    document, route = _routed(document, {_matmul(target.op()).spelling: "cut"})
     assert route is not None
     # The parent route alone keeps the norm statistic fused. A route on that fresh piece
     # takes its cut; unrelated pieces remain whole under the replay's ordinary decisions.
@@ -1012,6 +1014,7 @@ def _nested_norm_residual_cuts():
         for kernel in map(document.kernel, route.children)
         if any("__place_" in name for name in kernel.op().inputs)
         for seam in cuttable_seams(kernel.op())
+        if _is_reduction(seam)
     ]
     document, nested = _routed(document, {statistic.spelling: "cut"}, target=child)
     assert nested is not None
@@ -1426,3 +1429,34 @@ for m in 0..2:
     assert stored_as(root.op, (codes,))[codes][0] == "f8e4m3"
     pieces = [node.op.loop.body for node in realize(root, (codes,)).nodes.values() if isinstance(node.op, TileOp)]
     assert sorted("from_f8e4m3" in str(body) for body in pieces) == [False, True]
+
+
+def test_a_recurrence_whose_step_reads_decoded_codes_keeps_its_seed() -> None:
+    """The codes a kernel quantized are a seam inside a recurrence's step too. Reading the step through the codes
+    gives the recurrence another step and the seed it had: a recurrence without one is no subroutine."""
+    _, root = _lifted(
+        """
+sub zero(p0 in 0..4) -> v0:
+  let f16 v0 = 0.0
+sub state(p0 in 0..3, p1 in 0..4) -> v3 seed zero[]:
+  for k in 0..8:
+    xv = load x[p0, k]
+    squared = multiply(xv, xv)
+    f8e4m3 codes = to_f8e4m3(squared)
+    f16 decoded = from_f8e4m3(codes)
+    wv = load w[k, p1]
+    p = multiply(decoded, wv)
+    acc <- add(acc, p) over k
+  v1 = recur(p0 - 1, p1)
+  f16 v3 = acc + v1
+for a0 in 0..3:
+  for a1 in 0..4:
+    v0 = call state[x, w](a0, a1)
+    out[a0, a1] = v0
+""",
+        {"x": (3, 8), "w": (8, 4)},
+        {"out": (3, 4)},
+    )
+    (codes,) = [seam for seam in cuttable_seams(root.op) if not _is_reduction(seam)]
+    assert stored_as(root.op, (codes,))[codes][0] == "f8e4m3"
+    assert len([target for target in definitions(outlined(root.op)) if target.seed is not None]) == 1

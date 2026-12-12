@@ -31,11 +31,14 @@ _POST_DECOMPOSITION_ROOTS = (
 )
 
 
-# The entry points (the normal form, its optimizing half, and the expansion of calls) and the steps a pass may run on
-# its own.
+# The entry points (the normal form, its optimizing half, the expansion of calls and its inverse, the making of a
+# value a subroutine and the layer under it) and the steps a pass may run on its own.
 _STEPS = (
     "normalize_body",
     "expand_calls",
+    "outline_value",
+    "value_subroutine",
+    "written_out",
     "optimize_body",
     "one_operation_per_definition",
     "normalize_lambda_body",
@@ -401,14 +404,15 @@ _IDENTITY_HOME = "emmy/compiler/ir/base.py"
 #: The identity interface methods and the modules allowed to define/override each. ``Op`` (the
 #: home) declares ONE public function — ``identity_key`` (``CudaOp`` overrides it whole with its
 #: rendered-source digest); ``_body_identity`` is the ONE extension point (``BodyOp`` answers
-#: with its stored body, ``TileOp`` with its derived ``loop_body``), and ``hint_extent`` is the
+#: with its stored body, ``LoopOp`` with its body written out, ``TileOp`` with its derived ``loop_body``), and
+#: ``hint_extent`` is the
 #: ``Axis`` property the scheduler sizes against. ``deploy_identity`` / ``cache_key`` /
 #: ``pool_key`` are retired lattice points, spelled at call sites via ``identity_key`` flags (or
 #: minted at the scheduler's one site) — a method of any of those names reappearing anywhere is a
 #: second spelling.
 _IDENTITY_DEFINERS = {
     "identity_key": {_IDENTITY_HOME, "emmy/compiler/ir/cuda/ir.py"},
-    "body_identity": {_IDENTITY_HOME, "emmy/compiler/ir/body_op.py", "emmy/compiler/ir/tile/ir.py"},
+    "body_identity": {_IDENTITY_HOME, "emmy/compiler/ir/body_op.py", "emmy/compiler/ir/loop/ir.py", "emmy/compiler/ir/tile/ir.py"},
     "io_fingerprint": {_IDENTITY_HOME},
     "deploy_identity": set(),
     "cache_key": set(),

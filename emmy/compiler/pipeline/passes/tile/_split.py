@@ -47,13 +47,12 @@ from emmy.compiler.ir.address import clamp_to, gmem_axis_step
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Literal, Var, apply
-from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Reduce, Work
 from emmy.compiler.ir.schedule.catalog import splitk_moves
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Write
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Write, written_out
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.ir.tile.ops import Sched, head, projection_regions, projection_root, projection_tail
 from emmy.compiler.ir.tile.split import merged, split_axis
@@ -717,7 +716,7 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
         direct = _step_maps(once, state, view.mixed, column, stored)
         if direct is not None:
             # Normalization folds a product with zero, so an offset that is nothing stores a literal zero.
-            formed = tuple(LoopOp(body=Body((*before, *_nest(direct[1], (part,)), *after))).body.iter())
+            formed = tuple(written_out(Body((*before, *_nest(direct[1], (part,)), *after))).iter())
             zeros = {stmt.name for stmt in formed if isinstance(stmt, Let) and stmt.value == Literal(0.0, "float")}
             linear = all(stmt.value in zeros for stmt in formed if isinstance(stmt, Write))
         if linear:

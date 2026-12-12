@@ -494,9 +494,11 @@ def walk_placement(
     fork's positive is the arm the golden recorded on that kernel (``decisions``: a kernel's exact identity to the kernel-set arm
     recorded on it; unsplit and folded where none is). An arm carving a kernel the golden cut on the way to its
     set is positive too: that kernel's own fork carries the walk on. The walk takes the first positive at every
-    fork, so its forks are the dataset's groups; a placement ``prior`` records at each of them the arm it ranks
-    first, which a deploy would take there. ``own`` keeps only the forks of the pool's own kernel and the placement
-    forks of the kernels its cut leaves to cut further, which is all a reproduction verdict reads."""
+    fork, or the seam the golden cut that kernel at where that one is positive (a seam of a piece is offered at the
+    kernel it was carved from too), so its forks are the dataset's groups; a placement ``prior`` records at each of
+    them the arm it ranks first, which a deploy would take there. ``own`` keeps only the forks of the pool's own
+    kernel and the placement forks of the kernels its cut leaves to cut further, which is all a reproduction verdict
+    reads."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline.fork import leaf_knobs  # noqa: PLC0415
     from emmy.compiler.pipeline.knob import family_of  # noqa: PLC0415
@@ -552,6 +554,12 @@ def walk_placement(
             for leaf, row in zip(leaves, rows, strict=True)
         ]
         followed = positives[0]
+        if tier == "place" and len(positives) > 1:
+            # A seam is named by its content, so the seam a piece of this kernel was cut at is offered here too, and
+            # cutting it first leaves other kernels than the golden's. Where the golden cut this kernel at one of the
+            # positive seams, the walk follows that one.
+            arm = spelled_arm(leaves, decisions.get(identity, {}))
+            followed = next((i for i in positives if arm is not None and leaves[i] is arm[0]), followed)
         pick = followed if prior is None else min(range(len(leaves)), key=prior.mean_scores_features(feats).__getitem__)
         forks.append(PlacementFork(tier, ShapeKey.from_s_features(features.stamps(root)).is_dyn, feats, labels, positives, pick))
         if tier == "place" and carved[followed] is not None:

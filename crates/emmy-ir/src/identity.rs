@@ -10,7 +10,7 @@ use crate::expr::{ExprClass, Expression};
 use crate::field::SubroutineRef;
 use crate::memo::{BODY_MEMO_WEIGHT, Memo};
 use crate::normalize::canonical::affine_terms;
-use crate::normalize::normalize_body;
+use crate::normalize::operations;
 use crate::numbering::{Chains, digest, digest_apart, hex};
 use crate::statement::{Accum, Assign, Call, Statement};
 use crate::{Name, Result};
@@ -137,9 +137,9 @@ pub fn canonicalize_identity(
     cluster: bool,
     colors: Option<&HashMap<Name, String>>,
 ) -> Result<Identity> {
-    let mut stmts = normalize_body(body)?;
+    let mut stmts = operations(body)?;
     if cluster {
-        stmts = normalize_body(&canonicalize_op_clusters(&stmts))?;
+        stmts = operations(&canonicalize_op_clusters(&stmts))?;
     }
     let colors_key = colors.map(|c| {
         let mut sorted: Vec<(Name, String)> = c.iter().map(|(k, v)| (*k, v.clone())).collect();
@@ -177,7 +177,7 @@ pub fn apart_identities() -> &'static Memo<MemoKey, String> {
 /// kernel's identity: nothing is keyed by it and nothing stores it.
 pub fn identity_apart(body: &Body) -> Result<String> {
     let memo = apart_identities();
-    let stmts = normalize_body(body)?;
+    let stmts = operations(body)?;
     memo.get_or_try_insert(&MemoKey(stmts.clone()), || {
         Ok(hex(digest_apart(&stmts, None, Chains::Flat).0))
     })
@@ -188,6 +188,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
 
     fn identity_key(given: &Body, cluster: bool) -> String {
@@ -681,7 +682,8 @@ mod tests {
           {dtype}w = load W[element]
           total = call row[X](element)
           y = w * total
-          O[element] = y
+          z = y + total
+          O[element] = z
                 "
             )
         };

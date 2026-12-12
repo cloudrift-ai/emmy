@@ -175,8 +175,9 @@ class Op(Wire):
         commutative-arg order normalized away; the default ``structural=True`` also collapses
         compute-unit op clusters — the schedule-equivalent reading; ``typed`` colors each buffer
         with its :func:`buffer_types` entry), or ``None`` for an op kind that carries no Loop-IR
-        body. The ONE identity override point: ``BodyOp`` answers with its stored body, ``TileOp``
-        with the schedule-free :attr:`TileOp.loop_body` it derives from its term. The untyped
+        body. The ONE identity override point: ``BodyOp`` answers with its stored body, ``LoopOp``
+        with that body written out, ``TileOp`` with the schedule-free :attr:`TileOp.loop_body` it
+        derives from its term. The untyped
         flavors are cached on the body, the typed ones here; both are immutable. Private —
         consumers go through :meth:`identity_key` (the bare lattice point digests this) and
         :meth:`canonical_buffers`."""

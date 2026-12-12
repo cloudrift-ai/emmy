@@ -19,9 +19,9 @@ from emmy.compiler.context import Context
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions, in_steps, stored_in_place, written_out
+from emmy.compiler.ir.loop.assembly import definitions, in_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Call, Loop, parse_body
+from emmy.compiler.ir.stmt import Call, Loop, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
@@ -295,8 +295,9 @@ def test_a_kernel_reads_the_state_of_a_recurrence_it_does_not_run_step_by_step()
     Every call of it is then a read of that state, the one at the step's own coordinates too: a call that ran the
     step where it stands would store the state a second time, from a nest that reads what later nests store."""
     body = parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(a0, a4, a3)"))
-    stored, _ = stored_in_place(body)
-    assert [write.output for write in stored.writes].count("state") == 1
+    stored, seeds = stored_in_place(body)
+    (state,) = seeds  # the state is named as its recurrence, which is named by its content
+    assert [write.output for write in stored.writes].count(state) == 1
 
     rng = np.random.default_rng(0)
     k, q = rng.random((3, 4, 4), dtype=np.float32), rng.random((3, 4, 4), dtype=np.float32)

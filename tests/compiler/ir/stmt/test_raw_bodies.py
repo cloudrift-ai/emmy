@@ -7,7 +7,7 @@ body is final, and the stored kernel keeps its identity.
 
 import pytest
 
-from emmy.compiler.ir.stmt import normalize_body, parse_body
+from emmy.compiler.ir.stmt import normalize_body, parse_body, written_out
 from tests.compiler.realization import helpers
 
 #: Cases across the families whose raw bodies the rules run over; each lowers in well under a second.
@@ -35,6 +35,7 @@ def test_the_raw_bodies_of_a_lowering_normalize_to_their_stored_kernel(case_path
     for body in normal:
         # Computed afresh from the text: a body already in normal form answers ``normalize_body`` from its mark.
         assert normalize_body(parse_body(str(body))) == body, "the normal form is final"
-    identities = {body.identity(structural=False).key for body in normal}
+    # A kernel's identity is of its body written out: what stays a subroutine in the normal form says nothing of it.
+    identities = {written_out(body).identity(structural=False).key for body in normal}
     stored = case.target.op().identity_key(structural=False)
     assert stored in identities, "the stored kernel is what one raw body normalizes to"

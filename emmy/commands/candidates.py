@@ -4,7 +4,8 @@ best known one, for each group a hardware golden holds (``search/candidates``).
 ``build`` fills each hardware golden's candidate file from the measurements a DB instance holds on the same card —
 the tune DB of the machine the tunes ran on — keeping the rows the file already holds, and says which groups are still
 under their target: what a tune on the card must fill, as JSON with ``--json``. With no ``--db`` it adds nothing: the
-file takes its golden's tables again, which is what follows a change to the golden.
+file takes its golden's tables again, which is what follows a change to the golden. Where a restamp made two kernels
+one, their group keeps the most one holds and no schedule the golden's rows of either spell.
 ``check``, ``restamp`` and ``realize`` are ``emmy golden``'s, over the candidate files: a candidate file is in the
 golden file format and carries its golden's programs, so it is checked against a fresh lowering, restamped onto it and
 pruned of the rows the compiler no longer realizes exactly as a golden is. All four are GPU-free.

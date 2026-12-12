@@ -8,6 +8,9 @@ is that value), and a seam's type is read off the seam.
 
 A load fusion turns into a call names no storage, and needs no type. A load that says another type than its
 buffer's is an error: the two are one fact, and the kernel's body is where it is read.
+
+The loops of a region are typed where the region is joined (``_region.build_merged_region``), so a merged kernel is
+formed once, from loads that say their types. This rule types the loops no region took.
 """
 
 from __future__ import annotations
@@ -15,37 +18,11 @@ from __future__ import annotations
 from dataclasses import replace
 
 from emmy.compiler.graph import Node
-from emmy.compiler.ir.loop import Load, LoopOp
-from emmy.compiler.ir.stmt import Body, Call, Statement, Subroutine
+from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
+from emmy.compiler.pipeline.passes.loop.fusion._region import typed
 
 PATTERN = [Pattern("root", LoopOp)]
-
-
-def typed(body: Body, types: dict, done: dict[Subroutine, Subroutine] | None = None) -> Body:
-    """``body`` with each load of a buffer of ``types`` that says no type saying that one, at any depth and in every
-    subroutine it calls."""
-    done = {} if done is None else done
-
-    def over(target: Subroutine) -> Subroutine:
-        if target not in done:
-            inner = typed(target.body, types, done)
-            seed = None if target.seed is None else over(target.seed)
-            same = inner == target.body and seed is target.seed
-            done[target] = target if same else Subroutine(target.name, target.axes, inner, target.result, seed)
-        return done[target]
-
-    def visit(stmt: Statement) -> Statement:
-        if isinstance(stmt, Load) and stmt.input in types:
-            if stmt.dtype not in (None, types[stmt.input]):
-                raise ValueError(f"the load of {stmt.input!r} says {stmt.dtype}, and its buffer is {types[stmt.input]}")
-            return stmt if stmt.dtype is not None else stmt.replace(dtype=types[stmt.input])
-        if isinstance(stmt, Call):
-            target = over(stmt.target)
-            return stmt if target is stmt.target else Call(stmt.name, target, stmt.args)
-        return stmt
-
-    return body.map(visit)
 
 
 def rewrite(match: Match, root: Node) -> LoopOp:

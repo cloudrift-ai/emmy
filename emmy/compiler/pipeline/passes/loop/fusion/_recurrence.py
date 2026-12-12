@@ -40,8 +40,8 @@ from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp, UnfusableStmt
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
-from emmy.compiler.ir.loop.assembly import NotSupported, Program, definitions, recurrence, seed_buffers, written_out
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Call, Let, Load, Loop, Recur, Statement, Subroutine, Write, prove_steps
+from emmy.compiler.ir.loop.assembly import NotSupported, Program, definitions, recurrence, seed_buffers
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Call, Let, Load, Loop, Recur, Statement, Subroutine, Write, prove_steps, written_out
 from emmy.compiler.pipeline import Match, RuleSkipped
 from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, carries_state, live_outputs_of
 
@@ -226,7 +226,7 @@ def _spliced(graph: Graph, region: set[str], state: str, stored: str) -> tuple[B
     constants = list(dict.fromkeys(constants))
     names = {state: _STATE, **{name: f"{_STEP}{index}" for index, name in enumerate(live)}}
     names.update((name, f"{_CONST}{index}") for index, (name, _) in enumerate(constants))
-    return LoopOp(body=body.rename_buffers(names)).body, live, tuple(constants)
+    return written_out(body.rename_buffers(names)), live, tuple(constants)
 
 
 def prove(*programs: Body):
@@ -301,7 +301,7 @@ def _closed(body: Body, walk: Axis) -> Body:
     stored = {write.output: write for write, _ in analysis.writes if write.output in seeds}
     if not stored:
         return body
-    program = Program({"root": analysis}, {})
+    program = Program({"root": analysis})
     outlined = {name: program.subroutine("root", write.values[0]) for name, write in stored.items()}
     if any(_STATE in value.buffers for value in outlined.values()):
         raise RuleSkipped("a recurrence the step holds starts from the state")

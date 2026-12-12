@@ -173,6 +173,32 @@ def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
     assert [row.knobs for row in fresh.rows] == [row.knobs for row in rows]
 
 
+def test_restamp_stores_a_kernel_no_program_reaches_as_it_reads() -> None:
+    """A kernel recorded with no program has no fresh lowering to take a body from. A restamp of the file stores it
+    as a loop op reads it: a body an older compiler wrote (here the kernel written out, with none of the subroutines
+    its normal form keeps) is the same kernel, so it keeps its rows, and the file holds the normal form."""
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.ir.stmt import written_out
+    from emmy.compiler.wire import wire_class
+
+    def bodies(kernel) -> list:
+        return [LoopOp.from_wire(node["attrs"], "loop").body for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
+
+    document = GoldenFile.load(Path(__file__).resolve().parents[2] / "realization/cases/fused/norm-linear-f16-scalar-reduce.json")
+    (kernel,) = document.kernels
+    (body,) = bodies(kernel)
+    assert written_out(body) != body  # its normal form keeps a subroutine
+    nodes = [
+        {**node, "attrs": {**node["attrs"], "body": written_out(body).to_wire()}} if wire_class(node["op"]) is LoopOp else node
+        for node in kernel.loop_ir["nodes"]
+    ]
+    alone = replace(kernel, traced=None, loop_ir={**kernel.loop_ir, "nodes": nodes})
+    fresh, report = restamp(replace(document, programs=[], kernels=[alone]))
+    assert report.rewritten == [kernel.name] and not report.rekeyed and not report.demoted
+    assert bodies(fresh.kernels[0]) == [body] and fresh.rows == document.rows
+    assert not restamp(fresh)[1].changed
+
+
 def test_restamp_keeps_of_one_keys_rows_the_one_an_import_keeps() -> None:
     """Rows on one measurement key — kernel, regime, sizes, schedule — are measurements of one kernel, whether or not
     the restamp spelled them anew: the measured row written last stands, as a DB import leaves it, a proposal never

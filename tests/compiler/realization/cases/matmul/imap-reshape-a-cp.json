@@ -8,19 +8,19 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["w","x"],"outputs":["o"],"nodes":[
+  {"loop_ir":{"inputs":["x","w"],"outputs":["o"],"nodes":[
    {"id":"w","op":"input","outputs":[["w","f16",[128,64]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[128,256]]]},
    {"id":"o","op":"loop","attrs":{"body":[
     "for a0 in 0..256:",
-    "    for a1 in 0..64:",
-    "        for a2 in 0..128:",
-    "            in0 = load x[a0 / 2, a0 % 2 * 128 + a2]",
-    "            in1 = load w[a2, a1]",
-    "            f32 v0 = multiply(in0, in1)",
-    "            acc0 <- add(acc0, v0) over a2",
-    "        o[a0, a1] = acc0"
-   ]},"inputs":["w","x"],"outputs":[["o","f16",[256,64]]]}
+    "  for a1 in 0..64:",
+    "    for a2 in 0..128:",
+    "      f16 in0 = load x[a0 / 2, 128 * (a0 % 2) + a2]",
+    "      f16 in1 = load w[a2, a1]",
+    "      f32 v0 = in0 * in1",
+    "      acc0 <- add(acc0, v0) over a2",
+    "    o[a0, a1] = acc0"
+   ]},"inputs":["x","w"],"outputs":[["o","f16",[256,64]]]}
   ]},"formed":true,"traced":0,"origins":["o","xr"]}
  ],
  "rows": [

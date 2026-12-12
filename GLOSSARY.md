@@ -84,12 +84,13 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   loader stores (`<w>`, folded) or from the checkpoint's own layout with its reads reversed (`<w>__source`, source).
 - **Multi-output node (MIMO)** — One graph node or kernel that writes several output buffers. Independent terminal
   branches may fuse into one MIMO kernel while retaining one output port per observable value.
-- **Seam** — A place a kernel can be cut. A Loop kernel keeps the subroutines fusion built, a reduction each; the cut
-  reads it with them written out and computes from that the body with each seam a call of a subroutine. A subroutine is
-  one: a reduction, a value read at more coordinates than it is computed over, or a value the kernel both stores and
-  reads. A piece stores its value in a workspace that every call then loads. It is spelled by the subroutine's content,
-  `PLACE@s_<12 hex>`, so a key does not move when the rest of the kernel changes. An output region is the other kind
-  (see Output-owning cut).
+- **Seam** — A place a kernel can be cut: a subroutine of the kernel, or a reduction it folds. A Loop kernel keeps a
+  subroutine where a value is repeated work (a recurrence, a value read more than once, a value a loop repeats and
+  placement cannot move out). A reduction the kernel reads once is the boundary between two kernels, and the cut makes
+  it a subroutine where it reads the kernel, with its rounding where a rounding is all that reads it. The seams are
+  read off the kernel's one form, with no search. A piece stores the subroutine's value in a workspace that every call
+  then loads. A seam is spelled by the subroutine's content, `PLACE@s_<12 hex>`, so a key does not move when the rest
+  of the kernel changes. An output region is the other kind (see Output-owning cut).
 - **Output-owning cut** — A placement cut whose piece writes some of the kernel's OWN output buffers rather than a
   workspace: the cut of an output region, spelled `PLACE@store.<n>`. Outputs whose stores share a statement or a
   pointwise value are one region. Offered including when the pieces use the same grid.
@@ -119,9 +120,12 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   backend turns a lower-level representation into executable code for a target such as CUDA.
 - **Pass** — One ordered compiler phase. A pass searches for known patterns and rewrites them into a form suitable
   for the next phase.
-- **Body normalization** — The canonical form every Loop IR body takes at construction and inside every identity
-  digest, so two spellings of one program key the same. It answers to no knob, pin or evidence; a transform that
-  something decides is a pass, not a normalization step.
+- **Body normalization** — The canonical form every Loop IR body takes at construction. Its first layer is the
+  **kernel written out**: every subroutine call but a recurrence's expanded, then the normal form of the operations,
+  so two spellings of one program are one body. A reader that needs every operation takes that layer. Its second is
+  the rule for what is a subroutine, read off the written-out kernel: only a value that is repeated work. So one
+  kernel has one form. Normalization answers to no knob, pin or evidence; a transform that something decides is a
+  pass, not a normalization step.
 - **Body optimization** — The steps of body normalization that remove work: the exact simplifications, every value
   computed once at the shallowest scope that holds its operands, unread values dropped. A Kernel IR body takes these
   alone at construction (`optimize_body`) and keeps the loops, the order and the names its passes wrote, since no

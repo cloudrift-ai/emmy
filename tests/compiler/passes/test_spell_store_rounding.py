@@ -202,9 +202,11 @@ def test_public_copy_of_private_reduction_keeps_its_rounding_through_placement()
         placed = Pipeline.build(TILE_PASSES).run(graph, ctx=Context.from_target((7, 0)))
     tiles = [node.op for node in placed.nodes.values() if isinstance(node.op, TileOp)]
     consumer = next(tile for tile in tiles if "out" in tile.outputs)
+    [producer] = [tile for tile in tiles if tile is not consumer]
     copies = [stmt.dtype for stmt in Body(consumer.op.lower()).iter() if _is_copy(stmt)]
-    assert len(tiles) == 2
-    assert copies == [F16]
+    # The rounding is part of the reduction's value: the piece stores it rounded, and its reader converts nothing.
+    assert [tensor.dtype for tensor in producer.outputs.values()] == [F16]
+    assert copies == []
 
 
 def test_public_computation_from_private_reduction_stays_full_width() -> None:

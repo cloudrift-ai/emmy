@@ -794,10 +794,12 @@ for s in 0..5:
 
     fn normal(given: &str) -> String {
         let normal = crate::normalize::normalize_body(&body(given)).unwrap();
-        assert_eq!(
-            crate::normalize::normalize_uncached(&normal).unwrap(),
-            normal,
-            "the normal form is final"
+        let again = crate::normalize::normalize_uncached(&normal).unwrap();
+        assert!(
+            again == normal,
+            "the normal form is final:\n{}\nagain:\n{}",
+            text(&normal),
+            text(&again)
         );
         text(&normal)
     }
@@ -854,10 +856,12 @@ for s in 0..5:
                 .iter()
                 .map(|n| format!("\n    other{n}[c, i] = p{n}"))
                 .collect();
-            normal(
-                &chunks(["exp"; 4], ["q"; 4])
-                    .replace("    out[c, i] = v", &format!("    out[c, i] = v{stores}")),
-            )
+            // Read written out: the exponent is read at four cells, and the normal form keeps it as one subroutine.
+            let given = chunks(["exp"; 4], ["q"; 4])
+                .replace("    out[c, i] = v", &format!("    out[c, i] = v{stores}"));
+            normal(&given);
+            let formed = crate::normalize::normalize_body(&body(&given)).unwrap();
+            text(&crate::normalize::written_out(&formed).unwrap())
         };
         let kept = stored(&[0, 1, 2]);
         assert_eq!(kept.matches(" when ").count(), 4, "{kept}");
@@ -925,7 +929,11 @@ for s in 0..5:
         let seen = normal(&chunks("", &sums("  ")));
         assert!(!seen.contains("select"), "{seen}");
         assert_eq!(seen.matches(" <- add(").count(), 1, "{seen}");
-        assert!(seen.contains("load k[8 * (a0 / 8) + a1]"), "{seen}");
+        // The one sum is read at the quotient of the joined coordinate, which every chunk's rows share: it is
+        // repeated work, a subroutine over the four chunks.
+        assert!(seen.contains("(p0 in 0..4) -> acc0:"), "{seen}");
+        assert!(seen.contains("load k[8 * p0 + a1]"), "{seen}");
+        assert!(seen.contains("](a0 / 8)"), "{seen}");
         assert_eq!(normal(&chunks(&sums(""), "")), seen);
     }
 

@@ -19,17 +19,31 @@ use crate::statement::*;
 /// temps and one tree are one body up to the single-reader guard — a value two statements read stays a definition,
 /// whatever its readers are.
 pub fn one_operation_per_definition(body: &Body, exposed: &HashSet<Name>) -> Body {
+    definitions(body, exposed, false)
+}
+
+/// [`one_operation_per_definition`] of a Loop IR body, where a sum is one region wherever its terms stand: an affine
+/// definition joins its one reader in a scope under its own too. Which scope holds a term follows from the loops
+/// around the value, so the same sum under other loops would be spelled as another value, and what is a subroutine
+/// is read off the values as they are spelled. A kernel's scopes are its schedule: a sum its passes wrote in an outer
+/// scope stays there.
+pub(crate) fn one_region_per_sum(body: &Body) -> Body {
+    definitions(body, &HashSet::new(), true)
+}
+
+fn definitions(body: &Body, exposed: &HashSet<Name>, across: bool) -> Body {
     let mut taken: HashSet<Name> = body.ssa_uses().clone();
     body.walk(&mut |here| taken.extend(here.stmt().defines()));
     let split = scope(body, &mut taken);
     let counts = read_counts(&split, exposed);
-    merge_affine(&split, &counts)
+    merge_affine(&split, &counts, across)
 }
 
-/// Every affine definition read exactly once, by an expression of a later `Assign` of the same scope at a place every
-/// node above which is affine, joined into that reader's region; nothing between the two may redefine a name the
-/// definition reads (a read of an accumulator between two updates observes the first).
-fn merge_affine(body: &Body, counts: &HashMap<Name, usize>) -> Body {
+/// Every affine definition read exactly once, by an expression of a later `Assign` at a place every node above which
+/// is affine, joined into that reader's region. The reader stands in the definition's scope, or with `across` in a
+/// scope under it. Nothing from the definition to the end of the statement that holds the reader may redefine a name
+/// the definition reads (a read of an accumulator between two updates observes the first).
+fn merge_affine(body: &Body, counts: &HashMap<Name, usize>, across: bool) -> Body {
     let mut stmts: Vec<Arc<Statement>> = body
         .stmts()
         .iter()
@@ -42,7 +56,7 @@ fn merge_affine(body: &Body, counts: &HashMap<Name, usize>) -> Body {
                     stmt,
                     nested
                         .iter()
-                        .map(|child| merge_affine(child, counts))
+                        .map(|child| merge_affine(child, counts, across))
                         .collect(),
                 )
             }
@@ -61,32 +75,57 @@ fn merge_affine(body: &Body, counts: &HashMap<Name, usize>) -> Body {
             .iter()
             .enumerate()
             .skip(index + 1)
-            .find(|(_, stmt)| stmt.expressions().iter().any(|e| e.reads(definition.name)));
+            .find_map(|(at, stmt)| Some((at, reader_of(stmt, definition.name, across)?)));
         let Some((at, reader)) = reader.filter(|_| joins) else {
             index += 1;
             continue;
         };
-        let Statement::Assign(target) = &**reader else {
+        let Statement::Assign(target) = &*reader else {
             index += 1;
             continue;
         };
-        let redefined = stmts[index + 1..at].iter().any(|stmt| {
-            stmt.defines()
-                .iter()
-                .any(|name| definition.value.reads(*name))
-        });
+        let mut between = Vec::new();
+        for stmt in &stmts[index + 1..=at] {
+            defined(stmt, &mut between);
+        }
+        let redefined = between.iter().any(|name| definition.value.reads(*name));
         if redefined || !affine_path(&target.value, definition.name) {
             index += 1;
             continue;
         }
         let joined = Statement::substitute(
-            reader,
+            &stmts[at],
             &HashMap::from([(definition.name, definition.value.clone())]),
         );
         stmts[at] = joined;
         stmts.remove(index);
     }
     body.rebuilt(stmts)
+}
+
+/// The statement an expression of whose reads `name`: `stmt`, or with `under` the first one under it.
+fn reader_of(stmt: &Arc<Statement>, name: Name, under: bool) -> Option<Arc<Statement>> {
+    if stmt.expressions().iter().any(|e| e.reads(name)) {
+        return Some(stmt.clone());
+    }
+    if !under {
+        return None;
+    }
+    stmt.nested().iter().find_map(|body| {
+        body.stmts()
+            .iter()
+            .find_map(|inner| reader_of(inner, name, under))
+    })
+}
+
+/// Every name `stmt` defines, the statements under it included.
+fn defined(stmt: &Statement, out: &mut Vec<Name>) {
+    out.extend(stmt.defines());
+    for body in stmt.nested() {
+        for inner in body.stmts() {
+            defined(inner, out);
+        }
+    }
 }
 
 /// Whether every node of `value` above an occurrence of `name` is an affine node, the root included: the occurrence
@@ -234,6 +273,32 @@ mod tests {
         );
     }
 
+    /// A sum written in two scopes is the sum written in one: a Loop IR sum is one region wherever its terms stand.
+    /// A kernel's scopes are its schedule, and its sum stays where it was written.
+    #[test]
+    fn a_sum_written_in_two_scopes_is_one_region() {
+        let apart = "for i in 0..8:
+  a = load A[i]
+  b = load B[i]
+  t = a + b
+  for j in 0..4:
+    c = load C[i, j]
+    s = t + c
+    O[i, j] = s";
+        let whole = "for i in 0..8:
+  a = load A[i]
+  b = load B[i]
+  for j in 0..4:
+    c = load C[i, j]
+    s = a + b + c
+    O[i, j] = s";
+        let normal = text(&normalize_body(&body(apart)).unwrap());
+        assert_eq!(normal, text(&normalize_body(&body(whole)).unwrap()));
+        assert!(normal.contains("    v0 = in0 + in1 + in2\n"), "{normal}");
+        let kernel = text(&crate::normalize::optimize_body(&body(apart)).unwrap());
+        assert!(kernel.contains("  t = a + b\n"), "{kernel}");
+    }
+
     /// An accumulation sums a name; what it sums is defined ahead of it, one operation at a time.
     #[test]
     fn an_accumulation_sums_one_operation() {
@@ -335,7 +400,7 @@ mod tests {
         let loads =
             "for i in 0..8:\n  x = load X[i]\n  s = load S[i]\n  y = load Y[i]\n  z = load Z[i]\n";
         let shared = text(
-            &normalize_body(&body(&format!(
+            &crate::normalize::written_out(&body(&format!(
                 "{loads}  t = add(x, s)\n  u = add(t, y)\n  v = subtract(t, z)\n  O[i] = u\n  P[i] = v"
             )))
             .unwrap(),

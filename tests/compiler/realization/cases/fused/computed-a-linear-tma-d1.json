@@ -15,15 +15,17 @@
    {"id":"linear_wt","op":"input","outputs":[["linear_wt","f16",[256,96]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[16,256]]]},
    {"id":"linear","op":"loop","attrs":{"body":[
-    "let f16 v0 = 1.0",
+    "sub s_e386ad7e5f67(p0 in 0..16, p1 in 0..256) -> v1:",
+    "  let f16 v0 = 1.0",
+    "  f16 in0 = load x[p0, p1]",
+    "  v1 = in0 + v0",
     "for a0 in 0..16:",
     "  for a1 in 0..96:",
     "    for a2 in 0..256:",
+    "      v0 = call s_e386ad7e5f67[x](a0, a2)",
     "      f16 in0 = load linear_wt[a2, a1]",
-    "      f16 in1 = load x[a0, a2]",
-    "      v1 = in1 + v0",
-    "      f32 v2 = in0 * v1",
-    "      acc0 <- add(acc0, v2) over a2",
+    "      f32 v1 = in0 * v0",
+    "      acc0 <- add(acc0, v1) over a2",
     "    linear[a0, a1] = acc0"
    ]},"inputs":["x","linear_wt"],"outputs":[["linear","f16",[16,96]]]}
   ]},"formed":true,"traced":0,"origins":["add","add_c1_bc","linear"]}

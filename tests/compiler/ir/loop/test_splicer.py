@@ -1008,12 +1008,12 @@ def test_shallow_affine_recurrence_still_fuses():
     assert _count_type(merged, Write) == 1  # one root — every stage inlined
 
 
-def test_deep_affine_recurrence_raises_past_the_binding_ratio():
-    """Depth 16 → 32768 bindings per stage-0 stmt: constructing the merge is hopeless, so the
-    splicer raises at the construction bound instead of multiplying bindings without end. Fusion
-    never catches it — a chain that multiplies is the roller's to roll — so the doom names the loop."""
+def test_deep_affine_recurrence_raises_past_the_written_out_bound():
+    """Depth 16 is 32768 copies of the first stage written out: forming the kernel is hopeless, so the join raises at
+    the bound instead of multiplying statements without end. Fusion never catches it — a chain that multiplies is the
+    roller's to roll — so the doom names a loop."""
     loops, edges, roots = _affine_recurrence_chain(16)
-    with pytest.raises(UnfusableStmt, match="bindings per source statement"):
+    with pytest.raises(UnfusableStmt, match="a recurrence the roll did not find"):
         splice_loops(loops=loops, splice_edges=edges, roots=roots)
 
 

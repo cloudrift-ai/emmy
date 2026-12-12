@@ -39,11 +39,11 @@ from dataclasses import dataclass, fields, replace
 from frozendict import frozendict
 
 from emmy.compiler.ir.axis import Axis
+from emmy.compiler.ir.base import buffer_types
 from emmy.compiler.ir.body_op import BodyOp
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope  # noqa: F401 — public Loop IR aliases
-from emmy.compiler.ir.loop.assembly import written_out as _written_out
 from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  # noqa: F401 — public Loop IR aliases
     Accum,
     Assign,
@@ -60,6 +60,7 @@ from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  #
     Write,
     normalize_body,
     pretty_body,
+    written_out,
 )
 
 # Body Stmts (Statement, Load, Assign, Accum, Write, Select, SelectBranch,
@@ -94,16 +95,19 @@ class LoopOp(BodyOp):
 
     @staticmethod
     def _formed(body: Body) -> Body:
-        """The normal form of the body as it was built, its subroutines kept: a reader that needs every operation
-        reads the kernel with them written out (``written_out``)."""
+        """The normal form: a subroutine kept only where it names repeated work. A reader that needs every
+        operation reads the kernel written out (``written_out``)."""
         return normalize_body(body)
 
-    def written_out(self) -> LoopOp:
-        """This kernel with every subroutine but a recurrence computed where it is read (``assembly.written_out``):
-        the kernel a reader that needs its every operation takes. The lift forms its folds from it, a splice takes
-        a member so and shares across the region again, and the reference runs it."""
-        body = _written_out(self.body)
-        return self if body is self.body else replace(self, body=body)
+    def written_out(self) -> WrittenOut:
+        """This kernel as a reader that needs its every operation takes it (:class:`WrittenOut`)."""
+        return WrittenOut(**{f.name: getattr(self, f.name) for f in fields(self)})
+
+    def _body_identity(self, *, structural: bool = True, typed: bool = False):
+        """Override :meth:`Op._body_identity`: a kernel's identity is of what it computes, its body written out.
+        What stays a subroutine says nothing of that, and the tile lifted from this kernel, which reads it written
+        out, digests the same statements: every stage of one rewrite chain keys off one content."""
+        return written_out(self.body).identity(structural=structural, types=buffer_types(self) if typed else None)
 
     def rename_buffers(self, rename: dict[str, str]) -> LoopOp:
         """Return this canonical LoopOp with only external buffer names changed.
@@ -244,6 +248,22 @@ class LoopOp(BodyOp):
                 candidate_shapes.append(tuple(dims))
             shapes[output] = tuple(max(dims) for dims in zip(*candidate_shapes, strict=True))
         return shapes
+
+
+@dataclass(frozen=True)
+class WrittenOut(LoopOp):
+    """A Loop kernel with every subroutine but a recurrence computed where it is read (``stmt.written_out``): the
+    reading of a kernel that holds its every operation. The lift forms its folds from it, a splice takes a member so
+    and shares across the region again, and the reference runs it. It is formed written out, so a reader that
+    rewrites its body gets a kernel written out back, where a :class:`LoopOp` would make the subroutines again. It
+    is a reading computed where it is read: no graph node and no stored file holds one."""
+
+    @staticmethod
+    def _formed(body: Body) -> Body:
+        return written_out(body)
+
+    def written_out(self) -> WrittenOut:
+        return self
 
 
 # ---------------------------------------------------------------------------

@@ -337,7 +337,11 @@ for a0 in 0..4:
 ```
 
 A subroutine a call names is defined once, ahead of the statements, and the call spells the buffers it binds. Since
-subroutines compare by object, what a text read back keeps is which calls share one.
+subroutines compare by object, what a text read back keeps is which calls share one. The text does not say that a
+subroutine is the canonical form of its content, so a pickle carries that beside the text: a body, a statement or a
+subroutine a worker process hands back calls the canonical objects again, the ones a kernel formed in this process
+calls. A reader that tells two calls of one subroutine by the object (the cut, grouping the stores that share a value)
+then reads a copied kernel as it reads the kernel it was copied from.
 
 The printer and the reader sit side by side in one file of the crate, one clause per shared statement type, and its
 documentation is the grammar. A statement type of another layer (the Kernel IR's thirty) prints and reads through its
@@ -792,29 +796,92 @@ normalization step calls, and `ir/` to no pipeline import.
 validation. A `KernelOp` takes `optimize_body`, the optimizing steps of the normal form without its canonical order
 and names: no identity reads a kernel body, and its listing keeps the order and the names its passes wrote.
 
-**A kernel keeps its subroutines.** Fusion builds a region as a body of scalar `Call` statements. Each references one
-read-only `Subroutine` with explicit coordinate parameters and captured input buffers, one per source reduction. A
-symbolic dim an index names is no coordinate, so the definition reads it free, as it reads a buffer. That body is the
-kernel: forming a `LoopOp` writes no call out, its normal form is the normal form of a body with calls (each subroutine
-it calls canonical and named by its content, `s_<12 hex>`; identical calls of one definition share by argument
-structure), its identity reads the calls, and its stored text spells them. A region of one loop is not spliced, so
-such a kernel holds its reduction in its own statements. Subroutine boundaries never limit fusion.
+**The normal form is two layers.** The first is the written-out form: every call but a recurrence's expanded
+(`expand_calls`), then the normal form of the operations: every exact simplification, every value once at the
+shallowest scope that can hold it, sibling reduce loops over one range merged, the canonical order and names. The
+second is the rule for what is a subroutine, which reads the first once and makes each value that is repeated work a
+subroutine. `normalize_body` is both; `written_out` is the first alone. The form is read off the computation alone:
+the subroutines a body was given are written out before the rule reads it, so they decide nothing, and one kernel has
+one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was.
 
-**A reader that needs every operation reads the kernel written out** (`written_out` in `loop/assembly`): each call
-expanded by `expand_calls`, the one way a call is expanded, a step of the statement crate the package exports beside
-`normalize_body`, and the normal form taken again. The step puts the subroutine's body in place of the call, at the
-call's arguments, under names of its own. Each statement of the body stands at the outermost loop around the call that
-binds every coordinate it reads, and no further out than a condition. The step shares nothing itself. The normal form
-does: placement keeps one of every equal value, so what a call computes from fewer coordinates than it is called at is
-one value for two calls that differ in the others, and the merge of sibling reduce loops makes independent reductions
-that walk one range one loop. Two projections against one operand are then one reduction with two accumulators, which
-is the loop the Tile lift forms one fold from. So the lift reads a kernel written out, and so do the pass that cuts a
-recurrence out of a step, the cut's outline, the roll's proof of a step, the host runner and the structural features. A
-statement keeps the place it has among the others: a call that stands after a store reads the buffer as the store left
-it, so a builder writes a read ahead of the store it must not see. A call of a recurrence stays (its steps are a loop),
-and the calls its body holds are expanded; a body that holds no call to expand comes back untouched, not placed or
-simplified. A Tile kernel is lifted from the written-out body, so its term holds no call, and its identity, the key of
-measured evidence, is the lowering of that term.
+**A subroutine is a value that is repeated work.** A `Subroutine` is a read-only value with explicit coordinate
+parameters and captured input buffers; a symbolic dim an index names is no coordinate, so the definition reads it free,
+as it reads a buffer. Repeated work is:
+- a recurrence, with its seed, which stay as they are;
+- a value more than one statement reads. Every reader counts, two at one cell are two, a store is one, and a copy
+  passes its readers on to what it copies. A conversion that loses nothing is a copy. One that rounds to a narrower
+  type computes: a square rounded to `bf16` is the rounded square to every reader, a sum rounded to `f16` the
+  rounded sum, and that is the seam's value;
+- a value a loop repeats that placement cannot move out of that loop. It reads a coordinate bound further in, and that
+  loop's own not at all, or only as a quotient or a remainder that takes fewer values than the loop has trips (a key
+  head read at half the query head). The terms a value reads one coordinate through count together: a row read as
+  its quotient by one load and as its remainder by another is read at every row, and repeats nothing. Its reader
+  does move with that loop: where the reader is repeated with it, the repeated work is the reader's.
+
+Values are one computation where they number alike with their coordinates left out, and such a group is one question:
+it is repeated work where its values are read twice between them, or a loop repeats one. It is not where another
+computation carries it: each value has one reader, and the readers are one computation themselves. A number leaves
+out the tests a value takes, which the outline does not: the values it makes one subroutine are repeated work between
+them on the same terms, so three reads of a padded row, each under its own test and each read once, are no
+subroutine. A load, a constant and a copy compute nothing and are never a subroutine. The body of a recurrence and of
+its seed is a place of its own, its parameters the coordinates around it. The groups are made subroutines in the
+order of what they read, so a subroutine calls the ones its value reads.
+
+**How a value is made a subroutine** (`outline_value`). The subroutine is the value with everything it
+reads, down to the loads and to the calls of other subroutines. A value is a subroutine only where it is a value of
+its coordinates: not under a condition, not an accumulator another statement reads while it runs or a later loop goes
+on folding, not a value that reads such an accumulator as far as its loop has run, and not one that reads a
+recurrence a step back. Its parameters are what it reads of the coordinates bound outside it:
+- **Expressions, not coordinates.** A parameter is a whole expression of the outside coordinates (`h / 2`, a column
+  `2 * c + 1`), never a test. Values of one computation at other expressions are then one subroutine, called at each.
+  Where bare coordinates give fewer cells (a value that reads one coordinate through two expressions), the
+  parameters are the coordinates. Ahead of the cells comes how many values a reading leaves where they are, as no
+  repeated work on their own: a reading that makes each value a subroutine of its own names nothing where the
+  other makes them one.
+- **Sites are told one computation by their numbers.** Each value's statements, the expressions made parameters, are
+  numbered as the normal form numbers equal values; two sites of one number are one subroutine.
+- **The order of the parameters is their roles'.** A parameter's role is the number of the value with that parameter
+  singled out and every buffer left unnamed. The order the kernel states them in follows where its statements stand,
+  which differs between two sites. Roles are compared by what they hold, never by a hash. Parameters of one role are
+  told apart by the buffers they index.
+- **A parameter is as small as its sites allow.** One every site reads as the same multiple plus the same offset is
+  what is multiplied (`16 * (k / 16)` is a value over `k / 16`). One the others give is computed in the body (a flat
+  index beside its row and column; `m / 8` beside `m / 4`). Each spans what its sites read of it; the extent of a
+  clamp is taken from its values.
+- **The name is the content's** (`s_<12 hex>`), and one content is one object.
+
+Making a subroutine is two layers, as the normal form is. `value_subroutine` is the first alone: the value over the
+bare coordinates it reads, with no canonical parameters and no name. Fusion's join takes that layer, since the normal
+form writes its subroutines out at once and naming each loop of a region costs the region's normal form again.
+
+**A reader that needs every operation reads the kernel written out** (`written_out`). It is no switch on the normal
+form: the reader takes the form one layer earlier. The expansion puts the subroutine's body in place of the call, at
+the call's arguments, under names of its own. Each statement of the body stands at the outermost loop around the call
+that binds every coordinate it reads, and no further out than a condition. A subroutine is expanded once per demand:
+a second call at the same arguments reads the value of the first, since a layer reads one producer along many paths.
+The arguments are simplified first, so an index through a few reshapes does not double at each level. The rest of
+the sharing is the normal form's: placement keeps one of every equal value, and the merge of sibling reduce loops
+makes independent reductions that walk one range one loop. Two projections against one operand are then one reduction
+with two accumulators, which is the loop the Tile lift forms one fold from. So the lift reads a kernel written out,
+and so do the pass that cuts a recurrence out of a step, the roll's proof of a step, the host runner and the
+structural features. A `LoopOp` read so is a `WrittenOut`: the same kernel, whose body is formed written out, so a
+reader that rewrites it gets a kernel written out back. No graph node and no stored file holds one. A statement keeps
+the place it has among the others: a call that stands after a store reads the buffer as the store left it. A call of
+a recurrence stays (its steps are a loop), and the calls its body and its seed hold are expanded.
+
+**Identity.** A Tile kernel is lifted from the written-out body, so its term holds no call but a recurrence's, and its
+identity, the key of measured evidence, is the lowering of that term: the rule moves no Tile kernel's identity. A
+Loop kernel's identity reads its body written out as well (`LoopOp._body_identity`): what stays a subroutine is no
+part of what a kernel computes, so a Loop kernel and the tile lifted from it key off one content, and the wire of a
+kernel formed from no loop op, which is a loop op over its derived body, has the identity of the tile it was written
+from. Where a body that keeps calls is numbered, for the order and the names of its own normal form, a call of a
+canonical subroutine is spelled by the subroutine's name, the digest of its content. A recurrence is spelled out,
+which is what a written-out kernel's identity reads.
+
+A chain of subroutines each read at cells no other path reaches is as many subroutines as it has links, and written
+out it doubles a link. Such a chain is a recurrence the roll did not find. The expansion counts what it writes and
+stops at 256 statements for each statement of the kernel and its subroutines, with an error that says so: no budget
+writes the chain out, and the answer is the roll, never a smaller region.
 
 - `topological_sort` — stable Kahn reorder so SSA defs precede their uses
   within each body (fixes splicer-produced use-before-def).
@@ -825,7 +892,8 @@ measured evidence, is the lowering of that term.
 - `canonicalize_free_axis_order` — sort outer free Loops by their row-major position in boundary writes, so output
   storage geometry rather than axis spelling decides the nest. When the writes cannot totally order the chain, axis
   roles and the least complete alpha-renamed form decide the order. Role expressions use a fixed coordinate order,
-  independent of the current nest, so affine expression ordering cannot make the loops swap on every round.
+  independent of the current nest, so affine expression ordering cannot make the loops swap on every round. A nest
+  that stands beside other statements (a scalar the kernel loads ahead of it) is ordered as one that stands alone.
   A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes
   it partitions without a naming convention.
 
@@ -859,7 +927,13 @@ measured evidence, is the lowering of that term.
   division, since whether it becomes a product by a rounded reciprocal is the division knob's choice. A chain of named
   temps and one tree are one body up to the single-reader guard — a sum two statements read stays a definition — so
   the readers of the normal form (the tile lift, the kernel passes, the code generators) read one operation per
-  statement; the host renderer spells a nested value as temps of its own.
+  statement; the host renderer spells a nested value as temps of its own. In a Loop IR body the reader may stand in
+  a scope under the definition's: a sum is one region wherever its terms stand. Which scope holds a term follows from
+  the loops around the value, so a sum joined in one scope alone was spelled one way where a loop held two of its
+  terms outside and another way where all stood together, and the rule for what is a subroutine, which reads values
+  as they are spelled, made the one computation two subroutines. The price is one addition a cell where a part of a
+  sum stood outside a loop. A kernel's scopes are its schedule, so in a Kernel IR body (`optimize_body`) a sum joins
+  its reader in its own scope alone.
 - `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
   it, no range where it is the whole axis, and the extent the least bound the analysis proves of the end.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
@@ -1117,23 +1191,22 @@ The machinery `pipeline/passes/loop/fusion/010_merge_loop_ops.py` calls to splic
 (from `ir/sigma.py`) is the axis-substitution bookkeeping threaded through the merge.
 
 `splice_graph` resolves each internal Load through `Graph.producer(buffer)`, so primary and secondary output buffers
-use the same path. Every graph output supplies an explicit `(loop tag, Write.output)` root. Separate terminal loops
-therefore seed one worklist; its one binding table shares equal upstream demands across output ports instead of
-inlining a shared producer per consumer. The single-sink convenience form still derives the unique terminal loop and
-selects all its Writes. Every `NotSupported` carries a reason string, logged at DEBUG by `splice_loops` —
-`compile -vv` shows which pattern a rejected edge hit.
+use the same path. Every graph output supplies an explicit `(loop tag, Write.output)` root. The single-sink
+convenience form still derives the unique terminal loop and selects all its Writes. Every `NotSupported` carries a
+reason string, logged at DEBUG by `splice_loops` — `compile -vv` shows which pattern a rejected edge hit.
 
-The splicer forms one subroutine per demanded source reduction, with nested reductions represented by calls to their
-own shared definitions. Equal calls reuse the same demand; different coordinates retain distinct calls.
-The Loop IR listing and a persisted kernel print that form: `sub name(buffers, coordinates):` ahead of the statements,
-and one-line calls.
+**A region is joined, not written out** (`joined` in `loop/assembly.py`). The value each loop of the region stores is a
+subroutine over the coordinates it reads, and a load of a buffer another loop of the region stores is a call of it at
+the cell the load names, in the loop's own statements and in the subroutines it holds (a recurrence's step and seed).
+Each root loop stands in the body as it is, its values spelled apart from the other loops', and the roots share the
+free loops they agree on, so what two of them read at one cell is one value there. Fusion writes nothing out at a
+read: the kernel's normal form says which subroutines stay. The Loop IR listing and a persisted kernel print that form:
+`sub name(buffers, coordinates):` ahead of the statements, and one-line calls.
 
-Body analysis, mutable construction and demand reconstruction are fusion's body assembly (`loop/assembly.py`). It
-consumes bodies and splice edges, and uses the statement module through its exported interface. The splicer chooses
-graph regions and wraps the reconstructed body in a validated `LoopOp`, calls and all: the assembly builds a region
-with calls and expands none. Every legal fusion region is still built whole. Run over one kernel's body written out,
-with `Program.values`, the same reconstruction makes a call of every value a cut can store besides the reductions, one
-call for a value however many stores read it, ahead of every store: the kernel's outlined body, which the cut reads.
+Body analysis and the join are fusion's body assembly (`loop/assembly.py`). It consumes bodies and splice edges, and
+uses the statement module through its exported interface. The splicer chooses graph regions and wraps the joined body
+in a validated `LoopOp`. Every legal fusion region is still built whole. The worklist (`Splicer`) is left with one
+job: it outlines the value a recurrence's storing kernel stores, which `recurrence` forms the recurrence from.
 
 Before dependency reconstruction, `splice_graph` finds output equivalence clusters: single-owner copy chains ending
 at a terminal graph output, with the same dtype and element count and an exact symbolic proof that the source and
@@ -1163,15 +1236,14 @@ normalization and softmax therefore retain f32 internal state rather than narrow
 `splice_graph` then preserves the explicit conversion through its ordinary statement path and reconstructs no dtype
 boundary from source provenance or graph topology.
 
-Construction is bounded as a ratio: the dedup table shares each `(stmt, emit scope, σ)` binding, and a legitimate
-splice emits a few bindings per source statement at most (a value read at several offsets takes one each). A
-recurrence left unrolled — each stage re-demanded under compositions of σs, DeepSeek-V4's 20-iteration Sinkhorn chain
-being the live case — multiplies bindings per stage instead of deduplicating, and such a merge cannot be constructed
-at any budget. The first binding past `_BINDING_RATIO` times the region's statement count raises `UnfusableStmt`,
-which names the loop. Fusion never catches it: its regions are decided before any is spliced, so a region that
-multiplies is a recurrence for the merge rule to roll (`loop/fusion/_recurrence`), not a region to shrink —
-shrinking made the kernel set depend on the order the producers were visited in. This is a termination bound, not a
-fusion-quality gate: placement still owns every cut on a merge that CAN be built.
+Writing a region out is bounded as a ratio (`expand_calls`, in the crate): a body written out may hold 256 statements
+for each statement of the kernel and of the subroutines it reaches. A subroutine read at several cells is written out
+once per cell, and a chain of such subroutines doubles a link, a recurrence left unrolled, DeepSeek-V4's 20-iteration
+Sinkhorn chain being the live case. Such a region is written out at no budget, and the first statement past the bound
+raises, which the join reports as `UnfusableStmt`. Fusion never catches it: its regions are decided before any is
+joined, so a region that multiplies is a recurrence for the merge rule to roll (`loop/fusion/_recurrence`), not a region
+to shrink: shrinking made the kernel set depend on the order the producers were visited in. This is a termination
+bound, not a fusion-quality gate: placement still owns every cut on a merge that CAN be built.
 
 Each splice memoizes `Expression.free_vars()` by expression identity while placing dependencies. Sigma expressions
 remain live for the splice, and identity avoids both repeated coordinate-tree walks and the recursive structural hashing

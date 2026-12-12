@@ -305,10 +305,25 @@ pub(crate) fn text_key(body: &Body) -> Key {
     Key::text(structural_body_text(body))
 }
 
-/// Sort an outer free-loop chain by row-major output storage order: by the depth every store carries each axis at,
+/// Sort each outer free-loop chain by row-major output storage order: by the depth every store carries each axis at,
 /// or, where stores of different rank carry them at different depths, by the order the stores agree on. Where the
-/// stores do not order it, by the least renamed structural form.
+/// stores do not order it, by the least renamed structural form. A nest that stands beside other statements (a
+/// scalar the kernel loads ahead of it) is ordered as one that stands alone: what stands beside a nest says nothing
+/// of its order, and a kernel written out again would otherwise keep the order its nest took while it stood alone.
 pub fn canonicalize_free_axis_order(body: &Body) -> Result<Body> {
+    if body.len() == 1 {
+        return ordered_nest(body);
+    }
+    let stmts = body
+        .stmts()
+        .iter()
+        .map(|stmt| Ok(ordered_nest(&Body::new(vec![stmt.clone()]))?.stmts()[0].clone()))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(body.rebuilt(stmts))
+}
+
+/// [`canonicalize_free_axis_order`] of a body of one statement.
+fn ordered_nest(body: &Body) -> Result<Body> {
     let mut chain: Vec<Loop> = Vec::new();
     let mut current = body.clone();
     while current.len() == 1
@@ -493,4 +508,37 @@ pub fn canonicalize_free_axis_order(body: &Body) -> Result<Body> {
         result = loop_over(l.axis.clone(), result, l);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::normalize::normalize_body;
+    use crate::normalize::testing::*;
+
+    /// A nest takes the order its store gives it, whether it stands alone or beside a scalar the kernel loads ahead
+    /// of it: the two are one kernel up to that load.
+    #[test]
+    fn a_nest_beside_a_scalar_is_ordered_as_one_that_stands_alone() {
+        let alone = "for j in 0..4:
+  for i in 0..8:
+    x = load X[i, j]
+    y = exp(x)
+    O[i, j] = y";
+        let beside = "p = load P[0]
+for j in 0..4:
+  for i in 0..8:
+    x = load X[i, j]
+    y = x * p
+    O[i, j] = y";
+        let first = text(&normalize_body(&body(alone)).unwrap());
+        assert!(
+            first.starts_with("for a0 in 0..8:\n  for a1 in 0..4:"),
+            "{first}"
+        );
+        let second = text(&normalize_body(&body(beside)).unwrap());
+        assert!(
+            second.contains("for a0 in 0..8:\n  for a1 in 0..4:"),
+            "{second}"
+        );
+    }
 }

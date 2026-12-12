@@ -25,15 +25,17 @@
    {"id":"a","op":"input","outputs":[["a","f16",[128,512]]]},
    {"id":"b","op":"input","outputs":[["b","f16",[512,128]]]},
    {"id":"o","op":"loop","attrs":{"body":[
+    "sub s_5d05d912148a(p0 in 0..128, p1 in 0..128, p2 in 0..2) -> acc0:",
+    "  for a3 in 256 * p2..256 * p2 + 256 of 512 window(parent=a3 in 0..512, partition=true):",
+    "    in0 = load a[p0, a3]",
+    "    in1 = load b[a3, p1]",
+    "    f32 v0 = in0 * in1",
+    "    acc0 <- add(acc0, v0) over a3",
     "for a0 in 0..2:",
     "  for a1 in 0..128:",
     "    for a2 in 0..128:",
-    "      for a3 in 256 * a0..256 * a0 + 256 of 512 window(parent=a3 in 0..512, partition=true):",
-    "        in0 = load a[a1, a3]",
-    "        in1 = load b[a3, a2]",
-    "        f32 v0 = in0 * in1",
-    "        acc0 <- add(acc0, v0) over a3",
-    "      o[a1, a2] += acc0"
+    "      v0 = call s_5d05d912148a[a, b](a1, a2, a0)",
+    "      o[a1, a2] += v0"
    ]},"inputs":["b","a"],"outputs":[["o","f32",[128,128]]]}
   ]},"formed":true}
  ],

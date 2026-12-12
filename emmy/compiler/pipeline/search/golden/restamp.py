@@ -22,8 +22,12 @@ identity and whose keys name the same sites keeps its measurement, and one whose
 scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
 — a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
 fresh lowering are two kernels: their exact identities, both computed now, differ. A change to how identity is
-computed therefore re-keys nothing. A kernel that kept its identity keeps its stored body too: one identity can be
-minted by several parents, each spelling the body's buffers its own way. When the decisions that name one stored
+computed therefore re-keys nothing. A kernel that kept its identity keeps its stored body where that body is the fresh
+one up to its buffers' names: one identity can be minted by several parents, each spelling the body's buffers its own
+way. An identity is of a body written out, so a stored body can hold the fresh kernel's identity and keep other
+subroutines, or none where the fresh one keeps some; such a kernel takes the fresh body and is reported re-written,
+its rows as they are. When the decisions
+that name one stored
 piece (two programs' kernel sets sharing a kernel, say) now mint different kernels, the decisions that still mint
 the stored kernel keep it and its rows, whatever order the file lists them in, and every other decision is
 re-pointed to the kernel it mints; so a restamp of one program and of the whole file agree on whether that
@@ -53,6 +57,7 @@ from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
+from emmy.compiler.ir.stmt import Body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
@@ -249,6 +254,8 @@ class _NotTaken(Exception):
 class Report:
     kernels: int = 0
     rekeyed: list[str] = field(default_factory=list)
+    #: The kernels that kept their identity and took the body a fresh lowering writes in place of the stored one.
+    rewritten: list[str] = field(default_factory=list)
     dropped_kernels: list[str] = field(default_factory=list)
     #: The kernels the fresh lowering of a program writes that the file did not hold, now its targets.
     added: list[str] = field(default_factory=list)
@@ -273,6 +280,7 @@ class Report:
         return any(
             (
                 self.rekeyed,
+                self.rewritten,
                 self.dropped_kernels,
                 self.added,
                 self.dropped_routes,
@@ -294,6 +302,7 @@ class Report:
             f"{len(self.added)} added, {len(self.dropped_routes)} decisions dropped, {len(self.demoted)} measured rows demoted"
         ]
         out.extend(f"re-keyed {name}" for name in self.rekeyed)
+        out.extend(f"re-wrote the body of {name}" for name in self.rewritten)
         out.extend(f"re-pointed {name}" for name in self.repointed)
         out.extend(f"dropped kernel {reason}" for reason in self.dropped_kernels)
         out.extend(f"added kernel {reason}" for reason in self.added)
@@ -313,8 +322,9 @@ class Report:
 def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenFile, Report]:
     """The golden rewritten onto the fresh lowering of its programs — of traced program ``traced`` alone when
     given — and what that decided. Kernels outside the selected programs carry through unchanged, and so does a
-    whole-target latency none of whose kernels is in scope. A file no row survives in comes back with no rows:
-    deleting it or re-recording it on the card is a decision, not a restamp.
+    whole-target latency none of whose kernels is in scope. A kernel no program of the file reaches has no fresh
+    lowering: a restamp of the whole file stores it as a loop op reads it. A file no row survives in comes back with
+    no rows: deleting it or re-recording it on the card is a decision, not a restamp.
 
     A latency written before it named its kernel set (:attr:`Latency.kernels` empty) is filled here, once, with the
     kernels the file's decisions reach from the row's target — the set a restamp swept before the field existed —
@@ -512,7 +522,12 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     stored_as: dict[int, int] = {}  # every surviving kernel's ref -> the ref it is stored under
     by_identity: dict[str, Kernel] = {}
     for kernel in (*document.kernels, *added):
-        rekeyed = kernel if kernel.ref not in scope or (kernel.ref not in fresh and kernel.ref in carried) else fresh.get(kernel.ref)
+        if kernel.ref not in scope or (kernel.ref not in fresh and kernel.ref in carried):
+            # No fresh lowering stands for it. A restamp of the file stores it as it reads; one of a program leaves
+            # the other programs' kernels as they are.
+            rekeyed = _settled(kernel, report) if traced is None else kernel
+        else:
+            rekeyed = fresh.get(kernel.ref)
         if rekeyed is None:  # dropped, or a piece no decision of the file reaches
             continue
         identity = _identity(rekeyed)
@@ -551,7 +566,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         """Why the stored kernel ``ref`` is no longer what a compile builds: gone, or re-keyed; ``None`` when it is."""
         if ref not in stored_as:
             return f"{_label(document.kernel(ref))} is gone"
-        return f"{_label(document.kernel(ref))} was re-keyed" if fresh.get(ref) not in (None, document.kernel(ref)) else None
+        moved = fresh.get(ref) is not None and fresh[ref].exact_identity != _identity(document.kernel(ref))
+        return f"{_label(document.kernel(ref))} was re-keyed" if moved else None
 
     def keys_of(ref: int) -> frozenset[str] | None:
         """The schedule keys the surviving kernel ``ref`` offers: the row keys of the tile this restamp built it as, in
@@ -1066,11 +1082,48 @@ def _label(kernel: Kernel) -> str:
 
 
 def _rekeyed(stored: Kernel, fresh: Kernel, report: Report) -> Kernel:
-    """``stored`` as the fresh lowering defines it. A kernel that kept its identity keeps its entry; one the fresh
-    lowering makes another kernel takes the fresh body, known by the stored ``ref``, and is reported."""
-    old = _identity(stored)
-    if fresh.exact_identity == old:
+    """``stored`` as the fresh lowering defines it: its entry takes the fresh body, known by the stored ``ref``. One
+    the fresh lowering makes another kernel is reported re-keyed. An identity is of what a kernel computes, its body
+    written out, so two bodies can hold one: a kernel that kept its identity and is stored as another body takes the
+    fresh one too, and is reported re-written."""
+    kept = fresh.exact_identity == _identity(stored)
+    if kept and _form(fresh) == _form(stored):
         return stored
     out = replace(stored, loop_ir=fresh.loop_ir, formed=fresh.formed).keyed(fresh.exact_identity)
-    report.rekeyed.append(f"{_label(stored)} -> {out.name}")
+    if kept:
+        report.rewritten.append(out.name)
+    else:
+        report.rekeyed.append(f"{_label(stored)} -> {out.name}")
     return out
+
+
+def _settled(kernel: Kernel, report: Report) -> Kernel:
+    """``kernel``, which no fresh lowering stands for (one recorded with no program, or a piece of one), stored as a
+    loop op reads its body, and reported re-written where that is another body. The body an older compiler stored
+    reads as its normal form, and that reading can take a second to settle: the rule reads the loops in the order the
+    stored body wrote them, and the normal form then orders a nest the rule made perfect by its stores. No body
+    fusion builds is one, so only a stored one is settled."""
+    out = kernel
+    for _ in range(3):
+        if all(as_read for _, as_read in _form(out)):
+            break
+        nodes = [
+            {**node, "attrs": LoopOp.from_wire(node["attrs"], "loop").to_wire()} if wire_class(node["op"]) is LoopOp else node
+            for node in out.loop_ir["nodes"]
+        ]
+        out = replace(out, loop_ir={**out.loop_ir, "nodes": nodes})
+    if out is not kernel:
+        report.rewritten.append(_label(kernel))
+    return out
+
+
+def _form(kernel: Kernel) -> tuple[tuple[str, bool], ...]:
+    """The form of the body ``kernel`` stores, with the subroutines it keeps, and whether the file holds that body as
+    a loop op writes it: what two bodies of one kernel that name their buffers apart share (one identity is minted by
+    several parents, each spelling the buffers its own way), and two that keep other subroutines, or a body stored
+    in a form its normal form replaces, do not."""
+    stored = [node["attrs"] for node in kernel.loop_ir["nodes"] if wire_class(node["op"]) is LoopOp]
+    formed = [LoopOp.from_wire(attrs, "loop").body for attrs in stored]
+    # Both texts are printed now: a body stored in an older spelling of the text form is the same body.
+    as_stored = [str(Body.from_wire(attrs["body"])) for attrs in stored]
+    return tuple((body.identity(structural=False).key, str(body) == text) for body, text in zip(formed, as_stored, strict=True))

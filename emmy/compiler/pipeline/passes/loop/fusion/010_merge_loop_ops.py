@@ -1,18 +1,18 @@
-"""Fuse the Loop subgraph into its regions: roll the recurrence a region holds, and splice the region into one kernel.
+"""Fuse the Loop subgraph into its regions: roll the recurrence a region holds, and join the region into one kernel.
 
 A region is the set of ``LoopOp`` nodes one kernel computes, and the graph decides every region
 before any is merged (:func:`regions`): the partition is a function of the graph alone, so the
 kernel set is the same whatever order the producers are visited in. Fusion has only correctness
-boundaries. Neither tile lifting, nor scheduling, nor speed narrows it, and a region the splicer
+boundaries. Neither tile lifting, nor scheduling, nor speed narrows it, and a region the join
 cannot build is a compiler bug it raises, never a smaller region.
 
-An unrolled recurrence is not spliced as it stands: the copies of its step would be inlined into one another, every
-state re-derived wherever the next step reads it. A roll is a splice with more asked of its nodes
-(``_recurrence.roll``), so the rule asks for it first: before it splices any region it rolls the recurrences the
-regions hold, each into one recurrence. A kernel that holds a recurrence is a member of its region like any other:
-the splice reads a store of a recurrence's steps as a call of the recurrence, and a buffer a recurrence reads as the
-value its producer computes (``closed_over``). Which values of the merged kernel are stored, the states among
-them, is the cut's choice at the lift.
+A region is joined, not written out (``assembly.joined``): the value each loop stores is a subroutine, and a load of
+another loop's buffer a call of it, in a loop's own statements and in a recurrence it holds. Which subroutines stay
+is the kernel's normal form's to say. An unrolled recurrence is not joined as it stands: each state would be a
+subroutine read at every cell of the next, and no reader could write the chain out. A roll proves the steps one
+(``_recurrence.roll``), so the rule asks for it first: before it joins any region it rolls the recurrences the
+regions hold, each into one recurrence. A kernel that holds a recurrence is a member of its region like any other.
+Which values of the merged kernel are stored, the states among them, is the cut's choice at the lift.
 """
 
 from __future__ import annotations
@@ -246,7 +246,7 @@ def rewrite(match: Match, producer: Node) -> Graph:
         raise RuleSkipped("nothing reads the region")
     merged = build_merged_region(graph, region, live_outputs, close=True)
     if merged is None:
-        raise ValueError(f"fusion cannot splice the region of {producer.id!r}: {sorted(region)}")
+        raise ValueError(f"fusion cannot join the region of {producer.id!r}: {sorted(region)}")
     fragment, output_map = wrap_multi_output_fragment(graph, merged, live_outputs)
     match.consumed = set(region)
     match.output = live_outputs[0] if len(live_outputs) == 1 else output_map

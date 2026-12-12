@@ -31,14 +31,16 @@
    {"id":"linear_6_wt","op":"input","outputs":[["linear_6_wt","f16",[3072,1024]]]},
    {"id":"mul_12","op":"input","outputs":[["mul_12","f16",[1,1,3072]]]},
    {"id":"add_7__partial","op":"loop","attrs":{"body":[
+    "sub s_53f2fe282618(p0 in 0..1024, p1 in 0..2) -> acc0:",
+    "  for a2 in 1536 * p1..1536 * p1 + 1536 of 3072 window(parent=a2 in 0..3072, partition=true):",
+    "    in0 = load mul_12[0, 0, a2]",
+    "    in1 = load linear_6_wt[a2, p0]",
+    "    f32 v0 = in0 * in1",
+    "    acc0 <- add(acc0, v0) over a2",
     "for a0 in 0..2:",
     "  for a1 in 0..1024:",
-    "    for a2 in 1536 * a0..1536 * a0 + 1536 of 3072 window(parent=a2 in 0..3072, partition=true):",
-    "      in0 = load mul_12[0, 0, a2]",
-    "      in1 = load linear_6_wt[a2, a1]",
-    "      f32 v0 = in0 * in1",
-    "      acc0 <- add(acc0, v0) over a2",
-    "    add_7__partial[a0, 0, a1] = acc0"
+    "    v0 = call s_53f2fe282618[mul_12, linear_6_wt](a1, a0)",
+    "    add_7__partial[a0, 0, a1] = v0"
    ]},"inputs":["linear_6_wt","mul_12","add_5"],"outputs":[["add_7__partial","f32",[2,1,1024]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["add_7__partial","add_5"],"outputs":["add_7"],"nodes":[

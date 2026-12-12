@@ -20,12 +20,12 @@ from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Accum, Call, Load, parse_body
+from emmy.compiler.ir.stmt import Call, Load, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
 from emmy.compiler.pipeline.fork import Fork
-from emmy.compiler.pipeline.passes.tile._subroutine import Seam, _fuse_sibling_producers, cuttable_seams, realize, stored_as
+from emmy.compiler.pipeline.passes.tile._subroutine import Seam, _fuse_sibling_producers, cuttable_seams, realize, reduction, stored_as
 from emmy.compiler.pipeline.pipeline import Run, _is_structural_option
 from emmy.compiler.pipeline.search.db import RoutingRow, SearchDB
 from emmy.compiler.pipeline.search.golden import Measurements, Row, evidence_scope, import_rows, mint, restamp
@@ -62,8 +62,8 @@ def _match(graph: Graph, node: Node) -> Match:
 
 
 def _reduces(seam: Seam) -> bool:
-    """Whether ``seam`` is a subroutine whose value is a reduction."""
-    return seam.target is not None and isinstance(seam.target.body.definitions[seam.target.result], Accum)
+    """Whether ``seam`` is a subroutine whose value is a reduction, as it is folded or as its reader rounds it."""
+    return seam.target is not None and reduction(seam.target) is not None
 
 
 def _products(tile: TileOp) -> list[Seam]:
@@ -72,8 +72,9 @@ def _products(tile: TileOp) -> list[Seam]:
 
 
 def _extents(seam: Seam) -> tuple[int, ...]:
-    """The extents of the parameters ``seam``'s subroutine is stored over."""
-    return tuple(axis.extent.as_static() for axis in seam.target.axes)
+    """The extents of the parameters ``seam``'s subroutine is stored over, the least first: which parameter comes
+    first is the subroutine's content, and no test of a seam's cells guards it."""
+    return tuple(sorted(axis.extent.as_static() for axis in seam.target.axes))
 
 
 def _seam(tile: TileOp, *, reads: set[str], reduces: bool, extents: tuple[int, ...] | None = None) -> Seam:
@@ -82,7 +83,10 @@ def _seam(tile: TileOp, *, reads: set[str], reduces: bool, extents: tuple[int, .
     found = [
         seam
         for seam in cuttable_seams(tile)
-        if seam.target is not None and set(seam.target.buffers) == reads and _reduces(seam) == reduces and extents in (None, _extents(seam))
+        if seam.target is not None
+        and set(seam.target.buffers) == reads
+        and _reduces(seam) == reduces
+        and (extents is None or tuple(sorted(extents)) == _extents(seam))
     ]
     assert len(found) == 1, [seam.spelling for seam in found]
     return found[0]
@@ -369,33 +373,35 @@ def _norm_residual_graph(m: int = 16) -> Graph:
 
 
 def test_a_composed_cut_orders_a_chain_of_workspaces_whichever_order_its_seams_are_named_in() -> None:
-    """The norm's scale reads its statistic's workspace, and the statistic the product's: each piece follows the
-    piece that writes what it reads, in whatever order the composed decision names the three seams."""
+    """The norm's statistic reads the product's workspace: its piece follows the piece that writes what it reads,
+    in whichever order the composed decision names the two seams."""
     _, root = _lifted(_norm_residual_graph())
     seams = cuttable_seams(root.op)
-    assert len(seams) == 3
+    assert len(seams) == 2
     for order in permutations(seams):
         fragment = realize(root, order)
         fragment.validate()
         position = {node_id: at for at, node_id in enumerate(fragment.topological_order())}
         producers = _producers(fragment)
-        assert len(producers) == 3
+        assert len(producers) == 2
         chain = sorted(producers, key=lambda node: position[node.id])
-        assert [len(set(node.inputs) & {other.id for other in producers}) for node in chain] == [0, 1, 1]
+        assert [len(set(node.inputs) & {other.id for other in producers}) for node in chain] == [0, 1]
 
 
 @pytest.mark.parametrize(
     ("operands", "seams"),
     [
         ("x[:, None] * y[None, :]", 0),
-        ("torch.sigmoid(x)[:, None] * y[None, :]", 1),
-        ("torch.sigmoid(x)[:, None] * torch.tanh(y)[None, :]", 2),
+        ("torch.sigmoid(x)[:, None] * y[None, :]", 0),
+        ("x[:, None] * torch.tanh(y)[None, :]", 1),
+        ("torch.sigmoid(x)[:, None] * torch.tanh(y)[None, :]", 1),
     ],
-    ids=["loads", "one-computed", "both-computed"],
+    ids=["loads", "row-computed", "column-computed", "both-computed"],
 )
 def test_a_value_that_only_loads_is_no_seam(operands: str, seams: int) -> None:
-    """Each operand of an outer product is read at more coordinates than it is computed over. One that only loads
-    copies global memory, and storing it removes no work: only a computed operand is a seam."""
+    """The column operand of an outer product is computed again at every row: it is repeated work, and a seam where
+    it computes. One that only loads copies global memory, and storing it removes no work. The row operand is
+    computed once ahead of its row's columns, which is no repeated work."""
     _, root = _lifted(_traced(f"(lambda x, y: {operands})(torch.randn(8, dtype=torch.float16), torch.randn(16, dtype=torch.float16))"))
     assert len(cuttable_seams(root.op)) == seams
 
@@ -575,14 +581,19 @@ def _target_seams(document) -> tuple[Seam, ...]:
 
 
 def test_a_moved_seam_over_a_re_keyed_piece_keeps_the_cut_whose_other_pieces_it_minted() -> None:
-    """The two computed operands of an outer product of one input with itself cut into pieces that read and write
-    alike, so that match alone cannot tell their cuts apart. Of the matching cuts, the one that mints the most stored
-    pieces again is the decision: here the producer, whose stored body did not change, keeps its identity and its
-    measured row."""
+    """Two computed operands of an outer product of one input with itself, each computed again at every row above
+    it, cut into pieces that read and write alike, so that match alone cannot tell their cuts apart. Of the matching
+    cuts, the one that mints the most stored pieces again is the decision: here the producer, whose stored body did
+    not change, keeps its identity and its measured row."""
     import json
 
+    half = "dtype=torch.float16"
     document = inventory_document(
-        _traced("(lambda x: torch.sigmoid(x)[:, None] * torch.tanh(x)[None, :])(torch.randn(64, dtype=torch.float16))"), (12, 0)
+        _traced(
+            "(lambda x, y: y[:, None, None] * torch.sigmoid(x)[None, :, None] * torch.tanh(x)[None, None, :])"
+            f"(torch.randn(64, {half}), torch.randn(2, {half}))"
+        ),
+        (12, 0),
     )
     seams = _target_seams(document)
     (recorded,) = [seam.spelling for seam in seams if "sigmoid" in str(seam.target.body)]
@@ -799,11 +810,14 @@ def _pieces_minted(target, arm: dict) -> set[str]:
 @requires_cuda
 def test_softmax_statistic_cut_is_offered_and_pinned_cut_lowers() -> None:
     _, root = _lifted(_softmax_graph())
-    maximum, denominator = cuttable_seams(root.op)
-    assert _reduces(maximum) and _reduces(denominator) and denominator.target.body.iter_of_type(Call)
+    # The row's maximum, which every exponent of the row reads; the exponent, which the sum and the quotient both
+    # read; and the sum, a reduction read once.
+    maximum, exponent, denominator = cuttable_seams(root.op)
+    assert _reduces(maximum) and not _reduces(exponent) and _reduces(denominator)
+    assert [call.target for call in denominator.target.body.iter_of_type(Call)] == [exponent.target]
     offered = _offered(_softmax_graph())
-    assert {"PLACE": "fuse"} in offered and {maximum.spelling: "cut"} in offered and {denominator.spelling: "cut"} in offered
-    lowered = _lower_cut(_softmax_graph(), "PLACE", Context.probe())  # the root-most seam: the maximum
+    assert {"PLACE": "fuse"} in offered and all({seam.spelling: "cut"} in offered for seam in (maximum, exponent, denominator))
+    lowered = _lower_cut(_softmax_graph(), "PLACE", Context.probe())  # the root-most seam: the exponent
     cuda = _kernels(lowered)
     assert len(cuda) == 2
     values = np.linspace(-3, 3, 128, dtype=np.float16).reshape(4, 32)
@@ -1197,7 +1211,7 @@ def test_a_value_stored_once_per_group_of_a_flattened_axis_is_one_seam_with_its_
     the copy over the stream axis. Cut once, both read one workspace and the values stay."""
     lifted, root = _lifted(_stream_statistic_graph(gated))
     statistics = _products(root.op)
-    assert [_extents(seam) for seam in statistics] == [(8, 4)], [seam.spelling for seam in statistics]
+    assert [_extents(seam) for seam in statistics] == [(4, 8)], [seam.spelling for seam in statistics]
     fragment = realize(root, tuple(statistics))
     (producer,) = _producers(fragment)
     assert all(producer.id in node.inputs for node in _pieces(fragment) if node is not producer)
@@ -1244,7 +1258,8 @@ def test_a_value_read_at_a_flat_coordinates_remainder_is_one_seam_with_its_copy_
     lifted, root = _lifted(_head_norm_graph())
     products = _products(root.op)
     _assert_cut_computes_the_kernel(lifted, realize(root, tuple(products)), seed=3)
-    assert [_extents(seam) for seam in products] == [(8, 4, 12)], [seam.spelling for seam in products]
+    # One cell per row, head and column: the row is read as its chunk and its place in the chunk, two parameters.
+    assert [math.prod(_extents(seam)) for seam in products] == [8 * 4 * 12], [seam.spelling for seam in products]
     _assert_one_producer_serves_every_reader(root, products[0])
 
 
@@ -1264,8 +1279,7 @@ def _scaled_products(tile: TileOp) -> list[Seam]:
     return [
         seam
         for seam in cuttable_seams(tile)
-        if _reduces(seam)
-        and any(not isinstance(call.target.body.definitions[call.target.result], Accum) for call in seam.target.body.iter_of_type(Call))
+        if _reduces(seam) and any(reduction(call.target) is None for call in seam.target.body.iter_of_type(Call))
     ]
 
 
@@ -1348,7 +1362,7 @@ def test_a_product_read_through_a_window_clamp_is_stored_over_its_tokens() -> No
     two tokens, each window position loads the token it clamps to, and the cut computes what the fused kernel does."""
     lifted, root = _lifted(_history_window_projection_graph())
     _assert_cut_computes_the_kernel(lifted, realize(root, cuttable_seams(root.op)), seed=11, atol=1e-6)
-    assert sorted(_extents(_seam(root.op, reads={"x0", "x1"}, reduces=True))) == [2, 16]
+    assert _extents(_seam(root.op, reads={"x0", "x1"}, reduces=True)) == (2, 16)
 
 
 def _flat_row_mix_graph() -> Graph:
@@ -1362,15 +1376,16 @@ def _flat_row_mix_graph() -> Graph:
 
 def test_a_flat_row_product_reads_a_nested_cut_at_its_own_coordinate() -> None:
     """The softmax's maximum, its denominator and its output read one product at the flat row: one seam, stored over
-    the 16 rows read. The normed vector cut inside it keeps its workspace over its own 64 elements, in the size-one
-    row the kernel holds; the product, a contraction over its own coordinates, keeps none. The product's piece loads the vector there, and
-    the cut computes what the fused kernel does."""
+    the 16 cells read, the block's four rows by its four columns. The normed vector cut inside it keeps its workspace
+    over its own 64 elements, in the size-one row the kernel holds; the product, a contraction over its own
+    coordinates, keeps none. The product's piece loads the vector there, and the cut computes what the fused kernel
+    does."""
     lifted, root = _lifted(_flat_row_mix_graph())
-    product = _seam(root.op, reads={"x0", "x1"}, reduces=True, extents=(16,))
+    product = _seam(root.op, reads={"x0", "x1"}, reduces=True, extents=(4, 4))
     normed = _seam(root.op, reads={"x0"}, reduces=False, extents=(64,))
     assert normed.target in {call.target for call in product.target.body.iter_of_type(Call)}
     fragment = realize(root, (product, normed))
-    assert sorted(_shape(node.output) for node in _producers(fragment)) == [(1, 64), (16,)]
+    assert sorted(_shape(node.output) for node in _producers(fragment)) == [(1, 64), (4, 4)]
     _assert_cut_computes_the_kernel(lifted, fragment, seed=3, atol=1e-6)
 
 
@@ -1407,16 +1422,16 @@ def test_re_keyed_pieces_pair_with_the_stored_pieces_that_read_the_same_inputs()
     """When every piece of a cut is re-keyed, no exact identity tells the stored pieces apart, and the fresh
     pieces need not come in the stored order. Each stored piece then takes the fresh piece that reads the same
     inputs of the target and writes outputs of the same type and size: the inputs keep their program names, so a q
-    and a k projection piece of one shape stay apart. Here the product alone reads an input, and the norm's scale and
-    the residual differ in what they write."""
+    and a k projection piece of one shape stay apart. Here the product alone reads an input, and the norm's
+    statistic and the residual differ in what they write."""
     import json
 
     from emmy.compiler.pipeline.search.golden.restamp import _writes
 
     _, root = _lifted(_norm_residual_graph())
     (product,) = _products(root.op)
-    (scale,) = [seam for seam in cuttable_seams(root.op) if not _reduces(seam)]
-    document, route = _routed(inventory_document(_norm_residual_graph()), {product.spelling: "cut", scale.spelling: "cut"})
+    (statistic,) = [seam for seam in cuttable_seams(root.op) if seam.spelling != product.spelling]
+    document, route = _routed(inventory_document(_norm_residual_graph()), {product.spelling: "cut", statistic.spelling: "cut"})
     [target] = document.targets()
     inputs = set(target.loop_ir["inputs"])
 

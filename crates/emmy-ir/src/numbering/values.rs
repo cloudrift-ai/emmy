@@ -609,6 +609,25 @@ impl Context<'_> {
             .iter()
             .map(|name| names.get(name).copied().unwrap_or(*name))
             .collect();
+        // A canonical subroutine that is no recurrence is spelled by its name, the digest of its content, which
+        // names what it calls in turn: a kernel's subroutines call one another a hundred deep, and spelled out each
+        // call would print everything under it. The name leaves out what an identity does: a size hint, and the
+        // type a load says. A recurrence is spelled out. A kernel written out calls nothing else, and its identity
+        // reads that spelling.
+        if given.canonical.is_some() && !given.is_recurrence() {
+            // A buffer is a stand-in here, spelled between backticks as the printed text spells one: the caller
+            // puts what it stands for back ([`spelled_out`]), which is what tells two calls of one subroutine over
+            // other buffers apart.
+            let buffers: Vec<String> = buffers.iter().map(|name| format!("`{name}`")).collect();
+            let args: Vec<String> = call.args.iter().map(Expression::text).collect();
+            return format!(
+                "{} = call {}[{}]({})",
+                call.name,
+                given.name,
+                buffers.join(", "),
+                args.join(", "),
+            );
+        }
         let (target, definitions) = self
             .definitions
             .entry((Arc::as_ptr(given) as usize, buffers))
@@ -632,7 +651,9 @@ impl Context<'_> {
             body_lines(&Body::new(vec![shell.clone()]), "", &mut line),
         ) {
             (Some(definitions), Ok(())) => format!("{definitions}\n{}", line.join("\n")),
-            _ => format!("{shell:?}"),
+            // Definitions with no text (two subroutines not yet named by their content share a name): the call is
+            // told by its subroutine's object, so it equals no call of another.
+            _ => format!("{shell:?} of {:p}", Arc::as_ptr(given)),
         }
     }
 

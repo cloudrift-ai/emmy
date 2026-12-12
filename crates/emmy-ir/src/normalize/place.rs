@@ -499,8 +499,8 @@ fn alias_read(value: &Expression) -> Option<Name> {
 mod tests {
     use super::*;
     use crate::elementwise::Operation;
-    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
+    use crate::normalize::written_out;
 
     /// The names a value reads, sorted.
     fn reads(value: &Expression) -> Vec<String> {
@@ -653,12 +653,12 @@ mod tests {
 
     /// What the whole driver leaves of `text`.
     fn normalized(text: &str) -> Body {
-        normalize_body(&body(text)).unwrap()
+        written_out(&body(text)).unwrap()
     }
 
     /// The normal form of a fresh body of `out`'s statements, which no cache on `out` answers.
     fn renormalized(out: &Body) -> Body {
-        normalize_body(&Body::new(out.stmts().to_vec())).unwrap()
+        written_out(&Body::new(out.stmts().to_vec())).unwrap()
     }
 
     /// The one value a scalar write stores.

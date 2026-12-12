@@ -1,6 +1,12 @@
-//! Body normalization: the canonical form every Loop IR body takes at construction and inside every identity.
-//! Pure `Body → Body` steps and the one driver, `normalize_body`, memoized by the body's exact form. Normalization
-//! answers to no knob, pin or evidence; a transform something decides is a pipeline pass.
+//! Body normalization: the canonical form every Loop IR body takes at construction. Pure `Body → Body` steps and the
+//! entry points over them, each memoized by the body's exact form. Normalization answers to no knob, pin or evidence;
+//! a transform something decides is a pipeline pass.
+//!
+//! The normal form is two layers. The first is the body written out ([`written_out`]): every call of a subroutine
+//! expanded and the operations in normal form (`operations`, which takes a body's calls as they are and is what an
+//! identity digests). The second is the rule for what is a subroutine ([`repeated`]), which reads the first once and
+//! makes the subroutines: [`normalize_body`]. So the form follows from the computation alone, whatever calls the body
+//! was given. A reader that needs every operation takes the first layer.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -95,6 +101,60 @@ pub fn normalize_body(body: &Body) -> Result<Body> {
     Ok(normal)
 }
 
+/// The normal forms of the operations of the bodies met in this process, by their exact form.
+pub(crate) fn operation_forms() -> &'static Memo<MemoKey, Body> {
+    static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
+    MEMO.get_or_init(|| {
+        Memo::weighted(BODY_MEMO_WEIGHT, |key, normal| {
+            (key.0.statement_count() + normal.statement_count()) as u64
+        })
+    })
+}
+
+/// The normal form of `body`'s operations, its calls as they are: every exact simplification, every value once at
+/// the shallowest scope that can hold it, the canonical order and names, and each subroutine it calls canonical. The
+/// first layer of the normal form, which decides nothing about what is a subroutine: an identity digests it, and
+/// the kernel that stores a subroutine, built to name it, takes it.
+pub(crate) fn operations(body: &Body) -> Result<Body> {
+    operation_forms().get_or_try_insert(&MemoKey(body.clone()), || {
+        let normal = operations_uncached(body)?;
+        if !normal.ptr_eq(body) {
+            operation_forms().insert(MemoKey(normal.clone()), normal.clone());
+        }
+        Ok(normal)
+    })
+}
+
+/// The written-out forms of the bodies met in this process, by their exact form.
+pub(crate) fn written_forms() -> &'static Memo<MemoKey, Body> {
+    static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
+    MEMO.get_or_init(|| {
+        Memo::weighted(BODY_MEMO_WEIGHT, |key, written| {
+            (key.0.statement_count() + written.statement_count()) as u64
+        })
+    })
+}
+
+/// `body` with every subroutine computed where it is read: each call expanded ([`expand_calls`]) and the normal
+/// form of the operations taken, with no subroutine made. It is what makes the expanded bodies one kernel: one of
+/// every equal value is kept, and sibling reductions that walk one range become one loop. A recurrence's call
+/// stays, since its steps are a loop. Forming a recurrence can leave a call of its seed where no earlier step
+/// defined the cell, which is expanded like any other.
+pub fn written_out(body: &Body) -> Result<Body> {
+    written_forms().get_or_try_insert(&MemoKey(body.clone()), || {
+        // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
+        let mut out = operations(&expand_calls(body)?)?;
+        for _ in 0..8 {
+            let expanded = expand_calls(&out)?;
+            if expanded.ptr_eq(&out) {
+                return Ok(out);
+            }
+            out = operations(&expanded)?;
+        }
+        unsettled(&out, "the writing out of a body's calls")
+    })
+}
+
 /// The optimized forms of the bodies met in this process, by their exact form.
 pub fn optimized_forms() -> &'static Memo<MemoKey, Body> {
     static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
@@ -128,8 +188,19 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
     unsettled(&stmts, "the optimized form")
 }
 
-/// The normal form, computed afresh.
+/// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it once, and
+/// the operations of the body the rule leaves in normal form.
 pub fn normalize_uncached(body: &Body) -> Result<Body> {
+    let written = written_out(body)?;
+    let ruled = repeated_work(&written)?;
+    if ruled.ptr_eq(&written) {
+        return Ok(written);
+    }
+    operations(&ruled)
+}
+
+/// [`operations`], computed afresh.
+fn operations_uncached(body: &Body) -> Result<Body> {
     // A call is one value of the body, and what it calls is canonical before the body is ordered: the order and the
     // digests read a subroutine by its name, which is its content.
     let body = &canonical_calls(body)?;
@@ -141,7 +212,7 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
     // turn spells by: the form is final when one whole round leaves the body alone.
     for _ in 0..8 {
         let prepared = prepare_body(&stmts)?;
-        let split = one_operation_per_definition(&fold_trivial_selects(&prepared), &HashSet::new());
+        let split = one_region_per_sum(&fold_trivial_selects(&prepared));
         if split != prepared {
             stmts = split;
             continue;
@@ -152,7 +223,7 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
         }
         stmts = next;
     }
-    unsettled(&stmts, "the normal form")
+    unsettled(&stmts, "the normal form of the operations")
 }
 
 /// The exact simplifications, then every value placed once; the three run until the first two leave a placed body
@@ -258,8 +329,10 @@ pub mod congruent;
 pub mod definitions;
 pub mod demand;
 pub mod fold;
+pub mod outline;
 pub mod place;
 pub mod ranges;
+pub mod repeated;
 pub mod seeds;
 pub mod selects;
 pub mod siblings;
@@ -274,13 +347,15 @@ pub use congruent::*;
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
+pub use outline::{outline_value, value_subroutine};
 pub use place::*;
 pub use ranges::*;
+use repeated::repeated_work;
 pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;
 pub(crate) use subroutines::canonical_calls;
-pub use subroutines::canonical_subroutine;
+pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
 
 #[cfg(test)]
 mod tests {
@@ -311,7 +386,13 @@ for k in 0..3:
         let normal = normalize_body(&parse_body(&text("project", "row")).unwrap()).unwrap();
         let spelled = body_text(&normal).unwrap();
         assert!(spelled.starts_with("sub s_"), "{spelled}");
-        assert!(spelled.contains("(p0 in 0..3, p1 in 0..8)"), "{spelled}");
+        // One subroutine for the two columns, over the weight's rows and the rows of `x`, called at each.
+        assert!(spelled.contains("(p0 in 0..8, p1 in 0..3)"), "{spelled}");
+        assert_eq!(spelled.matches(" = call s_").count(), 2, "{spelled}");
+        assert!(
+            spelled.contains("]((a1 + 4) % 8, a0)") && spelled.contains("](a1, a0)"),
+            "{spelled}"
+        );
         // The spelling of the subroutine and of its parameters decides nothing, and the form reads back as itself.
         let other = normalize_body(&parse_body(&text("dot", "r")).unwrap()).unwrap();
         assert_eq!(spelled, body_text(&other).unwrap());
@@ -505,23 +586,9 @@ for a0 in 0..5:
     for a2 in 0..8:
       v0 = call walk[start](a0, a1, a2)
       out[a1, a2] = v0";
+        // The seed's value is written out where the step reads it, like every call: here a load of its buffer.
         let seen = body_text(&normalize_body(&parse_body(text).unwrap()).unwrap()).unwrap();
-        let seed = seen
-            .lines()
-            .next()
-            .unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .split('(')
-            .next()
-            .unwrap();
-        assert_eq!(
-            seen.matches(&format!("call {seed}[start](p0 + 2, "))
-                .count(),
-            2,
-            "{seen}"
-        );
+        assert_eq!(seen.matches("load start[p0 + 2, ").count(), 2, "{seen}");
         // The rows above may have been defined, and the cell a step keeps is any cell: both stay reads a step back.
         assert_eq!(seen.matches("recur(p0 - 1, ").count(), 2, "{seen}");
     }
@@ -565,7 +632,7 @@ for a0 in 0..5:
         let weak = Arc::downgrade(&normal.0);
         drop(normal);
         drop(body);
-        normal_forms().clear();
+        crate::memo::clear_all();
         assert!(weak.upgrade().is_none(), "a body holds no Arc to itself");
     }
 
@@ -902,8 +969,7 @@ v3 = exp(v2)",
             let mut settled = false;
             for _ in 0..8 {
                 prepared = prepare_body(&prepared).unwrap();
-                let split =
-                    one_operation_per_definition(&fold_trivial_selects(&prepared), &HashSet::new());
+                let split = one_region_per_sum(&fold_trivial_selects(&prepared));
                 if split == prepared {
                     settled = true;
                     break;
@@ -946,14 +1012,14 @@ v3 = exp(v2)",
             cone("W1", "o1"),
             cone("W2", "o2")
         ));
-        let normalized = normalize_body(&given).unwrap();
+        let written = written_out(&given).unwrap();
         assert_eq!(
-            normalized.accums().len(),
+            written.accums().len(),
             3,
             "{}",
-            body_text(&normalized).unwrap()
+            body_text(&written).unwrap()
         );
-        assert_eq!(normalize_uncached(&normalized).unwrap(), normalized);
+        assert_eq!(operations_uncached(&written).unwrap(), written);
     }
 }
 

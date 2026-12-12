@@ -1205,14 +1205,18 @@ the replay keeps the piece fused, and compiles under the path's recorded layouts
 one carrier serving and the bench walk use), so an earlier sibling cannot default to a conflicting layout. A reader
 fixed in the other layout outranks a settled layout and still refuses the path. What it keeps is
 decided per entry, never guessed: a kernel that kept its identity
-keeps its entry and its stored body (one identity can be minted by several parents, each spelling the body's buffers
-its own way); one the fresh lowering re-keys — the stored body and the fresh one are two kernels, their exact
+keeps its entry, and its stored body where that is the fresh one up to its buffers' names (one identity can be minted
+by several parents, each spelling the body's buffers its own way; an identity is of a body written out, so a stored
+body that keeps other subroutines than the fresh one gives way to it, re-written, its rows as they are); one the fresh
+lowering re-keys — the stored body and the fresh one are two kernels, their exact
 identities, both computed now, differ — takes the fresh body in the stored entry's place; a piece two
 decisions shared that one of them now mints as another kernel is re-pointed by that decision to the kernel of the
 fresh identity (a stored one, or the fresh piece stored anew) while the decisions that still mint the stored kernel
 keep it and its rows, whatever order the file lists them in (when none does, the decision replayed first keeps it,
 re-keyed), and a piece that only
-a decision outside the restamp's scope still reaches is carried through unchanged; a target stands for the fresh
+a decision outside the restamp's scope still reaches is carried through unchanged (a kernel no program of the file
+reaches has no fresh lowering at all, and a restamp of the whole file stores it as a loop op reads it, re-written
+where an older compiler stored another body); a target stands for the fresh
 kernel that writes its outputs, re-keyed when that kernel writes more (targets the fresh lowering merges are one kernel,
 stored once, their rows proposals on it); a target whose outputs took another name — the lift names the buffer a
 recurrence is stored in after the recurrence — stands for the fresh kernel of its own exact identity and keeps its

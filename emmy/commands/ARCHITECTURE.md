@@ -283,7 +283,7 @@ judges nothing; the nightly refresh posts its counts.
 re-keyed kernel counts even when the file would not change: the compile then meets an identity the rows are not keyed
 by), and `emmy golden restamp [PATH…]` writes it (the pipeline ARCHITECTURE's Part 7 owns what a restamp keeps per
 entry:
-a kernel that kept its identity keeps its entry and its rows' measurements, a re-keyed kernel keeps its rows as
+a kernel that kept its identity keeps its rows' measurements, a re-keyed kernel keeps its rows as
 proposals, a kernel or decision the fresh lowering no longer takes is dropped with its rows, the fresh kernels that
 write a split kernel's outputs, or all of a program's that no stored kernel stands in, are added with no row).
 A whole-target timing

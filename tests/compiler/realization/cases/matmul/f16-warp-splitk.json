@@ -25,15 +25,17 @@
    {"id":"a","op":"input","outputs":[["a","f16",[64,4096]]]},
    {"id":"b","op":"input","outputs":[["b","f16",[4096,512]]]},
    {"id":"c__partial","op":"loop","attrs":{"body":[
+    "sub s_b61752ff3916(p0 in 0..64, p1 in 0..512, p2 in 0..2) -> acc0:",
+    "  for a3 in 2048 * p2..2048 * p2 + 2048 of 4096 window(parent=a3 in 0..4096, partition=true):",
+    "    in0 = load a[p0, a3]",
+    "    in1 = load b[a3, p1]",
+    "    f32 v0 = in0 * in1",
+    "    acc0 <- add(acc0, v0) over a3",
     "for a0 in 0..2:",
     "  for a1 in 0..64:",
     "    for a2 in 0..512:",
-    "      for a3 in 2048 * a0..2048 * a0 + 2048 of 4096 window(parent=a3 in 0..4096, partition=true):",
-    "        in0 = load a[a1, a3]",
-    "        in1 = load b[a3, a2]",
-    "        f32 v0 = in0 * in1",
-    "        acc0 <- add(acc0, v0) over a3",
-    "      c__partial[a0, a1, a2] = acc0"
+    "      v0 = call s_b61752ff3916[a, b](a1, a2, a0)",
+    "      c__partial[a0, a1, a2] = v0"
    ]},"inputs":["b","a"],"outputs":[["c__partial","f32",[2,64,512]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["c__partial"],"outputs":["c"],"nodes":[
