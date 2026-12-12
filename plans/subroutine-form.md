@@ -618,9 +618,40 @@ outside the crate's normal form but the restamp's reading of a kernel no program
   statements both read, so the new loop binds names of its own: without that the merge of sibling loops took one
   loop's axis for the other's in a stored piece of the gated delta rule.
 
-**What is left, counted** (TBD_MINIMAL).
+**What is left, counted.** Every call of every kept subroutine was evaluated over the coordinates it reads, and the
+cells read set beside the cells the subroutine stands over: 2,193 distinct subroutines in 501 of the 506 programs
+(the count of the five largest did not finish). 2,155 stand over exactly the cells their calls read, 281 of them
+over a symbolic size. 38 do not:
+- 18 hold a parameter clamped under a test of another parameter (`p1 < 2 ? p2 : 0` beside `p1`): the cells read are
+  no box of the parameters. 4 to 30 times the cells read.
+- 16 hold a parameter read above its least value, a flat index at an offset (`128 * p + c + 2048`), and keep the
+  cells under it. 1.07 to 2 times. Starting a parameter at its least value was built and removed: one kernel then
+  had two forms.
+- 4 hold a parameter the others give by another function at each site (a pad of three before a row read at offsets
+  one, two and three). 6 to 35 times.
+No group takes the bare coordinates for lack of an extent (PR 4: 1,272 groups, 905 subroutines), and no parameter
+the others give through a flat index is left (PR 4: 41 subroutines).
 
-**The 41 dropped decisions, by name** (TBD_41).
+**The 41 dropped decisions, by name.** PR 4 dropped 41 cut decisions that were the only or the fastest price of
+their kernel and found no seam over their cells. Read again under this form, symbolic sizes spelled one way:
+- 3 are carried by this restamp: `k_0d0f31415cba` (a100), `k_24e24dd11317` (rtx4090, rtx5090).
+- 13 have a seam over the cells their pieces handed each other: `k_aed190e285a0` (a100, h100, rtx5090, v100_sxm2: its
+  two projections, over 1,024 and 2,048 cells), `k_b9787ee218df` (h100, rtx4090, v100_sxm2), `k_2f3767bc3d99`
+  (rtx4090, v100_sxm2), `k_f05458509c34` (rtx4090, DeepSeek v100), `k_db749a9f7c13`, `k_e915f0bb8155`. The restamp
+  still drops the decision: the pieces the cut mints are other kernels than the stored ones, or the kernel itself
+  is no longer minted because the decision above it mints another. A record run prices the route again.
+- 1 was not read: `k_e7e9a9193346` (v100_sxm2) is no longer minted.
+- 14 handed a buffer that is half of one seam now. The stored pieces handed two buffers of one size, and the form
+  names both values as one subroutine over twice the cells: `k_9bd874fa3754` (a100, h100), `k_0e8f1f1cda70`,
+  `k_3373757ed8e4`, `k_683a347f440a`, `k_ee7cf08ac528` (1,572,864 of 3,145,728); `k_182fecc49927`, `k_a75e2ee3e890`,
+  `k_a7ec3a5c9cc4`, `k_f5962e9da13a` (393,216 of 786,432); `k_45276efebac8`, `k_8a32f5648553`, `k_c81b8f9d249d`
+  (98,304 of 196,608); `k_333fd6c63134`. Read by hand on `k_8a32f5648553` alone.
+- 7 handed a per-row f32 value ahead of a sweep, which is no seam: `k_7d492d669112`, `k_a3dc0af74e98`,
+  `k_fa5f3cf43383`, `k_15654c8ee3b3`, `k_692e47585f27`, `k_fa2f51890079`, `k_91c7e394de41`.
+- 2 handed 262,144 f32 cells and have no seam of that dtype over them: `k_345a495d3d00`, `k_ff880ad9d650` (rtx4090).
+  Not read by hand.
+- 1 cut the contraction from the copy of its own result: `k_efb36fbc8ba1` (a100). The kernel is the contraction, and
+  the form offers the cut at the dequantized weight (6,144 by 5,120 cells).
 
 Held to: one kernel has one form, on every kernel of the goldens' programs and of the corpus, and every stored body
 is final after one reading; the two counts; the seams against main; the time of the Loop passes, the lift and a

@@ -51,15 +51,15 @@
     "      reshape_3[0, 8 * a0 + a1, 0, a2] = acc0"
    ]},"inputs":["q","k","v"],"outputs":[["reshape_3","f16",[1,64,1,128]]]}
   ]},"formed":true,"traced":0,"origins":["reshape","reshape_1","reshape_2","reshape_3","scaled_dot_product_attention"]},
-  {"loop_ir":{"inputs":["k","q","v"],"outputs":["reshape_3__partial"],"nodes":[
+  {"loop_ir":{"inputs":["q","k","v"],"outputs":["reshape_3__partial"],"nodes":[
    {"id":"k","op":"input","outputs":[["k","f16",[1,8,4096,128]]]},
    {"id":"q","op":"input","outputs":[["q","f16",[1,64,1,128]]]},
    {"id":"v","op":"input","outputs":[["v","f16",[1,8,4096,128]]]},
    {"id":"reshape_3__partial","op":"loop","attrs":{"body":[
-    "sub s_e9618626ce8b(p0 in 0..8, p1 in 0..4096, p2 in 0..8) -> v1:",
+    "sub s_4cb1c880e058(p0 in 0..4096, p1 in 0..8, p2 in 0..8) -> v1:",
     "  for a3 in 0..128:",
-    "    in0 = load q[0, 8 * p0 + p2, 0, a3]",
-    "    in1 = load k[0, p0, p1, a3]",
+    "    f16 in0 = load q[0, 8 * p1 + p2, 0, a3]",
+    "    f16 in1 = load k[0, p1, p0, a3]",
     "    f32 v0 = in0 * in1",
     "    acc0 <- add(acc0, v0) over a3",
     "  v1 = 0.0883883461356163 * acc0",
@@ -68,24 +68,24 @@
     "    for a2 in 0..8:",
     "      for a3 in 0..128:",
     "        for a4 in 256 * a0..256 * a0 + 256 of 4096 window(parent=a4 in 0..4096, partition=true):",
-    "          v0 = call s_e9618626ce8b[q, k](a1, a4, a2)",
+    "          v0 = call s_4cb1c880e058[q, k](a4, a1, a2)",
     "          v1 = maximum(acc0, v0)",
     "          v2 = v0 - v1",
     "          v3 = acc0 - v1",
     "          acc0 <- maximum(acc0, v0) over a4",
-    "          v4 = exp(v3)",
-    "          v5 = acc2 * v4",
-    "          v6 = acc1 * v4",
-    "          v7 = exp(v2)",
-    "          v8 = 1.0 * v7",
-    "          acc1 <- add(v6, v8) over a4",
-    "          in0 = load v[0, a1, a4, a3]",
-    "          v9 = in0 * v7",
-    "          acc2 <- add(v5, v9) over a4",
+    "          v4 = exp(v2)",
+    "          v5 = 1.0 * v4",
+    "          v6 = exp(v3)",
+    "          v7 = acc2 * v6",
+    "          v8 = acc1 * v6",
+    "          acc1 <- add(v8, v5) over a4",
+    "          f16 in0 = load v[0, a1, a4, a3]",
+    "          v9 = in0 * v4",
+    "          acc2 <- add(v7, v9) over a4",
     "        reshape_3__partial[0, a0, a1, a2, a3] = acc0",
     "        reshape_3__partial[1, a0, a1, a2, a3] = acc1",
     "        reshape_3__partial[2, a0, a1, a2, a3] = acc2"
-   ]},"inputs":["k","q","v"],"outputs":[["reshape_3__partial","f32",[3,16,8,8,128]]]}
+   ]},"inputs":["q","k","v"],"outputs":[["reshape_3__partial","f32",[3,16,8,8,128]]]}
   ]},"formed":false},
   {"loop_ir":{"inputs":["reshape_3__partial"],"outputs":["reshape_3"],"nodes":[
    {"id":"reshape_3__partial","op":"input","outputs":[["reshape_3__partial","f32",[3,16,8,8,128]]]},

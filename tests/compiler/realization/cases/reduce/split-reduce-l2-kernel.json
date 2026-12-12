@@ -23,14 +23,14 @@
   {"loop_ir":{"inputs":["x"],"outputs":["sqrt__partial"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[4,1024]]]},
    {"id":"sqrt__partial","op":"loop","attrs":{"body":[
-    "sub s_a8cf22ad11c0(p0 in 0..4, p1 in 0..2) -> acc0:",
-    "  for a2 in 512 * p1..512 * p1 + 512 of 1024 window(parent=a2 in 0..1024, partition=true):",
-    "    in0 = load x[p0, a2]",
+    "sub s_5129609f3922(p0 in 0..2, p1 in 0..4) -> acc0:",
+    "  for a2 in 512 * p0..512 * p0 + 512 of 1024 window(parent=a2 in 0..1024, partition=true):",
+    "    in0 = load x[p1, a2]",
     "    v0 = in0 * in0",
     "    acc0 <- add(acc0, v0) over a2",
     "for a0 in 0..2:",
     "  for a1 in 0..4:",
-    "    v0 = call s_a8cf22ad11c0[x](a1, a0)",
+    "    v0 = call s_5129609f3922[x](a0, a1)",
     "    sqrt__partial[a0, a1] = v0"
    ]},"inputs":["x"],"outputs":[["sqrt__partial","f32",[2,4]]]}
   ]},"formed":true},
