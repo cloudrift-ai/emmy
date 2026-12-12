@@ -132,7 +132,7 @@ def _run(graph, given: dict[str, np.ndarray] | None = None) -> dict[str, np.ndar
             tensor = node.outputs[0]
             shape = tuple(dim.as_static() for dim in tensor.shape)
             fill = rng.standard_normal(shape) * 0.5 if isinstance(node.op, InputOp) else np.full(shape, node.op.value)
-            arrays[tensor.name] = fill.astype(np.float32)
+            arrays[tensor.name] = fill.astype(tensor.dtype.np)
     for node_id in graph.topological_order():
         node = graph.nodes[node_id]
         if isinstance(node.op, TileOp):
@@ -171,6 +171,55 @@ def test_a_recurrence_that_starts_from_a_fill_rolls_from_that_fill(seed: str) ->
     reference = torch.cat(module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g"))), 1).numpy()
     chunks = np.concatenate([arrays[name] for name in graph.outputs], axis=1)
     np.testing.assert_allclose(chunks, reference, rtol=1e-4, atol=1e-5)
+
+
+_HALF = _delta().replace("torch.randn(2, 16, 8)", "torch.randn(2, 16, 8).half()").replace("torch.randn(2, 16)", "torch.randn(2, 16).half()")
+
+_COUNT = """
+import torch, torch.nn as nn
+class Count(nn.Module):
+    # how many values of each column were positive so far, a chunk of four rows a step
+    def forward(self, x):
+        count = torch.zeros(x.shape[0], x.shape[2], dtype=torch.int64)
+        outs = []
+        for c in range(4):
+            count = count + (x[:, c*4:(c+1)*4] > 0).sum(1)
+            outs.append(count)
+        return tuple(outs)
+m = Count()
+m(torch.randn(2, 16, 8))
+"""
+
+
+def test_a_half_precision_state_rolls_and_matches_eager() -> None:
+    """The roll reads the structure of the steps, not their type: the delta rule over half-precision tensors is the
+    recurrence it is over f32 ones."""
+    graph, _, (module, _, _) = graph_from_code(_HALF)
+    (rolled,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
+    (state,) = _recurrences(rolled.body)
+    assert [axis.extent.as_static() for axis in state.axes] == [3, 2, 8, 8]
+
+    graph, _, _ = graph_from_code(_HALF)
+    arrays = _run(_lifted(graph))
+    assert arrays["q"].dtype == np.float16
+    reference = torch.cat(module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g"))), 1).numpy()
+    chunks = np.concatenate([arrays[name] for name in graph.outputs], axis=1)
+    np.testing.assert_allclose(chunks.astype(np.float32), reference.astype(np.float32), rtol=2e-2, atol=2e-2)
+
+
+def test_an_integer_count_rolls_and_matches_eager() -> None:
+    """A count a chunk adds to, every chunk's count an output: every state is read, so the chain is one recurrence of
+    four steps over integer cells."""
+    graph, _, (module, _, _) = graph_from_code(_COUNT)
+    (rolled,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
+    (state,) = _recurrences(rolled.body)
+    assert [axis.extent.as_static() for axis in state.axes] == [4, 2, 8]
+
+    graph, _, _ = graph_from_code(_COUNT)
+    arrays = _run(_lifted(graph))
+    reference = module(torch.from_numpy(arrays["x"]))
+    for name, want in zip(graph.outputs, reference, strict=True):
+        np.testing.assert_array_equal(arrays[name].reshape(want.shape), want.numpy())
 
 
 _SINKHORN = """
@@ -228,6 +277,13 @@ def test_a_recurrence_from_a_traced_state_with_alternating_steps_rolls_and_match
 
     got, reference = _lifted_output(_SINKHORN.format(iters=4, n=2, r=3, c=3), "scores")
     np.testing.assert_allclose(got, reference, rtol=1e-4, atol=1e-5)
+
+    # At the twenty iterations of a real model the kernel is as long: the text does not grow with the steps.
+    graph, _, _ = graph_from_code(_SINKHORN.format(iters=20, n=2, r=3, c=3))
+    (longer,) = _carriers(Pipeline.build(LOOP_PASSES).run(graph))
+    (twenty,) = _recurrences(longer.body)
+    assert twenty.axes[0].extent.as_static() == 20
+    assert len(str(longer.body).splitlines()) == len(str(rolled.body).splitlines())
 
 
 def test_a_chain_whose_masks_and_extents_grow_with_the_step_rolls_and_matches_eager() -> None:
@@ -531,3 +587,63 @@ def test_the_rolled_kernel_matches_eager_on_the_gpu() -> None:
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g"))).numpy()
     (out,) = result.outputs.values()
     np.testing.assert_allclose(np.asarray(out).reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
+
+
+def _cases() -> dict[str, str]:
+    """The programs of this file, each a case of what the roll takes or leaves, by name."""
+    offset = _delta().replace("S = S * torch.exp(gc) + kc.transpose(1, 2) @ vc", "S = S * torch.exp(gc) + kc.transpose(1, 2) @ vc + 1e-3")
+    apart = (
+        _delta()
+        .replace("def forward(self, q, k, v, g):", "def forward(self, q, k, v, g, h):")
+        .replace("gc = g[:, c*C:(c+1)*C].sum(1)[:, None, None]", "gc = (g if c % 2 == 0 else h)[:, c*C:(c+1)*C].sum(1)[:, None, None]")
+        .replace("torch.randn(2, 16))", "torch.randn(2, 16), torch.randn(2, 16))")
+    )
+    return {
+        "four chunks": _delta(),
+        "three chunks": _delta(2, 12, 8, 4),
+        "a fill": _delta(1, 6, 4, 2).replace("torch.zeros(B, D, D, dtype=q.dtype)", "torch.ones(B, D, D, dtype=q.dtype)"),
+        "a float offset": offset,
+        "alternating steps": _SINKHORN.format(iters=4, n=2, r=3, c=3),
+        "steps that grow": _PREFIX.format(t=6, d=4),
+        "forward substitution": _INVERSE.format(n=8),
+        "a recurrence in a step": _NESTED.format(t=32, d=8, chunk=8),
+        "the gated delta rule": _GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2"),
+        "a half-precision state": _HALF,
+        "an integer count": _COUNT,
+        "no cell read twice": "x=torch.randn(8);torch.tanh(torch.tanh(torch.tanh(torch.tanh(x))))",
+        "another tensor every other step": apart,
+    }
+
+
+_FORMS = """
+import hashlib
+from emmy.commands.trace import graph_from_code
+from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+from tests.compiler.passes.test_roll_recurrence import _cases
+for name, code in _cases().items():
+    graph, _, _ = graph_from_code(code)
+    fused = Pipeline.build(LOOP_PASSES).run(graph)
+    forms = sorted(hashlib.sha1(str(node.op.body).encode()).hexdigest() for node in fused.nodes.values() if isinstance(node.op, LoopOp))
+    print(name, *forms)
+"""
+
+
+def test_every_case_is_the_same_kernels_under_five_hash_seeds(tmp_path) -> None:
+    """The form reads no order a hash gives: each program of this file fuses into the same kernels, by their text,
+    in five interpreters with five hash seeds."""
+    import os  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    def forms(seed: int):
+        env = {**os.environ, "PYTHONHASHSEED": str(seed), "CUDA_VISIBLE_DEVICES": "", "EMMY_TUNE_DB": str(tmp_path / f"{seed}.db")}
+        return subprocess.Popen([sys.executable, "-c", _FORMS], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+
+    seen = set()
+    for running in [forms(seed) for seed in range(1, 6)]:
+        out, err = running.communicate(timeout=600)
+        assert running.returncode == 0, err[-800:]
+        assert len(out.splitlines()) == len(_cases())
+        seen.add(out)
+    assert len(seen) == 1, "\n---\n".join(sorted(seen))
