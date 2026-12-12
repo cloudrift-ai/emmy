@@ -1154,10 +1154,9 @@ for m in 0..4:
     }
 
     #[test]
-    fn what_is_left_of_a_parameter_is_terms_of_each_sites_own_sum() {
+    fn a_flat_index_one_site_writes_whole_is_its_row_and_its_column() {
         // One site reads the flat index as a row and a column, beside the row; the other reads it whole, beside its
-        // quotient. The row gives the first site's multiple of eight, and nothing the second site's sum holds:
-        // the index stays whole, and gives the row at both.
+        // quotient. Less the row's cells the index is the column at both: at the second site, its remainder.
         let seen = formed(
             "for i in 0..4:
   for j in 0..8:
@@ -1176,10 +1175,10 @@ for m in 0..32:
   e = exp(t)
   out2[m] = e",
         );
-        assert!(seen.contains("(p0 in 0..32) -> acc0:"), "{seen}");
-        assert!(seen.contains("load B[p0 / 8, "), "{seen}");
+        assert!(seen.contains("(p0 in 0..4, p1 in 0..8) -> acc0:"), "{seen}");
+        assert!(seen.contains("load A[8 * p0 + p1, "), "{seen}");
         assert!(
-            seen.contains("](8 * a1 + a2)") && seen.contains("](a0)"),
+            seen.contains("](a0 / 8, a0 % 8)") && seen.contains("](a1, a2)"),
             "{seen}"
         );
     }

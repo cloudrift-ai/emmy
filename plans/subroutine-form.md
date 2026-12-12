@@ -593,9 +593,12 @@ outside the crate's normal form but the restamp's reading of a kernel no program
   parameter that gave another is given in turn, and a flat index beside what gives its group keeps the column.
   One rule, a pass over the parameters from the largest extent: given whole, the parameter is gone; given in part,
   it keeps the terms of its sum the others do not give.
-- **What is left of a parameter given in part is terms of each site's own sum** (unique over minimal). Read off one
-  site and subtracted at another, the given part left a difference there: a row's group as `row / 8` less its
-  remainder, a parameter over 1,265 cells for 80 values.
+- **A quotient beside its remainder has one spelling where the rule compares sums** (minimal). `x` is
+  `k * (x / k) + x % k`, and two of the three are the third. One site writes a flat index as a row and a column
+  and another writes it whole beside its quotient: less the row's cells, the second is left the remainder and not
+  a difference (`row / 8` less its remainder was a parameter over 1,265 cells for 80 values, and `m` beside
+  `m / 128` kept the whole index, 80 times the cells read). Written out again, the simplifier joins the quotient
+  and the remainder back into the index.
 - **A select reads an integer of coordinates its tests compare as a coordinate** (unique). The three whole-model
   kernels took two readings for this, and not for any rule of the parameters. Fusion leaves a select over a chunk's
   number with a last branch no point reaches. As a subroutine over that number the select step dropped the branch;

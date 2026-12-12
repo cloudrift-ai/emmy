@@ -525,6 +525,8 @@ fn divided(expression: &Expression) -> Option<(&Expression, i64)> {
 }
 
 /// The terms of the index `expression`, like terms as one, and its offset: `(multiple, what is multiplied)` each.
+/// A quotient beside its remainder is what was divided, and what was divided less either is the other
+/// (`x - 128 * (x / 128)` is `x % 128`), so a flat index less its row's cells is its column however it is written.
 fn terms(expression: &Expression, ctx: &SimplifyCtx) -> Result<(Vec<(i64, Expression)>, i64)> {
     // In one spelling, every name of one rank, so two tests of one bound are one term: what the kernel written out
     // would spell alike, and no more.
@@ -540,8 +542,38 @@ fn terms(expression: &Expression, ctx: &SimplifyCtx) -> Result<(Vec<(i64, Expres
     for (scale, operand) in form.terms {
         sum.entry(operand.text()).or_insert((0, operand)).0 += scale as i64;
     }
-    let terms = sum.into_values().filter(|(scale, _)| *scale != 0);
-    Ok((terms.collect(), form.offset as i64))
+    sum.retain(|_, (scale, _)| *scale != 0);
+    let offset = form.offset as i64;
+    // `x` is `k * (x / k) + x % k`: two of the three, where their multiples say so, are the third.
+    let held = |part: &Expression| sum.get(&part.text()).map_or(0, |(scale, _)| *scale);
+    let paired = sum.values().find_map(|(scale, operand)| {
+        let (op, whole, by) = operand.as_binary()?;
+        let by = by.int_literal().filter(|by| *by > 0)?;
+        let part = |op| Expression::binary(op, whole.clone(), Expression::int(by));
+        let (other, third, multiple) = match op {
+            Operation::Divide
+                if scale % by == 0 && held(&part(Operation::Remainder)) == scale / by =>
+            {
+                (part(Operation::Remainder), whole.clone(), scale / by)
+            }
+            Operation::Divide if scale % by == 0 && held(whole) == -scale / by => {
+                (whole.clone(), part(Operation::Remainder), -scale / by)
+            }
+            Operation::Remainder if held(whole) == -scale => {
+                (whole.clone(), part(Operation::Divide), -scale * by)
+            }
+            _ => return None,
+        };
+        Some(([operand.text(), other.text()], third, multiple))
+    });
+    if let Some((gone, third, multiple)) = paired {
+        for part in gone {
+            sum.remove(&part);
+        }
+        let rest = sum.into_values().chain([(multiple, third)]);
+        return terms(&sum_of(rest, offset), ctx);
+    }
+    Ok((sum.into_values().collect(), offset))
 }
 
 /// The sum of `terms` and `offset`, as the normal form spells a sum.
@@ -674,9 +706,10 @@ fn unscaled(sites: &mut [Site], cone: &mut Body, position: usize) {
 /// that gave another and is given in turn passes on what gives it.
 ///
 /// A parameter the others give in part keeps what is its own: the terms of its sum the others give are computed
-/// in the body, and what is left is the parameter where that is terms of its sum and has a smaller extent at every
-/// site. A flat index beside the head whose group it holds (`128 * (h / 3) + c` beside `h`) is the column `c`, and
-/// the subroutine stands over the heads and the columns, not over every group's columns at every head.
+/// in the body, and what is left is the parameter where that has a smaller extent at every site. A flat index
+/// beside the head whose group it holds (`128 * (h / 3) + c` beside `h`) is the column `c`, and the subroutine
+/// stands over the heads and the columns, not over every group's columns at every head. A site that writes the
+/// index whole beside its quotient (`m` beside `m / 128`) is left the remainder ([`terms`]).
 ///
 /// The parameter of the largest extent goes first, so the subroutine is over the fewest cells.
 fn given(sites: &mut [Site], cone: &mut Body) -> Result<Vec<usize>> {
@@ -749,17 +782,12 @@ fn given(sites: &mut [Site], cone: &mut Body) -> Result<Vec<usize>> {
         let Some(gives) = part else {
             continue;
         };
-        // What is left of the parameter at each site, where that is terms of the site's own sum and a smaller
-        // parameter at every one: a site whose sum does not hold what is given would be left a difference.
+        // What is left of the parameter at each site, where that is a smaller parameter at every one.
         let mut left: Vec<(Expression, Dim)> = Vec::with_capacity(sites.len());
         for site in sites.iter() {
-            let asked = &site.params[candidate];
-            let (own, _) = terms(asked, &site.ctx)?;
-            let less = Expression::binary(Operation::Subtract, asked.clone(), at(site, &gives));
+            let asked = site.params[candidate].clone();
+            let less = Expression::binary(Operation::Subtract, asked, at(site, &gives));
             let (rest, offset) = terms(&less, &site.ctx)?;
-            if !rest.iter().all(|term| own.contains(term)) {
-                break;
-            }
             let rest = sum_of(rest, offset);
             let smaller = site.extent(&rest).filter(|now| {
                 let before = extent(site, candidate);

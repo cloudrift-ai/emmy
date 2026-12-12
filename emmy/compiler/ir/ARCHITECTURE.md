@@ -848,10 +848,10 @@ recurrence a step back. Its parameters are what it reads of the coordinates boun
   what is multiplied (`16 * (k / 16)` is a value over `k / 16`). One the others give is computed in the body: a flat
   index beside its row and column, `m / 8` beside `m / 4`, and one whose coordinates another parameter gives back
   (`p` beside `128 * p + a`, with `a` under 128, is the index divided by 128; a padded row beside the row shifted).
-  One given in part keeps the terms of its sum the others do not give, where those are terms of its sum at every
-  site and span fewer cells: `128 * (h / 3) + c` beside `h` is the column `c`. Each spans what its sites read of
-  it: one past the largest value its expression takes, its range where that is exact (`Expression::exact_range`,
-  below), which a clamp's is.
+  One given in part keeps the terms of its sum the others do not give, where those span fewer cells at every site:
+  `128 * (h / 3) + c` beside `h` is the column `c`, and a site that writes the index whole beside its quotient
+  (`m` beside `m / 128`) is left the remainder. Each spans what its sites read of it: one past the largest value
+  its expression takes, its range where that is exact (`Expression::exact_range`, below), which a clamp's is.
 - **Two parameters are one value where the normal form spells them alike.** What the body computes for a site comes
   back as that site's own text when the kernel is written out, so nothing is held equal that the first layer does
   not spell alike, and no parameter starts at the least value its sites take: which sites are one subroutine would
