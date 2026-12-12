@@ -496,25 +496,35 @@ fn alike(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> bool {
 }
 
 /// The multiple and the offset every one of `sites` reads its parameter at `position` as, and what each multiplies:
-/// `None` where they do not agree on one, or the parameter is read as it is.
+/// `None` where they do not agree on one, or the parameter is read as it is. Sites that agree on the multiple and
+/// read at offsets of their own, each a multiple of it, read the multiples of what each multiplies moved by its
+/// offset: three blocks of one weight at rows 0, 256 and 512, each in groups of sixteen rows.
 fn scaled(sites: &[Site], position: usize) -> Option<(i64, i64, Vec<Expression>)> {
-    let mut common: Option<(i64, i64)> = None;
-    let mut cores = Vec::with_capacity(sites.len());
+    let mut read: Vec<(i64, i64, Expression)> = Vec::with_capacity(sites.len());
     for site in sites {
         let simplified = site.params[position].simplify(&site.ctx).ok()?;
         let form = affine_terms(&simplified, ExprClass::Index);
         let [(scale, core)] = &form.terms[..] else {
             return None;
         };
-        let read = (*scale as i64, form.offset as i64);
-        if common.is_some_and(|held| held != read) {
-            return None;
-        }
-        common = Some(read);
-        cores.push(core.clone());
+        read.push((*scale as i64, form.offset as i64, core.clone()));
     }
-    let (scale, offset) = common?;
-    (scale != 1 || offset != 0).then_some((scale, offset, cores))
+    let (scale, offset) = read.first().map(|(scale, offset, _)| (*scale, *offset))?;
+    if read.iter().any(|(theirs, _, _)| *theirs != scale) {
+        return None;
+    }
+    if read.iter().all(|(_, theirs, _)| *theirs == offset) {
+        let cores = read.into_iter().map(|(_, _, core)| core).collect();
+        return (scale != 1 || offset != 0).then_some((scale, offset, cores));
+    }
+    if scale.abs() < 2 || read.iter().any(|(_, theirs, _)| theirs % scale != 0) {
+        return None;
+    }
+    let cores = read
+        .into_iter()
+        .map(|(_, theirs, core)| sum_of([(1, core)], theirs / scale))
+        .collect();
+    Some((scale, 0, cores))
 }
 
 /// An index expression as a quotient by a positive integer: what is divided, and by what.

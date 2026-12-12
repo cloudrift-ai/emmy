@@ -756,6 +756,37 @@ mod tests {
     }
 
     #[test]
+    fn rows_read_at_one_multiple_and_offsets_that_are_multiples_of_it_are_one_subroutine_over_the_rows_read()
+     {
+        // Three blocks of one weight at rows 0, 64 and 128, each read at every sixteenth row. The sum of such a row
+        // is read by sixteen columns: one subroutine over the twelve rows the blocks read between them, called at
+        // the column's group moved by its block. It does not stand over the 177 rows a flat row would take.
+        let seen = formed(
+            "for k in 0..64:
+  for e in 0..8:
+    y0 = load X[16 * (k / 16), e]
+    z0 <- add(z0, y0) over e
+    y1 = load X[16 * (k / 16) + 64, e]
+    z1 <- add(z1, y1) over e
+    y2 = load X[16 * (k / 16) + 128, e]
+    z2 <- add(z2, y2) over e
+  own = load O[k]
+  a = z0 * own
+  b = z1 + own
+  d = z2 - own
+  u = a * b
+  v = u * d
+  out[k] = v",
+        );
+        assert_eq!(seen.matches(") -> ").count(), 1, "{seen}");
+        assert!(seen.contains("(p0 in 0..12) -> acc0:"), "{seen}");
+        assert!(seen.contains("load X[16 * p0, a1]"), "{seen}");
+        for moved in ["](a0 / 16)", "](a0 / 16 + 4)", "](a0 / 16 + 8)"] {
+            assert!(seen.contains(moved), "{seen}");
+        }
+    }
+
+    #[test]
     fn a_value_read_at_a_quotient_of_a_coordinate_is_repeated_work_over_the_quotients() {
         // The sum of a group of sixteen is read by every one of its sixteen columns, and once more at the group
         // itself: one subroutine over the four groups. The square it folds has one reader once the two sums are
