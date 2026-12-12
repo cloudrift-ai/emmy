@@ -6,7 +6,7 @@ from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.expression import Literal, placeholder
 from emmy.compiler.ir.frontend.ir import ReshapeOp, SliceOp
 from emmy.compiler.ir.loop.ir import LoopOp
-from emmy.compiler.ir.stmt import Body, parse_body
+from emmy.compiler.ir.stmt import Body, Call, parse_body
 from emmy.compiler.ir.tensor.ir import IndexMapOp, IndexSource
 from emmy.compiler.specialize import rehint_program, specialize_program
 
@@ -95,6 +95,39 @@ def test_rehint_program_rehints_the_parent_of_a_loop_window():
     rehinted = rehint_program(graph, {"keys": 100})
 
     assert [loop.axis.window.parent.extent.hint for loop in rehinted.nodes["y"].op.body.loops] == [100]
+
+
+def test_rehint_program_keeps_a_kernel_its_sizes_change_nothing_in():
+    """Sizes that name no dim of a kernel leave its op the object it was, so the kernel is not formed again. A call
+    names its subroutine by the object: a subroutine built again equal makes the body another one, which misses
+    every memo of the normal form. A kernel's identity rehints its stored program at no sizes."""
+    body = parse_body(
+        """
+sub project(row in 0..3, col in 0..8) -> sum:
+    for k in 0..16:
+        xv = load x[row, k]
+        wv = load weight[col, k]
+        product = multiply(xv, wv)
+        sum <- add(sum, product) over k
+
+for r in 0..3:
+    for c in 0..8:
+        left = call project[x, weight](r, c)
+        right = call project[x, weight](r, (c + 4) % 8)
+        value = add(left, right)
+        out[r, c] = value
+"""
+    )
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (3, 16)), node_id="x")
+    graph.add_node(InputOp(), [], Tensor("weight", (8, 16)), node_id="weight")
+    graph.add_node(LoopOp(body=body), ["x", "weight"], Tensor("out", (3, 8)), node_id="out")
+    graph.inputs, graph.outputs = ["x", "weight"], ["out"]
+    op = graph.nodes["out"].op
+    assert tuple(op.body.iter_of_type(Call)), "the kernel keeps its subroutine"
+
+    assert rehint_program(graph, {}).nodes["out"].op is op
+    assert rehint_program(graph, {"keys": 100}).nodes["out"].op is op
 
 
 def test_specialize_program_rejects_invalid_binding_values():
