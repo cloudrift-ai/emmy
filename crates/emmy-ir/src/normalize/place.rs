@@ -5,8 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::definitions::fresh;
-use super::outline::{folded, without_accum};
-use super::{refilled, with_bodies};
+use super::{folded, refilled, with_bodies, without_accum};
 use crate::body::{Body, free_names};
 use crate::expr::Expression;
 use crate::numbering::{Key, Number, Numbering, Param, value_numbers};
@@ -400,7 +399,7 @@ impl Placer<'_> {
     /// placed as a value is, at the shallowest scope that binds what it reads. A loop that folds several holds
     /// them side by side (sibling reduce loops over one range are one loop) and moves no further than the one that
     /// reads most, so each of the others leaves it for `up`, in a loop of its own over what it folds. The loop keeps
-    /// one reduction at the least, one another statement reads while it runs, and one a second loop folds too: that
+    /// the one that reads most, one another statement reads while it runs, and one a second loop folds too: that
     /// is one value computed twice (congruent states are one name), which leaves the body where nothing reads it.
     fn reductions_out(
         &mut self,
@@ -423,11 +422,7 @@ impl Placer<'_> {
             .copied()
             .filter(|name| folded(l, *name).is_some())
             .collect();
-        let mut held = folds.len();
         for name in folds {
-            if held == 1 {
-                break;
-            }
             if !self.folded_once.contains(&name) {
                 continue;
             }
@@ -463,7 +458,6 @@ impl Placer<'_> {
                 self.settle(&[name], target, &marks);
                 up.push((target, Statement::rename(&alone, &own)));
                 built = rest;
-                held -= 1;
             }
         }
         Ok(built)

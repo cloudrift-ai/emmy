@@ -310,6 +310,36 @@ pub(crate) fn refilled(
     }
 }
 
+/// The accumulation of `name` that `l` folds: it stands in the loop's body, or in a loop of that body which folds
+/// it over this loop's axis too.
+pub(crate) fn folded(l: &Loop, name: Name) -> Option<&Accum> {
+    l.body.stmts().iter().find_map(|stmt| match &**stmt {
+        Statement::Accum(a) if a.name == name => Some(a),
+        Statement::Loop(inner) => folded(inner, name).filter(|a| a.axes.contains(&l.axis.name)),
+        _ => None,
+    })
+}
+
+/// `stmt`, a loop that folds `name`, without that accumulation; `None` where another statement of the loop reads
+/// the accumulator while it runs, which no value read after the loop stands for.
+pub(crate) fn without_accum(stmt: &Arc<Statement>, name: Name) -> Option<Arc<Statement>> {
+    let mut running = false;
+    let bodies = stmt
+        .nested()
+        .iter()
+        .map(|child| {
+            child.map_stmts(&mut |inner| match &**inner {
+                Statement::Accum(a) if a.name == name => None,
+                _ => {
+                    running |= inner.nested().is_empty() && inner.deps().contains(&name);
+                    Some(inner.clone())
+                }
+            })
+        })
+        .collect();
+    (!running).then(|| with_bodies(stmt, bodies))
+}
+
 fn substituted(stmt: &Arc<Statement>, name: &Name, value: Expression) -> Arc<Statement> {
     Statement::substitute(stmt, &HashMap::from([(*name, value)]))
 }

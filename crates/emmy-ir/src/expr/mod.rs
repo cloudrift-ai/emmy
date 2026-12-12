@@ -1085,12 +1085,11 @@ impl Expression {
     /// tell it ([`Expression::exact_range`]): a subroutine's parameter that stands for the select ranges over just
     /// that, and what the ranges decide of one they decide of the other.
     pub fn range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
-        if self.selects()
-            && let Some(exact) = self.exact_range(ctx)
-        {
-            return Some(exact);
-        }
-        self.spanned(ctx, false)
+        let hull = self.spanned(ctx, false)?;
+        Some(match self.selects() {
+            true => self.exact_range(ctx).unwrap_or(hull),
+            false => hull,
+        })
     }
 
     /// Whether the expression holds a select at any depth.
@@ -1101,76 +1100,76 @@ impl Expression {
     }
 
     /// [`Expression::range`] where its two ends are values the expression takes, and `None` where the analysis
-    /// cannot tell. `ctx` holds each name's own range: every value of it, whatever the other names are.
+    /// cannot tell. `ctx` holds each name's own range: every value of it, whatever the other names are. A name of a
+    /// symbolic size has no such range, and nothing that reads one is exact.
     ///
-    /// A select is read case by case ([`Expression::in_every_case`]), and the range is the hull of the cases. With
-    /// no select, the arithmetic is exact for a name, for a quotient by an integer, for a remainder that stays in
-    /// one run of its divisor or whose operand takes every value of a run, for a product of parts that read no
-    /// name in common, and for a sum or a difference whose parts reach their ends together: they read no name in
-    /// common, or move one way with each name they share (a row's quotient beside its remainder in one run).
-    /// Where that fails beside a remainder that crosses runs of its divisor, the runs are the cases.
+    /// A select is read case by case. A comparison its test makes splits the range of one name it reads, in halves,
+    /// until the ranges decide the comparison on each part or the part is one value, which then stands for the
+    /// name. Every part is a box of the ranges, so the hull of the parts is exact where each part is. With no
+    /// comparison left, the arithmetic is exact for a name, for a quotient by an integer, for a remainder that
+    /// stays in one block of its divisor or whose operand takes every value of a block, for a product of parts
+    /// that read no name in common, and for a sum or a difference whose parts reach their ends together: they read
+    /// no name in common, or move one way with each name they share (a row's quotient beside its remainder in one
+    /// block). Where that fails beside a remainder that crosses blocks of its divisor, the blocks are the cases.
+    ///
+    /// No count bounds the cases: a test of one name's rising expression costs the halvings that find where it
+    /// turns, and a test of two names a case for each value of one where the other decides nothing.
     pub fn exact_range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
-        let mut hull: Option<Interval> = None;
-        let exact = self.in_every_case(ctx, &mut |case, under| {
-            let range = case.case_range(under);
-            hull = range.map(|range| hull.map_or(range, |held| held.hull(range)));
-            range.is_some()
-        });
-        hull.filter(|_| exact)
-    }
-
-    /// Whether `holds` of the expression in every case of its selects. A comparison a select tests splits the
-    /// range of one name it reads, in halves, until the ranges decide the comparison on each part or the part is
-    /// one value, which then stands for the name. `holds` is asked of the expression as it simplifies on each
-    /// part, under the ranges there; every part is a box of the ranges, and the parts are all of them. No count
-    /// bounds the cases: a test of one name's rising expression costs the halvings that find where it turns, and
-    /// a test of two names a case for each value of one where the other decides nothing.
-    fn in_every_case(
-        &self,
-        ctx: &SimplifyCtx,
-        holds: &mut dyn FnMut(&Expression, &SimplifyCtx) -> bool,
-    ) -> bool {
-        let Ok(simplified) = self.simplify(ctx) else {
-            return false;
-        };
-        let Some((comparison, name)) = simplified.open_comparison(ctx) else {
-            return holds(&simplified, ctx);
-        };
-        let decided = |under: &SimplifyCtx| {
-            comparison
-                .simplify(under)
-                .is_ok_and(|told| told.as_literal().is_some())
-        };
-        simplified.by_cases(ctx, &decided, name, &mut |case, under| {
-            case.in_every_case(under, holds)
-        })
-    }
-
-    /// The exact range of an expression no select of which tests an open comparison: the arithmetic's where it is
-    /// exact, else the hull over the runs of a remainder that crosses them.
-    fn case_range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
-        if let Some(range) = self.spanned(ctx, true) {
+        let simplified = self.simplify(ctx).ok()?;
+        if let Some((comparison, name)) = simplified.undecided_comparison(ctx) {
+            let decided = |part: &SimplifyCtx| {
+                comparison
+                    .simplify(part)
+                    .is_ok_and(|told| told.as_literal().is_some())
+            };
+            return simplified.hull_of_cases(ctx, &decided, name);
+        }
+        if let Some(range) = simplified.spanned(ctx, true) {
             return Some(range);
         }
-        let (operand, by, name) = self.open_remainder(ctx)?;
-        let one_run =
-            |under: &SimplifyCtx| operand.range(under).is_some_and(|held| runs(held, by) == 1);
-        let mut hull: Option<Interval> = None;
-        let exact = self.by_cases(ctx, &one_run, name, &mut |case, under| {
-            let range = case
-                .simplify(under)
-                .ok()
-                .and_then(|case| case.case_range(under));
-            hull = range.map(|range| hull.map_or(range, |held| held.hull(range)));
-            range.is_some()
-        });
-        hull.filter(|_| exact)
+        let (operand, by, name) = simplified.remainder_across_blocks(ctx)?;
+        let one_block = |part: &SimplifyCtx| {
+            operand
+                .range(part)
+                .is_some_and(|held| divisor_blocks(held, by) == 1)
+        };
+        simplified.hull_of_cases(ctx, &one_block, name)
     }
 
-    /// The name of fewest values among those the expression reads that have more than one.
-    fn open_name(&self, ctx: &SimplifyCtx) -> Option<Name> {
+    /// The hull of the exact ranges over the parts of the range of `name`: the range in halves until the ranges
+    /// are `settled` on a part or the part is one value, which then stands for the name. `None` where a part has
+    /// no exact range.
+    fn hull_of_cases(
+        &self,
+        ctx: &SimplifyCtx,
+        settled: &dyn Fn(&SimplifyCtx) -> bool,
+        name: Name,
+    ) -> Option<Interval> {
+        let within = ctx.ranges.get(&name).copied()?;
+        if within.lo == within.hi {
+            let value = Expression::int(i64::try_from(within.lo).ok()?);
+            return self
+                .substitute(&HashMap::from([(name, value)]))
+                .exact_range(ctx);
+        }
+        if settled(ctx) {
+            return self.exact_range(ctx);
+        }
+        let middle = within.lo + (within.hi - within.lo) / 2;
+        let half = |lo: i128, hi: i128| {
+            let mut part = ctx.clone();
+            part.ranges.insert(name, Interval::new(lo, hi));
+            self.hull_of_cases(&part, settled, name)
+        };
+        Some(half(within.lo, middle)?.hull(half(middle + 1, within.hi)?))
+    }
+
+    /// The name of fewest values the expression reads, among those that take every value of a range of more than
+    /// one: what a case analysis splits.
+    fn name_to_split(&self, ctx: &SimplifyCtx) -> Option<Name> {
         self.free_vars()
             .into_iter()
+            .filter(|name| ctx.takes_its_range(name))
             .filter_map(|name| {
                 let held = ctx.ranges.get(&name)?;
                 (held.lo < held.hi).then_some((held.hi - held.lo, name))
@@ -1179,9 +1178,8 @@ impl Expression {
             .map(|(_, name)| name)
     }
 
-    /// The first comparison a select of the expression tests that reads a name of more than one value, with that
-    /// name ([`Expression::open_name`]).
-    fn open_comparison(&self, ctx: &SimplifyCtx) -> Option<(Expression, Name)> {
+    /// The first comparison a select of the expression tests that reads a name to split, with that name.
+    fn undecided_comparison(&self, ctx: &SimplifyCtx) -> Option<(Expression, Name)> {
         self.subterms()
             .iter()
             .filter_map(|term| match &**term {
@@ -1190,57 +1188,25 @@ impl Expression {
             })
             .flatten()
             .filter(|part| part.operation().is_some_and(|(op, _)| op.is_comparison()))
-            .find_map(|comparison| Some((comparison.clone(), comparison.open_name(ctx)?)))
+            .find_map(|comparison| Some((comparison.clone(), comparison.name_to_split(ctx)?)))
     }
 
-    /// The first remainder by an integer whose operand crosses runs of it: the operand, the integer, and a name of
-    /// the operand ([`Expression::open_name`]).
-    fn open_remainder(&self, ctx: &SimplifyCtx) -> Option<(Expression, i128, Name)> {
+    /// The first remainder by an integer whose operand reaches more than one block of it: the operand, the
+    /// integer, and a name of the operand to split.
+    fn remainder_across_blocks(&self, ctx: &SimplifyCtx) -> Option<(Expression, i128, Name)> {
         self.subterms().iter().find_map(|term| {
             let (Operation::Remainder, [operand, by]) = term.operation()? else {
                 return None;
             };
             let by = by.int_literal().filter(|by| *by > 0)? as i128;
-            (runs(operand.range(ctx)?, by) > 1)
-                .then(|| Some((operand.clone(), by, operand.open_name(ctx)?)))?
+            (divisor_blocks(operand.range(ctx)?, by) > 1)
+                .then(|| Some((operand.clone(), by, operand.name_to_split(ctx)?)))?
         })
-    }
-
-    /// Whether `each` holds of the expression on every part of the range of `name`: the range in halves until the
-    /// ranges are `settled` on a part or the part is one value, which then stands for the name.
-    fn by_cases(
-        &self,
-        ctx: &SimplifyCtx,
-        settled: &dyn Fn(&SimplifyCtx) -> bool,
-        name: Name,
-        each: &mut dyn FnMut(&Expression, &SimplifyCtx) -> bool,
-    ) -> bool {
-        let Some(within) = ctx.ranges.get(&name).copied() else {
-            return false;
-        };
-        if within.lo == within.hi {
-            let Ok(value) = i64::try_from(within.lo) else {
-                return false;
-            };
-            let pinned = self.substitute(&HashMap::from([(name, Expression::int(value))]));
-            return each(&pinned, ctx);
-        }
-        if settled(ctx) {
-            return each(self, ctx);
-        }
-        let middle = within.lo + (within.hi - within.lo) / 2;
-        [(within.lo, middle), (middle + 1, within.hi)]
-            .into_iter()
-            .all(|(lo, hi)| {
-                let mut part = ctx.clone();
-                part.ranges.insert(name, Interval::new(lo, hi));
-                self.by_cases(&part, settled, name, each)
-            })
     }
 
     /// Whether the expression never falls as `name` grows (`up`), or never rises, whatever the other names are. One
     /// that does not read the name does both.
-    fn moves(&self, name: Name, up: bool, ctx: &SimplifyCtx) -> bool {
+    fn monotone(&self, name: Name, up: bool, ctx: &SimplifyCtx) -> bool {
         if !self.reads(name) {
             return true;
         }
@@ -1248,22 +1214,22 @@ impl Expression {
             return up && matches!(**self, Expr::Var(_));
         };
         match op {
-            Operation::Add => left.moves(name, up, ctx) && right.moves(name, up, ctx),
-            Operation::Subtract => left.moves(name, up, ctx) && right.moves(name, !up, ctx),
+            Operation::Add => left.monotone(name, up, ctx) && right.monotone(name, up, ctx),
+            Operation::Subtract => left.monotone(name, up, ctx) && right.monotone(name, !up, ctx),
             Operation::Multiply => match (left.int_literal(), right.int_literal()) {
-                (Some(scale), _) => right.moves(name, up == (scale >= 0), ctx),
-                (_, Some(scale)) => left.moves(name, up == (scale >= 0), ctx),
+                (Some(scale), _) => right.monotone(name, up == (scale >= 0), ctx),
+                (_, Some(scale)) => left.monotone(name, up == (scale >= 0), ctx),
                 _ => false,
             },
             Operation::Divide | Operation::FloorDivide => {
-                right.int_literal().is_some_and(|by| by > 0) && left.moves(name, up, ctx)
+                right.int_literal().is_some_and(|by| by > 0) && left.monotone(name, up, ctx)
             }
             Operation::Remainder => {
-                let one_run = right.int_literal().filter(|by| *by > 0).is_some_and(|by| {
+                let one_block = right.int_literal().filter(|by| *by > 0).is_some_and(|by| {
                     left.range(ctx)
-                        .is_some_and(|held| runs(held, by as i128) == 1)
+                        .is_some_and(|held| divisor_blocks(held, by as i128) == 1)
                 });
-                one_run && left.moves(name, up, ctx)
+                one_block && left.monotone(name, up, ctx)
             }
             _ => false,
         }
@@ -1277,9 +1243,9 @@ impl Expression {
             .into_iter()
             .filter(|name| read.contains(name))
             .all(|name| {
-                [true, false]
-                    .iter()
-                    .any(|up| self.moves(name, *up, ctx) && other.moves(name, *up != opposed, ctx))
+                [true, false].iter().any(|up| {
+                    self.monotone(name, *up, ctx) && other.monotone(name, *up != opposed, ctx)
+                })
             })
     }
 
@@ -1328,7 +1294,11 @@ impl Expression {
     /// which no select has here ([`Expression::exact_range`] reads a select case by case).
     fn spanned(&self, ctx: &SimplifyCtx, exact: bool) -> Option<Interval> {
         match &**self {
-            Expr::Var(name) => ctx.ranges.get(name).copied(),
+            Expr::Var(name) => ctx
+                .ranges
+                .get(name)
+                .copied()
+                .filter(|_| !exact || ctx.takes_its_range(name)),
             // A built-in's range is the launch's where the context names it, else what the hardware allows.
             Expr::Builtin(builtin) => (!exact).then(|| {
                 ctx.ranges
@@ -1387,12 +1357,12 @@ impl Expression {
                     Operation::Divide | Operation::FloorDivide => (lb.lo == lb.hi && lb.lo > 0)
                         .then(|| Interval::new(la.lo.div_euclid(lb.lo), la.hi.div_euclid(lb.lo))),
                     Operation::Remainder if lb.lo != lb.hi || lb.lo <= 0 => None,
-                    Operation::Remainder if !exact => Some(Interval::new(0, lb.lo - 1)),
-                    // One run of the divisor keeps the order of what is divided.
-                    Operation::Remainder if runs(la, lb.lo) == 1 => Some(Interval::new(
+                    // One block of the divisor keeps the order of what is divided.
+                    Operation::Remainder if divisor_blocks(la, lb.lo) == 1 => Some(Interval::new(
                         la.lo.rem_euclid(lb.lo),
                         la.hi.rem_euclid(lb.lo),
                     )),
+                    Operation::Remainder if !exact => Some(Interval::new(0, lb.lo - 1)),
                     Operation::Remainder => (la.hi - la.lo + 1 >= lb.lo
                         && args[0].takes_every_value(ctx))
                     .then(|| Interval::new(0, lb.lo - 1)),
@@ -1665,8 +1635,9 @@ pub use parse::*;
 pub use polyhedron::{Affine, Constraint, IntegerPolyhedron};
 pub use simplify::*;
 
-/// How many runs of `by` the range `held` reaches into: one where every value of it has one quotient by `by`.
-fn runs(held: Interval, by: i128) -> i128 {
+/// How many blocks of `by` values the range `held` reaches into: one where every value of it has one quotient by
+/// `by`.
+fn divisor_blocks(held: Interval, by: i128) -> i128 {
     held.hi.div_euclid(by) - held.lo.div_euclid(by) + 1
 }
 

@@ -326,7 +326,7 @@ pub fn canonicalize_free_axis_order(body: &Body) -> Result<Body> {
 /// Whether `stmt` stands wherever its readers do: a value, or a block with no effect (a reduction). Placement holds
 /// each at the shallowest scope that binds what it reads, so where one stands between the loops of a nest follows
 /// the order of the loops, and says nothing of it.
-fn placed(stmt: &Arc<Statement>) -> bool {
+fn free_to_move(stmt: &Arc<Statement>) -> bool {
     match stmt.nested().is_empty() {
         true => stmt.is_pure() || matches!(**stmt, Statement::Call(_)),
         false => {
@@ -364,7 +364,7 @@ fn ordered_nest(body: &Body) -> Result<Body> {
     while let Some((last, before)) = current.stmts().split_last()
         && let Statement::Loop(l) = &**last
         && !l.is_reduce()
-        && before.iter().all(placed)
+        && before.iter().all(free_to_move)
     {
         let before = before.iter().map(ordered_within).collect::<Result<_>>()?;
         chain.push(l.clone());

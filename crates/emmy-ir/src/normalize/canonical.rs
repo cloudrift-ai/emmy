@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::definitions::fresh;
 use super::ties;
 use super::{refilled, unify_siblings, with_bodies};
 use crate::body::{Body, free_names, unique};
@@ -463,10 +464,15 @@ fn condition_canonical(
         }
     }
     compared.sort_by_cached_key(|(integer, _)| ranked(integer, rank));
+    // Each under a name the test does not read, in the order of their ranks.
+    let mut taken: HashSet<Name> = e.free_vars().into_iter().collect();
     let stands: Vec<(Name, Expression, usize)> = compared
         .into_iter()
         .enumerate()
-        .map(|(place, (integer, depth))| (Name::new(&format!("__t{place:03}")), integer, depth))
+        .map(|(place, (integer, depth))| {
+            let stand = fresh(&Name::new(&format!("t{place:03}")), &mut taken);
+            (stand, integer, depth)
+        })
         .collect();
     // Where each name of a constraint is bound: a compared integer inside the innermost coordinate it reads.
     let bound = |name: Name| {
@@ -477,7 +483,7 @@ fn condition_canonical(
     };
     let named = match stands.is_empty() {
         true => e.clone(),
-        false => standing(e, &stands),
+        false => with_stand_ins(e, &stands),
     };
     let (held, mut rest) = IntegerPolyhedron::of(&named, &|name| bound(name).is_some());
     if held.is_empty() {
@@ -540,7 +546,7 @@ fn integers_compared(
 }
 
 /// How deep the innermost coordinate `e` reads is bound, where `e` is an integer of coordinates alone: built of
-/// them and integers by sums, products, remainders, floor quotients (an index's quotient is one) and selects.
+/// them and integers by the operations that keep integers whole (an index's quotient is one) and by selects.
 fn integer_depth(e: &Expression, class: ExprClass, coordinate: Coordinate) -> Option<usize> {
     match &**e {
         Expr::Var(name) => coordinate(*name),
@@ -553,31 +559,20 @@ fn integer_depth(e: &Expression, class: ExprClass, coordinate: Coordinate) -> Op
             Some(test.map_or(branches, |test| test.max(branches)))
         }
         _ => {
-            let (op, [left, right]) = e.operation()? else {
-                return None;
-            };
-            let whole = matches!(
-                op,
-                Operation::Add
-                    | Operation::Subtract
-                    | Operation::Multiply
-                    | Operation::Remainder
-                    | Operation::FloorDivide
-            ) || (op == Operation::Divide && class == ExprClass::Index);
-            let depths = (
-                integer_depth(left, class, coordinate)?,
-                integer_depth(right, class, coordinate)?,
-            );
-            whole.then_some(depths.0.max(depths.1))
+            let (op, args) = e.operation()?;
+            let whole = op.info().integer || (op == Operation::Divide && class == ExprClass::Index);
+            let depths = args.iter().map(|arg| integer_depth(arg, class, coordinate));
+            let deepest = depths.collect::<Option<Vec<usize>>>()?.into_iter().max();
+            deepest.filter(|_| whole)
         }
     }
 }
 
 /// `e` with each compared integer of `stands` the name that stands for it.
-fn standing(e: &Expression, stands: &[(Name, Expression, usize)]) -> Expression {
+fn with_stand_ins(e: &Expression, stands: &[(Name, Expression, usize)]) -> Expression {
     match stands.iter().find(|(_, integer, _)| integer == e) {
         Some((stand, _, _)) => Expression::var(stand),
-        None => e.map_children(&mut |child| standing(child, stands)),
+        None => e.map_children(&mut |child| with_stand_ins(child, stands)),
     }
 }
 

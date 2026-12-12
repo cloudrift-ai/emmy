@@ -677,6 +677,14 @@ impl SimplifyCtx {
         SimplifyCtx::default()
     }
 
+    /// Whether `name` takes every value of its range, whatever the other names are: its range is its own, and no
+    /// symbolic size bounds it (a symbolic axis ranges to a sentinel no run reaches).
+    pub fn takes_its_range(&self, name: &Name) -> bool {
+        self.bounds
+            .get(name)
+            .is_none_or(|bound| bound.int_literal().is_some())
+    }
+
     pub fn extend(&self, name: &str, interval: Interval, bound: Option<Expression>) -> SimplifyCtx {
         let mut out = self.clone();
         out.ranges.insert(name.into(), interval);
