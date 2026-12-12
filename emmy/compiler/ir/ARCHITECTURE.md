@@ -1197,9 +1197,10 @@ Symbolic-extent axes get `[0, sentinel]` ranges (non-negativity for the inner
 
 **A range says where it is exact.** `Expression::range` is conservative: the hull of what the parts can take.
 `Expression::exact_range` is that range where both ends are values the expression takes, and nothing where it cannot
-tell. Arithmetic is exact for a name of a static range, a quotient by an integer, a remainder whose operand stays
-between two multiples of the divisor, a product of parts that share no name, and a sum or a difference whose parts
-reach their ends together (they share no name, or move one way with each name they share). A select, and a remainder
+tell. Arithmetic is exact for a name that takes its range (no symbolic size bounds it, and the expression does not
+also read a coordinate that bounds it), a quotient by an integer, a remainder whose operand stays between two
+multiples of the divisor, a product of parts that share no name, and a sum or a difference whose parts reach their
+ends together (they share no name, or move one way with each name they share). A select, and a remainder
 whose operand crosses a multiple, is read case by case: the range of one name is split in halves until each part
 decides the test, stays between two multiples, or is one value. Each part is a box of the ranges, so the hull of the
 parts is exact where each part is. No count bounds the cases: a test of two names costs a case for each value of one.

@@ -577,7 +577,11 @@ outside the crate's normal form but the restamp's reading of a kernel no program
   its answer is exact: both ends are values the expression takes. A select is read case by case, a comparison its
   test makes splitting one name's range in halves until the ranges decide it. So a clamp has an extent whatever the
   axis, and so has a clamp inside a flat index, a pad, a test of a quotient or of a flat index. Where the analysis
-  cannot tell, the group takes the bare coordinates, as it did past 4096 cells: TBD_FALLBACKS.
+  cannot tell, the group takes the bare coordinates, as it did past 4096 cells: no group of the goldens' 506
+  programs does. A name a symbolic size bounds takes no range. A name another coordinate bounds, a loop that runs
+  as far as an outer one has come, takes its range where the expression does not read that coordinate too: read
+  as a name with no range, it sent 105 groups of the gated delta rule to the bare coordinates. An extent is asked
+  only of the parameters a subroutine keeps.
 - **The range of a select is the exact one everywhere** (unique). With a clamp a parameter, the ranges decided
   more of the parameter than of the clamp it stands for, and a clamp of a clamp stood in the kernel where the
   subroutine had none. One range for both keeps the kernel written out again the kernel it was.
