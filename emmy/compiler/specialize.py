@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import operator
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 
@@ -33,10 +32,9 @@ def _rewrite_body(body: Body, fn: Callable[[object], object | None], done: dict 
 
     def over(target: Subroutine) -> Subroutine:
         if target not in done:
-            axes = tuple(rewrite(axis, fn) for axis in target.axes)
-            inner = _rewrite_body(target.body, fn, done)
+            axes, inner = rewrite(target.axes, fn), _rewrite_body(target.body, fn, done)
             seed = None if target.seed is None else over(target.seed)
-            kept = inner is target.body and seed is target.seed and all(map(operator.is_, axes, target.axes))
+            kept = axes is target.axes and inner is target.body and seed is target.seed
             done[target] = target if kept else Subroutine(target.name, axes, inner, target.result, seed)
         return done[target]
 
@@ -47,7 +45,7 @@ def _rewrite_body(body: Body, fn: Callable[[object], object | None], done: dict 
         return stmt
 
     stmts = [stmt.rewrite(lambda name: name, axis_fn=lambda axis: rewrite(axis, fn)) for stmt in body.map(visit)]
-    return body if all(map(operator.is_, stmts, body)) else Body(stmts)
+    return body if all(new is old for new, old in zip(stmts, body, strict=True)) else Body(stmts)
 
 
 def _bound_expression(expression: Expression, bindings: Mapping[str, int], *, extent: bool) -> Expression:
