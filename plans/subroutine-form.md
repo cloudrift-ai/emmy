@@ -1,8 +1,8 @@
 # Loop IR keeps its subroutines, and each subroutine has a storage site
 
-Written 2026-12-09 on `main` (60e7b7347), revised 2026-12-10. Seven PRs, one after the other, in the order that needs
-the fewest workarounds between them. Any of them may re-key a kernel: nothing in the order protects a measured row,
-and the last PR records every hardware golden again.
+Written 2026-12-09 on `main` (60e7b7347), revised 2026-12-10 and 2026-12-12. Nine PRs, one after the other, in the
+order that needs the fewest workarounds between them. Any of them may re-key a kernel: nothing in the order protects a
+measured row, and the last PR records every hardware golden again.
 
 | PR | What | State |
 | --- | --- | --- |
@@ -11,9 +11,10 @@ and the last PR records every hardware golden again.
 | 2 | The crate writes a call out, and Python's way goes | merged (#1551) |
 | 3 | A kernel keeps its subroutines from fusion to the stored file, and a reader that needs every operation reads it written out | merged (#1553) |
 | 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | #1554, merged |
-| 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | #1555, not merged |
+| 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | #1555, ready for review |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | not started |
 | 6 | Scheduling and realization on the GPU | not started |
+| 6b | Optimization and cleanup, ahead of the tune: the compile time and memory the stack added come down, and what the PRs left in the wrong place is moved or removed | not started |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
 
 ## The shape
@@ -170,6 +171,9 @@ What is left between PRs is unfinished, not provisional:
   the tests that cannot pass until then, such as the reproduction gate's proxy.
 - **The tune DB's version** moves in every PR that re-keys a kernel. On main it is 22, PR 1 moves it to 23, and the
   DB's test pins the identities it was cut at.
+- **A slowdown is reported, not reduced.** Each PR body gives its times against its base (the bullet below). None is
+  held for them and none spends a stage on them: a reduction made while the form moves is measured against a form
+  that moves again. PR 6b takes them down once.
 - **What each PR is held to.** Not to kernels standing still, but to this:
   - Every case and every program of the suite matches eager. The realization corpus builds, and is correct on a card
     at finalization.
@@ -460,9 +464,11 @@ nest with a value between its loops, a select's extent taken from up to 4096 of 
 form offered over more cells than their values have.
 
 **Still open after PR 4b:**
+- **What the PR costs**: CI's test job, a golden's import, a test worker's memory, the Loop passes and the lift, with
+  the numbers under PR 6b, which takes them down.
 - **Forming a recurrence outlines its step's value in Python** (the worklist of `loop/assembly`), beside the crate's
   `value_subroutine`. The cut asks two of the rule's questions again in Python: whether a rounding belongs to its
-  reduction, and the walk that outlines each reduction a kernel folds.
+  reduction, and the walk that outlines each reduction a kernel folds. PR 6b moves them.
 - **A per-row value ahead of a sweep is no seam** (the scale after a row statistic). About a dozen stored cuts took
   it, none the fastest of several options. The rule holds it outside the sweep, so it is no repeated work.
 
@@ -659,6 +665,16 @@ their kernel and found no seam over their cells. Read again under this form, sym
 - 1 cut the contraction from the copy of its own result: `k_efb36fbc8ba1` (a100). The kernel is the contraction, and
   the form offers the cut at the dequantized weight (6,144 by 5,120 cells).
 
+**Left open by this PR:**
+- **Its times**: the Loop passes, the lift and a golden's import each take a few percent more than at PR 4 (the PR
+  body has them). PR 6b.
+- **A parameter read at one multiple and site-specific offsets keeps the multiple** (above). A change of the form,
+  so it is PR 5's or a follow-up's ahead of PR 6, and not PR 6b's.
+- **The select step's merge of copies reads a coordinate only.** A chunk's number as a quotient is not merged in the
+  kernel; as a subroutine's parameter it would be. No kernel has such branches today. PR 5 works in this place.
+- **Parameters the computation does not tell apart stand in the order the kernel states them**, and what the others
+  give of a parameter is read off them in order. No kernel states them in two orders today.
+
 Held to: one kernel has one form, on every kernel of the goldens' programs and of the corpus, and every stored body
 is final after one reading; the two counts; the seams against main; the time of the Loop passes, the lift and a
 golden's import against PR 4's head; the line count under `emmy/` does not grow (it grows by 27 lines, all in the
@@ -837,10 +853,61 @@ Done when: the chunk rule runs as the kernels of 6.0's winner on the RTX 5090 an
 program of the goldens finishes, the full suite passes on berserk, and the tests that need a card pass on the dev
 box's RTX 5090.
 
+## PR 6b: optimization and cleanup, ahead of the tune
+
+Added by the user on 2026-12-12, when PR 4 turned out to cost more than its body said: "Ignore slowdown. Add pre-tune
+phase for optimization and cleanup." It comes after the form (PR 4, 4b, 5) and the schedule space (PR 6) have stopped
+moving, and before anything is measured on them. It is the last PR that may re-key a kernel: a cleanup after PR 7
+that re-keys one loses its row. And the tune's agents lower every program many times on rented hosts, so they would
+pay the compile time in rented hours.
+
+**6b.0 Measure first**, against main at `993c542f5` (the commit before PR 4) and the head of PR 6, alone on berserk,
+with the commands that exist:
+- CI's test job: 34.9 minutes on PR 3's last run, 60.3 minutes on PR 4's.
+- The nightly `goldens` step in its runner's shape (8 workers, 8 CPUs, 28 GiB, 230 minutes): main's tree takes 3:18
+  on berserk, and PR 4's head was about half through at 3:28.
+- A golden's import into a fresh tune DB: 260 s, and 491 s at PR 4.
+- One test worker with its two children, collecting the golden lane: 2.17 GB and 14 minutes, and 3.55 GB and 28
+  minutes at PR 4.
+- The Loop passes and the lift over the RTX 5090 hardware golden, and its slowest programs. At PR 4 they take 7% and
+  13% more than on main, and program 78 of Qwen3.6-35B takes 144 s against 34 s and twice the memory.
+
+A profile names where the time goes before anything is changed.
+
+**6b.1 Optimization.** What is known at PR 4, each confirmed by 6b.0 first:
+- A stored kernel is formed twice on import (read, then re-hinted), and forming it builds it written out beside its
+  kept form. Where only the identity is wanted, it is read in the crate from the stored body, written out, and no
+  kernel is formed. Not a written-out op in a throwaway graph.
+- The crate's memos. The normal form's intermediates sit in a memo of their own, and an entry's weight does not
+  descend into a call's target, so a table holds more than its bound says.
+- A kernel rebuilt unchanged in Python is normalized again (found at PR 4's head; PR 4's hand-over has the
+  reproducer).
+- The normal form over 400 stored kernels takes 19.1 s against main's 3.4 s.
+- The reproduction gate counts its pools in every xdist worker while tests are collected, on two forked children
+  that build every hardware golden. That is on main too.
+
+**6b.2 Cleanup.** What the PRs left in the wrong place, from their hand-over notes:
+- The rule's three pieces still in Python (PR 4): forming a recurrence outlines its step's value, the cut asks two of
+  the rule's questions again, and four places rebuild every subroutine a body reaches.
+- The CPU backend cuts at every seam.
+- What PR 4b, PR 5 and PR 6 list as left open that is no change of the form.
+- One audit over the whole stack's diff against main before PR 1, as `AGENTS.md` steps 8 to 15 ask of one PR: code a
+  later PR made obsolete, a mechanism two PRs each built half of, the lines under `emmy/` and in the crate, and every
+  `ARCHITECTURE.md` and the glossary against the form as it ended.
+
+**Held to.** No decision about the form is taken here: a step changes how fast or where a thing is computed, not what
+a kernel is. A step that must re-key a kernel names it and counts it, and the PR restamps whole files as every PR
+does. No workaround lands.
+
+Done when: each number of 6b.0 is back at main's, or the PR body says what stays above and why; the nightly `goldens`
+step finishes inside its limit; each item of the audit is closed or names why it stays; the full suite passes on
+berserk.
+
 ## PR 7: tune, record and refit, once
 
-The only tune, record and refit of the plan, after the form (PR 4 and PR 5) and the schedule space (PR 6) have stopped
-moving. It carries the record and the refit #1539 left to follow: nothing is recorded or refit before it.
+The only tune, record and refit of the plan, after the form (PR 4, 4b and PR 5) and the schedule space (PR 6) have
+stopped moving, and after PR 6b, the last PR that may re-key a kernel. It carries the record and the refit #1539 left
+to follow: nothing is recorded or refit before it.
 
 - **Only the hardware goldens, on every card.** The recipe goldens are no part of the run. They are restamped at
   its end (step 8).
@@ -900,6 +967,8 @@ and pass the reproduction gate, and the stale list is empty.
 - **Main runs without measured evidence until PR 7.** Every PR restamps and drops the times of what it re-keys, and
   the priors are not refit. A compile from main in between falls to those priors, and a serving image built from it
   may be slower than its golden says.
+- **Main is slower until PR 6b.** From PR 4, CI's test job takes about 60 minutes against 35, and the nightly
+  `goldens` step does not finish inside its 230 minutes. The user accepted it (2026-12-12).
 - **The normal form may not settle.** The rule for what stays reads the loop order, and writing a call out can change
   it. The select merge, the rule and the roll join one fixed point. `test_normal_form_is_final` and the test that one
   kernel has one form hold it.
