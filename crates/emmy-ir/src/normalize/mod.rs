@@ -267,7 +267,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         } else {
             stmts.clone()
         };
-        let mut simplified = simplify_body(&inline_literals(&merged))?;
+        let mut simplified = fold_neutral_reductions(&simplify_body(&inline_literals(&merged))?);
         if canonical_loops {
             // What a Loop IR body says of its selects, each once: a value under the tests it is read under, a select
             // of a select as one, and branches that are one body at a stride as that body. Each reads a test off its
