@@ -213,15 +213,30 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
     unsettled(&stmts, "the optimized form")
 }
 
-/// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it once, and
-/// the operations of the body the rule leaves in normal form.
+/// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it, and the
+/// operations of the body the rule leaves in normal form.
+///
+/// The form is final when its own written-out form is the kernel the rule read: written out and formed again, a
+/// kernel is the kernel it was. A subroutine's parameters can spell as one cell what the kernel written out spelled
+/// as two, and the kernel written out again then holds one value where it held two, which the rule reads again.
 pub fn normalize_uncached(body: &Body) -> Result<Body> {
-    let written = written_out(body)?;
-    let ruled = repeated_work(&written)?;
-    if ruled.ptr_eq(&written) {
-        return Ok(written);
+    let mut written = written_out(body)?;
+    for _ in 0..8 {
+        let ruled = repeated_work(&written)?;
+        if ruled.ptr_eq(&written) {
+            return Ok(written);
+        }
+        let formed = operations(&ruled)?;
+        let again = written_out(&formed)?;
+        if again == written {
+            return Ok(formed);
+        }
+        written = again;
     }
-    operations(&ruled)
+    unsettled(
+        &written,
+        "the normal form of a kernel that keeps subroutines",
+    )
 }
 
 /// [`operations`], computed afresh.

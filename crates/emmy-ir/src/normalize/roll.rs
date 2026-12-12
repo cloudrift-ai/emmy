@@ -30,6 +30,7 @@ use super::outline::stored_subroutine;
 use super::subroutines::{RETURN, is_store, nest, unnest};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
+use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::Expression;
 use crate::field::{Exprs, SubroutineRef};
@@ -248,6 +249,21 @@ impl Values {
 
     /// What lies between `before` and `at`: `at` and what it reaches that `before` neither is nor reaches. `None`
     /// where `at` does not reach `before`.
+    /// The type the values' loads of `buffer` say, where one says any.
+    fn said(&self, buffer: Name) -> Option<DType> {
+        self.values.iter().find_map(|value| {
+            value
+                .sub
+                .body
+                .iter_stmts()
+                .iter()
+                .find_map(|stmt| match &**stmt {
+                    Statement::Load(load) if load.input == buffer => load.dtype,
+                    _ => None,
+                })
+        })
+    }
+
     /// Whether value `at` loads a buffer, itself or through what it reaches. One that loads none is arithmetic on
     /// sizes and coordinates, which every place states from what it has: it holds no data, and is no state.
     fn loads(&self, at: usize) -> bool {
@@ -1287,11 +1303,12 @@ fn recurrence(
                 args: at,
                 recur: None,
             }))),
+            // The load says the type the body's loads of the buffer say: one cell is one value to every reader.
             Start::Buffer(buffer) => Some(Arc::new(Statement::Load(Load {
                 names: Arc::from([name]),
                 input: buffer,
                 index: at,
-                dtype: None,
+                dtype: all.said(buffer),
                 carried: Name::from(""),
             }))),
         };
