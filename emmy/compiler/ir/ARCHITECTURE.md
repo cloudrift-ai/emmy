@@ -803,7 +803,10 @@ shallowest scope that can hold it, sibling reduce loops over one range merged, t
 second is the rule for what is a subroutine, which reads the first once and makes each value that is repeated work a
 subroutine. `normalize_body` is both; `written_out` is the first alone. The form is read off the computation alone:
 the subroutines a body was given are written out before the rule reads it, so they decide nothing, and one kernel has
-one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was.
+one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was, and the normal
+form holds itself to that: it is final when its own written-out form is the kernel the rule read. Where it is not,
+because a subroutine's parameters spell as one cell what the kernel written out spelled as two, the rule reads the
+kernel written out again.
 
 **The roll: a chain of values that are one step is one recurrence.** A Python loop leaves the tracer unrolled: the
 value step `j` computes reads the value step `j - 1` computed. Joined, each is a subroutine that calls the one before,
