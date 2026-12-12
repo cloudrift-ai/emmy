@@ -7,7 +7,8 @@
 //! - Two branches side by side that bind one value, the second under no test, are one.
 //! - A branch no point reaches is gone, and the last branch left is under no test where no point is left past it.
 //! - Branches that are one body at a stride of the coordinate their tests bound are one branch: that body at the
-//!   coordinate ([`merge_select_branches`]).
+//!   coordinate ([`merge_select_branches`]). An edge branch is among them where it is that body at its place, with a
+//!   state read before its first step written as its seed.
 //!
 //! A scatter of a row into a matrix is lowered as a test on the row inside a test on the columns, each with its own
 //! copy of what stays. After this step it is one select: the new cells under both tests, else the cell as it was.
@@ -22,13 +23,15 @@ use std::sync::Arc;
 use super::canonical::{compared_integers, with_stand_ins};
 use super::definitions::fresh;
 use super::{
-    canonicalize_expressions, coordinates, drop_unread_values, inner_ctx, read_counts,
-    simplify_body, with_bodies,
+    canonicalize_expressions, coordinates, drop_unread_values, expand_calls, inner_ctx,
+    read_counts, simplify_body, with_bodies,
 };
 use crate::body::{Body, free_names};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
-use crate::numbering::{By, prove};
+use crate::field::SubroutineRef;
+use crate::identity::canonicalize_identity;
+use crate::numbering::{By, Proved, prove};
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
@@ -483,7 +486,17 @@ fn merged_at(
             let Ok(proved) = prove(&slices[start..]) else {
                 continue;
             };
-            let copies = &run[start..start + proved.steps];
+            // A copy beside them that the proof does not pair with them is that body at its place all the same
+            // where the two are one kernel there ([`placed`]): the first chunk of a walk.
+            let at = |place: usize| place as i64 - start as i64;
+            let (mut first, mut last) = (start, start + proved.steps);
+            while first > 0 && placed(&proved, at(first - 1), &slices[first - 1])? {
+                first -= 1;
+            }
+            while last < run.len() && placed(&proved, at(last), &slices[last])? {
+                last += 1;
+            }
+            let copies = &run[first..last];
             // The merge takes out of the body the copies the select alone reads. A copy another statement reads
             // stays, so merging fewer than two of the others would add the one body and take none away.
             let reads = reads.get_or_insert_with(|| read_counts(root, &HashSet::new()));
@@ -512,18 +525,64 @@ fn merged_at(
                 Expression::var(&coordinate),
                 Expression::int(width),
             );
-            let mut step =
-                Expression::binary(Operation::Subtract, chunk, Expression::int(lo / width));
+            let origin = run[start].1.lo as i64 / width;
+            let mut step = Expression::binary(Operation::Subtract, chunk, Expression::int(origin));
             if !is_true(&test) {
                 step = Expression::new(Expr::Ternary(test.clone(), step, Expression::int(0)));
             }
-            let Ok(moved) = proved.at(&By::Walk(step), copies.len()) else {
+            let Ok(moved) = proved.at(&By::Walk(step), last - start) else {
                 continue;
             };
             return Ok(Some(grafted(root, site, &moved, copies, test)?));
         }
     }
     Ok(None)
+}
+
+/// Whether `copy`, a branch's body, is the proved body at the step `step`: the two are one kernel there, with a
+/// recurrence read before its first step written as its seed.
+///
+/// The first chunk of a walk reads what its state starts from. A trace writes a zero start as a number, and what
+/// reads it folds away, so the first chunk's body is shorter than the others' and no stride pairs it with them. The
+/// others' body, put at the first chunk's place, reads the state before its first step, which is the seed: with the
+/// seed written in, the normal form folds it the same way. An edge the source writes another way is another kernel,
+/// and stays a branch.
+fn placed(proved: &Proved, step: i64, copy: &Body) -> Result<bool> {
+    let Ok(there) = proved.at(&By::Step(step), 1) else {
+        return Ok(false);
+    };
+    // One kernel over the same buffers, each in the same place: an identity tells a buffer by its use alone.
+    let kernel = |body: &Body| -> Result<(String, Vec<Name>)> {
+        let identity = canonicalize_identity(&expand_calls(&seeded(body)?)?, false, None)?;
+        Ok((identity.key, identity.arguments))
+    };
+    // A body the step leaves no kernel (an extent below one) is no copy of anything.
+    let Ok(there) = kernel(&there) else {
+        return Ok(false);
+    };
+    Ok(there == kernel(copy)?)
+}
+
+/// `body` with every call of a recurrence at a step before its first a call of its seed, at the call's cell.
+fn seeded(body: &Body) -> Result<Body> {
+    body.try_map_stmts(&mut |stmt| {
+        if let Statement::Call(call) = &**stmt
+            && let Some(seed) = &call.target.seed
+            && let Some(step) = call.args.first()
+            && step
+                .simplify(&SimplifyCtx::empty())?
+                .int_literal()
+                .is_some_and(|step| step < 0)
+        {
+            return Ok(Some(Arc::new(Statement::Call(Call {
+                name: call.name,
+                target: SubroutineRef(seed.clone()),
+                args: call.args[1..].to_vec().into(),
+                recur: None,
+            }))));
+        }
+        Ok(Some(stmt.clone()))
+    })
 }
 
 /// What `site`'s select reads through the branch that binds `value`, as a body of its own: the loops around the
@@ -992,5 +1051,53 @@ for s in 0..5:
         assert!(seen.contains("when 4 <= a0 && a0 < 8"), "{seen}");
         assert_eq!(seen.matches(" when ").count(), 3, "{seen}");
         assert_eq!(seen.matches("log(").count(), 1, "{seen}");
+    }
+
+    /// A walk over four chunks whose output reads the state a chunk back. The first chunk reads the zero the walk
+    /// starts from, which a trace writes as a number: `first` is what that chunk multiplies its input by.
+    fn walk(first: &str) -> String {
+        let chunk = |n: usize| {
+            format!(
+                "    q{n} = load q[({n} == c ? i : 0) + {}]
+    s{n} = call S[a](({n} == c ? c : 1) - 1, {n} == c ? i : 0)
+    p{n} = q{n} * s{n}
+",
+                8 * n
+            )
+        };
+        format!(
+            "sub start(i in 0..8) -> z:
+  let f32 z = 0.0
+sub S(t in 0..3, i in 0..8) -> s seed start[]:
+  x = load a[8 * t + i]
+  back = recur(t - 1, i)
+  s = x + back
+for c in 0..4:
+  for i in 0..8:
+    q0 = load q[c < 1 ? i : 0]
+    {first}
+    p0 = q0 * z0
+{}{}{}    v = select:
+      p1 when 1 == c
+      p2 when 2 == c
+      p3 when 3 <= c
+      p0 when true
+    out[c, i] = v",
+            chunk(1),
+            chunk(2),
+            chunk(3)
+        )
+    }
+
+    #[test]
+    fn an_edge_branch_joins_the_copies_where_it_is_their_body_at_its_place() {
+        // The first chunk multiplies by the zero the state starts from: the others' body there, with the state
+        // before its first step written as its seed, is the same kernel, and the select goes.
+        let seen = normal(&walk("let f32 z0 = 0.0"));
+        assert!(!seen.contains("select"), "{seen}");
+        assert!(seen.contains("](a0 - 1, a1)"), "{seen}");
+        // A first chunk that starts from anything else is another kernel, and stays a branch.
+        let other = normal(&walk("let f32 z0 = 1.0"));
+        assert_eq!(other.matches(" when ").count(), 2, "{other}");
     }
 }
