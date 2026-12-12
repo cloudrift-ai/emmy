@@ -837,7 +837,7 @@ when roots reverse their algebraic M/N readings. A derived contraction uses the 
 parent/child interface. Materialization binds accepted choices to placed geometry and resolved transport facts;
 unsupported forms remain unmapped.
 
-### Rolling an unrolled recurrence
+### An unrolled recurrence
 
 A chunked recurrence — a gated delta rule's inter-chunk state `S_c = f_c(S_{c−1})`, read per chunk by the chunk's
 outputs — reaches the tracer as a Python loop and leaves it unrolled. Fused whole, chunk `j`'s consumer holds the
@@ -845,57 +845,19 @@ chain `f_j(f_{j−1}(… f_1(0)))` as its own operand cone, so the state is re-d
 `O(j)`. No cut repairs that — a cut materializes within one target, and chunk `j+1`'s target recomputes what chunk
 `j`'s stored.
 
-The merge rule rolls it where it would have inlined it (`loop/fusion/_recurrence`, entered from `010_merge_loop_ops`):
-before it splices any region it rolls the recurrences the regions hold, the largest first, and the regions it splices
-are those of the graph the rolls leave. A roll is a splice with more asked of its nodes, in three parts kept apart: the
-ways to read part of a region as a recurrence, the proof of one, and the kernel written. The readings are held to the
-proof largest first, by the nodes their steps hold, and the first that is proved is written: a short recurrence that
-shares a state with a long one, a softmax's own division ahead of a Sinkhorn's row step, would otherwise be taken first
-and leave the long one a step short.
+Fusion does nothing about it: the merge rule joins the region whole, each loop's stored value a subroutine over the
+cells it stores and each read of another loop a call (`assembly.joined`). The chain is then a chain of subroutines,
+each calling the one before, and the normal form writes it as one recurrence: the roll, the first step of the
+written-out form (`ir/ARCHITECTURE.md` owns it). The kernel that holds the recurrence is the region's one kernel,
+with its producers and its readers. A state nothing reads but the next step (a triangular inverse's row
+substitutions, a Sinkhorn iteration) is read at its last step alone. A value a step computes beside its state that
+the rest of the kernel reads is one subroutine, a value of the step.
 
-**The readings.** The copies of a step are nodes of one region, what fusion would splice into one kernel, so a region is
-where they are looked for. The states are a chain of its nodes that store one tensor type and have one body once the
-integers of its coordinates are left out (load anchors, mask bounds, static loop extents: `Body.identity_apart`), each
-depending on the last. A step is what lies between two of them, `ancestors(S_{j+1}) − ancestors(S_j)`; the first step is
-what the first state needs beyond what every step reads, and its state is the seed: the one buffer of the state's shape
-whose ancestry, taken out, leaves a first step shaped like every later one — the zeros the loop was seeded with, or the
-tensor it started from (a softmax before a Sinkhorn), which the carrier reads before its first step (the recurrence's
-seed). A reading may take every second state, where the states alternate two bodies (a row step, then a column step).
+What the roll leaves, the join writes out whole, up to the bound on writing a region out. A chain that is no
+recurrence and cannot be written out is an error that says why the roll left it, never a smaller region.
 
-**The proof.** Each step is spliced into one body by the fusion rule's own splicer under step-independent buffer
-names, and the steps must be one step taken again and again (`prove`). The proof is the crate's (`numbering::prove`,
-`ir/ARCHITECTURE.md`): the steps number alike with the integers of their coordinate expressions and static extents
-apart, statement by statement and scope by scope, and every such integer moves by one amount per step. It pairs
-statements by what they compute and where they nest, never by where they stand. Steps that read other buffers are
-other computations, the layers of a model each with its weights, and are no chain at all. A chain that is not one
-step advanced is left alone: a recurrence rolled wrongly is a wrong answer, not a slow kernel.
-
-A chain rolls only when fusing it whole would re-derive a state: a step reads its state at a cell other than the one
-it writes, or a state is read by anything but the next step. A chain with neither — `x * x * x`, `tanh(tanh(x))` — is
-straight-line code that fusion inlines once, and rolling it would only store every state. This is a structural
-distinction, not a size or speed threshold.
-
-**The kernel.** One kernel replaces the chain. Its state is a recurrence, a subroutine with a seed whose step reads
-itself one step back (`ir/ARCHITECTURE.md`), and it stores what
-each step kept — the state and any other buffer read outside that step — with the step as its leading axis. A
-reduction whose extent grows with the step runs at its widest in the rolled body and folds its identity past the
-step's own bound — the mask the tracer itself spells a partial reduction with. A state nothing reads but the next step
-(a triangular inverse's row substitutions, a Sinkhorn iteration) is stored for no one until the last: its store has
-the state's shape and no step axis, each step stores over the last one's, and the one reader reads the whole of it.
-Ordinary fusion then inlines one slice of those stores per replaced buffer into its reader.
-
-**A recurrence inside a step.** A step may hold a recurrence of its own: each chunk of a delta rule solves a triangular
-system row by row before it updates the state the chunks carry. The inner one rolls first, and a reading whose steps
-hold a kernel that carries a state, or an unrolled chain of another kind, waits for it. The outer steps are then spliced
-with that kernel inside them, and the one kernel written carries both states: the outer step calls the inner recurrence,
-its state starts from its seed at every call, and a seed the step computes is a subroutine over the inner cells, which
-the storing kernel stores ahead of the inner loop, once per outer step and with no step axis. The proof holds an integer
-that stays apart from one that moves even where one expression node spells both, and lays the sides of a commutative
-operation alike in every step before it pairs them.
-
-What the roll leaves unrolled, fusion joins whole, up to the bound on writing a region out.
-
-**A region across a stored edge.** A rolled kernel stores its states, and its neighbours read and feed those stores.
+**A region across a stored edge.** A kernel may store the states of a recurrence (a running sum as the lowering
+writes it), and its neighbours read and feed those stores.
 The region holds them all, and the join reads each stored edge as what it computes: a reader of a state's stored
 steps is a call of the recurrence at that step, or at its last where the store kept the last alone; a
 buffer a recurrence's step or seed reads from a member is the member's value, inline in the step; a recurrence that
