@@ -1043,6 +1043,14 @@ def test_a_deep_chain_that_is_no_recurrence_raises_past_the_written_out_bound():
     assert re.search(r"the step that ends in \S+ loads \[w\d+\] where the step that ends in \S+ loads \[w\d+\]", str(doom.value))
 
 
+def test_a_chain_of_many_loops_joins_however_long():
+    """Four hundred loops, each reading the one before: the join makes a loop after the loops it reads, so a long
+    chain is not as many calls deep, and the chain is one recurrence of as many steps."""
+    loops, edges, roots = _affine_recurrence_chain(400)
+    (rolled,) = _recurrences(splice_loops(loops=loops, splice_edges=edges, roots=roots))
+    assert rolled.axes[0].extent.as_static() == 400
+
+
 _LAST = """
 for i in 0..8:
     y = load P[i]

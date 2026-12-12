@@ -14,6 +14,7 @@ from collections import deque
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from functools import cached_property
+from graphlib import TopologicalSorter
 
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, TernaryExpression, Var
@@ -485,6 +486,14 @@ def joined(
             values[key] = found
         return values[key]
 
+    # A loop is made after the loops it reads, each in its turn: a chain of a thousand loops is no thousand calls deep.
+    reads: dict[str, set[str]] = {tag: set() for tag in loops}
+    for (tag, _), (origin, _) in edges.items():
+        reads[tag].add(origin)
+    reached = _reached(reads, [tag for tag, _ in roots if tag in loops])
+    for tag in TopologicalSorter({tag: reads[tag] for tag in loops if tag in reached}).static_order():
+        member(tag)
+
     seeds = {name for body in loops.values() for name in seed_buffers(body)}
     nests: list[Statement] = []
     apart = 0
@@ -508,6 +517,18 @@ def joined(
             # A buffer a recurrence loads is stored whole, in loops of its own, before any reader runs.
             apart = len(nests)
     return Body((*nests[:apart], *_sharing_loops(nests[apart:])))
+
+
+def _reached(reads: dict[str, set[str]], roots: Collection[str]) -> set[str]:
+    """``roots`` and every loop they read, through any number of loops."""
+    found: set[str] = set()
+    pending = list(roots)
+    while pending:
+        tag = pending.pop()
+        if tag not in found:
+            found.add(tag)
+            pending.extend(reads[tag])
+    return found
 
 
 def _sharing_loops(stmts: Collection[Statement]) -> tuple[Statement, ...]:
