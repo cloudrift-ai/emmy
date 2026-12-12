@@ -1100,6 +1100,59 @@ for m in 0..4:
     }
 
     #[test]
+    fn a_padded_row_beside_the_row_shifted_is_given_by_it() {
+        // Two taps of a window: each reads the history at the row shifted and the rows before it padded. The
+        // shifted row tells the row, so one subroutine over the shifted rows computes the padded one, however each
+        // tap spells its test.
+        let seen = formed(
+            "for i in 0..8:
+  for k in 0..16:
+    h = load H[i + 3, k]
+    t = load T[i < 1 ? 0 : i - 1, k]
+    y = h * t
+    s <- add(s, y) over k
+    g = load H[i + 2, k]
+    u = load T[i < 2 ? 0 : i - 2, k]
+    z = g * u
+    r <- add(r, z) over k
+  v = s * r
+  out[i] = v",
+        );
+        assert_eq!(seen.matches("sub ").count(), 1, "{seen}");
+        assert!(seen.contains("(p0 in 0..9) -> acc0:"), "{seen}");
+        assert!(
+            seen.contains("](a0 + 1)") && seen.contains("](a0)"),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_group_beside_a_column_at_twice_its_number_is_its_quotient() {
+        // The two columns of a pair are read at `2 * j` and `2 * j + 1`, beside the pair's group of eight: the
+        // column tells the pair, and the group is the column divided by sixteen.
+        let seen = formed(
+            "for i in 0..4:
+  for j in 0..16:
+    for k in 0..8:
+      a = load A[2 * j, k]
+      b = load B[j / 8, k]
+      p = a * b
+      s <- add(s, p) over k
+      c = load A[2 * j + 1, k]
+      q = c * b
+      t <- add(t, q) over k
+    v = s * t
+    out[i, j] = v",
+        );
+        assert!(seen.contains("(p0 in 0..32) -> acc0:"), "{seen}");
+        assert!(seen.contains("load B[p0 / 16, "), "{seen}");
+        assert!(
+            seen.contains("](2 * p0 + 1)") && seen.contains("](2 * p0)"),
+            "{seen}"
+        );
+    }
+
+    #[test]
     fn a_nest_with_a_value_between_its_loops_is_ordered_as_one_without() {
         // The store puts the rows outside, where they repeat the value of a column: one subroutine over the columns.
         // A nest that arrives with the columns outside and the value between its loops is the same nest: the

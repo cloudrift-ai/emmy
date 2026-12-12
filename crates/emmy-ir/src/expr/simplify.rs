@@ -657,6 +657,11 @@ impl Interval {
     pub fn new(lo: i128, hi: i128) -> Interval {
         Interval { lo, hi }
     }
+
+    /// The least interval that holds this one and `other`.
+    pub fn hull(self, other: Interval) -> Interval {
+        Interval::new(self.lo.min(other.lo), self.hi.max(other.hi))
+    }
 }
 
 /// The ranges in scope: an integer interval per name, and a symbolic exclusive upper bound per name where one is
