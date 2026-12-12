@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use super::outline::{folded, without_accum};
 use super::{refilled, with_bodies};
 use crate::body::{Body, free_names};
 use crate::expr::Expression;
@@ -96,6 +97,8 @@ struct Placer<'a> {
     binders: Vec<HashSet<Name>>,
     available: Vec<HashMap<PlaceKey, Vec<Name>>>,
     floor: Vec<usize>,
+    /// The accumulators one statement of the body updates: each is one reduction, folded at one place.
+    folded_once: HashSet<Name>,
 }
 /// The statements a scope keeps, each pure value with the key it is available under.
 type Kept = Vec<(Arc<Statement>, Option<PlaceKey>)>;
@@ -383,11 +386,69 @@ impl Placer<'_> {
             where_ = self.target(depth, &free_names(&built).into_iter().collect(), &marks);
         }
         self.settle(&exported, where_, &marks);
+        let built = self.reductions_out(built, depth, where_, &mut up)?;
         if where_ < depth {
             up.push((where_, built));
             return Ok((None, up, marks));
         }
         Ok((Some(built), up, marks))
+    }
+    /// `built`, a loop placed at `where_`, less each reduction it folds that can stand further out: a reduction is
+    /// placed as a value is, at the shallowest scope that binds what it reads. A loop that folds several holds
+    /// them side by side (sibling reduce loops over one range are one loop) and moves no further than the one that
+    /// reads most, so each of the others leaves it for `up`, in a loop of its own over what it folds. The loop keeps
+    /// one reduction at the least, one another statement reads while it runs, and one a second loop folds too: that
+    /// is one value computed twice (congruent states are one name), which leaves the body where nothing reads it.
+    fn reductions_out(
+        &mut self,
+        mut built: Arc<Statement>,
+        depth: usize,
+        where_: usize,
+        up: &mut Vec<(usize, Arc<Statement>)>,
+    ) -> Result<Arc<Statement>> {
+        let whole = built.clone();
+        let Statement::Loop(l) = &*whole else {
+            return Ok(built);
+        };
+        if !l.seed || built.has_side_effects() {
+            return Ok(built);
+        }
+        let folds: Vec<Name> = l
+            .body
+            .defined_states()
+            .iter()
+            .copied()
+            .filter(|name| folded(l, *name).is_some())
+            .collect();
+        let mut held = folds.len();
+        for name in folds {
+            if held == 1 {
+                break;
+            }
+            if !self.folded_once.contains(&name) {
+                continue;
+            }
+            let Some(rest) = without_accum(&built, name) else {
+                continue;
+            };
+            let cone = l.body.cone(&[name])?;
+            if cone.defined_states() != [name] || cone.iter_stmts().iter().any(|m| is_protocol(m)) {
+                continue;
+            }
+            let alone = Arc::new(Statement::Loop(Loop {
+                body: cone,
+                ..l.clone()
+            }));
+            let marks = self.taint.get(&name).cloned().unwrap_or_default();
+            let target = self.target(depth, &free_names(&alone).into_iter().collect(), &marks);
+            if target < where_ {
+                self.settle(&[name], target, &marks);
+                up.push((target, alone));
+                built = rest;
+                held -= 1;
+            }
+        }
+        Ok(built)
     }
     /// Values both branches of a condition compute, with their operands held ahead of it, move ahead of it.
     fn common(&mut self, children: &mut [Walked], depth: usize) -> Vec<(usize, Arc<Statement>)> {
@@ -466,7 +527,17 @@ pub fn place_values_numbered(body: &Body, numbering: &Numbering) -> Result<Body>
         updated.extend(here.stmt().updates());
     });
     written.extend(updated.iter().copied());
+    let mut updates: HashMap<Name, usize> = HashMap::new();
+    for accum in body.accums() {
+        if let Statement::Accum(a) = &**accum.stmt() {
+            *updates.entry(a.name).or_default() += 1;
+        }
+    }
     let mut placer = Placer {
+        folded_once: updates
+            .into_iter()
+            .filter_map(|(name, count)| (count == 1).then_some(name))
+            .collect(),
         updated,
         numbering,
         written,
@@ -528,6 +599,53 @@ mod tests {
         let mut found = 0;
         out.walk(&mut |here| found += matches(here.stmt()) as usize);
         found
+    }
+
+    /// Two sums over one range stand in one loop under the columns, and one of them reads the row alone. It is
+    /// placed at the rows, as a value that reads the row alone is, and the loop keeps the other.
+    #[test]
+    fn a_reduction_leaves_a_loop_that_folds_another_further_in() {
+        let out = placed(
+            "
+      for i in 0..4:
+        for j in 0..8:
+          for k in 0..16:
+            x = load X[i, k]
+            w = load W[j, k]
+            p = multiply(x, w)
+            a <- add(a, p) over k
+            b <- add(b, x) over k
+          v = multiply(a, b)
+          O[i, j] = v",
+        );
+        assert_eq!(
+            text(&out),
+            "for i in 0..4:
+  for k in 0..16:
+    x = load X[i, k]
+    b <- add(b, x) over k
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[i, k]
+      w = load W[j, k]
+      p = x * w
+      a <- add(a, p) over k
+    v = a * b
+    O[i, j] = v"
+        );
+        // A sum another statement reads while it runs stays where that statement is, and so does the only one.
+        unchanged(
+            "
+      for i in 0..4:
+        for j in 0..8:
+          for k in 0..16:
+            x = load X[i, k]
+            b <- add(b, x) over k
+            w = load W[j, k]
+            p = multiply(b, w)
+            a <- add(a, p) over k
+          O[i, j] = a",
+        );
     }
 
     /// A vector load's lanes are four values: the products of each lane stay four.

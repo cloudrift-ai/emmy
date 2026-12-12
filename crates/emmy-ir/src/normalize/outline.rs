@@ -19,7 +19,7 @@ use super::{affine_terms, canonical_subroutine, extend_simplify_ctx, inner_ctx, 
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::{ElementwiseOp, Operation};
-use crate::expr::{Expr, ExprClass, Expression, Num, SimplifyCtx, affine_form};
+use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter, SubroutineRef};
 use crate::numbering::{Chains, Key, Number, Param, spelled_key, value_numbers};
 use crate::statement::{Accum, Call, Loop, Roles, Statement};
@@ -123,27 +123,20 @@ struct Site {
 
 impl Site {
     /// The extent a parameter that is `expression` here needs: its own axis where it is a bare coordinate, else one
-    /// past the largest value the expression takes. `None` where it has none to stand over: it reads a symbolic
-    /// coordinate, or it runs below zero.
+    /// past the largest value the expression takes, which is its range where that is exact
+    /// ([`Expression::exact_range`]). A parameter spans the cells its sites read and no more: the subroutine stored
+    /// over a cell past them would load past its buffers. `None` where it has none to stand over: it reads a
+    /// symbolic coordinate, it runs below zero, or its range is not known to be exact.
     fn extent(&self, expression: &Expression) -> Option<Dim> {
         if let Some(coordinate) = expression.as_var() {
             return Some(self.axes[coordinate].extent.clone());
         }
-        let mut read = expression.free_vars();
-        read.sort_unstable();
-        read.dedup();
-        let trips: Vec<i64> = read
-            .iter()
-            .map(|name| self.axes[name].extent.as_static())
-            .collect::<Option<_>>()?;
-        // A parameter spans the cells its expression takes and no more: the subroutine stored over a cell no site
-        // reads would load past its buffers. The range of a select is the hull of its branches, which can hold such
-        // cells, so a select's values are taken one by one, where the coordinates are few.
-        let (lo, hi) = match expression.range(&self.ctx) {
-            Some(range) if range.lo >= 0 && !selects(expression) => (range.lo, range.hi),
-            _ => taken(expression, &read, &trips)?,
-        };
-        (lo >= 0 && hi < ANY_EXTENT as i128).then(|| Dim::static_(hi as i64 + 1))
+        let symbolic = |name: &Name| self.axes[name].extent.as_static().is_none();
+        if expression.free_vars().iter().any(symbolic) {
+            return None;
+        }
+        let range = expression.exact_range(&self.ctx)?;
+        (range.lo >= 0 && range.hi < ANY_EXTENT as i128).then(|| Dim::static_(range.hi as i64 + 1))
     }
 
     /// The number of the site's value and the coordinate expressions it is read at, where each parameter is what
@@ -252,37 +245,6 @@ impl Site {
             ..self
         }
     }
-}
-
-/// Whether `expression` holds a select at any depth.
-fn selects(expression: &Expression) -> bool {
-    matches!(**expression, Expr::Ternary(..)) || expression.children().iter().any(selects)
-}
-
-/// The least and the largest value the index `expression` takes over the coordinates `read`, each of as many
-/// `trips`; `None` where they are too many to take one by one, or the expression is no integer of them alone.
-fn taken(expression: &Expression, read: &[Name], trips: &[i64]) -> Option<(i128, i128)> {
-    const MOST: i64 = 4096;
-    let cells = trips
-        .iter()
-        .try_fold(1i64, |cells, trips| cells.checked_mul(*trips))
-        .filter(|cells| (1..=MOST).contains(cells))?;
-    let mut bounds: Option<(i128, i128)> = None;
-    for cell in 0..cells {
-        let mut left = cell;
-        let at: HashMap<Name, Num> = read
-            .iter()
-            .zip(trips)
-            .map(|(name, trips)| {
-                let here = left % trips;
-                left /= trips;
-                (*name, Num::Int(here))
-            })
-            .collect();
-        let value = expression.eval(&at).ok()?.as_int().ok()? as i128;
-        bounds = Some(bounds.map_or((value, value), |(lo, hi)| (lo.min(value), hi.max(value))));
-    }
-    bounds
 }
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
@@ -593,6 +555,30 @@ fn divided(expression: &Expression) -> Option<(&Expression, i64)> {
     op.is_division().then_some((dividend, by))
 }
 
+/// What `asked` may be the quotient of `other` by: where both are quotients of one dividend, what is left of the
+/// divisor (a row's group of eight is its group of four, halved), and each multiple `other` holds a term at (a row
+/// is its flat index over 128 columns, divided by 128). The caller holds each to every site, which is where the
+/// rest of a flat index is seen to stay under the divisor.
+fn quotients(asked: &Expression, other: &Expression, ctx: &SimplifyCtx) -> Vec<i64> {
+    let mut by: Vec<i64> = Vec::new();
+    if let (Some((dividend, whole)), Some((theirs, less))) = (divided(asked), divided(other))
+        && theirs == dividend
+        && less < whole
+        && whole % less == 0
+    {
+        by.push(whole / less);
+    }
+    if let Ok(simplified) = other.simplify(ctx) {
+        for (scale, _) in affine_terms(&simplified, ExprClass::Index).terms {
+            let scale = scale as i64;
+            if scale > 1 && !by.contains(&scale) {
+                by.push(scale);
+            }
+        }
+    }
+    by
+}
+
 /// `expression` over the parameters of `site` at `places`: each part of it that is one of their expressions is that
 /// parameter, and `from` takes the ones it reads. `None` where a coordinate is left over that no parameter is.
 fn over(
@@ -625,8 +611,8 @@ fn over(
 /// the parameters)`. A parameter is given where the same expression of the others gives it at every site. That
 /// expression is read off one site: the parameter with each part that is another parameter there named so (a flat
 /// index beside its row and its column, a head's group beside the head, the test of a chunk beside the chunk), or
-/// its quotient of another parameter (a row's group of eight beside its group of four). The parameter of the largest extent goes first, so the
-/// subroutine is over the fewest cells.
+/// its quotient of another parameter ([`quotients`]: a row's group of eight beside its group of four, a row beside
+/// a flat index of it). The parameter of the largest extent goes first, so the subroutine is over the fewest cells.
 fn given(sites: &[&Site], extents: &[Dim]) -> Vec<(usize, Expression)> {
     let count = extents.len();
     let mut order: Vec<usize> = (0..count).collect();
@@ -656,9 +642,6 @@ fn given(sites: &[&Site], extents: &[Dim]) -> Vec<(usize, Expression)> {
         };
         let found = sites.iter().find_map(|reference| {
             let asked = &reference.params[candidate];
-            if asked.as_var().is_some() {
-                return None;
-            }
             let over_others = || {
                 let others: Vec<usize> = (0..count).filter(kept).collect();
                 let mut from = Vec::new();
@@ -666,22 +649,23 @@ fn given(sites: &[&Site], extents: &[Dim]) -> Vec<(usize, Expression)> {
                 Some((gives, from))
             };
             let quotient = || {
-                let (dividend, by) = divided(asked)?;
                 (0..count).filter(kept).find_map(|position| {
-                    let (theirs, less) = divided(&reference.params[position])?;
-                    (theirs == dividend && less < by && by % less == 0).then(|| {
-                        let gives = Expression::binary(
-                            Operation::Divide,
-                            Expression::var(&parameter(position)),
-                            Expression::int(by / less),
-                        );
-                        (gives, vec![position])
-                    })
+                    quotients(asked, &reference.params[position], &reference.ctx)
+                        .into_iter()
+                        .map(|by| {
+                            Expression::binary(
+                                Operation::Divide,
+                                Expression::var(&parameter(position)),
+                                Expression::int(by),
+                            )
+                        })
+                        .find(|gives| holds(gives))
+                        .map(|gives| (gives, vec![position]))
                 })
             };
             over_others()
                 .filter(|(gives, _)| holds(gives))
-                .or_else(|| quotient().filter(|(gives, _)| holds(gives)))
+                .or_else(quotient)
         });
         if let Some((gives, from)) = found {
             giving.extend(from);
@@ -1200,6 +1184,27 @@ mod tests {
                     && kept.contains("load B[8 * p1 + p0 + 3]"),
             "{kept}"
         );
+    }
+
+    #[test]
+    fn a_row_beside_a_flat_index_of_it_is_the_quotient_of_the_index() {
+        // The flat index gives the row: the column it adds stays under the eight it is multiplied by. The subroutine
+        // is over the flat index alone, the 32 cells its call reads, and not over 32 by 4.
+        let (kept, _) = outlined(
+            "for i in 0..4:
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[8 * i + j, k]
+      w = load W[i, k]
+      y = x * w
+      s <- add(s, y) over k
+    e = exp(s)
+    a = e + s
+    out[i, j] = a",
+            "acc0",
+        );
+        assert!(kept.contains("(p0 in 0..32) -> acc0:"), "{kept}");
+        assert!(kept.contains("load W[p0 / 8, a1]"), "{kept}");
     }
 
     #[test]

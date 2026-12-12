@@ -1098,4 +1098,35 @@ for m in 0..4:
         assert_eq!(seen.matches("sub ").count(), 2, "{seen}");
         assert_eq!(seen.matches("[X, A, B](").count(), 2, "{seen}");
     }
+
+    #[test]
+    fn a_nest_with_a_value_between_its_loops_is_ordered_as_one_without() {
+        // The store puts the rows outside, where they repeat the value of a column: one subroutine over the columns.
+        // A nest that arrives with the columns outside and the value between its loops is the same nest: the
+        // first layer orders it before the rule reads which loop repeats what.
+        let between = formed(
+            "for j in 0..4:
+  y = load Y[j]
+  e = exp(y)
+  for i in 0..8:
+    x = load X[i, j]
+    z = x * e
+    out[i, j] = z",
+        );
+        let perfect = formed(
+            "for j in 0..4:
+  for i in 0..8:
+    y = load Y[j]
+    e = exp(y)
+    x = load X[i, j]
+    z = x * e
+    out[i, j] = z",
+        );
+        assert_eq!(between, perfect);
+        assert!(between.contains("(p0 in 0..4) -> v0:"), "{between}");
+        assert!(
+            between.contains("for a0 in 0..8:\n  for a1 in 0..4:"),
+            "{between}"
+        );
+    }
 }
