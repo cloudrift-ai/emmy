@@ -162,8 +162,9 @@ impl Site {
     /// The site with its parameters in the order of their roles ([`Site::role`]). The order the cone states them in
     /// follows where its statements stand and how its operands were ranked in the kernel,
     /// which differs between two sites of one computation. Parameters of one role, the two operands' rows of a
-    /// product of two matrices, are told apart by the buffers they index, in the order the body first reads those:
-    /// the content does not tell the two orders apart, and the sites of one kernel have to agree on one.
+    /// product of two matrices, are told apart by the buffers they index, in the order the body first reads those.
+    /// Parameters that neither tells apart are the computation's to swap, one row read at two offsets: they stand in
+    /// the order of what the site passes for them, so no order the kernel states them in is read.
     fn ordered(self) -> Site {
         let count = self.params.len();
         let mut order: Vec<usize> = (0..count).collect();
@@ -189,10 +190,13 @@ impl Site {
                 buffers.sort_unstable();
                 buffers
             };
+            // Two the body does not tell apart either stand in the order of what this site passes for them.
+            let passed = |place: &usize| self.params[*place].text();
             order.sort_by(|left, right| {
                 roles[*left]
                     .cmp(&roles[*right])
                     .then_with(|| indexed(left).cmp(&indexed(right)))
+                    .then_with(|| passed(left).cmp(&passed(right)))
             });
         }
         if order.iter().enumerate().all(|(place, held)| place == *held) {
@@ -880,7 +884,14 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
     }
     let found = sites;
     let mut parts = Vec::with_capacity(alike.len());
-    for (_, indices) in alike {
+    for (_, mut indices) in alike {
+        // The sites of one subroutine are read in the order of what they pass, not the order the kernel holds them
+        // in: the cone is the first one's, and a parameter the others give in part is read off the first that has it.
+        let passed = |index: &usize| -> Vec<String> {
+            let site = found[*index].iter().flat_map(|site| site.params.iter());
+            site.map(|parameter| parameter.text()).collect()
+        };
+        indices.sort_by_cached_key(passed);
         let mut sites: Vec<Site> = indices
             .iter()
             .filter_map(|index| found[*index].clone())
