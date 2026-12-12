@@ -107,7 +107,8 @@ where nothing reads another; the rest reads the stored steps back, and the seed 
 a buffer nor a number is stored over its cells by a kernel ahead of the loop. A recurrence inside a step carries the
 outer step among its cells. A piece's step holds what it reads of the kernel's other values in place, as fusion wrote
 it, and `030_cut` offers each of them back. The cut is taken, not offered: a recurrence has no inline arm, and one
-launch that runs two loops over steps has no row yet. An inner recurrence that reads the outer state has no such cut,
+launch that runs two loops over steps has no row yet. The rule runs until it cuts nothing: the kernel a cut leaves is
+formed again, and a chain that started from the state just cut starts from a buffer there and rolls. An inner recurrence that reads the outer state has no such cut,
 and the lift refuses it. A running sum is a recurrence over its own axis (`025_lower_scan`), so it fuses as any other;
 the lift reads one the kernel calls only at its own steps back as an ordered reduction (`running_sums`), the scan it has
 always scheduled, and cuts one another recurrence reads. The runner launches one kernel's steps to completion before the
