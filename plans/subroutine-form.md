@@ -10,7 +10,7 @@ and the last PR records every hardware golden again.
 | 1 | Undo an unrolled loop: the branches of a select that are one body become that body | merged (#1550) |
 | 2 | The crate writes a call out, and Python's way goes | merged (#1551) |
 | 3 | A kernel keeps its subroutines from fusion to the stored file, and a reader that needs every operation reads it written out | merged (#1553) |
-| 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | #1554, not merged |
+| 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | #1554, merged |
 | 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | #1555, not merged |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | not started |
 | 6 | Scheduling and realization on the GPU | not started |
@@ -572,6 +572,10 @@ PR 4 left the form unique and, in two counted places, not minimal, and final onl
 builds. This PR closes those limits before PR 5 builds on the form. It adds no capability and changes nothing
 outside the crate's normal form but the restamp's reading of a kernel no program reaches.
 
+**The two first-layer fixes were built before they were measured.** Against PR 4, 80 of 505 programs lower to a
+re-keyed Tile kernel. One change off at a time: the nest order re-keys 56, the reduction's placement 6. With every
+first-layer change off, 16 stay re-keyed, by the range analysis.
+
 **What decided each fork** (the four properties of "The shape"):
 - **A parameter's extent comes from an exact range, and no count is left** (minimal). The range analysis says where
   its answer is exact: both ends are values the expression takes. A select is read case by case, a comparison its
@@ -619,18 +623,20 @@ outside the crate's normal form but the restamp's reading of a kernel no program
   loop's axis for the other's in a stored piece of the gated delta rule.
 
 **What is left, counted.** Every call of every kept subroutine was evaluated over the coordinates it reads, and the
-cells read set beside the cells the subroutine stands over: 2,193 distinct subroutines in 501 of the 506 programs
-(the count of the five largest did not finish). 2,155 stand over exactly the cells their calls read, 281 of them
-over a symbolic size. 38 do not:
-- 18 hold a parameter clamped under a test of another parameter (`p1 < 2 ? p2 : 0` beside `p1`): the cells read are
-  no box of the parameters. 4 to 30 times the cells read.
-- 16 hold a parameter read above its least value, a flat index at an offset (`128 * p + c + 2048`), and keep the
-  cells under it. 1.07 to 2 times. Starting a parameter at its least value was built and removed: one kernel then
-  had two forms.
-- 4 hold a parameter the others give by another function at each site (a pad of three before a row read at offsets
-  one, two and three). 6 to 35 times.
-No group takes the bare coordinates for lack of an extent (PR 4: 1,272 groups, 905 subroutines), and no parameter
-the others give through a flat index is left (PR 4: 41 subroutines).
+cells read set beside the cells the subroutine stands over: 3,191 distinct subroutines in the 598 kernels of the 506
+programs. 3,087 stand over exactly the cells their calls read, 281 of them over a symbolic size. 91 stand over more:
+- 37 hold a parameter clamped under a test of another parameter (`p1 < 2 ? p2 : 0` beside `p1`): the cells read are
+  no box of the parameters. Median 4 times the cells read, most 30.
+- 43 hold a parameter read above its least value, a flat index at an offset (`128 * p + c + 2048`), and keep the
+  cells under it. Median 1.5 times, most 6. Starting a parameter at its least value was built and removed: one
+  kernel then had two forms.
+- 11 hold a parameter the others give by another function at each site: six a pad of three before a row read at
+  offsets one, two and three (6 to 35 times), one a flat index beside its head (80 times), and four in the
+  whole-model kernels, where one weight's three blocks are read at row offsets 0, 256 and 512, so the sites agree on
+  the multiple 16 and not on the offset, and the multiple stays (497 and 565 times).
+13 more are too large to count, all in the three whole-model kernels: the dequantized weights and what reads them,
+and one select over eight chunks with 25 parameters, a triple a chunk, each zero outside its chunk.
+No group takes the bare coordinates for lack of an extent (PR 4: 1,272 groups, 905 subroutines).
 
 **The 41 dropped decisions, by name.** PR 4 dropped 41 cut decisions that were the only or the fastest price of
 their kernel and found no seam over their cells. Read again under this form, symbolic sizes spelled one way:
@@ -655,7 +661,8 @@ their kernel and found no seam over their cells. Read again under this form, sym
 
 Held to: one kernel has one form, on every kernel of the goldens' programs and of the corpus, and every stored body
 is final after one reading; the two counts; the seams against main; the time of the Loop passes, the lift and a
-golden's import against PR 4's head; the line count under `emmy/` does not grow.
+golden's import against PR 4's head; the line count under `emmy/` does not grow (it grows by 27 lines, all in the
+IR document; the Python is six lines shorter).
 
 Done when: the gates above pass, every stored file is restamped from main's, and CI is green.
 
