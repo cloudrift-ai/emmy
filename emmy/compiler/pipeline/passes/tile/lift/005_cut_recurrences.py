@@ -18,6 +18,10 @@ any subroutine (``cut_subroutines``):
 
 A piece's step holds what it reads of the kernel's other values in place, as fusion wrote it. Which of those are
 stored, and which kernels the pieces are cut into further, is the cut's choice (``030_cut``).
+
+The rule runs until it cuts nothing. A kernel it leaves is formed again, and a chain that started from the state of
+the recurrence just cut starts from a buffer there: the normal form rolls it, and the kernel holds a recurrence it
+did not hold before.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ from emmy.compiler.pipeline.passes.tile._split import input_fragment
 from emmy.compiler.tensor import Tensor
 
 PATTERN = [Pattern("root", LoopOp)]
+FIXPOINT = True
 
 #: The temporary the outer kernel's buffers travel under while the fragment is spliced in.
 _OUTER = "__outer"
