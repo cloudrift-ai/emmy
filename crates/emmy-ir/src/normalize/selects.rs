@@ -262,12 +262,13 @@ fn reach(branches: &[SelectBranch], ctx: &SimplifyCtx) -> (Vec<Reach>, bool) {
     (out, none_left)
 }
 
-/// `branches` without those no point reaches, the last of the rest under no test where no point is left past it.
-///
-/// An integer of coordinates the tests compare that is no sum of them, a chunk's number as a quotient, is read as a
-/// coordinate over the values it takes: a select keeps the branches it keeps where a subroutine's parameter stands
-/// for that integer.
-fn reached(branches: &[SelectBranch], ctx: &SimplifyCtx) -> Vec<SelectBranch> {
+/// [`reach`] with each integer of coordinates the tests compare that is no sum of them, a chunk's number as a
+/// quotient, read as a coordinate over the values it takes: a select is read as it is where a subroutine's
+/// parameter stands for that integer. With it, the integer each such coordinate stands for.
+fn reach_through(
+    branches: &[SelectBranch],
+    ctx: &SimplifyCtx,
+) -> (Vec<Reach>, bool, HashMap<Name, Expression>) {
     let coordinate = |name: Name| ctx.ranges.contains_key(&name).then_some(0);
     let mut compared = Vec::new();
     for branch in branches {
@@ -292,6 +293,36 @@ fn reached(branches: &[SelectBranch], ctx: &SimplifyCtx) -> Vec<SelectBranch> {
         })
         .collect();
     let (reach, none_left) = reach(&tested, &told);
+    let stood = stands
+        .into_iter()
+        .map(|(stand, integer, _)| (stand, integer))
+        .collect();
+    (reach, none_left, stood)
+}
+
+/// `span` as a range of a coordinate of `ctx`: itself where it is one, and where its coordinate stands for the
+/// quotient of a coordinate that starts at zero by a number (`stood`), the values of that coordinate whose quotient
+/// lies in it. `None` for any other integer: its values are no one range of a coordinate.
+fn of_coordinate(span: Span, stood: &HashMap<Name, Expression>, ctx: &SimplifyCtx) -> Option<Span> {
+    let Some(integer) = stood.get(&span.coordinate) else {
+        return Some(span);
+    };
+    let (Operation::Divide, [whole, by]) = integer.operation()? else {
+        return None;
+    };
+    let (coordinate, by) = (*whole.as_var()?, i128::from(by.int_literal()?));
+    let range = ctx.ranges.get(&coordinate).filter(|range| range.lo == 0)?;
+    (by > 0 && span.lo >= 0).then(|| Span {
+        coordinate,
+        lo: span.lo * by,
+        hi: (span.hi * by + by - 1).min(range.hi),
+    })
+}
+
+/// `branches` without those no point reaches, the last of the rest under no test where no point is left past it,
+/// each integer of coordinates the tests compare read as a coordinate ([`reach_through`]).
+fn reached(branches: &[SelectBranch], ctx: &SimplifyCtx) -> Vec<SelectBranch> {
+    let (reach, none_left, _) = reach_through(branches, ctx);
     let mut kept: Vec<SelectBranch> = branches
         .iter()
         .zip(&reach)
@@ -474,7 +505,14 @@ fn merged_at(
     site: &Site,
     reads: &mut Option<HashMap<Name, usize>>,
 ) -> Result<Option<Body>> {
-    let (reach, _) = reach(&site.select.branches, &site.ctx);
+    // A chunk's number is read where it is a coordinate and where it is a coordinate's quotient: the copies are
+    // then ranges of that coordinate, as wide as the divisor.
+    let (mut reach, _, stood) = reach_through(&site.select.branches, &site.ctx);
+    for reach in &mut reach {
+        reach.span = reach
+            .span
+            .and_then(|span| of_coordinate(span, &stood, &site.ctx));
+    }
     for run in runs(&reach) {
         let (coordinate, width) = (run[0].1.coordinate, run[0].1.width() as i64);
         let slices = run
@@ -1027,6 +1065,12 @@ for s in 0..5:
         assert!(seen.contains("load k[8 * p0 + a1]"), "{seen}");
         assert!(seen.contains("](a0 / 8)"), "{seen}");
         assert_eq!(normal(&chunks(&sums(""), "")), seen);
+        // A test that compares the chunk's number, the coordinate's quotient, says the same ranges: one form.
+        let by_number = chunks("", &sums("  ")).replace(
+            "p0 when t < 8\n    p1 when t < 16\n    p2 when t < 24\n    p3 when true",
+            "p2 when 2 == t / 8\n    p0 when 0 == t / 8\n    p3 when 3 == t / 8\n    p1 when true",
+        );
+        assert_eq!(normal(&by_number), seen);
     }
 
     #[test]
