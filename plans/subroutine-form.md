@@ -585,8 +585,20 @@ outside the crate's normal form but the restamp's reading of a kernel no program
   4` came back from a subroutine as `clamp < 3`. A clamp, a remainder or an index's quotient now stands in a
   constraint as a coordinate does.
 - **A parameter the others give is computed in the body, however it is given** (minimal). A coordinate another
-  parameter tells is recovered from it (a row from a flat index of it, a column from the column shifted), a
+  parameter gives back is taken from it (a row from a flat index of it, a column from the column shifted), a
   parameter that gave another is given in turn, and a flat index beside what gives its group keeps the column.
+  One rule, a pass over the parameters from the largest extent: given whole, the parameter is gone; given in part,
+  it keeps the terms of its sum the others do not give.
+- **What is left of a parameter given in part is terms of each site's own sum** (unique over minimal). Read off one
+  site and subtracted at another, the given part left a difference there: a row's group as `row / 8` less its
+  remainder, a parameter over 1,265 cells for 80 values.
+- **A select reads an integer of coordinates its tests compare as a coordinate** (unique). The three whole-model
+  kernels took two readings for this, and not for any rule of the parameters. Fusion leaves a select over a chunk's
+  number with a last branch no point reaches. As a subroutine over that number the select step dropped the branch;
+  in the kernel the number is a quotient of a coordinate, the step tracked nothing, and the branch stayed. So the
+  kernel written out again was another computation, and the parameters' roles came out in another order. The step
+  now tracks such an integer over the values it takes, and a quotient of two integers of coordinates is an integer
+  in a value as in an index, which the simplifier already held.
 - **Two parameters are one value where the normal form spells them alike, and no further** (unique over minimal).
   Holding two selects equal case by case made one subroutine of two spellings, whose body took one site's
   spelling: the kernel written out again was another text. They are compared in the spelling the first layer gives

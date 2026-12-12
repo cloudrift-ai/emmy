@@ -1154,6 +1154,37 @@ for m in 0..4:
     }
 
     #[test]
+    fn what_is_left_of_a_parameter_is_terms_of_each_sites_own_sum() {
+        // One site reads the flat index as a row and a column, beside the row; the other reads it whole, beside its
+        // quotient. The row gives the first site's multiple of eight, and nothing the second site's sum holds:
+        // the index stays whole, and gives the row at both.
+        let seen = formed(
+            "for i in 0..4:
+  for j in 0..8:
+    for k in 0..8:
+      a = load A[8 * i + j, k]
+      b = load B[i, k]
+      p = a * b
+      s <- add(s, p) over k
+    out[i, j] = s
+for m in 0..32:
+  for k in 0..8:
+    c = load A[m, k]
+    d = load B[m / 8, k]
+    q = c * d
+    t <- add(t, q) over k
+  e = exp(t)
+  out2[m] = e",
+        );
+        assert!(seen.contains("(p0 in 0..32) -> acc0:"), "{seen}");
+        assert!(seen.contains("load B[p0 / 8, "), "{seen}");
+        assert!(
+            seen.contains("](8 * a1 + a2)") && seen.contains("](a0)"),
+            "{seen}"
+        );
+    }
+
+    #[test]
     fn a_nest_with_a_value_between_its_loops_is_ordered_as_one_without() {
         // The store puts the rows outside, where they repeat the value of a column: one subroutine over the columns.
         // A nest that arrives with the columns outside and the value between its loops is the same nest: the
