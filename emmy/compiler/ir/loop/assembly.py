@@ -39,6 +39,7 @@ from emmy.compiler.ir.stmt import (
     canonical_subroutine,
     expand_calls,
     prepare_body,
+    steps_written_out,
     stored_subroutine,
     written_out,
 )
@@ -338,7 +339,9 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     reads the state, one step back from the step it is at. A recurrence ``body`` does not run step by step
     (``in_steps``) — one inside the step of another, one a seed reads, one read at a step of the reader's choice —
     runs its steps ahead of the rest, over its cells. The state's seed (``Subroutine.seed``) is what a read finds
-    before the first step: the second value, by state, each reading the states of the recurrences it calls."""
+    before the first step: the second value, by state, each reading the states of the recurrences it calls. A value
+    of a step is computed where it is read (``steps_written_out``): in the step it reads the state, like the step."""
+    body = steps_written_out(body)
     cuts = {target: target.name for target in recurrences(body)}
     if not cuts:
         return body, {}
