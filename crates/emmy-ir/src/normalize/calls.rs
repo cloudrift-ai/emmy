@@ -33,7 +33,9 @@ const WRITTEN_OUT_RATIO: usize = 256;
 
 /// `body` with every call of a subroutine expanded: the subroutine's body at the call's arguments. A call of a
 /// recurrence stays, since a value that reads itself has no body to expand into, and names the recurrence with the
-/// calls of its own body expanded. The statements are taken in dependency order, and nothing else is done to them
+/// calls of its own body expanded. A value of a step (`Subroutine::open`) reads the recurrence as its caller does:
+/// expanded in the step, its reads of the recurrence are the step's own; expanded where its call names the
+/// recurrence, they are calls of it. The statements are taken in dependency order, and nothing else is done to them
 /// first: a region as fusion joins it is hundreds of subroutines deep, and placing its calls would number each by
 /// everything under it. A body that holds no call to expand is returned as it is.
 pub fn expand_calls(body: &Body) -> Result<Body> {
@@ -48,6 +50,17 @@ pub fn expand_calls(body: &Body) -> Result<Body> {
     if !expands(body, &mut HashSet::new()) {
         return Ok(body.clone());
     }
+    for stmt in body.iter_stmts() {
+        if let Statement::Call(call) = &*stmt
+            && call.recur.is_none()
+            && call.target.is_open()
+        {
+            return Err(Error::Value(format!(
+                "the call of {} reads a recurrence and names none: outside a step nothing says which",
+                call.target.name
+            )));
+        }
+    }
     expansion.bound = WRITTEN_OUT_RATIO * source_statements(body, &mut HashSet::new());
     expansion.body(&topological_sort(body)?, &[])
 }
@@ -58,10 +71,12 @@ fn source_statements(body: &Body, seen: &mut HashSet<usize>) -> usize {
     for stmt in body.iter_stmts() {
         count += 1;
         if let Statement::Call(call) = &*stmt {
-            let mut reach = Some(&call.target.0);
-            while let Some(sub) = reach.filter(|sub| seen.insert(object(sub))) {
-                count += source_statements(&sub.body, seen);
-                reach = sub.seed.as_ref();
+            for named in call.subroutines() {
+                let mut reach = Some(named);
+                while let Some(sub) = reach.filter(|sub| seen.insert(object(sub))) {
+                    count += source_statements(&sub.body, seen);
+                    reach = sub.seed.as_ref();
+                }
             }
         }
     }
@@ -96,8 +111,9 @@ pub(crate) fn object(sub: &Arc<Subroutine>) -> usize {
 /// One expansion: the recurrences and seeds met, by object, each with the calls of its own body expanded.
 struct Expansion {
     done: HashMap<usize, Arc<Subroutine>>,
-    /// The value of each call expanded so far, by subroutine and arguments, and the scope the value stands in.
-    demands: HashMap<(usize, Exprs), (Name, usize)>,
+    /// The value of each call expanded so far, by subroutine, the recurrence the call names and arguments, and the
+    /// scope the value stands in.
+    demands: HashMap<(usize, Option<usize>, Exprs), (Name, usize)>,
     /// How many scopes were opened: the number of the next one.
     opened: usize,
     /// How many names the expanded bodies were given.
@@ -250,7 +266,11 @@ impl Expansion {
             args,
             ..call.clone()
         };
-        let key = (object(&call.target.0), call.args.clone());
+        let key = (
+            object(&call.target.0),
+            call.recur.as_ref().map(|held| object(&held.0)),
+            call.args.clone(),
+        );
         if let Some((result, scope)) = self.demands.get(&key)
             && scopes.iter().any(|around| around.number == *scope)
         {
@@ -265,7 +285,7 @@ impl Expansion {
                 call.target.name
             )));
         }
-        let (expanded, result) = expanded(call, &call.target, taken, &mut self.made);
+        let (expanded, result) = expanded(call, taken, &mut self.made);
         for moved in &expanded {
             self.statement(moved, false, scopes, written, taken, placed)?;
         }
@@ -348,15 +368,17 @@ fn bound_at(stmt: &Arc<Statement>, scopes: &[Scope], written: &HashSet<Name>) ->
         .unwrap_or(0)
 }
 
-/// The statements `call` expands into and the name of their result: the body of `target`, calls and all, under names
-/// `taken` does not hold, its parameters the call's arguments. `made` counts the names made so far: each new one is
-/// spelled with the next number, so a subroutine expanded a thousand times makes its names without a search.
+/// The statements `call` expands into and the name of their result: the body of its target, calls and all, under
+/// names `taken` does not hold, its parameters the call's arguments. Where the call names the recurrence its target
+/// reads, each read of it is a call of that recurrence, and each value of a step the target calls is called naming
+/// it. `made` counts the names made so far: each new one is spelled with the next number, so a subroutine expanded a
+/// thousand times makes its names without a search.
 fn expanded(
     call: &Call,
-    target: &Subroutine,
     taken: &mut HashSet<Name>,
     made: &mut usize,
 ) -> (Vec<Arc<Statement>>, Name) {
+    let target = &call.target;
     let mut fresh = |name: &Name| loop {
         *made += 1;
         let spelled = Name::new(&format!("{name}__e{made}"));
@@ -376,14 +398,39 @@ fn expanded(
         .into_iter()
         .zip(call.args.iter().cloned())
         .collect();
-    let stmts = target
-        .body
+    let body = match &call.recur {
+        Some(recurrence) => read_through(&target.body, recurrence),
+        None => target.body.clone(),
+    };
+    let stmts = body
         .stmts()
         .iter()
         .map(|stmt| Statement::substitute(&Statement::rename(stmt, &rename), &at))
         .collect();
     let result = rename.get(&target.result).unwrap_or(&target.result);
     (stmts, *result)
+}
+
+/// `body`, the body of a value of a step, read from outside the step of `recurrence`: each read of the recurrence a
+/// call of it, and each value of a step it calls called naming the recurrence.
+fn read_through(body: &Body, recurrence: &SubroutineRef) -> Body {
+    body.map_stmts(&mut |stmt| {
+        Some(match &**stmt {
+            Statement::Recur(recur) => Arc::new(Statement::Call(Call {
+                name: recur.name,
+                target: recurrence.clone(),
+                args: recur.args.clone(),
+                recur: None,
+            })),
+            Statement::Call(call) if call.recur.is_none() && call.target.is_open() => {
+                Arc::new(Statement::Call(Call {
+                    recur: Some(recurrence.clone()),
+                    ..call.clone()
+                }))
+            }
+            _ => stmt.clone(),
+        })
+    })
 }
 
 /// Every name `body` holds: the ones it defines, binds and reads, at any depth.

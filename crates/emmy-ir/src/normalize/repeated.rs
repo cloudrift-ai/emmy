@@ -28,9 +28,8 @@ use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression, Num, SimplifyCtx};
-use crate::field::SubroutineRef;
 use crate::numbering::{Chains, Number, spelled_key, value_numbers};
-use crate::statement::{Assign, Call, Loop, Statement};
+use crate::statement::{Assign, Loop, Statement};
 use crate::{Name, Result};
 
 /// `body`, a kernel written out, with every value that is repeated work a call of a subroutine; `body` itself where
@@ -686,15 +685,8 @@ impl Places {
             let Statement::Call(call) = &**stmt else {
                 return Ok(Some(stmt.clone()));
             };
-            let target = self.subroutine(&call.target.0)?;
-            Ok(Some(if Arc::ptr_eq(&target, &call.target.0) {
-                stmt.clone()
-            } else {
-                Arc::new(Statement::Call(Call {
-                    target: SubroutineRef(target),
-                    ..call.clone()
-                }))
-            }))
+            call.try_map_subroutines(stmt, &mut |sub| self.subroutine(sub))
+                .map(Some)
         })?;
         let mut out = out;
         let read = out.clone();

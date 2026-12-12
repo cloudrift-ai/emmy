@@ -2,19 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from dataclasses import replace
 
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import Load, LoopOp, splice_graph
-from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.stmt import Body, Call, Statement, Subroutine
-
-
-def carries_state(op: LoopOp) -> bool:
-    """Whether ``op`` holds a recurrence."""
-    return any(target.seed is not None for target in definitions(op.body))
 
 
 def writes_in_place(node: Node) -> bool:
@@ -23,15 +16,14 @@ def writes_in_place(node: Node) -> bool:
     return any(tensor.alias is not None for tensor in node.outputs)
 
 
-def live_outputs_of(graph: Graph, region: set[str], kept: Collection[str] = ()) -> tuple[str, ...]:
-    """The region's buffers read outside it, exported by the graph or among ``kept``, in topological order."""
-    kept = {*graph.outputs, *kept}
+def live_outputs_of(graph: Graph, region: set[str]) -> tuple[str, ...]:
+    """The region's buffers read outside it or exported by the graph, in topological order."""
     live: list[str] = []
     for nid in graph.topological_order():
         if nid not in region:
             continue
         for buf in graph.nodes[nid].buffer_names():
-            if buf in kept or graph.buffer_users(buf) - region:
+            if buf in graph.outputs or graph.buffer_users(buf) - region:
                 live.append(buf)
     return tuple(live)
 

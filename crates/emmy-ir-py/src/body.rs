@@ -633,14 +633,6 @@ impl PyBody {
             emmy_ir::identity::canonicalize_identity(&self.body, cluster, colors.as_ref()).py()?;
         Ok((identity.key, str_tuple(py, &identity.arguments)?))
     }
-
-    /// The key this body shares with the same computation at other offsets, bounds and static extents: its exact
-    /// identity with the integer of every affine coordinate expression and every static loop extent left out.
-    /// Bodies with one such key are candidates for the copies of one step, which `prove_steps` decides. It is no
-    /// kernel's identity: nothing is keyed by it and nothing stores it.
-    fn identity_apart(&self) -> PyResult<String> {
-        emmy_ir::identity::identity_apart(&self.body).py()
-    }
 }
 
 /// A dependence cone over one scope level: the members, in body order, and the names read from outside them.
@@ -774,6 +766,13 @@ impl PySubroutine {
     #[getter]
     fn buffers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         str_tuple(py, &self.sub.buffers)
+    }
+
+    /// Whether this is a value of a step: it has no seed and reads a recurrence a step back, the one its call
+    /// names or whose step holds its call.
+    #[getter]
+    fn open(&self) -> bool {
+        self.sub.is_open()
     }
 
     #[getter]
@@ -1009,16 +1008,16 @@ pub fn outline_value<'py>(
         .transpose()
 }
 
-/// One value of a body as a subroutine over the coordinates it reads, and those coordinates: the first layer of
-/// `outline_value`, the making alone, with no canonical parameters and no name by content
-/// (`emmy_ir::normalize::value_subroutine`). `None` where the value is no subroutine.
+/// The value a body stores to `output` as a subroutine over the cells it is stored at, and those cells
+/// (`emmy_ir::normalize::stored_subroutine`): what fusion joins a loop of a region as. `None` where the value is no
+/// subroutine.
 #[pyfunction]
-pub fn value_subroutine<'py>(
+pub fn stored_subroutine<'py>(
     body: &Bound<'py, PyAny>,
-    name: &str,
+    output: &str,
 ) -> PyResult<Option<(Bound<'py, PySubroutine>, Py<PyAny>)>> {
     let made =
-        emmy_ir::normalize::value_subroutine(&PyBody::from_iterable(body)?, Name::new(name), &[])
+        emmy_ir::normalize::stored_subroutine(&PyBody::from_iterable(body)?, Name::new(output))
             .py()?;
     made.map(|(target, at)| {
         Ok((
@@ -1162,67 +1161,6 @@ pub fn dtype_promote(op_name: &str, arg_dtypes: Vec<String>) -> PyResult<String>
     Ok(promoted.text().to_string())
 }
 
-/// The proof that bodies are one step taken again and again (`emmy_ir::numbering::Proved`), and that step at any
-/// place in the walk.
-#[pyclass(frozen, module = "emmy.compiler.ir.stmt", name = "Advance")]
-pub struct PyAdvance {
-    proved: emmy_ir::numbering::Proved,
-}
-
-#[pymethods]
-impl PyAdvance {
-    /// How many of the bodies, from the first, are the step: at least two.
-    #[getter]
-    fn steps(&self) -> usize {
-        self.proved.steps
-    }
-
-    /// Why the body after those is no such step, where there is one.
-    #[getter]
-    fn stopped(&self) -> Option<String> {
-        self.proved.stopped.clone()
-    }
-
-    /// Every integer that moves: its value in the first body and its move per step.
-    #[getter]
-    fn moving(&self) -> Vec<(i64, i64)> {
-        self.proved.moving()
-    }
-
-    /// The step at `by`: a step number, or the name of the axis of the loop that walks the steps, which then
-    /// takes `steps` of them.
-    #[pyo3(signature = (by, steps = 1))]
-    fn at<'py>(
-        &self,
-        py: Python<'py>,
-        by: &Bound<'py, PyAny>,
-        steps: usize,
-    ) -> PyResult<Bound<'py, PyBody>> {
-        let by = match by.extract::<i64>() {
-            Ok(step) => emmy_ir::numbering::By::Step(step),
-            Err(_) => emmy_ir::numbering::By::Walk(emmy_ir::expr::Expression::var(
-                &by.extract::<String>()?,
-            )),
-        };
-        let body = self.proved.at(&by, steps).map_err(PyValueError::new_err)?;
-        PyBody::wrap(py, &body)
-    }
-}
-
-/// The proof that `bodies` are one step taken again and again, as far as they are (`emmy_ir::numbering::prove`).
-/// A `ValueError` says why the second body is not the first a step later.
-#[pyfunction]
-pub fn prove_steps(bodies: Vec<Bound<'_, PyAny>>) -> PyResult<PyAdvance> {
-    let bodies: Vec<Body> = bodies
-        .iter()
-        .map(PyBody::from_iterable)
-        .collect::<PyResult<_>>()?;
-    match emmy_ir::numbering::prove(&bodies) {
-        Ok(proved) => Ok(PyAdvance { proved }),
-        Err(why) => Err(PyValueError::new_err(why)),
-    }
-}
-
 /// Empty the body memos (`memo::clear_all`), and drop now, not at the tables' next purge, the wrappers of the
 /// bodies and subroutines only the memos kept alive.
 #[pyfunction]
@@ -1237,21 +1175,19 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyBody>()?;
     m.add_class::<PyCone>()?;
     m.add_class::<PySubroutine>()?;
-    m.add_class::<PyAdvance>()?;
     m.add_function(wrap_pyfunction!(parse_body, m)?)?;
     m.add_function(wrap_pyfunction!(_body_from_text, m)?)?;
     m.add_function(wrap_pyfunction!(_subroutine_from_parts, m)?)?;
     m.add_function(wrap_pyfunction!(pretty_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_body, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_subroutine, m)?)?;
-    m.add_function(wrap_pyfunction!(prove_steps, m)?)?;
     m.add_function(wrap_pyfunction!(optimize_body, m)?)?;
     m.add_function(wrap_pyfunction!(check_types, m)?)?;
     m.add_function(wrap_pyfunction!(check_input, m)?)?;
     m.add_function(wrap_pyfunction!(prepare_body, m)?)?;
     m.add_function(wrap_pyfunction!(expand_calls, m)?)?;
     m.add_function(wrap_pyfunction!(outline_value, m)?)?;
-    m.add_function(wrap_pyfunction!(value_subroutine, m)?)?;
+    m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(written_out, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(one_operation_per_definition, m)?)?;

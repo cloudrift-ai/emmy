@@ -183,8 +183,16 @@ pub fn lines(stmt: &Statement, indent: &str, out: &mut Vec<String>) -> Result<()
                 .map(|a| a.try_text())
                 .collect::<Result<Vec<_>>>()?
                 .join(", ");
+            let recur = match &s.recur {
+                Some(held) => format!(
+                    " recur {}[{}]",
+                    spell_stmt_name(&held.name)?,
+                    names(&held.buffers)?
+                ),
+                None => String::new(),
+            };
             format!(
-                "{} = call {}[{}]({})",
+                "{} = call {}[{}]({}){recur}",
                 spell_stmt_name(&s.name)?,
                 spell_stmt_name(&s.target.name)?,
                 names(&s.target.buffers)?,
@@ -323,7 +331,10 @@ fn subroutines(body: &Body, found: &mut Vec<Arc<Subroutine>>) -> Result<()> {
         let Statement::Call(call) = &**here.stmt() else {
             continue;
         };
-        defined(&call.target.0, found)?;
+        // The recurrence a call names stands above the call, and so does the value of its step it calls.
+        for sub in call.subroutines().collect::<Vec<_>>().into_iter().rev() {
+            defined(sub, found)?;
+        }
     }
     Ok(())
 }

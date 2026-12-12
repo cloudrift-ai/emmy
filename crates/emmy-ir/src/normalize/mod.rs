@@ -135,24 +135,38 @@ pub(crate) fn written_forms() -> &'static Memo<MemoKey, Body> {
     })
 }
 
-/// `body` with every subroutine computed where it is read: each call expanded ([`expand_calls`]) and the normal
+/// `body` with every subroutine computed where it is read: a chain of subroutines that are one step taken again
+/// and again rolled into one recurrence ([`roll_chains`]), then each call expanded ([`expand_calls`]) and the normal
 /// form of the operations taken, with no subroutine made. It is what makes the expanded bodies one kernel: one of
 /// every equal value is kept, and sibling reductions that walk one range become one loop. A recurrence's call
 /// stays, since its steps are a loop. Forming a recurrence can leave a call of its seed where no earlier step
 /// defined the cell, which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
     written_forms().get_or_try_insert(&MemoKey(body.clone()), || {
-        // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
-        let mut out = operations(&expand_calls(body)?)?;
-        for _ in 0..8 {
-            let expanded = expand_calls(&out)?;
-            if expanded.ptr_eq(&out) {
-                return Ok(out);
+        let (rolled, refused) = roll_chains(body)?;
+        // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
+        expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
+            (Error::Value(message), false) => {
+                Error::Value(format!("{message}\n{}", refused.join("\n")))
             }
-            out = operations(&expanded)?;
-        }
-        unsettled(&out, "the writing out of a body's calls")
+            (err, _) => err,
+        })
     })
+}
+
+/// `body` with each call expanded and the normal form of the operations taken, as far as there are calls: the
+/// writing out without the roll, which the roll reads a step with.
+pub(crate) fn expanded(body: &Body) -> Result<Body> {
+    // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
+    let mut out = operations(&expand_calls(body)?)?;
+    for _ in 0..8 {
+        let expanded = expand_calls(&out)?;
+        if expanded.ptr_eq(&out) {
+            return Ok(out);
+        }
+        out = operations(&expanded)?;
+    }
+    unsettled(&out, "the writing out of a body's calls")
 }
 
 /// The optimized forms of the bodies met in this process, by their exact form.
@@ -253,7 +267,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         } else {
             stmts.clone()
         };
-        let mut simplified = simplify_body(&inline_literals(&merged))?;
+        let mut simplified = fold_neutral_reductions(&simplify_body(&inline_literals(&merged))?);
         if canonical_loops {
             // What a Loop IR body says of its selects, each once: a value under the tests it is read under, a select
             // of a select as one, and branches that are one body at a stride as that body. Each reads a test off its
@@ -363,6 +377,7 @@ pub mod outline;
 pub mod place;
 pub mod ranges;
 pub mod repeated;
+pub mod roll;
 pub mod seeds;
 pub mod selects;
 pub mod siblings;
@@ -377,10 +392,11 @@ pub use congruent::*;
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
-pub use outline::{outline_value, value_subroutine};
+pub use outline::{outline_value, stored_subroutine, value_subroutine};
 pub use place::*;
 pub use ranges::*;
 use repeated::repeated_work;
+use roll::roll_chains;
 pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;

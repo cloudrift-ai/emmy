@@ -14,6 +14,7 @@ from collections import deque
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from functools import cached_property
+from graphlib import TopologicalSorter
 
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, TernaryExpression, Var
@@ -38,7 +39,7 @@ from emmy.compiler.ir.stmt import (
     canonical_subroutine,
     expand_calls,
     prepare_body,
-    value_subroutine,
+    stored_subroutine,
     written_out,
 )
 from emmy.utils import cached_method
@@ -88,16 +89,18 @@ class _Demand:
 
 
 def definitions(body: Body) -> tuple[Subroutine, ...]:
-    """Definitions in dependency order, each visited once regardless of the number of calls."""
+    """Definitions in dependency order, each visited once regardless of the number of calls. A call that names the
+    recurrence its target reads (``Call.recur``) reaches that recurrence too."""
     seen: set[Subroutine] = set()
     out: list[Subroutine] = []
 
     def visit(stmts: Body) -> None:
         for stmt in stmts.iter():
-            if isinstance(stmt, Call) and stmt.target not in seen:
-                seen.add(stmt.target)
-                visit(stmt.target.body)
-                out.append(stmt.target)
+            for target in (stmt.target, stmt.recur) if isinstance(stmt, Call) else ():
+                if target is not None and target not in seen:
+                    seen.add(target)
+                    visit(target.body)
+                    out.append(target)
 
     visit(body)
     return tuple(out)
@@ -420,8 +423,8 @@ def joined(
     *,
     close: bool = True,
 ) -> Body:
-    """The loops of a region as one body. The value a loop stores is a subroutine over the coordinates it reads
-    (``value_subroutine``: the normal form writes it out at once, so it is given no canonical parameters and no
+    """The loops of a region as one body. The value a loop stores is a subroutine over the cells it stores
+    (``stored_subroutine``: the normal form writes it out at once, so it is given no canonical parameters and no
     name), and a load of a buffer another loop of the region stores is a call of it at the cell the load names.
     ``edges`` says which loads those are, ``(loop, buffer)`` to the loop and the output that stores it.
     ``roots`` are the stores the body keeps, ``(loop, output)``: each root loop stands in the body as it is, with
@@ -455,9 +458,9 @@ def joined(
             return stmt
         origin, output = edges[tag, stmt.input]
         _, sigma = program.stored(origin, output, stmt.index)
-        target, at = value(origin, output)
+        target, others = value(origin, output)
         (name,) = stmt.names
-        return Call(name, target, tuple(sigma.apply(arg) for arg in at))
+        return Call(name, target, (*stmt.index, *(sigma.apply(arg) for arg in others)))
 
     def called(tag: str, target: Subroutine) -> Subroutine:
         """``target``, a subroutine of loop ``tag``, reading the region's other loops by calls, at any depth."""
@@ -473,16 +476,23 @@ def joined(
         return over[key]
 
     def value(tag: str, output: str) -> tuple[Subroutine, tuple[Expression, ...]]:
-        """The value loop ``tag`` stores to ``output`` as a subroutine, and what its parameters are over the loop's
-        coordinates."""
+        """The value loop ``tag`` stores to ``output`` as a subroutine over the cells of ``output``, and the
+        coordinates of the loop it reads beside them: its parameters after the cell."""
         key = (tag, output)
         if key not in values:
-            (write,) = (write for write, _ in program.loops[tag].writes if write.output == output)
-            found = value_subroutine(storing(member(tag), (output,)), write.values[0])
+            found = stored_subroutine(storing(member(tag), (output,)), output)
             if found is None:
                 raise NotSupported(f"the value loop {tag!r} stores to {output!r} is no subroutine")
             values[key] = found
         return values[key]
+
+    # A loop is made after the loops it reads, each in its turn: a chain of a thousand loops is no thousand calls deep.
+    reads: dict[str, set[str]] = {tag: set() for tag in loops}
+    for (tag, _), (origin, _) in edges.items():
+        reads[tag].add(origin)
+    reached = _reached(reads, [tag for tag, _ in roots if tag in loops])
+    for tag in TopologicalSorter({tag: reads[tag] for tag in loops if tag in reached}).static_order():
+        member(tag)
 
     seeds = {name for body in loops.values() for name in seed_buffers(body)}
     nests: list[Statement] = []
@@ -507,6 +517,18 @@ def joined(
             # A buffer a recurrence loads is stored whole, in loops of its own, before any reader runs.
             apart = len(nests)
     return Body((*nests[:apart], *_sharing_loops(nests[apart:])))
+
+
+def _reached(reads: dict[str, set[str]], roots: Collection[str]) -> set[str]:
+    """``roots`` and every loop they read, through any number of loops."""
+    found: set[str] = set()
+    pending = list(roots)
+    while pending:
+        tag = pending.pop()
+        if tag not in found:
+            found.add(tag)
+            pending.extend(reads[tag])
+    return found
 
 
 def _sharing_loops(stmts: Collection[Statement]) -> tuple[Statement, ...]:
