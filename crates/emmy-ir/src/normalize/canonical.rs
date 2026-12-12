@@ -392,7 +392,7 @@ pub(crate) fn value_canonical(
     };
     if let Some(coordinate) = coordinate
         && (op == Operation::LogicalAnd || op.is_comparison())
-        && let Some(condition) = condition_canonical(&e, rank, class, coordinate)
+        && let Some(condition) = condition_canonical(&e, rank, coordinate)
     {
         return condition;
     }
@@ -448,21 +448,13 @@ pub(crate) fn value_canonical(
 fn condition_canonical(
     e: &Expression,
     rank: &dyn Fn(&Name) -> Key,
-    class: ExprClass,
     coordinate: Coordinate,
 ) -> Option<Expression> {
     // An integer a test compares that is no sum of coordinates (a clamp, a quotient of a coordinate) stands in its
     // constraint as a coordinate does, so a test has one spelling whether it compares a coordinate or what a
     // subroutine's parameter stands for: `clamp + 1 < 4` is `clamp < 3`, as `p + 1 < 4` is `p < 3`.
     let mut compared: Vec<(Expression, usize)> = Vec::new();
-    for conjunct in e.chain(Operation::LogicalAnd) {
-        if let Some((op, [left, right])) = conjunct.operation()
-            && op.is_comparison()
-        {
-            integers_compared(left, class, coordinate, &mut compared);
-            integers_compared(right, class, coordinate, &mut compared);
-        }
-    }
+    compared_integers(e, coordinate, &mut compared);
     compared.sort_by_cached_key(|(integer, _)| ranked(integer, rank));
     // Each under a name the test does not read, in the order of their ranks.
     let mut taken: HashSet<Name> = e.free_vars().into_iter().collect();
@@ -512,11 +504,27 @@ fn condition_canonical(
         .map(|spelled| spelled.substitute(&back))
 }
 
+/// The integers of coordinates the comparisons of the condition `e` compare that are no sum of coordinates, each
+/// once, with how deep the innermost coordinate it reads is bound: they join `out`.
+pub(crate) fn compared_integers(
+    e: &Expression,
+    coordinate: Coordinate,
+    out: &mut Vec<(Expression, usize)>,
+) {
+    for conjunct in e.chain(Operation::LogicalAnd) {
+        if let Some((op, [left, right])) = conjunct.operation()
+            && op.is_comparison()
+        {
+            integers_compared(left, coordinate, out);
+            integers_compared(right, coordinate, out);
+        }
+    }
+}
+
 /// The parts of the sum `side` that are integers of coordinates and no sum of them, each once, with how deep the
 /// innermost coordinate it reads is bound: what a comparison of `side` compares beside coordinates.
 fn integers_compared(
     side: &Expression,
-    class: ExprClass,
     coordinate: Coordinate,
     out: &mut Vec<(Expression, usize)>,
 ) {
@@ -525,18 +533,18 @@ fn integers_compared(
     }
     match side.operation() {
         Some((Operation::Add | Operation::Subtract, [left, right])) => {
-            integers_compared(left, class, coordinate, out);
-            integers_compared(right, class, coordinate, out);
+            integers_compared(left, coordinate, out);
+            integers_compared(right, coordinate, out);
         }
-        Some((Operation::Negative, [inner])) => integers_compared(inner, class, coordinate, out),
+        Some((Operation::Negative, [inner])) => integers_compared(inner, coordinate, out),
         Some((Operation::Multiply, [left, right]))
             if left.int_literal().is_some() || right.int_literal().is_some() =>
         {
-            integers_compared(left, class, coordinate, out);
-            integers_compared(right, class, coordinate, out);
+            integers_compared(left, coordinate, out);
+            integers_compared(right, coordinate, out);
         }
         _ => {
-            if let Some(depth) = integer_depth(side, class, coordinate)
+            if let Some(depth) = integer_depth(side, coordinate)
                 && !out.iter().any(|(held, _)| held == side)
             {
                 out.push((side.clone(), depth));
@@ -546,22 +554,23 @@ fn integers_compared(
 }
 
 /// How deep the innermost coordinate `e` reads is bound, where `e` is an integer of coordinates alone: built of
-/// them and integers by the operations that keep integers whole (an index's quotient is one) and by selects.
-fn integer_depth(e: &Expression, class: ExprClass, coordinate: Coordinate) -> Option<usize> {
+/// them and integers by the operations that keep integers whole and by selects. A quotient of two such integers is
+/// one, in a value as in an index: the integer rules hold wherever the operands are integers.
+fn integer_depth(e: &Expression, coordinate: Coordinate) -> Option<usize> {
     match &**e {
         Expr::Var(name) => coordinate(*name),
         Expr::Literal(lit) => (lit.dtype == LitType::Int).then_some(0),
         Expr::Ternary(test, if_true, if_false) => {
             let read = test.free_vars().into_iter().map(coordinate);
             let test = read.collect::<Option<Vec<usize>>>()?.into_iter().max();
-            let branches = integer_depth(if_true, class, coordinate)?
-                .max(integer_depth(if_false, class, coordinate)?);
+            let branches =
+                integer_depth(if_true, coordinate)?.max(integer_depth(if_false, coordinate)?);
             Some(test.map_or(branches, |test| test.max(branches)))
         }
         _ => {
             let (op, args) = e.operation()?;
-            let whole = op.info().integer || (op == Operation::Divide && class == ExprClass::Index);
-            let depths = args.iter().map(|arg| integer_depth(arg, class, coordinate));
+            let whole = op.info().integer || op == Operation::Divide;
+            let depths = args.iter().map(|arg| integer_depth(arg, coordinate));
             let deepest = depths.collect::<Option<Vec<usize>>>()?.into_iter().max();
             deepest.filter(|_| whole)
         }
@@ -569,7 +578,7 @@ fn integer_depth(e: &Expression, class: ExprClass, coordinate: Coordinate) -> Op
 }
 
 /// `e` with each compared integer of `stands` the name that stands for it.
-fn with_stand_ins(e: &Expression, stands: &[(Name, Expression, usize)]) -> Expression {
+pub(crate) fn with_stand_ins(e: &Expression, stands: &[(Name, Expression, usize)]) -> Expression {
     match stands.iter().find(|(_, integer, _)| integer == e) {
         Some((stand, _, _)) => Expression::var(stand),
         None => e.map_children(&mut |child| with_stand_ins(child, stands)),

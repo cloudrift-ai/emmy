@@ -846,17 +846,16 @@ recurrence a step back. Its parameters are what it reads of the coordinates boun
   told apart by the buffers they index.
 - **A parameter is as small as its sites allow.** One every site reads as the same multiple plus the same offset is
   what is multiplied (`16 * (k / 16)` is a value over `k / 16`). One the others give is computed in the body: a flat
-  index beside its row and column, `m / 8` beside `m / 4`, and one whose coordinates another parameter tells. A flat
-  index tells its row (`p` beside `128 * p + a`, with `a` under 128, is the index divided by 128), and a shifted row
-  tells the row, so a padded row beside it is given. One that gave another and is given in turn passes on what gives
-  it. One the others give in part keeps what is its own: a flat index beside the head whose group it holds
-  (`128 * (h / 3) + c` beside `h`) is the column `c`. Each spans what its sites read of it: one past the largest
-  value its expression takes, which is its range where that is exact (`Expression::exact_range`, below). A clamp
-  has such a range, whatever the axis it clamps.
+  index beside its row and column, `m / 8` beside `m / 4`, and one whose coordinates another parameter gives back
+  (`p` beside `128 * p + a`, with `a` under 128, is the index divided by 128; a padded row beside the row shifted).
+  One given in part keeps the terms of its sum the others do not give, where those are terms of its sum at every
+  site and span fewer cells: `128 * (h / 3) + c` beside `h` is the column `c`. Each spans what its sites read of
+  it: one past the largest value its expression takes, its range where that is exact (`Expression::exact_range`,
+  below), which a clamp's is.
 - **Two parameters are one value where the normal form spells them alike.** What the body computes for a site comes
   back as that site's own text when the kernel is written out, so nothing is held equal that the first layer does
-  not spell alike. A parameter does not start at the least value its sites take for the same reason: which sites
-  are one subroutine would then decide its body.
+  not spell alike, and no parameter starts at the least value its sites take: which sites are one subroutine would
+  then decide its body.
 - **The name is the content's** (`s_<12 hex>`), and one content is one object.
 
 Making a subroutine is two layers, as the normal form is. `value_subroutine` is the first alone: the value over the
@@ -990,7 +989,8 @@ writes the chain out, and the answer is the roll, never a smaller region.
   read in order, so a branch takes the points its test holds for that no branch before it took. A branch no point
   reaches is dropped, and the last branch left is under no test where no point is left past it. What is left is
   tracked exactly, as the values each coordinate still holds, through every test that bounds that coordinate alone;
-  any other test takes no value away.
+  any other test takes no value away. An integer of coordinates a test compares (a chunk's number, `t // 64`) is
+  tracked as a coordinate is, so a select drops the branches it would drop as a subroutine over that integer.
 - `merge_select_branches` — the branches of a select that are one body at a stride are that body at the coordinate. A
   Python loop over chunks traces unrolled: one copy of the chunk's work per chunk, each a branch of a select that
   tests the chunk. The branches stand side by side and take successive ranges of one width of one coordinate, each
@@ -1196,18 +1196,15 @@ Symbolic-extent axes get `[0, sentinel]` ranges (non-negativity for the inner
 `(i*c + …)//c → i` div fold) instead of being dropped.
 
 **A range says where it is exact.** `Expression::range` is conservative: the hull of what the parts can take.
-`Expression::exact_range` is that range where both ends are values the expression takes, and nothing where the
-analysis cannot tell. The arithmetic is exact for a name, a quotient by an integer, a remainder that stays in one run
-of its divisor or whose operand takes every value of a run, a product of parts that read no name in common, and a
-sum or a difference whose parts reach their ends together (they read no name in common, or move one way with each
-name they share, as a row's quotient beside its remainder in one run). A select is read case by case: a comparison
-its test makes splits the range of one name it reads, in halves, until the ranges decide the comparison on each part
-or the part is one value, which then stands for the name. Every part is a box of the ranges, so the hull of the
-parts is exact where each part is. No count bounds the cases: a test of one name's rising expression costs the
-halvings that find where it turns, and a test of two names a case for each value of one where the other decides
-nothing. `range` of an expression that holds a select is its exact range wherever the cases tell it. A subroutine's
-parameter that stands for a clamp ranges over just what the clamp takes, so what the ranges decide of one they decide
-of the other, and a kernel written out again is the kernel it was.
+`Expression::exact_range` is that range where both ends are values the expression takes, and nothing where it cannot
+tell. Arithmetic is exact for a name of a static range, a quotient by an integer, a remainder within one block of its
+divisor, a product of parts that share no name, and a sum or a difference whose parts reach their ends together (they
+share no name, or move one way with each name they share). A select, and a remainder across blocks, is read case by
+case: the range of one name is split in halves until each part decides the test, stays in one block, or is one value.
+Each part is a box of the ranges, so the hull of the parts is exact where each part is. No count bounds the cases: a
+test of two names costs a case for each value of one. `range` of an expression that holds a select is its exact range
+where the cases tell it, so a subroutine's parameter that stands for a clamp ranges over what the clamp takes, and a
+kernel written out again is the kernel it was.
 
 `_div_mod_decompose` also sees through a division standing in its way (`A / d`
 decomposes by `n` once `A` decomposes by `n·d`), and through a sum whose one
