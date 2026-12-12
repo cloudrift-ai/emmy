@@ -19,6 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::canonical::{compared_integers, with_stand_ins};
 use super::definitions::fresh;
 use super::{
     canonicalize_expressions, coordinates, drop_unread_values, inner_ctx, read_counts,
@@ -259,8 +260,35 @@ fn reach(branches: &[SelectBranch], ctx: &SimplifyCtx) -> (Vec<Reach>, bool) {
 }
 
 /// `branches` without those no point reaches, the last of the rest under no test where no point is left past it.
+///
+/// An integer of coordinates the tests compare that is no sum of them, a chunk's number as a quotient, is read as a
+/// coordinate over the values it takes: a select keeps the branches it keeps where a subroutine's parameter stands
+/// for that integer.
 fn reached(branches: &[SelectBranch], ctx: &SimplifyCtx) -> Vec<SelectBranch> {
-    let (reach, none_left) = reach(branches, ctx);
+    let coordinate = |name: Name| ctx.ranges.contains_key(&name).then_some(0);
+    let mut compared = Vec::new();
+    for branch in branches {
+        compared_integers(&branch.select, &coordinate, &mut compared);
+    }
+    let mut taken: HashSet<Name> = ctx.ranges.keys().copied().collect();
+    taken.extend(branches.iter().flat_map(|branch| branch.select.free_vars()));
+    let mut told = ctx.clone();
+    let mut stands = Vec::with_capacity(compared.len());
+    for (integer, depth) in compared {
+        if let Some(range) = integer.range(ctx) {
+            let stand = fresh(&Name::new("t"), &mut taken);
+            told.ranges.insert(stand, range);
+            stands.push((stand, integer, depth));
+        }
+    }
+    let tested: Vec<SelectBranch> = branches
+        .iter()
+        .map(|branch| SelectBranch {
+            value: branch.value,
+            select: with_stand_ins(&branch.select, &stands),
+        })
+        .collect();
+    let (reach, none_left) = reach(&tested, &told);
     let mut kept: Vec<SelectBranch> = branches
         .iter()
         .zip(&reach)
@@ -755,6 +783,11 @@ for s in 0..5:
         );
         // A test that says something else takes no value away.
         assert_eq!(chosen(["c < 4", "c % 2 == 0", "true"]).len(), 3);
+        // A chunk's number is read as a coordinate is: the tests of the quotient leave no point.
+        assert_eq!(
+            chosen(["1 <= c / 4", "c / 4 < 1", "true"]),
+            ["a when 1 <= c / 4", "b when true"]
+        );
     }
 
     /// Four chunks of eight: one copy of the work per chunk, each a branch of a select that tests the chunk. Chunk

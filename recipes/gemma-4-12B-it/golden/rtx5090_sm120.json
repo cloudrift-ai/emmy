@@ -9857,10 +9857,10 @@
     "      reshape_2[a5, 256 * a4 + a7] = v27"
    ]},"inputs":["hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":[["reshape","f16",[{"sym":"num_tokens","hint":512},4096]],["reshape_1","f16",[{"sym":"num_tokens","hint":512},2048]],["reshape_2","f16",[{"sym":"num_tokens","hint":512},2048]]]}
   ]},"formed":true,"traced":38},
-  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight"],"outputs":["reshape__place_b0b89cbc7d_0"],"nodes":[
+  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight"],"outputs":["reshape__place_221c8924ae_0"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[{"sym":"num_tokens","hint":512},3840]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[3840]]]},
-   {"id":"reshape__place_b0b89cbc7d_0","op":"loop","attrs":{"body":[
+   {"id":"reshape__place_221c8924ae_0","op":"loop","attrs":{"body":[
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..3840:",
     "    f16 in0 = load hidden[a0, a1]",
@@ -9878,23 +9878,23 @@
     "    f32 v7 = in2",
     "    v8 = v7 * v6",
     "    f16 v9 = v8",
-    "    reshape__place_b0b89cbc7d_0[a0, a2] = v9"
-   ]},"inputs":["hidden","p_input_layernorm_weight"],"outputs":[["reshape__place_b0b89cbc7d_0","f16",[{"sym":"num_tokens","hint":512},3840]]]}
+    "    reshape__place_221c8924ae_0[a0, a2] = v9"
+   ]},"inputs":["hidden","p_input_layernorm_weight"],"outputs":[["reshape__place_221c8924ae_0","f16",[{"sym":"num_tokens","hint":512},3840]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_56da6bc727_0__place_83a470f25c_0","linear_wt"],"outputs":["reshape__place_56da6bc727_0"],"nodes":[
+  {"loop_ir":{"inputs":["reshape__place_fde5defc94_0__place_83a470f25c_0","linear_wt"],"outputs":["reshape__place_fde5defc94_0"],"nodes":[
    {"id":"linear_wt","op":"input","outputs":[["linear_wt","f16",[3840,4096]]]},
-   {"id":"reshape__place_56da6bc727_0__place_83a470f25c_0","op":"input","outputs":[["reshape__place_56da6bc727_0__place_83a470f25c_0","f16",[{"sym":"num_tokens","hint":512},3840]]]},
-   {"id":"reshape__place_56da6bc727_0","op":"loop","attrs":{"body":[
+   {"id":"reshape__place_fde5defc94_0__place_83a470f25c_0","op":"input","outputs":[["reshape__place_fde5defc94_0__place_83a470f25c_0","f16",[{"sym":"num_tokens","hint":512},3840]]]},
+   {"id":"reshape__place_fde5defc94_0","op":"loop","attrs":{"body":[
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..4096:",
     "    for a2 in 0..3840:",
-    "      in0 = load reshape__place_56da6bc727_0__place_83a470f25c_0[a0, a2]",
+    "      in0 = load reshape__place_fde5defc94_0__place_83a470f25c_0[a0, a2]",
     "      f16 in1 = load linear_wt[a2, a1]",
     "      f32 v0 = in0 * in1",
     "      acc0 <- add(acc0, v0) over a2",
     "    f16 v1 = acc0",
-    "    reshape__place_56da6bc727_0[a0, a1] = v1"
-   ]},"inputs":["reshape__place_56da6bc727_0__place_83a470f25c_0","linear_wt"],"outputs":[["reshape__place_56da6bc727_0","f16",[{"sym":"num_tokens","hint":512},4096]]]}
+    "    reshape__place_fde5defc94_0[a0, a1] = v1"
+   ]},"inputs":["reshape__place_fde5defc94_0__place_83a470f25c_0","linear_wt"],"outputs":[["reshape__place_fde5defc94_0","f16",[{"sym":"num_tokens","hint":512},4096]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight","linear_1_wt","p_k_norm_weight"],"outputs":["reshape","reshape_1","reshape_2"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[{"sym":"num_tokens","hint":512},3840]]]},
@@ -9977,57 +9977,57 @@
     "      reshape[a3, 512 * a2 + a5] = v15"
    ]},"inputs":["hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight","linear_1_wt","p_k_norm_weight"],"outputs":[["reshape","f16",[{"sym":"num_tokens","hint":512},8192]],["reshape_1","f16",[{"sym":"num_tokens","hint":512},512]],["reshape_2","f16",[{"sym":"num_tokens","hint":512},512]]]}
   ]},"formed":true,"traced":39},
-  {"loop_ir":{"inputs":["reshape__place_b0b89cbc7d_0","linear_wt","linear_1_wt"],"outputs":["reshape__place_32468193e8_0","reshape__place_9121a4d228_0"],"nodes":[
+  {"loop_ir":{"inputs":["reshape__place_221c8924ae_0","linear_wt","linear_1_wt"],"outputs":["reshape__place_62c40f1b64_0","reshape__place_af547ca8f1_0"],"nodes":[
    {"id":"linear_1_wt","op":"input","outputs":[["linear_1_wt","f16",[3840,512]]]},
    {"id":"linear_wt","op":"input","outputs":[["linear_wt","f16",[3840,8192]]]},
-   {"id":"reshape__place_b0b89cbc7d_0","op":"input","outputs":[["reshape__place_b0b89cbc7d_0","f16",[{"sym":"num_tokens","hint":512},3840]]]},
-   {"id":"reshape__place_32468193e8_0","op":"loop","attrs":{"body":[
+   {"id":"reshape__place_221c8924ae_0","op":"input","outputs":[["reshape__place_221c8924ae_0","f16",[{"sym":"num_tokens","hint":512},3840]]]},
+   {"id":"reshape__place_62c40f1b64_0","op":"loop","attrs":{"body":[
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..8192:",
     "    for a2 in 0..3840:",
     "      f16 in0 = load linear_wt[a2, a1]",
-    "      f16 in1 = load reshape__place_b0b89cbc7d_0[a0, a2]",
+    "      f16 in1 = load reshape__place_221c8924ae_0[a0, a2]",
     "      f32 v0 = in0 * in1",
     "      acc0 <- add(acc0, v0) over a2",
     "    f16 v1 = acc0",
-    "    reshape__place_9121a4d228_0[a0, a1] = v1",
+    "    reshape__place_62c40f1b64_0[a0, a1] = v1",
     "  for a3 in 0..512:",
     "    for a4 in 0..3840:",
     "      f16 in2 = load linear_1_wt[a4, a3]",
-    "      f16 in3 = load reshape__place_b0b89cbc7d_0[a0, a4]",
+    "      f16 in3 = load reshape__place_221c8924ae_0[a0, a4]",
     "      f32 v2 = in2 * in3",
     "      acc1 <- add(acc1, v2) over a4",
     "    f16 v3 = acc1",
-    "    reshape__place_32468193e8_0[a0, a3] = v3"
-   ]},"inputs":["reshape__place_b0b89cbc7d_0","linear_wt","linear_1_wt"],"outputs":[["reshape__place_32468193e8_0","f16",[{"sym":"num_tokens","hint":512},512]],["reshape__place_9121a4d228_0","f16",[{"sym":"num_tokens","hint":512},8192]]]}
+    "    reshape__place_af547ca8f1_0[a0, a3] = v3"
+   ]},"inputs":["reshape__place_221c8924ae_0","linear_wt","linear_1_wt"],"outputs":[["reshape__place_62c40f1b64_0","f16",[{"sym":"num_tokens","hint":512},8192]],["reshape__place_af547ca8f1_0","f16",[{"sym":"num_tokens","hint":512},512]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_32468193e8_0"],"outputs":["reshape__place_aba2848ce5_0"],"nodes":[
-   {"id":"reshape__place_32468193e8_0","op":"input","outputs":[["reshape__place_32468193e8_0","f16",[{"sym":"num_tokens","hint":512},512]]]},
-   {"id":"reshape__place_aba2848ce5_0","op":"loop","attrs":{"body":[
+  {"loop_ir":{"inputs":["reshape__place_af547ca8f1_0"],"outputs":["reshape__place_c82bb4d767_0"],"nodes":[
+   {"id":"reshape__place_af547ca8f1_0","op":"input","outputs":[["reshape__place_af547ca8f1_0","f16",[{"sym":"num_tokens","hint":512},512]]]},
+   {"id":"reshape__place_c82bb4d767_0","op":"loop","attrs":{"body":[
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..512:",
-    "    in0 = load reshape__place_32468193e8_0[a0, a1]",
+    "    in0 = load reshape__place_af547ca8f1_0[a0, a1]",
     "    f32 v0 = in0",
     "    v1 = v0 * v0",
     "    acc0 <- add(acc0, v1) over a1",
-    "  reshape__place_aba2848ce5_0[a0] = acc0"
-   ]},"inputs":["reshape__place_32468193e8_0"],"outputs":[["reshape__place_aba2848ce5_0","f32",[{"sym":"num_tokens","hint":512}]]]}
+    "  reshape__place_c82bb4d767_0[a0] = acc0"
+   ]},"inputs":["reshape__place_af547ca8f1_0"],"outputs":[["reshape__place_c82bb4d767_0","f32",[{"sym":"num_tokens","hint":512}]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_aba2848ce5_0","reshape__place_32468193e8_0","p_k_norm_weight"],"outputs":["reshape_1","reshape_2"],"nodes":[
+  {"loop_ir":{"inputs":["reshape__place_c82bb4d767_0","reshape__place_af547ca8f1_0","p_k_norm_weight"],"outputs":["reshape_1","reshape_2"],"nodes":[
    {"id":"p_k_norm_weight","op":"input","outputs":[["p_k_norm_weight","f16",[512]]]},
-   {"id":"reshape__place_32468193e8_0","op":"input","outputs":[["reshape__place_32468193e8_0","f16",[{"sym":"num_tokens","hint":512},512]]]},
-   {"id":"reshape__place_aba2848ce5_0","op":"input","outputs":[["reshape__place_aba2848ce5_0","f32",[{"sym":"num_tokens","hint":512}]]]},
+   {"id":"reshape__place_af547ca8f1_0","op":"input","outputs":[["reshape__place_af547ca8f1_0","f16",[{"sym":"num_tokens","hint":512},512]]]},
+   {"id":"reshape__place_c82bb4d767_0","op":"input","outputs":[["reshape__place_c82bb4d767_0","f32",[{"sym":"num_tokens","hint":512}]]]},
    {"id":"reshape_1","op":"loop","attrs":{"body":[
     "sub s_4fffc03b510f(p0 in 0..num_tokens, p1 in 0..512) -> v3:",
-    "  in0 = load reshape__place_aba2848ce5_0[p0]",
+    "  in0 = load reshape__place_c82bb4d767_0[p0]",
     "  v0 = 0.001953125 * in0 + 9.999999974752427e-07",
     "  v1 = rsqrt(v0)",
-    "  in1 = load reshape__place_32468193e8_0[p0, p1]",
+    "  in1 = load reshape__place_af547ca8f1_0[p0, p1]",
     "  f32 v2 = in1",
     "  v3 = v2 * v1",
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..512:",
-    "    v0 = call s_4fffc03b510f[reshape__place_aba2848ce5_0, reshape__place_32468193e8_0](a0, a1)",
+    "    v0 = call s_4fffc03b510f[reshape__place_c82bb4d767_0, reshape__place_af547ca8f1_0](a0, a1)",
     "    f16 v1 = v0",
     "    f16 in0 = load p_k_norm_weight[a1]",
     "    f32 v2 = in0",
@@ -10035,33 +10035,33 @@
     "    f16 v4 = v3",
     "    reshape_1[a0, a1] = v4",
     "    reshape_2[a0, a1] = v1"
-   ]},"inputs":["reshape__place_aba2848ce5_0","reshape__place_32468193e8_0","p_k_norm_weight"],"outputs":[["reshape_1","f16",[{"sym":"num_tokens","hint":512},512]],["reshape_2","f16",[{"sym":"num_tokens","hint":512},512]]]}
+   ]},"inputs":["reshape__place_c82bb4d767_0","reshape__place_af547ca8f1_0","p_k_norm_weight"],"outputs":[["reshape_1","f16",[{"sym":"num_tokens","hint":512},512]],["reshape_2","f16",[{"sym":"num_tokens","hint":512},512]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_9121a4d228_0"],"outputs":["reshape__place_98e2593c66_0"],"nodes":[
-   {"id":"reshape__place_9121a4d228_0","op":"input","outputs":[["reshape__place_9121a4d228_0","f16",[{"sym":"num_tokens","hint":512},8192]]]},
-   {"id":"reshape__place_98e2593c66_0","op":"loop","attrs":{"body":[
+  {"loop_ir":{"inputs":["reshape__place_62c40f1b64_0"],"outputs":["reshape__place_8a68bf27a4_0"],"nodes":[
+   {"id":"reshape__place_62c40f1b64_0","op":"input","outputs":[["reshape__place_62c40f1b64_0","f16",[{"sym":"num_tokens","hint":512},8192]]]},
+   {"id":"reshape__place_8a68bf27a4_0","op":"loop","attrs":{"body":[
     "for a0 in 0..16:",
     "  for a1 in 0..num_tokens:",
     "    for a2 in 0..512:",
-    "      in0 = load reshape__place_9121a4d228_0[a1, 512 * a0 + a2]",
+    "      in0 = load reshape__place_62c40f1b64_0[a1, 512 * a0 + a2]",
     "      f32 v0 = in0",
     "      v1 = v0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
-    "    reshape__place_98e2593c66_0[a0, a1] = acc0"
-   ]},"inputs":["reshape__place_9121a4d228_0"],"outputs":[["reshape__place_98e2593c66_0","f32",[16,{"sym":"num_tokens","hint":512}]]]}
+    "    reshape__place_8a68bf27a4_0[a0, a1] = acc0"
+   ]},"inputs":["reshape__place_62c40f1b64_0"],"outputs":[["reshape__place_8a68bf27a4_0","f32",[16,{"sym":"num_tokens","hint":512}]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_9121a4d228_0","reshape__place_98e2593c66_0","p_q_norm_weight"],"outputs":["reshape"],"nodes":[
+  {"loop_ir":{"inputs":["reshape__place_62c40f1b64_0","reshape__place_8a68bf27a4_0","p_q_norm_weight"],"outputs":["reshape"],"nodes":[
    {"id":"p_q_norm_weight","op":"input","outputs":[["p_q_norm_weight","f16",[512]]]},
-   {"id":"reshape__place_9121a4d228_0","op":"input","outputs":[["reshape__place_9121a4d228_0","f16",[{"sym":"num_tokens","hint":512},8192]]]},
-   {"id":"reshape__place_98e2593c66_0","op":"input","outputs":[["reshape__place_98e2593c66_0","f32",[16,{"sym":"num_tokens","hint":512}]]]},
+   {"id":"reshape__place_62c40f1b64_0","op":"input","outputs":[["reshape__place_62c40f1b64_0","f16",[{"sym":"num_tokens","hint":512},8192]]]},
+   {"id":"reshape__place_8a68bf27a4_0","op":"input","outputs":[["reshape__place_8a68bf27a4_0","f32",[16,{"sym":"num_tokens","hint":512}]]]},
    {"id":"reshape","op":"loop","attrs":{"body":[
     "for a0 in 0..16:",
     "  for a1 in 0..num_tokens:",
-    "    in0 = load reshape__place_98e2593c66_0[a0, a1]",
+    "    in0 = load reshape__place_8a68bf27a4_0[a0, a1]",
     "    v0 = 0.001953125 * in0 + 9.999999974752427e-07",
     "    v1 = rsqrt(v0)",
     "    for a2 in 0..512:",
-    "      in1 = load reshape__place_9121a4d228_0[a1, 512 * a0 + a2]",
+    "      in1 = load reshape__place_62c40f1b64_0[a1, 512 * a0 + a2]",
     "      f32 v2 = in1",
     "      v3 = v2 * v1",
     "      f16 in2 = load p_q_norm_weight[a2]",
@@ -10069,7 +10069,7 @@
     "      v5 = v4 * v3",
     "      f16 v6 = v5",
     "      reshape[a1, 512 * a0 + a2] = v6"
-   ]},"inputs":["reshape__place_9121a4d228_0","reshape__place_98e2593c66_0","p_q_norm_weight"],"outputs":[["reshape","f16",[{"sym":"num_tokens","hint":512},8192]]]}
+   ]},"inputs":["reshape__place_62c40f1b64_0","reshape__place_8a68bf27a4_0","p_q_norm_weight"],"outputs":[["reshape","f16",[{"sym":"num_tokens","hint":512},8192]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["reshape__place_db6c5f8355_0","reshape__place_1a1de120b1_0","linear_wt","p_q_norm_weight"],"outputs":["reshape"],"nodes":[
    {"id":"linear_wt","op":"input","outputs":[["linear_wt","f16",[3840,4096]]]},
@@ -10352,14 +10352,14 @@
     "    reshape__place_ba240d9e48_0[a0, a1] = v2"
    ]},"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":[["reshape__place_ba240d9e48_0","f16",[1024,4096]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_3f6a818a71_0","reshape__place_d0a8e2e333_0","hidden","p_input_layernorm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":["reshape_1","reshape_2"],"nodes":[
+  {"loop_ir":{"inputs":["reshape__place_9711e1cd81_0","reshape__place_96bb8bbff1_0","hidden","p_input_layernorm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":["reshape_1","reshape_2"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[1024,3840]]]},
    {"id":"linear_1_wt","op":"input","outputs":[["linear_1_wt","f16",[3840,2048]]]},
    {"id":"linear_2_wt","op":"input","outputs":[["linear_2_wt","f16",[3840,2048]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[3840]]]},
    {"id":"p_k_norm_weight","op":"input","outputs":[["p_k_norm_weight","f16",[256]]]},
-   {"id":"reshape__place_3f6a818a71_0","op":"input","outputs":[["reshape__place_3f6a818a71_0","f32",[8,1024]]]},
-   {"id":"reshape__place_d0a8e2e333_0","op":"input","outputs":[["reshape__place_d0a8e2e333_0","f32",[8,1024]]]},
+   {"id":"reshape__place_96bb8bbff1_0","op":"input","outputs":[["reshape__place_96bb8bbff1_0","f32",[8,1024]]]},
+   {"id":"reshape__place_9711e1cd81_0","op":"input","outputs":[["reshape__place_9711e1cd81_0","f32",[8,1024]]]},
    {"id":"reshape_1","op":"loop","attrs":{"body":[
     "sub s_c0bb0346f2cf(p0 in 0..1024, p1 in 0..3840) -> v9:",
     "  for a1 in 0..3840:",
@@ -10379,10 +10379,10 @@
     "  f16 v9 = v8",
     "for a0 in 0..8:",
     "  for a1 in 0..1024:",
-    "    in0 = load reshape__place_3f6a818a71_0[a0, a1]",
+    "    in0 = load reshape__place_96bb8bbff1_0[a0, a1]",
     "    v0 = 0.00390625 * in0 + 9.999999974752427e-07",
     "    v1 = rsqrt(v0)",
-    "    in1 = load reshape__place_d0a8e2e333_0[a0, a1]",
+    "    in1 = load reshape__place_9711e1cd81_0[a0, a1]",
     "    v2 = 0.00390625 * in1 + 9.999999974752427e-07",
     "    v3 = rsqrt(v2)",
     "    for a2 in 0..256:",
@@ -10398,16 +10398,16 @@
     "      f16 v8 = acc0",
     "      f32 v9 = v7",
     "      f32 v10 = v8",
-    "      v11 = v3 * v9",
+    "      v11 = v1 * v9",
     "      f16 v12 = v11",
-    "      v13 = v1 * v10",
+    "      v13 = v3 * v10",
     "      f16 in4 = load p_k_norm_weight[a2]",
     "      f32 v14 = in4",
     "      v15 = v14 * v13",
     "      f16 v16 = v15",
     "      reshape_1[a1, 256 * a0 + a2] = v16",
     "      reshape_2[a1, 256 * a0 + a2] = v12"
-   ]},"inputs":["reshape__place_3f6a818a71_0","reshape__place_d0a8e2e333_0","hidden","p_input_layernorm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":[["reshape_1","f16",[1024,2048]],["reshape_2","f16",[1024,2048]]]}
+   ]},"inputs":["reshape__place_9711e1cd81_0","reshape__place_96bb8bbff1_0","hidden","p_input_layernorm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":[["reshape_1","f16",[1024,2048]],["reshape_2","f16",[1024,2048]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["reshape__place_ba240d9e48_0","hidden","p_input_layernorm_weight","p_q_norm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":["reshape","reshape_1","reshape_2"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[1024,3840]]]},
@@ -10492,16 +10492,16 @@
     "      reshape_2[a5, 256 * a4 + a7] = v25"
    ]},"inputs":["reshape__place_ba240d9e48_0","hidden","p_input_layernorm_weight","p_q_norm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":[["reshape","f16",[1024,4096]],["reshape_1","f16",[1024,2048]],["reshape_2","f16",[1024,2048]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_3f6a818a71_0","reshape__place_d0a8e2e333_0","reshape__place_ba240d9e48_0","hidden","p_input_layernorm_weight","p_q_norm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":["reshape","reshape_1","reshape_2"],"nodes":[
+  {"loop_ir":{"inputs":["reshape__place_9711e1cd81_0","reshape__place_96bb8bbff1_0","reshape__place_ba240d9e48_0","hidden","p_input_layernorm_weight","p_q_norm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":["reshape","reshape_1","reshape_2"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[1024,3840]]]},
    {"id":"linear_1_wt","op":"input","outputs":[["linear_1_wt","f16",[3840,2048]]]},
    {"id":"linear_2_wt","op":"input","outputs":[["linear_2_wt","f16",[3840,2048]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[3840]]]},
    {"id":"p_k_norm_weight","op":"input","outputs":[["p_k_norm_weight","f16",[256]]]},
    {"id":"p_q_norm_weight","op":"input","outputs":[["p_q_norm_weight","f16",[256]]]},
-   {"id":"reshape__place_3f6a818a71_0","op":"input","outputs":[["reshape__place_3f6a818a71_0","f32",[8,1024]]]},
+   {"id":"reshape__place_96bb8bbff1_0","op":"input","outputs":[["reshape__place_96bb8bbff1_0","f32",[8,1024]]]},
+   {"id":"reshape__place_9711e1cd81_0","op":"input","outputs":[["reshape__place_9711e1cd81_0","f32",[8,1024]]]},
    {"id":"reshape__place_ba240d9e48_0","op":"input","outputs":[["reshape__place_ba240d9e48_0","f16",[1024,4096]]]},
-   {"id":"reshape__place_d0a8e2e333_0","op":"input","outputs":[["reshape__place_d0a8e2e333_0","f32",[8,1024]]]},
    {"id":"reshape","op":"loop","attrs":{"body":[
     "sub s_c0bb0346f2cf(p0 in 0..1024, p1 in 0..3840) -> v9:",
     "  for a1 in 0..3840:",
@@ -10539,10 +10539,10 @@
     "      reshape[a1, 256 * a0 + a3] = v8",
     "for a4 in 0..8:",
     "  for a5 in 0..1024:",
-    "    in3 = load reshape__place_3f6a818a71_0[a4, a5]",
+    "    in3 = load reshape__place_96bb8bbff1_0[a4, a5]",
     "    v9 = 0.00390625 * in3 + 9.999999974752427e-07",
     "    v10 = rsqrt(v9)",
-    "    in4 = load reshape__place_d0a8e2e333_0[a4, a5]",
+    "    in4 = load reshape__place_9711e1cd81_0[a4, a5]",
     "    v11 = 0.00390625 * in4 + 9.999999974752427e-07",
     "    v12 = rsqrt(v11)",
     "    for a6 in 0..256:",
@@ -10558,23 +10558,23 @@
     "      f16 v17 = acc1",
     "      f32 v18 = v16",
     "      f32 v19 = v17",
-    "      v20 = v12 * v18",
+    "      v20 = v10 * v18",
     "      f16 v21 = v20",
-    "      v22 = v10 * v19",
+    "      v22 = v12 * v19",
     "      f16 in7 = load p_k_norm_weight[a6]",
     "      f32 v23 = in7",
     "      v24 = v23 * v22",
     "      f16 v25 = v24",
     "      reshape_1[a5, 256 * a4 + a6] = v25",
     "      reshape_2[a5, 256 * a4 + a6] = v21"
-   ]},"inputs":["reshape__place_3f6a818a71_0","reshape__place_d0a8e2e333_0","reshape__place_ba240d9e48_0","hidden","p_input_layernorm_weight","p_q_norm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":[["reshape","f16",[1024,4096]],["reshape_1","f16",[1024,2048]],["reshape_2","f16",[1024,2048]]]}
+   ]},"inputs":["reshape__place_9711e1cd81_0","reshape__place_96bb8bbff1_0","reshape__place_ba240d9e48_0","hidden","p_input_layernorm_weight","p_q_norm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":[["reshape","f16",[1024,4096]],["reshape_1","f16",[1024,2048]],["reshape_2","f16",[1024,2048]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_4bb8e9d59b_0","hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight"],"outputs":["reshape"],"nodes":[
+  {"loop_ir":{"inputs":["reshape__place_59ce335393_0","hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight"],"outputs":["reshape"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[192,3840]]]},
    {"id":"linear_wt","op":"input","outputs":[["linear_wt","f16",[3840,4096]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[3840]]]},
    {"id":"p_q_norm_weight","op":"input","outputs":[["p_q_norm_weight","f16",[256]]]},
-   {"id":"reshape__place_4bb8e9d59b_0","op":"input","outputs":[["reshape__place_4bb8e9d59b_0","f32",[16,192]]]},
+   {"id":"reshape__place_59ce335393_0","op":"input","outputs":[["reshape__place_59ce335393_0","f32",[16,192]]]},
    {"id":"reshape","op":"loop","attrs":{"body":[
     "sub s_666f9c39e375(p0 in 0..192, p1 in 0..3840) -> v9:",
     "  for a1 in 0..3840:",
@@ -10594,7 +10594,7 @@
     "  f16 v9 = v8",
     "for a0 in 0..16:",
     "  for a1 in 0..192:",
-    "    in0 = load reshape__place_4bb8e9d59b_0[a0, a1]",
+    "    in0 = load reshape__place_59ce335393_0[a0, a1]",
     "    v0 = 0.00390625 * in0 + 9.999999974752427e-07",
     "    v1 = rsqrt(v0)",
     "    for a2 in 0..256:",
@@ -10611,7 +10611,7 @@
     "      v8 = v7 * v6",
     "      f16 v9 = v8",
     "      reshape[a1, 256 * a0 + a2] = v9"
-   ]},"inputs":["reshape__place_4bb8e9d59b_0","hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight"],"outputs":[["reshape","f16",[192,4096]]]}
+   ]},"inputs":["reshape__place_59ce335393_0","hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight"],"outputs":[["reshape","f16",[192,4096]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":["reshape__place_45418c1b3d_0","reshape__place_aacb24ae3a_0"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[192,3840]]]},
@@ -10821,11 +10821,11 @@
     "      reshape[a1, 256 * a0 + a3] = v10"
    ]},"inputs":["hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight"],"outputs":[["reshape","f16",[192,4096]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":["reshape__place_4bb8e9d59b_0"],"nodes":[
+  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":["reshape__place_59ce335393_0"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[192,3840]]]},
    {"id":"linear_wt","op":"input","outputs":[["linear_wt","f16",[3840,4096]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[3840]]]},
-   {"id":"reshape__place_4bb8e9d59b_0","op":"loop","attrs":{"body":[
+   {"id":"reshape__place_59ce335393_0","op":"loop","attrs":{"body":[
     "sub s_666f9c39e375(p0 in 0..192, p1 in 0..3840) -> v9:",
     "  for a1 in 0..3840:",
     "    f16 in0 = load hidden[p0, a1]",
@@ -10854,17 +10854,17 @@
     "      f32 v3 = v2",
     "      v4 = v3 * v3",
     "      acc0 <- add(acc0, v4) over a2",
-    "    reshape__place_4bb8e9d59b_0[a0, a1] = acc0"
-   ]},"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":[["reshape__place_4bb8e9d59b_0","f32",[16,192]]]}
+    "    reshape__place_59ce335393_0[a0, a1] = acc0"
+   ]},"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":[["reshape__place_59ce335393_0","f32",[16,192]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_56da6bc727_0","hidden","p_input_layernorm_weight","p_q_norm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":["reshape","reshape_1","reshape_2"],"nodes":[
+  {"loop_ir":{"inputs":["reshape__place_fde5defc94_0","hidden","p_input_layernorm_weight","p_q_norm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":["reshape","reshape_1","reshape_2"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[{"sym":"num_tokens","hint":512},3840]]]},
    {"id":"linear_1_wt","op":"input","outputs":[["linear_1_wt","f16",[3840,2048]]]},
    {"id":"linear_2_wt","op":"input","outputs":[["linear_2_wt","f16",[3840,2048]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[3840]]]},
    {"id":"p_k_norm_weight","op":"input","outputs":[["p_k_norm_weight","f16",[256]]]},
    {"id":"p_q_norm_weight","op":"input","outputs":[["p_q_norm_weight","f16",[256]]]},
-   {"id":"reshape__place_56da6bc727_0","op":"input","outputs":[["reshape__place_56da6bc727_0","f16",[{"sym":"num_tokens","hint":512},4096]]]},
+   {"id":"reshape__place_fde5defc94_0","op":"input","outputs":[["reshape__place_fde5defc94_0","f16",[{"sym":"num_tokens","hint":512},4096]]]},
    {"id":"reshape","op":"loop","attrs":{"body":[
     "sub s_ce264194946f(p0 in 0..num_tokens) -> v4:",
     "  for a1 in 0..3840:",
@@ -10894,14 +10894,14 @@
     "for a0 in 0..16:",
     "  for a1 in 0..num_tokens:",
     "    for a2 in 0..256:",
-    "      in0 = load reshape__place_56da6bc727_0[a1, 256 * a0 + a2]",
+    "      in0 = load reshape__place_fde5defc94_0[a1, 256 * a0 + a2]",
     "      f32 v0 = in0",
     "      v1 = v0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
     "    v2 = 0.00390625 * acc0 + 9.999999974752427e-07",
     "    v3 = rsqrt(v2)",
     "    for a3 in 0..256:",
-    "      in1 = load reshape__place_56da6bc727_0[a1, 256 * a0 + a3]",
+    "      in1 = load reshape__place_fde5defc94_0[a1, 256 * a0 + a3]",
     "      f32 v4 = in1",
     "      v5 = v4 * v3",
     "      f16 in2 = load p_q_norm_weight[a3]",
@@ -10938,13 +10938,13 @@
     "      f16 v28 = v27",
     "      reshape_1[a5, 256 * a4 + a7] = v28",
     "      reshape_2[a5, 256 * a4 + a7] = v25"
-   ]},"inputs":["reshape__place_56da6bc727_0","hidden","p_input_layernorm_weight","p_q_norm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":[["reshape","f16",[{"sym":"num_tokens","hint":512},4096]],["reshape_1","f16",[{"sym":"num_tokens","hint":512},2048]],["reshape_2","f16",[{"sym":"num_tokens","hint":512},2048]]]}
+   ]},"inputs":["reshape__place_fde5defc94_0","hidden","p_input_layernorm_weight","p_q_norm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":[["reshape","f16",[{"sym":"num_tokens","hint":512},4096]],["reshape_1","f16",[{"sym":"num_tokens","hint":512},2048]],["reshape_2","f16",[{"sym":"num_tokens","hint":512},2048]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":["reshape__place_56da6bc727_0"],"nodes":[
+  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":["reshape__place_fde5defc94_0"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[{"sym":"num_tokens","hint":512},3840]]]},
    {"id":"linear_wt","op":"input","outputs":[["linear_wt","f16",[3840,4096]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[3840]]]},
-   {"id":"reshape__place_56da6bc727_0","op":"loop","attrs":{"body":[
+   {"id":"reshape__place_fde5defc94_0","op":"loop","attrs":{"body":[
     "sub s_de403d186223(p0 in 0..num_tokens, p1 in 0..3840) -> v9:",
     "  for a1 in 0..3840:",
     "    f16 in0 = load hidden[p0, a1]",
@@ -10969,24 +10969,24 @@
     "      f32 v1 = in0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
     "    f16 v2 = acc0",
-    "    reshape__place_56da6bc727_0[a0, a1] = v2"
-   ]},"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":[["reshape__place_56da6bc727_0","f16",[{"sym":"num_tokens","hint":512},4096]]]}
+    "    reshape__place_fde5defc94_0[a0, a1] = v2"
+   ]},"inputs":["hidden","p_input_layernorm_weight","linear_wt"],"outputs":[["reshape__place_fde5defc94_0","f16",[{"sym":"num_tokens","hint":512},4096]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape__place_56da6bc727_0","p_q_norm_weight"],"outputs":["reshape"],"nodes":[
+  {"loop_ir":{"inputs":["reshape__place_fde5defc94_0","p_q_norm_weight"],"outputs":["reshape"],"nodes":[
    {"id":"p_q_norm_weight","op":"input","outputs":[["p_q_norm_weight","f16",[256]]]},
-   {"id":"reshape__place_56da6bc727_0","op":"input","outputs":[["reshape__place_56da6bc727_0","f16",[{"sym":"num_tokens","hint":512},4096]]]},
+   {"id":"reshape__place_fde5defc94_0","op":"input","outputs":[["reshape__place_fde5defc94_0","f16",[{"sym":"num_tokens","hint":512},4096]]]},
    {"id":"reshape","op":"loop","attrs":{"body":[
     "for a0 in 0..16:",
     "  for a1 in 0..num_tokens:",
     "    for a2 in 0..256:",
-    "      in0 = load reshape__place_56da6bc727_0[a1, 256 * a0 + a2]",
+    "      in0 = load reshape__place_fde5defc94_0[a1, 256 * a0 + a2]",
     "      f32 v0 = in0",
     "      v1 = v0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
     "    v2 = 0.00390625 * acc0 + 9.999999974752427e-07",
     "    v3 = rsqrt(v2)",
     "    for a3 in 0..256:",
-    "      in1 = load reshape__place_56da6bc727_0[a1, 256 * a0 + a3]",
+    "      in1 = load reshape__place_fde5defc94_0[a1, 256 * a0 + a3]",
     "      f32 v4 = in1",
     "      v5 = v4 * v3",
     "      f16 in2 = load p_q_norm_weight[a3]",
@@ -10994,17 +10994,17 @@
     "      v7 = v6 * v5",
     "      f16 v8 = v7",
     "      reshape[a1, 256 * a0 + a3] = v8"
-   ]},"inputs":["reshape__place_56da6bc727_0","p_q_norm_weight"],"outputs":[["reshape","f16",[{"sym":"num_tokens","hint":512},4096]]]}
+   ]},"inputs":["reshape__place_fde5defc94_0","p_q_norm_weight"],"outputs":[["reshape","f16",[{"sym":"num_tokens","hint":512},4096]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape_1__place_47bf21511d_0__place_d505b217f2_0","hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":["reshape_1__place_47bf21511d_0","reshape_1__place_b09aa57193_0"],"nodes":[
+  {"loop_ir":{"inputs":["reshape_1__place_2608432138_0__place_d505b217f2_0","hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":["reshape_1__place_2608432138_0","reshape_1__place_6663b79a2b_0"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[{"sym":"num_tokens","hint":512},3840]]]},
    {"id":"linear_1_wt","op":"input","outputs":[["linear_1_wt","f16",[3840,2048]]]},
    {"id":"linear_2_wt","op":"input","outputs":[["linear_2_wt","f16",[3840,2048]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[3840]]]},
-   {"id":"reshape_1__place_47bf21511d_0__place_d505b217f2_0","op":"input","outputs":[["reshape_1__place_47bf21511d_0__place_d505b217f2_0","f32",[{"sym":"num_tokens","hint":512}]]]},
-   {"id":"reshape_1__place_47bf21511d_0","op":"loop","attrs":{"body":[
+   {"id":"reshape_1__place_2608432138_0__place_d505b217f2_0","op":"input","outputs":[["reshape_1__place_2608432138_0__place_d505b217f2_0","f32",[{"sym":"num_tokens","hint":512}]]]},
+   {"id":"reshape_1__place_2608432138_0","op":"loop","attrs":{"body":[
     "sub s_971dd26260a6(p0 in 0..num_tokens, p1 in 0..3840) -> v7:",
-    "  in0 = load reshape_1__place_47bf21511d_0__place_d505b217f2_0[p0]",
+    "  in0 = load reshape_1__place_2608432138_0__place_d505b217f2_0[p0]",
     "  v0 = in0 / 3840.0",
     "  v1 = v0 + 9.999999974752427e-07",
     "  v2 = rsqrt(v1)",
@@ -11018,18 +11018,18 @@
     "for a0 in 0..num_tokens:",
     "  for a1 in 0..2048:",
     "    for a2 in 0..3840:",
-    "      v0 = call s_971dd26260a6[reshape_1__place_47bf21511d_0__place_d505b217f2_0, hidden, p_input_layernorm_weight](a0, a2)",
+    "      v0 = call s_971dd26260a6[reshape_1__place_2608432138_0__place_d505b217f2_0, hidden, p_input_layernorm_weight](a0, a2)",
     "      f16 in0 = load linear_1_wt[a2, a1]",
     "      f32 v1 = in0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
     "      f16 in1 = load linear_2_wt[a2, a1]",
     "      f32 v2 = in1 * v0",
     "      acc1 <- add(acc1, v2) over a2",
-    "    f16 v3 = acc0",
-    "    f16 v4 = acc1",
-    "    reshape_1__place_47bf21511d_0[a0, a1] = v3",
-    "    reshape_1__place_b09aa57193_0[a0, a1] = v4"
-   ]},"inputs":["reshape_1__place_47bf21511d_0__place_d505b217f2_0","hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":[["reshape_1__place_47bf21511d_0","f16",[{"sym":"num_tokens","hint":512},2048]],["reshape_1__place_b09aa57193_0","f16",[{"sym":"num_tokens","hint":512},2048]]]}
+    "    f16 v3 = acc1",
+    "    f16 v4 = acc0",
+    "    reshape_1__place_2608432138_0[a0, a1] = v3",
+    "    reshape_1__place_6663b79a2b_0[a0, a1] = v4"
+   ]},"inputs":["reshape_1__place_2608432138_0__place_d505b217f2_0","hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":[["reshape_1__place_2608432138_0","f16",[{"sym":"num_tokens","hint":512},2048]],["reshape_1__place_6663b79a2b_0","f16",[{"sym":"num_tokens","hint":512},2048]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":["reshape_1","reshape_2"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[{"sym":"num_tokens","hint":512},3840]]]},
@@ -11094,12 +11094,12 @@
     "      reshape_2[a1, 256 * a0 + a3] = v16"
    ]},"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","p_k_norm_weight","linear_2_wt"],"outputs":[["reshape_1","f16",[{"sym":"num_tokens","hint":512},2048]],["reshape_2","f16",[{"sym":"num_tokens","hint":512},2048]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":["reshape_1__place_47bf21511d_0","reshape_1__place_b09aa57193_0"],"nodes":[
+  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":["reshape_1__place_2608432138_0","reshape_1__place_6663b79a2b_0"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[{"sym":"num_tokens","hint":512},3840]]]},
    {"id":"linear_1_wt","op":"input","outputs":[["linear_1_wt","f16",[3840,2048]]]},
    {"id":"linear_2_wt","op":"input","outputs":[["linear_2_wt","f16",[3840,2048]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[3840]]]},
-   {"id":"reshape_1__place_47bf21511d_0","op":"loop","attrs":{"body":[
+   {"id":"reshape_1__place_2608432138_0","op":"loop","attrs":{"body":[
     "sub s_de403d186223(p0 in 0..num_tokens, p1 in 0..3840) -> v9:",
     "  for a1 in 0..3840:",
     "    f16 in0 = load hidden[p0, a1]",
@@ -11126,47 +11126,47 @@
     "      f16 in1 = load linear_2_wt[a2, a1]",
     "      f32 v2 = in1 * v0",
     "      acc1 <- add(acc1, v2) over a2",
-    "    f16 v3 = acc0",
-    "    f16 v4 = acc1",
-    "    reshape_1__place_47bf21511d_0[a0, a1] = v3",
-    "    reshape_1__place_b09aa57193_0[a0, a1] = v4"
-   ]},"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":[["reshape_1__place_47bf21511d_0","f16",[{"sym":"num_tokens","hint":512},2048]],["reshape_1__place_b09aa57193_0","f16",[{"sym":"num_tokens","hint":512},2048]]]}
+    "    f16 v3 = acc1",
+    "    f16 v4 = acc0",
+    "    reshape_1__place_2608432138_0[a0, a1] = v3",
+    "    reshape_1__place_6663b79a2b_0[a0, a1] = v4"
+   ]},"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":[["reshape_1__place_2608432138_0","f16",[{"sym":"num_tokens","hint":512},2048]],["reshape_1__place_6663b79a2b_0","f16",[{"sym":"num_tokens","hint":512},2048]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["reshape_1__place_b09aa57193_0","reshape_1__place_47bf21511d_0","p_k_norm_weight"],"outputs":["reshape_1","reshape_2"],"nodes":[
+  {"loop_ir":{"inputs":["reshape_1__place_2608432138_0","reshape_1__place_6663b79a2b_0","p_k_norm_weight"],"outputs":["reshape_1","reshape_2"],"nodes":[
    {"id":"p_k_norm_weight","op":"input","outputs":[["p_k_norm_weight","f16",[256]]]},
-   {"id":"reshape_1__place_47bf21511d_0","op":"input","outputs":[["reshape_1__place_47bf21511d_0","f16",[{"sym":"num_tokens","hint":512},2048]]]},
-   {"id":"reshape_1__place_b09aa57193_0","op":"input","outputs":[["reshape_1__place_b09aa57193_0","f16",[{"sym":"num_tokens","hint":512},2048]]]},
+   {"id":"reshape_1__place_2608432138_0","op":"input","outputs":[["reshape_1__place_2608432138_0","f16",[{"sym":"num_tokens","hint":512},2048]]]},
+   {"id":"reshape_1__place_6663b79a2b_0","op":"input","outputs":[["reshape_1__place_6663b79a2b_0","f16",[{"sym":"num_tokens","hint":512},2048]]]},
    {"id":"reshape_1","op":"loop","attrs":{"body":[
     "for a0 in 0..8:",
     "  for a1 in 0..num_tokens:",
     "    for a2 in 0..256:",
-    "      in0 = load reshape_1__place_47bf21511d_0[a1, 256 * a0 + a2]",
+    "      in0 = load reshape_1__place_2608432138_0[a1, 256 * a0 + a2]",
     "      f32 v0 = in0",
     "      v1 = v0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
-    "      in1 = load reshape_1__place_b09aa57193_0[a1, 256 * a0 + a2]",
+    "      in1 = load reshape_1__place_6663b79a2b_0[a1, 256 * a0 + a2]",
     "      f32 v2 = in1",
     "      v3 = v2 * v2",
     "      acc1 <- add(acc1, v3) over a2",
-    "    v4 = 0.00390625 * acc0 + 9.999999974752427e-07",
-    "    v5 = 0.00390625 * acc1 + 9.999999974752427e-07",
+    "    v4 = 0.00390625 * acc1 + 9.999999974752427e-07",
+    "    v5 = 0.00390625 * acc0 + 9.999999974752427e-07",
     "    v6 = rsqrt(v4)",
     "    v7 = rsqrt(v5)",
     "    for a3 in 0..256:",
-    "      in2 = load reshape_1__place_47bf21511d_0[a1, 256 * a0 + a3]",
+    "      in2 = load reshape_1__place_2608432138_0[a1, 256 * a0 + a3]",
     "      f32 v8 = in2",
-    "      v9 = v8 * v6",
-    "      in3 = load reshape_1__place_b09aa57193_0[a1, 256 * a0 + a3]",
-    "      f32 v10 = in3",
-    "      v11 = v10 * v7",
-    "      f16 v12 = v11",
+    "      v9 = v8 * v7",
+    "      f16 v10 = v9",
+    "      in3 = load reshape_1__place_6663b79a2b_0[a1, 256 * a0 + a3]",
+    "      f32 v11 = in3",
+    "      v12 = v11 * v6",
     "      f16 in4 = load p_k_norm_weight[a3]",
     "      f32 v13 = in4",
-    "      v14 = v13 * v9",
+    "      v14 = v13 * v12",
     "      f16 v15 = v14",
     "      reshape_1[a1, 256 * a0 + a3] = v15",
-    "      reshape_2[a1, 256 * a0 + a3] = v12"
-   ]},"inputs":["reshape_1__place_b09aa57193_0","reshape_1__place_47bf21511d_0","p_k_norm_weight"],"outputs":[["reshape_1","f16",[{"sym":"num_tokens","hint":512},2048]],["reshape_2","f16",[{"sym":"num_tokens","hint":512},2048]]]}
+    "      reshape_2[a1, 256 * a0 + a3] = v10"
+   ]},"inputs":["reshape_1__place_2608432138_0","reshape_1__place_6663b79a2b_0","p_k_norm_weight"],"outputs":[["reshape_1","f16",[{"sym":"num_tokens","hint":512},2048]],["reshape_2","f16",[{"sym":"num_tokens","hint":512},2048]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["reshape__place_143294822a_0","reshape__place_cf04cbad15_0","hidden","p_input_layernorm_weight","linear_wt","p_q_norm_weight","p_k_norm_weight"],"outputs":["reshape","reshape_1","reshape_2"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[8,3840]]]},
@@ -11289,12 +11289,12 @@
     "    reshape__place_cf04cbad15_0[a0, a1] = v4"
    ]},"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":[["reshape__place_143294822a_0","f16",[8,2048]],["reshape__place_cf04cbad15_0","f16",[8,2048]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":["reshape__place_3f6a818a71_0","reshape__place_d0a8e2e333_0"],"nodes":[
+  {"loop_ir":{"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":["reshape__place_96bb8bbff1_0","reshape__place_9711e1cd81_0"],"nodes":[
    {"id":"hidden","op":"input","outputs":[["hidden","f16",[1024,3840]]]},
    {"id":"linear_1_wt","op":"input","outputs":[["linear_1_wt","f16",[3840,2048]]]},
    {"id":"linear_2_wt","op":"input","outputs":[["linear_2_wt","f16",[3840,2048]]]},
    {"id":"p_input_layernorm_weight","op":"input","outputs":[["p_input_layernorm_weight","f16",[3840]]]},
-   {"id":"reshape__place_3f6a818a71_0","op":"loop","attrs":{"body":[
+   {"id":"reshape__place_96bb8bbff1_0","op":"loop","attrs":{"body":[
     "sub s_c0bb0346f2cf(p0 in 0..1024, p1 in 0..3840) -> v9:",
     "  for a1 in 0..3840:",
     "    f16 in0 = load hidden[p0, a1]",
@@ -11322,17 +11322,17 @@
     "        f16 in1 = load linear_2_wt[a3, 256 * a0 + a2]",
     "        f32 v2 = in1 * v0",
     "        acc3 <- add(acc3, v2) over a3",
-    "      f16 v3 = acc2",
-    "      f16 v4 = acc3",
+    "      f16 v3 = acc3",
+    "      f16 v4 = acc2",
     "      f32 v5 = v3",
     "      f32 v6 = v4",
     "      v7 = v5 * v5",
     "      acc0 <- add(acc0, v7) over a2",
     "      v8 = v6 * v6",
     "      acc1 <- add(acc1, v8) over a2",
-    "    reshape__place_3f6a818a71_0[a0, a1] = acc0",
-    "    reshape__place_d0a8e2e333_0[a0, a1] = acc1"
-   ]},"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":[["reshape__place_3f6a818a71_0","f32",[8,1024]],["reshape__place_d0a8e2e333_0","f32",[8,1024]]]}
+    "    reshape__place_96bb8bbff1_0[a0, a1] = acc0",
+    "    reshape__place_9711e1cd81_0[a0, a1] = acc1"
+   ]},"inputs":["hidden","p_input_layernorm_weight","linear_1_wt","linear_2_wt"],"outputs":[["reshape__place_96bb8bbff1_0","f32",[8,1024]],["reshape__place_9711e1cd81_0","f32",[8,1024]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["reshape__place_ba240d9e48_0","p_q_norm_weight"],"outputs":["reshape"],"nodes":[
    {"id":"p_q_norm_weight","op":"input","outputs":[["p_q_norm_weight","f16",[256]]]},

@@ -363,9 +363,9 @@
     "    f32 v0 = in0 * in1",
     "    acc0 <- add(acc0, v0) over a2",
     "  f16 v1 = acc0",
-    "sub s_cbce8d7b1116(p0 in 0..1024, p1 in 0..256) -> v7:",
-    "  v0 = call s_cccd406fe1d2[w_gate_up, x](p0 + 1024, p1)",
-    "  v1 = call s_cccd406fe1d2[w_gate_up, x](p0, p1)",
+    "sub s_acdc55f9f112(p0 in 0..256, p1 in 0..1024) -> v7:",
+    "  v0 = call s_cccd406fe1d2[w_gate_up, x](p1 + 1024, p0)",
+    "  v1 = call s_cccd406fe1d2[w_gate_up, x](p1, p0)",
     "  f32 v2 = v1",
     "  v3 = -v2",
     "  v4 = exp(v3)",
@@ -376,7 +376,7 @@
     "for a0 in 0..256:",
     "  for a1 in 0..2048:",
     "    for a2 in 0..1024:",
-    "      v1 = call s_cbce8d7b1116[w_gate_up, x](a2, a0)",
+    "      v1 = call s_acdc55f9f112[w_gate_up, x](a0, a2)",
     "      f16 in0 = load w_down[a1, a2]",
     "      f32 v2 = in0 * v1",
     "      acc0 <- add(acc0, v2) over a2",
@@ -951,10 +951,10 @@
     "    mul_1[a0, a1] = v3"
    ]},"inputs":["mul_1__place_5631026a49_0","w_down"],"outputs":[["mul_1","f16",[16,2048]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["x","w_gate_up"],"outputs":["mul_1__place_0cf9d4ed9e_0"],"nodes":[
+  {"loop_ir":{"inputs":["x","w_gate_up"],"outputs":["mul_1__place_65196b714d_0"],"nodes":[
    {"id":"w_gate_up","op":"input","outputs":[["w_gate_up","f16",[2048,2048]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[256,2048]]]},
-   {"id":"mul_1__place_0cf9d4ed9e_0","op":"loop","attrs":{"body":[
+   {"id":"mul_1__place_65196b714d_0","op":"loop","attrs":{"body":[
     "sub s_cccd406fe1d2(p0 in 0..2048, p1 in 0..256) -> v1:",
     "  for a2 in 0..2048:",
     "    f16 in0 = load w_gate_up[p0, a2]",
@@ -972,8 +972,8 @@
     "    v5 = v4 + 1.0",
     "    f16 v6 = v2 / v5",
     "    v7 = v6 * v0",
-    "    mul_1__place_0cf9d4ed9e_0[a0, a1] = v7"
-   ]},"inputs":["x","w_gate_up"],"outputs":[["mul_1__place_0cf9d4ed9e_0","f16",[256,1024]]]}
+    "    mul_1__place_65196b714d_0[a0, a1] = v7"
+   ]},"inputs":["x","w_gate_up"],"outputs":[["mul_1__place_65196b714d_0","f16",[256,1024]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["mul_1__place_ab14c3f3a9_0","w_down"],"outputs":["mul_1"],"nodes":[
    {"id":"mul_1__place_ab14c3f3a9_0","op":"input","outputs":[["mul_1__place_ab14c3f3a9_0","f16",[256,1024]]]},
@@ -1392,7 +1392,7 @@
   {"parent":5,"arm":{"PLACE@s_bf5fcebf7d57":"cut"},"children":[36,16]},
   {"parent":1,"arm":{"PLACE@s_c9756e059366":"cut"},"children":[17,18]},
   {"parent":2,"arm":{"PLACE@s_777e814f45a8":"cut"},"children":[19,20]},
-  {"parent":3,"arm":{"PLACE@s_cbce8d7b1116":"cut"},"children":[21,22]},
+  {"parent":3,"arm":{"PLACE@s_acdc55f9f112":"cut"},"children":[21,22]},
   {"parent":0,"arm":{"PLACE@s_275aab86ef37":"cut"},"children":[23,24]},
   {"parent":4,"arm":{"PLACE@s_8b44ca88b745":"cut"},"children":[25,26]},
   {"parent":6,"arm":{"PLACE@store.3":"cut"},"children":[27,28]},

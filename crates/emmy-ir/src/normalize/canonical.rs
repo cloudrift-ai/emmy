@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::definitions::fresh;
 use super::ties;
 use super::{refilled, unify_siblings, with_bodies};
 use crate::body::{Body, free_names, unique};
@@ -449,7 +450,34 @@ fn condition_canonical(
     rank: &dyn Fn(&Name) -> Key,
     coordinate: Coordinate,
 ) -> Option<Expression> {
-    let (held, mut rest) = IntegerPolyhedron::of(e, &|name| coordinate(name).is_some());
+    // An integer a test compares that is no sum of coordinates (a clamp, a quotient of a coordinate) stands in its
+    // constraint as a coordinate does, so a test has one spelling whether it compares a coordinate or what a
+    // subroutine's parameter stands for: `clamp + 1 < 4` is `clamp < 3`, as `p + 1 < 4` is `p < 3`.
+    let mut compared: Vec<(Expression, usize)> = Vec::new();
+    compared_integers(e, coordinate, &mut compared);
+    compared.sort_by_cached_key(|(integer, _)| ranked(integer, rank));
+    // Each under a name the test does not read, in the order of their ranks.
+    let mut taken: HashSet<Name> = e.free_vars().into_iter().collect();
+    let stands: Vec<(Name, Expression, usize)> = compared
+        .into_iter()
+        .enumerate()
+        .map(|(place, (integer, depth))| {
+            let stand = fresh(&Name::new(&format!("t{place:03}")), &mut taken);
+            (stand, integer, depth)
+        })
+        .collect();
+    // Where each name of a constraint is bound: a compared integer inside the innermost coordinate it reads.
+    let bound = |name: Name| {
+        coordinate(name).map(|depth| 2 * depth).or_else(|| {
+            let held = stands.iter().find(|(stand, _, _)| *stand == name);
+            held.map(|(_, _, depth)| 2 * depth + 1)
+        })
+    };
+    let named = match stands.is_empty() {
+        true => e.clone(),
+        false => with_stand_ins(e, &stands),
+    };
+    let (held, mut rest) = IntegerPolyhedron::of(&named, &|name| bound(name).is_some());
     if held.is_empty() {
         return Some(Expression::int(0));
     }
@@ -460,15 +488,101 @@ fn condition_canonical(
     let mut constraints: Vec<_> = held
         .constraints()
         .iter()
-        .map(|constraint| constraint_spelled(constraint, rank, coordinate))
+        .map(|constraint| constraint_spelled(constraint, rank, &bound))
         .collect();
     constraints.sort_by(|(a, _), (b, _)| a.cmp(b));
     rest.sort_by_cached_key(|test| ranked(test, rank));
+    let back: HashMap<Name, Expression> = stands
+        .into_iter()
+        .map(|(stand, integer, _)| (stand, integer))
+        .collect();
     constraints
         .into_iter()
         .map(|(_, spelled)| spelled)
         .chain(rest)
         .reduce(|held, next| Expression::apply(Operation::LogicalAnd, vec![held, next]))
+        .map(|spelled| spelled.substitute(&back))
+}
+
+/// The integers of coordinates the comparisons of the condition `e` compare that are no sum of coordinates, each
+/// once, with how deep the innermost coordinate it reads is bound: they join `out`.
+pub(crate) fn compared_integers(
+    e: &Expression,
+    coordinate: Coordinate,
+    out: &mut Vec<(Expression, usize)>,
+) {
+    for conjunct in e.chain(Operation::LogicalAnd) {
+        if let Some((op, [left, right])) = conjunct.operation()
+            && op.is_comparison()
+        {
+            integers_compared(left, coordinate, out);
+            integers_compared(right, coordinate, out);
+        }
+    }
+}
+
+/// The parts of the sum `side` that are integers of coordinates and no sum of them, each once, with how deep the
+/// innermost coordinate it reads is bound: what a comparison of `side` compares beside coordinates.
+fn integers_compared(
+    side: &Expression,
+    coordinate: Coordinate,
+    out: &mut Vec<(Expression, usize)>,
+) {
+    if matches!(**side, Expr::Var(_) | Expr::Literal(_)) {
+        return;
+    }
+    match side.operation() {
+        Some((Operation::Add | Operation::Subtract, [left, right])) => {
+            integers_compared(left, coordinate, out);
+            integers_compared(right, coordinate, out);
+        }
+        Some((Operation::Negative, [inner])) => integers_compared(inner, coordinate, out),
+        Some((Operation::Multiply, [left, right]))
+            if left.int_literal().is_some() || right.int_literal().is_some() =>
+        {
+            integers_compared(left, coordinate, out);
+            integers_compared(right, coordinate, out);
+        }
+        _ => {
+            if let Some(depth) = integer_depth(side, coordinate)
+                && !out.iter().any(|(held, _)| held == side)
+            {
+                out.push((side.clone(), depth));
+            }
+        }
+    }
+}
+
+/// How deep the innermost coordinate `e` reads is bound, where `e` is an integer of coordinates alone: built of
+/// them and integers by the operations that keep integers whole and by selects. A quotient of two such integers is
+/// one, in a value as in an index: the integer rules hold wherever the operands are integers.
+fn integer_depth(e: &Expression, coordinate: Coordinate) -> Option<usize> {
+    match &**e {
+        Expr::Var(name) => coordinate(*name),
+        Expr::Literal(lit) => (lit.dtype == LitType::Int).then_some(0),
+        Expr::Ternary(test, if_true, if_false) => {
+            let read = test.free_vars().into_iter().map(coordinate);
+            let test = read.collect::<Option<Vec<usize>>>()?.into_iter().max();
+            let branches =
+                integer_depth(if_true, coordinate)?.max(integer_depth(if_false, coordinate)?);
+            Some(test.map_or(branches, |test| test.max(branches)))
+        }
+        _ => {
+            let (op, args) = e.operation()?;
+            let whole = op.info().integer || op == Operation::Divide;
+            let depths = args.iter().map(|arg| integer_depth(arg, coordinate));
+            let deepest = depths.collect::<Option<Vec<usize>>>()?.into_iter().max();
+            deepest.filter(|_| whole)
+        }
+    }
+}
+
+/// `e` with each compared integer of `stands` the name that stands for it.
+pub(crate) fn with_stand_ins(e: &Expression, stands: &[(Name, Expression, usize)]) -> Expression {
+    match stands.iter().find(|(_, integer, _)| integer == e) {
+        Some((stand, _, _)) => Expression::var(stand),
+        None => e.map_children(&mut |child| with_stand_ins(child, stands)),
+    }
 }
 
 /// Where a constraint stands in its condition: an equality ahead of a bound, then by the coordinates it names from
@@ -1677,6 +1791,32 @@ for r in 0..4:
             "{}",
             text(&spelled)
         );
+    }
+
+    #[test]
+    fn a_test_of_a_clamp_is_spelled_as_the_test_of_a_coordinate() {
+        // A clamped row is an integer of the row: its test has the one spelling a coordinate's has, whichever side
+        // the constants stood on. A subroutine over the clamp tests its parameter so, and written out again the
+        // test is the kernel's own.
+        for row in [
+            "(i < 4 ? i : 0) + 1 < 3",
+            "(i < 4 ? i : 0) + 2 < 4",
+            "2 > (i < 4 ? i : 0)",
+            "(i < 4 ? i : 0) < 2",
+        ] {
+            assert_eq!(condition(row), "(i < 4 ? i : 0) < 2", "{row}");
+        }
+        // Two bounds on one clamp meet as two bounds on a coordinate do, and a clamp beside a coordinate is bound
+        // inside it.
+        assert_eq!(
+            condition("(i < 4 ? i : 0) + 4 < 7 && 6 <= (i < 4 ? i : 0) + 4"),
+            "2 == (i < 4 ? i : 0)"
+        );
+        for row in ["(i < 4 ? i : 0) < j", "j >= (i < 4 ? i : 0) + 1"] {
+            assert_eq!(condition(row), "(i < 4 ? i : 0) + 1 <= j", "{row}");
+        }
+        // A quotient of loaded values is no integer.
+        assert_eq!(condition("k / 2 + 1 < 4"), "k / 2 + 1 < 4");
     }
 
     #[test]

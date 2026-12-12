@@ -14,15 +14,20 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::repeated::under;
-use super::{affine_terms, canonical_subroutine, extend_simplify_ctx, inner_ctx, with_bodies};
+use super::ties::unranked;
+use super::{
+    affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, with_bodies,
+    without_accum,
+};
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::{ElementwiseOp, Operation};
-use crate::expr::{Expr, ExprClass, Expression, Num, SimplifyCtx, affine_form};
+use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter, SubroutineRef};
 use crate::numbering::{Chains, Key, Number, Param, spelled_key, value_numbers};
-use crate::statement::{Accum, Call, Loop, Roles, Statement};
+use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
 
 /// Where a search for a value's definition ended.
@@ -32,16 +37,6 @@ enum Search {
     Guarded,
     /// The place, in the innermost scope, of the statement that defines it: for a reduction, the loop that folds it.
     At(usize),
-}
-
-/// The accumulation of `name` that `l` folds: it stands in the loop's body, or in a loop of that body which folds
-/// it over this loop's axis too.
-pub(super) fn folded(l: &Loop, name: Name) -> Option<&Accum> {
-    l.body.stmts().iter().find_map(|stmt| match &**stmt {
-        Statement::Accum(a) if a.name == name => Some(a),
-        Statement::Loop(inner) => folded(inner, name).filter(|a| a.axes.contains(&l.axis.name)),
-        _ => None,
-    })
 }
 
 /// The statement of `scope`, or of a loop in it, that defines `name`; `loops` gains the loops around it, outermost
@@ -79,26 +74,6 @@ fn locate(scope: &Body, name: Name, loops: &mut Vec<(usize, Arc<Statement>)>) ->
     Search::Absent
 }
 
-/// `stmt`, a loop that folds `name`, without that accumulation; `None` where another statement of the loop reads
-/// the accumulator while it runs, which no value read after the loop stands for.
-pub(super) fn without_accum(stmt: &Arc<Statement>, name: Name) -> Option<Arc<Statement>> {
-    let mut running = false;
-    let bodies = stmt
-        .nested()
-        .iter()
-        .map(|child| {
-            child.map_stmts(&mut |inner| match &**inner {
-                Statement::Accum(a) if a.name == name => None,
-                _ => {
-                    running |= inner.nested().is_empty() && inner.deps().contains(&name);
-                    Some(inner.clone())
-                }
-            })
-        })
-        .collect();
-    (!running).then(|| with_bodies(stmt, bodies))
-}
-
 /// The extent a parameter stands in for while sites are compared: one no coordinate expression reaches, so that no
 /// simplification reads a site's own range.
 const ANY_EXTENT: i64 = 1 << 40;
@@ -123,27 +98,16 @@ struct Site {
 
 impl Site {
     /// The extent a parameter that is `expression` here needs: its own axis where it is a bare coordinate, else one
-    /// past the largest value the expression takes. `None` where it has none to stand over: it reads a symbolic
-    /// coordinate, or it runs below zero.
+    /// past the largest value the expression takes, which is its range where that is exact
+    /// ([`Expression::exact_range`]). A parameter spans the cells its sites read and no more: the subroutine stored
+    /// over a cell past them would load past its buffers. `None` where it has none to stand over: it reads a
+    /// symbolic coordinate, it runs below zero, or its range is not known to be exact.
     fn extent(&self, expression: &Expression) -> Option<Dim> {
         if let Some(coordinate) = expression.as_var() {
             return Some(self.axes[coordinate].extent.clone());
         }
-        let mut read = expression.free_vars();
-        read.sort_unstable();
-        read.dedup();
-        let trips: Vec<i64> = read
-            .iter()
-            .map(|name| self.axes[name].extent.as_static())
-            .collect::<Option<_>>()?;
-        // A parameter spans the cells its expression takes and no more: the subroutine stored over a cell no site
-        // reads would load past its buffers. The range of a select is the hull of its branches, which can hold such
-        // cells, so a select's values are taken one by one, where the coordinates are few.
-        let (lo, hi) = match expression.range(&self.ctx) {
-            Some(range) if range.lo >= 0 && !selects(expression) => (range.lo, range.hi),
-            _ => taken(expression, &read, &trips)?,
-        };
-        (lo >= 0 && hi < ANY_EXTENT as i128).then(|| Dim::static_(hi as i64 + 1))
+        let range = expression.exact_range(&self.ctx)?;
+        (range.lo >= 0 && range.hi < ANY_EXTENT as i128).then(|| Dim::static_(range.hi as i64 + 1))
     }
 
     /// The number of the site's value and the coordinate expressions it is read at, where each parameter is what
@@ -252,37 +216,6 @@ impl Site {
             ..self
         }
     }
-}
-
-/// Whether `expression` holds a select at any depth.
-fn selects(expression: &Expression) -> bool {
-    matches!(**expression, Expr::Ternary(..)) || expression.children().iter().any(selects)
-}
-
-/// The least and the largest value the index `expression` takes over the coordinates `read`, each of as many
-/// `trips`; `None` where they are too many to take one by one, or the expression is no integer of them alone.
-fn taken(expression: &Expression, read: &[Name], trips: &[i64]) -> Option<(i128, i128)> {
-    const MOST: i64 = 4096;
-    let cells = trips
-        .iter()
-        .try_fold(1i64, |cells, trips| cells.checked_mul(*trips))
-        .filter(|cells| (1..=MOST).contains(cells))?;
-    let mut bounds: Option<(i128, i128)> = None;
-    for cell in 0..cells {
-        let mut left = cell;
-        let at: HashMap<Name, Num> = read
-            .iter()
-            .zip(trips)
-            .map(|(name, trips)| {
-                let here = left % trips;
-                left /= trips;
-                (*name, Num::Int(here))
-            })
-            .collect();
-        let value = expression.eval(&at).ok()?.as_int().ok()? as i128;
-        bounds = Some(bounds.map_or((value, value), |(lo, hi)| (lo.min(value), hi.max(value))));
-    }
-    bounds
 }
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
@@ -551,17 +484,15 @@ fn subroutine(
 
 /// Whether two index expressions are one value under `ctx`: one sum of the same terms, however each is written.
 fn alike(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> bool {
-    let terms = |expression: &Expression| {
-        let simplified = expression.simplify(ctx).ok()?;
-        let form = affine_terms(&simplified, ExprClass::Index);
-        let mut sum: BTreeMap<String, i64> = BTreeMap::new();
-        for (coefficient, operand) in form.terms {
-            *sum.entry(operand.text()).or_default() += coefficient as i64;
-        }
-        sum.retain(|_, coefficient| *coefficient != 0);
-        Some((sum, form.offset as i64))
+    let spelled = |expression: &Expression| {
+        let (terms, offset) = terms(expression, ctx).ok()?;
+        let terms: Vec<(String, i64)> = terms
+            .into_iter()
+            .map(|(scale, operand)| (operand.text(), scale))
+            .collect();
+        Some((terms, offset))
     };
-    matches!((terms(left), terms(right)), (Some(ours), Some(theirs)) if ours == theirs)
+    matches!((spelled(left), spelled(right)), (Some(ours), Some(theirs)) if ours == theirs)
 }
 
 /// The multiple and the offset every one of `sites` reads its parameter at `position` as, and what each multiplies:
@@ -593,27 +524,151 @@ fn divided(expression: &Expression) -> Option<(&Expression, i64)> {
     op.is_division().then_some((dividend, by))
 }
 
+/// The terms of the index `expression`, like terms as one, and its offset: `(multiple, what is multiplied)` each.
+/// A quotient beside its remainder is what was divided, and what was divided less either is the other
+/// (`x - 128 * (x / 128)` is `x % 128`), so a flat index less its row's cells is its column however it is written.
+fn terms(expression: &Expression, ctx: &SimplifyCtx) -> Result<(Vec<(i64, Expression)>, i64)> {
+    // In one spelling, every name of one rank, so two tests of one bound are one term: what the kernel written out
+    // would spell alike, and no more.
+    let coordinate = |name: Name| ctx.ranges.contains_key(&name).then_some(0);
+    let spelled = value_canonical(
+        &expression.simplify(ctx)?,
+        &|_| unranked(),
+        ExprClass::Index,
+        Some(&coordinate),
+    );
+    let form = affine_terms(&spelled, ExprClass::Index);
+    let mut sum: BTreeMap<String, (i64, Expression)> = BTreeMap::new();
+    for (scale, operand) in form.terms {
+        sum.entry(operand.text()).or_insert((0, operand)).0 += scale as i64;
+    }
+    sum.retain(|_, (scale, _)| *scale != 0);
+    let offset = form.offset as i64;
+    // `x` is `k * (x / k) + x % k`: two of the three, where their multiples say so, are the third.
+    let held = |part: &Expression| sum.get(&part.text()).map_or(0, |(scale, _)| *scale);
+    let paired = sum.values().find_map(|(scale, operand)| {
+        let (op, whole, by) = operand.as_binary()?;
+        let by = by.int_literal().filter(|by| *by > 0)?;
+        let part = |op| Expression::binary(op, whole.clone(), Expression::int(by));
+        let (other, third, multiple) = match op {
+            Operation::Divide
+                if scale % by == 0 && held(&part(Operation::Remainder)) == scale / by =>
+            {
+                (part(Operation::Remainder), whole.clone(), scale / by)
+            }
+            Operation::Divide if scale % by == 0 && held(whole) == -scale / by => {
+                (whole.clone(), part(Operation::Remainder), -scale / by)
+            }
+            Operation::Remainder if held(whole) == -scale => {
+                (whole.clone(), part(Operation::Divide), -scale * by)
+            }
+            _ => return None,
+        };
+        Some(([operand.text(), other.text()], third, multiple))
+    });
+    if let Some((gone, third, multiple)) = paired {
+        for part in gone {
+            sum.remove(&part);
+        }
+        let rest = sum.into_values().chain([(multiple, third)]);
+        return terms(&sum_of(rest, offset), ctx);
+    }
+    Ok((sum.into_values().collect(), offset))
+}
+
+/// The sum of `terms` and `offset`, as the normal form spells a sum.
+fn sum_of(terms: impl IntoIterator<Item = (i64, Expression)>, offset: i64) -> Expression {
+    let terms = terms.into_iter();
+    let form = AffineTerms {
+        terms: terms
+            .map(|(scale, operand)| (scale as f64, operand))
+            .collect(),
+        offset: offset as f64,
+        float: false,
+    };
+    affine_sum(form, &|_| unranked())
+}
+
+/// The coordinates the parameters of `site` at `places` give back, each as what gives it over its parameter. A flat
+/// index gives back its row and its column: where one term of a parameter is a multiple of a coordinate and the
+/// rest of the sum stays under the multiple, the coordinate is the parameter less its offset, divided by the
+/// multiple (a row is its flat index over 128 columns divided by 128, and a column a shifted column less the
+/// shift); and a coordinate that stays under every other multiple is the remainder by the least of them.
+fn recovered(site: &Site, places: &[usize]) -> HashMap<Name, Expression> {
+    let mut out: HashMap<Name, Expression> = HashMap::new();
+    for place in places {
+        let Ok((terms, offset)) = terms(&site.params[*place], &site.ctx) else {
+            continue;
+        };
+        let from_zero = sum_of([(1, Expression::var(&parameter(*place)))], -offset);
+        for (at, (scale, operand)) in terms.iter().enumerate() {
+            let Some(coordinate) = operand.as_var() else {
+                continue;
+            };
+            let others = || {
+                let beside = terms
+                    .iter()
+                    .enumerate()
+                    .filter(move |(other, _)| *other != at);
+                beside.map(|(_, term)| term.clone())
+            };
+            let under = |range: Option<Interval>, bound: i64| {
+                range.is_some_and(|range| range.lo >= 0 && range.hi < bound as i128)
+            };
+            let gives = if *scale >= 1 && under(sum_of(others(), 0).range(&site.ctx), *scale) {
+                Some(match *scale {
+                    1 => from_zero.clone(),
+                    scale => Expression::binary(
+                        Operation::Divide,
+                        from_zero.clone(),
+                        Expression::int(scale),
+                    ),
+                })
+            } else {
+                // The least multiple of the other terms: the coordinate is what is left under it.
+                let least = others().map(|(other, _)| other).min().filter(|least| {
+                    *scale == 1
+                        && *least > 1
+                        && others().all(|(other, _)| other % least == 0)
+                        && under(site.ctx.ranges.get(coordinate).copied(), *least)
+                });
+                least.map(|least| {
+                    Expression::binary(
+                        Operation::Remainder,
+                        from_zero.clone(),
+                        Expression::int(least),
+                    )
+                })
+            };
+            if let Some(gives) = gives {
+                out.entry(*coordinate).or_insert(gives);
+            }
+        }
+    }
+    out
+}
+
 /// `expression` over the parameters of `site` at `places`: each part of it that is one of their expressions is that
-/// parameter, and `from` takes the ones it reads. `None` where a coordinate is left over that no parameter is.
+/// parameter, and a coordinate one of them gives back is what gives it ([`recovered`]). `None` where a coordinate
+/// is left over that no parameter gives.
 fn over(
     expression: &Expression,
     site: &Site,
     places: &[usize],
-    from: &mut Vec<usize>,
+    recovered: &HashMap<Name, Expression>,
 ) -> Option<Expression> {
     if let Some(place) = places
         .iter()
         .find(|place| site.params[**place] == *expression)
     {
-        from.push(*place);
         return Some(Expression::var(&parameter(*place)));
     }
-    if expression.as_var().is_some() {
-        return None;
+    if let Some(coordinate) = expression.as_var() {
+        return recovered.get(coordinate).cloned();
     }
     let mut left = false;
     let rebuilt = expression.map_children(&mut |child| {
-        over(child, site, places, from).unwrap_or_else(|| {
+        over(child, site, places, recovered).unwrap_or_else(|| {
             left = true;
             child.clone()
         })
@@ -621,74 +676,143 @@ fn over(
     (!left).then_some(rebuilt)
 }
 
-/// The parameters of `sites` the others give, each with what gives it over the others: `(position, expression over
-/// the parameters)`. A parameter is given where the same expression of the others gives it at every site. That
-/// expression is read off one site: the parameter with each part that is another parameter there named so (a flat
-/// index beside its row and its column, a head's group beside the head, the test of a chunk beside the chunk), or
-/// its quotient of another parameter (a row's group of eight beside its group of four). The parameter of the largest extent goes first, so the
-/// subroutine is over the fewest cells.
-fn given(sites: &[&Site], extents: &[Dim]) -> Vec<(usize, Expression)> {
-    let count = extents.len();
+/// `cone` with its parameter at `position` computed as `stated` over the parameters.
+fn restated(cone: &mut Body, position: usize, stated: Expression) {
+    *cone = substituted(cone, &HashMap::from([(parameter(position), stated)]));
+}
+
+/// The parameter of `sites` at `position` as what every site multiplies and adds to alike, where they agree on a
+/// multiple or an offset ([`scaled`]): a group read at sixteen times its number is a value over the groups.
+fn unscaled(sites: &mut [Site], cone: &mut Body, position: usize) {
+    let Some((scale, offset, cores)) = scaled(sites, position) else {
+        return;
+    };
+    let read = sum_of([(scale, Expression::var(&parameter(position)))], offset);
+    restated(cone, position, read);
+    for (site, core) in sites.iter_mut().zip(cores) {
+        site.extents[position] = site.extent(&core);
+        site.params[position] = core;
+    }
+}
+
+/// What the other parameters give of each parameter of `sites`, which `cone` then computes: the positions of the
+/// parameters given whole, which the subroutine does not take.
+///
+/// A parameter is given where the same expression of the others gives it at every site. That expression is read
+/// off one site: the parameter with each part that is another parameter there named so (a flat index beside its
+/// row and its column, a head's group beside the head, the test of a chunk beside the chunk) and each coordinate
+/// another parameter gives back taken from it ([`recovered`]: a row beside a flat index of it, a padded row beside
+/// the row shifted), or its quotient of another parameter (a row's group of eight beside its group of four). One
+/// that gave another and is given in turn passes on what gives it.
+///
+/// A parameter the others give in part keeps what is its own: the terms of its sum the others give are computed
+/// in the body, and what is left is the parameter where that has a smaller extent at every site. A flat index
+/// beside the head whose group it holds (`128 * (h / 3) + c` beside `h`) is the column `c`, and the subroutine
+/// stands over the heads and the columns, not over every group's columns at every head. A site that writes the
+/// index whole beside its quotient (`m` beside `m / 128`) is left the remainder ([`terms`]).
+///
+/// The parameter of the largest extent goes first, so the subroutine is over the fewest cells.
+fn given(sites: &mut [Site], cone: &mut Body) -> Result<Vec<usize>> {
+    let count = sites[0].params.len();
+    let extent =
+        |site: &Site, position: usize| site.extents[position].as_ref().and_then(Dim::as_static);
+    let widest = |position: &usize| {
+        let read = sites
+            .iter()
+            .map(|site| extent(site, *position).unwrap_or(i64::MAX));
+        std::cmp::Reverse((read.max(), *position))
+    };
     let mut order: Vec<usize> = (0..count).collect();
-    order.sort_by_key(|position| {
-        std::cmp::Reverse((
-            extents[*position].as_static().unwrap_or(i64::MAX),
-            *position,
-        ))
-    });
-    let mut dropped: Vec<(usize, Expression)> = Vec::new();
-    // The parameters that give another: they stay.
-    let mut giving: HashSet<usize> = HashSet::new();
+    order.sort_by_key(widest);
+    let mut dropped: Vec<usize> = Vec::new();
     for candidate in order {
-        if giving.contains(&candidate) {
-            continue;
-        }
-        let kept = |position: &usize| {
-            *position != candidate && !dropped.iter().any(|(gone, _)| gone == position)
+        let others: Vec<usize> = (0..count)
+            .filter(|position| *position != candidate && !dropped.contains(position))
+            .collect();
+        // What an expression over the parameters is at a site.
+        let at = |site: &Site, gives: &Expression| {
+            let read: HashMap<Name, Expression> = (0..count)
+                .map(|position| (parameter(position), site.params[position].clone()))
+                .collect();
+            gives.substitute(&read)
         };
         let holds = |gives: &Expression| {
-            sites.iter().all(|site| {
-                let at: HashMap<Name, Expression> = (0..count)
-                    .map(|position| (parameter(position), site.params[position].clone()))
-                    .collect();
-                alike(&gives.substitute(&at), &site.params[candidate], &site.ctx)
-            })
+            let same = |site: &Site| alike(&at(site, gives), &site.params[candidate], &site.ctx);
+            sites.iter().all(same)
         };
-        let found = sites.iter().find_map(|reference| {
+        let whole = sites.iter().find_map(|reference| {
             let asked = &reference.params[candidate];
-            if asked.as_var().is_some() {
-                return None;
-            }
-            let over_others = || {
-                let others: Vec<usize> = (0..count).filter(kept).collect();
-                let mut from = Vec::new();
-                let gives = over(asked, reference, &others, &mut from)?;
-                Some((gives, from))
-            };
             let quotient = || {
                 let (dividend, by) = divided(asked)?;
-                (0..count).filter(kept).find_map(|position| {
-                    let (theirs, less) = divided(&reference.params[position])?;
+                others.iter().find_map(|position| {
+                    let (theirs, less) = divided(&reference.params[*position])?;
                     (theirs == dividend && less < by && by % less == 0).then(|| {
-                        let gives = Expression::binary(
+                        Expression::binary(
                             Operation::Divide,
-                            Expression::var(&parameter(position)),
+                            Expression::var(&parameter(*position)),
                             Expression::int(by / less),
-                        );
-                        (gives, vec![position])
+                        )
                     })
                 })
             };
-            over_others()
-                .filter(|(gives, _)| holds(gives))
-                .or_else(|| quotient().filter(|(gives, _)| holds(gives)))
+            over(asked, reference, &others, &recovered(reference, &others))
+                .filter(holds)
+                .or_else(|| quotient().filter(holds))
         });
-        if let Some((gives, from)) = found {
-            giving.extend(from);
-            dropped.push((candidate, gives));
+        if let Some(gives) = whole {
+            restated(cone, candidate, gives);
+            dropped.push(candidate);
+            continue;
         }
+        // The terms the others give, read off one site, where some are left.
+        let part = sites.iter().find_map(|reference| {
+            let (held, _) = terms(&reference.params[candidate], &reference.ctx).ok()?;
+            let recovered = recovered(reference, &others);
+            let gives: Vec<Expression> = held
+                .iter()
+                .filter_map(|(scale, operand)| {
+                    let given = over(operand, reference, &others, &recovered)?;
+                    Some(sum_of([(*scale, given)], 0))
+                })
+                .collect();
+            let some = !gives.is_empty() && gives.len() < held.len();
+            let sum = |sum, term| Expression::binary(Operation::Add, sum, term);
+            gives.into_iter().reduce(sum).filter(|_| some)
+        });
+        let Some(gives) = part else {
+            continue;
+        };
+        // What is left of the parameter at each site, where that is a smaller parameter at every one.
+        let mut left: Vec<(Expression, Dim)> = Vec::with_capacity(sites.len());
+        for site in sites.iter() {
+            let asked = site.params[candidate].clone();
+            let less = Expression::binary(Operation::Subtract, asked, at(site, &gives));
+            let (rest, offset) = terms(&less, &site.ctx)?;
+            let rest = sum_of(rest, offset);
+            let smaller = site.extent(&rest).filter(|now| {
+                let before = extent(site, candidate);
+                now.as_static()
+                    .zip(before)
+                    .is_some_and(|(now, before)| now < before)
+            });
+            left.extend(smaller.map(|now| (rest, now)));
+        }
+        if left.len() < sites.len() {
+            continue;
+        }
+        let whole = Expression::binary(
+            Operation::Add,
+            gives,
+            Expression::var(&parameter(candidate)),
+        );
+        restated(cone, candidate, whole);
+        for (site, (rest, now)) in sites.iter_mut().zip(left) {
+            site.params[candidate] = rest;
+            site.extents[candidate] = Some(now);
+        }
+        unscaled(sites, cone, candidate);
     }
-    dropped
+    Ok(dropped)
 }
 
 /// The values of some sites as calls of one subroutine: the sites, by their place among the names asked for, the
@@ -714,8 +838,8 @@ fn cells(extents: &[Dim]) -> u128 {
 /// subroutine where their values, the outside expressions parameters in the order of their roles, number alike
 /// ([`Site::content`]). Each parameter is then what its sites multiply and add to alike ([`scaled`]), spans what
 /// they read of it, and is computed in the body where the others give it ([`given`]).
-/// `None` where the first name is no site, a parameter has no extent to stand over, or two sites of one subroutine
-/// read a parameter over extents that do not compare.
+/// `None` where the first name is no site, a parameter the subroutine keeps has no extent to stand over, or two
+/// sites of one subroutine read one over extents that do not compare.
 fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
     if found.first().is_none_or(Option::is_none) {
         return Ok(None);
@@ -751,52 +875,36 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
             .iter()
             .filter_map(|index| found[*index].clone())
             .collect();
-        // A parameter every site reads as one multiple of an expression plus one offset is that expression, and the
-        // body multiplies and adds: a group read at sixteen times its number is a value over the groups.
         let mut cone = sites[0].cone.clone();
         for position in 0..sites[0].params.len() {
-            let Some((scale, offset, cores)) = scaled(&sites, position) else {
-                continue;
-            };
-            let read = Expression::binary(
-                Operation::Add,
-                Expression::binary(
-                    Operation::Multiply,
-                    Expression::int(scale),
-                    Expression::var(&parameter(position)),
-                ),
-                Expression::int(offset),
-            );
-            cone = substituted(&cone, &HashMap::from([(parameter(position), read)]));
-            for (site, core) in sites.iter_mut().zip(cores) {
-                site.extents[position] = site.extent(&core);
-                site.params[position] = core;
-            }
+            unscaled(&mut sites, &mut cone, position);
         }
+        let dropped = given(&mut sites, &mut cone)?;
         let sites: Vec<&Site> = sites.iter().collect();
         let first = sites[0];
-        // Each parameter spans what the sites read between them.
-        let Some(mut extents) = first.extents.iter().cloned().collect::<Option<Vec<Dim>>>() else {
-            return Ok(None);
-        };
-        for other in &sites[1..] {
-            for (extent, theirs) in extents.iter_mut().zip(&other.extents) {
-                let Some(theirs) = theirs else {
+        let kept: Vec<usize> = (0..first.params.len())
+            .filter(|position| !dropped.contains(position))
+            .collect();
+        // Each parameter kept spans what the sites read between them. One the others give needs no extent.
+        let mut kept_extents: Vec<Dim> = Vec::with_capacity(kept.len());
+        for position in &kept {
+            let Some(mut extent) = first.extents[*position].clone() else {
+                return Ok(None);
+            };
+            for other in &sites[1..] {
+                let Some(theirs) = &other.extents[*position] else {
                     return Ok(None);
                 };
                 match (extent.as_static(), theirs.as_static()) {
-                    (Some(ours), Some(more)) if more > ours => *extent = theirs.clone(),
+                    (Some(ours), Some(more)) if more > ours => extent = theirs.clone(),
                     (Some(_), Some(_)) => {}
-                    _ if *extent == *theirs => {}
+                    _ if extent == *theirs => {}
                     _ => return Ok(None),
                 }
             }
+            kept_extents.push(extent);
         }
-        let dropped = given(&sites, &extents);
-        let kept: Vec<usize> = (0..extents.len())
-            .filter(|position| !dropped.iter().any(|(gone, _)| gone == position))
-            .collect();
-        // Each parameter under the place it keeps, and each one given as what gives it over those.
+        // Each parameter under the place it keeps.
         let places: HashMap<Name, Expression> = kept
             .iter()
             .enumerate()
@@ -807,20 +915,7 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
                 )
             })
             .collect();
-        let rename: HashMap<Name, Expression> = (0..extents.len())
-            .map(|position| {
-                let value = match dropped.iter().find(|(gone, _)| *gone == position) {
-                    None => places[&parameter(position)].clone(),
-                    Some((_, gives)) => gives.substitute(&places),
-                };
-                (parameter(position), value)
-            })
-            .collect();
-        let cone = substituted(&cone, &rename);
-        let kept_extents: Vec<Dim> = kept
-            .iter()
-            .map(|position| extents[*position].clone())
-            .collect();
+        let cone = substituted(&cone, &places);
         parts.push(Part {
             cone,
             result: first.name,
@@ -1198,6 +1293,89 @@ mod tests {
                 && kept.contains("load B[8 * p0 + p1 + 3]")
                 || kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
                     && kept.contains("load B[8 * p1 + p0 + 3]"),
+            "{kept}"
+        );
+    }
+
+    #[test]
+    fn a_flat_index_beside_its_row_is_the_column() {
+        // The row gives the flat index's multiple of eight, so the index is its column: the subroutine is over the
+        // rows and the columns, the 32 cells its call reads, and not over 32 flat cells at each of 4 rows.
+        let (kept, _) = outlined(
+            "for i in 0..4:
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[8 * i + j, k]
+      w = load W[i, k]
+      y = x * w
+      s <- add(s, y) over k
+    e = exp(s)
+    a = e + s
+    out[i, j] = a",
+            "acc0",
+        );
+        assert!(
+            kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
+                && kept.contains("load X[8 * p1 + p0, a2]")
+                || kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
+                    && kept.contains("load X[8 * p0 + p1, a2]"),
+            "{kept}"
+        );
+    }
+
+    #[test]
+    fn a_flat_index_beside_what_gives_its_group_is_the_column() {
+        // The projection's row is read at the head's group of three and a column, beside the head: the head gives
+        // the group, so the subroutine is over the heads and the 128 columns, and not over 2048 rows at each head.
+        let (kept, _) = outlined(
+            "for h in 0..48:
+  for c in 0..128:
+    for k in 0..8:
+      x = load X[h, k]
+      w = load W[128 * (h / 3) + c, k]
+      y = x * w
+      s <- add(s, y) over k
+    e = exp(s)
+    a = e + s
+    out[h, c] = a",
+            "acc0",
+        );
+        assert!(
+            kept.contains("(p0 in 0..48, p1 in 0..128) -> acc0:")
+                || kept.contains("(p0 in 0..128, p1 in 0..48) -> acc0:"),
+            "{kept}"
+        );
+        assert!(
+            kept.contains("load W[128 * (p0 / 3) + p1, a2]")
+                || kept.contains("load W[128 * (p1 / 3) + p0, a2]"),
+            "{kept}"
+        );
+    }
+
+    #[test]
+    fn a_parameter_that_gave_another_is_given_in_turn() {
+        // Two loads read one clamped group at two multiples: one parameter, which the head and the row give. The
+        // subroutine is over those two, and the group is computed in its body.
+        let (kept, _) = outlined(
+            "for a in 0..3072:
+  for c in 0..64:
+    for k in 0..8:
+      x = load X[a / 64, k]
+      y = load Y[128 * ((c < 16 ? a / 64 : 0) / 3), k]
+      z = load Z[16 * ((c < 16 ? a / 64 : 0) / 3), k]
+      w = load W[c, k]
+      p = x * y
+      q = p * z
+      r = q * w
+      s <- add(s, r) over k
+    e = exp(s)
+    o = e + s
+    out[a, c] = o",
+            "acc0",
+        );
+        assert!(
+            kept.contains("(p0 in 0..48, p1 in 0..64) -> acc0:")
+                || kept.contains("(p0 in 0..64, p1 in 0..48) -> acc0:"),
             "{kept}"
         );
     }

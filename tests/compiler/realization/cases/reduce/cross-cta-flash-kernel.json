@@ -46,15 +46,15 @@
     "      scaled_dot_product_attention[0, a0, a1, a2] = acc0"
    ]},"inputs":["x0","x1","x2"],"outputs":[["scaled_dot_product_attention","f32",[1,4,64,32]]]}
   ]},"formed":true,"traced":0,"origins":["scaled_dot_product_attention"]},
-  {"loop_ir":{"inputs":["x1","x0","x2"],"outputs":["scaled_dot_product_attention__partial"],"nodes":[
+  {"loop_ir":{"inputs":["x0","x1","x2"],"outputs":["scaled_dot_product_attention__partial"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f32",[1,4,64,32]]]},
    {"id":"x1","op":"input","outputs":[["x1","f32",[1,4,64,32]]]},
    {"id":"x2","op":"input","outputs":[["x2","f32",[1,4,64,32]]]},
    {"id":"scaled_dot_product_attention__partial","op":"loop","attrs":{"body":[
     "sub s_74d56c522296(p0 in 0..64, p1 in 0..64, p2 in 0..4) -> v1:",
     "  for a3 in 0..32:",
-    "    in0 = load x0[0, p2, p0, a3]",
-    "    in1 = load x1[0, p2, p1, a3]",
+    "    f32 in0 = load x0[0, p2, p0, a3]",
+    "    f32 in1 = load x1[0, p2, p1, a3]",
     "    v0 = in0 * in1",
     "    acc0 <- add(acc0, v0) over a3",
     "  v1 = 0.1767766922712326 * acc0",
@@ -74,13 +74,13 @@
     "          v7 = acc1 * v6",
     "          acc1 <- add(v7, v5) over a4",
     "          v8 = acc2 * v6",
-    "          in0 = load x2[0, a1, a4, a3]",
+    "          f32 in0 = load x2[0, a1, a4, a3]",
     "          v9 = in0 * v4",
     "          acc2 <- add(v8, v9) over a4",
     "        scaled_dot_product_attention__partial[0, a0, a1, a2, a3] = acc0",
     "        scaled_dot_product_attention__partial[1, a0, a1, a2, a3] = acc1",
     "        scaled_dot_product_attention__partial[2, a0, a1, a2, a3] = acc2"
-   ]},"inputs":["x1","x0","x2"],"outputs":[["scaled_dot_product_attention__partial","f32",[3,2,4,64,32]]]}
+   ]},"inputs":["x0","x1","x2"],"outputs":[["scaled_dot_product_attention__partial","f32",[3,2,4,64,32]]]}
   ]},"formed":false},
   {"loop_ir":{"inputs":["scaled_dot_product_attention__partial"],"outputs":["scaled_dot_product_attention"],"nodes":[
    {"id":"scaled_dot_product_attention__partial","op":"input","outputs":[["scaled_dot_product_attention__partial","f32",[3,2,4,64,32]]]},

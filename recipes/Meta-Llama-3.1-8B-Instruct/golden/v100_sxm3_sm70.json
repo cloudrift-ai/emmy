@@ -594,15 +594,15 @@
    {"id":"input","op":"input","outputs":[["input","f16",[1,4096]]]},
    {"id":"linear_wt","op":"input","outputs":[["linear_wt","f16",[4096,128256]]]},
    {"id":"linear__partial","op":"loop","attrs":{"body":[
-    "sub s_4e82c0cde133(p0 in 0..128256, p1 in 0..32) -> acc0:",
-    "  for a2 in 128 * p1..128 * p1 + 128 of 4096 window(parent=a2 in 0..4096, partition=true):",
+    "sub s_52654902f6c4(p0 in 0..32, p1 in 0..128256) -> acc0:",
+    "  for a2 in 128 * p0..128 * p0 + 128 of 4096 window(parent=a2 in 0..4096, partition=true):",
     "    f16 in0 = load input[0, a2]",
-    "    f16 in1 = load linear_wt[a2, p0]",
+    "    f16 in1 = load linear_wt[a2, p1]",
     "    f32 v0 = in1 * in0",
     "    acc0 <- add(acc0, v0) over a2",
     "for a0 in 0..32:",
     "  for a1 in 0..128256:",
-    "    v0 = call s_4e82c0cde133[input, linear_wt](a1, a0)",
+    "    v0 = call s_52654902f6c4[input, linear_wt](a0, a1)",
     "    linear__partial[a0, 0, a1] = v0"
    ]},"inputs":["input","linear_wt"],"outputs":[["linear__partial","f32",[32,1,128256]]]}
   ]},"formed":true},
