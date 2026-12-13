@@ -31,8 +31,9 @@ _PINS = {"PLACE": "fuse", "WORK": "t512", "REDUCE": "coop-t/n8/v4", "FAST_MATH":
 _SCAN = "STAGE@map.1/scan"
 
 
-def _body(n=40, *, masked=True, extra_reader=False, last=False, batch_inside=False):
-    """``batch_inside`` keeps the state with its batch between its row and its column: the same step, another store."""
+def _body(n=40, *, masked=True, extra_reader=False, last=False, batch_inside=False, seed_turned=False):
+    """``batch_inside`` keeps the state with its batch between its row and its column: the same step, another store.
+    ``seed_turned`` reads the seed from a tensor that keeps the column ahead of the row, the state as it is."""
     row = f"t + {n - 5}"
     predicate = f"r < {row} + 1 && {row} <= r && c < {row}"
     owner = f"{predicate} ? b : 0" if masked else "b"
@@ -61,15 +62,27 @@ def _body(n=40, *, masked=True, extra_reader=False, last=False, batch_inside=Fal
                         out[{"" if last else "t, "}b, r, c] = next{extra}
         """
     )
-    return recurrent(body, {"state": "seed"})
+    if not seed_turned:
+        return recurrent(body, {"state": "seed"})
+    from emmy.compiler.ir.expression import Var  # noqa: PLC0415
+    from emmy.compiler.ir.loop.analysis import BodyAnalysis  # noqa: PLC0415
+    from emmy.compiler.ir.loop.assembly import recurrence  # noqa: PLC0415
+    from emmy.compiler.ir.stmt import Subroutine  # noqa: PLC0415
+
+    ((write, scope),) = ((write, scope) for write, scope in BodyAnalysis.from_body(body).writes if write.output == "state")
+    axes = {axis.name: axis for axis in scope.enclosing}
+    cell = tuple(axes[entry.name] for entry in write.index[1:])
+    batch, row_, column = (Var(axis.name) for axis in cell)
+    return recurrence(body, "state", Subroutine("seed", cell, Body((Load(("seed",), "seed", (batch, column, row_)),)), "seed"))
 
 
-def _graph(dtype=F32, *, masked=True, n=40, last=False, batch_inside=False):
+def _graph(dtype=F32, *, masked=True, n=40, last=False, batch_inside=False, seed_turned=False):
     """The scan storing every step's state, or (``last``) the state it ends with alone."""
     graph = Graph()
     graph.add_node(InputOp(), [], Tensor("seed", (n, 2, n) if batch_inside else (2, n, n), dtype), node_id="seed")
     out = Tensor("out", (2, n, n) if last else (3, 2, n, n), dtype)
-    graph.add_node(LoopOp(body=_body(n, masked=masked, last=last, batch_inside=batch_inside)), ["seed"], out, node_id="out")
+    body = _body(n, masked=masked, last=last, batch_inside=batch_inside, seed_turned=seed_turned)
+    graph.add_node(LoopOp(body=body), ["seed"], out, node_id="out")
     graph.inputs, graph.outputs = ["seed"], ["out"]
     return graph
 
@@ -103,6 +116,29 @@ def test_shared_storage_serves_a_read_of_the_seed_from_the_state_it_holds():
     with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
         _, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
     assert [load.input for load in statements(kernels, Load)].count("seed") == 1
+
+
+def test_shared_storage_serves_a_read_of_a_seed_tensor_laid_out_another_way_than_the_state():
+    """Which dim of the seed tensor a cell of the state stands at is what the seed's own index says. A seed tensor
+    that keeps the column ahead of the row is read once all the same, and the step's reads of it come from the state
+    the block holds."""
+    with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
+        compiled, kernels = compile_with_kernels(_graph(seed_turned=True), ctx=Context.from_target((7, 0)))
+    (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
+    assert not op.serial and op.knobs[_SCAN] == "d1/smem"
+    assert [load.input for load in statements(kernels, Load)].count("seed") == 1
+
+
+@requires_cuda
+def test_a_seed_tensor_laid_out_another_way_seeds_the_same_shared_state():
+    backend = CudaBackend()
+    programs = []
+    for turned in (True, False):
+        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "coop-t/v2", _SCAN: "d1/smem"}):
+            programs.append(Pipeline.build(CUDA_PASSES).run(_graph(seed_turned=turned), ctx=Context.probe()))
+    array = (np.random.default_rng(0).standard_normal((2, 40, 40)) * 0.03).astype(np.float32)
+    turned = backend.run(programs[0], input_data={"seed": np.ascontiguousarray(array.transpose(0, 2, 1))})[0].outputs["out"]
+    np.testing.assert_array_equal(turned, backend.run(programs[1], input_data={"seed": array})[0].outputs["out"])
 
 
 def test_shared_storage_keeps_the_ordered_loop_inside_one_launch():

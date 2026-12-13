@@ -103,21 +103,22 @@ def _resident(op, program, retained=frozenset()):
     first = seed_read(carry, carry.cell, "_carry_seed")
     started = first.input if isinstance(first, Load) else None
     untouched = _untouched(loop, carry, batch) if started is not None else None
-    seed_dims = tuple(dim for dim, n in enumerate(op.inputs[started].shape) if n != 1) if untouched is not None else ()
+    # Where each cell of the state stands in the seed tensor: the seed's own index says, not the state's store.
+    at_seed = {entry.name: dim for dim, entry in enumerate(first.index) if isinstance(entry, Var)} if untouched is not None else {}
 
     def seeded_cells(load):
         """The cells of the block's own state that hold what ``load`` reads of the seed, or ``None``: the read is
         in the block's own batch, at a row no step before this one defined, and the state keeps its precision."""
-        if untouched is None or len(seed_dims) != len(named) or load.dtype is None:
+        if untouched is None or set(at_seed) != set(named) or load.dtype is None:
             return None
         dim, low = untouched
-        row = load.index[seed_dims[named.index(carry.cell[dim].name)]]
+        row = load.index[at_seed[carry.cell[dim].name]]
         past = _constant(row - low)
-        own = all(load.index[seed_dims[at]] == Var(name) for at, name in enumerate(named) if name in batch)
+        own = all(load.index[at_seed[name]] == Var(name) for name in named if name in batch)
         kept_whole = dtype_get(dtype_promote("add", [load.dtype.name, tensor.dtype.name])) == tensor.dtype
         if not own or not kept_whole or past is None or past < 0:
             return None
-        return tuple(load.index[seed_dims[at]] for at in held)
+        return tuple(load.index[at_seed[named[at]]] for at in held)
 
     def rewrite(body):
         defs = {s.name: s for s in body if isinstance(s, Load)}
