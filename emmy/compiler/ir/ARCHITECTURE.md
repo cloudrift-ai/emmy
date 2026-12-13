@@ -970,6 +970,9 @@ writes the chain out, and the answer is the roll, never a smaller region.
   goes once nothing reads it; a `Let` at another precision stays a binding. With `x - x → 0` from the affine fold, the
   one-key softmax weight `exp(s - s) / exp(s - s)` is the literal `1.0` and the product by it is `1.0 * v`.
 - `fold_trivial_selects` — a `Select` whose branches all bind one value is a copy of it.
+- `fold_literal_wheres` — a `where` whose test is a literal, in place or by a `Let`, is the operand it takes, as a
+  ternary of a literal test is its branch: `where(false, -inf, x)` is `x`. A mask leaves one where a test above it
+  decides every cell, the lower triangle of a decay masked through its exponential.
 - `fold_typed_zeros` — an integer zero with a declared width, added to a value that declares the same type, is that
   value. A fused kernel's loads say their buffer's type (`loop/fusion/020_type_loads`), so the sum of a loaded `i64`
   position and an `i64` zero is the position. Where the value declares no type the width of the `Let` is what makes
