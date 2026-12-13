@@ -506,7 +506,7 @@ fn rolled_once(body: &Body, why: &mut Vec<String>) -> Result<Option<Body>> {
             classes.entry(shape(&value.sub)).or_default().push(at);
         }
     }
-    let found: Vec<Chain> = classes
+    let mut found: Vec<Chain> = classes
         .values()
         .filter(|class| class.len() > 1)
         .flat_map(|class| chains(&all, class))
@@ -514,6 +514,24 @@ fn rolled_once(body: &Body, why: &mut Vec<String>) -> Result<Option<Body>> {
     if found.is_empty() {
         return Ok(None);
     }
+    // The chains stand in the order of what they take and hold, never the order they were met in: the one that
+    // takes the most of the body first, and of two readings that end in one state the one of more states, then
+    // the one that starts earlier. A chain is asked for its reading in that order, and so are the chains its
+    // steps hold.
+    let spelled = |chain: &Chain| {
+        let last = &all.values[*chain.states.last().unwrap()].sub;
+        crate::text::definition_text(last)
+            .map(|lines| lines.join("\n"))
+            .unwrap_or_default()
+    };
+    found.sort_by_cached_key(|chain| {
+        (
+            std::cmp::Reverse(chain.most()),
+            spelled(chain),
+            std::cmp::Reverse(chain.states.len()),
+            chain.states.clone(),
+        )
+    });
     // The chain that takes the most of the body rolls: a reading that starts from what the loop started from takes
     // a step more than one that starts a step late, and a short chain that shares a state with a long one (a
     // softmax's own division ahead of a row step) would leave the long one a step short. A chain waits for a
@@ -543,7 +561,11 @@ fn rolled_once(body: &Body, why: &mut Vec<String>) -> Result<Option<Body>> {
         .map(|outer| {
             (0..found.len())
                 .filter(|inner| {
+                    // Its own states read every second one are another reading of the chain, and no recurrence a
+                    // step of it holds.
+                    let own = |state: &usize| found[outer].states.contains(state);
                     !Rc::ptr_eq(&found[*inner].around, &found[outer].around)
+                        && !found[*inner].states.iter().all(own)
                         && regions[outer].iter().any(|region| {
                             region.contains(&found[*inner].states[0])
                                 && region.contains(found[*inner].states.last().unwrap())
@@ -552,22 +574,6 @@ fn rolled_once(body: &Body, why: &mut Vec<String>) -> Result<Option<Body>> {
                 .collect()
         })
         .collect();
-    let spelled = |chain: &Chain| {
-        let last = &all.values[*chain.states.last().unwrap()].sub;
-        crate::text::definition_text(last)
-            .map(|lines| lines.join("\n"))
-            .unwrap_or_default()
-    };
-    let mut order: Vec<usize> = (0..found.len()).collect();
-    order.sort_by(|left, right| {
-        let (left, right) = (&found[*left], &found[*right]);
-        std::cmp::Reverse(left.most())
-            .cmp(&std::cmp::Reverse(right.most()))
-            .then_with(|| spelled(left).cmp(&spelled(right)))
-            // Two readings that end in one state: the one of more states, then the one that starts earlier.
-            .then_with(|| right.states.len().cmp(&left.states.len()))
-            .then_with(|| left.states.cmp(&right.states))
-    });
     let mut readings = Readings {
         steps: Steps {
             all: &all,
@@ -581,7 +587,7 @@ fn rolled_once(body: &Body, why: &mut Vec<String>) -> Result<Option<Body>> {
     // The reading that takes the most of the body, and of two that take as much the one of more steps: a chain read
     // every second state takes what its states one after another take, in steps twice as long.
     let mut best: Option<((usize, usize), usize)> = None;
-    for at in order {
+    for at in 0..found.len() {
         // No reading takes more than the most its chain can.
         if best.is_some_and(|((taken, _), _)| taken > found[at].most()) {
             break;
