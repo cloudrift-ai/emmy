@@ -34,6 +34,7 @@ from emmy.compiler.ir.stmt import (
     Let,
     Load,
     Loop,
+    Recur,
     Select,
     Statement,
     Subroutine,
@@ -42,6 +43,7 @@ from emmy.compiler.ir.stmt import (
     dtype_promote,
     expand_calls,
     outline_value,
+    steps_written_out,
 )
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
@@ -201,7 +203,8 @@ def outlined(tile: TileOp) -> Body:
     """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. The subroutines are the
     kernel's own, and each reduction it reads once, which the kernel keeps written out, is made one here, as its
     reader takes it (``_folded``)."""
-    body = tile.loop.body
+    # A value of a step is no seam: the cut reads the kernel with each computed where it is read.
+    body = steps_written_out(tile.loop.body)
     return _outlined(body.exact_hash, body)
 
 
@@ -532,34 +535,52 @@ def value_dtype(target: Subroutine, inputs, known: dict[Subroutine, object]):
     of its operands (:func:`~emmy.compiler.ir.tile.ops.assign_dtype`, as the lift types a term's results), a
     reduction at the type of what it folds, and a select at the promotion of its branches, as an addition's operands
     (:func:`~emmy.compiler.ir.expression.promoted_dtype`), where the lift requires them to agree: a zero-padded read
-    selects between a 16-bit load and an f32 zero. ``None`` where a value it reads is untyped."""
+    selects between a 16-bit load and an f32 zero. A recurrence's state is a select of its seed and what its step
+    returns, so it has the promotion of the two, the step reading the state at that type: an integer count from an
+    integer zero is an integer, and a 16-bit step from an f32 zero is f32. ``None`` where a value it reads is untyped,
+    or where no one type is both."""
     if target in known:
         return known[target]
-    env: dict[str, object] = {}
 
-    def walk(stmts) -> None:
-        for stmt in stmts:
-            if isinstance(stmt, Load):
-                tensor = inputs.get(stmt.input)
-                env.update((name, stmt.dtype or (tensor.dtype if tensor is not None else None)) for name in stmt.names)
-            elif isinstance(stmt, Call):
-                env[stmt.name] = value_dtype(stmt.target, inputs, known)
-            elif isinstance(stmt, Assign):
-                env[stmt.name] = assign_dtype(stmt, env)
-            elif isinstance(stmt, Accum):
-                folded = [env.get(name) for name in stmt.deps() if name != stmt.name]
-                env[stmt.name] = stmt.dtype or (None if None in folded else max(folded, key=lambda dtype: dtype.nbytes, default=F32))
-            elif isinstance(stmt, (Init, Let)):
-                env[stmt.name] = stmt.dtype
-            elif isinstance(stmt, Select):
-                found = [env.get(branch.value) for branch in stmt.branches]
-                env[stmt.name] = get_dtype(dtype_promote("add", [dtype.name for dtype in found])) if found and None not in found else None
-            for nested in stmt.nested():
-                walk(nested)
+    def promoted(*found):
+        return get_dtype(dtype_promote("add", [dtype.name for dtype in found])) if found and None not in found else None
 
-    walk(target.body)
-    known[target] = env.get(target.result)
-    return known[target]
+    def returned(state):
+        env: dict[str, object] = {}
+
+        def walk(stmts) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, Load):
+                    tensor = inputs.get(stmt.input)
+                    env.update((name, stmt.dtype or (tensor.dtype if tensor is not None else None)) for name in stmt.names)
+                elif isinstance(stmt, Recur):
+                    env[stmt.name] = state
+                elif isinstance(stmt, Call):
+                    env[stmt.name] = value_dtype(stmt.target, inputs, known)
+                elif isinstance(stmt, Assign):
+                    env[stmt.name] = assign_dtype(stmt, env)
+                elif isinstance(stmt, Accum):
+                    folded = [env.get(name) for name in stmt.deps() if name != stmt.name]
+                    env[stmt.name] = stmt.dtype or (None if None in folded else max(folded, key=lambda dtype: dtype.nbytes, default=F32))
+                elif isinstance(stmt, (Init, Let)):
+                    env[stmt.name] = stmt.dtype
+                elif isinstance(stmt, Select):
+                    env[stmt.name] = promoted(*(env.get(branch.value) for branch in stmt.branches))
+                for nested in stmt.nested():
+                    walk(nested)
+
+        walk(target.body)
+        return env.get(target.result)
+
+    if target.seed is None:
+        known[target] = returned(None)
+        return known[target]
+    seeded = value_dtype(target.seed, inputs, known)
+    state = promoted(seeded, returned(seeded))
+    if state != seeded and promoted(seeded, returned(state)) != state:
+        state = None
+    known[target] = state
+    return state
 
 
 def workspace_dtype(target: Subroutine, inputs, known: dict[Subroutine, object]):

@@ -1,5 +1,7 @@
 //! The checks a statement type makes on construction, each over its own fields: what Python's `__post_init__` refused.
 
+use crate::body::Subroutine;
+use crate::field::SubroutineRef;
 use crate::statement::*;
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -45,6 +47,9 @@ impl Select {
     }
 }
 
+/// What a walk gives for each subroutine a call names, where it may fail with `E`.
+type Over<'a, E> = &'a mut dyn FnMut(&Arc<Subroutine>) -> std::result::Result<Arc<Subroutine>, E>;
+
 impl Call {
     pub fn validate(&self) -> Result<()> {
         if self.args.len() != self.target.axes.len() {
@@ -52,7 +57,62 @@ impl Call {
                 "subroutine arguments do not match its parameters".into(),
             ));
         }
+        if let Some(recurrence) = &self.recur {
+            if !recurrence.is_recurrence() {
+                return Err(Error::Value(
+                    "a call names the recurrence its target reads: a subroutine with a seed".into(),
+                ));
+            }
+            if self.target.open != Some(recurrence.axes.len()) {
+                return Err(Error::Value(format!(
+                    "a call names a recurrence of {} parameters for a target that reads {}",
+                    recurrence.axes.len(),
+                    self.target
+                        .open
+                        .map_or("none".to_string(), |at| format!("one at {at}")),
+                )));
+            }
+        }
         Ok(())
+    }
+
+    /// The subroutines the call names: its target, and the recurrence the target reads where the call names one.
+    pub fn subroutines(&self) -> impl Iterator<Item = &Arc<Subroutine>> {
+        std::iter::once(&self.target.0).chain(self.recur.iter().map(|held| &held.0))
+    }
+
+    /// `stmt`, this call, with each subroutine it names what `over` gives for it: `stmt` itself where none moved.
+    pub fn try_map_subroutines<E>(
+        &self,
+        stmt: &Arc<Statement>,
+        over: Over<'_, E>,
+    ) -> std::result::Result<Arc<Statement>, E> {
+        let target = over(&self.target.0)?;
+        let recur = self.recur.as_ref().map(|held| over(&held.0)).transpose()?;
+        let same = Arc::ptr_eq(&target, &self.target.0)
+            && self
+                .recur
+                .iter()
+                .zip(&recur)
+                .all(|(held, found)| Arc::ptr_eq(&held.0, found));
+        Ok(if same {
+            stmt.clone()
+        } else {
+            Arc::new(Statement::Call(Call {
+                target: SubroutineRef(target),
+                recur: recur.map(SubroutineRef),
+                ..self.clone()
+            }))
+        })
+    }
+
+    /// [`Call::try_map_subroutines`] where `over` cannot fail.
+    pub fn map_subroutines(
+        &self,
+        stmt: &Arc<Statement>,
+        over: &mut dyn FnMut(&Arc<Subroutine>) -> Arc<Subroutine>,
+    ) -> Arc<Statement> {
+        crate::infallible(self.try_map_subroutines(stmt, &mut |sub| Ok(over(sub))))
     }
 }
 

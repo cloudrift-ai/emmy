@@ -107,7 +107,15 @@ def _clamp_depth(depth: int, slot_bytes: int, budget: int) -> int:
     return min(depth, budget // slot_bytes)
 
 
-def _tma_operand_box(index: tuple, tile_name: str, k_name: str, order: tuple[str, str] | None = None) -> bool:
+def _cells(axis: Axis, tile: int) -> int:
+    """How many cells of ``axis`` a tile of ``tile`` holds: the tile, or the whole axis where that is shorter (the
+    one token of a decode step under a sixteen-row atom)."""
+    return min(tile, axis.extent.as_static()) if axis.extent.is_static else tile
+
+
+def _tma_operand_box(index: tuple, tile_name: str, k_name: str, cells: int, order: tuple[str, str] | None = None) -> bool:
+    """Whether the operand loaded at ``index`` has a TMA box over the ``cells`` cells its tile holds (:func:`_cells`)
+    and a chunk of K."""
     names = {tile_name, k_name}
     if not 2 <= len(index) <= 4 or any(names & expression.free_vars() for expression in index[:-2]):
         return False
@@ -119,6 +127,12 @@ def _tma_operand_box(index: tuple, tile_name: str, k_name: str, order: tuple[str
         if len(axes) > 1 or (axes and affine_form(expression, axes) is None):
             return False
     physical = tuple(next(iter(axes)) for expression in index[-2:] if len(axes := expression.free_vars() & names) == 1)
+    # A box deposits one gmem row per slab row. An operand that does not read its tile coordinate is one row
+    # every cell of the tile shares, and a box of more rows would deposit the rows after it under the other cells.
+    # The copies that address each slab cell (the blocking copy, cp.async) broadcast that row, and keep it. A tile
+    # that holds one cell reads the one row the box starts at, whatever lies after it.
+    if cells > 1 and tile_name not in physical:
+        return False
     return order is None or len(physical) != 2 or set(physical) != names or physical == order
 
 
@@ -234,7 +248,7 @@ def chunk_key_stage(tile: Tile, stage: Stage, inputs, producer, producer_k, k_ax
         if stage.transport == "smem-async" or (stage.transport == "smem" and tile.atom.sync_copy_staging)
         else (
             stage.transport == "smem-tma"
-            and _tma_operand_box(slab.load.index, producer_k.name, k_axis.name)
+            and _tma_operand_box(slab.load.index, producer_k.name, k_axis.name, _cells(producer_k, span))
             and max(span, bk_elems) <= _TMA_MAX_BOX
             and _warp_tma(k_axis, producer_k, span, bk_elems, nbytes, nbytes, False, False, ragged=ragged)
         )
@@ -295,7 +309,7 @@ def _chunk_warp_stage(
     )
     tma_ok = (
         stage.transport == "smem-tma"
-        and _tma_operand_box(slab.load.index, n.axis.name, k_axis.name)
+        and _tma_operand_box(slab.load.index, n.axis.name, k_axis.name, _cells(n.axis, n.tile))
         and max(n.tile, bk_elems) <= _TMA_MAX_BOX
         and _warp_tma(k_axis, n.axis, n.tile, bk_elems, b_nbytes, b_nbytes, n.mask, view.b_trans, ragged=ragged)
     )
@@ -400,7 +414,7 @@ def _packed_warp_stage(c: Fold, tile: Tile, stage: Stage, budget: int, packed, i
         return None
     if stage.transport == "smem-tma":
         a_slab = c.operands[0].as_slab()
-        if a_slab is not None and not _tma_operand_box(a_slab.load.index, tile.m.axis.name, k_axis.name):
+        if a_slab is not None and not _tma_operand_box(a_slab.load.index, tile.m.axis.name, k_axis.name, _cells(tile.m.axis, tile.m.tile)):
             return None  # a box of A rows needs rows in A's gmem tensor: a width-1 product reads a bare vector
         if max(tile.m.tile, tile.n.tile, bk_elems, bk_elems // per_byte) > _TMA_MAX_BOX:
             return None
@@ -606,8 +620,8 @@ def resolve_warp_stage(
     rank_ok = (
         c.operands[0].as_slab() is not None
         and all(b.as_slab() is not None for b in b_edges)  # a descriptor needs a gmem address on EVERY edge
-        and _tma_operand_box(c.operands[0].as_slab().load.index, m.axis.name, k_axis.name)
-        and all(_tma_operand_box(b.as_slab().load.index, n.axis.name, k_axis.name) for b in b_edges)
+        and _tma_operand_box(c.operands[0].as_slab().load.index, m.axis.name, k_axis.name, _cells(m.axis, m.tile))
+        and all(_tma_operand_box(b.as_slab().load.index, n.axis.name, k_axis.name, _cells(n.axis, n.tile)) for b in b_edges)
     )
     box_ok = max(m.tile, n.tile, bk_elems) <= _TMA_MAX_BOX
     tma_ok = (
@@ -694,11 +708,18 @@ def resolve_scalar_stage(
     if tile.n.axis.name in c.operands[0].free_axes or any(tile.m.axis.name in edge.free_axes for _, edge in channels):
         return None
     if stage.transport == "smem-tma" and not (
-        _tma_operand_box(c.operands[0].as_slab().load.index, tile.m.axis.name, k_axis.name, (tile.m.axis.name, k_axis.name))
+        _tma_operand_box(
+            c.operands[0].as_slab().load.index,
+            tile.m.axis.name,
+            k_axis.name,
+            _cells(tile.m.axis, tile.m.tile),
+            (tile.m.axis.name, k_axis.name),
+        )
         and _tma_operand_box(
             c.streamed.as_slab().load.index,
             tile.n.axis.name,
             k_axis.name,
+            _cells(tile.n.axis, tile.n.tile),
             (tile.n.axis.name, k_axis.name) if b_trans else (k_axis.name, tile.n.axis.name),
         )
     ):
@@ -982,10 +1003,13 @@ def resolve_fill_stage(
         if not async_bytes:
             _decline(why, "every slab of this contraction is computed, so a TMA stage has nothing to copy")
             return None
-        boxed = [(c.operands[0], m.axis.name)] if a_copied else []
-        boxed += [(edge, n.axis.name) for edge in c.operands[1:] if copied_b(c, edge, inputs, atom.operand_dtype("b"))]
+        boxed = [(c.operands[0], m)] if a_copied else []
+        boxed += [(edge, n) for edge in c.operands[1:] if copied_b(c, edge, inputs, atom.operand_dtype("b"))]
         if not (
-            all(_tma_operand_box(edge.as_slab().load.index, axis, k_axis.name) for edge, axis in boxed)
+            all(
+                _tma_operand_box(edge.as_slab().load.index, side.axis.name, k_axis.name, _cells(side.axis, side.tile))
+                for edge, side in boxed
+            )
             and max(m.tile, n.tile, bk_elems) <= _TMA_MAX_BOX
             and _warp_tma(k_axis, n.axis, n.tile, bk_elems, a_nbytes, b_nbytes, n.mask, b_trans)
         ):

@@ -221,10 +221,13 @@ pub(super) fn simplify_binary(
         | Operation::Greater
         | Operation::GreaterEqual
         | Operation::Equal => {
-            if let (Some(la), Some(lb)) = (left.range(ctx), right.range(ctx))
-                && let Some(decided) = static_cmp(op, la, lb)
-            {
-                return Ok(Expression::int(decided as i64));
+            if let (Some(la), Some(lb)) = (left.range(ctx), right.range(ctx)) {
+                if let Some(decided) = static_cmp(op, la, lb) {
+                    return Ok(Expression::int(decided as i64));
+                }
+                if let Some((low, high)) = met(op, la, lb) {
+                    return Ok(pinned_sides(left, right, la, lb, low, high));
+                }
             }
         }
         _ => {}
@@ -617,6 +620,41 @@ pub(super) fn mod_below_divisor(
         .map(|_| left.clone()))
 }
 
+/// The one value each side of a bound takes where the bound holds, where their ranges leave it one point: `7 <= i`
+/// under a loop of eight holds at `i == 7` alone.
+fn met(op: Operation, la: Interval, lb: Interval) -> Option<(i128, i128)> {
+    match op {
+        Operation::LessEqual => (la.lo == lb.hi).then_some((la.lo, lb.hi)),
+        Operation::Less => (la.lo + 1 == lb.hi).then_some((la.lo, lb.hi)),
+        Operation::GreaterEqual => (la.hi == lb.lo).then_some((la.hi, lb.lo)),
+        Operation::Greater => (la.hi == lb.lo + 1).then_some((la.hi, lb.lo)),
+        _ => None,
+    }
+}
+
+/// A bound that holds at one point, `left` at `low` and `right` at `high`, as the equality it is: a test says what
+/// it pins however it was written. A side that is one value already leaves the other pinned to its own.
+fn pinned_sides(
+    left: Expression,
+    right: Expression,
+    la: Interval,
+    lb: Interval,
+    low: i128,
+    high: i128,
+) -> Expression {
+    let (low, high) = (low as i64, high as i64);
+    let (left, right) = match (la.lo == la.hi, lb.lo == lb.hi) {
+        (_, true) => (left, Expression::int(low)),
+        (true, false) => (Expression::int(high), right),
+        (false, false) if low == high => (left, right),
+        (false, false) => (
+            Expression::binary(Operation::Add, left, Expression::int(high - low)),
+            right,
+        ),
+    };
+    Expression::binary(Operation::Equal, left, right)
+}
+
 pub(super) fn static_cmp(op: Operation, la: Interval, lb: Interval) -> Option<bool> {
     match op {
         Operation::Less => (la.hi < lb.lo)
@@ -917,6 +955,33 @@ mod tests {
         ] {
             assert_eq!(kept.simplify(&ctx).unwrap(), kept);
         }
+    }
+
+    /// A coordinate of a loop of eight, and the test `text` simplified under it.
+    fn under_eight(text: &str) -> String {
+        let ctx = SimplifyCtx::empty().extend("i", Interval::new(0, 7), None);
+        let test = crate::expr::parse(text).unwrap();
+        test.simplify(&ctx).unwrap().to_string()
+    }
+
+    #[test]
+    fn a_bound_its_sides_ranges_leave_one_point_is_the_equality() {
+        // The last row of eight and the first, each written as a bound and as two.
+        assert_eq!(under_eight("7 <= i"), "7 == i");
+        assert_eq!(under_eight("7 <= i && i < 8"), "7 == i");
+        assert_eq!(under_eight("i < 1"), "i == 0");
+        assert_eq!(under_eight("i > 6"), "i == 7");
+        // A bound that leaves two values stays a bound, and one that leaves none is decided.
+        assert_eq!(under_eight("6 <= i"), "6 <= i");
+        assert_eq!(under_eight("8 <= i"), "0");
+    }
+
+    #[test]
+    fn the_first_branch_of_a_ternary_reads_what_its_test_pins() {
+        // A scatter's lowering guards a read by the branch it feeds: at the first column the guard is the column.
+        assert_eq!(under_eight("i < 1 ? i : 0"), "0");
+        assert_eq!(under_eight("3 == i ? i + 1 : 0"), "3 == i ? 4 : 0");
+        assert_eq!(under_eight("i < 3 ? i : 0"), "i < 3 ? i : 0");
     }
 
     #[test]

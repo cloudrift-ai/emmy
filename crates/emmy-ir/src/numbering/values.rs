@@ -600,36 +600,20 @@ impl Context<'_> {
         }
     }
 
-    /// The text of a call's shell, `names` its buffers' stand-ins: the definitions under its target, printed once in
-    /// a numbering for each binding of them, then the call.
-    fn call_text(&mut self, call: &Call, names: &HashMap<Name, Name>) -> String {
-        let given = &call.target.0;
+    /// `given` bound to the stand-ins `names` gives its buffers, and the text of its definitions: printed once in a
+    /// numbering for each binding of them. `None` where the definitions have no text (two subroutines not yet
+    /// named by their content share a name).
+    fn definitions_of(
+        &mut self,
+        given: &Arc<Subroutine>,
+        names: &HashMap<Name, Name>,
+    ) -> (Arc<Subroutine>, Option<String>) {
         let buffers: Vec<Name> = given
             .buffers
             .iter()
             .map(|name| names.get(name).copied().unwrap_or(*name))
             .collect();
-        // A canonical subroutine that is no recurrence is spelled by its name, the digest of its content, which
-        // names what it calls in turn: a kernel's subroutines call one another a hundred deep, and spelled out each
-        // call would print everything under it. The name leaves out what an identity does: a size hint, and the
-        // type a load says. A recurrence is spelled out. A kernel written out calls nothing else, and its identity
-        // reads that spelling.
-        if given.canonical.is_some() && !given.is_recurrence() {
-            // A buffer is a stand-in here, spelled between backticks as the printed text spells one: the caller
-            // puts what it stands for back ([`spelled_out`]), which is what tells two calls of one subroutine over
-            // other buffers apart.
-            let buffers: Vec<String> = buffers.iter().map(|name| format!("`{name}`")).collect();
-            let args: Vec<String> = call.args.iter().map(Expression::text).collect();
-            return format!(
-                "{} = call {}[{}]({})",
-                call.name,
-                given.name,
-                buffers.join(", "),
-                args.join(", "),
-            );
-        }
-        let (target, definitions) = self
-            .definitions
+        self.definitions
             .entry((Arc::as_ptr(given) as usize, buffers))
             .or_insert_with_key(|(_, buffers)| {
                 let target = if buffers[..] == given.buffers[..] {
@@ -640,17 +624,69 @@ impl Context<'_> {
                 // A definition is keyed as its loads' buffers key it: a load's type is no part of its text here.
                 let definitions = definitions_text(&target.without_load_types()).ok();
                 (target, definitions)
-            });
+            })
+            .clone()
+    }
+
+    /// The text of a call's shell, `names` its buffers' stand-ins: the definitions under its target, printed once in
+    /// a numbering for each binding of them, then the call. The recurrence a call names is part of what it
+    /// computes: its definitions stand ahead, under the same stand-ins.
+    fn call_text(&mut self, call: &Call, names: &HashMap<Name, Name>) -> String {
+        let given = &call.target.0;
+        let (recur, named) = match &call.recur {
+            Some(held) => {
+                let (bound, definitions) = self.definitions_of(&held.0, names);
+                (Some(SubroutineRef(bound)), definitions)
+            }
+            None => (None, Some(String::new())),
+        };
+        // A canonical subroutine that is no recurrence is spelled by its name, the digest of its content, which
+        // names what it calls in turn: a kernel's subroutines call one another a hundred deep, and spelled out each
+        // call would print everything under it. The name leaves out what an identity does: a size hint, and the
+        // type a load says. A recurrence is spelled out. A kernel written out calls nothing else, and its identity
+        // reads that spelling.
+        if given.canonical.is_some()
+            && !given.is_recurrence()
+            && let Some(named) = &named
+        {
+            // A buffer is a stand-in here, spelled between backticks as the printed text spells one: the caller
+            // puts what it stands for back ([`spelled_out`]), which is what tells two calls of one subroutine over
+            // other buffers apart.
+            let spell = |sub: &Subroutine| -> String {
+                let buffers: Vec<String> = sub
+                    .buffers
+                    .iter()
+                    .map(|name| format!("`{}`", names.get(name).copied().unwrap_or(*name)))
+                    .collect();
+                format!("{}[{}]", sub.name, buffers.join(", "))
+            };
+            let args: Vec<String> = call.args.iter().map(Expression::text).collect();
+            let read = match &call.recur {
+                Some(held) => format!(" recur {}", spell(held)),
+                None => String::new(),
+            };
+            return format!(
+                "{named}{} = call {}({}){read}",
+                call.name,
+                spell(given),
+                args.join(", "),
+            );
+        }
+        let (target, definitions) = self.definitions_of(given, names);
         let shell = Arc::new(Statement::Call(Call {
-            target: SubroutineRef(target.clone()),
+            target: SubroutineRef(target),
+            recur,
             ..call.clone()
         }));
         let mut line = Vec::new();
         match (
             definitions,
+            named,
             body_lines(&Body::new(vec![shell.clone()]), "", &mut line),
         ) {
-            (Some(definitions), Ok(())) => format!("{definitions}\n{}", line.join("\n")),
+            (Some(definitions), Some(named), Ok(())) => {
+                format!("{named}{definitions}\n{}", line.join("\n"))
+            }
             // Definitions with no text (two subroutines not yet named by their content share a name): the call is
             // told by its subroutine's object, so it equals no call of another.
             _ => format!("{shell:?} of {:p}", Arc::as_ptr(given)),

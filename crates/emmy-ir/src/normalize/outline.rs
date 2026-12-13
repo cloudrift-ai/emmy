@@ -162,8 +162,9 @@ impl Site {
     /// The site with its parameters in the order of their roles ([`Site::role`]). The order the cone states them in
     /// follows where its statements stand and how its operands were ranked in the kernel,
     /// which differs between two sites of one computation. Parameters of one role, the two operands' rows of a
-    /// product of two matrices, are told apart by the buffers they index, in the order the body first reads those:
-    /// the content does not tell the two orders apart, and the sites of one kernel have to agree on one.
+    /// product of two matrices, are told apart by the buffers they index, in the order the body first reads those.
+    /// Parameters that neither tells apart are the computation's to swap, one row read at two offsets: they stand in
+    /// the order of what the site passes for them, so no order the kernel states them in is read.
     fn ordered(self) -> Site {
         let count = self.params.len();
         let mut order: Vec<usize> = (0..count).collect();
@@ -189,10 +190,13 @@ impl Site {
                 buffers.sort_unstable();
                 buffers
             };
+            // Two the body does not tell apart either stand in the order of what this site passes for them.
+            let passed = |place: &usize| self.params[*place].text();
             order.sort_by(|left, right| {
                 roles[*left]
                     .cmp(&roles[*right])
                     .then_with(|| indexed(left).cmp(&indexed(right)))
+                    .then_with(|| passed(left).cmp(&passed(right)))
             });
         }
         if order.iter().enumerate().all(|(place, held)| place == *held) {
@@ -496,25 +500,35 @@ fn alike(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> bool {
 }
 
 /// The multiple and the offset every one of `sites` reads its parameter at `position` as, and what each multiplies:
-/// `None` where they do not agree on one, or the parameter is read as it is.
+/// `None` where they do not agree on one, or the parameter is read as it is. Sites that agree on the multiple and
+/// read at offsets of their own, each a multiple of it, read the multiples of what each multiplies moved by its
+/// offset: three blocks of one weight at rows 0, 256 and 512, each in groups of sixteen rows.
 fn scaled(sites: &[Site], position: usize) -> Option<(i64, i64, Vec<Expression>)> {
-    let mut common: Option<(i64, i64)> = None;
-    let mut cores = Vec::with_capacity(sites.len());
+    let mut read: Vec<(i64, i64, Expression)> = Vec::with_capacity(sites.len());
     for site in sites {
         let simplified = site.params[position].simplify(&site.ctx).ok()?;
         let form = affine_terms(&simplified, ExprClass::Index);
         let [(scale, core)] = &form.terms[..] else {
             return None;
         };
-        let read = (*scale as i64, form.offset as i64);
-        if common.is_some_and(|held| held != read) {
-            return None;
-        }
-        common = Some(read);
-        cores.push(core.clone());
+        read.push((*scale as i64, form.offset as i64, core.clone()));
     }
-    let (scale, offset) = common?;
-    (scale != 1 || offset != 0).then_some((scale, offset, cores))
+    let (scale, offset) = read.first().map(|(scale, offset, _)| (*scale, *offset))?;
+    if read.iter().any(|(theirs, _, _)| *theirs != scale) {
+        return None;
+    }
+    if read.iter().all(|(_, theirs, _)| *theirs == offset) {
+        let cores = read.into_iter().map(|(_, _, core)| core).collect();
+        return (scale != 1 || offset != 0).then_some((scale, offset, cores));
+    }
+    if scale.abs() < 2 || read.iter().any(|(_, theirs, _)| theirs % scale != 0) {
+        return None;
+    }
+    let cores = read
+        .into_iter()
+        .map(|(_, theirs, core)| sum_of([(1, core)], theirs / scale))
+        .collect();
+    Some((scale, 0, cores))
 }
 
 /// An index expression as a quotient by a positive integer: what is divided, and by what.
@@ -870,7 +884,14 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
     }
     let found = sites;
     let mut parts = Vec::with_capacity(alike.len());
-    for (_, indices) in alike {
+    for (_, mut indices) in alike {
+        // The sites of one subroutine are read in the order of what they pass, not the order the kernel holds them
+        // in: the cone is the first one's, and a parameter the others give in part is read off the first that has it.
+        let passed = |index: &usize| -> Vec<String> {
+            let site = found[*index].iter().flat_map(|site| site.params.iter());
+            site.map(|parameter| parameter.text()).collect()
+        };
+        indices.sort_by_cached_key(passed);
         let mut sites: Vec<Site> = indices
             .iter()
             .filter_map(|index| found[*index].clone())
@@ -1030,6 +1051,7 @@ pub(super) fn outline_values(
                 name: names[*index],
                 target: SubroutineRef(target.clone()),
                 args: args.clone(),
+                recur: None,
             }));
             rewritten = called(&rewritten, names[*index], call);
         }
@@ -1081,6 +1103,96 @@ pub fn value_subroutine(
     let extents: Vec<Dim> = site.extents.iter().flatten().cloned().collect();
     let target = subroutine(&site.cone, site.name, &extents, parameter)?;
     Ok(Some((target, site.params.into())))
+}
+
+/// The value `body` stores to `output` as a subroutine over the cells it is stored at, and what else it reads. Its
+/// first parameters are the store's index, entry by entry: the coordinate an entry names, or a parameter of one
+/// position where the entry names none (the `0` of a size-one dimension). After them come the other coordinates
+/// the value reads, returned as they stand. `None` where the value is no subroutine ([`value_subroutine`]), or
+/// `body` does not store `output` once, one value a cell.
+///
+/// A cell the value does not read is a parameter all the same: a call of the subroutine names the cell it reads
+/// whatever the value there is computed from, and names it as an index of the buffer does. What tells the states of
+/// a chain from one another is the cell each is read at, so the roll ([`super::roll`]) reads a region's loops, and
+/// a body's own stores, this way.
+pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
+    fn stores(
+        scope: &Body,
+        output: Name,
+        around: &mut Vec<Arc<Axis>>,
+        found: &mut Vec<(crate::statement::Write, Vec<Arc<Axis>>)>,
+    ) {
+        for stmt in scope.stmts() {
+            match &**stmt {
+                Statement::Write(write) if write.output == output => {
+                    found.push((write.clone(), around.clone()));
+                }
+                Statement::Loop(l) => {
+                    around.push(l.axis.clone());
+                    stores(&l.body, output, around, found);
+                    around.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    stores(body, output, &mut Vec::new(), &mut found);
+    let [(write, around)] = &found[..] else {
+        return Ok(None);
+    };
+    let [value] = &write.values[..] else {
+        return Ok(None);
+    };
+    let Some((target, at)) = value_subroutine(body, *value, &[])? else {
+        return Ok(None);
+    };
+    let read: Vec<Option<Name>> = at.iter().map(|held| held.as_var().copied()).collect();
+    let mut taken: Vec<bool> = vec![false; read.len()];
+    let mut fresh = target.axes.len();
+    let mut axes: Vec<Arc<Axis>> = Vec::with_capacity(write.index.len());
+    for entry in write.index.iter() {
+        // The coordinate the entry names, once: the parameter the value reads it by, or one it does not read.
+        let cell = entry
+            .as_var()
+            .filter(|name| around.iter().any(|axis| axis.name == **name));
+        let held = cell.and_then(|name| {
+            read.iter()
+                .position(|held| *held == Some(*name))
+                .filter(|position| !std::mem::replace(&mut taken[*position], true))
+        });
+        axes.push(match held {
+            Some(position) => target.axes[position].clone(),
+            None => {
+                let extent = match cell {
+                    Some(name) => around
+                        .iter()
+                        .rfind(|axis| axis.name == *name)
+                        .unwrap()
+                        .extent
+                        .clone(),
+                    None => Dim::static_(1),
+                };
+                fresh += 1;
+                Axis::new(&parameter(fresh - 1), extent, None)
+            }
+        });
+    }
+    let mut others: Vec<Expression> = Vec::new();
+    for (position, held) in taken.iter().enumerate() {
+        if !held {
+            axes.push(target.axes[position].clone());
+            others.push(at[position].clone());
+        }
+    }
+    let stored = Subroutine::new(
+        target.name,
+        axes.into(),
+        target.body.clone(),
+        target.result,
+        None,
+    )?;
+    Ok(Some((stored, others.into())))
 }
 
 /// [`outline_values`] of one value.

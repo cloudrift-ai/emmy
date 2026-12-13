@@ -232,10 +232,9 @@ def _walk(rows: int, batch: str = "3"):
 
 @pytest.mark.parametrize("rows", [8, 16])
 def test_a_traced_row_loop_composes_with_no_kernel_that_carries_a_state(rows: int) -> None:
-    """The traced loop reads its coefficients from the row of its state it is about to define, seeds the state from
-    a buffer, and leaves its first and last rows to the kernels beside it. The normal form gives its step one
-    select, the seed reading makes it a map on the rows above, and the composition starts from the seed wherever no
-    step writes."""
+    """The traced loop reads its coefficients from the row of its state it is about to define and seeds the state
+    from a buffer. Every row after the first is a step of it. The normal form gives its step one select, the seed
+    reading makes it a map on the rows above, and the composition starts from the seed wherever no step writes."""
     import torch  # noqa: PLC0415
 
     walked, _, module = _walk(rows)
@@ -263,10 +262,10 @@ def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     undecided = replace(node, op=replace(node.op, split_consumed=False))
     forks = split_forks(Match(graph=cut, root_node_id=node.id, rule=None), undecided)
 
-    assert [fork.knobs for fork in forks] == [{SCAN: ""}, {SCAN: "g5k3"}]
+    assert [fork.knobs for fork in forks] == [{SCAN: ""}, {SCAN: "g7k3"}]
 
 
-@pytest.mark.parametrize(("rows", "pin", "batch"), [(8, "g5k3", "3"), (16, "g13k4", "3"), (8, "g5k3", "1, 3, 1")])
+@pytest.mark.parametrize(("rows", "pin", "batch"), [(8, "g7k3", "3"), (16, "g15k4", "3"), (8, "g7k3", "1, 3, 1")])
 def test_the_split_of_a_traced_row_loop_leaves_no_kernel_that_carries_a_state(rows: int, pin: str, batch: str) -> None:
     """A model's matrix has size-one dimensions among its batch (one sequence, one chunk): the pieces index every
     buffer as the walk's own store does."""
@@ -292,7 +291,7 @@ def test_a_pin_that_names_another_width_of_a_row_walk_is_refused() -> None:
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, _ = _traced(8)
-    with pinned_knobs({**_coefficients_stored(graph), SCAN: "g5k1"}), pytest.raises(ValueError, match="one step a part, to every depth"):
+    with pinned_knobs({**_coefficients_stored(graph), SCAN: "g7k1"}), pytest.raises(ValueError, match="one step a part, to every depth"):
         Pipeline.build(["tile/lift", "tile/cut"], **_TO_THE_CUT).run(graph)
 
 
@@ -322,7 +321,7 @@ def test_the_split_of_a_traced_row_loop_matches_pytorch_on_the_gpu() -> None:
 
     graph, module = _traced(16)
     arrays = _inputs(3, 16)
-    with pinned_knobs({"FAST_MATH": False, **_coefficients_stored(graph), SCAN: "g13k4"}):
+    with pinned_knobs({"FAST_MATH": False, **_coefficients_stored(graph), SCAN: "g15k4"}):
         result, _ = run_program(Pipeline.build(LOWERING_PASSES).run(graph), arrays)
 
     want = module(torch.from_numpy(arrays["a"].copy())).numpy()

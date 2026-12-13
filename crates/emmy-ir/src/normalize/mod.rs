@@ -135,24 +135,50 @@ pub(crate) fn written_forms() -> &'static Memo<MemoKey, Body> {
     })
 }
 
-/// `body` with every subroutine computed where it is read: each call expanded ([`expand_calls`]) and the normal
+/// `body` with every subroutine computed where it is read: a chain of subroutines that are one step taken again
+/// and again rolled into one recurrence ([`roll_chains`]), then each call expanded ([`expand_calls`]) and the normal
 /// form of the operations taken, with no subroutine made. It is what makes the expanded bodies one kernel: one of
 /// every equal value is kept, and sibling reductions that walk one range become one loop. A recurrence's call
 /// stays, since its steps are a loop. Forming a recurrence can leave a call of its seed where no earlier step
 /// defined the cell, which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
     written_forms().get_or_try_insert(&MemoKey(body.clone()), || {
-        // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
-        let mut out = operations(&expand_calls(body)?)?;
-        for _ in 0..8 {
-            let expanded = expand_calls(&out)?;
-            if expanded.ptr_eq(&out) {
-                return Ok(out);
+        let (rolled, refused) = roll_chains(body)?;
+        let rolled = drop_single_cells(&rolled)?;
+        // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
+        expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
+            (Error::Value(message), false) => {
+                Error::Value(format!("{message}\n{}", refused.join("\n")))
             }
-            out = operations(&expanded)?;
-        }
-        unsettled(&out, "the writing out of a body's calls")
+            (err, _) => err,
+        })
     })
+}
+
+/// `body` with each call expanded and the normal form of the operations taken, as far as there are calls: the
+/// writing out without the roll, which the roll reads a step with.
+pub(crate) fn expanded(body: &Body) -> Result<Body> {
+    // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
+    let mut out = operations(&expand_calls(body)?)?;
+    for _ in 0..8 {
+        let expanded = expand_calls(&out)?;
+        if expanded.ptr_eq(&out) {
+            return Ok(out);
+        }
+        out = operations(&expanded)?;
+    }
+    unsettled(&out, "the writing out of a body's calls")
+}
+
+/// `body`, a kernel in normal form, with the values of its steps computed where they are read
+/// ([`expand_step_values`]): its other subroutines stay, and its recurrences read themselves and one another by
+/// `Recur` and by calls alone. The cut reads a kernel so: a value of a step is no seam of it.
+pub fn steps_written_out(body: &Body) -> Result<Body> {
+    let expanded = expand_step_values(body)?;
+    if expanded.ptr_eq(body) {
+        return Ok(body.clone());
+    }
+    operations(&expanded)
 }
 
 /// The optimized forms of the bodies met in this process, by their exact form.
@@ -246,27 +272,18 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     stmts = fold_typed_zeros(&stmts);
     stmts = inline_literals(&stmts);
     stmts = drop_unread_values(&stmts);
-    let mut placed: Option<Body> = None;
+    let mut settled: Option<Body> = None;
     for _ in 0..8 {
         let merged = if canonical_loops {
             merge_sibling_reduce_loops(&canonical_ranges(&stmts)?)?
         } else {
             stmts.clone()
         };
-        let mut simplified = simplify_body(&inline_literals(&merged))?;
-        if canonical_loops {
-            // What a Loop IR body says of its selects, each once: a value under the tests it is read under, a select
-            // of a select as one, and branches that are one body at a stride as that body. Each reads a test off its
-            // integer polyhedron, so none waits on its spelling.
-            let told =
-                merge_select_branches(&flatten_selects(&simplify_under_demand(&simplified)?)?)?;
-            if told != simplified {
-                simplified = simplify_body(&told)?;
-            }
-        }
+        let read = fold_literal_wheres(&inline_literals(&merged));
+        let simplified = fold_neutral_reductions(&simplify_body(&read)?);
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
-        if placed.as_ref() == Some(&simplified) {
+        if settled.as_ref() == Some(&simplified) {
             return Ok(simplified);
         }
         let (groups, numbering) = congruent_states(&simplified);
@@ -274,9 +291,17 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             Some(numbering) => place_values_numbered(&simplified, numbering)?,
             None => place_values_keyed(&simplified, &group_keys(&groups))?,
         };
-        let next = merge_congruent_states(&placed_values, &groups);
+        let mut next = merge_congruent_states(&placed_values, &groups);
+        if canonical_loops {
+            // What a Loop IR body says of its selects, each once: a value under the tests it is read under, a select
+            // of a select as one, and branches that are one body at a stride as that body. Each reads a test off its
+            // integer polyhedron, so none waits on its spelling. They read a body whose equal values are one: what a
+            // value is read under is what every reader of it says, and a value written once per reader, as a
+            // subroutine expanded at two calls writes it, would take each reader's spelling and stay two values.
+            next = merge_select_branches(&flatten_selects(&simplify_under_demand(&next)?)?)?;
+        }
         stmts = next.clone();
-        placed = Some(next);
+        settled = Some(next);
     }
     unsettled(&stmts, "the merge, simplification and placement")
 }
@@ -355,14 +380,17 @@ fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement
 pub mod axes;
 pub mod calls;
 pub mod canonical;
+mod cells;
 pub mod congruent;
 pub mod definitions;
 pub mod demand;
 pub mod fold;
+mod in_place;
 pub mod outline;
 pub mod place;
 pub mod ranges;
 pub mod repeated;
+pub mod roll;
 pub mod seeds;
 pub mod selects;
 pub mod siblings;
@@ -371,16 +399,18 @@ pub mod subroutines;
 pub mod ties;
 
 pub use axes::*;
-pub use calls::expand_calls;
+pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
+use cells::drop_single_cells;
 pub use congruent::*;
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
-pub use outline::{outline_value, value_subroutine};
+pub use outline::{outline_value, stored_subroutine, value_subroutine};
 pub use place::*;
 pub use ranges::*;
 use repeated::repeated_work;
+use roll::roll_chains;
 pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;
@@ -394,6 +424,42 @@ mod tests {
     use crate::axis::Dim;
     use crate::expr::parse as parse_expression;
     use crate::text::{body_text, parse_body};
+
+    /// One computation: a value two readers share. One reader stands under a test in the value's own scope. The
+    /// other stands in a loop whose select is inside the loop, and whose sum is read everywhere.
+    const SHARED: &str = "
+for i in 0..8:
+  x = load X[i]
+  y = load Y[i]
+  t = 4 <= i ? x : y
+  u = t * x
+  for j in 0..4:
+    z = load Z[i, j]
+    p = t * z
+    s = select:
+      p when 4 <= i
+      z when true
+    acc <- add(acc, s) over j
+  w = select:
+    u when 4 <= i
+    y when true
+  r = w * acc
+  out[i] = r
+";
+
+    #[test]
+    fn a_value_two_readers_share_is_one_form_written_once_or_once_per_reader() {
+        // The expansion of a subroutine at two calls writes its value once per reader. Read under what each
+        // reader says, the copy under the test would drop its guard and stay another value than the other copy.
+        let twice = SHARED.replace("  u = t * x\n", "  t1 = 4 <= i ? x : y\n  u = t1 * x\n");
+        let shared = prepare_body(&parse_body(SHARED.trim()).unwrap()).unwrap();
+        let twice = prepare_body(&parse_body(twice.trim()).unwrap()).unwrap();
+        assert_eq!(body_text(&twice).unwrap(), body_text(&shared).unwrap());
+        assert_eq!(
+            body_text(&normalize_body(&twice).unwrap()).unwrap(),
+            body_text(&normalize_body(&shared).unwrap()).unwrap()
+        );
+    }
 
     #[test]
     fn a_normal_form_holds_its_calls_and_names_each_subroutine_by_content() {

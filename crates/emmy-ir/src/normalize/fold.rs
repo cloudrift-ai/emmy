@@ -184,6 +184,50 @@ pub fn inline_literals(body: &Body) -> Body {
     scope(body, &HashMap::new())
 }
 
+/// A `where` whose test is a literal is the operand it takes, as a ternary of a literal test is its branch and a
+/// select keeps the one branch a point reaches: `where(false, -inf, x)` is `x`. The test is a literal in place, or a
+/// name a `Let` binds to one, which is what a mask leaves where a test above it decides every cell.
+pub fn fold_literal_wheres(body: &Body) -> Body {
+    fn scope(body: &Body, env: &HashMap<Name, bool>) -> Body {
+        let mut env = env.clone();
+        let mut out = Vec::new();
+        for stmt in body.stmts() {
+            let mut stmt = stmt.clone();
+            let nested = stmt.nested();
+            if !nested.is_empty() {
+                stmt = with_bodies(
+                    &stmt,
+                    nested.iter().map(|child| scope(child, &env)).collect(),
+                );
+            }
+            if let Statement::Assign(held) = &*stmt
+                && let Some((crate::elementwise::Operation::Where, [test, yes, no])) =
+                    held.value.operation()
+            {
+                let told = match test.as_var() {
+                    Some(name) => env.get(name).copied(),
+                    None => test.literal_value().map(|value| value.truthy()),
+                };
+                if let Some(told) = told {
+                    let taken = if told { yes } else { no };
+                    stmt = assign(&held.name, taken.clone(), held.dtype);
+                }
+            }
+            for name in stmt.defines() {
+                env.remove(&name);
+            }
+            if let Statement::Let(let_) = &*stmt
+                && let Some(value) = let_.value.literal_value()
+            {
+                env.insert(let_.name, value.truthy());
+            }
+            out.push(stmt);
+        }
+        body.rebuilt(out)
+    }
+    scope(body, &HashMap::new())
+}
+
 /// Every name read anywhere in `body`, counted: SSA reads and expression variables, less a statement's own definitions.
 pub(crate) fn read_counts(body: &Body, exposed: &HashSet<Name>) -> HashMap<Name, usize> {
     let mut counts: HashMap<Name, usize> = exposed.iter().map(|name| (*name, 1)).collect();
@@ -236,6 +280,33 @@ pub(crate) fn is_droppable_pure(stmt: &Statement) -> bool {
     }
 }
 
+/// A reduction that folds nothing but its operation's neutral element, from that element, is the element: a sum of
+/// zeros is zero, however many of them the loop walks. An operation a kernel seeds with a stand-in for its neutral
+/// element (a maximum, from `-1e30`) folds to the stand-in there, and is left as it is.
+pub fn fold_neutral_reductions(body: &Body) -> Body {
+    body.map_stmts(&mut |stmt| {
+        if let Statement::Loop(l) = &**stmt
+            && l.seed
+            && let [only] = l.body.stmts()
+            && let Statement::Accum(a) = &**only
+            && a.base.is_none()
+            && let Some(op) = a.op.known()
+            && let Some(neutral) = op.info().neutral
+            && op.seed() == Some(neutral)
+            && a.value
+                .as_literal()
+                .is_some_and(|lit| lit.value.as_f64() == neutral)
+        {
+            return Some(Arc::new(Statement::Let(Let {
+                name: a.name,
+                value: Expression::float(neutral),
+                dtype: a.dtype,
+            })));
+        }
+        Some(stmt.clone())
+    })
+}
+
 /// Drop every pure statement whose values nothing reads, and a loop or branch left with no statement. A body that
 /// stores nothing is a fragment whose values are all its reader's, so nothing is dropped from it.
 pub fn drop_unread_values(body: &Body) -> Body {
@@ -267,13 +338,35 @@ pub fn drop_unread_values(body: &Body) -> Body {
 
 #[cfg(test)]
 mod tests {
-    use super::drop_unread_values;
+    use super::{drop_unread_values, fold_literal_wheres, fold_neutral_reductions};
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
     use crate::normalize::{normalize_body, optimize_body};
 
     /// A combine that stays because one of its states is read still merges every state it holds, so each state's
     /// accumulator stays though nothing reads that state after the combine.
+    #[test]
+    fn a_where_of_a_literal_test_is_the_operand_it_takes() {
+        let folded = text(&fold_literal_wheres(&body(
+            "
+for i in 0..4:
+  x = load X[i]
+  let bool no = false
+  let bool yes = true
+  a = where(no, -inf, x)
+  b = where(yes, x, -inf)
+  c = where(x, 1.0, 2.0)
+  out[i] = a
+  other[i] = b
+  third[i] = c
+",
+        )));
+        assert!(folded.contains("  a = x\n"), "{folded}");
+        assert!(folded.contains("  b = x\n"), "{folded}");
+        // A test that is data keeps its `where`.
+        assert!(folded.contains("c = where(x, 1.0, 2.0)"), "{folded}");
+    }
+
     #[test]
     fn a_state_a_combine_merges_keeps_its_accumulator() {
         let given = body(
@@ -502,5 +595,32 @@ mod tests {
             affine_normal(&["o = select:", "  x when i < i", "  x when i < i"]),
             COPY
         );
+    }
+
+    #[test]
+    fn a_sum_of_zeros_is_zero_and_a_sum_of_anything_else_stays() {
+        let reader = "for i in 0..4:\n  x = load a[i]\n  y = x + s\n  out[i] = y";
+        let zeros = body(&format!(
+            "for k in 0..8:\n  s <- add(s, 0.0) over k\n{reader}"
+        ));
+        let seen = text(&fold_neutral_reductions(&zeros));
+        assert!(
+            seen.starts_with("let s = 0.0\n") && !seen.contains("<- add"),
+            "{seen}"
+        );
+        // The normal form reads the zero where it was summed.
+        let normal = text(&normalize_body(&zeros).unwrap());
+        assert!(
+            !normal.contains("<- add") && !normal.contains("for a1"),
+            "{normal}"
+        );
+        for kept in [
+            "s <- add(s, 1.0) over k",
+            "s <- maximum(s, 0.0) over k",
+            "s <- multiply(s, 0.0) over k",
+        ] {
+            let other = body(&format!("for k in 0..8:\n  {kept}\n{reader}"));
+            assert_eq!(fold_neutral_reductions(&other), other, "{kept}");
+        }
     }
 }

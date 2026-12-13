@@ -796,18 +796,56 @@ normalization step calls, and `ir/` to no pipeline import.
 validation. A `KernelOp` takes `optimize_body`, the optimizing steps of the normal form without its canonical order
 and names: no identity reads a kernel body, and its listing keeps the order and the names its passes wrote.
 
-**The normal form is two layers.** The first is the written-out form: every call but a recurrence's expanded
+**The normal form is two layers.** The first is the written-out form: a chain of values that are one step taken
+again and again rolled into one recurrence (the roll, below), every call but a recurrence's expanded
 (`expand_calls`), then the normal form of the operations: every exact simplification, every value once at the
 shallowest scope that can hold it, sibling reduce loops over one range merged, the canonical order and names. The
 second is the rule for what is a subroutine, which reads the first once and makes each value that is repeated work a
 subroutine. `normalize_body` is both; `written_out` is the first alone. The form is read off the computation alone:
 the subroutines a body was given are written out before the rule reads it, so they decide nothing, and one kernel has
-one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was.
+one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was: the rule names
+values and never respells one, so each layer reads once. What a value is read under is read only once equal values
+are one, so a value two readers share and the same value written once per reader are one kernel.
+
+**The roll: a chain of values that are one step is one recurrence.** A Python loop leaves the tracer unrolled: the
+value step `j` computes reads the value step `j - 1` computed. Joined, each is a subroutine that calls the one before,
+and written out the chain doubles at every link a step reads at more than one cell. So the roll is the first step of
+the written-out form, and reads the body as it is given. It is the one place where what the join gives is read.
+- **The values** are the subroutines the body reaches and the values it stores, each over its cells. The states of a
+  chain are values alike but for their integers, each reaching the one before, one after another or every second one
+  (a row step, then a column step). Of two readings that take as much of the body, the one of more steps is taken.
+- **A step** is what lies between two states: what the later one reaches and the earlier one does not. It is written
+  out with its reads of the state before left as loads of one buffer, so how the step was cut into subroutines
+  decides nothing. The first step starts from a value of the body, from a buffer it loads, or from the state another
+  recurrence of the body holds at one step, which is the seed: the zeros the loop was seeded with, a fill, a
+  softmax, an input, where another walk stood. A walk that starts from another's state is a recurrence whichever of
+  the two rolls first, and both orders leave one text. The two are matched by their cells of more than one value: a
+  cell of one value, which either may stand over and the other not, takes no part.
+- **The proof** is the step proof (`numbering::prove`): the steps number alike with the integers of their coordinate
+  expressions and static extents apart, and every such integer moves by one amount a step. Steps that read other
+  buffers are other computations, the layers of a model each with its weights, and are no chain. A chain that is
+  not one step advanced is left alone: a recurrence rolled wrongly is a wrong answer.
+- **An edge step.** The proof pairs steps by their integers, and a step at the edge of a walk holds another text:
+  the first row of a forward substitution sums over one row, and holds no loop. The state the proved steps start
+  from is a step of its own where it is their body at its place, the two one kernel there. A test at the edge of a
+  range has one spelling for that: a bound that leaves one point is the equality it is (`7 <= i` under a loop of
+  eight is `7 == i`), so the last row is the others' step by the proof.
+- **The order.** The chains stand in the order of what they take of the body, then of their content, and a chain is
+  asked for its reading in that order, the chains its steps hold too. A chain read every second state is another
+  reading of the same chain, and no recurrence it holds.
+- **What it leaves.** A chain no cell reads twice derives no state again when it is written out, so it is
+  straight-line code. A chain of values that load no buffer is arithmetic on sizes and coordinates, which every
+  place states from what it has: it holds no data to carry. A state of any type that reads data rolls.
+- **A recurrence inside a step** rolls first, and the chain whose steps hold it waits for it. It is then closed over
+  the outer step: the step is a cell of it, after its own, and its seed the value the outer step starts it from.
+- **Cells of one value** are no cells of a recurrence, whoever wrote it: a state over a size-one dimension is stored
+  at `0` there, and a recurrence the lowering wrote over such a dimension loses the parameter, its argument in every
+  read and the cell of its seed (`drop_single_cells`).
 
 **A subroutine is a value that is repeated work.** A `Subroutine` is a read-only value with explicit coordinate
 parameters and captured input buffers; a symbolic dim an index names is no coordinate, so the definition reads it free,
 as it reads a buffer. Repeated work is:
-- a recurrence, with its seed, which stay as they are;
+- a recurrence, with its seed, which stay what they are;
 - a value more than one statement reads. Every reader counts, two at one cell are two, a store is one, and a copy
   passes its readers on to what it copies. A conversion that loses nothing is a copy. One that rounds to a narrower
   type computes: a square rounded to `bf16` is the rounded square to every reader, a sum rounded to `f16` the
@@ -823,15 +861,31 @@ it is repeated work where its values are read twice between them, or a loop repe
 computation carries it: each value has one reader, and the readers are one computation themselves. A number leaves
 out the tests a value takes, which the outline does not: the values it makes one subroutine are repeated work between
 them on the same terms, so three reads of a padded row, each under its own test and each read once, are no
-subroutine. A load, a constant and a copy compute nothing and are never a subroutine. The body of a recurrence and of
-its seed is a place of its own, its parameters the coordinates around it. The groups are made subroutines in the
-order of what they read, so a subroutine calls the ones its value reads.
+subroutine. A load, a constant and a copy compute nothing and are never a subroutine. A loop of one trip repeats
+nothing. The groups are made subroutines in the order of what they read, so a subroutine calls the ones its value
+reads.
+
+**The rule reads a kernel as one body.** A kernel written out calls its recurrences alone. Each stands in the body
+the rule reads as the nest that stores it: its step under loops over its parameters with one store of its result,
+and so its seed. A read of a recurrence is a load of what its nest stores, whether its own step reads it a step
+back or another place calls it. A value a step computes and the rest of the kernel reads is then one value read
+twice, and one subroutine.
+
+**A value of a step** is a subroutine that reads a recurrence a step back (`Recur`) and has no seed
+(`Subroutine.open`). The recurrence's step calls it with no recurrence named, and a call from outside the step names
+the recurrence (`Call.recur`, spelled `call v[...](...) recur S[...]`). Read back from the one body, a subroutine a
+step reaches that reads the step's state is such a value. Written out it reads the recurrence as its caller does:
+in the step its reads are the step's own, and where its call names the recurrence they are calls of it. The chunked
+gated delta rule holds one: the value each chunk computes beside its state, which the state's step and the output
+both read. The cut takes no value of a step for a seam, so it reads the kernel with each computed where it is read
+(`steps_written_out`), and so does the storing kernel of a recurrence (`stored_in_place`).
 
 **How a value is made a subroutine** (`outline_value`). The subroutine is the value with everything it
 reads, down to the loads and to the calls of other subroutines. A value is a subroutine only where it is a value of
 its coordinates: not under a condition, not an accumulator another statement reads while it runs or a later loop goes
 on folding, not a value that reads such an accumulator as far as its loop has run, and not one that reads a
-recurrence a step back. Its parameters are what it reads of the coordinates bound outside it:
+recurrence a step back by `Recur`: the rule reads such a read as a load of the recurrence's nest, and makes the value
+of a step there. Its parameters are what it reads of the coordinates bound outside it:
 - **Expressions, not coordinates.** A parameter is a whole expression of the outside coordinates (`h / 2`, a column
   `2 * c + 1`), never a test. Values of one computation at other expressions are then one subroutine, called at each.
   Where bare coordinates give fewer cells (a value that reads one coordinate through two expressions), the
@@ -917,6 +971,9 @@ writes the chain out, and the answer is the roll, never a smaller region.
   goes once nothing reads it; a `Let` at another precision stays a binding. With `x - x → 0` from the affine fold, the
   one-key softmax weight `exp(s - s) / exp(s - s)` is the literal `1.0` and the product by it is `1.0 * v`.
 - `fold_trivial_selects` — a `Select` whose branches all bind one value is a copy of it.
+- `fold_literal_wheres` — a `where` whose test is a literal, in place or by a `Let`, is the operand it takes, as a
+  ternary of a literal test is its branch: `where(false, -inf, x)` is `x`. A mask leaves one where a test above it
+  decides every cell, the lower triangle of a decay masked through its exponential.
 - `fold_typed_zeros` — an integer zero with a declared width, added to a value that declares the same type, is that
   value. A fused kernel's loads say their buffer's type (`loop/fusion/020_type_loads`), so the sum of a loaded `i64`
   position and an `i64` zero is the position. Where the value declares no type the width of the `Let` is what makes

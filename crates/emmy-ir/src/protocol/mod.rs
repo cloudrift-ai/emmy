@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine, exposed_defines, free_names, loop_parts, unique};
 use crate::expr::{Builtin, Expr, ExprClass, Expression, Interval};
-use crate::field::{AxisRef, Rewriter, SubroutineRef, Visitor};
+use crate::field::{AxisRef, Rewriter, Visitor};
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
@@ -497,7 +497,11 @@ impl Statement {
     pub fn external_reads(&self) -> Vec<Name> {
         match self {
             Statement::Let(let_) => let_.value.flat_buffers(),
-            Statement::Call(call) => call.target.buffers.to_vec(),
+            Statement::Call(call) => unique(
+                call.subroutines()
+                    .flat_map(|sub| sub.buffers.iter().copied())
+                    .collect::<Vec<Name>>(),
+            ),
             _ => {
                 let mut visitor = Carried {
                     roles: BUFFER_READ,
@@ -705,14 +709,7 @@ impl Statement {
                 }
             }
             Statement::Call(call) => {
-                let target = renaming.subroutine(&call.target.0);
-                if Arc::ptr_eq(&target, &call.target.0) {
-                    return this.clone();
-                }
-                Arc::new(Statement::Call(Call {
-                    target: SubroutineRef(target),
-                    ..call.clone()
-                }))
+                call.map_subroutines(this, &mut |sub| renaming.subroutine(sub))
             }
             _ => {
                 let new = this.rewrite_fields(&mut RenameBuffers(renaming));

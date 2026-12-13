@@ -273,14 +273,13 @@ fn partition(cells: &Cells) -> Vec<Vec<Name>> {
 }
 
 /// Number until the open resources' cells stop splitting: each is colored by its type and by everything downstream
-/// of it. `cell` is updated in place. `apart` numbers with the coordinate integers apart.
+/// of it. `cell` is updated in place.
 fn cells(
     body: &Body,
     colors: Colors,
     rank: &HashMap<Name, usize>,
     cell: &mut Cells,
     chains: Chains,
-    apart: bool,
 ) -> Numbering {
     let number = |cell: &Cells| {
         numbered(
@@ -295,7 +294,7 @@ fn cells(
                 .key(name)
             },
             chains,
-            apart,
+            false,
         )
     };
     let mut numbering = number(cell);
@@ -326,14 +325,7 @@ fn cells(
 /// Every buffer's and carried state's role at a glance: the rank of its cell of use among the cells.
 pub fn roles(body: &Body, colors: Colors) -> HashMap<Name, usize> {
     let mut cell: Cells = HashMap::new();
-    cells(
-        body,
-        colors,
-        &HashMap::new(),
-        &mut cell,
-        Chains::Flat,
-        false,
-    );
+    cells(body, colors, &HashMap::new(), &mut cell, Chains::Flat);
     let mut values: Vec<&Key> = cell.values().collect();
     values.sort();
     values.dedup();
@@ -344,28 +336,12 @@ pub fn roles(body: &Body, colors: Colors) -> HashMap<Name, usize> {
 
 /// The body's identity and its external buffers in role order.
 pub fn digest(body: &Body, colors: Colors, chains: Chains) -> (Number, Vec<Name>) {
-    ranked(body, colors, chains, false)
-}
-
-/// [`digest`] with the integer of every affine coordinate expression and every static loop extent left out
-/// ([`value_numbers_apart`]): what the body shares with the same computation at other offsets, bounds and extents.
-/// Bodies that share it are candidates for the copies of one step, which [`prove`](super::prove) decides.
-pub fn digest_apart(body: &Body, colors: Colors, chains: Chains) -> (Number, Vec<Name>) {
-    ranked(body, colors, chains, true)
-}
-
-fn ranked(body: &Body, colors: Colors, chains: Chains, apart: bool) -> (Number, Vec<Name>) {
     let mut rank: HashMap<Name, usize> = HashMap::new();
     let mut cell: Cells = HashMap::new();
     let mut effects: Effects = HashMap::new();
-    let hashed = |numbering: &Numbering, effects: &mut Effects| {
-        if apart {
-            scope_tree_apart(numbering, body, &|_, _| Key::None, effects, &mut Vec::new())
-        } else {
-            scope_tree(numbering, body, effects)
-        }
-    };
-    let numbering = cells(body, colors, &rank, &mut cell, chains, apart);
+    let hashed =
+        |numbering: &Numbering, effects: &mut Effects| scope_tree(numbering, body, effects);
+    let numbering = cells(body, colors, &rank, &mut cell, chains);
     let names: Vec<Name> = numbering
         .buffers
         .iter()
@@ -403,7 +379,7 @@ fn ranked(body: &Body, colors: Colors, chains: Chains, apart: bool) -> (Number, 
                         cell: &cell,
                         pick: Some(name),
                     };
-                    let numbering = numbered(body, &|n| keyed.key(n), chains, apart);
+                    let numbering = numbered(body, &|n| keyed.key(n), chains, false);
                     (*name, hashed(&numbering, &mut effects))
                 })
                 .collect();
@@ -422,7 +398,7 @@ fn ranked(body: &Body, colors: Colors, chains: Chains, apart: bool) -> (Number, 
             }
         }
         if rank.len() < names.len() {
-            cells(body, colors, &rank, &mut cell, chains, apart);
+            cells(body, colors, &rank, &mut cell, chains);
         }
     }
     let keyed = Keyed {
@@ -431,7 +407,7 @@ fn ranked(body: &Body, colors: Colors, chains: Chains, apart: bool) -> (Number, 
         cell: &cell,
         pick: None,
     };
-    let final_numbering = numbered(body, &|n| keyed.key(n), chains, apart);
+    let final_numbering = numbered(body, &|n| keyed.key(n), chains, false);
     let tree = hashed(&final_numbering, &mut effects);
     let mut buffers = final_numbering.buffers.clone();
     buffers.sort_by_key(|name| rank[name]);

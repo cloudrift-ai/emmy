@@ -30,7 +30,7 @@ impl<K, V> Weighter<K, V> for Weigh<K, V> {
     }
 }
 
-/// Empty every memo of bodies: the normal forms, the optimized forms and both kinds of identity. What only a memo
+/// Empty every memo of bodies: the normal forms, the optimized forms and the identities. What only a memo
 /// kept alive is freed, and a body met again is computed again: a memo holds nothing its key does not compute.
 pub fn clear_all() {
     crate::normalize::normal_forms().clear();
@@ -38,7 +38,6 @@ pub fn clear_all() {
     crate::normalize::written_forms().clear();
     crate::normalize::optimized_forms().clear();
     crate::identity::identities().clear();
-    crate::identity::apart_identities().clear();
 }
 
 /// A bounded cache: at most `capacity` of weight, each entry weighing what `weigh` says of it.

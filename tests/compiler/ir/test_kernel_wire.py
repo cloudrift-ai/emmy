@@ -6,8 +6,9 @@ kernel was formed from, bound to its own buffers. An export lowers those wires a
 back as the same kernel under the current compiler — the lift, the twist and the identity strategy giving it the
 same exact identity, clustered identity and ``S_*`` stamps — for every kind of kernel the compiler mints, which is
 what the realization corpus lets this assert without a GPU: a fused kernel, the pieces of a placement cut, a
-cross-CTA split's pieces, a nested cut, a twisted attention kernel. The one kind formed from no loop op — a piece
-carved from a twisted tree, whose derived body the lift does not take back — keeps its derived body, whose buffers
+cross-CTA split's pieces, the kernels of two recurrences the lift cuts apart, a twisted attention kernel. The one kind
+formed from no loop op — a piece carved from a twisted tree, whose derived body the lift does not take back — keeps
+its derived body, whose buffers
 still say which symbolic dims a measurement of it binds (what ``priced_arms`` projects a parent's sizes onto), and is
 reached through its parent's program instead (``formed`` is false on its row)."""
 
@@ -24,7 +25,7 @@ CASES = (
     "fused/norm-linear-f16-scalar-reduce.json",
     "fused/linear-add-place-cut-sm70.json",
     "reduce/cross-cta-matmul-kernel.json",
-    "reduce/sinkhorn-nested-cut-derived-read-sm70.json",
+    "reduce/sinkhorn-two-chains-sm70.json",
     "matmul/f16-cut-splitk-unit-row.json",
     "attention/sdpa-hd128-softmax-v-mma.json",
     "attention/rmsnorm-qk-sdpa-stat-cut.json",

@@ -9,6 +9,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.frontend.ir import ReshapeOp, SliceOp
+from emmy.compiler.ir.loop.assembly import over_subroutines
 from emmy.compiler.ir.stmt import Body, Call, Statement, Subroutine
 from emmy.compiler.wire import rewrite
 
@@ -37,7 +38,7 @@ def _rewrite_body(body: Body, fn: Callable[[object], object | None], done: dict 
 
     def visit(stmt: Statement) -> Statement:
         stmt = stmt.map_expressions(lambda expression: rewrite(expression, fn))
-        return stmt.replace(target=over(stmt.target)) if isinstance(stmt, Call) else stmt
+        return over_subroutines(stmt, over) if isinstance(stmt, Call) else stmt
 
     return Body(stmt.rewrite(lambda name: name, axis_fn=lambda axis: rewrite(axis, fn)) for stmt in body.map(visit))
 

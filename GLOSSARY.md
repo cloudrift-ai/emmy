@@ -121,11 +121,12 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Pass** — One ordered compiler phase. A pass searches for known patterns and rewrites them into a form suitable
   for the next phase.
 - **Body normalization** — The canonical form every Loop IR body takes at construction. Its first layer is the
-  **kernel written out**: every subroutine call but a recurrence's expanded, then the normal form of the operations,
-  so two spellings of one program are one body. A reader that needs every operation takes that layer. Its second is
-  the rule for what is a subroutine, read off the written-out kernel: only a value that is repeated work. So one
-  kernel has one form. Normalization answers to no knob, pin or evidence; a transform that something decides is a
-  pass, not a normalization step.
+  **kernel written out**: a chain of values that are one step taken again and again rolled into one recurrence (the
+  **roll**), every subroutine call but a recurrence's expanded, then the normal form of the operations, so two
+  spellings of one program are one body. A reader that needs every operation takes that layer. Its second is the rule
+  for what is a subroutine, read off the written-out kernel as one body, each recurrence in place: only a value that
+  is repeated work. So one kernel has one form. Normalization answers to no knob, pin or evidence; a transform that
+  something decides is a pass, not a normalization step.
 - **Body optimization** — The steps of body normalization that remove work: the exact simplifications, every value
   computed once at the shallowest scope that holds its operands, unread values dropped. A Kernel IR body takes these
   alone at construction (`optimize_body`) and keeps the loops, the order and the names its passes wrote, since no
@@ -169,19 +170,22 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Carried state** — A recurrence's state. In Loop IR a recurrence is a subroutine with a seed: its first parameter is
   the step and the rest the cell, its body reads itself one step back (`recur(step - 1, cell)`, at any cell), and its
   seed, a subroutine over the cells, is the value before the first step. The body around it calls it at a step. Its
-  steps are ordered and its step is any computation, so it has no op. Its storing kernel stores it into a buffer whose
-  first coordinate is the step, outside the loops over its cells, and reads that buffer one step back. In Tile IR the
-  kernel's term is one step and the loop of the step is the kernel's serial axis: the store into the state rides among
-  the kernel's stores, and a slab over a load of the state is how the step reads it at any cell. A step may call another
-  recurrence, started from its seed at every call; the Tile lift cuts that inner recurrence out into its own kernel. A
-  step affine in the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan` where the
-  step has a reduction of its own): a probe reads each part's affine map off two walks from known seeds, a prefix
-  carries the state across the parts, and the walk runs every part from its start. A part of one step reads its map off
-  the step with no probe. The parts' maps can first be composed pairwise, each composition a matrix product kernel over
-  half the maps (`g<n>k<p>`, `p` compositions). A step that defines one row of the state from the rows above (a forward
-  substitution) is such a map with no one matrix for every kept cell, since it writes the cells left of its row's
-  diagonal. Its split composes the steps as the rows they wrote, one step a part to every depth (`g<steps>k<depth>`): no
-  probe, no prefix, and no kernel that carries a state.
+  steps are ordered and its step is any computation, so it has no op. A **value of a step** is a subroutine that reads
+  the recurrence a step back and has no seed: the step calls it, and a call from outside the step names the recurrence
+  (`call v[...](...) recur S[...]`). It is what a step computes beside its state that the rest of the kernel reads, and
+  it is no seam: the cut reads the kernel with it computed where it is read. Its storing kernel stores it into a buffer
+  whose first coordinate is the step, outside the loops over its cells, and reads that buffer one step back. In Tile IR
+  the kernel's term is one step and the loop of the step is the kernel's serial axis: the store into the state rides
+  among the kernel's stores, and a slab over a load of the state is how the step reads it at any cell. A step may call
+  another recurrence, started from its seed at every call; the Tile lift cuts that inner recurrence out into its own
+  kernel. A step affine in the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan`
+  where the step has a reduction of its own): a probe reads each part's affine map off two walks from known seeds, a
+  prefix carries the state across the parts, and the walk runs every part from its start. A part of one step reads its
+  map off the step with no probe. The parts' maps can first be composed pairwise, each composition a matrix product
+  kernel over half the maps (`g<n>k<p>`, `p` compositions). A step that defines one row of the state from the rows above
+  (a forward substitution) is such a map with no one matrix for every kept cell, since it writes the cells left of its
+  row's diagonal. Its split composes the steps as the rows they wrote, one step a part to every depth
+  (`g<steps>k<depth>`): no probe, no prefix, and no kernel that carries a state.
 - **Componentwise / twisted combine** — The two shapes a stored fold combine takes: one independent ⊕ per state (a
   planar fold — sum, max — built by `Lambda.componentwise` and read back by `Lambda.components`), or a componentwise
   monoid conjugated by a bijection (a twist) such as the exp/LSE family behind online softmax, stated by a twist

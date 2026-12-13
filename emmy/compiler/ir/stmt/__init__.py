@@ -39,10 +39,10 @@ pretty_body = _ir.pretty_body
 normalize_body = _ir.normalize_body
 expand_calls = _ir.expand_calls
 outline_value = _ir.outline_value
-value_subroutine = _ir.value_subroutine
+stored_subroutine = _ir.stored_subroutine
 written_out = _ir.written_out
+steps_written_out = _ir.steps_written_out
 canonical_subroutine = _ir.canonical_subroutine
-prove_steps = _ir.prove_steps
 optimize_body = _ir.optimize_body
 check_types = _ir.check_types
 check_input = _ir.check_input
@@ -91,12 +91,12 @@ __all__ = [
     "normalize_body",
     "expand_calls",
     "outline_value",
-    "value_subroutine",
+    "stored_subroutine",
     "written_out",
+    "steps_written_out",
     "canonical_subroutine",
     "normalize_lambda_body",
     "optimize_body",
-    "prove_steps",
     "check_types",
     "check_input",
     "reduce_strength",

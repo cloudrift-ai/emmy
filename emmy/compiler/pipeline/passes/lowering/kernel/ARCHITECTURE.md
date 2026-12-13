@@ -491,30 +491,31 @@ slabs ring on either copy transport. Under TMA each stored buffer is its own des
 buffer's K dim: an activation's scales carry a trailing unit dim, which as the box's inner dim would be one byte wide.
 
 **A gmem fragment's leading dimension is read off the operand's ADDRESS.** A loader reaches its operand through one
-leading dimension: one coordinate steps by 1, the other by `ldm`. Which DIM an index spells a coordinate in does not
-say that. A frontend reshape can pack the reduction coordinate and the operand's own output coordinate into ONE dim —
+leading dimension: one coordinate steps by 1, the other by `ldm`. Which DIM an index spells a coordinate in does not say
+that. A frontend reshape can pack the reduction coordinate and the operand's own output coordinate into ONE dim —
 `hidden[stream * 4096 + channel]`, DeepSeek-V4's hyper-connection mixing over one 16384-wide row — and the dim-position
 reading then names the tensor's trailing extent as `ldm` and calls the operand N-major because its last dim holds the
 reduction axis. Both are wrong, the fragment reads the wrong elements, and nothing raises. `_direct_operand` takes both
 from the operand's FLAT address — each dim's addends scaled by that dim's element stride and simplified — so a reshape
-that splits one coordinate across dims (`x[m / 2, (m % 2) * 128 + k]`) still reads as the `128·m + k` it sums to.
-A split piece, read through the masked form, reaches a symbolic stream through a clamp onto its last position
-(`address.clamp_to`), which is no
-stride: the loader reads the leading dimension off the position itself and bounds its lanes by the clamp's extent,
-so the overhang zero-fills instead of stepping by the buffer's trailing extent.
-The flash tier's gmem reads take theirs the same way — the hoisted query fragments and the unstaged key and value:
-a query stored `[seq, head, dim]` strides its rows by every head's dim, and read at its trailing extent the Qwen3-0.6B
-layer's flash piece disagreed with eager on 487k of 524k outputs.
-Wherever the dims separate the two coordinates this says exactly what the dim positions said. Neither coordinate
-unit-stride raises rather than emitting an address the loader cannot express; a symbolic extent leaves the strides of
-every earlier dim unknown and keeps the dim-position reading. The staged transports have their own contracts: a TMA box
-is a rectangle in the descriptor's coordinates, so an operand whose trailing dims do not each hold one tile coordinate
-affinely declines it (the packed byte-slab stage asks the same of A: a width-1 product reading its activation as a
-bare vector has no rows a box can address, so it keeps cp.async), and a cp.async or blocking fill copies A in chunks
-along K, so an A whose K is not the gmem inner
-dim declines those. A stored B whose K and N coordinates both have non-unit element strides instead uses the
-existing synchronous operand fill to gather each cell. Copy coverage, dtype checks, shared-memory accounting and
-TMA descriptor selection all use that same transport decision; a contiguous copy cannot represent the gather.
+that splits one coordinate across dims (`x[m / 2, (m % 2) * 128 + k]`) still reads as the `128·m + k` it sums to. A
+split piece, read through the masked form, reaches a symbolic stream through a clamp onto its last position
+(`address.clamp_to`), which is no stride: the loader reads the leading dimension off the position itself and bounds its
+lanes by the clamp's extent, so the overhang zero-fills instead of stepping by the buffer's trailing extent. The flash
+tier's gmem reads take theirs the same way — the hoisted query fragments and the unstaged key and value: a query stored
+`[seq, head, dim]` strides its rows by every head's dim, and read at its trailing extent the Qwen3-0.6B layer's flash
+piece disagreed with eager on 487k of 524k outputs. Wherever the dims separate the two coordinates this says exactly
+what the dim positions said. Neither coordinate unit-stride raises rather than emitting an address the loader cannot
+express; a symbolic extent leaves the strides of every earlier dim unknown and keeps the dim-position reading. The
+staged transports have their own contracts: a TMA box is a rectangle in the descriptor's coordinates, so an operand
+whose trailing dims do not each hold one tile coordinate affinely declines it (the packed byte-slab stage asks the same
+of A: a width-1 product reading its activation as a bare vector has no rows a box can address, so it keeps cp.async). A
+box deposits one gmem row per slab row, so an operand that does not read its tile axis declines it too wherever the tile
+holds more than one cell of that axis: it is one row every cell shares, the keys of the row a walk's step takes whatever
+row a thread stores, and a box of more rows would deposit the rows after it. The copies that address each slab cell
+broadcast the row and keep the operand. A cp.async or blocking fill copies A in chunks along K, so an A whose K is not
+the gmem inner dim declines those. A stored B whose K and N coordinates both have non-unit element strides instead uses
+the existing synchronous operand fill to gather each cell. Copy coverage, dtype checks, shared-memory accounting and TMA
+descriptor selection all use that same transport decision; a contiguous copy cannot represent the gather.
 
 **The register tile lifts a computed cone's prologue out of the K-loop.** The gmem-direct spine
 (`_contract_kloop`) takes each operand read as `(hoisted, per-step)`: the cone's row-invariant prologue is a value of

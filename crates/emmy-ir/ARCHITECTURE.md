@@ -159,9 +159,27 @@ once to learn the order on state rolled back, once in it, so a parameter or buff
 index the content gives it. Two loads of one buffer that tie on rank order the normal form by their names, and the
 identity stays the same whatever the buffers are called.
 
-The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies: `written_out`, every
-call but a recurrence's expanded and the normal form of the operations taken (`operations`, which is private), and
-the rule for what is a subroutine (`normalize/repeated.rs`), read off that once; `normalize_body` is both.
+The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies: `written_out`, a
+chain of values that are one step rolled into a recurrence, every call but a recurrence's expanded and the normal
+form of the operations taken (`operations`, which is private), and the rule for what is a subroutine
+(`normalize/repeated.rs`), read off that; `normalize_body` is both, each read once. The rule names values and
+respells none, so the kept form written out is the kernel the rule read. The operations layer keeps that true by
+its order: each round places its values, so equal values are one, and only then reads what a value is read under
+(`simplify_under_demand`). A value written once per reader, as a subroutine expanded at two calls writes it, would
+otherwise take each reader's spelling and stay two values.
+
+`normalize/roll.rs` is the roll (`roll_chains`): the values of the body as given, the chains among those alike but
+for their integers, each step written out between two states and held to the step proof, and the recurrence written
+with every read of a state a call of it at its step. The chains stand in the order of their content, and a chain is
+asked for its reading in that order. The state the proved steps start from is a step too where it is their body at
+its place (`placed`, which the select merge reads an edge branch by). A chain may start from the state another
+recurrence holds at one step, and the two roll into one text whichever rolls first. A read of that state is carried
+across by the cells of more than one value (`across`): either side may stand over a cell of one value the other
+does not have. It returns why it left each chain, which the error of a chain that cannot be written out carries.
+
+`normalize/cells.rs` drops a recurrence's cell of one value (`drop_single_cells`), right after the roll: the
+parameter, its argument in every call and in every read a step back, and the cell of the seed. A recurrence is not
+written out, so one the lowering wrote would keep the cell and one the roll formed never had it.
 
 `normalize/calls.rs` expands a call (`expand_calls`): the subroutine's body in place of the call, at its arguments,
 under names of its own, each statement at the outermost loop around the call that binds what it reads. A subroutine
@@ -177,9 +195,13 @@ whose load positions overlap.
 whether it is repeated work (`Reads::repeated`), and the same question asked of the values the outline would make one
 subroutine. `normalize/outline.rs` makes a value a subroutine, in two layers as well: `value_subroutine`, the value
 over the bare coordinates it reads, and `outline_values`, the canonical subroutines of values that are one computation
-at other coordinates, with their parameters chosen, ordered by role and made as small as their sites allow. A value
-that stands under a condition, that is an accumulation a later loop goes on folding, that reads an accumulator while
-it runs or that reads a recurrence a step back is no subroutine. `normalize/subroutines.rs` holds the canonical form
+at other coordinates, with their parameters chosen, ordered by role and by what a site passes, and made as small as
+their sites allow. A value that stands under a condition, that is an accumulation a later loop goes on folding, that
+reads an accumulator while it runs or that reads a recurrence a step back by `Recur` is no subroutine.
+`normalize/in_place.rs` gives the rule the one body it reads: each recurrence and its seed as the nest that stores
+them, a read of a recurrence a load of that nest's buffer. Read back, a subroutine a step reaches that reads the
+step's state is a value of the step. `expand_step_values` writes those out again and leaves every other call, which
+is the kernel the cut reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form
 of a subroutine and the one object per content and buffer binding; a body's text does not say which of its subroutines
 are canonical, so `canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every
 step is the crate's because the normal form runs it: no knob, pin or evidence reaches it.
