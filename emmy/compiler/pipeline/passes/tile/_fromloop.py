@@ -22,7 +22,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, TernaryExpression, Var, apply
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions, in_step, recurrence, stored_in_place
+from emmy.compiler.ir.loop.assembly import definitions, in_step, recurrence, recurrences, stored_in_place
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
 from emmy.compiler.ir.sigma import Sigma
@@ -41,6 +41,7 @@ from emmy.compiler.ir.stmt import (
     Statement,
     Subroutine,
     Write,
+    steps_written_out,
     written_out,
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
@@ -813,7 +814,33 @@ def stored_form(body: Body) -> tuple[Body, dict[str, State]]:
     if sums and any(target.seed is not None for target in definitions(summed)):
         raise NotOneSerialAxis("a running sum and a recurrence are the steps of two loops")
     plain, seeds = stored_in_place(summed)
+    plain = _typed_states(plain, summed)
     return plain, {write.output: State(write, seeds[write.output]) for write in plain.writes if write.output in seeds}
+
+
+def _typed_states(plain: Body, body: Body) -> Body:
+    """``plain``, the storing kernel of ``body``, with each load of a state saying the state's type (``value_dtype``).
+    A state buffer is the kernel's own and no tensor types it, so a load of it with no type reads as f32. A state
+    with no type to read stays as it is.
+
+    A state that is no float is refused by name: the step reads it through a select of the state and its seed, which
+    the lowering types as a float, and an integer past what a float holds exactly would come back another integer.
+    A running sum is no state (``running_sums``): it is folded as every reduction of integers is."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import value_dtype  # noqa: PLC0415 — it imports this module
+
+    known: dict[Subroutine, object] = {}
+    types = {target.name: value_dtype(target, {}, known) for target in recurrences(steps_written_out(body))}
+    types = {name: dtype for name, dtype in types.items() if dtype is not None}
+    exact = [f"{name} ({dtype})" for name, dtype in types.items() if dtype.np.kind != "f"]
+    if exact:
+        raise ValueError(f"the lift holds a state in float registers, and the kernel carries {', '.join(exact)}")
+
+    def typed(stmt: Statement) -> Statement:
+        if isinstance(stmt, Load) and stmt.dtype is None and stmt.input in types:
+            return stmt.replace(dtype=types[stmt.input])
+        return stmt
+
+    return plain.map(typed) if types else plain
 
 
 def carried(tile: TileOp) -> tuple[Body, dict[str, State]]:

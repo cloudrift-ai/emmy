@@ -28,7 +28,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.expression import Literal
 from emmy.compiler.ir.loop import LoopOp
@@ -37,6 +36,7 @@ from emmy.compiler.ir.stmt import Assign, Body, Call, Let, Load, Subroutine, wri
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.tile._fromloop import NotOneSerialAxis, peeled_steps, running_sum, running_sums
 from emmy.compiler.pipeline.passes.tile._split import input_fragment
+from emmy.compiler.pipeline.passes.tile._subroutine import value_dtype
 from emmy.compiler.tensor import Tensor
 
 PATTERN = [Pattern("root", LoopOp)]
@@ -79,13 +79,14 @@ def rewrite(match: Match, root: Node) -> Graph:
         for target in cut
         if (extent := target.axes[0].extent).is_static and steps[target] == {Literal(int(extent.as_static()) - 1, "int")}
     )
+    stored = _stored_types(root, match.graph.buffer, tuple(workspaces))
     pieces, rest = cut_subroutines(body, workspaces, last=last)
     fragment = input_fragment(root, match.graph.buffer)
     for target, workspace in workspaces.items():
         piece = LoopOp(body=pieces[workspace])
         if piece.body == body.rename_buffers({root.outputs[0].name: workspace}):
             raise ValueError(f"the kernel of the recurrence {target.name!r} does not run its steps under one outermost loop")
-        tensor = Tensor(workspace, tuple(axis.extent for axis in target.axes[target in last :]) or (1,), F32)
+        tensor = Tensor(workspace, tuple(axis.extent for axis in target.axes[target in last :]) or (1,), stored[target])
         reads = [name for name in (*root.inputs, *workspaces.values()) if name in piece.inputs]
         fragment.add_node(replace(piece, outputs={workspace: tensor}), reads, outputs=(tensor,), node_id=workspace)
     names = {tensor.name: f"{tensor.name}{_OUTER}" for tensor in root.outputs}
@@ -96,6 +97,22 @@ def rewrite(match: Match, root: Node) -> Graph:
     fragment.outputs = list(names.values())
     match.output = names
     return fragment
+
+
+def _stored_types(root: Node, buffer, cut: tuple[Subroutine, ...]) -> dict[Subroutine, object]:
+    """The type the workspace of each of ``cut`` holds: the type its value is computed at (``value_dtype``), a
+    state's the promotion of its seed and its step. A state is stored at its own type, never at f32 for being a
+    state: an integer count in a float workspace is wrong past what the float holds exactly. One with no type to
+    read has no workspace to be stored in, and the kernel is refused by name."""
+    inputs = {name: buffer(name) for name in root.inputs}
+    known: dict[Subroutine, object] = {}
+    stored = {target: value_dtype(target, inputs, known) for target in cut}
+    untyped = [target.name for target, dtype in stored.items() if dtype is None]
+    if untyped:
+        raise ValueError(
+            f"the kernel {root.id!r} holds {untyped}, cut into kernels of their own, and no type says what their workspaces hold"
+        )
+    return stored
 
 
 def _steps_read(body: Body, found: tuple[Subroutine, ...]) -> dict[Subroutine, set]:

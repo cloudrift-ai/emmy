@@ -200,7 +200,11 @@ def test_a_half_precision_state_rolls_and_matches_eager() -> None:
     assert [axis.extent.as_static() for axis in state.axes] == [3, 2, 8, 8]
 
     graph, _, _ = graph_from_code(_HALF)
-    arrays = _run(_lifted(graph))
+    lifted = _lifted(graph)
+    # The lift cuts the recurrence into the kernel of its steps, and stores the state at its own type.
+    (carrier,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.carries)
+    assert [str(tensor.dtype) for tensor in carrier.outputs] == ["f16"]
+    arrays = _run(lifted)
     assert arrays["q"].dtype == np.float16
     reference = torch.cat(module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g"))), 1).numpy()
     chunks = np.concatenate([arrays[name] for name in graph.outputs], axis=1)
@@ -216,10 +220,30 @@ def test_an_integer_count_rolls_and_matches_eager() -> None:
     assert [axis.extent.as_static() for axis in state.axes] == [4, 2, 8]
 
     graph, _, _ = graph_from_code(_COUNT)
-    arrays = _run(_lifted(graph))
+    lifted = _lifted(graph)
+    # A count from zero is a running sum: the lift reads it as an ordered reduction, stored as the integer it is.
+    assert all(str(tensor.dtype) == "i64" for node in lifted.nodes.values() if isinstance(node.op, TileOp) for tensor in node.outputs)
+    arrays = _run(lifted)
     reference = module(torch.from_numpy(arrays["x"]))
     for name, want in zip(graph.outputs, reference, strict=True):
         np.testing.assert_array_equal(arrays[name].reshape(want.shape), want.numpy())
+
+
+def test_the_lift_refuses_an_integer_state_by_name() -> None:
+    """A count that starts from a number is no running sum: it is a recurrence with an integer state. The roll takes
+    it as it takes any chain. The lift holds a state in float registers, where an integer past 2^24 would come back
+    another integer, so it refuses the kernel and names the state: never a float workspace in silence."""
+    code = _COUNT.replace(
+        "torch.zeros(x.shape[0], x.shape[2], dtype=torch.int64)", "torch.full((x.shape[0], x.shape[2]), 16777217, dtype=torch.int64)"
+    )
+    graph, _, _ = graph_from_code(code)
+    (rolled,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
+    (state,) = _recurrences(rolled.body)
+    assert [axis.extent.as_static() for axis in state.axes] == [4, 2, 8]
+
+    graph, _, _ = graph_from_code(code)
+    with pytest.raises(ValueError, match=r"the kernel carries s_\w+ \(i64\)"):
+        _lifted(graph)
 
 
 _SINKHORN = """
