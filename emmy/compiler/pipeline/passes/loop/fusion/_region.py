@@ -116,3 +116,18 @@ def wrap_multi_output_fragment(graph: Graph, merged: LoopOp, live_outputs: tuple
     frag.add_node(merged, inputs, outputs=tensors, node_id=node_id)
     frag.outputs = list(new_buffers)
     return frag, rename
+
+
+def join(graph: Graph, region: set[str], *, close: bool = False, inputs: tuple[str, ...] = ()) -> tuple[Graph, dict[str, str]] | None:
+    """The one join: the fragment that replaces the nodes ``region`` of ``graph`` with one kernel, and the name each
+    of the region's live buffers takes in it; ``None`` where the splicer cannot build the kernel. Fusion joins every
+    region it decides this way, and a cut joins the pieces one kernel is to store.
+
+    ``inputs`` orders the kernel's inputs where its members do not: the names it reads among them, in that order."""
+    live = live_outputs_of(graph, region)
+    merged = build_merged_region(graph, region, live, close=close) if live else None
+    if merged is None:
+        return None
+    if inputs:
+        merged = replace(merged, inputs={name: merged.inputs[name] for name in inputs if name in merged.inputs})
+    return wrap_multi_output_fragment(graph, merged, live)

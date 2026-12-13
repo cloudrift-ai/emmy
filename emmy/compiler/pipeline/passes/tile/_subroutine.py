@@ -53,7 +53,7 @@ from emmy.compiler.ir.stmt import (
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
 from emmy.compiler.pipeline.knob import consume_kernel_row
-from emmy.compiler.pipeline.passes.loop.fusion._region import build_merged_region, live_outputs_of, wrap_multi_output_fragment
+from emmy.compiler.pipeline.passes.loop.fusion._region import join
 from emmy.compiler.pipeline.passes.tile._fromloop import NotOneSerialAxis, peeled_steps, running_sum, running_sums
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 from emmy.compiler.pipeline.passes.tile._split import input_fragment
@@ -621,15 +621,14 @@ def _reads(kernel: LoopOp, buffers) -> list[str]:
 
 
 def _splice_pieces(fragment: Graph, members: set[str], workspaces: tuple[str, ...], parent: TileOp) -> None:
-    """Replace the piece nodes ``members`` with one piece: their bodies spliced by the fusion splicer."""
-    live = live_outputs_of(fragment, members)
-    merged = build_merged_region(fragment, members, live)
-    if merged is None:
-        raise ValueError(f"fusion cannot splice cut pieces: {sorted(members)}")
+    """Replace the piece nodes ``members`` with one piece: fusion's join of them (``_region.join``). The pieces of a
+    cut are joined, not written as one body: the join lays two members over one range into one nest, where their
+    statements side by side are two nests and a kernel built around one of them."""
     # Re-cut pieces retain the parent's input ABI, independent of sibling traversal order.
-    inputs = (*workspaces, *parent.inputs)
-    merged = replace(merged, inputs={name: merged.inputs[name] for name in inputs if name in merged.inputs})
-    replacement, renamed = wrap_multi_output_fragment(fragment, merged, live)
+    joined = join(fragment, members, inputs=(*workspaces, *parent.inputs))
+    if joined is None:
+        raise ValueError(f"fusion cannot splice cut pieces: {sorted(members)}")
+    replacement, renamed = joined
     fragment.splice(replacement, consumed=members, output=renamed)
 
 

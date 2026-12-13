@@ -23,12 +23,7 @@ from graphlib import TopologicalSorter
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.loop.fusion._region import (
-    build_merged_region,
-    live_outputs_of,
-    wrap_multi_output_fragment,
-    writes_in_place,
-)
+from emmy.compiler.pipeline.passes.loop.fusion._region import join, live_outputs_of, writes_in_place
 
 PATTERN = [Pattern("producer", LoopOp)]
 
@@ -257,13 +252,12 @@ def rewrite(match: Match, producer: Node) -> Graph:
     region = regions(graph).get(producer.id)
     if region is None or len(region) < 2:
         raise RuleSkipped("the producer is a region of its own")
-    live_outputs = live_outputs_of(graph, region)
-    if not live_outputs:
+    if not live_outputs_of(graph, region):
         raise RuleSkipped("nothing reads the region")
-    merged = build_merged_region(graph, region, live_outputs, close=True)
-    if merged is None:
+    joined = join(graph, region, close=True)
+    if joined is None:
         raise ValueError(f"fusion cannot join the region of {producer.id!r}: {sorted(region)}")
-    fragment, output_map = wrap_multi_output_fragment(graph, merged, live_outputs)
+    fragment, output_map = joined
     match.consumed = set(region)
-    match.output = live_outputs[0] if len(live_outputs) == 1 else output_map
+    match.output = next(iter(output_map)) if len(output_map) == 1 else output_map
     return fragment
