@@ -306,12 +306,52 @@ class ResidentState(NamedTuple):
     carry: Write
     seed: Subroutine
     time: str
-    #: The cells a block holds one position of, ahead of the state's matrix.
+    #: The cells a block holds one position of: every cell but the state's matrix.
     batch: tuple[str, ...]
+    #: The state's matrix (:func:`state_matrix`): the cell the step mixes, and the cell a warp owns sixteen of.
     col: str
     row: str
     #: The kernel's outputs: every store but the state's own.
     outputs: tuple[OutputSpec, ...]
+
+    def matrix(self, index: tuple) -> tuple[int, int] | None:
+        """Where the column and the row of a matrix stored at ``index`` stand in it, the state's own store or another
+        output's: the row is the state's row, and the column the one other coordinate that is neither the step nor
+        a cell of the batch. ``None`` where the store is no such matrix."""
+        held = {self.time, *self.batch}
+        places = [place for place, entry in enumerate(index) if isinstance(entry, Var) and entry.name not in held]
+        rows = [place for place in places if index[place].name == self.row]
+        if len(places) != 2 or len(rows) != 1:
+            return None
+        return next(place for place in places if place != rows[0]), rows[0]
+
+
+def state_matrix(term: Fold, carry: Write) -> tuple[str, str] | None:
+    """The column and the row of the matrix a carried state is, read off what the step ``term`` does with each cell
+    of the state stored at ``carry``, wherever the cells stand in the store.
+
+    The step *mixes* a cell where it reads the state a step back at another coordinate than the store's own there: a
+    product folds over it. That cell is the column. Of the cells the step reads at their own coordinate, the *row* is
+    the one a product of the state takes from the state alone: the product's other operand does not read it, so the
+    product is the state's matrix against that operand's. Every other such cell is one the step repeats over.
+    ``None`` where the step has not one column and one row."""
+    cells = [(place, entry.name) for place, entry in enumerate(carry.index[1:]) if isinstance(entry, Var)]
+
+    def reads_state(edge: Fold) -> bool:
+        return any(load.input == carry.output for load in loaded_buffers(edge))
+
+    reads = [load for load in loaded_buffers(term) if load.input == carry.output]
+    mixed = [name for place, name in cells if any(read.index[1 + place] != Var(name) for read in reads)]
+    own = {name for _, name in cells} - set(mixed)
+    rows: set[str] = set()
+    for site in sites(term):
+        node = site.node
+        if node.axis is None or len(node.operands) != 2:
+            continue
+        for side, other in (node.operands, node.operands[::-1]):
+            if reads_state(side) and not reads_state(other):
+                rows |= own & set(side.free_axes) - set(other.free_axes)
+    return (mixed[0], next(iter(rows))) if len(mixed) == 1 and len(rows) == 1 else None
 
 
 def loaded_buffers(term):
@@ -520,28 +560,30 @@ class TileOp(Op):
         warp owns sixteen positions of the state's last cell and every position of the one before it, so: one state
         of static shape under no free axis of more than one position but its own cells, a row count the fragment's
         sixteen rows divide and column counts its eight divide, and every output a matrix over the state's rows.
-        What the step computes is the lowering's to accept or decline."""
+        Which cell is the row and which the column is what the step does with each (:func:`state_matrix`), not where
+        the cell stands in the store. What the step computes is the lowering's to accept or decline."""
         carrying = self._carrying
         states = carrying.states if carrying is not None else ()
         if len(states) != 1 or any(not axis.extent.is_static for axis in (*carrying.axes, *carrying.place.free)):
             return None
         carry, (time,) = states[0].write, carrying.place.serial
-        cells = tuple(cell.name for cell in carry.index[1:])
+        cells = tuple(cell.name for cell in carry.index[1:] if isinstance(cell, Var))
         if len(cells) < 2 or any(axis.extent.as_static() != 1 for axis in carrying.place.free if axis.name not in cells):
             return None
-        *batch, col, row = cells
+        if len(cells) != len(carry.index) - 1 or (matrix := state_matrix(carrying.op, carry)) is None:
+            return None
+        col, row = matrix
+        batch = tuple(name for name in cells if name not in matrix)
         extent = {axis.name: axis.extent.as_static() for axis in (*carrying.axes, *carrying.place.free)}
         outputs = tuple(spec for spec in carrying.output_specs if spec is not states[0])
-        matrices = [spec.write.index[-2:] for spec in outputs]
-        if any(len(spec.write.values) != 1 for spec in outputs) or any(
-            len(index) != 2 or not all(isinstance(e, Var) for e in index) for index in matrices
-        ):
+        state = ResidentState(carrying.op, carry, states[0].seed, time.name, batch, col, row, outputs)
+        matrices = [state.matrix(spec.write.index) for spec in outputs]
+        if any(len(spec.write.values) != 1 for spec in outputs) or None in matrices:
             return None
-        if extent[row] % 16 or any(extent[r.name] != extent[row] for _, r in matrices):
+        columns = [spec.write.index[place].name for spec, (place, _) in zip(outputs, matrices, strict=True)]
+        if extent[row] % 16 or any(extent[name] % 8 for name in (col, *columns)):
             return None
-        if any(extent[name] % 8 for name in (col, *(c.name for c, _ in matrices))):
-            return None
-        return ResidentState(carrying.op, carry, states[0].seed, time.name, tuple(batch), col, row, outputs)
+        return state
 
     @cached_property
     def _carrying(self) -> TileOp | None:

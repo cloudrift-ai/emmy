@@ -388,8 +388,11 @@ matrix-loop schedule below; other schedules do not yet offer it.
 
 Register storage is a choice of the classic kernel site, not a schedule model of its own. It is offered for a static
 ordered loop with one matrix state, pointwise operations, and additive
-matrix contractions, read off the kernel's step and its state's update (`TileOp.resident_state`: the state's cells
-end in the column and the warp-owned row). The row spells the register geometry as the `TILE` of the state's route
+matrix contractions, read off the kernel's step and its state's update (`TileOp.resident_state`). Which cell of the
+state is the column and which the warp-owned row is what the step does with each, wherever the cell stands in the
+state's store: the column is the cell the step mixes, the one a product folds over, and the row is the cell a product
+takes from the state alone. Every other cell is the batch. The row spells the register geometry as the `TILE` of the
+state's route
 (`classic_state_tile_keys`) and leaves every site of the step off, since the loop runs inside the CTA and the step
 is not scheduled apart. The structural reading proves that each warp's rows are independent through every
 contraction, that every load of the state takes the previous step at the warp's own rows, and that output matrices

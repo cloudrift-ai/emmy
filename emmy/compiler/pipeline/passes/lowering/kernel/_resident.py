@@ -1,7 +1,8 @@
 """A carried state kept in register fragments: the walk's steps as one loop inside the CTA.
 
-One warp owns sixteen positions of the state's last cell axis and every position of the one before it, as C-layout
-fragments. Nothing in a step mixes two positions of the owned axis, so the warps never talk. A step is the carrying
+One warp owns sixteen positions of the state's row and every position of its column, as C-layout fragments
+(``TileOp.resident_state``: which cell is which is what the step does with it, wherever it stands in the store).
+Nothing in a step mixes two positions of the row, so the warps never talk. A step is the carrying
 fold's term evaluated block by block (:class:`_Blocks`): a read from memory is a fragment load, a lift is its
 statements at fragment residence (:func:`~._atom._residence`, the evaluation the chunk tier uses), and a product
 packs the fragments of its row-side operand into the atom's A, loads its other operand as B, and runs the atom.
@@ -65,9 +66,10 @@ class _Blocks:
 
     def __init__(self, tile, atom, period: int, row_base, state: tuple[str, ...]):
         self.tile, self.atom, self.period, self.row_base, self.state = tile, atom, period, row_base, state
-        self.carrying, self.batch = tile.resident_state.fold, tile.resident_state.batch
-        self.time = tile.resident_state.time
-        self.carry = State(tile.resident_state.carry, tile.resident_state.seed)
+        self.resident = tile.resident_state
+        self.carrying = self.resident.fold
+        self.time = self.resident.time
+        self.carry = State(self.resident.carry, self.resident.seed)
         self.carried = self.carry.name
         self.layout = atom.fragment_layout
         self.extents = {axis.name: axis.extent.as_static() for axis in (*tile.axes, *tile.place.free)}
@@ -104,7 +106,9 @@ class _Blocks:
         if key not in self.memo:
             start = seed_read(self.carry, self.carry.cell, "seed")
             if isinstance(start, Load):
-                cells = (*(Var(b) for b in self.batch), Var(FRAG_COL), Var(FRAG_ROW))
+                # The seed is read at the state's cells, the block's rows and columns standing for its matrix.
+                block = {self.resident.col: Var(FRAG_COL), self.resident.row: Var(FRAG_ROW)}
+                cells = tuple(block.get(name, Var(name)) for name in self.carry.cells)
                 seed = self.copied(((start.input, _at_unit_dims(cells, self.tile.inputs[start.input].shape)),), (GMEM,), None, cb)
                 kinds = (COORD, FRAG, FRAG)
             else:
@@ -175,7 +179,8 @@ class _Blocks:
                     self.out.append(Assign(param, Var(operand)))
         for stmt in cone.members:
             if isinstance(stmt, Load) and stmt.input == self.carried:
-                if rb is not None or stmt.index[-2:] != (Var(col), Var(row)):
+                at_col, at_row = self.resident.matrix(self.resident.carry.index)
+                if rb is not None or (stmt.index[at_col], stmt.index[at_row]) != (Var(col), Var(row)):
                     raise Unresident("a read of the state off its own row and column")
                 frags[stmt.name] = self.seeded(cb)
             elif isinstance(stmt, Load):
@@ -283,7 +288,8 @@ def resident_walk(tile, atom, warps: int, period: int) -> Tile:
     fold, store, seed, step, batch, col, row, outputs = tile.resident_state
     carry = State(store, seed)
     extents = {axis.name: axis.extent.as_static() for axis in (*tile.axes, *tile.place.free)}
-    widths = [extents[col], *(extents[spec.write.index[-2].name] for spec in outputs)]
+    matrices = [tile.resident_state.matrix(spec.write.index) for spec in outputs]
+    widths = [extents[col], *(extents[spec.write.index[at_col].name] for spec, (at_col, _) in zip(outputs, matrices, strict=True))]
     if extents[row] % atom.atom_m or any(width % atom.atom_n for width in widths):
         raise Unresident("a state or an output the atom's fragments do not tile exactly")
     time = tile.axis_of(step)
@@ -294,21 +300,21 @@ def resident_walk(tile, atom, warps: int, period: int) -> Tile:
 
     # Every stored value of the step, then the state's next value; the state's fragments are overwritten last.
     stores: list = []
-    for spec in outputs:
+    for spec, (at_col, at_row) in zip(outputs, matrices, strict=True):
         (value,) = spec.write.values
-        out_col, out_row = (e.name for e in spec.write.index[-2:])
+        out_col, out_row = spec.write.index[at_col].name, spec.write.index[at_row].name
         for cb in range(0, extents[out_col], atom.atom_n):
             frag = blocks.fragment(fold, value, out_row, out_col, None, cb)
-            index = (*spec.write.index[:-2], Literal(cb, "int"), row_base)
+            block = {at_col: Literal(cb, "int"), at_row: row_base}
             stores.append(
                 RegStore(
                     dst_buffer=spec.write.output,
-                    dst_index=index,
+                    dst_index=tuple(block.get(place, entry) for place, entry in enumerate(spec.write.index)),
                     frag=frag,
                     shape=atom.shape,
                     fragment_layout=atom.fragment_layout,
-                    row_dim=len(index) - 1,
-                    col_dim=len(index) - 2,
+                    row_dim=at_row,
+                    col_dim=at_col,
                     m_guard=(row_base, Literal(extents[out_row], "int")),
                     n_guard=(Literal(cb, "int"), Literal(extents[out_col], "int")),
                 )
