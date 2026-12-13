@@ -302,24 +302,31 @@ def in_step(target: Subroutine, args: tuple) -> tuple | None:
     return at if at and unit and len(set(names)) == len(names) else None
 
 
-def _steps_first(stmt: Statement, states: Collection[str]) -> Statement:
-    """``stmt``, where it is a nest of loops one in another around the store of a state, with the loop over the
-    steps the outermost: the steps run in order over every cell, each step after the one it reads. A value placement
-    holds between two loops of the nest stays ahead of the loop it stood ahead of. It reads the loops around it
-    alone, and they are still around it, the step's among them."""
+def nest_of(stmt: Statement) -> tuple[list[Loop], list[tuple[Statement, ...]]]:
+    """The loops of the nest ``stmt`` is the outermost loop of, one inside the other, and per loop but the last what
+    stands in it ahead of the next one. Placement holds values between two loops of a nest, a value of the outer
+    loop alone or a reduction: the nest goes on through them, and ends at a loop of the nest that holds a store or
+    another loop of its own ahead of the next."""
     chain: list[Loop] = []
-    held: list[tuple[Statement, ...]] = []  # per loop of the chain but the last, what stands ahead of the next one
+    held: list[tuple[Statement, ...]] = []
     inner = stmt
     while isinstance(inner, Loop):
         chain.append(inner)
         *before, last = inner.body or (None,)
-        # What placement holds ahead of the next loop is values alone, a reduction among them: no loop of the nest
-        # and no store.
         values = all(not (isinstance(each, Loop) and not each.is_reduce) and not Body((each,)).writes for each in before)
         if not isinstance(last, Loop) or last.is_reduce or not values:
             break
         held.append(tuple(before))
         inner = last
+    return chain, held
+
+
+def _steps_first(stmt: Statement, states: Collection[str]) -> Statement:
+    """``stmt``, where it is a nest of loops one in another around the store of a state, with the loop over the
+    steps the outermost: the steps run in order over every cell, each step after the one it reads. A value placement
+    holds between two loops of the nest (``nest_of``) stays ahead of the loop it stood ahead of. It reads the loops
+    around it alone, and they are still around it, the step's among them."""
+    chain, held = nest_of(stmt)
     if len(chain) < 2:
         return stmt
     steps = {

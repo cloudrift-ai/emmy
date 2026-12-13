@@ -31,6 +31,7 @@ from dataclasses import dataclass
 
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, Var
+from emmy.compiler.ir.loop.assembly import nest_of
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Statement, Write, parse_body
 from emmy.compiler.pipeline.passes.tile._fromloop import State, carries, seed_read
 
@@ -145,11 +146,10 @@ def walks(loop: Statement, states: dict[str, State]) -> list[Walk]:
     the rows above."""
     if not isinstance(loop, Loop) or not carries(loop, states):
         return []
-    step, nest, body = loop.axis.name, [], list(loop.body)
-    while len(body) == 1 and isinstance(body[0], Loop) and not body[0].is_reduce:
-        nest.append(body[0])
-        body = list(body[0].body)
-    scope = tuple(body)
+    # The nest goes on through what placement holds between its loops; those values stand in the step's scope.
+    chain, held = nest_of(loop)
+    step, nest = loop.axis.name, chain[1:]
+    scope = (*(stmt for ahead in held for stmt in ahead), *chain[-1].body)
     by_name = {name: stmt for stmt in scope for name in _defines(stmt)}
     found = []
     for store in scope:
