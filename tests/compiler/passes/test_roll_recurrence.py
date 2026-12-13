@@ -513,6 +513,33 @@ def test_a_recurrence_inside_the_step_of_another_matches_eager_on_the_gpu(d: int
         np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
 
 
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_the_kernel_of_the_rows_matches_eager_under_a_work_split_over_both_its_axes() -> None:
+    """The kernel the lift cuts the rows into reads the keys of the row its step takes, whatever row a thread
+    stores. Under a work split over both axes of the state that operand is shared along one of them, and a TMA box
+    over the split's rows deposited the keys of later rows: every step was wrong. The stage is no longer offered
+    there, and the split is right with the stage the pick takes instead."""
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=16, chunk=8))
+    rng = np.random.default_rng(0)
+    arrays = {
+        tensor.name: (rng.standard_normal(tuple(dim.as_static() for dim in tensor.shape)) * 0.3).astype(np.float32)
+        for tensor in map(graph.buffer, graph.inputs)
+    }
+    with pinned_knobs({"FAST_MATH": False, "WORK": "t16x8", "TILE@map.1/inner": "f1"}):
+        compiled = Pipeline.build(CUDA_PASSES).run(graph)
+        result, _ = run_program(compiled, arrays)
+
+    (rows,) = (node.op for node in compiled.nodes.values() if len(node.outputs) == 2 and "state0" in node.outputs[1].name)
+    assert rows.knobs["WORK"] == "t16x8" and "tma" not in rows.knobs["STAGE@map.1/inner"]
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
+    for got, want in zip(result.outputs.values(), reference, strict=True):
+        np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
+
+
 def test_steps_that_are_not_one_body_at_a_stride_do_not_roll() -> None:
     """The second chunk decays by a different tensor, so its step is not the first step read one
     stride later. Rolling it would fold ``h`` where the program said ``g``."""
