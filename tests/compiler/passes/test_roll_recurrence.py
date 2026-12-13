@@ -389,6 +389,39 @@ def test_a_kernel_reads_the_state_of_a_recurrence_it_does_not_run_step_by_step()
     np.testing.assert_allclose(got["kept"], np.einsum("sik,skj->sij", q, states), rtol=1e-5)
 
 
+def test_the_steps_of_a_storing_kernel_run_outermost_through_what_stands_between_its_loops() -> None:
+    """A nest whose stores do not put the step first arrives with the step loop inside the others, and placement
+    holds a value of an outer loop and a reduction between them. The steps still run outermost: each of those stays
+    ahead of the loop it stood ahead of, with the step's loop around it."""
+    from emmy.compiler.ir.loop.assembly import _steps_first  # noqa: PLC0415
+
+    (nest,) = parse_body(
+        """
+        for a0 in 0..4:
+            x = load X[a0]
+            for a1 in 0..4:
+                for r in 0..4:
+                    y = load Y[a1, r]
+                    acc <- add(acc, y)
+                for t in 0..3:
+                    old = load s[t - 1, a0, a1]
+                    moved = add(old, x)
+                    v = add(moved, acc)
+                    s[t, a0, a1] = v
+                    kept[a1, a0, t] = v
+        """
+    )
+    steps = _steps_first(nest, {"s"})
+    assert steps.axis.name == "t" and [type(stmt) for stmt in steps.body] == [Loop]
+    (cells,) = steps.body
+    assert cells.axis.name == "a0" and [stmt.name for stmt in cells.body if not isinstance(stmt, Loop)] == ["x"]
+    (inner,) = (stmt for stmt in cells.body if isinstance(stmt, Loop))
+    reduction, *rest = inner.body
+    assert inner.axis.name == "a1" and reduction.is_reduce and [write.output for write in inner.body.writes] == ["s", "kept"]
+    assert not any(isinstance(stmt, Loop) for stmt in rest), "the step's statements stand where its loop stood"
+    assert _steps_first(steps, {"s"}) is steps, "a nest whose steps run outermost is left as it is"
+
+
 def test_a_recurrence_whose_states_only_the_next_step_reads_is_read_at_its_last_step_alone() -> None:
     """Nothing reads a row substitution's state but the next row's, so the kernel reads the recurrence at its last
     step alone, and its seed is the value its producer computes: the producer, the rows and the reader are one

@@ -305,30 +305,44 @@ def in_step(target: Subroutine, args: tuple) -> tuple | None:
 
 def _steps_first(stmt: Statement, states: Collection[str]) -> Statement:
     """``stmt``, where it is a nest of loops one in another around the store of a state, with the loop over the
-    steps the outermost: the steps run in order over every cell, each step after the one it reads."""
+    steps the outermost: the steps run in order over every cell, each step after the one it reads. A value placement
+    holds between two loops of the nest stays ahead of the loop it stood ahead of. It reads the loops around it
+    alone, and they are still around it, the step's among them."""
     chain: list[Loop] = []
+    held: list[tuple[Statement, ...]] = []  # per loop of the chain but the last, what stands ahead of the next one
     inner = stmt
     while isinstance(inner, Loop):
         chain.append(inner)
-        if len(inner.body) != 1 or not isinstance(inner.body[0], Loop):
+        *before, last = inner.body or (None,)
+        # What placement holds ahead of the next loop is values alone, a reduction among them: no loop of the nest
+        # and no store.
+        values = all(not (isinstance(each, Loop) and not each.is_reduce) and not Body((each,)).writes for each in before)
+        if not isinstance(last, Loop) or last.is_reduce or not values:
             break
-        inner = inner.body[0]
+        held.append(tuple(before))
+        inner = last
     if len(chain) < 2:
         return stmt
-    names = [loop.axis.name for loop in chain]
     steps = {
         found.index[0].name
         for found in chain[-1].body.iter()
         if isinstance(found, Write) and found.output in states and isinstance(found.index[0], Var)
     }
-    first = [loop for loop in chain if loop.axis.name in steps]
-    if len(first) != 1 or names[0] in steps:
+    first = [at for at, loop in enumerate(chain) if loop.axis.name in steps]
+    if len(first) != 1 or first[0] == 0:
         return stmt
-    order = [*first, *(loop for loop in chain if loop is not first[0])]
-    nest: Statement | Body = chain[-1].body
-    for loop in reversed(order):
-        nest = loop.replace(body=Body.coerce(nest) if not isinstance(nest, Loop) else Body((nest,)))
-    return nest
+    (at,) = first
+    # ``held[i]`` stood in loop ``i`` ahead of loop ``i + 1``. With the step loop taken out of the chain, what stood
+    # ahead of it and what stood in it ahead of the next loop stand together, in the loop that was around it.
+    loops = [*chain[:at], *chain[at + 1 :]]
+    gaps = [*held[: at - 1], (*held[at - 1], *(held[at] if at < len(held) else ())), *held[at + 1 :]]
+    inner = tuple(chain[-1].body)
+    if at == len(chain) - 1:  # the step loop was the innermost: its body is the nest's
+        inner, gaps = (*gaps[-1], *inner), gaps[:-1]
+    nest = loops[-1].replace(body=Body(inner))
+    for loop, ahead in zip(reversed(loops[:-1]), reversed(gaps), strict=True):
+        nest = loop.replace(body=Body((*ahead, nest)))
+    return chain[at].replace(body=Body((nest,)))
 
 
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
