@@ -431,6 +431,35 @@ def test_the_kernel_set_does_not_depend_on_the_order_the_producers_are_visited_i
     assert kernels(renamed) == kernels(graph)
 
 
+@pytest.mark.parametrize("code", [_SIDE_BY_SIDE, _WRITTEN_IN_PLACE_SIDE_BY_SIDE, _BESIDE_A_RUNNING_SUM, _BESIDE_A_RECURRENCE])
+def test_every_region_is_joined_once_from_the_loops_the_lowering_wrote(code: str, monkeypatch) -> None:
+    """Fusion decides a whole region before it joins any, the loops that only sit side by side with the ones an
+    edge joins, so the kernel of every join is a kernel of the fused graph: none is a member of a later join. A
+    region joined in two stages can take another form than the same region joined at once."""
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.pipeline.passes.loop.fusion import _region
+
+    def loops(graph: Graph) -> set[str]:
+        return {nid for nid, node in graph.nodes.items() if isinstance(node.op, LoopOp)}
+
+    joins: list[set[str]] = []
+    join = _region.build_merged_region
+
+    def kept(graph: Graph, region: set[str], *rest, **how) -> LoopOp | None:
+        joins.append(set(region))
+        return join(graph, region, *rest, **how)
+
+    # The pass loads its rule module afresh, so the rule imports the join that keeps its members.
+    monkeypatch.setattr(_region, "build_merged_region", kept)
+    graph, _, _ = graph_from_code(code)
+    lowered = Pipeline.build(LOOP_PASSES[:-1]).run(graph)
+    written = loops(lowered)
+    fused = Pipeline.build(LOOP_PASSES[-1:]).run(lowered)
+    joined = set().union(*joins)
+    assert len(joins) > 0 and joined <= written and sum(map(len, joins)) == len(joined), "a join took a kernel a join made"
+    assert len(loops(fused)) == len(joins) + len(written - joined)
+
+
 def _unexplained_boundaries(graph: Graph) -> list[tuple[str, str]]:
     """Every edge between two kernels of a fused graph that no correctness boundary explains — a
     fusion gate. Derived from the op kinds alone, not from ``regions()``: the edge ``u -> v`` could
