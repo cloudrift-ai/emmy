@@ -13,7 +13,7 @@ order protects a measured row, and the last PR records every hardware golden aga
 | 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | #1554, merged |
 | 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | merged (#1555) |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | merged (#1557) |
-| 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, a draft. The form gates pass at its head. Open: the restamp, the timings, the full suite and the other cards' lane, which wait for the CPU host |
+| 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, not merged. Every gate passes at its head and every stored file is restamped from main's |
 | 6 | Scheduling and realization on the GPU | not started |
 | 6b | Optimization and cleanup, ahead of the tune: the compile time and memory the stack added come down, and what the PRs left in the wrong place is moved or removed | not started |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
@@ -838,9 +838,10 @@ declined.
 
 **What it does not cover.** The cut joins pieces again: where several chosen seams' pieces read the same
 workspaces, and where a decision pairs a subroutine with an output region, `_splice_pieces`
-(`tile/_subroutine.py`) joins kernels the cut formed from a joined kernel's body. It is not counted whole: the
-count rides on the restamp, where every stored decision is taken again, and the host went away during it. With 29
-of the 35 golden files restamped, the cut had joined pieces again 102 times, in 8 files. Nothing is built for it.
+(`tile/_subroutine.py`) joins kernels the cut formed from a joined kernel's body. The count rides on the
+restamp, where every stored decision is taken again: over the 37 golden files the cut joined pieces again 412 times,
+in 14 files. That is 292 joins when one that repeats inside a file is counted once; 279 of them join two pieces, and
+the largest joins six. Nothing is built for it.
 
 **A recurrence's cells in the order of their content: built, and moved.** The crate's cell step takes an order as
 well as a drop, read off each recurrence's step written out, and one recurrence written with its cells in two
@@ -857,11 +858,15 @@ the seams and the Tile kernels against PR 5's head; the time of the Loop passes.
 
 Done when: the gates pass, every stored file is restamped from main's, and CI is green.
 
-**Where it stands.** The gates of the form pass at the head. The restamp ran through every golden and was lost
-with the CPU host before the candidate files were built: hardware goldens 8,340 kernels, 2,673 decisions and 2,807
-measured rows against PR 5's 8,349, 2,673 and 2,814, every lost row on the paged program whose two unions exclude
-each other. Until it is run again, five nodes of the RTX 5090 golden are stale and CI is red on them. Not run: the
-time of the Loop passes, the lift and a golden's import, the full suite, the other cards' lane.
+**Where it stands.** Every gate passes at the head, on main at `3357e8bbd`. Every stored file is restamped from
+main's: six hardware goldens and their six candidate files change, and the recipe goldens and the corpus do not. The
+hardware goldens go from 8,349 kernels, 2,673 decisions and 2,814 measured rows to 8,340, 2,673 and 2,807. Every
+lost row is on the paged program whose two unions exclude each other, in four goldens: eight rows are dropped with
+their kernels, and five are proposals until a record run measures them again. The candidate files keep their 11,991
+rows. The full suite passes on the restamped files (7,545 passed), and the other cards' lane has 3,449 passed and the
+one failure main has. The time did not move: on one host the RTX 5090 golden's 439 programs take 547 s in the Loop
+passes against main's 549 and 656 s in the lift against 653, and a card's goldens import into a fresh tune DB in
+138 s on both.
 
 ## PR 6: scheduling and realization on the GPU
 
