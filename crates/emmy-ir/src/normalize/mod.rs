@@ -279,7 +279,8 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         } else {
             stmts.clone()
         };
-        let simplified = fold_neutral_reductions(&simplify_body(&inline_literals(&merged))?);
+        let read = fold_literal_wheres(&inline_literals(&merged));
+        let simplified = fold_neutral_reductions(&simplify_body(&read)?);
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
         if settled.as_ref() == Some(&simplified) {
