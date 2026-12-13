@@ -608,13 +608,13 @@ fn rolled_once(body: &Body, why: &mut Vec<String>) -> Result<Option<Body>> {
     // The reading that takes the most of the body, and of two that take as much the one of more steps: a chain read
     // every second state takes what its states one after another take, in steps twice as long.
     let mut best: Option<((usize, usize), usize)> = None;
-    for at in 0..found.len() {
+    for (at, chain) in found.iter().enumerate() {
         // No reading takes more than the most its chain can.
-        if best.is_some_and(|((taken, _), _)| taken > found[at].most()) {
+        if best.is_some_and(|((taken, _), _)| taken > chain.most()) {
             break;
         }
         if let Some(read) = readings.of(at)? {
-            let size = (read.states.len() * found[at].step, read.states.len());
+            let size = (read.states.len() * chain.step, read.states.len());
             if best.is_none_or(|(taken, _)| taken < size) {
                 best = Some((size, at));
             }

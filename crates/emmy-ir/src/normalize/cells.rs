@@ -101,9 +101,12 @@ fn subroutine(
         .body
         .map_each(&mut |stmt| Statement::substitute(stmt, &zero));
     let body = over(&body, read, done)?;
-    let cells: Vec<usize> = own.iter().map(|position| position - 1).collect();
+    // A recurrence's cells stand after its step, and its seed is over the cells alone.
     let seed = (sub.seed.as_ref())
-        .map(|seed| subroutine(seed, &cells, &[], done))
+        .map(|seed| {
+            let cells: Vec<usize> = own.iter().map(|position| position - 1).collect();
+            subroutine(seed, &cells, &[], done)
+        })
         .transpose()?;
     let same = own.is_empty()
         && body.ptr_eq(&sub.body)
