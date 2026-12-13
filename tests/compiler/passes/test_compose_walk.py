@@ -202,7 +202,7 @@ def _traced(rows: int, batch: str = "3"):
 
 
 SCAN = "REDUCE@map.1/scan"  # the site of the state the traced row loop carries
-_TO_THE_CUT = {"select": ["cut_recurrences", "lift", "cut"]}
+_TO_THE_CUT = {"select": ["lift", "cut"]}
 
 
 def _coefficients_stored(graph) -> dict[str, str]:

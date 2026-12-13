@@ -101,13 +101,16 @@ first), and the store into the state a store of its value at this step. The step
 contraction over the previous state is a contraction whose B slab is that buffer. A term is one step under one outermost
 loop, and a fused Loop kernel may hold more than that: a recurrence inside the step of another, one a reader calls at a
 step of its choice, one that feeds another, a seed a producer computes. What the kernel does not run step by step is cut
-out ahead of the lift (`tile/lift/005_cut_recurrences`), as `030_cut` cuts any subroutine. A recurrence the kernel does
+out ahead of the lift, by the cut's own rewrite (`_subroutine.forced` finds it, the lift rule takes it): a seam with one
+arm, so no decision. It is forced because the lift cannot hold the kernel yet, and each such cut says what the lift
+lacks; as the lift learns to hold more, fewer are forced. A recurrence the kernel does
 not call at one step of its own (`in_steps`) becomes the kernel of its steps, which stores every step, or the last alone
 where nothing reads another; the rest reads the stored steps back, and the seed before the first. A seed that is neither
 a buffer nor a number is stored over its cells by a kernel ahead of the loop. A recurrence inside a step carries the
 outer step among its cells. A piece's step holds what it reads of the kernel's other values in place, as fusion wrote
 it, and `030_cut` offers each of them back. The cut is taken, not offered: a recurrence has no inline arm, and one
-launch that runs two loops over steps has no row yet. The rule runs once: a chain that starts from the state of
+launch that runs two loops over steps has no row yet. Each piece is a Loop kernel the lift rule takes like any other, so
+one that still holds what the lift cannot is cut again. A chain that starts from the state of
 another recurrence is a recurrence in the kernel that holds both, so a cut leaves no chain to roll. An inner recurrence
 that reads the outer state has no such cut, and the lift refuses it. A running sum is a recurrence over its own axis (`025_lower_scan`), so it fuses as any other;
 the lift reads one the kernel calls only at its own steps back as an ordered reduction (`running_sums`), the scan it has

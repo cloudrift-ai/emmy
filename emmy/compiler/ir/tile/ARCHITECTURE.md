@@ -135,7 +135,8 @@ The term holds no call. On that body the conversion is:
 5. the loop of a recurrence's step, in its storing kernel, is peeled with the parallel loops, as the kernel's serial
    axis: its body lifts as any step does, each store into the state a store the boundary extracts beside the writes,
    each load of the state a slab. A recurrence the kernel does not run step by step is cut out before the lift, into
-   the kernel of its own steps (`tile/lift/005_cut_recurrences`), so one loop carries a kernel's states.
+   the kernel of its own steps, so one loop carries a kernel's states. That cut is the placement cut's own rewrite
+   with one arm (`_subroutine.forced`), taken by the lift rule.
 
 There is no SDPA matching, byte-identity recognition gate, softmax pairing, fused view, or raw-loop fallback at this
 boundary. Unsupported non-canonical Loop IR fails loudly. Kernel placement is a later fork over this complete tree.
