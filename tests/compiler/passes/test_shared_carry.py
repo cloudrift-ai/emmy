@@ -31,13 +31,18 @@ _PINS = {"PLACE": "fuse", "WORK": "t512", "REDUCE": "coop-t/n8/v4", "FAST_MATH":
 _SCAN = "STAGE@map.1/scan"
 
 
-def _body(n=40, *, masked=True, extra_reader=False, last=False):
+def _body(n=40, *, masked=True, extra_reader=False, last=False, batch_inside=False):
+    """``batch_inside`` keeps the state with its batch between its row and its column: the same step, another store."""
     row = f"t + {n - 5}"
     predicate = f"r < {row} + 1 && {row} <= r && c < {row}"
     owner = f"{predicate} ? b : 0" if masked else "b"
     cell = "    " * 6
     value = f"next = select:\n{cell}    updated when {predicate}\n{cell}    old when true" if masked else "next = copy(updated)"
     extra = f"\n{cell}other[t, b, r, c] = sum" if extra_reader else ""
+
+    def at(batch, row_, column) -> str:
+        return f"{row_}, {batch}, {column}" if batch_inside else f"{batch}, {row_}, {column}"
+
     body = parse_body(
         f"""
         for t in 0..3:
@@ -45,26 +50,26 @@ def _body(n=40, *, masked=True, extra_reader=False, last=False):
                 for r in 0..{n}:
                     for c in 0..{n}:
                         for k in 0..{n}:
-                            left = load state[t - 1, {owner}, {row if masked else "r"}, k]
-                            right = load state[t - 1, {owner}, k, c]
+                            left = load state[t - 1, {at(owner, row if masked else "r", "k")}]
+                            right = load state[t - 1, {at(owner, "k", "c")}]
                             product = multiply(left, right)
                             sum <- add(sum, product)
-                        old = load state[t - 1, b, r, c]
+                        old = load state[t - 1, {at("b", "r", "c")}]
                         updated = add(old, sum)
                         {value}
-                        state[t, b, r, c] = next
+                        state[t, {at("b", "r", "c")}] = next
                         out[{"" if last else "t, "}b, r, c] = next{extra}
         """
     )
     return recurrent(body, {"state": "seed"})
 
 
-def _graph(dtype=F32, *, masked=True, n=40, last=False):
+def _graph(dtype=F32, *, masked=True, n=40, last=False, batch_inside=False):
     """The scan storing every step's state, or (``last``) the state it ends with alone."""
     graph = Graph()
-    graph.add_node(InputOp(), [], Tensor("seed", (2, n, n), dtype), node_id="seed")
+    graph.add_node(InputOp(), [], Tensor("seed", (n, 2, n) if batch_inside else (2, n, n), dtype), node_id="seed")
     out = Tensor("out", (2, n, n) if last else (3, 2, n, n), dtype)
-    graph.add_node(LoopOp(body=_body(n, masked=masked, last=last)), ["seed"], out, node_id="out")
+    graph.add_node(LoopOp(body=_body(n, masked=masked, last=last, batch_inside=batch_inside)), ["seed"], out, node_id="out")
     graph.inputs, graph.outputs = ["seed"], ["out"]
     return graph
 
@@ -113,14 +118,15 @@ def test_shared_storage_keeps_the_ordered_loop_inside_one_launch():
     assert len(compiled.nodes["out"].outputs) == 1
 
 
-def test_the_batch_stands_first_on_the_grid_beside_a_size_one_axis():
-    """A kernel whose step is a contraction with no row of its own gets a size-one row bound ahead of its grid.
-    It holds no cell, so the state's batch still stands first and shared storage still takes the kernel."""
+def test_a_launch_keeps_the_batch_wherever_it_stands_on_the_grid():
+    """A launch keeps the axes of the state's batch, and a block loops over the rest. A kernel whose step is a
+    contraction with no row of its own gets a size-one row bound ahead of its grid: it holds no cell, and stays
+    with the launch. The batch need not stand first."""
     row, batch, rows, columns = Axis("_row", 1), Axis("b", 2), Axis("r", 40), Axis("c", 40)
-    assert shared._lead((batch, rows, columns), 3, ("b",)) == 1
-    assert shared._lead((row, batch, rows, columns), 4, ("b",)) == 2
-    assert shared._lead((rows, batch, columns), 3, ("b",)) is None
-    assert shared._lead((rows, columns), 2, ()) == 0
+    assert shared._launched((batch, rows, columns), ("b",)) == ((batch,), (rows, columns))
+    assert shared._launched((row, batch, rows, columns), ("b",)) == ((row, batch), (rows, columns))
+    assert shared._launched((rows, batch, columns), ("b",)) == ((batch,), (rows, columns))
+    assert shared._launched((rows, columns), ()) == ((), (rows, columns))
 
 
 def test_shared_storage_requires_room_for_both_states_and_the_combine():
@@ -271,6 +277,33 @@ def test_shared_state_matches_the_global_state_on_the_same_inputs(dtype, masked)
         array = (np.random.default_rng(seed).standard_normal((2, 40, 40)) * 0.03).astype(dtype.np)
         outputs = [backend.run(program, input_data={"seed": array})[0].outputs["out"] for program in candidates]
         np.testing.assert_array_equal(*outputs)
+
+
+@pytest.mark.parametrize("masked", [True, False], ids=["selected", "full"])
+def test_a_state_stored_with_its_batch_inside_takes_shared_storage(masked):
+    """Where the batch stands in the state's store is a layout. The step is the same, so a block owns the same
+    batch and shared memory holds the same matrix: the kernel runs its steps inside one launch, as the scan with its
+    batch first does."""
+    with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
+        compiled = Pipeline.build(CUDA_PASSES).run(_graph(masked=masked, batch_inside=True), ctx=Context.from_target((7, 0)))
+    (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
+    assert not op.serial and op.knobs[_SCAN] == "d1/smem"
+
+
+@requires_cuda
+@pytest.mark.parametrize("masked", [True, False], ids=["selected", "full"])
+def test_a_state_stored_with_its_batch_inside_matches_the_one_stored_batch_first(masked):
+    backend = CudaBackend()
+    programs = []
+    for inside, storage in ((True, "d1/smem"), (False, "")):
+        # A row every card offers: the shared one must be realized, or the two programs are one kernel twice.
+        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "coop-t/v2", _SCAN: storage}):
+            programs.append(Pipeline.build(CUDA_PASSES).run(_graph(masked=masked, batch_inside=inside), ctx=Context.probe()))
+    (shared_op,) = (node.op for node in programs[0].nodes.values() if isinstance(node.op, CudaOp))
+    assert not shared_op.serial and shared_op.knobs[_SCAN] == "d1/smem"
+    array = (np.random.default_rng(0).standard_normal((2, 40, 40)) * 0.03).astype(np.float32)
+    turned = backend.run(programs[0], input_data={"seed": np.ascontiguousarray(array.transpose(1, 0, 2))})[0].outputs["out"]
+    np.testing.assert_array_equal(turned, backend.run(programs[1], input_data={"seed": array})[0].outputs["out"])
 
 
 def test_ordered_launches_store_a_scan_s_last_state_at_the_last_launch_alone():

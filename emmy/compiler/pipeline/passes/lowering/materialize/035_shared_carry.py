@@ -38,18 +38,20 @@ from emmy.compiler.ir.stmt import (
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.types import value_dtypes
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, seed_index, seed_read, shared_state
+from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, seed_read, shared_state
 
 PATTERN = [Pattern("root", KernelOp)]
 _resolve = import_module("emmy.compiler.pipeline.passes.lowering.kernel.045_merge_select_loads")._resolve
 _materialize = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")
 
 
-def _lead(axes: tuple, split: int, batch: tuple[str, ...]) -> int | None:
-    """How many leading grid axes hold the state's ``batch``: the batch itself, beside a size-one axis that holds no
-    cell (the row the lift binds). ``None`` where the batch does not stand first."""
-    counts = (n for n in range(split + 1) if tuple(a.name for a in axes[:n] if a.extent != 1 or a.name in batch) == batch)
-    return next(counts, None)
+def _launched(axes: tuple, batch: tuple[str, ...]) -> tuple[tuple, tuple]:
+    """The kernel's block axes ``axes`` as the ones a launch keeps and the ones the step loops over inside a block:
+    the state's ``batch``, wherever its axes stand, and every other axis. A size-one axis that holds no cell (the
+    row the lift binds) stays with the launch where it stands ahead of the batch's last axis."""
+    last = max((at for at, axis in enumerate(axes) if axis.name in batch), default=-1)
+    kept = tuple(axis for at, axis in enumerate(axes) if axis.name in batch or (at < last and axis.extent == 1))
+    return kept, tuple(axis for axis in axes if not any(axis is held for held in kept))
 
 
 def _resident(op, program, retained=frozenset()):
@@ -64,19 +66,15 @@ def _resident(op, program, retained=frozenset()):
     while threads < tile.block_threads and split:
         split -= 1
         threads *= tile.axes[split].extent.as_static()
-    lead = _lead(tile.axes, split, batch)
-    if threads != tile.block_threads or lead is None:
-        return None
-    grid = tile.axes[lead:split]
-    if not grid:
+    launched, grid = _launched(tile.axes[:split], batch)
+    if threads != tile.block_threads or not grid or {axis.name for axis in launched} < set(batch):
         return None
     state = shared_state(op, program)
     if state is None:
         return None
-    port, shape = state
+    port, shape, places = state
     written = {s.output for s in loop.body.iter() if isinstance(s, Write) and s.output != carry.name}
     tensor = op.outputs[port]
-    kept = tuple(dim for dim, n in enumerate(tensor.shape) if n != 1)  # the dims a size-one coordinate pins to 0 hold no cell
     shared = "_carry"
     parity = Var(loop.axis.name) % Literal(2, "int")
     before = BinaryExpression("<", Literal(0, "int"), Var(loop.axis.name))  # the first-step predicate, in normal form
@@ -90,14 +88,22 @@ def _resident(op, program, retained=frozenset()):
     if any(not _stores_state(op, loop, carry, s, tensor.dtype) for s in final):
         return None
 
-    def cells_of(index):
-        return tuple(index[dim] for dim in kept[1 + len(batch) :])
+    named = [cell.name for cell in carry.cell if isinstance(cell, Var)]
+    held = [at for at, name in enumerate(named) if name not in batch]  # the cells shared memory holds, by their place
 
-    start = seed_read(carry, carry.cell, "_carry_seed")
-    started = start.input if isinstance(start, Load) else None
+    def cells_of(index):
+        """The held cells an index of the state's buffer stands at, in the order shared memory keeps them."""
+        return tuple(index[dim] for dim in places)
+
+    def at_cells(index, cells):
+        """``index``, a store or a read at the state's cells, at the block's batch and the held ``cells``."""
+        given = dict(zip((named[at] for at in held), cells, strict=True))
+        return tuple(entry.substitute(given) for entry in index)
+
+    first = seed_read(carry, carry.cell, "_carry_seed")
+    started = first.input if isinstance(first, Load) else None
     untouched = _untouched(loop, carry, batch) if started is not None else None
     seed_dims = tuple(dim for dim, n in enumerate(op.inputs[started].shape) if n != 1) if untouched is not None else ()
-    named = [cell.name for cell in carry.cell if isinstance(cell, Var)]
 
     def seeded_cells(load):
         """The cells of the block's own state that hold what ``load`` reads of the seed, or ``None``: the read is
@@ -107,11 +113,11 @@ def _resident(op, program, retained=frozenset()):
         dim, low = untouched
         row = load.index[seed_dims[named.index(carry.cell[dim].name)]]
         past = _constant(row - low)
-        own = tuple(load.index[at] for at in seed_dims[: len(batch)]) == tuple(Var(name) for name in batch)
+        own = all(load.index[seed_dims[at]] == Var(name) for at, name in enumerate(named) if name in batch)
         kept_whole = dtype_get(dtype_promote("add", [load.dtype.name, tensor.dtype.name])) == tensor.dtype
         if not own or not kept_whole or past is None or past < 0:
             return None
-        return tuple(load.index[at] for at in seed_dims[len(batch) :])
+        return tuple(load.index[seed_dims[at]] for at in held)
 
     def rewrite(body):
         defs = {s.name: s for s in body if isinstance(s, Load)}
@@ -149,7 +155,7 @@ def _resident(op, program, retained=frozenset()):
     snapshots = tuple(s for s in snapshots if s not in final)
     if port in retained and port not in written:
         snapshots += (Write(port, (Var(loop.axis.name), *carry.cell), (carry.value,)),)
-    snapshot = _parallel_copy(op, program, step, shared, parity, shape, batch, tile.block_threads, tensor.dtype, snapshots)
+    snapshot = _parallel_copy(op, program, step, shared, parity, shape, tile.block_threads, tensor.dtype, snapshots, at_cells)
     if snapshot is not None:
         copying, step, predicate, lagging = snapshot
     else:
@@ -166,11 +172,8 @@ def _resident(op, program, retained=frozenset()):
         step = Body((Loop.strided(axis, start, Literal(1, "int"), step, end=end),))
     step = Body((Loop(loop.axis, (*copying, *step, Sync())),))
     suffix = _cells(Var("_carry_cell"), shape)
-    initial = (*(Var(name) for name in batch), *suffix)
-    if started is not None:
-        seed = Load(("_carry_seed",), started, seed_index(initial, op.inputs[started].shape), dtype=op.inputs[started].dtype)
-    else:
-        seed = start
+    # The state starts from its seed: a buffer read at the block's batch and each held cell, or a number.
+    seed = first.replace(index=at_cells(first.index, suffix), dtype=op.inputs[started].dtype) if started is not None else first
     # A copy that follows the changed cells finds the unchanged ones in both buffers.
     seeded = tuple(Write(shared, (Literal(slot, "int"), *suffix), ("_carry_seed",), value_dtype=seed.dtype) for slot in range(1 + lagging))
     threads = Literal(tile.block_threads, "int")
@@ -179,14 +182,11 @@ def _resident(op, program, retained=frozenset()):
     if final:
         cells = _cells(Var("_carry_last"), shape)
         ended = Load(("_carry_end",), shared, (Literal(loop.axis.extent.as_static() % 2, "int"), *cells), dtype=tensor.dtype)
-        coordinates = (*(Var(name) for name in batch), *cells)
-        stores = tuple(
-            Write(s.output, seed_index(coordinates, op.outputs[s.output].shape), ("_carry_end",), value_dtype=tensor.dtype) for s in final
-        )
+        stores = tuple(Write(s.output, at_cells(s.index, cells), ("_carry_end",), value_dtype=tensor.dtype) for s in final)
         closing = (Loop.strided(Axis("_carry_last", prod(shape)), Builtin("thread_idx.x"), threads, (ended, *stores)),)
     # One padding column per row keeps column-strided reads of the state off one bank.
     body = (Smem(shared, (2, *shape[:-1], shape[-1] + 1), tensor.dtype), initialize, Sync(), *step, *closing)
-    return replace(op, serial=(), body=Body((tile.replace(axes=(*tile.axes[:lead], *tile.axes[split:]), body=Body(body)),)))
+    return replace(op, serial=(), body=Body((tile.replace(axes=(*launched, *tile.axes[split:]), body=Body(body)),)))
 
 
 def _cells(cell, shape):
@@ -294,9 +294,9 @@ def _guard_stores(body: Body, types=None) -> Body:
     return Body(stmts)
 
 
-def _parallel_copy(op, program, step, shared, parity, shape, batch, threads, dtype, outputs):
+def _parallel_copy(op, program, step, shared, parity, shape, threads, dtype, outputs, at_cells):
     """Copy unchanged cells with the whole CTA, then overwrite only the selected updates."""
-    loop, carry, _ = program
+    loop, carry, batch = program
     defs = {s.name: s for s in loop.body.iter() for _ in s.defines() if hasattr(s, "name")}
     selected = defs.get(carry.value)
     if not isinstance(selected, Select) or len(selected.branches) != 2:
@@ -356,10 +356,7 @@ def _parallel_copy(op, program, step, shared, parity, shape, batch, threads, dty
     indices = _cells(Var("_carry_copy"), shape)
     load = Load(("_carry_old",), shared, (parity, *indices), dtype=dtype)
     stores = [Write(shared, (Literal(1, "int") - parity, *indices), ("_carry_old",), value_dtype=dtype)]
-    coordinates = (*(Var(name) for name in batch), *indices)
-    for store in outputs:
-        index = (Var(loop.axis.name), *seed_index(coordinates, op.outputs[store.output].shape[1:]))
-        stores.append(Write(store.output, index, ("_carry_old",), value_dtype=dtype))
+    stores += [Write(store.output, at_cells(store.index, indices), ("_carry_old",), value_dtype=dtype) for store in outputs]
     predicate = selected.branches[0].select
     start, end = Builtin("thread_idx.x"), None
     # With no snapshot to store, the buffer a step writes differs from the state it reads only in the cells the

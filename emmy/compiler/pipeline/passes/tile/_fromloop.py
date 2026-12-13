@@ -1032,19 +1032,6 @@ def _lift_loop_op(op: LoopOp, body) -> TileOp:
     )
 
 
-def seed_index(cell: tuple[Expression, ...], shape: tuple) -> tuple[Expression, ...]:
-    """A seed read at ``cell``, one coordinate per dim of the seed tensor (``shape``). The state's cells
-    are its axes alone: a size-one dim, which normalization pins to ``0`` in every index over the state,
-    holds no cell (:func:`_axes_alone`). The seed keeps that dim, so it reads ``0`` there."""
-    if len(shape) == len(cell):
-        return cell
-    units = [dim for dim, extent in enumerate(shape) if extent == 1]
-    if len(shape) - len(cell) != len(units):
-        raise ValueError(f"a seed of shape {shape} is not its state's cells {len(cell)} with size-one dims beside them")
-    rest = iter(cell)
-    return tuple(Literal(0, "int") if dim in units else next(rest) for dim in range(len(shape)))
-
-
 def carried_program(op):
     """The one loop ``op`` runs a recurrence's steps in, as ``(loop, state, owned cells)``, read off the storing
     kernel (``stored_in_place``) of the Loop IR of the first op of its rewrite chain that holds one — or ``None``
@@ -1065,39 +1052,42 @@ def carried_program(op):
         (state,) = states.values()
         if any(s.atomic for s in loop.body.iter() if isinstance(s, Write)):
             return None
-        # A store keeps every step, at the step and the cell, or the cell alone: the state the loop ends with.
-        cells = tuple(state.cell)
+        # A store keeps every step, at the step and the cells, or the cells alone: the state the loop ends with.
+        # The cells may stand in any order in it: a store is at its own index.
+        cells, step = sorted(state.cells), loop.axis.name
         if any(
-            tuple(e for e, n in zip(s.index, source.outputs[s.output].shape, strict=True) if n != 1)
-            not in ((Var(loop.axis.name), *cells), cells)
+            sorted(e.name for e, n in zip(s.index, source.outputs[s.output].shape, strict=True) if n != 1 and isinstance(e, Var))
+            not in (sorted((step, *cells)), cells)
+            or any(not isinstance(e, Var) for e, n in zip(s.index, source.outputs[s.output].shape, strict=True) if n != 1)
             for s in loop.body.iter()
             if isinstance(s, Write) and s.output not in states
         ):
             return None
-        # The batch is what the step repeats over (``state_cells``). Shared storage holds the rest of the state in
-        # the order of its store, behind the batch.
-        batch = state_cells(source.op, loop.body, state.store, states).batch
-        return (loop, state, batch) if batch == state.cells[: len(batch)] else None
+        # The batch is what the step repeats over (``state_cells``), wherever it stands in the state's store.
+        return loop, state, state_cells(source.op, loop.body, state.store, states).batch
     return None
 
 
-def shared_state(op, program) -> tuple[str, tuple[int, ...]] | None:
-    """The buffer the serial kernel ``op`` keeps its carried state in and the state's static shape below the
-    step and the owned batch cells, or ``None``: the port the lift added, or the output the term stores the
-    state into itself. Its two padded copies are what shared storage holds (:func:`shared_state_bytes`)."""
+def shared_state(op, program) -> tuple[str, tuple[int, ...], tuple[int, ...]] | None:
+    """The buffer the serial kernel ``op`` keeps its carried state in, the static shape of the state's cells that are
+    no batch, in the order of the state's store, and the dimension of the buffer each of them stands at; or ``None``.
+    The buffer is the port the lift added, laid out as the state's store, or the output the term stores the state
+    into itself, laid out as that store's own index. Its two padded copies are what shared storage holds
+    (:func:`shared_state_bytes`)."""
     loop, carry, batch = program
     written = {s.output for s in loop.body.iter() if isinstance(s, Write) and s.output != carry.name}
-    ports = [name for name in op.outputs if name not in written]
+    ports, index = [name for name in op.outputs if name not in written], tuple(e for e in carry.store.index if isinstance(e, Var))
     if not ports and carry.name in (stored := stored_states(loop, (), {carry.name: carry})):
-        ports = [stored[carry.name][1].output]
-    if len(ports) != 1:
+        ports, index = [stored[carry.name][1].output], stored[carry.name][1].index
+    if len(ports) != 1 or len(index) != len(op.outputs[ports[0]].shape):
         return None
     tensor = op.outputs[ports[0]]
-    kept = tuple(dim for dim, n in enumerate(tensor.shape) if n != 1)  # the dims a size-one coordinate pins to 0 hold no cell
-    dimensions = tuple(tensor.shape[dim] for dim in kept[1 + len(batch) :])
+    stands = {entry.name: dim for dim, entry in enumerate(index) if isinstance(entry, Var)}
+    places = tuple(stands[name] for name in carry.cells if name not in batch)
+    dimensions = tuple(tensor.shape[dim] for dim in places)
     if not dimensions or any(not n.is_static for n in dimensions):
         return None
-    return ports[0], tuple(n.as_static() for n in dimensions)
+    return ports[0], tuple(n.as_static() for n in dimensions), places
 
 
 def shared_state_bytes(shape: tuple[int, ...], dtype) -> int:
@@ -1203,7 +1193,6 @@ __all__ = [
     "lift_body",
     "lift_loop_op",
     "scheduled_form",
-    "seed_index",
     "seed_read",
     "state_port",
     "serial_form",

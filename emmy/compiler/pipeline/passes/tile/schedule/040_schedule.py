@@ -101,7 +101,7 @@ def _shared_state_fits(tile: TileOp, ctx) -> bool:
     state = shared_state(tile, program) if program is not None else None
     if state is None:
         return False
-    port, shape = state
+    port, shape, _ = state
     return shared_state_bytes(shape, tile.outputs[port].dtype) <= ctx.max_dynamic_smem
 
 
