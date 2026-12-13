@@ -266,3 +266,23 @@ def test_a_workspace_is_laid_out_by_how_slowly_each_argument_moves_along_its_rea
     body = parse_body(_DIGITS)
     (target,) = definitions(body)
     assert workspace_orders(body, (target,))[target] == (0, 3, 1, 2, 4)
+
+
+# One argument under a mask: its test reads the inner loop, the value it selects the outer one.
+_MASKED = """\
+sub masked(p0 in 0..4, p1 in 0..8, p2 in 0..8) -> v0:
+  v0 = load x[p0, p1, p2]
+for i in 0..8:
+  for j in 0..4:
+    v1 = call masked[x](j, j < 2 ? i : 0, (j < 2 ? i / 4 : 0) + 1)
+    out[i, j] = v1
+"""
+
+
+def test_an_argument_under_a_mask_stands_where_the_values_it_selects_stand() -> None:
+    """A select's test says which of its values stands, not where. So an argument ``j < 2 ? i : 0`` moves as ``i``
+    moves, though its test reads the inner loop, and it stands ahead of the argument that addresses with ``j``. A
+    mask inside a sum is read the same way: ``(j < 2 ? i / 4 : 0) + 1`` is constant on four positions of ``i``."""
+    body = parse_body(_MASKED)
+    (target,) = definitions(body)
+    assert workspace_orders(body, (target,))[target] == (2, 1, 0)

@@ -24,7 +24,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.graph import Graph, Node
-from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
+from emmy.compiler.ir.expression import BinaryExpression, Literal, TernaryExpression, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
 from emmy.compiler.ir.loop.assembly import cut_subroutines, definitions, fed, in_steps, recurrences, storing
@@ -90,8 +90,9 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
     around its first call bind the coordinates its arguments read, each argument by the innermost one it reads, so a
     workspace is laid out as the kernel that reads it walks it. Inside one loop the order is the same thing: the
     argument that moves slower along the loop stands ahead (:func:`_walked`), a row's quotient ahead of its
-    remainder, so the reader's walk of the row is contiguous. Arguments that move alike keep the order of their
-    parameters, and one that reads no loop comes last. A call may
+    remainder, so the reader's walk of the row is contiguous. An argument under a mask stands where the values it
+    selects stand: the mask's test addresses nothing. Arguments that move alike keep the order of their parameters,
+    and one that reads no loop comes last. A call may
     stand in ``body``, in a subroutine it reaches or in a recurrence's seed. A seed is not called: the kernel of its
     recurrence's steps reads it at the recurrence's cells, so it is laid out as they are.
 
@@ -136,25 +137,40 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
 def _walked(arg, depth: dict[str, int]) -> tuple[int, int]:
     """How slowly the argument ``arg`` of a call moves along its reader's walk, as a key that sorts the slower ahead.
     ``depth`` numbers the loops around the call, outermost first. Between loops the key is the innermost loop the
-    argument reads. Within one loop it is the block of consecutive positions the argument is constant on, the larger
-    block ahead: ``i / 64`` moves once in 64 steps of ``i``, ``i % 64`` at every one. An argument that reads no loop
-    sorts last."""
-    reached = max((depth[name] for name in arg.free_vars() if name in depth), default=len(depth))
+    argument addresses with (:func:`_addressed`). Within one loop it is the block of consecutive positions the
+    argument is constant on, the larger block ahead: ``i / 64`` moves once in 64 steps of ``i``, ``i % 64`` at every
+    one. An argument that addresses with no loop sorts last."""
+    reached = max((depth[name] for name in _addressed(arg) if name in depth), default=len(depth))
     loop = next((name for name, at in depth.items() if at == reached), None)
     return reached, -(_block(arg, loop) or 1) if loop is not None else 0
 
 
+def _values(expression) -> tuple:
+    """The parts of ``expression`` that address: all of them, but for a select its values alone. A select's test
+    says which of its values stands, not where, so an argument under a mask stands where what it selects stands."""
+    if isinstance(expression, TernaryExpression):
+        return (expression.if_true, expression.if_false)
+    return tuple(expression.children())
+
+
+def _addressed(expression) -> set[str]:
+    """The coordinates ``expression`` addresses with: every name it reads, a select's test left out."""
+    if isinstance(expression, Var):
+        return {expression.name}
+    return {name for part in _values(expression) for name in _addressed(part)}
+
+
 def _block(expression, loop: str) -> int | None:
     """The number of consecutive positions of ``loop`` over which ``expression`` is constant, read off its integer
-    divisions: 1 where it reads the loop bare or under a remainder, the divisor where it reads the loop only through
-    a quotient, and the least of its parts'. ``None`` where it does not read the loop."""
+    divisions: 1 where it addresses with the loop bare or under a remainder, the divisor where it reads the loop only
+    through a quotient, and the least of its parts'. ``None`` where it does not address with the loop."""
     if isinstance(expression, Var):
         return 1 if expression.name == loop else None
     if isinstance(expression, BinaryExpression) and expression.op == "/" and isinstance(expression.right, Literal):
         inner = _block(expression.left, loop)
         divisor = expression.right.value
         return inner * divisor if inner is not None and isinstance(divisor, int) and divisor > 0 else inner
-    blocks = [found for child in expression.children() if (found := _block(child, loop)) is not None]
+    blocks = [found for part in _values(expression) if (found := _block(part, loop)) is not None]
     return min(blocks) if blocks else None
 
 
