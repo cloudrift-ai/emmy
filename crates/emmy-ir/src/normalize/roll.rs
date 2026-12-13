@@ -346,7 +346,7 @@ impl Values {
 /// What a value is apart from its integers, the buffers it loads and the subroutines it calls, as one number: its
 /// cells, and the statements of its body by their type and what they apply. The states of one chain agree in it. A
 /// load and a call are one kind of read: the first step of a chain loads the buffer the next ones read by a call. A
-/// call of a recurrence is read by its cell, the step apart.
+/// call of a recurrence is read by its cell, the step apart, at the value's own cells.
 fn shape(sub: &Subroutine) -> u64 {
     let params: HashSet<Name> = sub.axes.iter().map(|axis| axis.name).collect();
     // Which coordinates of a read are the value's own cell: a row step and a column step differ in it.
@@ -366,9 +366,21 @@ fn shape(sub: &Subroutine) -> u64 {
         .iter()
         .map(|stmt| match &**stmt {
             Statement::Load(load) => read(&load.index),
-            // A read of a recurrence names the step ahead of the cell: the first step of a chain that starts from
-            // another walk's state reads that state where the next ones read a value.
-            Statement::Call(call) => read(&call.args[usize::from(call.target.is_recurrence())..]),
+            // A read of a recurrence names the step ahead of the cell, and names no cell of one value: the first
+            // step of a chain that starts from another walk's state reads that state where the next ones read a
+            // value over the cells of its buffer. It is read at the value's own cells, as a state's would be.
+            Statement::Call(call) if call.target.is_recurrence() => {
+                let cells = |axes: &[Arc<Axis>]| -> Vec<bool> {
+                    several(&axes.iter().map(|axis| &axis.extent).collect::<Vec<_>>())
+                };
+                let (theirs, ours) = (cells(&call.target.axes[1..]), cells(&sub.axes));
+                let told = |cells: &[bool]| cells.iter().filter(|kept| **kept).count();
+                match told(&theirs) == told(&ours) {
+                    true => read(&across(&call.args[1..], &theirs, &ours)),
+                    false => read(&call.args[1..]),
+                }
+            }
+            Statement::Call(call) => read(&call.args),
             Statement::Assign(assign) => match assign.value.operation() {
                 Some((op, _)) => format!("assign {op:?} {:?}", assign.dtype),
                 None => format!("assign {:?}", assign.dtype),
@@ -754,7 +766,13 @@ impl Steps<'_> {
         let mut reading = Reading {
             read: &read,
             state,
-            stepped: matches!(before, Start::State(..)),
+            stepped: match before {
+                Start::State(held, _) => Some((
+                    several(&all.values[held].cells()[1..]),
+                    several(&all.values[at].cells()),
+                )),
+                _ => None,
+            },
             buffer,
             done: HashMap::new(),
             seeds: Vec::new(),
@@ -841,8 +859,12 @@ impl Steps<'_> {
             .copied()
             .filter(|other| {
                 let value = &all.values[*other];
-                let cells = value.cells();
-                value.sub.is_recurrence() && value.called && cells[1..] == all.values[first].cells()
+                let (theirs, ours) = (value.cells(), all.values[first].cells());
+                let told = |cells: &[&Dim]| -> Vec<Dim> {
+                    let kept = cells.iter().zip(several(cells)).filter(|(_, kept)| *kept);
+                    kept.map(|(cell, _)| (*cell).clone()).collect()
+                };
+                value.sub.is_recurrence() && value.called && told(&theirs[1..]) == told(&ours)
             })
             .collect();
         held.sort_unstable();
@@ -1109,8 +1131,9 @@ struct Reading<'a> {
     read: &'a HashMap<usize, Name>,
     /// The state before, where it is a value, and the buffer the step starts from, where it is one.
     state: Option<usize>,
-    /// Whether the state before is a recurrence's at one step: a read of it names the step ahead of the cell.
-    stepped: bool,
+    /// Where the state before is a recurrence's at one step, which of its cells and of the state's own hold more
+    /// than one value: a read of it names the step ahead of the cell, and the step reads it at the state's cells.
+    stepped: Option<(Vec<bool>, Vec<bool>)>,
     buffer: Option<Name>,
     done: HashMap<usize, Arc<Subroutine>>,
     /// The seed of each recurrence the step holds, in the order the step meets them: the step stores it, and the
@@ -1135,11 +1158,16 @@ impl Reading<'_> {
             Statement::Call(call) => {
                 let target = object(&call.target.0);
                 if let Some(buffer) = self.read.get(&target) {
-                    let stepped = self.stepped && Some(target) == self.state;
+                    let index = match &self.stepped {
+                        Some((theirs, ours)) if Some(target) == self.state => {
+                            across(&call.args[1..], theirs, ours)
+                        }
+                        _ => call.args.to_vec(),
+                    };
                     return Ok(Some(Arc::new(Statement::Load(Load {
                         names: Arc::from([call.name]),
                         input: *buffer,
-                        index: call.args[usize::from(stepped)..].to_vec().into(),
+                        index: index.into(),
                         dtype: None,
                         carried: Name::from(""),
                     }))));
@@ -1409,12 +1437,13 @@ fn recurrence(
                 args: at,
                 recur: None,
             }))),
-            Start::State(value, step) => Some(state_read(
-                name,
-                &all.values[value].sub,
-                step,
-                at.iter().cloned(),
-            )),
+            Start::State(value, step) => {
+                let held = &all.values[value];
+                let theirs = several(&held.cells()[1..]);
+                let ours: Vec<&Dim> = first.axes.iter().map(|axis| &axis.extent).collect();
+                let read = across(&at, &several(&ours), &theirs);
+                Some(state_read(name, &held.sub, step, read.into_iter()))
+            }
             // The load says the type the body's loads of the buffer say: one cell is one value to every reader.
             Start::Buffer(buffer) => Some(Arc::new(Statement::Load(Load {
                 names: Arc::from([name]),
@@ -1426,7 +1455,9 @@ fn recurrence(
         };
         match (read, seed) {
             (Some(read), _) => {
-                Subroutine::new(name, given.into(), Body::new(vec![read]), name, None)?
+                // Named by the state it starts: a body may hold two recurrences, and a name stands for one thing.
+                let called = Name::new(&format!("{}__seed", first.name));
+                Subroutine::new(called, given.into(), Body::new(vec![read]), name, None)?
             }
             (None, Start::Value(value)) => all.values[value].sub.clone(),
             (None, _) => unreachable!("a buffer is read by a load, and a state by a call"),
@@ -1459,6 +1490,25 @@ fn recurrence(
 }
 
 /// The entries of `at`, a state's cell as its subroutine takes it, that are cells of its recurrence.
+/// Which of `cells` hold more than one value. A cell of one value is no cell of a recurrence the roll forms, and it
+/// is one of a value the join stores and of a recurrence the lowering wrote, so two of them are read cell for cell
+/// by the cells that tell one value from another.
+fn several(cells: &[&Dim]) -> Vec<bool> {
+    cells
+        .iter()
+        .map(|cell| cell.as_static() != Some(1))
+        .collect()
+}
+
+/// `read`, the values at the cells of `theirs` that hold more than one value, at the cells of `ours` that do, and
+/// `0` at every other cell of `ours`.
+fn across(read: &[Expression], theirs: &[bool], ours: &[bool]) -> Vec<Expression> {
+    let mut kept = (read.iter().zip(theirs)).filter(|(_, kept)| **kept);
+    let mut next = || kept.next().map(|(value, _)| value.clone());
+    let at = |held: &bool| held.then(&mut next).flatten().unwrap_or(Expression::int(0));
+    ours.iter().map(at).collect()
+}
+
 /// The read of the state `recurrence` holds at `step`, at the cell `at`, under `name`.
 fn state_read(
     name: Name,
@@ -1573,7 +1623,7 @@ fn retargeted(
         let name = Name::from("seed");
         let read = state_read(name, recurrence, *step, among(&at, cells));
         let body = Body::new(vec![read]);
-        Subroutine::new(name, seed.axes.clone(), body, name, None).map(Some)
+        Subroutine::new(seed.name, seed.axes.clone(), body, name, None).map(Some)
     };
     type Seeded<'a> = &'a dyn Fn(&Arc<Subroutine>) -> Result<Option<Arc<Subroutine>>>;
     fn over(
@@ -1777,8 +1827,15 @@ mod tests {
 
     /// Two walks, one after the other: `columns` steps that each divide a column by its sum, then `rows` steps that
     /// each divide a row by its sum, from where the first walk stood.
-    fn walks(columns: usize, rows: usize) -> String {
-        let mut text = "sub start(i in 0..4, j in 0..4) -> z:\n  z = load X[i, j]\n".to_string();
+    fn walks(columns: usize, rows: usize, batch: bool) -> String {
+        // The values a join stores stand over every cell of their buffer, a batch of one among them.
+        let (cell, zero) = if batch {
+            ("b in 0..1, ", "0, ")
+        } else {
+            ("", "")
+        };
+        let mut text =
+            format!("sub start({cell}i in 0..4, j in 0..4) -> z:\n  z = load X[{zero}i, j]\n");
         let mut before = "start".to_string();
         for step in 0..columns + rows {
             let (at, name) = match step < columns {
@@ -1786,11 +1843,11 @@ mod tests {
                 false => ("i, m", format!("r{}", step - columns)),
             };
             text.push_str(&format!(
-                "sub {name}(i in 0..4, j in 0..4) -> v:
+                "sub {name}({cell}i in 0..4, j in 0..4) -> v:
   for m in 0..4:
-    x = call {before}[X]({at})
+    x = call {before}[X]({zero}{at})
     acc <- add(acc, x) over m
-  own = call {before}[X](i, j)
+  own = call {before}[X]({zero}i, j)
   v = own / acc
 "
             ));
@@ -1799,8 +1856,8 @@ mod tests {
         text.push_str(&format!(
             "for a in 0..4:
   for b in 0..4:
-    p = call {before}[X](a, b)
-    out[a, b] = p"
+    p = call {before}[X]({zero}a, b)
+    out[{zero}a, b] = p"
         ));
         text
     }
@@ -1808,8 +1865,17 @@ mod tests {
     #[test]
     fn a_walk_that_starts_from_another_walks_state_is_a_recurrence_whichever_rolls_first() {
         // The longer walk takes more of the body and rolls first: the columns, then the rows, and the rows first.
-        for (columns, rows) in [(3, 2), (2, 3), (2, 2)] {
-            let given = body(&walks(columns, rows));
+        // A state the join stores stands over a batch of one, which is no cell of the recurrence the first walk
+        // rolls into: the second walk starts from that recurrence all the same.
+        for (columns, rows, batch) in [
+            (3, 2, false),
+            (2, 3, false),
+            (2, 2, false),
+            (3, 2, true),
+            (2, 3, true),
+            (2, 2, true),
+        ] {
+            let given = body(&walks(columns, rows, batch));
             let (rolled, refused) = roll_chains(&given).unwrap();
             let spelled = text(&rolled);
             assert!(refused.is_empty(), "{columns} {rows}: {refused:?}");
