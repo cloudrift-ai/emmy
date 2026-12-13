@@ -803,10 +803,9 @@ shallowest scope that can hold it, sibling reduce loops over one range merged, t
 second is the rule for what is a subroutine, which reads the first once and makes each value that is repeated work a
 subroutine. `normalize_body` is both; `written_out` is the first alone. The form is read off the computation alone:
 the subroutines a body was given are written out before the rule reads it, so they decide nothing, and one kernel has
-one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was, and the normal
-form holds itself to that: it is final when its own written-out form is the kernel the rule read. Where it is not,
-because a subroutine's parameters spell as one cell what the kernel written out spelled as two, the rule reads the
-kernel written out again.
+one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was: the rule names
+values and never respells one, so each layer reads once. What a value is read under is read only once equal values
+are one, so a value two readers share and the same value written once per reader are one kernel.
 
 **The roll: a chain of values that are one step is one recurrence.** A Python loop leaves the tracer unrolled: the
 value step `j` computes reads the value step `j - 1` computed. Joined, each is a subroutine that calls the one before,
@@ -817,18 +816,30 @@ the written-out form, and reads the body as it is given. It is the one place whe
   (a row step, then a column step). Of two readings that take as much of the body, the one of more steps is taken.
 - **A step** is what lies between two states: what the later one reaches and the earlier one does not. It is written
   out with its reads of the state before left as loads of one buffer, so how the step was cut into subroutines
-  decides nothing. The first step starts from a value of the body or from a buffer it loads, which is the seed: the
-  zeros the loop was seeded with, a fill, a softmax, an input.
+  decides nothing. The first step starts from a value of the body, from a buffer it loads, or from the state another
+  recurrence of the body holds at one step, which is the seed: the zeros the loop was seeded with, a fill, a
+  softmax, an input, where another walk stood. A walk that starts from another's state is a recurrence whichever of
+  the two rolls first, and both orders leave one text.
 - **The proof** is the step proof (`numbering::prove`): the steps number alike with the integers of their coordinate
   expressions and static extents apart, and every such integer moves by one amount a step. Steps that read other
   buffers are other computations, the layers of a model each with its weights, and are no chain. A chain that is
   not one step advanced is left alone: a recurrence rolled wrongly is a wrong answer.
+- **An edge step.** The proof pairs steps by their integers, and a step at the edge of a walk holds another text:
+  the first row of a forward substitution sums over one row, and holds no loop. The state the proved steps start
+  from is a step of its own where it is their body at its place, the two one kernel there. A test at the edge of a
+  range has one spelling for that: a bound that leaves one point is the equality it is (`7 <= i` under a loop of
+  eight is `7 == i`), so the last row is the others' step by the proof.
+- **The order.** The chains stand in the order of what they take of the body, then of their content, and a chain is
+  asked for its reading in that order, the chains its steps hold too. A chain read every second state is another
+  reading of the same chain, and no recurrence it holds.
 - **What it leaves.** A chain no cell reads twice derives no state again when it is written out, so it is
   straight-line code. A chain of values that load no buffer is arithmetic on sizes and coordinates, which every
   place states from what it has: it holds no data to carry. A state of any type that reads data rolls.
 - **A recurrence inside a step** rolls first, and the chain whose steps hold it waits for it. It is then closed over
   the outer step: the step is a cell of it, after its own, and its seed the value the outer step starts it from.
-- **Cells of one value** are no cells of the recurrence: a state over a size-one dimension is stored at `0` there.
+- **Cells of one value** are no cells of a recurrence, whoever wrote it: a state over a size-one dimension is stored
+  at `0` there, and a recurrence the lowering wrote over such a dimension loses the parameter, its argument in every
+  read and the cell of its seed (`drop_single_cells`).
 
 **A subroutine is a value that is repeated work.** A `Subroutine` is a read-only value with explicit coordinate
 parameters and captured input buffers; a symbolic dim an index names is no coordinate, so the definition reads it free,

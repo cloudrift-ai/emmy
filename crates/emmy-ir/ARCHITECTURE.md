@@ -162,13 +162,23 @@ identity stays the same whatever the buffers are called.
 The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies: `written_out`, a
 chain of values that are one step rolled into a recurrence, every call but a recurrence's expanded and the normal
 form of the operations taken (`operations`, which is private), and the rule for what is a subroutine
-(`normalize/repeated.rs`), read off that; `normalize_body` is both. It is final when its own written-out form is the
-kernel the rule read, and the rule reads again where it is not.
+(`normalize/repeated.rs`), read off that; `normalize_body` is both, each read once. The rule names values and
+respells none, so the kept form written out is the kernel the rule read. The operations layer keeps that true by
+its order: each round places its values, so equal values are one, and only then reads what a value is read under
+(`simplify_under_demand`). A value written once per reader, as a subroutine expanded at two calls writes it, would
+otherwise take each reader's spelling and stay two values.
 
 `normalize/roll.rs` is the roll (`roll_chains`): the values of the body as given, the chains among those alike but
 for their integers, each step written out between two states and held to the step proof, and the recurrence written
-with every read of a state a call of it at its step. It returns why it left each chain, which the error of a chain
-that cannot be written out carries.
+with every read of a state a call of it at its step. The chains stand in the order of their content, and a chain is
+asked for its reading in that order. The state the proved steps start from is a step too where it is their body at
+its place (`placed`, which the select merge reads an edge branch by). A chain may start from the state another
+recurrence holds at one step, and the two roll into one text whichever rolls first. It returns why it left each
+chain, which the error of a chain that cannot be written out carries.
+
+`normalize/cells.rs` drops a recurrence's cell of one value (`drop_single_cells`), right after the roll: the
+parameter, its argument in every call and in every read a step back, and the cell of the seed. A recurrence is not
+written out, so one the lowering wrote would keep the cell and one the roll formed never had it.
 
 `normalize/calls.rs` expands a call (`expand_calls`): the subroutine's body in place of the call, at its arguments,
 under names of its own, each statement at the outermost loop around the call that binds what it reads. A subroutine

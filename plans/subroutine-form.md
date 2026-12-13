@@ -12,7 +12,7 @@ measured row, and the last PR records every hardware golden again.
 | 3 | A kernel keeps its subroutines from fusion to the stored file, and a reader that needs every operation reads it written out | merged (#1553) |
 | 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | #1554, merged |
 | 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | merged (#1555) |
-| 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | #1557, ready for review. Left for PR 6: the rows of a chunk roll without their first two and their last, and the lowering's running sum keeps a size-one cell, so the traced chunk rule is not the hand-written body yet |
+| 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | #1557, a draft in its second round. The traced chunk rule is the hand-written body (every row a step, no size-one cell, the model's mask). Open: the counts, the restamp and the gates of the round; one schedule of the row kernel gives a wrong result on a GPU |
 | 6 | Scheduling and realization on the GPU | not started |
 | 6b | Optimization and cleanup, ahead of the tune: the compile time and memory the stack added come down, and what the PRs left in the wrong place is moved or removed | not started |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
