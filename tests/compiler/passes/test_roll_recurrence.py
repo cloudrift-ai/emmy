@@ -438,7 +438,7 @@ def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_match
     graph = Pipeline.build(LOOP_PASSES).run(graph)
     (rolled,) = _kernels(graph)
     chunks, rows = sorted(_recurrences(rolled.body), key=lambda target: len(target.axes))
-    assert (chunks.axes[0].extent.as_static(), rows.axes[0].extent.as_static()) == (4, 6), "every chunk a step, and the rows from the third on"
+    assert (chunks.axes[0].extent.as_static(), rows.axes[0].extent.as_static()) == (4, 7), "every chunk a step, and every row after the first a step"
     assert rows.axes[1].extent.as_static() == 4 and not set(rows.seed.buffers) & set(rolled.outputs), "the rows are a value of the chunk"
 
     rng = np.random.default_rng(0)
@@ -476,7 +476,7 @@ def test_the_lift_cuts_a_recurrence_out_of_the_step_of_another_and_matches_eager
     rows, chunks = (
         node.op for node_id in graph.topological_order() if isinstance((node := graph.nodes[node_id]).op, TileOp) and node.op.carries
     )
-    assert [axis.extent.as_static() for axis in (*rows.place.serial, *chunks.place.serial)] == [6, 4]
+    assert [axis.extent.as_static() for axis in (*rows.place.serial, *chunks.place.serial)] == [7, 4]
     (state,) = rows.states
     (seed,) = state.seed.buffers
     assert graph.buffer(seed).shape[0].as_static() == 4, "the seed of every chunk"
@@ -549,7 +549,7 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
 
     (rolled,) = _kernels(fused)
     decays, chunks, rows = sorted(_recurrences(rolled.body), key=lambda target: len(target.axes))
-    assert [target.axes[0].extent.as_static() for target in (decays, chunks, rows)] == [8, 3, 6]
+    assert [target.axes[0].extent.as_static() for target in (decays, chunks, rows)] == [8, 3, 7]
     # The value a chunk computes beside its state (``v_new``) is one subroutine: the state's step calls it, and the
     # output calls it naming the state.
     (named,) = (stmt for stmt in rolled.body.iter_of_type(Call) if stmt.recur is not None)
@@ -572,7 +572,7 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     lifted = Pipeline.build(["tile/lift"]).run(fused)
     tiles = [node.op for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
     serial = sorted(axis.extent.as_static() for tile in tiles for axis in tile.place.serial)
-    assert serial == [3, 6], "the rows and the chunks run step by step; the decays' sum is one ordered reduction"
+    assert serial == [3, 7], "the rows and the chunks run step by step; the decays' sum is one ordered reduction"
     # A step holds what it reads of the kernel's other values in place, and each is a seam: whether it is stored
     # once or computed again by every cell of every step is the cut's choice.
     assert all(cuttable_seams(tile) for tile in tiles if tile.carries)

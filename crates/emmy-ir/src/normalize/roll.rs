@@ -27,6 +27,7 @@ use std::sync::Arc;
 use super::calls::object;
 use super::expanded;
 use super::outline::stored_subroutine;
+use super::selects::placed;
 use super::subroutines::{RETURN, is_store, nest, unnest};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
@@ -758,13 +759,13 @@ impl Steps<'_> {
         written
     }
 
-    /// What the first step of `states` starts from, where reading it so leaves a step like the next: a value over
-    /// the same cells with as much between the two, or a buffer of the state's cells the next step does not load.
-    fn seed(&mut self, states: &[usize]) -> std::result::Result<Option<Start>, String> {
+    /// What the first step of `states` may start from: a value over the same cells with as much between the two as
+    /// the next step holds, or a buffer of the state's cells the next step does not load.
+    fn starts(&self, states: &[usize]) -> Vec<Start> {
         let all = self.all;
         let (first, second) = (states[0], states[1]);
         let Some(later) = all.between(second, first) else {
-            return Ok(None);
+            return Vec::new();
         };
         let like = |before: Start| {
             all.first(first, before, second)
@@ -812,6 +813,17 @@ impl Steps<'_> {
                 .map(Start::Buffer)
                 .filter(|before| like(*before)),
         );
+        candidates
+    }
+
+    /// What the first step of `states` starts from, of `candidates`, where reading it so leaves a step like the
+    /// next.
+    fn seed(
+        &mut self,
+        states: &[usize],
+        candidates: &[Start],
+    ) -> std::result::Result<Option<Start>, String> {
+        let (first, second) = (states[0], states[1]);
         // Two states with nothing to start the first from are one step, which is no step taken again: nothing is
         // written out to find that.
         if candidates.is_empty() {
@@ -822,7 +834,7 @@ impl Steps<'_> {
         }
         let next = self.step(second, Start::Value(first), None)?.body;
         let mut found = Vec::new();
-        for candidate in candidates {
+        for candidate in candidates.iter().copied() {
             let Ok(step) = self.step(first, candidate, Some(second)) else {
                 continue;
             };
@@ -887,7 +899,8 @@ impl Steps<'_> {
                 ));
             }
             let states = &states[..alike];
-            let seed = match self.seed(states) {
+            let starts = self.starts(states);
+            let seed = match self.seed(states, &starts) {
                 Ok(seed) => seed,
                 Err(refused) => {
                     reason = refused;
@@ -896,7 +909,7 @@ impl Steps<'_> {
             };
             // With nothing to start from, the first state is what the recurrence starts from.
             let seeded = seed.is_some();
-            let (seed, states) = match seed {
+            let (mut seed, states) = match seed {
                 Some(seed) => (seed, states),
                 None => (Start::Value(states[0]), &states[1..]),
             };
@@ -925,7 +938,30 @@ impl Steps<'_> {
                     continue;
                 }
             };
-            let states = &states[..proved.steps];
+            // The state the proved steps start from is a step of its own where it is their body at its place
+            // ([`placed`]), though the proof does not pair it with them: the first row of a walk over rows sums
+            // over the one row before it, and holds no loop.
+            let mut states = states[..proved.steps].to_vec();
+            held.truncate(proved.steps);
+            let mut ahead = 0;
+            if let (false, Start::Value(first)) = (seeded, seed) {
+                let mut found = Vec::new();
+                for start in starts.iter().copied() {
+                    if let Ok(step) = self.step(first, start, Some(states[0]))
+                        && placed(&proved, -1, &step.body)?
+                    {
+                        found.push((start, step));
+                    }
+                }
+                if let [(start, step)] = &found[..] {
+                    seed = *start;
+                    states.insert(0, first);
+                    held.insert(0, step.held.clone());
+                    bodies.insert(0, step.body.clone());
+                    ahead = 1;
+                }
+            }
+            let states = &states[..];
             // Written out, a chain derives a state again only where a step reads it at another cell than the one
             // it stores, or where anything but the next step reads a state. Without either it is straight-line
             // code, and rolled it would only keep every state.
@@ -939,14 +975,19 @@ impl Steps<'_> {
                         .iter()
                         .any(|caller| !within.contains(caller))
             });
-            if !read_outside && bodies[..proved.steps].iter().all(reads_its_own_cell) {
+            if !read_outside && bodies[..states.len()].iter().all(reads_its_own_cell) {
                 return Ok(Err(format!(
                     "the chain that ends in {last} derives no state again when it is written out"
                 )));
             }
-            match proved.at(&By::Walk(Expression::var(STEP)), proved.steps) {
+            // The first of the proved steps stands `ahead` steps into the walk.
+            let step = Expression::binary(
+                Operation::Subtract,
+                Expression::var(STEP),
+                Expression::int(ahead),
+            );
+            match proved.at(&By::Walk(step), states.len()) {
                 Ok(walked) => {
-                    held.truncate(proved.steps);
                     let stopped = proved.stopped.clone().or(other).map(|why| {
                         format!(
                             "the chain from {} to {last} is a recurrence as far as {}: {why}",
@@ -1590,6 +1631,53 @@ mod tests {
             let again = normalize_body(&written_out(&normal).unwrap()).unwrap();
             assert!(again == normal, "{}\n{}", text(&normal), text(&again));
         }
+    }
+
+    /// A forward substitution over the rows of a five by five matrix, a row a step: row `r` takes the rows before
+    /// it. The step of the first row sums over one row, so it holds no loop where the others hold one.
+    fn rows() -> String {
+        let mut text = "sub start(i in 0..5, j in 0..5) -> z:\n  z = load A[i, j]\n".to_string();
+        let mut before = "start".to_string();
+        for row in 1..5 {
+            text.push_str(&format!(
+                "sub s{row}(i in 0..5, j in 0..5) -> v:
+  for m in 0..{row}:
+    coef = call {before}[A]({row}, m)
+    x = call {before}[A](m, j)
+    p = coef * x
+    acc <- add(acc, p) over m
+  own = call {before}[A]({row}, j)
+  new = acc + own
+  old = call {before}[A](i, j)
+  v = select:
+    new when {row} == i && j < {row}
+    old when true
+"
+            ));
+            before = format!("s{row}");
+        }
+        text.push_str(&format!(
+            "for a in 0..5:
+  for b in 0..5:
+    p = call {before}[A](a, b)
+    out[a, b] = p"
+        ));
+        text
+    }
+
+    #[test]
+    fn a_step_at_the_edge_of_a_walk_is_the_others_body_at_its_place() {
+        let given = body(&rows());
+        let (rolled, refused) = roll_chains(&given).unwrap();
+        let spelled = text(&rolled);
+        assert!(refused.is_empty(), "{refused:?}");
+        // Every row is a step, the first among them, and the walk starts from the matrix.
+        assert_eq!(spelled.matches(" seed ").count(), 1, "{spelled}");
+        assert!(spelled.contains("_step in 0..4"), "{spelled}");
+        assert!(spelled.contains("(3, a, b)"), "{spelled}");
+        let normal = normalize_body(&given).unwrap();
+        let again = normalize_body(&written_out(&normal).unwrap()).unwrap();
+        assert!(again == normal, "{}\n{}", text(&normal), text(&again));
     }
 
     /// Three values, each the one before less one, and the body reads every one of them.

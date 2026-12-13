@@ -585,7 +585,7 @@ fn merged_at(
 /// others' body, put at the first chunk's place, reads the state before its first step, which is the seed: with the
 /// seed written in, the normal form folds it the same way. An edge the source writes another way is another kernel,
 /// and stays a branch.
-fn placed(proved: &Proved, step: i64, copy: &Body) -> Result<bool> {
+pub(super) fn placed(proved: &Proved, step: i64, copy: &Body) -> Result<bool> {
     let Ok(there) = proved.at(&By::Step(step), 1) else {
         return Ok(false);
     };
