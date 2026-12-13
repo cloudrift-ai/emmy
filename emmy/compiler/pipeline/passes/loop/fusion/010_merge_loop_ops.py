@@ -138,7 +138,7 @@ def regions(graph: Graph) -> dict[str, frozenset[str]]:
     grouped: dict[str, set[str]] = {}
     for nid in fusable:
         grouped.setdefault(find(nid), set()).add(nid)
-    groups = _joined(graph, order, fusable, stops, clash, downstream, list(grouped.values()))
+    groups = _joined(graph, position, fusable, stops, clash, downstream, list(grouped.values()))
     groups = _by_depth(graph, position, clash, groups)
     return {nid: frozenset(members) for members in groups for nid in members}
 
@@ -166,7 +166,7 @@ def _apart(clash: dict[str, set[str]], first: set[str], second: set[str]) -> boo
 
 def _joined(
     graph: Graph,
-    order: list[str],
+    position: dict[str, int],
     fusable: set[str],
     stops: set[str],
     clash: dict[str, set[str]],
@@ -179,7 +179,7 @@ def _joined(
     reads past a stop of its own, and no two members clash (:func:`_clashes`). A path is one of the graph of regions:
     it enters a region at one loop and leaves it from any other, so two regions never come to read each other, each
     convex among the nodes alone."""
-    upstream: dict[str, set[str]] = {nid: set() for nid in order}
+    upstream: dict[str, set[str]] = {nid: set() for nid in position}
     for nid, below in downstream.items():
         for other in below:
             upstream[other].add(nid)
@@ -208,11 +208,10 @@ def _joined(
             return None
         return joined
 
-    position = {nid: index for index, nid in enumerate(order)}
     merged = True
     while merged:
         merged = False
-        for nid in order:
+        for nid in position:
             # Two unions can each be legal and not both: the edges are taken in the order of the graph.
             for user in sorted(graph.users(nid), key=position.get) if nid in fusable else ():
                 if user not in fusable or group_of[user] == group_of[nid]:
