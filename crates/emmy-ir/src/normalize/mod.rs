@@ -144,6 +144,7 @@ pub(crate) fn written_forms() -> &'static Memo<MemoKey, Body> {
 pub fn written_out(body: &Body) -> Result<Body> {
     written_forms().get_or_try_insert(&MemoKey(body.clone()), || {
         let (rolled, refused) = roll_chains(body)?;
+        let rolled = drop_single_cells(&rolled)?;
         // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
         expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
             (Error::Value(message), false) => {
@@ -380,6 +381,7 @@ fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement
 pub mod axes;
 pub mod calls;
 pub mod canonical;
+mod cells;
 pub mod congruent;
 pub mod definitions;
 pub mod demand;
@@ -400,6 +402,7 @@ pub mod ties;
 pub use axes::*;
 pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
+use cells::drop_single_cells;
 pub use congruent::*;
 pub use definitions::*;
 pub use demand::*;
