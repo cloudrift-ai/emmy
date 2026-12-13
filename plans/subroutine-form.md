@@ -14,7 +14,7 @@ order protects a measured row, and the last PR records every hardware golden aga
 | 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | merged (#1555) |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | merged (#1557) |
 | 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, not merged. Every gate passes at its head and every stored file is restamped from main's |
-| 6 | Scheduling and realization on the GPU | not started |
+| 6 | Scheduling and realization on the GPU | a draft. 6.0 is measured: the first form over the second, 6.6 not built; the first form's one kernel is no faster than today's two. 6.1 is next |
 | 6b | Optimization and cleanup, ahead of the tune: the compile time and memory the stack added come down, and what the PRs left in the wrong place is moved or removed | not started |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
 
@@ -877,6 +877,30 @@ first needs stages 6.1 to 6.5. The second also needs 6.6, the costliest stage, a
 
 The two forms are built on a throwaway branch that bends the lift and the lowering just enough for this one program,
 and are measured with `emmy run --bench`. None of that branch merges, and no timing code is written.
+
+**6.0 as measured** (2026-12-13, RTX 5090, one sequence, 48 heads, 128 wide, chunk 64, f32 inputs, microseconds).
+The whole rule with the prior's pick does not finish at 256 rows: its output kernel hangs. Hand pins apply to every
+kernel of a compile, so each kernel was timed as a small program of its own, with the body the rule's kernel has
+after its cuts, and each run matched eager. No lift was bent: today's compiler already makes the first form but for
+its last two kernels (it cuts the state out and the output computes `v_new` again), and it lifts the state, `v_new`
+and the output as one kernel where the program stores the state at every step too.
+
+| Kernel, best hand pin | 256 rows | 1,024 rows |
+| --- | --- | --- |
+| Today's state kernel, the state in registers | 22.3 | 127.2 |
+| Today's output kernel, three kernels after two cuts | 21.5 | 121 to 160 |
+| The first form's one kernel (the state, `v_new` and the output), every state stored too | 86.0 | 596 to 604 |
+| The solve, its state in shared memory (44.5 at 64 rows) | 47.0 | 132.0 |
+| The system's product, and the solve applied to the values | 5.2 and 4.4 | 19.1 and 13.6 |
+
+- **The first form over the second, and 6.6 is not built.** The solve is bound by its 63 serial row steps: one chunk
+  takes 44.5 and four at once 47.0. Inside the step it runs chunk after chunk, about 178 at 256 rows and 712 at
+  1,024, and what it saves is a launch and a small round trip. It could pay only with a blocked inverse on tensor
+  cores inside the step, which no lowering builds.
+- **The first form's one kernel is no faster than today's two.** It runs the output's products one chunk after
+  another, where today's output kernel runs every chunk at once, and today's register lowering costs it four times
+  the state kernel's time for 1.75 times the tensor-core steps. At the state kernel's cost per step it would be
+  level with today's two. So keeping the state in the kernel is an arm for evidence, not a replacement.
 
 **6.1 The kernel-set fork runs on the Loop kernel, ahead of the lift.** It reads little of the Tile kernel today.
 A recurrence the Tile kernel cannot hold is then a seam whose only arm is the cut, and `005_cut_recurrences` goes.
