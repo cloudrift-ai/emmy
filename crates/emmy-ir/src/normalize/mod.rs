@@ -272,27 +272,17 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     stmts = fold_typed_zeros(&stmts);
     stmts = inline_literals(&stmts);
     stmts = drop_unread_values(&stmts);
-    let mut placed: Option<Body> = None;
+    let mut settled: Option<Body> = None;
     for _ in 0..8 {
         let merged = if canonical_loops {
             merge_sibling_reduce_loops(&canonical_ranges(&stmts)?)?
         } else {
             stmts.clone()
         };
-        let mut simplified = fold_neutral_reductions(&simplify_body(&inline_literals(&merged))?);
-        if canonical_loops {
-            // What a Loop IR body says of its selects, each once: a value under the tests it is read under, a select
-            // of a select as one, and branches that are one body at a stride as that body. Each reads a test off its
-            // integer polyhedron, so none waits on its spelling.
-            let told =
-                merge_select_branches(&flatten_selects(&simplify_under_demand(&simplified)?)?)?;
-            if told != simplified {
-                simplified = simplify_body(&told)?;
-            }
-        }
+        let simplified = fold_neutral_reductions(&simplify_body(&inline_literals(&merged))?);
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
-        if placed.as_ref() == Some(&simplified) {
+        if settled.as_ref() == Some(&simplified) {
             return Ok(simplified);
         }
         let (groups, numbering) = congruent_states(&simplified);
@@ -300,9 +290,17 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             Some(numbering) => place_values_numbered(&simplified, numbering)?,
             None => place_values_keyed(&simplified, &group_keys(&groups))?,
         };
-        let next = merge_congruent_states(&placed_values, &groups);
+        let mut next = merge_congruent_states(&placed_values, &groups);
+        if canonical_loops {
+            // What a Loop IR body says of its selects, each once: a value under the tests it is read under, a select
+            // of a select as one, and branches that are one body at a stride as that body. Each reads a test off its
+            // integer polyhedron, so none waits on its spelling. They read a body whose equal values are one: what a
+            // value is read under is what every reader of it says, and a value written once per reader, as a
+            // subroutine expanded at two calls writes it, would take each reader's spelling and stay two values.
+            next = merge_select_branches(&flatten_selects(&simplify_under_demand(&next)?)?)?;
+        }
         stmts = next.clone();
-        placed = Some(next);
+        settled = Some(next);
     }
     unsettled(&stmts, "the merge, simplification and placement")
 }
@@ -425,6 +423,42 @@ mod tests {
     use crate::axis::Dim;
     use crate::expr::parse as parse_expression;
     use crate::text::{body_text, parse_body};
+
+    /// One computation: a value two readers share. One reader stands under a test in the value's own scope. The
+    /// other stands in a loop whose select is inside the loop, and whose sum is read everywhere.
+    const SHARED: &str = "
+for i in 0..8:
+  x = load X[i]
+  y = load Y[i]
+  t = 4 <= i ? x : y
+  u = t * x
+  for j in 0..4:
+    z = load Z[i, j]
+    p = t * z
+    s = select:
+      p when 4 <= i
+      z when true
+    acc <- add(acc, s) over j
+  w = select:
+    u when 4 <= i
+    y when true
+  r = w * acc
+  out[i] = r
+";
+
+    #[test]
+    fn a_value_two_readers_share_is_one_form_written_once_or_once_per_reader() {
+        // The expansion of a subroutine at two calls writes its value once per reader. Read under what each
+        // reader says, the copy under the test would drop its guard and stay another value than the other copy.
+        let twice = SHARED.replace("  u = t * x\n", "  t1 = 4 <= i ? x : y\n  u = t1 * x\n");
+        let shared = prepare_body(&parse_body(SHARED.trim()).unwrap()).unwrap();
+        let twice = prepare_body(&parse_body(twice.trim()).unwrap()).unwrap();
+        assert_eq!(body_text(&twice).unwrap(), body_text(&shared).unwrap());
+        assert_eq!(
+            body_text(&normalize_body(&twice).unwrap()).unwrap(),
+            body_text(&normalize_body(&shared).unwrap()).unwrap()
+        );
+    }
 
     #[test]
     fn a_normal_form_holds_its_calls_and_names_each_subroutine_by_content() {
