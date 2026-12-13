@@ -232,7 +232,8 @@ def _by_depth(graph: Graph, position: dict[str, int], clash: dict[str, set[str]]
     is the most kernels on a path into it: every region before it, and every other node that reads anything. It is
     read off the graph of regions, each region one node of it under its first loop's name, so nothing of a joined
     body decides it. A path from one region to another adds to the depth, so no path joins two regions of one depth:
-    their union is convex, and no two of the merged kernels need each other's outputs."""
+    their union is convex, and no two of the merged kernels need each other's outputs. Regions that read each other
+    are no partition: ordering the graph of regions raises on them."""
     held = {min(members, key=position.get): members for members in groups}
     unit = {nid: nid for nid in position} | {nid: first for first, members in held.items() for nid in members}
     reads: dict[str, set[str]] = {nid: set() for nid in unit.values()}
