@@ -17,8 +17,10 @@ from emmy.compiler.ir.kernel import KernelOp, Sync
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, Write, parse_body
+from emmy.compiler.ir.tile import TileOp
+from emmy.compiler.ir.tile.state import own_cells
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._fromloop import owned_cells, stored_form
+from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, stored_form
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, statements, text
 
@@ -68,13 +70,22 @@ def _graph(dtype=F32, *, masked=True, n=40, last=False):
 
 
 def test_discarded_clamps_do_not_change_the_state_owner():
+    """The batch is the state's own on every path that consumes a read, a clamped coordinate included. So is the
+    column: the step folds over the row alone. It is the batch a block owns, and the column is the row of the matrix
+    the product reads the state as, which shared memory holds."""
     # A recurrence names its state by its content: the body's one state.
     plain, states = stored_form(_body())
     (state,) = states.values()
-    assert owned_cells(plain, state, states) == (state.cells[0],)
+    batch, row, column = state.cells
+    assert own_cells(plain, state.store, states) == (batch, column)
     plain, states = stored_form(_body(extra_reader=True))
     (state,) = states.values()
-    assert owned_cells(plain, state, states) == (), "an unmasked reader can observe the other batch"
+    assert own_cells(plain, state.store, states) == (), "an unmasked reader can observe the other batch"
+    # Shared storage's batch is what the step repeats over: the column is the state's own, and no batch.
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_graph())
+    (tile,) = (node.op.with_io(lifted, node) for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    _, carried, owned = carried_program(tile)
+    assert owned == carried.cells[:1]
 
 
 def test_shared_storage_serves_a_read_of_the_seed_from_the_state_it_holds():

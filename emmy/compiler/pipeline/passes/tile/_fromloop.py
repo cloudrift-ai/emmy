@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass, field, replace
-from functools import reduce
 from itertools import count
 from math import prod
 from typing import NamedTuple
@@ -20,7 +19,7 @@ from typing import NamedTuple
 from emmy.compiler.dtype import F32
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, TernaryExpression, Var, apply
+from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, TernaryExpression, Var, apply
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, in_step, recurrence, recurrences, stored_in_place
 from emmy.compiler.ir.pure import Lambda
@@ -46,6 +45,7 @@ from emmy.compiler.ir.stmt import (
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
 from emmy.compiler.ir.tile.ir import guarded_store
+from emmy.compiler.ir.tile.state import state_cells
 
 
 def _stamp_axes(loop: Loop) -> Loop:
@@ -1045,70 +1045,6 @@ def seed_index(cell: tuple[Expression, ...], shape: tuple) -> tuple[Expression, 
     return tuple(Literal(0, "int") if dim in units else next(rest) for dim in range(len(shape)))
 
 
-def conjuncts(expression):
-    return (
-        conjuncts(expression.left) | conjuncts(expression.right)
-        if isinstance(expression, BinaryExpression) and expression.op == "&&"
-        else frozenset((expression,))
-    )
-
-
-def _says(path, axes):
-    """Whether a condition holds wherever every test of ``path`` does: each conjunct of it stands in the path, or is
-    implied by the integer polyhedron of the path's tests over ``axes``, however either is spelled."""
-    tests = sorted(path, key=str)
-    held = IntegerPolyhedron.of(reduce(lambda joined, test: BinaryExpression("&&", joined, test), tests), axes)[0] if tests else None
-    return lambda condition: all(part in path or (held is not None and held.implies(part)) for part in conjuncts(condition))
-
-
-def owned_cells(body, carry: State, states: dict[str, State]):
-    """The leading cells every live state read addresses in its own independent batch.
-
-    Coordinate selects can clamp a discarded branch to another batch. Each use contributes
-    its predicate separately; a coordinate is owned only when every consuming path proves it.
-    """
-    demand = {}
-
-    def need(name, predicates):
-        demand.setdefault(name, set()).update(predicates)
-
-    for stmt in reversed(tuple(body.iter())):
-        wanted = demand.get(getattr(stmt, "name", ""), {frozenset()})
-        if isinstance(stmt, Select):
-            remaining = wanted
-            for i, branch in enumerate(stmt.branches):
-                if i == len(stmt.branches) - 1:
-                    need(branch.value, remaining)
-                else:
-                    need(branch.value, {path | conjuncts(branch.select) for path in remaining})
-                    remaining = {path | {BinaryExpression("==", branch.select, Literal(0, "int"))} for path in remaining}
-        elif isinstance(stmt, (Assign, Accum)):
-            for name in stmt.deps():
-                if name != stmt.name:
-                    need(name, wanted)
-        elif isinstance(stmt, Write):
-            need(stmt.value, {frozenset()})
-    axes = {stmt.axis.name for stmt in body.iter() if isinstance(stmt, Loop)}
-    reads = tuple(stmt for stmt in body.iter() if isinstance(stmt, Load) and stmt.input in states)
-    owned = []
-    for dim, cell in enumerate(carry.cell):
-        if not isinstance(cell, Var):
-            continue
-        for read in reads:
-            if read.input != carry.name:
-                return ()
-            coordinate = read.index[1 + dim]
-            for path in demand.get(read.name, {frozenset()}):
-                says = _says(path, axes)
-                value = coordinate
-                while isinstance(value, TernaryExpression) and says(value.cond):
-                    value = value.if_true
-                if value != cell:
-                    return tuple(owned)
-        owned.append(cell.name)
-    return tuple(owned)
-
-
 def carried_program(op):
     """The one loop ``op`` runs a recurrence's steps in, as ``(loop, state, owned cells)``, read off the storing
     kernel (``stored_in_place``) of the Loop IR of the first op of its rewrite chain that holds one — or ``None``
@@ -1138,7 +1074,10 @@ def carried_program(op):
             if isinstance(s, Write) and s.output not in states
         ):
             return None
-        return loop, state, owned_cells(loop.body, state, states)
+        # The batch is what the step repeats over (``state_cells``). Shared storage holds the rest of the state in
+        # the order of its store, behind the batch.
+        batch = state_cells(source.op, loop.body, state.store, states).batch
+        return (loop, state, batch) if batch == state.cells[: len(batch)] else None
     return None
 
 
@@ -1260,11 +1199,9 @@ __all__ = [
     "carried_program",
     "carries",
     "carrying_loops",
-    "conjuncts",
     "fold_from_loop",
     "lift_body",
     "lift_loop_op",
-    "owned_cells",
     "scheduled_form",
     "seed_index",
     "seed_read",
