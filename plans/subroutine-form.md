@@ -839,7 +839,7 @@ declined.
 **What it does not cover.** The cut joins pieces again: where several chosen seams' pieces read the same
 workspaces, and where a decision pairs a subroutine with an output region, `_splice_pieces`
 (`tile/_subroutine.py`) joins kernels the cut formed from a joined kernel's body. The count rides on the
-restamp, where every stored decision is taken again: over the 37 golden files the cut joined pieces again 412 times,
+restamp, where every stored decision is taken again: over the 35 golden files the cut joined pieces again 412 times,
 in 14 files. That is 292 joins when one that repeats inside a file is counted once; 279 of them join two pieces, and
 the largest joins six. Nothing is built for it.
 
