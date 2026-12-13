@@ -1001,6 +1001,17 @@ impl Expression {
         }
     }
 
+    /// Every subterm that is `held` replaced by `value`.
+    pub fn replacing(&self, held: &Expression, value: &Expression) -> Expression {
+        if self == held {
+            return value.clone();
+        }
+        match &**self {
+            Expr::Var(_) | Expr::Literal(_) | Expr::Builtin(_) => self.clone(),
+            _ => self.map_children(&mut |c| c.replacing(held, value)),
+        }
+    }
+
     /// Every free variable's name mapped through `rename`; a name the function keeps passes through.
     pub fn rename(&self, rename: &mut dyn FnMut(Name) -> Option<Name>) -> Expression {
         match &**self {
@@ -1507,7 +1518,19 @@ impl Expression {
                 if cond.is_falsy() {
                     return if_false.simplify_as(ctx, class);
                 }
-                let a = if_true.simplify_as(ctx, class)?;
+                // The first branch is read where the test holds: what the test pins to a number is that number
+                // there.
+                let mut held = if_true.clone();
+                for conjunct in cond.chain(Operation::LogicalAnd) {
+                    if let Some((Operation::Equal, [left, right])) = conjunct.operation() {
+                        match (left.int_literal(), right.int_literal()) {
+                            (Some(_), None) => held = held.replacing(right, left),
+                            (None, Some(_)) => held = held.replacing(left, right),
+                            _ => {}
+                        }
+                    }
+                }
+                let a = held.simplify_as(ctx, class)?;
                 let b = if_false.simplify_as(ctx, class)?;
                 if a == b {
                     return Ok(a);
