@@ -93273,7 +93273,7 @@
    ]},"inputs":["_unsafe_view__place_82168364b6_0","_unsafe_view__place_e7eafce502_0","p_q_proj_weight_scales_view","p_q_proj_weight_integers_view","p_q_proj_weight_zeros_grouped_view","p_v_proj_weight_scales_view","p_v_proj_weight_integers_view","p_v_proj_weight_zeros_grouped_view","p_q_norm_weight","p_k_norm_weight"],"outputs":[["_unsafe_view","bf16",[64,6144]],["view_3","bf16",[64,6144]],["view_4","bf16",[64,1024]],["view_5","bf16",[64,1024]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["_unsafe_view__place_82168364b6_0__place_14f6658cac_0","_unsafe_view__place_e7eafce502_0"],"outputs":["_unsafe_view__place_82168364b6_0"],"nodes":[
-   {"id":"_unsafe_view__place_82168364b6_0__place_14f6658cac_0","op":"input","outputs":[["_unsafe_view__place_82168364b6_0__place_14f6658cac_0","bf16",[256,4,8,640]]]},
+   {"id":"_unsafe_view__place_82168364b6_0__place_14f6658cac_0","op":"input","outputs":[["_unsafe_view__place_82168364b6_0__place_14f6658cac_0","bf16",[256,4,640,8]]]},
    {"id":"_unsafe_view__place_e7eafce502_0","op":"input","outputs":[["_unsafe_view__place_e7eafce502_0","bf16",[64,5120]]]},
    {"id":"_unsafe_view__place_82168364b6_0","op":"loop","attrs":{"body":[
     "for a0 in 0..4:",
@@ -93281,7 +93281,7 @@
     "    for a2 in 0..256:",
     "      for a3 in 0..5120:",
     "        in0 = load _unsafe_view__place_e7eafce502_0[a1, a3]",
-    "        in1 = load _unsafe_view__place_82168364b6_0__place_14f6658cac_0[a2, a0, a3 % 8, a3 / 8]",
+    "        in1 = load _unsafe_view__place_82168364b6_0__place_14f6658cac_0[a2, a0, a3 / 8, a3 % 8]",
     "        v0 = in1 * in0",
     "        acc0 <- add(acc0, v0) over a3",
     "      bf16 v1 = acc0",
@@ -101883,18 +101883,18 @@
     "let i32 v0 = 15",
     "for a0 in 0..256:",
     "  for a1 in 0..4:",
-    "    for a2 in 0..8:",
-    "      let i32 v1 = 4 * a2",
-    "      for a3 in 0..640:",
-    "        v2 = call s_b32f02214d7a[p_k_proj_weight_scales_view](a3 / 16, 256 * a1 + a0)",
-    "        v3 = call s_bab56444b626[p_k_proj_weight_zeros_grouped_view](a3 / 16, 32 * a1 + a0 / 8, a0 % 8)",
-    "        i32 in0 = load p_k_proj_weight_integers_view[a3, 0, 256 * a1 + a0]",
-    "        v4 = in0 >> v1",
+    "    for a2 in 0..640:",
+    "      v1 = call s_b32f02214d7a[p_k_proj_weight_scales_view](a2 / 16, 256 * a1 + a0)",
+    "      v2 = call s_bab56444b626[p_k_proj_weight_zeros_grouped_view](a2 / 16, 32 * a1 + a0 / 8, a0 % 8)",
+    "      i32 in0 = load p_k_proj_weight_integers_view[a2, 0, 256 * a1 + a0]",
+    "      for a3 in 0..8:",
+    "        let i32 v3 = 4 * a3",
+    "        v4 = in0 >> v3",
     "        v5 = v4 & v0",
-    "        bf16 v6 = v5 - v3",
-    "        bf16 v7 = v6 * v2",
+    "        bf16 v6 = v5 - v2",
+    "        bf16 v7 = v6 * v1",
     "        _unsafe_view__place_82168364b6_0__place_14f6658cac_0[a0, a1, a2, a3] = v7"
-   ]},"inputs":["p_k_proj_weight_scales_view","p_k_proj_weight_integers_view","p_k_proj_weight_zeros_grouped_view"],"outputs":[["_unsafe_view__place_82168364b6_0__place_14f6658cac_0","bf16",[256,4,8,640]]]}
+   ]},"inputs":["p_k_proj_weight_scales_view","p_k_proj_weight_integers_view","p_k_proj_weight_zeros_grouped_view"],"outputs":[["_unsafe_view__place_82168364b6_0__place_14f6658cac_0","bf16",[256,4,640,8]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["_unsafe_view__place_65ce882ea2_0","p_k_proj_weight_bits","p_k_proj_weight_scale"],"outputs":["_unsafe_view__place_6c29d0b11b_0"],"nodes":[
    {"id":"_unsafe_view__place_65ce882ea2_0","op":"input","outputs":[["_unsafe_view__place_65ce882ea2_0","bf16",[{"sym":"num_tokens","hint":512},5120]]]},

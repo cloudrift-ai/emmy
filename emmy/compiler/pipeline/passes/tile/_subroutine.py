@@ -24,7 +24,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.graph import Graph, Node
-from emmy.compiler.ir.expression import Literal, Var
+from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.analysis import BodyAnalysis
 from emmy.compiler.ir.loop.assembly import cut_subroutines, definitions, fed, in_steps, recurrences, storing
@@ -88,8 +88,10 @@ class Seam:
 def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[Subroutine, tuple[int | None, ...]]:
     """For each of ``targets``, the order its parameters index its workspace in: the order the parameters and loops
     around its first call bind the coordinates its arguments read, each argument by the innermost one it reads, so a
-    workspace is laid out as the kernel that reads it walks it. Arguments that read to the same loop (a row's
-    quotient and its remainder) keep the order of their parameters, and one that reads none comes last. A call may
+    workspace is laid out as the kernel that reads it walks it. Inside one loop the order is the same thing: the
+    argument that moves slower along the loop stands ahead (:func:`_walked`), a row's quotient ahead of its
+    remainder, so the reader's walk of the row is contiguous. Arguments that move alike keep the order of their
+    parameters, and one that reads no loop comes last. A call may
     stand in ``body``, in a subroutine it reaches or in a recurrence's seed. A seed is not called: the kernel of its
     recurrence's steps reads it at the recurrence's cells, so it is laid out as they are.
 
@@ -107,8 +109,8 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
             if call.target in out or not any(call.target is target for target in targets):
                 continue
             depth = {axis.name: at for at, axis in enumerate((*bound, *scopes[call.name].enclosing))}
-            reached = [max((depth[name] for name in arg.free_vars() if name in depth), default=len(depth)) for arg in call.args]
-            out[call.target] = tuple(sorted(range(len(reached)), key=lambda position: (reached[position], position)))
+            walked = [_walked(arg, depth) for arg in call.args]
+            out[call.target] = tuple(sorted(range(len(walked)), key=lambda position: (walked[position], position)))
     # A seed is read by the kernel of its recurrence's steps, at the recurrence's cells: it is laid out as they are.
     for target in recurrences(body):
         if target.seed not in out and any(target.seed is each for each in targets):
@@ -129,6 +131,31 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
             laid.append(position)
         out[target] = (*laid, *(None for _ in pending))
     return out
+
+
+def _walked(arg, depth: dict[str, int]) -> tuple[int, int]:
+    """How slowly the argument ``arg`` of a call moves along its reader's walk, as a key that sorts the slower ahead.
+    ``depth`` numbers the loops around the call, outermost first. Between loops the key is the innermost loop the
+    argument reads. Within one loop it is the block of consecutive positions the argument is constant on, the larger
+    block ahead: ``i / 64`` moves once in 64 steps of ``i``, ``i % 64`` at every one. An argument that reads no loop
+    sorts last."""
+    reached = max((depth[name] for name in arg.free_vars() if name in depth), default=len(depth))
+    loop = next((name for name, at in depth.items() if at == reached), None)
+    return reached, -(_block(arg, loop) or 1) if loop is not None else 0
+
+
+def _block(expression, loop: str) -> int | None:
+    """The number of consecutive positions of ``loop`` over which ``expression`` is constant, read off its integer
+    divisions: 1 where it reads the loop bare or under a remainder, the divisor where it reads the loop only through
+    a quotient, and the least of its parts'. ``None`` where it does not read the loop."""
+    if isinstance(expression, Var):
+        return 1 if expression.name == loop else None
+    if isinstance(expression, BinaryExpression) and expression.op == "/" and isinstance(expression.right, Literal):
+        inner = _block(expression.left, loop)
+        divisor = expression.right.value
+        return inner * divisor if inner is not None and isinstance(divisor, int) and divisor > 0 else inner
+    blocks = [found for child in expression.children() if (found := _block(child, loop)) is not None]
+    return min(blocks) if blocks else None
 
 
 def _readers(body: Body) -> tuple[tuple[Body, tuple], ...]:

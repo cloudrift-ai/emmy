@@ -953,9 +953,13 @@ As built so far:
   of the goldens move and no measured row. On the RTX 5090 the small chunk rule is faster (43.0 to 30.7 us) and the
   Sinkhorn program slower (11.8 to 23.6 us): the writer's loops follow the reader's layout, and a sum its step
   needs once a row is computed once a cell. Keeping that value is 6.2's.
-- **The tie of the layout rule** (two arguments that reach one loop: a quotient and its remainder) is decided by
-  the parameters' order today. 461 of 6,998 seams over the goldens' programs tie. "The slower argument first" is
-  counted, not built.
+- **The layout rule is one key.** A coordinate stands by how slowly its argument moves along the reader's walk:
+  between loops the innermost loop it reads, inside one loop the block of positions it is constant on (a quotient
+  ahead of its remainder). 461 of 6,998 seams over the goldens' programs had two arguments on one loop, decided by
+  the parameters' order; the key orders all but the 69 whose arguments stand under a mask. 19 stored kernels move
+  and no measured row. A made subroutine's parameters' order moves with the size (two of the chunk rule's 45 seams
+  at one of four sizes), so those 69 are not settled: "a masked argument is placed by what it selects" is counted,
+  not built.
 - **Left:** the cells' order by content. With the patch on top, 22 of 170 tests of the state's storage fail;
   register storage gives wrong numbers on the card, so a reader by place is left in its walk.
 
