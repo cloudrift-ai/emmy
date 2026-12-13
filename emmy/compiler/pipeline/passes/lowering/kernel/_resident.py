@@ -106,9 +106,10 @@ class _Blocks:
         if key not in self.memo:
             start = seed_read(self.carry, self.carry.cell, "seed")
             if isinstance(start, Load):
-                # The seed is read at the state's cells, the block's rows and columns standing for its matrix.
+                # The seed is read at its own index, the block's rows and columns standing for the state's matrix:
+                # a seed tensor keeps its own layout, whatever order the state's cells stand in.
                 block = {self.resident.col: Var(FRAG_COL), self.resident.row: Var(FRAG_ROW)}
-                cells = tuple(block.get(name, Var(name)) for name in self.carry.cells)
+                cells = tuple(entry.substitute(block) for entry in start.index)
                 seed = self.copied(((start.input, _at_unit_dims(cells, self.tile.inputs[start.input].shape)),), (GMEM,), None, cb)
                 kinds = (COORD, FRAG, FRAG)
             else:

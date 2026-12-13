@@ -35,9 +35,26 @@ _ATOMS = {
 }
 
 
-def _graph(n: int = 32, *, row_first: bool = False) -> Graph:
+def _turned_seed(text: str):
+    """The recurrence of ``text`` from a seed tensor that keeps the value ahead of the key, where the state's cells
+    stand key first: the seed is read at its own index."""
+    from emmy.compiler.ir.expression import Var  # noqa: PLC0415
+    from emmy.compiler.ir.loop.analysis import BodyAnalysis  # noqa: PLC0415
+    from emmy.compiler.ir.loop.assembly import recurrence  # noqa: PLC0415
+    from emmy.compiler.ir.stmt import Body, Load, Subroutine, parse_body  # noqa: PLC0415
+
+    body = parse_body(text)
+    ((write, scope),) = ((write, scope) for write, scope in BodyAnalysis.from_body(body).writes if write.output == "acc0")
+    axes = {axis.name: axis for axis in scope.enclosing}
+    cell = tuple(axes[entry.name] for entry in write.index[1:])
+    head, key, value = (Var(axis.name) for axis in cell)
+    return recurrence(body, "acc0", Subroutine("seed", cell, Body((Load(("seed",), "s", (head, value, key)),)), "seed"))
+
+
+def _graph(n: int = 32, *, row_first: bool = False, seed_turned: bool = False) -> Graph:
     """A delta rule over ``_STEPS`` tokens: ``S = clamp(g) * S + k (v - k S) / 16``, every step's state stored.
-    ``row_first`` keeps the state with its cells the other way round, the value ahead of the key: the same step."""
+    ``row_first`` keeps the state with its cells the other way round, the value ahead of the key: the same step.
+    ``seed_turned`` keeps the state as it is and reads its seed from a tensor laid out the other way round."""
     text = f"""
 for a0 in 0..{_STEPS}:
   for a1 in 0..{_HEADS}:
@@ -66,7 +83,7 @@ for a0 in 0..{_STEPS}:
     if row_first:
         text = text.replace("a1, a4, a3]", "a1, a3, a4]").replace("acc0[a0 - 1, a1, a2, a3]", "acc0[a0 - 1, a1, a3, a2]")
         text = text.replace("acc0[a0, a1, a2, a3]", "acc0[a0, a1, a3, a2]")
-    body = recurrent(text, {"acc0": "s"})
+    body = _turned_seed(text) if seed_turned else recurrent(text, {"acc0": "s"})
     graph = Graph()
     shapes = {"g": (_HEADS, _STEPS), "k": (_HEADS, _STEPS, n), "s": (_HEADS, n, n), "v": (_HEADS, _STEPS, n)}
     for name, shape in shapes.items():
@@ -202,6 +219,19 @@ def test_a_state_in_registers_matches_the_recurrence(atom, n):
         feed = _feed(n, seed)
         got = np.asarray(backend.run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)
         np.testing.assert_allclose(got, _reference(feed), atol=_ATOMS[atom])
+
+
+@requires_cuda
+def test_a_seed_tensor_keeps_its_own_layout_whatever_order_the_cells_of_the_state_stand_in():
+    """The fragments are seeded from the seed tensor at the seed's own index, the block's rows and columns standing
+    for the state's matrix. A seed tensor that keeps the value ahead of the key seeds the same state as one laid out
+    as the state is."""
+    atom = "mma_m16n8k16_f16_f32"
+    with pinned_knobs(_row(32, atom)):
+        compiled = Pipeline.build(CUDA_PASSES).run(_graph(32, seed_turned=True), ctx=Context.probe())
+    feed = _feed(32)
+    got = np.asarray(CudaBackend().run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)
+    np.testing.assert_allclose(got, _reference(feed, row_first=True), atol=_ATOMS[atom])
 
 
 @requires_cuda
