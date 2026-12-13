@@ -29,7 +29,7 @@ tests/compiler/passes/
 ├── test_optimization_rules.py      # optimization rules (structural + correctness)
 ├── test_fusion_rules.py            # maximal/multi-output fusion structure and Loop-runner correctness
 ├── test_matcher.py                 # Pattern matcher unit tests
-├── test_maximal_fusion.py          # maximal fusion: every kernel boundary is a correctness boundary (golden programs too)
+├── test_maximal_fusion.py          # maximal fusion: every kernel boundary is a correctness boundary (golden programs too); each region joined once
 ├── test_twisted_rewrite.py         # general exp-family Tile rewrite: softmax and masked/unmasked SDPA
 ├── test_matmul_rules.py            # matmul-specific rewrite rules
 ├── test_reduction_rules.py         # reduction-pattern rewrite rules
@@ -102,6 +102,9 @@ kernel keeps each reduction as a call of its subroutine, so a test that counts t
 the kernel with its subroutines written out (`LoopOp.written_out()`), as the lift does;
 `tests/compiler/ir/loop/test_subroutine.py` holds two projections against one operand to two calls kept and one
 reduction written out, and `test_subroutine_seams.py` holds a kernel to its stored definition, calls and all.
+`test_maximal_fusion.py` holds the partition itself: every join's kernel is a kernel of the fused graph, the pass
+read again on its own result joins nothing, and three graphs built by hand on which two legal choices exclude each
+other fuse into the same kernels under five hash seeds.
 `test_roll_recurrence.py` keeps a chain that re-derives no state when fused (`x * x * x`, `tanh(tanh(x))`) in that fused
 region, while chains that read their state at another cell, or whose states are read outside the chain, roll.
 `test_chunk_loop.py` holds a Python loop over chunks to one copy of its work: the fused kernel of a loop with no state,

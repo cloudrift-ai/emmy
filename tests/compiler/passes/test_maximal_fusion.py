@@ -412,6 +412,107 @@ def test_a_loop_that_reads_nothing_is_still_a_kernel_on_the_path_to_its_reader()
     assert sorted(nid for nid, node in fused.nodes.items() if isinstance(node.op, LoopOp)) == ["base", "out"]
 
 
+def _copied(source: str, name: str, extent: int = 8) -> LoopOp:
+    return LoopOp(body=parse_body(f"for i in 0..{extent}:\n  v = load {source}[i]\n  {name}[i] = v"))
+
+
+def _from_x(outputs: list[str]) -> Graph:
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (8,)), node_id="x")
+    graph.inputs, graph.outputs = ["x"], outputs
+    return graph
+
+
+def _stored_over(graph: Graph, name: str, source: str, base: str) -> None:
+    """A kernel ``name`` that stores three cells of ``source`` over the buffer ``base``."""
+    graph.add_node(_copied(source, name, 3), [source, base], Tensor(name, (8,), alias=base), node_id=name)
+
+
+def _chains_that_would_read_each_other() -> Graph:
+    """Two chains, each ending in a buffer the other chain's store is written over."""
+    graph = _from_x(["out_a", "out_b"])
+    for chain in "ab":
+        graph.add_node(_copied("x", f"head_{chain}"), ["x"], Tensor(f"head_{chain}", (8,)), node_id=f"head_{chain}")
+        graph.add_node(_copied(f"head_{chain}", f"base_{chain}"), [f"head_{chain}"], Tensor(f"base_{chain}", (8,)), node_id=f"base_{chain}")
+    for chain, other in ("ab", "ba"):
+        _stored_over(graph, f"out_{chain}", f"head_{chain}", f"base_{other}")
+    return graph
+
+
+def _one_loop_two_readers_that_clash() -> Graph:
+    """A loop two kernels read: one is stored over a buffer, the other computes from that buffer's old cells."""
+    graph = _from_x(["store", "sum"])
+    for name in ("head", "base"):
+        graph.add_node(_copied("x", name), ["x"], Tensor(name, (8,)), node_id=name)
+    _stored_over(graph, "store", "head", "base")
+    both = LoopOp(body=parse_body("for i in 0..8:\n  a = load head[i]\n  b = load base[i]\n  c = a + b\n  sum[i] = c"))
+    graph.add_node(both, ["head", "base"], Tensor("sum", (8,)), node_id="sum")
+    return graph
+
+
+def _stores_of_one_depth_that_clash() -> Graph:
+    """Two buffers, a store over each, and a reader of the first buffer's old cells: three kernels of one depth."""
+    graph = _from_x(["store_a", "store_b", "old"])
+    for name in ("base_a", "base_b"):
+        graph.add_node(_copied("x", name), ["x"], Tensor(name, (8,)), node_id=name)
+        _stored_over(graph, name.replace("base", "store"), "x", name)
+    graph.add_node(_copied("base_a", "old"), ["base_a"], Tensor("old", (8,)), node_id="old")
+    return graph
+
+
+#: Graphs on which two legal choices exclude each other, so an order has to pick.
+_CONFLICTS = (_chains_that_would_read_each_other, _one_loop_two_readers_that_clash, _stores_of_one_depth_that_clash)
+
+
+def _stored(fused: Graph) -> list[list[str]]:
+    """The kernels of ``fused``, each by the buffers it stores."""
+    return sorted(sorted(node.buffer_names()) for node in fused.nodes.values() if isinstance(node.op, LoopOp))
+
+
+def test_two_regions_that_would_read_each_other_are_never_both_formed() -> None:
+    """A store joins the chain it reads from, and never the one whose buffer it lands in. Either union is legal,
+    and both together are two kernels that each need the other's output: the first in the order of the graph is
+    taken, and the other store stays a kernel of its own."""
+    fused = Pipeline.build(["loop/fusion"]).run(_chains_that_would_read_each_other())
+    # The first chain with its store, the second chain, whose head its store still reads, and that store.
+    assert _stored(fused) == [["base_a", "out_a"], ["base_b", "head_b"], ["out_b"]]
+
+
+_REGIONS = """
+from emmy.compiler.pipeline import Pipeline
+from tests.compiler.passes import test_maximal_fusion as cases
+for build in cases._CONFLICTS:
+    print(build.__name__, cases._stored(Pipeline.build(["loop/fusion"]).run(build())))
+"""
+
+
+def test_two_choices_that_exclude_each_other_are_one_choice_under_five_hash_seeds(tmp_path) -> None:
+    """Where two unions are each legal and not both, or the kernels of one depth clash, the order of the graph
+    picks, and no order a hash gives: each such graph fuses into the same kernels in five interpreters with five
+    hash seeds. A loop's readers are a set, and read as one the choice followed the seed."""
+    import os  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    def regions(seed: int):
+        env = {**os.environ, "PYTHONHASHSEED": str(seed), "CUDA_VISIBLE_DEVICES": "", "EMMY_TUNE_DB": str(tmp_path / f"{seed}.db")}
+        return subprocess.Popen([sys.executable, "-c", _REGIONS], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+
+    seen = set()
+    for running in [regions(seed) for seed in range(1, 6)]:
+        out, err = running.communicate(timeout=600)
+        assert running.returncode == 0, err[-800:]
+        seen.add(out)
+    assert len(seen) == 1, "\n---\n".join(sorted(seen))
+    (out,) = seen
+    assert out.splitlines() == [
+        "_chains_that_would_read_each_other [['base_a', 'out_a'], ['base_b', 'head_b'], ['out_b']]",
+        # The reader of the old cells is met first, since a store over a buffer follows its other readers.
+        "_one_loop_two_readers_that_clash [['base'], ['head', 'sum'], ['store']]",
+        "_stores_of_one_depth_that_clash [['base_a', 'base_b'], ['old', 'store_b'], ['store_a']]",
+    ]
+
+
 @pytest.mark.parametrize("code", [_delta(1, 6, 4, 2), _SINKHORN.format(iters=3, n=2, r=3, c=3), _SIDE_BY_SIDE, _BESIDE_A_RECURRENCE])
 def test_the_kernel_set_does_not_depend_on_the_order_the_producers_are_visited_in(code: str) -> None:
     """Fusion decides its regions from the graph before it merges any, so the kernels are the same
@@ -429,6 +530,38 @@ def test_the_kernel_set_does_not_depend_on_the_order_the_producers_are_visited_i
     for index, nid in enumerate(reversed(renamed.topological_order())):
         renamed.rename_node(nid, f"z{index}")
     assert kernels(renamed) == kernels(graph)
+
+
+@pytest.mark.parametrize("code", [_SIDE_BY_SIDE, _WRITTEN_IN_PLACE_SIDE_BY_SIDE, _BESIDE_A_RUNNING_SUM, _BESIDE_A_RECURRENCE, *_CONFLICTS])
+def test_every_region_is_joined_once_from_the_loops_the_lowering_wrote(code, monkeypatch) -> None:
+    """Fusion decides a whole region before it joins any, the loops that only sit side by side with the ones an
+    edge joins, so the kernel of every join is a kernel of the fused graph: none is a member of a later join. A
+    region joined in two stages can take another form than the same region joined at once. And no legal union is
+    left: the pass read again on its own result joins nothing."""
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.pipeline.passes.loop.fusion import _region
+
+    def loops(graph: Graph) -> set[str]:
+        return {nid for nid, node in graph.nodes.items() if isinstance(node.op, LoopOp)}
+
+    joins: list[set[str]] = []
+    join = _region.build_merged_region
+
+    def kept(graph: Graph, region: set[str], *rest, **how) -> LoopOp | None:
+        joins.append(set(region))
+        return join(graph, region, *rest, **how)
+
+    # The pass loads its rule module afresh, so the rule imports the join that keeps its members.
+    monkeypatch.setattr(_region, "build_merged_region", kept)
+    lowered = Pipeline.build(LOOP_PASSES[:-1]).run(graph_from_code(code)[0]) if isinstance(code, str) else code()
+    written = loops(lowered)
+    fused = Pipeline.build(LOOP_PASSES[-1:]).run(lowered)
+    joined = set().union(*joins)
+    assert len(joins) > 0 and joined <= written and sum(map(len, joins)) == len(joined), "a join took a kernel a join made"
+    assert len(loops(fused)) == len(joins) + len(written - joined)
+    joins.clear()
+    Pipeline.build(LOOP_PASSES[-1:]).run(fused)
+    assert not joins, "fusion left a union it takes on a second reading"
 
 
 def _unexplained_boundaries(graph: Graph) -> list[tuple[str, str]]:

@@ -1,8 +1,8 @@
 # Loop IR keeps its subroutines, and each subroutine has a storage site
 
-Written 2026-12-09 on `main` (60e7b7347), revised 2026-12-10 and 2026-12-12. Nine PRs, one after the other, in the
-order that needs the fewest workarounds between them. Any of them may re-key a kernel: nothing in the order protects a
-measured row, and the last PR records every hardware golden again.
+Written 2026-12-09 on `main` (60e7b7347), revised 2026-12-10, 2026-12-12 and 2026-12-13. Ten PRs, one after the
+other, in the order that needs the fewest workarounds between them. Any of them may re-key a kernel: nothing in the
+order protects a measured row, and the last PR records every hardware golden again.
 
 | PR | What | State |
 | --- | --- | --- |
@@ -12,7 +12,8 @@ measured row, and the last PR records every hardware golden again.
 | 3 | A kernel keeps its subroutines from fusion to the stored file, and a reader that needs every operation reads it written out | merged (#1553) |
 | 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | #1554, merged |
 | 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | merged (#1555) |
-| 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | #1557, a draft in its second round. The traced chunk rule is the hand-written body (every row a step, no size-one cell, the model's mask). Open: the counts, the restamp and the gates of the round; one schedule of the row kernel gives a wrong result on a GPU |
+| 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | merged (#1557) |
+| 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, not merged. Every gate passes at its head and every stored file is restamped from main's |
 | 6 | Scheduling and realization on the GPU | not started |
 | 6b | Optimization and cleanup, ahead of the tune: the compile time and memory the stack added come down, and what the PRs left in the wrong place is moved or removed | not started |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
@@ -795,6 +796,78 @@ Done when: the chunk rule from the tracer is the hand-written body of 5.0.
 
 **5.3 Audit the tests.** The graph roll's tests become the seventeen cases of 5.1, and the rest go with the pass.
 
+## PR 5b: fusion decides its regions in one reading, and joins each once
+
+PR 5 found two points of the form it does not carry, and the user put both ahead of PR 6 ("Both, before PR 6").
+This PR lands the first. The second was built, is not contained in the form, and the user moved it into PR 6
+("Move to PR 6"): stage 6.1b.
+
+**What changed.** `regions` decided the regions a loop edge joins from the graph, and merged the loops that only
+sit side by side in a second stage, once no edge joined two kernels any more: on the graph the first joins left, so
+its members were kernels a join had made. A region joined in two stages can take another form than the same region
+joined at once (16 of 51 tries match on PR 5's head, and the first layer's share is on main). Now the partition is
+whole in one reading: the edge-joined regions, then their side-by-side groups by depth in the graph of regions.
+Each final region is joined once, from the loops the lowering wrote. Nothing on an op says a join made it.
+
+**What building found: read once, the partition was no partition.** On two paged programs (a100 385, rtx5090 434)
+one reading gives two regions that each need the other's output. `_joined` checked that a union is convex among the
+nodes, and did not see a path that enters a region at one loop and leaves it from another. Main has the same code
+and never meets it: the pass joined the region of the first loop, read the graph again, and the other region came
+apart. So "the graph decides every region before any is merged" was not true, and the kernel set followed the
+order the producers were visited in. A union now takes every region on a path of the graph of regions between its
+two, or is refused. And `_joined` read a loop's readers from a set, so where two unions conflict the pick followed
+the hash seed: it reads them in topological order.
+
+**What decided the fork** (the four properties of "The shape"). Where two legal unions exclude each other, or the
+kernels of one depth clash, something has to pick. The choices were one reading with ties by the lowering's graph,
+or a replay of the old pass's sequence inside `regions` to keep its regions exactly. One reading, decided by
+"unique": the partition is a function of the graph, where the old one was a function of the order a pass walked a
+graph it had changed. "A function of the graph" means the graph with its order: ties go by the lowering's edge and
+topological order, not by content. That is accepted, not open. No region is split or shrunk and no legal union is
+declined.
+
+**Counted, against PR 5's head** (506 unique golden programs, 260 corpus programs):
+- joins 596 to 570; join members that a join made 25, in 14 programs, to 0;
+- the same final regions, as sets of the lowering's loops, on 503 golden programs and on all 260 corpus programs;
+- three programs end with other regions, each legal and maximal. a100 385: 3 kernels (58, 26 and 8 loops) where
+  PR 5's head has 5 (55, 17, 16, 3, 1): of the two unions that exclude each other the edge order takes the other.
+  a100 306 and rtx5090 435: three stores of one depth of which two clash, and first fit meets them in the
+  lowering's order, so another two share a kernel. rtx5090 434 has the first shape and keeps its regions;
+- Tile kernels: 9 of 505 programs lift to a re-keyed kernel, 679 kernels to 677, and 496 listings are identical.
+  Eight of the nine are among the 14 that staged a join; the ninth is a100 385.
+
+**What it does not cover.** The cut joins pieces again: where several chosen seams' pieces read the same
+workspaces, and where a decision pairs a subroutine with an output region, `_splice_pieces`
+(`tile/_subroutine.py`) joins kernels the cut formed from a joined kernel's body. The count rides on the
+restamp, where every stored decision is taken again: over the 35 golden files the cut joined pieces again 412 times,
+in 14 files. That is 292 joins when one that repeats inside a file is counted once; 279 of them join two pieces, and
+the largest joins six. Nothing is built for it.
+
+**A recurrence's cells in the order of their content: built, and moved.** The crate's cell step takes an order as
+well as a drop, read off each recurrence's step written out, and one recurrence written with its cells in two
+orders is one text; the hand-written chunk rule in another order than the model's is still the traced kernel. It
+is not contained: `005_cut_recurrences` lays a cut state's workspace out by the cells' order, and the passes that
+store a state read that layout by place (20 tests of eight files fail). And the order moves with the size, since
+roles are compared by their numbers: four sizes of the chunk rule give four orders of the state's cells. So where
+a state's cells stand in memory has to be its storage site's before the cells can go by content. Stage 6.1b.
+
+Held to: no legal union is left after fusion, checked directly (the pass read again on its own result joins
+nothing, over every golden and corpus program); the same kernels under five hash seeds on the graphs where two
+choices exclude each other; one kernel has one form, and every stored body final after one reading, as in PR 5;
+the seams and the Tile kernels against PR 5's head; the time of the Loop passes.
+
+Done when: the gates pass, every stored file is restamped from main's, and CI is green.
+
+**Where it stands.** Every gate passes at the head, on main at `3357e8bbd`. Every stored file is restamped from
+main's: six hardware goldens and their six candidate files change, and the recipe goldens and the corpus do not. The
+hardware goldens go from 8,349 kernels, 2,673 decisions and 2,814 measured rows to 8,340, 2,673 and 2,807. Every
+lost row is on the paged program whose two unions exclude each other, in four goldens: eight rows are dropped with
+their kernels, and five are proposals until a record run measures them again. The candidate files keep their 11,991
+rows. The full suite passes on the restamped files (7,545 passed), and the other cards' lane has 3,449 passed and the
+one failure main has. The time did not move: on one host the RTX 5090 golden's 439 programs take 547 s in the Loop
+passes against main's 549 and 656 s in the lift against 653, and a card's goldens import into a fresh tune DB in
+138 s on both.
+
 ## PR 6: scheduling and realization on the GPU
 
 **6.0 Measure first.** Two hand-written forms of the chunk rule against today's kernels and FlashInfer's, on one
@@ -812,6 +885,19 @@ A recurrence the Tile kernel cannot hold is then a seam whose only arm is the cu
 The state port stays. It is how a kernel that is not cut runs a recurrence whose state does not fit on chip: the
 state in global memory, one launch per step. The one-kernel form of the chunk rule needs it there. Cut out instead,
 the state's kernel stores every step, and the output computes `v_new` again.
+
+**6.1b A stored value's layout is its site's, then a recurrence's cells take the order of their content.** Moved
+here from PR 5b by the user. Today `005_cut_recurrences` lays a cut state's workspace out by its recurrence's cells in
+the order they were written, the model's, and the passes that store a state take a cell by its place: register
+storage (the last cell is the row, the one before it the column), shared storage (a store at the step and the cells
+in the state's order, the batch a leading prefix), the carry split, the compose walk, and a seam's layout where the
+seam is called inside a step. First none of them reads a cell by place: each learns the row, the column and the batch
+from what the step does with them, and where a state's cells stand is the site's to choose (6.2). Then the cells go
+by content, from the patch PR 5b built and held back (its hand-over has it, with its crate tests and the readers by
+module). Two things are known going in. The order moves with the size, so no layout may follow it. And the tie rule
+(cells neither the step nor the seed tells apart stand as written) decides nothing today: none of the 116
+recurrences the goldens' programs pass through has two such cells. A seam's workspace is laid out as its reader
+walks it (`workspace_orders`), its parameters' order only breaking a tie, so a state's layout is what is at stake.
 
 **6.2 The storage site gets its other values.** PR 3 gave every subroutine its site with one value, computed where it
 is read. This stage adds a buffer, shared memory and registers. For a state the buffer is the state port of 6.1. For

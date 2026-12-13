@@ -666,19 +666,25 @@ Two loops share a region when the same nodes that are no loops — and the same 
 and a chain of loop edges joins them; equal upstream boundaries are what keep a region convex, so the merged kernel
 never depends on a node that depends on it. Equal boundaries alone part two loops of which only one reads past such a
 node, though nothing lies between them, so two regions a loop edge joins then merge whenever the union stays convex —
-every node on a path between its members joins it too — and no member reads past a stop of its own (`_joined`). Where no
-edge joins two loops any more, the loops no path joins merge by their depth in the graph (`_by_depth`): the most kernels
-on a path into a loop, counting every loop before it and every other node that reads anything. A path from one loop to
-another adds to the depth, so the loops of one depth are convex together and no two of the merged kernels need each
-other's outputs. Loops that only sit side by side — a router's two fills, two state write-backs, projections of one
-stored activation — are then one kernel, and `030_cut` offers each output region back. Regions of different extents
-share no outer loop, so the kernel lifted whole is one thread block that sweeps each output in turn; evidence decides
-between that and the cut. One rewrite joins one region: non-reconvergent consumers become output ports of one
-multi-output `LoopOp`, and a value several ports read is one subroutine each of them calls. The partition is a
-function of the graph alone, so the kernel set is the same whatever order the producers are visited in — what a walk
-that grew a region from each producer and shrank it on a refusal could not promise. A region the join cannot build is
-an error (`ir/ARCHITECTURE.md`, the bound on writing a region out), never a smaller region. That maximal result is
-final: no later placement rule cuts it apart.
+every node on a path between its members joins it too — and no member reads past a stop of its own (`_joined`). A
+path there is one of the graph of regions: it enters a region at one loop and may leave it from another, so two
+regions never come to read each other while each is convex among the nodes alone. Two unions can each be legal and
+not both (two chains, each ending in a buffer the other's store is written over): the edges are taken in the order of
+the graph, and the union met second is refused. The regions no path joins then merge by their depth in the graph of
+regions (`_by_depth`), first fit in that same order short of two that clash: the most kernels on a path into
+a region, counting every region before it and every other node that reads anything. A path from one region to another
+adds to the depth, so the regions of one depth are convex together and no two of the merged kernels need each other's
+outputs. Loops that only sit side by side — a router's two fills, two state write-backs, projections of one stored
+activation — are then one kernel, and `030_cut` offers each output region back. Regions of different extents share no
+outer loop, so the kernel lifted whole is one thread block that sweeps each output in turn; evidence decides between
+that and the cut. One rewrite joins one region: non-reconvergent consumers become output ports of one multi-output
+`LoopOp`, and a value several ports read is one subroutine each of them calls. The partition is a function of the
+graph alone, so the kernel set is the same whatever order the producers are visited in — what a walk that grew a
+region from each producer and shrank it on a refusal could not promise. A region is whole when it is decided, the
+side-by-side groups read off the graph of regions and not off joined kernels, so each is joined once from the loops
+the lowering wrote and no join takes a kernel a join made: a region joined in two stages can take another form than the
+same region joined at once. A region the join cannot build is an error (`ir/ARCHITECTURE.md`, the bound on writing a
+region out), never a smaller region. That maximal result is final: no later placement rule cuts it apart.
 
 **A fused kernel's loads say their types** (`020_type_loads`). What a kernel still loads after fusion is storage
 another kernel or the program wrote, at its tensor's type, and the rule writes that type on the load, in the kernel's
