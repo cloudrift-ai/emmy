@@ -89,7 +89,9 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
     """For each of ``targets``, the order its parameters index its workspace in: the order the parameters and loops
     around its first call bind the coordinates its arguments read, each argument by the innermost one it reads, so a
     workspace is laid out as the kernel that reads it walks it. Arguments that read to the same loop (a row's
-    quotient and its remainder) keep the order of their parameters, and one that reads none comes last.
+    quotient and its remainder) keep the order of their parameters, and one that reads none comes last. A call may
+    stand in ``body``, in a subroutine it reaches or in a recurrence's seed. A seed is not called: the kernel of its
+    recurrence's steps reads it at the recurrence's cells, so it is laid out as they are.
 
     ``units`` are the size-one axes the kernel's placement holds, each as the number of the placement's other axes
     ahead of it: the row the lift binds back, a matvec's unit row. A workspace keeps them, as the value has them in
@@ -99,7 +101,7 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
     A sum of products whose parameters only index its loads keeps none: its workspace is laid out in the
     contraction's own coordinates."""
     out: dict[Subroutine, tuple[int | None, ...]] = {}
-    for stmts, bound in ((body, ()), *((target.body, target.axes) for target in definitions(body))):
+    for stmts, bound in _readers(body):
         scopes = BodyAnalysis.from_body(stmts, bound).scopes
         for call in stmts.iter_of_type(Call):
             if call.target in out or not any(call.target is target for target in targets):
@@ -107,6 +109,11 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
             depth = {axis.name: at for at, axis in enumerate((*bound, *scopes[call.name].enclosing))}
             reached = [max((depth[name] for name in arg.free_vars() if name in depth), default=len(depth)) for arg in call.args]
             out[call.target] = tuple(sorted(range(len(reached)), key=lambda position: (reached[position], position)))
+    # A seed is read by the kernel of its recurrence's steps, at the recurrence's cells: it is laid out as they are.
+    for target in recurrences(body):
+        if target.seed not in out and any(target.seed is each for each in targets):
+            cells = out.get(target, range(len(target.axes)))
+            out[target.seed] = tuple(position - 1 for position in cells if position)
     if not units:
         return out
     held = _held_coordinates(body)
@@ -122,6 +129,16 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
             laid.append(position)
         out[target] = (*laid, *(None for _ in pending))
     return out
+
+
+def _readers(body: Body) -> tuple[tuple[Body, tuple], ...]:
+    """Every scope of ``body`` a call can stand in, with the axes bound around it: ``body`` itself, the body of each
+    subroutine its calls reach, and then the seed of each recurrence among those with what that seed reaches."""
+    found = list(definitions(body))
+    for target in found:  # grows as it is walked: a seed's own calls reach subroutines, recurrences among them
+        if target.seed is not None:
+            found += [each for each in (target.seed, *definitions(target.seed.body)) if each not in found]
+    return ((body, ()), *((target.body, target.axes) for target in found))
 
 
 def _indexes_only(target: Subroutine) -> bool:
@@ -650,6 +667,35 @@ def _fuse_sibling_producers(fragment: Graph, workspaces: tuple[str, ...], parent
             _splice_pieces(fragment, members, workspaces, parent)
 
 
+def _stored_pieces(root: Node, body: Body, workspaces: dict[Subroutine, str], stored: dict, buffer, *, units=(), last=frozenset()):
+    """The start of every cut of ``root``'s kernel ``body``: a fragment with the kernel's inputs (``buffer`` gives
+    each its tensor) and one piece per subroutine of ``workspaces``, storing its value at the type ``stored`` gives
+    it; beside the rest of ``body``, which reads the workspaces, and the workspaces' tensors.
+
+    A workspace is laid out as the kernel that reads it walks it (:func:`workspace_orders`), whatever the order of the
+    subroutine's own parameters. A recurrence of ``last`` keeps its last step alone, so its workspace has no step.
+    A piece that reads another's workspace follows the node that writes it."""
+    orders = workspace_orders(body, tuple(workspaces), units)
+    pieces, rest = cut_subroutines(body, workspaces, orders, last=last)
+    tensors = {}
+    for target, workspace in workspaces.items():
+        layout = (position for position in orders.get(target, range(len(target.axes))) if position != 0 or target not in last)
+        shape = tuple(Dim(1) if position is None else target.axes[position].extent for position in layout)
+        tensors[workspace] = Tensor(name=workspace, shape=shape or (Dim(1),), dtype=stored[target])
+    fragment = input_fragment(root, buffer)
+    # Each piece forms a kernel like any other, which says for itself what stays a subroutine in it. Each is formed
+    # once: forming a kernel normalizes its body, the cost of a cut of a large kernel.
+    pending = {workspace: LoopOp(body=piece) for workspace, piece in pieces.items()}
+    while pending:
+        ready = {workspace: piece for workspace, piece in pending.items() if not set(_reads(piece, pending)) - {workspace}}
+        assert ready, "cut pieces read each other's workspaces in a cycle"
+        for workspace, piece in ready.items():
+            inputs = [*_reads(piece, tensors), *_reads(piece, root.inputs)]
+            fragment.add_node(op=piece, inputs=inputs, outputs=(tensors[workspace],), node_id=workspace)
+            del pending[workspace]
+    return fragment, rest, tensors
+
+
 def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     """The fragment that replaces ``root``'s kernel cut at ``seams``: one piece per subroutine, storing its
     workspace, one per output region, storing the kernel's own outputs, and the piece that keeps the rest. Several
@@ -666,29 +712,9 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     workspaces = {seam.target: f"{root.id}__place_{seam_token(tile, seam.spelling)}_0" for seam in stored}
     held = (*tile.place.serial, *tile.place.free)
     units = tuple(sum(other.extent != 1 for other in held[:at]) for at, axis in enumerate(held) if axis.extent == 1)
-    orders = workspace_orders(body, tuple(workspaces), units)
-    pieces, rest = cut_subroutines(body, workspaces, orders)
     known: dict[Subroutine, object] = {}
-    tensors = {
-        workspace: Tensor(
-            name=workspace,
-            shape=tuple(Dim(1) if position is None else target.axes[position].extent for position in orders[target]) or (Dim(1),),
-            dtype=workspace_dtype(target, tile.inputs, known),
-        )
-        for target, workspace in workspaces.items()
-    }
-
-    fragment = input_fragment(root, tile.inputs.__getitem__)
-    # Each piece forms a kernel like any other, which says for itself what stays a subroutine in it. Each is formed
-    # once: forming a kernel normalizes its body, the cost of a cut of a large kernel.
-    pending = {workspace: LoopOp(body=piece) for workspace, piece in pieces.items()}
-    while pending:  # a piece that reads another's workspace follows the node that writes it
-        ready = {workspace: piece for workspace, piece in pending.items() if not set(_reads(piece, pending)) - {workspace}}
-        assert ready, "cut pieces read each other's workspaces in a cycle"
-        for workspace, piece in ready.items():
-            inputs = [*_reads(piece, tensors), *_reads(piece, root.inputs)]
-            fragment.add_node(op=piece, inputs=inputs, outputs=(tensors[workspace],), node_id=workspace)
-            del pending[workspace]
+    stored = {target: workspace_dtype(target, tile.inputs, known) for target in workspaces}
+    fragment, rest, tensors = _stored_pieces(root, body, workspaces, stored, tile.inputs.__getitem__, units=units)
 
     renamed = output_map(root)
     by_name = dict(zip(root.buffer_names(), root.outputs, strict=True))
@@ -771,7 +797,8 @@ def realize_forced(root: Node, buffer) -> tuple[Graph, dict[str, str]] | None:
 
     Each cut recurrence is the kernel of its own steps, which stores every one, or the last alone where nothing reads
     another; the rest reads them back, and reads the seed before the first step. A seed is cut into a kernel that
-    stores it over its cells, which the recurrence's kernel starts from. A piece's step holds what it reads of the
+    stores it over its cells, which the recurrence's kernel starts from. Each workspace is laid out as every cut's
+    is (:func:`_stored_pieces`): as the kernel that reads it walks it. A piece's step holds what it reads of the
     kernel's other values in place, as fusion wrote it: which of those are stored, and which kernels the pieces are cut
     into further, is the choice of each piece's own fork. Every kernel left is a Loop kernel, which the lift takes
     like any other."""
@@ -807,20 +834,15 @@ def realize_forced(root: Node, buffer) -> tuple[Graph, dict[str, str]] | None:
         raise ValueError(
             f"the kernel {root.id!r} holds {untyped}, cut into kernels of their own, and no type says what their workspaces hold"
         )
-    pieces, rest = cut_subroutines(body, workspaces, last=last)
-    fragment = input_fragment(root, buffer)
+    # A state is stored at its own type (``stored``), never at f32 for being a state: an integer count in a float
+    # workspace is wrong past what the float holds exactly.
+    fragment, rest, tensors = _stored_pieces(root, body, workspaces, stored, buffer, last=last)
     for target, workspace in workspaces.items():
-        piece = LoopOp(body=pieces[workspace])
-        if piece.body == body.rename_buffers({root.outputs[0].name: workspace}):
+        if fragment.nodes[workspace].op.body == body.rename_buffers({root.outputs[0].name: workspace}):
             raise ValueError(f"the kernel of the recurrence {target.name!r} does not run its steps under one outermost loop")
-        # A state is stored at its own type, never at f32 for being a state: an integer count in a float workspace
-        # is wrong past what the float holds exactly.
-        tensor = Tensor(workspace, tuple(axis.extent for axis in target.axes[target in last :]) or (1,), stored[target])
-        reads = [name for name in (*root.inputs, *workspaces.values()) if name in piece.inputs]
-        fragment.add_node(replace(piece, outputs={workspace: tensor}), reads, outputs=(tensor,), node_id=workspace)
     names = {tensor.name: f"{tensor.name}{_OUTER}" for tensor in root.outputs}
     outer = LoopOp(body=rest)
-    reads = [name for name in (*root.inputs, *workspaces.values()) if name in outer.inputs]
+    reads = [*_reads(outer, tensors), *_reads(outer, root.inputs)]
     kept = (root.outputs[0], *(replace(tensor, name=names[tensor.name]) for tensor in root.outputs[1:]))
     fragment.add_node(replace(outer, body=outer.body.rename_buffers(names), outputs={}), reads, outputs=kept, node_id=names[kept[0].name])
     fragment.outputs = list(names.values())

@@ -74,16 +74,16 @@
     "  for a1 in 0..8:",
     "    for a2 in 0..10:",
     "      for a3 in 0..10:",
-    "        in0 = load copy__8_base__s_ef6e226a72aa[a0, a1, 10, a3]",
-    "        in1 = load copy__8_base__s_ef6e226a72aa[a0, a1, a3, a2]",
+    "        in0 = load copy__8_base__s_ef6e226a72aa[a0, a1, a3, 10]",
+    "        in1 = load copy__8_base__s_ef6e226a72aa[a0, a1, a2, a3]",
     "        v0 = in1 * in0",
     "        acc0 <- add(acc0, v0) over a3",
-    "      in2 = load copy__8_base__s_ef6e226a72aa[a0, a1, 10, a2]",
+    "      in2 = load copy__8_base__s_ef6e226a72aa[a0, a1, a2, 10]",
     "      v1 = acc0 + in2",
     "      add_14[0, a0, a1, a2] = v1",
     "    for a4 in 0..64:",
     "      for a5 in 0..64:",
-    "        in3 = load copy__8_base__s_ef6e226a72aa[a0, a1, a4, a5]",
+    "        in3 = load copy__8_base__s_ef6e226a72aa[a0, a1, a5, a4]",
     "        copy__8_base[0, a0, a1, a4, a5] = in3"
    ]},"inputs":["copy__8_base__s_ef6e226a72aa"],"outputs":[["copy__8_base","f32",[1,48,8,64,64]],["add_14","f32",[1,48,8,10]]]}
   ]},"formed":true,"traced":0,"origins":["add_12","add_13","add_14","copy__8","copy__8_base","mul_18","mul_19","mul_20","select_14","select_16","select_18","slice_30","slice_31","slice_32","slice_34","slice_35","slice_36","slice_38","slice_39","slice_40","sum_10","sum_10_keepdim","sum_11","sum_11_keepdim","sum_12","sum_12_keepdim","unsqueeze_11","unsqueeze_11_bc","unsqueeze_12","unsqueeze_12_bc","unsqueeze_13","unsqueeze_13_bc"]}

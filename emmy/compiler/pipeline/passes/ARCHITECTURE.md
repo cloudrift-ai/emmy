@@ -107,7 +107,11 @@ lacks; as the lift learns to hold more, fewer are forced. A recurrence the kerne
 not call at one step of its own (`in_steps`) becomes the kernel of its steps, which stores every step, or the last alone
 where nothing reads another; the rest reads the stored steps back, and the seed before the first. A seed that is neither
 a buffer nor a number is stored over its cells by a kernel ahead of the loop. A recurrence inside a step carries the
-outer step among its cells. A piece's step holds what it reads of the kernel's other values in place, as fusion wrote
+outer step among its cells. The forced cut starts as every cut does (`_stored_pieces`, shared with `realize`): its
+workspaces take the cut's one layout rule below, laid out as the kernel that reads them walks them, a seed as its
+recurrence is, and a recurrence kept at its last step without its step. What it has of its own is what a state needs:
+a state and its seed are stored at their own type, and nothing joins a recurrence's piece with a sibling. A piece's
+step holds what it reads of the kernel's other values in place, as fusion wrote
 it, and `030_cut` offers each of them back. The cut is taken, not offered: a recurrence has no inline arm, and one
 launch that runs two loops over steps has no row yet. Each piece is a Loop kernel the lift rule takes like any other, so
 one that still holds what the lift cannot is cut again. A chain that starts from the state of
@@ -177,7 +181,8 @@ value in a workspace. Every call of it becomes a load of the workspace at the ca
 kernel, in the other subroutines and in the other pieces. A piece that reads another's workspace follows the node that
 writes it. The workspace spans the subroutine's parameters, in the order the loops around its first call bind what
 its arguments read (each argument by the innermost loop it reads), so it is laid out as the kernel that reads it walks
-it, whatever order the parameters stand in. It also keeps the size-one axes the kernel's placement holds (the
+it, whatever order the parameters stand in. A call may stand in the body, in a subroutine or in a recurrence's seed.
+It also keeps the size-one axes the kernel's placement holds (the
 row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what a
 program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters only
 index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace holds the f32

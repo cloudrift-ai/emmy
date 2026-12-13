@@ -200,9 +200,8 @@ def cut_subroutines(
         return tuple(at[position] for position in orders.get(target, range(len(at))) if position is not None)
 
     def stored_at(target: Subroutine, at: tuple) -> tuple:
-        if target in last:
-            return tuple(at[1:]) or (Literal(0, "int"),)
-        layout = orders.get(target, range(len(at)))
+        # A recurrence kept at its last step has no step in its workspace; its cells keep the layout's order.
+        layout = tuple(position for position in orders.get(target, range(len(at))) if position != 0 or target not in last)
         return tuple(Literal(0, "int") if position is None else at[position] for position in layout) or (Literal(0, "int"),)
 
     def read(stmt: Statement, own: Subroutine | None = None):

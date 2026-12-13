@@ -13,8 +13,8 @@ order protects a measured row, and the last PR records every hardware golden aga
 | 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | #1554, merged |
 | 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | merged (#1555) |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | merged (#1557) |
-| 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, not merged. Every gate passes at its head and every stored file is restamped from main's |
-| 6 | Scheduling and realization on the GPU | #1561, a draft. 6.0 is measured: the solve inside the step is slower today and is built as an arm all the same; the first form's one kernel is no faster than today's two. 6.1: the forced cut is the cut's own one arm |
+| 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, merged. Every gate passed at its head and every stored file was restamped from main's |
+| 6 | Scheduling and realization on the GPU | #1561, a draft. 6.0 is measured: the solve inside the step is slower today and is built as an arm all the same; the first form's one kernel is no faster than today's two. 6.1: the forced cut is the cut's own one arm. 6.1b: a carried state's cells are read by role, and the forced cut takes the cut's layout rule; the cells' order by content is left |
 | 6b | Optimization and cleanup, ahead of the tune: the compile time and memory the stack added come down, and what the PRs left in the wrong place is moved or removed | not started |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
 
@@ -936,6 +936,28 @@ module). Two things are known going in. The order moves with the size, so no lay
 (cells neither the step nor the seed tells apart stand as written) decides nothing today: none of the 116
 recurrences the goldens' programs pass through has two such cells. A seam's workspace is laid out as its reader
 walks it (`workspace_orders`), its parameters' order only breaking a tie, so a state's layout is what is at stake.
+
+As built so far:
+
+- **The readers go by role.** One rule (`state_cells`): a cell is mixed where the step reads the state at another
+  coordinate, every other cell is the state's own, an own cell a product takes from the state alone is a row, the
+  rest is the batch. Register storage, shared storage, the carry split and the compose walk read it. No carried
+  state of the goldens moves (54 states). A step that treats two own cells alike names no row and is refused (no
+  carry split, no register storage): no golden or corpus state is such. Which cell is the row there is a real
+  choice, to look at again with the storage site in 6.2.
+- **Two fixes of the form came first.** A nest its stores do not order is ordered by the body's identity digest,
+  not by its text (a kernel that stores one value in two layouts did not settle); 153 of the goldens' 538 programs
+  reach that order and no Tile kernel re-keys. And a storing kernel's steps run outermost through what placement
+  holds between its loops.
+- **The forced cut takes the layout rule.** One builder starts the chosen cut and the forced cut. 168 stored kernels
+  of the goldens move and no measured row. On the RTX 5090 the small chunk rule is faster (43.0 to 30.7 us) and the
+  Sinkhorn program slower (11.8 to 23.6 us): the writer's loops follow the reader's layout, and a sum its step
+  needs once a row is computed once a cell. Keeping that value is 6.2's.
+- **The tie of the layout rule** (two arguments that reach one loop: a quotient and its remainder) is decided by
+  the parameters' order today. 461 of 6,998 seams over the goldens' programs tie. "The slower argument first" is
+  counted, not built.
+- **Left:** the cells' order by content. With the patch on top, 22 of 170 tests of the state's storage fail;
+  register storage gives wrong numbers on the card, so a reader by place is left in its walk.
 
 **6.2 The storage site.** Today only a carried state has a storage site; a subroutine that is no recurrence has no
 schedule key at all. This stage makes the site for every subroutine a kernel keeps, addressed by its content, with its

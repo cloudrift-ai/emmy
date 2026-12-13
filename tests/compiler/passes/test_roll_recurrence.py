@@ -389,6 +389,40 @@ def test_a_kernel_reads_the_state_of_a_recurrence_it_does_not_run_step_by_step()
     np.testing.assert_allclose(got["kept"], np.einsum("sik,skj->sij", q, states), rtol=1e-5)
 
 
+def test_a_recurrence_the_lift_cuts_out_is_stored_as_its_reader_walks_it() -> None:
+    """A kernel that reads a recurrence it does not run step by step gets it from a workspace, which the cut's one
+    layout rule lays out: each coordinate by the innermost loop of the reader that its argument reads. The reader
+    here folds over the state's first cell, so the workspace holds the state with its two cells the other way round,
+    and the kernels the lift leaves compute what the one kernel did."""
+    from emmy.compiler.graph import Graph, Tensor  # noqa: PLC0415
+
+    lines = _STORING.replace("(a0 - 1, a4, a3)", "(a0, a4, a3)").splitlines(keepends=True)
+    text = "".join(line for line in lines if "states[" not in line and "(a0, a1, a2)" not in line and "for a2" not in line)
+    graph = Graph()
+    for name in ("k", "q"):
+        graph.add_node(InputOp(), [], Tensor(name, (3, 4, 4), "f32"), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(text)), ["k", "q"], Tensor("kept", (3, 4, 4), "f32"), node_id="kept")
+    graph.inputs, graph.outputs = ["k", "q"], ["kept"]
+
+    lifted = Pipeline.build(["tile/lift"]).run(graph)
+    kernels = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    assert len(kernels) == 2, "the kernel of the recurrence's steps, and the kernel that reads them"
+
+    rng = np.random.default_rng(0)
+    arrays = {"k": rng.random((3, 4, 4), dtype=np.float32), "q": rng.random((3, 4, 4), dtype=np.float32)}
+    for node_id in lifted.topological_order():
+        node = lifted.nodes[node_id]
+        if isinstance(node.op, TileOp):
+            loop = LoopOp(body=node.op.loop_body)
+            shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
+            result = execute_loop_op_cpp(loop, arrays, shapes)
+            arrays.update(zip(loop.outputs, result if isinstance(result, tuple) else (result,), strict=True))
+    states = np.cumsum(arrays["k"], axis=0)
+    (workspace,) = (name for name in arrays if name not in ("k", "q", "kept"))
+    np.testing.assert_allclose(arrays[workspace], states.transpose(0, 2, 1), rtol=1e-5)
+    np.testing.assert_allclose(arrays["kept"], np.einsum("sik,skj->sij", arrays["q"], states), rtol=1e-5)
+
+
 def test_the_steps_of_a_storing_kernel_run_outermost_through_what_stands_between_its_loops() -> None:
     """A nest whose stores do not put the step first arrives with the step loop inside the others, and placement
     holds a value of an outer loop and a reduction between them. The steps still run outermost: each of those stays
