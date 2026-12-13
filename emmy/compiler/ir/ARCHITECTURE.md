@@ -819,7 +819,8 @@ the written-out form, and reads the body as it is given. It is the one place whe
   decides nothing. The first step starts from a value of the body, from a buffer it loads, or from the state another
   recurrence of the body holds at one step, which is the seed: the zeros the loop was seeded with, a fill, a
   softmax, an input, where another walk stood. A walk that starts from another's state is a recurrence whichever of
-  the two rolls first, and both orders leave one text.
+  the two rolls first, and both orders leave one text. The two are matched by their cells of more than one value: a
+  cell of one value, which either may stand over and the other not, takes no part.
 - **The proof** is the step proof (`numbering::prove`): the steps number alike with the integers of their coordinate
   expressions and static extents apart, and every such integer moves by one amount a step. Steps that read other
   buffers are other computations, the layers of a model each with its weights, and are no chain. A chain that is

@@ -173,8 +173,9 @@ for their integers, each step written out between two states and held to the ste
 with every read of a state a call of it at its step. The chains stand in the order of their content, and a chain is
 asked for its reading in that order. The state the proved steps start from is a step too where it is their body at
 its place (`placed`, which the select merge reads an edge branch by). A chain may start from the state another
-recurrence holds at one step, and the two roll into one text whichever rolls first. It returns why it left each
-chain, which the error of a chain that cannot be written out carries.
+recurrence holds at one step, and the two roll into one text whichever rolls first. A read of that state is carried
+across by the cells of more than one value (`across`): either side may stand over a cell of one value the other
+does not have. It returns why it left each chain, which the error of a chain that cannot be written out carries.
 
 `normalize/cells.rs` drops a recurrence's cell of one value (`drop_single_cells`), right after the roll: the
 parameter, its argument in every call and in every read a step back, and the cell of the seed. A recurrence is not
