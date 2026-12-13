@@ -176,19 +176,29 @@ def _joined(
     """``groups`` with every two joined by a loop edge merged while the union stays convex. Equal boundaries part two
     loops one of which reads past a boundary the other does not (a scan feeding only one), though nothing lies between
     them: the union is still one kernel when every node on a path between its members can join it, no member
-    reads past a stop of its own, and no two members clash (:func:`_clashes`)."""
+    reads past a stop of its own, and no two members clash (:func:`_clashes`). A path is one of the graph of regions:
+    it enters a region at one loop and leaves it from any other, so two regions never come to read each other, each
+    convex among the nodes alone."""
     upstream: dict[str, set[str]] = {nid: set() for nid in order}
     for nid, below in downstream.items():
         for other in below:
             upstream[other].add(nid)
     group_of = {nid: index for index, members in enumerate(groups) for nid in members}
 
+    def beyond(members: set[str], reach: dict[str, set[str]]) -> set[str]:
+        """Every node a path of the graph of regions leads to from ``members``, along ``reach``."""
+        found = set().union(*(reach[nid] for nid in members))
+        entered: set[int] = set()
+        while fresh := {group_of[nid] for nid in found & fusable} - entered:
+            entered |= fresh
+            found.update(*(groups[index] for index in fresh), *(reach[nid] for index in fresh for nid in groups[index]))
+        return found
+
     def union(first: int, second: int) -> set[int] | None:
         joined = {first, second}
         while True:
             members = set().union(*(groups[index] for index in joined))
-            between = set().union(*(downstream[nid] for nid in members)) & set().union(*(upstream[nid] for nid in members))
-            outside = between - members
+            outside = (beyond(members, downstream) & beyond(members, upstream)) - members
             if not outside:
                 break
             if not outside <= fusable:
@@ -198,11 +208,13 @@ def _joined(
             return None
         return joined
 
+    position = {nid: index for index, nid in enumerate(order)}
     merged = True
     while merged:
         merged = False
         for nid in order:
-            for user in graph.users(nid) if nid in fusable else ():
+            # Two unions can each be legal and not both: the edges are taken in the order of the graph.
+            for user in sorted(graph.users(nid), key=position.get) if nid in fusable else ():
                 if user not in fusable or group_of[user] == group_of[nid]:
                     continue
                 if (joined := union(group_of[nid], group_of[user])) is None:

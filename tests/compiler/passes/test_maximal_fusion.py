@@ -412,6 +412,31 @@ def test_a_loop_that_reads_nothing_is_still_a_kernel_on_the_path_to_its_reader()
     assert sorted(nid for nid, node in fused.nodes.items() if isinstance(node.op, LoopOp)) == ["base", "out"]
 
 
+def test_two_regions_that_would_read_each_other_are_never_both_formed() -> None:
+    """Two chains, each ending in a buffer the other chain's store is written over. A store joins the chain it
+    reads from, and never the one whose buffer it lands in. Either union is legal, and both together are two
+    kernels that each need the other's output: the first in the order of the graph is taken, and the other store
+    stays a kernel of its own."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (8,)), node_id="x")
+
+    def copied(source: str, name: str, extent: int = 8) -> LoopOp:
+        return LoopOp(body=parse_body(f"for i in 0..{extent}:\n  v = load {source}[i]\n  {name}[i] = v"))
+
+    for chain in "ab":
+        graph.add_node(copied("x", f"head_{chain}"), ["x"], Tensor(f"head_{chain}", (8,)), node_id=f"head_{chain}")
+        graph.add_node(copied(f"head_{chain}", f"base_{chain}"), [f"head_{chain}"], Tensor(f"base_{chain}", (8,)), node_id=f"base_{chain}")
+    for chain, other in ("ab", "ba"):
+        store = copied(f"head_{chain}", f"out_{chain}", 3)
+        landed = Tensor(f"out_{chain}", (8,), alias=f"base_{other}")
+        graph.add_node(store, [f"head_{chain}", f"base_{other}"], landed, node_id=f"out_{chain}")
+    graph.inputs, graph.outputs = ["x"], ["out_a", "out_b"]
+    fused = Pipeline.build(["loop/fusion"]).run(graph)
+    stored = sorted(sorted(node.buffer_names()) for node in fused.nodes.values() if isinstance(node.op, LoopOp))
+    # The first chain with its store, the second chain, whose head its store still reads, and that store.
+    assert stored == [["base_a", "out_a"], ["base_b", "head_b"], ["out_b"]]
+
+
 @pytest.mark.parametrize("code", [_delta(1, 6, 4, 2), _SINKHORN.format(iters=3, n=2, r=3, c=3), _SIDE_BY_SIDE, _BESIDE_A_RECURRENCE])
 def test_the_kernel_set_does_not_depend_on_the_order_the_producers_are_visited_in(code: str) -> None:
     """Fusion decides its regions from the graph before it merges any, so the kernels are the same
