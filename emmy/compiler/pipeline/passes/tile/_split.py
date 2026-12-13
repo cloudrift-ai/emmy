@@ -417,19 +417,22 @@ def _carry_stores(loop: Loop, states: dict[str, State]) -> str | None:
 
 def _affine_state(tile: TileOp):
     """The one state ``tile`` carries, as ``(its update, the affine reading of the step in it)``, or ``None``: several
-    states, or a step that is not affine in its state (:meth:`Fold.affine`)."""
+    states, or a step that is not affine in its state (:meth:`Fold.affine`). The cell a probe packs along is the
+    state's row, by what the step does with it (``TileOp.state_roles``) and not by where it stands. A step that
+    treats two of the state's own cells alike (one map for every row of a batch) names no row, and is not read."""
     if len(tile.states) != 1:
         return None
     carry = State(tile.states[0].write, tile.states[0].seed)
-    view = tile.op.affine(carry.name, carry.cells, carry.value)
+    rows = tile.state_roles.rows
+    view = tile.op.affine(carry.name, carry.cells, carry.value, rows[0] if len(rows) == 1 else None)
     return None if view is None else (carry, view)
 
 
 def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredFork] | None:
     """The split fork for a kernel that CARRIES A STATE — the unsplit walk beside one structural
     option per width the step axis divides into — or ``None`` when there is nothing to decide: a
-    step that is not affine in its state (:meth:`Fold.affine`), a block the probe cannot pack
-    (fewer kept than mixed cells), a walk under a free loop of more than one coordinate outside the
+    step that is not affine in its state or names no one row of it (:func:`_affine_state`), a block the probe
+    cannot pack (fewer kept than mixed cells), a walk under a free loop of more than one coordinate outside the
     carrying one (:func:`_carrying_body`), stores the parts cannot write side by side
     (:func:`_carry_stores`), a piece of a realized split. Only the
     deferred finalize exists here (``g<n>k``): the parts' maps compose in a kernel, there is nothing

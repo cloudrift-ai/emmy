@@ -20,7 +20,7 @@ from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.state import own_cells
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, stored_form
+from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, shared_state, stored_form
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, statements, text
 
@@ -304,6 +304,58 @@ def test_a_state_stored_with_its_batch_inside_matches_the_one_stored_batch_first
     array = (np.random.default_rng(0).standard_normal((2, 40, 40)) * 0.03).astype(np.float32)
     turned = backend.run(programs[0], input_data={"seed": np.ascontiguousarray(array.transpose(1, 0, 2))})[0].outputs["out"]
     np.testing.assert_array_equal(turned, backend.run(programs[1], input_data={"seed": array})[0].outputs["out"])
+
+
+def _column_step(n=32):
+    """Each step divides every column of the state by its sum: the step folds over the row and repeats over the
+    column, which stands behind the row in the state's store."""
+    body = parse_body(
+        f"""
+        for t in 0..3:
+            for r in 0..{n}:
+                for c in 0..{n}:
+                    for k in 0..{n}:
+                        other = load state[t - 1, k, c]
+                        total <- add(total, other)
+                    old = load state[t - 1, r, c]
+                    next = divide(old, total)
+                    state[t, r, c] = next
+                    out[t, r, c] = next
+        """
+    )
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("seed", (n, n), F32), node_id="seed")
+    graph.add_node(LoopOp(body=recurrent(body, {"state": "seed"})), ["seed"], Tensor("out", (3, n, n), F32), node_id="out")
+    graph.inputs, graph.outputs = ["seed"], ["out"]
+    return graph
+
+
+def test_a_block_owns_a_cell_the_step_repeats_over_though_it_stands_behind_the_one_it_folds():
+    """The batch is the cells the step repeats over, wherever they stand: a step that folds over the row of its state
+    and repeats over the column gives each column a block of its own, which holds that column alone."""
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_column_step())
+    (tile,) = (node.op.with_io(lifted, node) for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    program = carried_program(tile)
+    _, carried, owned = program
+    row, column = carried.cells
+    assert owned == (column,)
+    assert shared_state(tile, program)[1] == (32,), "shared memory holds one column: the rows of it"
+
+
+@requires_cuda
+def test_a_block_a_column_matches_the_ordered_launches():
+    backend = CudaBackend()
+    programs = []
+    for storage in ("d1/smem", ""):
+        with pinned_knobs({"PLACE": "fuse", "FAST_MATH": False, "STAGE": storage}):
+            programs.append(Pipeline.build(CUDA_PASSES).run(_column_step(), ctx=Context.probe()))
+    (shared_op,) = (node.op for node in programs[0].nodes.values() if isinstance(node.op, CudaOp))
+    assert not shared_op.serial and shared_op.knobs["STAGE"] == "d1/smem"
+    assert shared_op.grid[0] == (32,), "one block a column, where the place of the column gave one block for the state"
+    seed = (np.random.default_rng(0).random((32, 32)) + 0.1).astype(np.float32)
+    held, launched = (backend.run(program, input_data={"seed": seed})[0].outputs["out"] for program in programs)
+    np.testing.assert_allclose(held, launched, rtol=1e-6)
+    np.testing.assert_allclose(held[-1].sum(0), np.ones(32), rtol=1e-5)
 
 
 def test_ordered_launches_store_a_scan_s_last_state_at_the_last_launch_alone():

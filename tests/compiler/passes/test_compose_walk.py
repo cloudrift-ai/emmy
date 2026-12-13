@@ -27,12 +27,13 @@ from emmy.compiler.pipeline.passes.tile._fromloop import carried, stored_form
 from tests.compiler.helpers import recurrent, requires_cuda
 
 
-def _walk_body(batch: int, rows: int, start: str | None = None, whole: bool = False) -> Body:
+def _walk_body(batch: int, rows: int, start: str | None = None, whole: bool = False, batch_last: bool = False) -> Body:
     """A forward substitution over ``rows`` rows as one kernel that carries its state, with the coefficients read
     from the input and the sum over the rows that hold a value. A row starts from its own coefficients, or from
     ``start`` where that names another buffer. A step writes the cells left of its row's diagonal, or (``whole``)
-    its whole row."""
+    its whole row. The state is stored with its batch first, or (``batch_last``) behind its matrix."""
     summed, written = ("0..s + 1", "i == s + 1") if whole else ("j + 1..s + 1", "i == s + 1 && j < s + 1")
+    above, here = ("k, j, b", "i, j, b") if batch_last else ("b, k, j", "b, i, j")
     return recurrent(
         f"""
 for s in 0..{rows - 1}:
@@ -41,29 +42,29 @@ for s in 0..{rows - 1}:
       for j in 0..{rows}:
         for k in {summed} of {rows}:
           c = load a[b, s + 1, k]
-          x = load state[s - 1, b, k, j]
+          x = load state[s - 1, {above}]
           p = c * x
           acc <- add(acc, p) over k
         own = load {start or "a"}[b, s + 1, j]
         new = acc + own
-        old = load state[s - 1, b, i, j]
+        old = load state[s - 1, {here}]
         v = select:
           new when {written}
           old when true
-        state[s, b, i, j] = v
+        state[s, {here}] = v
         out[b, i, j] = v
 """,
         {"state": 0.0},
     )
 
 
-def _walk_graph(batch: int, rows: int, start: str | None = None, whole: bool = False) -> Graph:
+def _walk_graph(batch: int, rows: int, start: str | None = None, whole: bool = False, batch_last: bool = False) -> Graph:
     """The graph of :func:`_walk_body`: its inputs and the one kernel."""
     graph = Graph()
     names = ["a", *([start] if start else [])]
     for name in names:
         graph.add_node(InputOp(), [], Tensor(name, (batch, rows, rows), F32), node_id=name)
-    op = LoopOp(body=_walk_body(batch, rows, start=start, whole=whole))
+    op = LoopOp(body=_walk_body(batch, rows, start=start, whole=whole, batch_last=batch_last))
     out = Tensor("out", (batch, rows, rows), F32)
     graph.add_node(replace(op, outputs={"out": out}), list(op.inputs), outputs=(out,), node_id="out")
     graph.inputs, graph.outputs = names, ["out"]
@@ -170,6 +171,21 @@ def test_a_step_that_writes_its_whole_row_composes_over_every_column() -> None:
     np.testing.assert_allclose(_run(graph, arrays), _row_loop(arrays["a"], whole=True), rtol=1e-4, atol=1e-5)
 
 
+def test_the_column_is_the_cell_the_coefficient_does_not_read_wherever_the_state_keeps_it() -> None:
+    """A step that writes its whole row says nothing of the column by its test, so the column is what the sum does
+    with each cell: the one its coefficient does not read. A state stored with its batch behind its matrix composes
+    over the same column, not over the cell that stands last."""
+    arrays = _inputs(16, 16)
+    (node,) = _kernels(_walk_graph(16, 16, whole=True, batch_last=True))
+    walk = compose_walk.walk_of(*stored_form(node.op.body))
+    row, column, batch = (cell.name for cell in walk.carry.cell)
+
+    assert walk.row == row and compose_walk._column(walk) == column != batch
+
+    graph = _composed(_walk_graph(16, 16, whole=True, batch_last=True))
+    np.testing.assert_allclose(_run(graph, arrays), _row_loop(arrays["a"], whole=True), rtol=1e-4, atol=1e-5)
+
+
 def test_rows_that_do_not_halve_down_to_one_are_refused() -> None:
     with pytest.raises(ValueError, match="do not halve"):
         _composed(_walk_graph(2, 12))
@@ -252,12 +268,10 @@ def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     """The step is no one matrix on every column, so the probe's split has nothing to offer; the fork offers the
     walk whole beside its steps composed as the rows they wrote, spelled as one step a part to every depth."""
     from emmy.compiler.pipeline import Match  # noqa: PLC0415
-    from emmy.compiler.pipeline.passes.tile._fromloop import State  # noqa: PLC0415
-    from emmy.compiler.pipeline.passes.tile._split import split_forks  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._split import _affine_state, split_forks  # noqa: PLC0415
 
     cut, node, _ = _walk(8)
-    carry = State(node.op.states[0].write, node.op.states[0].seed)
-    assert node.op.op.affine(carry.name, carry.cells, carry.value) is None
+    assert _affine_state(node.op) is None
 
     undecided = replace(node, op=replace(node.op, split_consumed=False))
     forks = split_forks(Match(graph=cut, root_node_id=node.id, rule=None), undecided)

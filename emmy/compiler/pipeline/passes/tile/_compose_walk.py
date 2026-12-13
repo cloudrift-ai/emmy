@@ -258,6 +258,18 @@ def _left_of_diagonal(walk: Walk) -> str | None:
     raise ValueError(f"a step that writes the cells where {condition} is not read")
 
 
+def _column(walk: Walk) -> str:
+    """The column of the matrix ``walk``'s sum reads its state as, where a step writes its whole row: the one cell
+    beside the row that the coefficient does not read, wherever it stands in the state's store. A coefficient that
+    reads every other cell is a matrix of its own at each, and one that leaves two does not say which is the column:
+    neither is read."""
+    read = {name for index in walk.total.coefficient.index for name in index.free_vars()}
+    found = [cell for cell in walk.carry.cells if cell != walk.row and cell not in read]
+    if len(found) != 1:
+        raise ValueError(f"the step's sum over the rows above names no one column of its state: {found or 'none'}")
+    return found[0]
+
+
 def _one_value(walk: Walk, column: str) -> bool:
     """Whether a row starts from the coefficients the step multiplies the rows above by: the same read, at the
     column in place of the row summed over. A part's matrix and what its rows start from are then one value."""
@@ -303,7 +315,7 @@ def composition(walk: Walk) -> list[tuple[Body, tuple[str, ...]]]:
     (write,) = walk.writes
     step, row, first, total = walk.step, walk.row, walk.first, walk.total
     rows, summed, steps = walk.extent(row), total.loop.axis.name, walk.loop.axis.extent.as_static()
-    column = _left_of_diagonal(walk) or next(cell for cell in reversed(walk.carry.cells) if cell != row)
+    column = _left_of_diagonal(walk) or _column(walk)
     triangular = bool(walk.conditions)
     if rows & (rows - 1) or walk.extent(column) != rows or first + steps > rows:
         raise ValueError(f"{rows} rows do not halve down to one row a part")

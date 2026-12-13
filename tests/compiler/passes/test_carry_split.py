@@ -21,8 +21,7 @@ from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import carries_partition
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._fromloop import State
-from emmy.compiler.pipeline.passes.tile._split import split_forks
+from emmy.compiler.pipeline.passes.tile._split import _affine_state, split_forks
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import recurrent, requires_cuda
 from tests.compiler.ir.test_carried_state import N, _graph, _inputs, _reference, _step, _text
@@ -30,9 +29,9 @@ from tests.compiler.ir.test_carried_state import N, _graph, _inputs, _reference,
 STEPS = 8
 
 
-def _run(graph, batch: int | None = None) -> dict[str, np.ndarray]:
+def _run(graph, batch: int | None = None, shared: bool = True) -> dict[str, np.ndarray]:
     """Every kernel of ``graph`` as Loop IR, in order, over the fixture's inputs."""
-    arrays = _inputs(batch=batch, steps=STEPS)
+    arrays = _inputs(batch=batch, steps=STEPS, shared=shared)
     for node_id in graph.topological_order():
         node = graph.nodes[node_id]
         if isinstance(node.op, TileOp):
@@ -45,8 +44,8 @@ def _run(graph, batch: int | None = None) -> dict[str, np.ndarray]:
 
 def _affine(tile: TileOp):
     """The affine reading of ``tile``'s step in the one state it carries."""
-    state = State(tile.states[0].write, tile.states[0].seed)
-    return tile.op.affine(state.name, state.cells, state.value)
+    found = _affine_state(tile)
+    return None if found is None else found[1]
 
 
 def _cut(graph, pins: dict) -> object:
@@ -126,15 +125,31 @@ def test_a_coefficient_that_varies_with_the_kept_cell_offers_no_split() -> None:
 
 def test_a_walk_under_an_outer_loop_splits_with_that_coordinate_a_cell() -> None:
     """A free loop outside the carrying one runs one recurrence per trip, so its coordinate is a cell of the state
-    like any other: the walk splits, and its parts reproduce every row's sequential walk."""
+    like any other: the walk splits, and its parts reproduce every row's sequential walk. Each row of the batch has
+    a map of its own, so the step says which cell the probe packs along: the one the map does not read."""
     from tests.compiler.ir.test_carried_state import _batched_graph  # noqa: PLC0415
 
-    graph = _cut(_batched_graph(steps=STEPS), {"REDUCE": "g2k"})
+    graph = _cut(_batched_graph(steps=STEPS, shared=False), {"REDUCE": "g2k"})
     tiles = {node.id: node.op for node in graph.nodes.values() if isinstance(node.op, TileOp)}
     assert sorted(tiles) == ["out", "out__probe", "out__probe_seed", "out__start"]
 
-    arrays = _run(graph, batch=2)
+    arrays = _run(graph, batch=2, shared=False)
     np.testing.assert_allclose(arrays["out"], _reference(arrays), rtol=1e-4, atol=1e-5)
+
+
+def test_a_step_that_treats_two_cells_of_its_state_alike_names_no_row_and_offers_no_split() -> None:
+    """One map shared by every row of a batch reads neither the batch nor the column, so the step does not say which
+    of the two is the row of its state's matrix. Nothing reads that off where a cell stands: the step is not read as
+    affine, the split is not offered and register fragments do not hold the state."""
+    from emmy.compiler.pipeline import Match  # noqa: PLC0415
+    from tests.compiler.ir.test_carried_state import _batched_graph  # noqa: PLC0415
+
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_batched_graph(steps=STEPS))
+    (node,) = (n for n in lifted.nodes.values() if isinstance(n.op, TileOp))
+    roles = node.op.state_roles
+    assert len(roles.mixed) == 1 and len(roles.rows) == 2 and not roles.batch
+    assert _affine(node.op) is None and split_forks(Match(graph=lifted, root_node_id=node.id, rule=None), node) is None
+    assert node.op.resident_state is None
 
 
 @pytest.mark.parametrize("parts", [2, 4])

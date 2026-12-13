@@ -1114,18 +1114,21 @@ impl PyFold {
         })
     }
 
-    /// The `AffineView` of this step in the carried `state`, `value` its next value and `cells` its cell axes, or
-    /// `None`.
+    /// The `AffineView` of this step in the carried `state`, `value` its next value, `cells` its cell axes and
+    /// `row` the cell a probe packs along (`None` where the step names none), or `None`.
+    #[pyo3(signature = (state, cells, value, row))]
     fn affine(
         &self,
         state: &Bound<'_, PyAny>,
         cells: &Bound<'_, PyAny>,
         value: &Bound<'_, PyAny>,
+        row: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Option<PyAffineView>> {
         let found = self.fold.affine(
             name_from_py(state)?,
             &names_of(cells)?,
             name_from_py(value)?,
+            row.map(name_from_py).transpose()?,
         );
         Ok(found.py()?.map(|view| PyAffineView { view }))
     }

@@ -57,7 +57,7 @@ from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
 from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, refused_roots
 from emmy.compiler.ir.tile.path import Site, sites
-from emmy.compiler.ir.tile.state import state_cells
+from emmy.compiler.ir.tile.state import Cells, state_cells
 
 
 def observed_result_names(op) -> frozenset[str]:
@@ -544,7 +544,7 @@ class TileOp(Op):
         cells = tuple(cell.name for cell in carry.index[1:] if isinstance(cell, Var))
         if len(cells) < 2 or any(axis.extent.as_static() != 1 for axis in carrying.place.free if axis.name not in cells):
             return None
-        roles = state_cells(carrying.op, carrying.stored_body, carry, {spec.write.output for spec in states})
+        roles = carrying.state_roles
         if len(cells) != len(carry.index) - 1 or len(roles.mixed) != 1 or len(roles.rows) != 1:
             return None
         (col,), (row,), batch = roles.mixed, roles.rows, roles.batch
@@ -558,6 +558,15 @@ class TileOp(Op):
         if extent[row] % 16 or any(extent[name] % 8 for name in (col, *columns)):
             return None
         return state
+
+    @cached_property
+    def state_roles(self) -> Cells | None:
+        """The cells of the one state this kernel carries, each by what the step does with it
+        (``state.state_cells``), or ``None`` where it carries no state or several."""
+        if len(self.states) != 1:
+            return None
+        write = self.states[0].write
+        return state_cells(self.op, self.stored_body, write, {write.output})
 
     @cached_property
     def _carrying(self) -> TileOp | None:

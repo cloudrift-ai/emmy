@@ -56,13 +56,27 @@ index over the state, holds no cell: the lift drops that coordinate from the sta
 so a state's cell is its axes alone, and the step's affine reading and the split across the sequence count a read's
 coordinates against them.
 
+**A state's cells are read by what the step does with each, never by where a cell stands in the state's store**
+(`TileOp.state_roles`, the one rule in `state.state_cells`). The order of a store's coordinates is a layout, and a
+layout follows the kernel that reads the value. A cell is *mixed* where some read of the state a step back stands at
+another coordinate (a product folds over it, a walk reads another row). Every other cell is the state's *own*: every
+live read stands at the cell's own coordinate, on every path that consumes it. Among the own cells a *row* is one a
+product takes from the state alone, since its other operand does not read it: the product is the state's matrix
+against that operand's, with that cell its rows. The rest is the *batch*, the cells the step repeats over. Register
+storage takes its column, its row and its batch from these roles, shared storage its batch, the split across the
+sequence the cell its probe packs along (the row), and the composition of a row walk its column (the cell the
+coefficient of its sum does not read, the same rule on the walk's own statements). A step that treats two own cells
+alike, one map for every row of a batch, names no one row. Nothing guesses it from the place: such a state takes no
+register storage and no split.
+
 A kernel that carries a state takes the cuts of any kernel at the seams whose cone reads no state (`030_cut`), and
 a state has one kernel-set decision of its own, the **split across the sequence** (`REDUCE@map.1/scan=g<n>k[<p>]`,
 bare where the step has no reduction of its own; offered by `030_cut` through `_split.realize_carry_split`). It needs
-the step AFFINE in the state and column-wise (`Fold.affine`, asked of the step with the state's name, cells and
-next value: every load of the state keeps the cell's own coordinate at every position but one), because then a
-part's steps compose as an affine map `S ← A·S + b`. A step that is not affine (one that multiplies two reads of
-its state) offers nothing and stays one kernel. So does a walk whose stores the parts cannot write side by side.
+the step AFFINE in the state and column-wise (`Fold.affine`, asked of the step with the state's name, cells, next
+value and row: every load of the state keeps the cell's own coordinate at every position but one, and the map does
+not vary with the row), because then a part's steps compose as an affine map `S ← A·S + b`. A step that is not
+affine (one that multiplies two reads of its state) offers nothing and stays one kernel. So does a walk whose stores
+the parts cannot write side by side.
 
 The split is up to five kinds of kernel, each lifted from Loop IR like the walk:
 
