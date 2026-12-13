@@ -952,9 +952,12 @@ writes the chain out, and the answer is the roll, never a smaller region.
   decode-softmax values that fusion hoists into the enclosing scope; copy-alias elimination then removes the identity
   update before total reduction lifting.
 - `canonicalize_free_axis_order` — sort outer free Loops by their row-major position in boundary writes, so output
-  storage geometry rather than axis spelling decides the nest. When the writes cannot totally order the chain, axis
-  roles and the least complete alpha-renamed form decide the order. Role expressions use a fixed coordinate order,
-  independent of the current nest, so affine expression ordering cannot make the loops swap on every round. A nest
+  storage geometry rather than axis spelling decides the nest. When the writes cannot totally order the chain (no
+  store carries a pair of axes together, or two stores order a pair differently, as a value stored in two layouts
+  does), what the body does with each axis decides, and then the nest of the least identity. Both are read off the
+  body's identity digest, never off its text: the text names values and orders statements as the round before left
+  them, so a key read off it could order two loops of one extent one way in one round and the other way in the
+  next. Role expressions use a fixed coordinate order, independent of the current nest, for the same reason. A nest
   that stands beside other statements (a scalar the kernel loads ahead of it) is ordered as one that stands alone.
   The nest is its free loops one inside the other through what placement holds between them, a value of the outer
   loop alone or a reduction: where those stand follows the order of the loops, so a nest that arrives with them

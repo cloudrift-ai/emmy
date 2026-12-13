@@ -4,14 +4,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{assign, canonicalize_expressions, rename_ssa_sequential, substituted, with_bodies};
+use super::{assign, canonicalize_expressions, substituted, with_bodies};
 use crate::body::{Body, free_ssa};
 use crate::expr::{Expr, Expression, affine_form};
 use crate::field::AxisRef;
-use crate::numbering::Key;
+use crate::numbering::{Chains, Key, digest};
 use crate::order::is_protocol;
 use crate::statement::*;
-use crate::text::structural_body_text;
 use crate::{Name, Result};
 
 // --- size-one axes ----------------------------------------------------------------------------------------
@@ -302,13 +301,17 @@ pub(crate) fn rename_axes(body: &Body, mapping: &HashMap<Name, Name>) -> Body {
     body.map_each(&mut |stmt| Statement::substitute(stmt, &sigma))
 }
 
-pub(crate) fn text_key(body: &Body) -> Key {
-    Key::text(structural_body_text(body))
+/// A body's content as a key: its identity digest. The digest reads no name a value or a buffer was given and no
+/// order the statements stand in, so a body keys alike however the round before wrote it down.
+fn content_key(body: &Body) -> Key {
+    Key::Num(digest(body, None, Chains::Flat).0)
 }
 
 /// Sort each outer free-loop chain by row-major output storage order: by the depth every store carries each axis at,
 /// or, where stores of different rank carry them at different depths, by the order the stores agree on. Where the
-/// stores do not order it, by the least renamed structural form. A nest that stands beside other statements (a
+/// stores do not order it, by what the body does with each axis and then by the nest of the least identity: both
+/// read off the body's digest, never off its text, which names values and orders statements as the round before
+/// left them. A nest that stands beside other statements (a
 /// scalar the kernel loads ahead of it) is ordered as one that stands alone: what stands beside a nest says nothing
 /// of its order, and a kernel written out again would otherwise keep the order its nest took while it stood alone.
 pub fn canonicalize_free_axis_order(body: &Body) -> Result<Body> {
@@ -467,7 +470,7 @@ fn ordered_nest(body: &Body) -> Result<Body> {
                 Key::tuple([
                     metadata[&focus.axis.name].clone(),
                     Key::Int(source_arity as i64),
-                    text_key(&focused),
+                    content_key(&focused),
                 ]),
             ]);
             role_of.insert(focus.axis.name, role);
@@ -505,7 +508,7 @@ fn ordered_nest(body: &Body) -> Result<Body> {
             for l in order.iter().rev() {
                 result = loop_over(l.axis.clone(), result, l);
             }
-            text_key(&rename_ssa_sequential(&result))
+            content_key(&result)
         };
         let per_group: Vec<Vec<Vec<Loop>>> = groups
             .values()
@@ -581,5 +584,30 @@ for j in 0..4:
             second.contains("for a0 in 0..8:\n  for a1 in 0..4:"),
             "{second}"
         );
+    }
+
+    /// Two stores that name two loops of one extent in opposite orders do not order the nest. What the body does
+    /// with each loop does, read off its content: the same kernel written with its statements in another order,
+    /// its values under other names and its loops the other way round is one form.
+    #[test]
+    fn a_nest_its_stores_do_not_order_follows_no_name_and_no_statement_order() {
+        let one = "for i in 0..8:
+  for j in 0..8:
+    a = load X[i]
+    b = load Y[j]
+    c = a - b
+    A[i, j] = c
+    B[j, i] = c";
+        let other = "for q in 0..8:
+  for p in 0..8:
+    zb = load Y[q]
+    za = load X[p]
+    zc = za - zb
+    B[q, p] = zc
+    A[p, q] = zc";
+        let first = text(&normalize_body(&body(one)).unwrap());
+        let second = text(&normalize_body(&body(other)).unwrap());
+        assert_eq!(first, second);
+        assert_eq!(text(&normalize_body(&body(&first)).unwrap()), first);
     }
 }
