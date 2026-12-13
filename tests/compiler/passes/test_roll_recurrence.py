@@ -21,11 +21,12 @@ from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, in_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Call, Loop, parse_body, written_out
+from emmy.compiler.ir.stmt import Call, Loop, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
 from tests.compiler.helpers import compile_with_kernels, requires_cuda, statements, text
+from tests.compiler.ir.loop.gated_delta_rule import by_hand
 
 _DELTA = """
 import torch, torch.nn as nn
@@ -438,7 +439,9 @@ def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_match
     graph = Pipeline.build(LOOP_PASSES).run(graph)
     (rolled,) = _kernels(graph)
     chunks, rows = sorted(_recurrences(rolled.body), key=lambda target: len(target.axes))
-    assert (chunks.axes[0].extent.as_static(), rows.axes[0].extent.as_static()) == (4, 7), "every chunk a step, and every row after the first a step"
+    assert (chunks.axes[0].extent.as_static(), rows.axes[0].extent.as_static()) == (4, 7), (
+        "every chunk a step, and every row after the first"
+    )
     assert rows.axes[1].extent.as_static() == 4 and not set(rows.seed.buffers) & set(rolled.outputs), "the rows are a value of the chunk"
 
     rng = np.random.default_rng(0)
@@ -577,6 +580,20 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     # once or computed again by every cell of every step is the cut's choice.
     assert all(cuttable_seams(tile) for tile in tiles if tile.carries)
     np.testing.assert_allclose(_run(lifted, arrays)[out].reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize(("chunk", "tokens"), [(4, 32), (8, 32), (64, 256)])
+def test_the_traced_chunk_rule_is_the_body_written_by_hand(chunk: int, tokens: int) -> None:
+    """The kernel the model's own chunk rule fuses into is the normal form of the rule written by hand, statement
+    for statement, at a small chunk and at the size the model runs. The trace unrolls every chunk and every row of
+    a chunk; the hand text holds neither loop twice. What is left to differ is the name of the buffer the trace
+    stores."""
+    code = _GATED_DELTA_RULE.replace("chunk_size=4", f"chunk_size={chunk}").replace("16, 2", f"{tokens}, 2")
+    graph, _, _ = graph_from_code(code)
+    (rolled,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
+    (output,) = rolled.outputs
+    hand = normalize_body(parse_body(by_hand(chunk, tokens // chunk))).rename_buffers({"out": output})
+    assert str(rolled.body) == str(hand)
 
 
 def test_the_rolled_kernel_lowers_to_one_launch_per_step() -> None:

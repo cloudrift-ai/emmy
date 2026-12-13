@@ -87,8 +87,8 @@ def test_the_chunk_rule_written_by_hand_matches_eager(chunk: int, tokens: int) -
     targets = {target.name: target for target in definitions(body)}
     assert sorted(name for name, target in targets.items() if target.seed is not None) == ["A", "G", "S"]
     assert [name for name, target in targets.items() if target.open] == ["vnew"]
-    # Thirteen subroutines, the three seeds among them, and one store: the text does not grow with the chunks.
-    assert len(targets) == 10 and len(str(body).splitlines()) == 151
+    # Fourteen subroutines, the three seeds among them, and one store: the text does not grow with the chunks.
+    assert len(targets) == 11 and len(str(body).splitlines()) == 154
 
     rng = np.random.default_rng(0)
     arrays = {
