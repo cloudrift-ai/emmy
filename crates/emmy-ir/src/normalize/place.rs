@@ -15,6 +15,28 @@ use crate::{Error, Name, Result};
 
 // --- placement -----------------------------------------------------------------------------------------------
 
+/// Whether `cone`, what the reduction `name` of a loop over `axis` is folded from, holds no other state of that
+/// loop: every other accumulator in it is folded whole by a loop inside it, seeded there and not over `axis`. A sum
+/// of sums is such a reduction, and leaves its loop with the sums it folds.
+fn folds_alone(cone: &Body, name: Name, axis: Name) -> bool {
+    let stmts = cone.iter_stmts();
+    let inside: HashSet<Name> = stmts
+        .iter()
+        .filter_map(|stmt| match &**stmt {
+            Statement::Accum(a) if a.name != name && !a.axes.contains(&axis) => Some(a.name),
+            _ => None,
+        })
+        .collect();
+    let states = cone.defined_states();
+    states.contains(&name)
+        && states
+            .iter()
+            .all(|state| *state == name || inside.contains(state))
+        && !stmts
+            .iter()
+            .any(|stmt| matches!(&**stmt, Statement::Loop(l) if !l.seed))
+}
+
 /// `rewrite` under an alias map, made hygienic: the rename stops at a nested scope that re-binds an aliased name.
 pub fn rename_free(stmt: &Arc<Statement>, alias: &HashMap<Name, Name>) -> Arc<Statement> {
     if alias.is_empty() {
@@ -430,7 +452,9 @@ impl Placer<'_> {
                 continue;
             };
             let cone = l.body.cone(&[name])?;
-            if cone.defined_states() != [name] || cone.iter_stmts().iter().any(|m| is_protocol(m)) {
+            if !folds_alone(&cone, name, l.axis.name)
+                || cone.iter_stmts().iter().any(|m| is_protocol(m))
+            {
                 continue;
             }
             let alone = Arc::new(Statement::Loop(Loop {
@@ -685,6 +709,35 @@ mod tests {
             text(&written).contains("load W[a3, a2]"),
             "{}",
             text(&written)
+        );
+        // A sum of sums leaves with the sums it folds: the loop over the groups holds two sums of the same inner
+        // loop, and the one that reads the row alone is placed at the rows with its own copy of what it folds.
+        let out = placed(
+            "
+      for i in 0..4:
+        for j in 0..8:
+          for c in 0..6:
+            for k in 0..16:
+              x = load X[i, c, k]
+              w = load W[j, c, k]
+              a <- add(a, x) over k
+              b <- add(b, w) over k
+            p = multiply(a, a)
+            q = multiply(a, b)
+            s <- add(s, p) over c
+            t <- add(t, q) over c
+          v = multiply(s, t)
+          O[i, j] = v",
+        );
+        let spelled = text(&out);
+        let (rows, columns) = spelled.split_once("for j in 0..8:").unwrap();
+        assert!(
+            rows.contains("s <- add(s, ") && !rows.contains("load W["),
+            "{spelled}"
+        );
+        assert!(
+            columns.contains("t <- add(t, ") && !columns.contains("s <- add("),
+            "{spelled}"
         );
         // A sum another statement reads while it runs stays where that statement is, and so does the only one.
         unchanged(
