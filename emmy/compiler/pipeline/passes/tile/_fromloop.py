@@ -21,7 +21,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, TernaryExpression, Var, apply
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions, in_step, recurrence, recurrences, stored_in_place
+from emmy.compiler.ir.loop.assembly import definitions, in_step, recurrence, recurrences, seeded, stored_in_place
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
 from emmy.compiler.ir.sigma import Sigma
@@ -868,11 +868,17 @@ def carries(loop: Loop, states: dict[str, State]) -> tuple[State, ...]:
     return tuple(state for state in states.values() if state.step == loop.axis.name)
 
 
+def read_whole(seed: Subroutine) -> bool:
+    """Whether ``seed`` is a buffer or a number: one load or one constant, which a launch reads at any step. Any
+    other seed is a value the kernel computes ahead of the first step."""
+    return len(seed.body) == 1 and isinstance(seed.body[0], (Load, Assign, Let)) and seed.body[0].defines() == (seed.result,)
+
+
 def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
     """The seed of ``state`` at the cell ``at``, bound to ``name``: a load of a buffer or a number, the two seeds a
     kernel reads (the tensor an unrolled loop started from, or a constant)."""
     seed = state.seed
-    if len(seed.body) != 1 or not isinstance(seed.body[0], (Load, Assign, Let)) or seed.body[0].defines() != (seed.result,):
+    if not read_whole(seed):
         raise ValueError(f"the seed of {state.name!r} is neither a buffer nor a number")
     (stmt,) = seed.body
     params = dict(zip(seed.params, at, strict=True))
@@ -924,7 +930,8 @@ def stored_states(loop: Loop, outer: tuple[Axis, ...], states: dict[str, State])
 
 def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statement]]:
     """Peel the outer loop chain into placement axes: the parallel loops, and among them the loop over a state's
-    steps, which is the kernel's time (returned apart too)."""
+    steps, which is the kernel's time (returned apart too). A loop whose rounds run in order (``Loop.reads_back``)
+    is no parallel loop: it stays a loop of what is left."""
     axes, time = [], []
     prefix: list[Statement] = []
     current = list(body)
@@ -933,14 +940,17 @@ def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statem
         while index < len(current) and isinstance(current[index], (Load, Assign, Init, Let, Select)):
             index += 1
         head, rest = current[:index], current[index:]
-        stepped = len(rest) == 1 and isinstance(rest[0], Loop) and bool(carries(rest[0], states))
-        if len(rest) != 1 or not isinstance(rest[0], Loop) or (rest[0].is_reduce and not stepped):
+        loop = rest[0] if len(rest) == 1 and isinstance(rest[0], Loop) else None
+        # The steps of a state are the kernel's time only where they are its outermost loop: under a parallel loop
+        # each of its rounds runs every step.
+        stepped = loop is not None and not axes and bool(carries(loop, states))
+        if loop is None or ((loop.is_reduce or loop.reads_back) and not stepped):
             return axes, time, prefix + current
         prefix.extend(head)
-        axes.append(rest[0].axis)
+        axes.append(loop.axis)
         if stepped:
-            time.append(rest[0].axis)
-        current = list(rest[0].body)
+            time.append(loop.axis)
+        current = list(loop.body)
 
 
 def _raw_loops(body: Body) -> list[Loop]:
@@ -981,14 +991,20 @@ def lift_loop_op(op: LoopOp, *, body: Body | None = None) -> TileOp:
 
 
 def peeled_steps(body: Body) -> tuple[dict[str, State], list, list, list]:
-    """The storing kernel of ``body`` peeled (``_peel``): its states, its placement axes, the one among them that is
-    the steps of every state, and what is left under them."""
+    """The storing kernel of ``body`` peeled (``_peel``): the states it carries from launch to launch, its placement
+    axes, the one among them that is the steps of those states, and what is left under them.
+
+    A kernel is launched once a step where it is the steps of its states and nothing else: one outermost loop is the
+    steps of every state, and each state starts from a buffer or a number, which a launch reads at any step
+    (``read_whole``). That loop is the kernel's serial axis. Any other kernel runs its steps itself, each a loop of
+    what is left, among its other statements: a state is then a buffer of the kernel's own that holds its seed in its
+    first slot (``seeded``), and the kernel carries nothing between launches."""
     plain, states = stored_form(body)
     free, serial, cell = _peel(plain, states)
-    if len(serial) > 1:
-        raise NotOneSerialAxis(f"one loop is the steps of a kernel's states, not {[axis.name for axis in serial]}")
-    if states and (not serial or free.index(serial[0]) or any(state.step != serial[0].name for state in states.values())):
-        raise NotOneSerialAxis("a recurrence's steps are not the kernel's outermost loop")
+    if states and not (serial and all(state.step == serial[0].name and read_whole(state.seed) for state in states.values())):
+        plain, _ = seeded(plain, {name: state.seed for name, state in states.items()})
+        states = {}
+        free, serial, cell = _peel(plain, states)
     return states, free, serial, cell
 
 
@@ -1095,12 +1111,13 @@ def shared_state_bytes(shape: tuple[int, ...], dtype) -> int:
     return 2 * prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes
 
 
-def state_port(tile: TileOp, state: str, prefix: str) -> str:
-    """The buffer the serial form keeps ``state`` of ``tile`` in, named under ``prefix`` by the state's place among
-    the kernel's states: a recurrence's name is its content's, which a piece that carries the same state with
-    another step does not share."""
-    (position,) = (index for index, spec in enumerate(tile.states) if spec.write.output == state)
-    return f"{prefix}__state{position}"
+def state_port(tile: TileOp, state: str, prefix: str, declared: Collection[str] = ()) -> str:
+    """The buffer the node of ``tile`` keeps ``state`` in, one of the kernel's own buffers (``TileOp.own_buffers``),
+    named under ``prefix`` by its place among those the node has no buffer for yet: a recurrence's name is its
+    content's, which a piece that carries the same state with another step does not share. The node's buffers are
+    the tile's outputs, or ``declared`` where the tile is not bound to its node yet."""
+    ported = [name for name in tile.own_buffers if name not in declared and name not in tile.outputs]
+    return f"{prefix}__state{ported.index(state)}"
 
 
 def _cells(cell: tuple[Expression, ...], at: tuple[Expression, ...]) -> tuple[Expression, ...]:
@@ -1116,12 +1133,17 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
     the buffer one step back, the seed where there is no step before the first, and the state's update a write of
     its value at this step. Nothing of the step's own algebra changes: the term is the same step over ordinary
     slabs, and its source is the carrying kernel, which the register schedule reads."""
+    plain, states = carried(tile)
+    # A buffer of the kernel's own that is no state it carries between launches is stored and loaded in one launch,
+    # as the term says: it only takes the name of the node's buffer.
+    kept = {name: state_port(tile, name, prefix) for name in tile.own_buffers if name not in states and name not in tile.outputs}
+    if not states:
+        return _renamed(tile, kept) if kept else tile
     (time,) = tile.place.serial
     step = Var(time.name)
     # Spelled as the normal form spells it: the shared-memory storage finds the first step by this test.
     after_first = BinaryExpression("<", Literal(0, "int"), step)
     previous = TernaryExpression(after_first, step - Literal(1, "int"), Literal(0, "int"))
-    plain, states = carried(tile)
     stored = {
         name: write for loop, above in carrying_loops(plain, states) for name, (_, write) in stored_states(loop, above, states).items()
     }
@@ -1170,7 +1192,29 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
         return (replace(spec, write=spec.write.replace(output=port, index=index), seed=None),)
 
     specs = tuple(kept for spec in tile.output_specs for kept in store(spec))
-    return replace(tile, op=ported(tile.op), output_specs=specs, source=tile)
+    return _renamed(replace(tile, op=ported(tile.op), output_specs=specs, source=tile), kept)
+
+
+def _renamed(tile: TileOp, buffers: dict[str, str]) -> TileOp:
+    """``tile`` with each buffer of ``buffers`` under its new name, in every load of the term and every store."""
+    if not buffers:
+        return tile
+    done: dict[int, Fold] = {}
+
+    def named(stmt: Statement) -> Statement:
+        return stmt.replace(input=buffers[stmt.input]) if isinstance(stmt, Load) and stmt.input in buffers else stmt
+
+    def over(node: Fold) -> Fold:
+        if id(node) not in done:
+            operands = tuple(over(edge) for edge in node.operands)
+            body = node.lift.body.map(named)
+            changed = body != node.lift.body or any(new is not old for new, old in zip(operands, node.operands, strict=True))
+            lift = node.lift if body == node.lift.body else Lambda.closing(node.lift.params, body, node.lift.results)
+            done[id(node)] = node.replace(operands=operands, lift=lift) if changed else node
+        return done[id(node)]
+
+    specs = tuple(replace(spec, write=spec.write.rename_buffers(buffers)) for spec in tile.output_specs)
+    return replace(tile, op=over(tile.op), output_specs=specs, source=tile if tile.source is None else tile.source)
 
 
 def scheduled_form(tile: TileOp, prefix: str) -> TileOp:
@@ -1178,7 +1222,7 @@ def scheduled_form(tile: TileOp, prefix: str) -> TileOp:
     carries a state (:func:`serial_form`, its buffers named under ``prefix``), each block of a partition walking
     from zero and each range stated of the axis as a tier walks it (``TileOp.scheduled``). Every reader of a
     kernel's schedule sites takes the kernel through here."""
-    return (serial_form(tile, prefix) if tile.carries else tile).scheduled()
+    return serial_form(tile, prefix).scheduled()
 
 
 __all__ = [

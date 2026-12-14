@@ -24,12 +24,12 @@ def rewrite(match: Match, root: Node, ctx=None):
         fragment, match.output = cut
         return fragment
     tile = lift_kernel(loop)
-    if not tile.carries:
+    if not tile.own_buffers:
         return replace(tile, loop=loop, outputs={root.output.name: root.output})
-    # A carried state: the kernel stores it (``TileOp.states``), and the classic schedule realizes it
-    # as a buffer the kernel owns — so the node gains that port here, a splice where every other
-    # lift is a rebind — which threads the loop op in as the tile's ``source``, so the splice does the
-    # same. Register storage drops the port again.
+    # A buffer of the kernel's own: a state it carries between launches (``TileOp.states``), which the classic
+    # schedule realizes as a buffer the kernel owns, or one it stores and loads in one launch. The node gains that
+    # port here, a splice where every other lift is a rebind — which threads the loop op in as the tile's
+    # ``source``, so the splice does the same. Register storage drops a carried state's port again.
     ports = tuple(port for port in state_ports(tile, root.id) if port.name not in root.buffer_names())
     lifted = replace(tile, source=loop, loop=loop)
     match.output = redirects(root, "__lifted")

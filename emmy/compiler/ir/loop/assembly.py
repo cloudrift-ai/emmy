@@ -678,6 +678,46 @@ def _seeds_ahead(stmts: tuple[Statement, ...], seeds: dict[str, Subroutine]) -> 
     return Body(tuple(out))
 
 
+def seeded(body: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tuple]]:
+    """``body``, a storing kernel of the states ``seeds`` names (``stored_in_place``), with each state's seed stored in
+    the state's own buffer, and the extents of each buffer. The buffer has one slot ahead of the first step, which
+    holds the seed: the slot of step ``k + 1`` holds the state after step ``k``. So a step loads the slot at its own
+    coordinate and stores the next one, and no read is of a step before the first. The seed is stored ahead of the
+    first statement that stores or reads the state, over the state's cells in the order its store keeps them.
+
+    A kernel reads its states this way where it runs their steps itself, among its other statements: the host runner,
+    and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
+    may be more than the recurrence has."""
+    extents: dict[str, tuple] = {}
+    for write, scope in BodyAnalysis.from_body(body).writes:
+        if write.output in seeds:
+            # A state of one step is stored at ``0``, under no loop of its own.
+            steps = next((axis.extent for axis in scope.enclosing if write.index[0] == Var(axis.name)), 1)
+            extents[write.output] = (steps + 1, *(axis.extent for axis in seeds[write.output].axes))
+    stmts: list[Statement] = list(body)
+    for name, seed in seeds.items():
+        first = first_touch(stmts, name)
+        at = tuple(Var(axis.name) for axis in seed.axes)
+        fill: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
+        for axis in reversed(seed.axes):
+            fill = (Loop(axis, fill),)
+        # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
+        stmts[first:first] = (stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill)))
+
+    def slot(stmt: Statement) -> Statement:
+        """A read or a store of a state at the slot that holds its step: one past it."""
+        if (isinstance(stmt, Load) and stmt.input in seeds) or (isinstance(stmt, Write) and stmt.output in seeds):
+            step = stmt.index[0]
+            if isinstance(step, Literal):
+                after: Expression = Literal(int(step.value) + 1, "int")
+            else:
+                after = step + Literal(1, "int") if (back := _one_back(step)) is None else back
+            return stmt.replace(index=(after, *stmt.index[1:]))
+        return stmt
+
+    return Body(tuple(stmts)).map(slot), extents
+
+
 def recurrence(body: Body, state: str, seed: Subroutine) -> Body:
     """``body``, which stores ``state`` at a step and its cell and reads it one step back, as a recurrence: the value
     it stores outlined into a subroutine over the step and the cell, with ``seed`` before the first step, which

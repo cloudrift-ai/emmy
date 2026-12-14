@@ -294,16 +294,19 @@ impl Lowering<'_> {
 
     /// The sibling loops of one level with those that store in the order of the kernel's stores: a loop stands by
     /// the first of the stores it holds, and a loop that stores nothing keeps its place. The stores are in the order
-    /// of the kernel the term was lifted from, where a store of a buffer stands ahead of what loads it.
+    /// of the kernel the term was lifted from, where a store of a buffer stands ahead of what loads it. A store is
+    /// told by its buffer and where it stores: a kernel may store one buffer from two of its loops, a state's seed
+    /// ahead of its steps.
     fn in_store_order(&self, loops: Vec<Arc<Statement>>) -> Vec<Arc<Statement>> {
         let first = |stmt: &Arc<Statement>| {
             Body::new(vec![stmt.clone()])
                 .iter_stmts()
                 .into_iter()
                 .filter_map(|inner| match &*inner {
-                    Statement::Write(write) => self.stores.iter().position(
-                        |spec| matches!(&*spec.write, Statement::Write(own) if own.output == write.output),
-                    ),
+                    Statement::Write(write) => self.stores.iter().position(|spec| {
+                        matches!(&*spec.write, Statement::Write(own)
+                            if own.output == write.output && own.index == write.index)
+                    }),
                     _ => None,
                 })
                 .min()

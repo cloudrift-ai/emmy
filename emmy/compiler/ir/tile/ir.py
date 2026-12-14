@@ -511,6 +511,15 @@ class TileOp(Op):
         return tuple(spec for spec in self.output_specs if spec.seed is not None)
 
     @cached_property
+    def own_buffers(self) -> tuple[str, ...]:
+        """The buffers this kernel stores and loads again, in the order it first stores them: each a buffer of its
+        own, which no other kernel reads. A state it carries from launch to launch (:attr:`states`) is one. So is a
+        value it keeps for its later statements, and a state whose steps it runs itself, each a loop of its term
+        (``_fromloop.peeled_steps``): the store of one of those and its loads stand in one launch."""
+        loaded = {load.input for load in loaded_buffers(self.op)} if self.op is not None else set()
+        return tuple(dict.fromkeys(spec.write.output for spec in self.output_specs if spec.write.output in loaded))
+
+    @cached_property
     def carries(self) -> bool:
         """Whether this kernel carries a state (:attr:`states`), so its steps run in order along its serial axis and
         the kernel stays one kernel — the classic schedule realizes the steps as one launch each over a state buffer,

@@ -833,7 +833,7 @@ def _lift_pieces(fragment: Graph, tile: TileOp, renamed: dict[str, str], **decid
             node.hints.set(PIECE, True)
             # A piece that keeps a state owns the state's port, laid out as the piece stores the state and named
             # under the name the piece's node takes once the fragment is spliced in.
-            ports = state_ports(lifted, placed.get(node.id, node.id))
+            ports = state_ports(lifted, placed.get(node.id, node.id), [tensor.name for tensor in node.outputs])
             node.outputs = (*node.outputs, *(replace(port, name=renamed.get(port.name, port.name)) for port in ports))
             fragment.outputs.extend(renamed[port.name] for port in ports if port.name in renamed)
 

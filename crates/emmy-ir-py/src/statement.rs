@@ -845,6 +845,13 @@ impl Loop {
         Ok(l.is_reduce())
     }
 
+    /// Whether the loop reads its own store back along its axis (`Body::reads_back`): its rounds run in order.
+    #[getter]
+    fn reads_back(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        let l: &emmy_ir::statement::Loop = inner(slf.as_super().get())?;
+        Ok(l.body.reads_back(&l.axis.name))
+    }
+
     /// Where the axis walks and how: `(start, end, step)`, each filled in where the loop states none (`0`, the
     /// axis's extent, `1`).
     fn walk<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {

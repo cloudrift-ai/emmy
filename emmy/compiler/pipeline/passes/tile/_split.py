@@ -38,6 +38,7 @@ and no kernel that carries a state.
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from dataclasses import replace
 
 from emmy.compiler.dim import Dim
@@ -46,7 +47,7 @@ from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.address import clamp_to, gmem_axis_step
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.expression import BinaryExpression, Literal, Var, apply
+from emmy.compiler.ir.expression import BinaryExpression, Literal, SimplifyCtx, Var, affine_form, apply
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Reduce, Work
@@ -568,25 +569,40 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
     return add_output_piece(frag, output_root(root, {stored}), op, inputs)
 
 
-def state_ports(tile: TileOp, prefix: str) -> tuple[Tensor, ...]:
-    """The buffers the classic realization of ``tile``'s carried states owns, named under
-    ``prefix`` — one per state over the step and the state's cell, the index ``serial_form`` writes. The lift
-    adds them to the node; register storage drops them again. A state the term stores that way itself
-    (``stored_states``) has that output for its buffer and no port."""
-    if not tile.states:
-        return ()
+def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tuple[Tensor, ...]:
+    """The buffers the node of ``tile`` owns for the kernel's own buffers (``TileOp.own_buffers``), named under
+    ``prefix``: one per buffer, with a slot for every position a store of it reaches. The lift adds them to the node.
+    A carried state's port is indexed by the step and the state's cell, the index ``serial_form`` writes, and register
+    storage drops it again; a state the term stores that way itself (``stored_states``) has that output for its
+    buffer and no port. A buffer the node has already under the kernel's own name for it (an output of ``tile``, or
+    of ``declared`` where the tile is not bound to its node yet: a value a cut's arm keeps) needs none."""
     plain, states = carried(tile)
     stored = {state for loop, above in carrying_loops(plain, states) for state in stored_states(loop, above, states)}
-    (time,) = tile.place.serial
-    return tuple(
-        Tensor(
-            name=state_port(tile, write.output, prefix),
-            shape=(time.extent, *(tile.axis_of(cell.name).extent for cell in write.index[1:] if isinstance(cell, Var))),
-            dtype=F32,
-        )
-        for write in (spec.write for spec in tile.states)
-        if write.output not in stored
-    )
+
+    def reach(index) -> Dim:
+        """One past the last position ``index`` reaches: a coordinate, a number, or a coordinate some slots on."""
+        if isinstance(index, Literal):
+            return Dim(int(index.value) + 1)
+        found = affine_form(index, index.free_vars())
+        anchor = None if found is None else found[0].simplify(SimplifyCtx.empty())
+        if not isinstance(anchor, Literal) or len(found[1]) != 1 or set(found[1].values()) != {1}:
+            raise ValueError(f"TileOp {tile.name!r}: no extent bounds the store of one of its own buffers at {index}")
+        ((name, _),) = found[1].items()
+        return tile.axis_of(name).extent + int(anchor.value)
+
+    ports = []
+    for name in tile.own_buffers:
+        if name in stored or name in declared or name in tile.outputs:
+            continue
+        writes = [spec.write for spec in tile.output_specs if spec.write.output == name]
+        if name in states:
+            # A size-one dim a carried state spells ``0`` holds no cell, and its port has none.
+            shape = tuple(tile.axis_of(index.name).extent for index in writes[0].index if isinstance(index, Var))
+        else:
+            reached = ([reach(write.index[place]) for write in writes] for place in range(len(writes[0].index)))
+            shape = tuple(max(dims, key=lambda dim: dim.as_static() if dim.is_static else dim.hint or 0) for dims in reached)
+        ports.append(Tensor(name=state_port(tile, name, prefix, declared), shape=shape, dtype=F32))
+    return tuple(ports)
 
 
 def _nest(body: Body, axes: tuple) -> Body:
