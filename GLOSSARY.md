@@ -180,9 +180,10 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   (`PLACE@s_<12 hex>=keep`, see Seam). A recurrence's storing kernel stores the state into a buffer
   whose first coordinate is the step, outside the loops over its cells, and reads that buffer one step back. In Tile IR
   the kernel's term is one step and the loop of the step is the kernel's serial axis: the store into the state rides
-  among the kernel's stores, and a slab over a load of the state is how the step reads it at any cell. A step may call
-  another recurrence, started from its seed at every call; the Tile lift cuts that inner recurrence out into its own
-  kernel. A step affine in the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan`
+  among the kernel's stores, and a slab over a load of the state is how the step reads it at any cell. A kernel that is
+  not the steps of its states and nothing else runs them itself: the steps a loop of its term, the state a buffer of
+  the kernel's own whose first slot holds the seed. A step may call another recurrence, started from its seed at every
+  call. Cutting a recurrence out into the kernel of its own steps is a choice of the placement fork. A step affine in the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan`
   where the step has a reduction of its own): a probe reads each part's affine map off two walks from known seeds, a
   prefix carries the state across the parts, and the walk runs every part from its start. A part of one step reads its
   map off the step with no probe. The parts' maps can first be composed pairwise, each composition a matrix product

@@ -42,9 +42,16 @@ the observer stmts (`observed_result_names` + the `observed=` reconstitution arm
 order-visible. A root without a provider chain offers a cooperative warp prefix scan beside the serial plan;
 register partials, transposed bands and cross-CTA splits remain unavailable.
 
-A recurrence is a kernel that **carries a state** (`TileOp.carries`). Its term is ONE STEP, an ordinary term, and the
-loop that carries the state is the kernel's serial axis (`Placement.serial`), outermost: the steps run in order,
-whatever runs them. The lift reads the recurrence's storing kernel (`stored_in_place`, `ir/ARCHITECTURE.md`): the state
+A recurrence's steps are a loop of the kernel that holds it. The loop runs in order, because the kernel loads there what
+it stored at the round before (`Loop.reads_back`), and the state is one of the kernel's **own buffers**
+(`TileOp.own_buffers`: the buffers it stores and loads again, a value it keeps among them), whose first slot holds the
+seed. Nothing in the term says "state": a store and a load of the buffer, a slot apart, do. The nests the kernel holds
+side by side, each recurrence's beside the ones that read it, are one loop over a batch they share where there is one,
+and that batch is a grid axis (`_fromloop._batched`).
+
+A kernel that is the steps of its states and nothing else **carries a state** from launch to launch
+(`TileOp.carries`). Its term is ONE STEP, an ordinary term, and the loop that carries the state is the kernel's serial
+axis (`Placement.serial`), outermost: the steps run in order, whatever runs them. The lift reads the recurrence's storing kernel (`stored_in_place`, `ir/ARCHITECTURE.md`): the state
 is a buffer the kernel keeps for itself, its store at the step and the cell rides among the kernel's stores
 (`TileOp.states` names the ones that are, each with its seed), and the step reads it through slabs like any other: a
 load of the state one step back, at any cell, so a contraction over the previous state (`Σ_k W[i,k] · S[c - 1,k,j]`) is
@@ -146,11 +153,11 @@ The term holds no call. On that body the conversion is:
    into an observer — the fold gains `observe` with fresh `<state>__obs` results, and the store, rewritten to read the
    observed name, rides the stream position after the node, where output-spec extraction claims it as an ordinary
    boundary write;
-5. the loop of a recurrence's step, in its storing kernel, is peeled with the parallel loops, as the kernel's serial
-   axis: its body lifts as any step does, each store into the state a store the boundary extracts beside the writes,
-   each load of the state a slab. A recurrence the kernel does not run step by step is cut out before the lift, into
-   the kernel of its own steps, so one loop carries a kernel's states. That cut is the placement cut's own rewrite
-   with one arm (`_subroutine.forced`), taken by the lift rule.
+5. the loop of a recurrence's step, in its storing kernel, is peeled with the parallel loops as the kernel's serial
+   axis where the kernel is the steps of its states and nothing else: its body lifts as any step does, each store into
+   the state a store the boundary extracts beside the writes, each load of the state a slab. Every other loop of steps
+   stays a loop of the term, an output loop whose rounds run in order. Whether a recurrence is cut out into the kernel
+   of its own steps is the placement fork's choice (`030_cut`), not the lift's.
 
 There is no SDPA matching, byte-identity recognition gate, softmax pairing, fused view, or raw-loop fallback at this
 boundary. Unsupported non-canonical Loop IR fails loudly. Kernel placement is a later fork over this complete tree.

@@ -1147,6 +1147,13 @@ of the term, and the decays' running sum is taken in by the same rule as the sol
 - **A loop whose rounds run in order is no lane's to take.** The one-block spread, the lane striping of output
   sweeps and the barriers keep it whole: every thread runs every round, the loops of a round are shared out the same
   way, and a barrier ends the round (`in_order`, `over_rounds` in `lowering/kernel/_siblings`).
+- **A batch is a grid axis.** A kernel that runs its recurrences itself keeps each in a nest of its own beside the
+  nests that read it, and the lift peeled a grid from one chain of loops alone, so such a kernel was one block.
+  Nests side by side are now one loop over a batch they share (`_batched` in `tile/_fromloop`): a coordinate every
+  nest runs in parallel, around every store of the nest, at which each nest stores and loads the kernel's own
+  buffers and nowhere else. Every grid axis of such a kernel is bound around the whole term, so a round holds every
+  nest. The chunk rule at one chunk and at four is one kernel with its heads on the grid. Such a kernel offers no
+  cross-CTA reduce split: a recurrence's split across the sequence is offered on the kernel its cut leaves.
 
 ## PR 6b: optimization and cleanup, ahead of the tune
 

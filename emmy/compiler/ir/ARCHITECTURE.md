@@ -477,10 +477,10 @@ reads the recurrence at a step with a `Call` like any subroutine. A recurrence's
 Several states are one recurrence each, and a recurrence may be called from inside the step of another: its state starts
 from its seed at every call. A fused kernel holds every recurrence of its region: one a reader calls at any step, one
 called from another's step or seed, a seed a producer computes (`recurrences` lists them in dependency order). The Tile
-lift cuts out each one the kernel does not run step by step into the kernel of its steps
-(`pipeline/passes/ARCHITECTURE.md`). A kernel runs a recurrence step by step where no other recurrence reads it and
-one of three holds of its calls (`in_steps`): one stands at a step of its own and the others read a step back from
-there; every one reads one step at one cell, and the step runs where it is read; or every one reads it steps back
+lift holds them all (`pipeline/passes/ARCHITECTURE.md`). A kernel runs a recurrence step by step where no other
+recurrence reads it and one of three holds of its calls (`in_steps`): one stands at a step of its own, outside every
+reduction, and the others read a step back from there; every one reads one step at one cell, and the step runs where it
+is read; or every one reads it steps back
 along one loop of the kernel, at any cell, and the step runs in that loop, after what reads it (`stepped_back`). There
 it runs over the cells no loop around that loop binds: a loop around it binds the one cell every call reads at that
 loop's coordinate, and its other rounds run the step of the other cells (`cells_around`). A loop around that binds
@@ -498,11 +498,13 @@ is the last statement of its scope: every other read of the state there is of a 
 recurrence the kernel does not run step by step runs its steps in a nest of its own, ahead of the rest, and every call
 of it reads the state there, a call at the step's own coordinates too: one nest stores each state. The steps of a
 nest run outermost by the normal form's own rule for a loop a nest reads its own store back along
-(`canonicalize_free_axis_order`). The seed comes back
-beside it, and the host runner, the lift and both storages read it from there. The Tile lift takes the loop of the step
-as the kernel's serial axis: the term is one step, the store into the state one of the kernel's stores, and a load of
-the state a slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes the steps as launches in order over a state
-buffer, or, where the row's `STAGE` keeps the state in shared memory or registers, inside a CTA as a loop.
+(`canonicalize_free_axis_order`, which reads `Body::reads_back`). The seed comes back beside it. A kernel that runs the
+steps itself stores the seed in the state's own buffer, in a slot ahead of the first step (`seeded`): a step loads the
+slot at its own coordinate and stores the next one, which is how the host runner and the lift read such a kernel. Where
+a kernel is the steps of its states and nothing else, the Tile lift takes the loop of the step as the kernel's serial
+axis instead: the term is one step, the store into the state one of the kernel's stores, and a load of the state a slab
+(`ir/tile/ARCHITECTURE.md`). The classic schedule realizes those steps as launches in order over a state buffer, or,
+where the row's `STAGE` keeps the state in shared memory or registers, inside a CTA as a loop.
 
 **A loop may walk a range.** A `Loop` states where its axis walks when that is not all of it: a start and an exclusive
 end (`axis::Range`), each over the coordinates around the loop and the symbolic dims, affine or a `min` / `max` of
