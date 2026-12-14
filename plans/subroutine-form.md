@@ -1186,6 +1186,26 @@ stacks on 6c in the same session, after 6c lands, and comes before the cleanup p
 For the cleanup phase, not 6d: the normal form merging sibling nests over equal ranges would give a kernel one nest
 where `_batched` finds the batch at the lift; a change of the form that moves every multi-output kernel.
 
+**As built so far** (#1563, a draft on #1562):
+
+- **Regions count a recurrence as computed in common** (`_regions`): two outputs that reach one recurrence, through
+  any reduction, are one region; with the recurrence cut, they part. A kernel with a recurrence offers its regions.
+- **A piece's ports are its own.** A piece of a cut or a split that holds a buffer of its own takes a port named under
+  its node and its parent's identity (`piece_prefix`), and the parent's ports are never redirected. The serial form
+  reads each port off the node it is bound to (`own_ports`, `node_ports`), never names it again from the node id.
+- **A batch read in groups** (`_grouped`): a nest whose loop spells a head and its cells in one, reading the kernel's
+  own buffers at the coordinate over a group's size, is a loop over the groups around a loop over a group's cells.
+  A store keeps two rounds apart where an entry folds to the batch over its coefficient (`_apart`). The batch search
+  takes the kernel's own buffers from the whole kernel, and a loop that stores nothing runs once a round. A value of
+  a round that reads an own buffer is computed again in each loop of the round that reads it (`_sunk`).
+- **The one-block rule parts by regions first** (`gridded`): where a kernel would run a recurrence in one block, the
+  lift parts it into its output regions, and cuts the recurrences out of a region that still has no grid. Golden
+  program 7's padded input reads none of the steps and shares no batch with them.
+- **Two slots for a state the next step alone reads** (`_two_slots` in `seeded`): each step reads its own slot or the
+  one it stores, every other read is of the last slot. Golden program 7's rows fall from 64 slots to 2.
+- Golden program 7 of the NVFP4 RTX 5090 recipe golden lifts its Gated DeltaNet kernel as one kernel with both
+  recurrences, its 48 heads on the grid.
+
 ## PR 6b: optimization and cleanup, ahead of the tune
 
 Added by the user on 2026-12-12, when PR 4 turned out to cost more than its body said: "Ignore slowdown. Add pre-tune
