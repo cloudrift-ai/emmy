@@ -232,6 +232,44 @@ def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
         np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
 
 
+#: The delta rule beside the largest value of each block of four of a chunk's outputs, the heads and their values one
+#: coordinate as a quantized output reads them, and beside the queries summed over the heads.
+_GROUPED = _DELTA.format(b=2, t=16, d=8, chunk=4, ret="torch.cat(outs, 1).transpose(0, 1).reshape(16, 4, 4).abs().amax(-1), S, q.sum(0)")
+
+
+def _matches_eager(graph, module, arrays) -> None:
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g")))
+    for name, want in zip(graph.outputs, reference, strict=True):
+        np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+
+
+def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
+    """The blocks' loop runs over a coordinate that spells a head and a block of its values in one, and reads the
+    state at that coordinate over the blocks a head holds. It is a loop over the heads around a loop over a head's
+    blocks, so the heads are a batch every nest shares. The sum over the heads shares none: the lift parts it off
+    first, as a region of its own, and the kernel that runs the steps keeps the heads as its grid."""
+    graph, _, (module, _, _) = graph_from_code(_GROUPED)
+    lifted = _lifted(graph)
+    kernels = [node.op for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    (steps,) = (kernel for kernel in kernels if kernel.own_buffers)
+    assert len(kernels) == 2 and not steps.carries, "the steps run in the kernel of the outputs that read them"
+    assert [axis.extent.as_static() for axis in steps.place.free] == [2], "the heads"
+    _matches_eager(lifted, module, _run(lifted, _inputs(lifted)))
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_nest_that_reads_the_heads_in_groups_matches_eager_on_the_gpu() -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(_GROUPED)
+    arrays = _inputs(graph)
+    with pinned_knobs({"FAST_MATH": False, "PLACE": "fuse"}):
+        result, _ = run_program(Pipeline.build(CUDA_PASSES).run(graph), arrays)
+    _matches_eager(graph, module, {**arrays, **{name: np.asarray(value) for name, value in result.outputs.items()}})
+
+
 @pytest.mark.parametrize("seed", ["torch.ones(B, D, D, dtype=q.dtype)", "torch.full((B, D, D), 0.5, dtype=q.dtype)"])
 def test_a_recurrence_that_starts_from_a_fill_rolls_from_that_fill(seed: str) -> None:
     """The state starts from a filled tensor, which the body states as a literal and no kernel reads as an input.

@@ -413,6 +413,22 @@ def steps_apart(tile: TileOp) -> tuple[Seam, ...]:
     return tuple(seam for seam in seams if seam.target.seed is not None or seam.target in seeds)
 
 
+def gridded(root: Node) -> Graph:
+    """The fragment that gives a grid to every recurrence of ``root``'s kernel, which would run them in one block
+    (:func:`one_block`): the kernel parted into its output regions, and each region's kernel that would still run one
+    in one block cut into the kernels of its steps (:func:`steps_apart`). An output that reads none of the steps, like
+    a padded input beside them, shares no batch with them, and kept beside them leaves the kernel no grid."""
+    regions = region_seams(root.op)
+    if not regions:
+        return realize(root, steps_apart(root.op))
+    fragment = realize(root, regions)
+    for node in [node for node in fragment.nodes.values() if isinstance(node.op, TileOp)]:
+        node.op = node.op.with_io(fragment, node)
+        if one_block(node.op):
+            fragment.splice(realize(node, steps_apart(node.op)), consumed={node.id}, output=output_map(node))
+    return fragment
+
+
 def one_block(tile: TileOp) -> bool:
     """Whether ``tile``'s kernel runs a recurrence itself with no grid axis: every cell of every step in one block.
     The lowering lacks a grid for such a kernel, so the lift cuts its recurrences out (``steps_apart``), each into the
