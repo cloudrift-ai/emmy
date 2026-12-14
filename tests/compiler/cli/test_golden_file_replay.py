@@ -356,14 +356,20 @@ def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
     """Replay's default fuse decision must not close the piece's tuning space."""
     from emmy.commands.compile import resolve_golden_arg
     from emmy.compiler.pipeline.pipeline import Run
+    from emmy.compiler.wire import kernel_wire
     from tests.compiler.realization import helpers as corpus
 
     document = corpus.load_case(corpus.CASES_DIR / "attention/rmsnorm-qk-sdpa-composed-cut.json").document
     # The norms' piece of the composed cut, which still holds a seam, stored as a kernel formed from no loop op: the
-    # selector then replays the route to it. No stored file holds such a piece that takes a cut of its own.
+    # selector then replays the route to it. No stored file holds such a piece that takes a cut of its own. Such a
+    # kernel holds its derived body, which is the lifted kernel's and not the Loop kernel it was lifted from: the
+    # lift reads two loops that walk a buffer's rows on end as one.
     [route] = document.routing
     kernel = document.kernel(route.children[0])
-    document = replace(document, kernels=[replace(held, formed=False) if held.ref == kernel.ref else held for held in document.kernels])
+    derived = kernel_wire(replace(kernel.op(), loop=None, source=None))
+    document = replace(
+        document, kernels=[replace(held, loop_ir=derived, formed=False) if held.ref == kernel.ref else held for held in document.kernels]
+    )
     path = tmp_path / "working.json"
     document.dump(path)
     args = _args(path, realization=None, kernel=kernel.name)

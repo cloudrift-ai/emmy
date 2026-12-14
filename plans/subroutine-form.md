@@ -13,8 +13,9 @@ order protects a measured row, and the last PR records every hardware golden aga
 | 4 | Only repeated work stays a subroutine: the normal form decides, fusion joins, the cut reads the kernel's own | #1554, merged |
 | 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | merged (#1555) |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | merged (#1557) |
-| 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, not merged. Every gate passes at its head and every stored file is restamped from main's |
-| 6 | Scheduling and realization on the GPU | not started |
+| 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, merged. Every gate passed at its head and every stored file was restamped from main's |
+| 6 | Scheduling and realization on the GPU | #1561, a draft. 6.0 is measured. 6.1: the forced cut is the cut's own one arm. 6.1b: a stored value's layout follows one rule, no reader takes a state's cell by place, and a recurrence's cells stand by content. 6.4: a kernel runs a state it only reads a step back along one of its loops, and that state is a seam. 6.5, lean: a value of a step is kept in its kernel, as a third value of its seam's placement (`keep`). 6.6 moved to PR 6c |
+| 6c | A state's steps as a loop of the term at any depth: a recurrence runs inside a launch, beside the rest of its kernel | not started. Before the cleanup phase, by the user |
 | 6b | Optimization and cleanup, ahead of the tune: the compile time and memory the stack added come down, and what the PRs left in the wrong place is moved or removed | not started |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
 
@@ -873,14 +874,50 @@ passes against main's 549 and 656 s in the lift against 653, and a card's golden
 **6.0 Measure first.** Two hand-written forms of the chunk rule against today's kernels and FlashInfer's, on one
 card, at 256 and 1,024 rows. One keeps the running sum and the solve as kernels of their own, over all chunks at
 once, and runs the state, `v_new` and the output in one kernel. The other puts the solve inside the step too. The
-first needs stages 6.1 to 6.5. The second also needs 6.6, the costliest stage, and is built only if it wins.
+first needs stages 6.1 to 6.5. The second also needs 6.6, the costliest stage, and was to be built only if it won.
 
 The two forms are built on a throwaway branch that bends the lift and the lowering just enough for this one program,
 and are measured with `emmy run --bench`. None of that branch merges, and no timing code is written.
 
-**6.1 The kernel-set fork runs on the Loop kernel, ahead of the lift.** It reads little of the Tile kernel today.
-A recurrence the Tile kernel cannot hold is then a seam whose only arm is the cut, and `005_cut_recurrences` goes.
-`PLACE` keeps its two values. The prior's work feature counts what a subroutine does where it is called.
+**6.0 as measured** (2026-12-13, RTX 5090, one sequence, 48 heads, 128 wide, chunk 64, f32 inputs, microseconds).
+The whole rule with the prior's pick does not finish at 256 rows: its output kernel hangs. Hand pins apply to every
+kernel of a compile, so each kernel was timed as a small program of its own, with the body the rule's kernel has
+after its cuts, and each run matched eager. No lift was bent: today's compiler already makes the first form but for
+its last two kernels (it cuts the state out and the output computes `v_new` again), and it lifts the state, `v_new`
+and the output as one kernel where the program stores the state at every step too.
+
+| Kernel, best hand pin | 256 rows | 1,024 rows |
+| --- | --- | --- |
+| Today's state kernel, the state in registers | 22.3 | 127.2 |
+| Today's output kernel, three kernels after two cuts | 21.5 | 121 to 160 |
+| The first form's one kernel (the state, `v_new` and the output), every state stored too | 86.0 | 596 to 604 |
+| The solve, its state in shared memory (44.5 at 64 rows) | 47.0 | 132.0 |
+| The system's product, and the solve applied to the values | 5.2 and 4.4 | 19.1 and 13.6 |
+
+- **Of the two forms the first is the faster today.** The solve is bound by its 63 serial row steps: one chunk takes
+  44.5 and four at once 47.0. Inside the step it runs chunk after chunk, about 178 at 256 rows and 712 at 1,024, and
+  what it saves is a launch and a small round trip. It pays only with a blocked inverse on tensor cores inside the
+  step, which no lowering builds yet.
+- **6.6 is built all the same** (as PR 6c since), by the user's word after the measurement: the chunk rule is to
+  be one kernel that a FlashInfer style schedule can be pinned on, and the solve inside the step is an arm for
+  evidence to pick, not the only form. These numbers stand as what today's solve costs there.
+- **The first form's one kernel is no faster than today's two.** It runs the output's products one chunk after
+  another, where today's output kernel runs every chunk at once, and today's register lowering costs it four times
+  the state kernel's time for 1.75 times the tensor-core steps. At the state kernel's cost per step it would be
+  level with today's two. So keeping the state in the kernel is an arm for evidence, not a replacement.
+
+**6.1 One mechanism finds and realizes every cut, the forced one included.** The fork's seams and its arms are Loop
+IR already: it reads the Loop kernel a tile was lifted from, a cut rewrites that body, and each piece is a Loop
+kernel. Beside that body it reads nine things of the lifted parent, and five cannot come from the Loop kernel without
+a re-key (the name and the identity a decision joins on, the buffers' order that numbers seams, one arm's test on the
+term, the placement's unit axes). So a decision is named by the kernel of its uncut arm, the Tile identity, and the
+fork stays after the lift of its parent ("minimal": one identity for evidence). A recurrence the Tile kernel cannot
+hold is a seam whose only arm is the cut: the cut's module finds it, the lift rule takes it before it lifts, and
+`005_cut_recurrences` goes with its own code. That cut is forced because the lift cannot hold the parent yet, and
+each one says what the lift lacks; 6.4 and PR 6c take the chunk rule's away. A seam of a parent the lift cannot hold is
+not offered other than the forced ones, so on the chunk rule the solve applied to the values and to the keys is
+computed by the state's kernel and by the output's until then. The forced cut adds no value to `PLACE` (6.5 adds
+`keep`). The prior's work feature counts what a subroutine does where it is called.
 
 The state port stays. It is how a kernel that is not cut runs a recurrence whose state does not fit on chip: the
 state in global memory, one launch per step. The one-kernel form of the chunk rule needs it there. Cut out instead,
@@ -892,17 +929,74 @@ the order they were written, the model's, and the passes that store a state take
 storage (the last cell is the row, the one before it the column), shared storage (a store at the step and the cells
 in the state's order, the batch a leading prefix), the carry split, the compose walk, and a seam's layout where the
 seam is called inside a step. First none of them reads a cell by place: each learns the row, the column and the batch
-from what the step does with them, and where a state's cells stand is the site's to choose (6.2). Then the cells go
+from what the step does with them, and where a state's cells stand follows the cut's one layout rule, read off the
+kernel that reads the value (no layout knob: "sites easy to enumerate"). The forced cut takes that rule here too, and
+from then on its realization is the cut's with nothing of its own. Then the cells go
 by content, from the patch PR 5b built and held back (its hand-over has it, with its crate tests and the readers by
 module). Two things are known going in. The order moves with the size, so no layout may follow it. And the tie rule
 (cells neither the step nor the seed tells apart stand as written) decides nothing today: none of the 116
 recurrences the goldens' programs pass through has two such cells. A seam's workspace is laid out as its reader
 walks it (`workspace_orders`), its parameters' order only breaking a tie, so a state's layout is what is at stake.
 
-**6.2 The storage site gets its other values.** PR 3 gave every subroutine its site with one value, computed where it
-is read. This stage adds a buffer, shared memory and registers. For a state the buffer is the state port of 6.1. For
-another value it is a buffer of one launch (6.5). A value is kept in one launch only where one block owns its cells
-and every reader of them. That is checked at the schedule, where the grid is known, by the rule a state has
+As built so far:
+
+- **The readers go by role.** One rule (`state_cells`): a cell is mixed where the step reads the state at another
+  coordinate, every other cell is the state's own, an own cell a product takes from the state alone is a row, the
+  rest is the batch. Register storage, shared storage, the carry split and the compose walk read it. No carried
+  state of the goldens moves (54 states). A step that treats two own cells alike names no row and is refused (no
+  carry split, no register storage): no golden or corpus state is such. Which cell is the row there is a real
+  choice, to look at again with the storage site in 6.2.
+- **Two fixes of the form came first.** A nest its stores do not order is ordered by the body's identity digest,
+  not by its text (a kernel that stores one value in two layouts did not settle); 153 of the goldens' 538 programs
+  reach that order and no Tile kernel re-keys. And a storing kernel's steps run outermost by the normal form's own
+  rule: a loop the nest reads its own store back along stands outside the loops it does not, so no pass reorders
+  a storing kernel after it.
+- **The forced cut takes the layout rule.** One builder starts the chosen cut and the forced cut. 168 stored kernels
+  of the goldens move and no measured row. On the RTX 5090 the small chunk rule is faster (43.0 to 30.7 us) and the
+  Sinkhorn program slower (11.8 to 23.6 us): the writer's loops follow the reader's layout, and a sum its step
+  needs once a row is computed once a cell. Keeping that value is 6.2's.
+- **The layout rule is one key.** A coordinate stands by how slowly its argument moves along the reader's walk:
+  between loops the innermost loop it reads, inside one loop the block of positions it is constant on (a quotient
+  ahead of its remainder). 461 of 6,998 seams over the goldens' programs had two arguments on one loop, decided by
+  the parameters' order; the key orders all but the 69 whose arguments stand under a mask. 19 stored kernels move
+  and no measured row. A made subroutine's parameters' order moves with the size (two of the chunk rule's 45 seams
+  at one of four sizes), so those 69 are not settled: "a masked argument is placed by what it selects" is counted,
+  not built.
+- **The layout key has no exception left but one.** An argument under a mask stands where the values it selects
+  stand. A call inside a subroutine is walked through that subroutine's own call (1,673 seams of the goldens'
+  programs take another layout, no Tile kernel another name). A constant moves at no loop and stands first.
+  Arguments that move alike still keep their parameters' order (33 distinct seams of the goldens' programs).
+- **A state takes the layout rule too.** The storing kernel wrote a state at its cells in the order of the
+  recurrence's parameters; it now writes them as the kernel walks them, the step first, with the seed handed out in
+  that order. The rule's part that reads only the body (`walk_orders`) stands beside `cut_subroutines`.
+- **A subroutine's body is the normal form of one scope.** It was read off its storing kernel as it stood, so two
+  reductions over one range were one loop or two by the parameters' order, and the chunk rule's recurrence held
+  other statements at eight chunks than at four once its cells went by content.
+- **The cells go by content.** With all of the above no reader takes a cell by place, a cut piece's state port
+  follows the piece's own store, and the order of a recurrence's cells decides its identity and nothing else.
+
+**6.2 and 6.3, as taken.** 6.4 was built first, since 6.3 has nothing to order until a kernel stores and loads one
+value within a step. Then, with 6.5:
+
+- **6.2: keeping a value is a placement, and the storage site waits.** A kept value changes the kernel's term (a
+  store and loads of a buffer the kernel owns), so the choice is a kernel-set decision like a cut, not a choice
+  inside one term's schedule. It is the third value of the seam's `PLACE` key: computed in each reader (`fuse`), in
+  a kernel of its own (`cut`), once in the reader's kernel (`keep`). It reuses the cut's fork, pins, routing row and
+  pricing, and no pair of keys can disagree. The kept buffer has one memory today, global, and a site with one
+  legal value is no site. So `STAGE@s_<name>`, with the state's `STAGE`, `TILE` and `REDUCE` respelled by content
+  (88 stored keys, 25 test lines), waits until a kept value has a second memory: shared memory or registers.
+- **6.3: sibling loops that store stand in the order of the kernel's stores.** The term's lowering (`Fold.lower`)
+  kept sibling loops in the order they were opened. It now puts those that store in the order of the output
+  specifications, which is the order the lifted kernel stores in, so the kernel read back from Tile stores in the
+  order of the kernel it was lifted from. A rule on indices (a loop that stores a buffer ahead of a loop that loads
+  it, unless the load is a step back) was built first and dropped: the schedule's form of a state reads it at a
+  clamped step, which no sound rule tells from a read of this step. No stored corpus kernel moves (260 cases).
+
+**6.2 The storage site.** Today only a carried state has a storage site; a subroutine that is no recurrence has no
+schedule key at all. This stage makes the site for every subroutine a kernel keeps, addressed by its content, with its
+values: computed where it is read, a buffer, shared memory and registers. For a state the buffer is the state port of
+6.1. For another value it is a buffer of one launch (6.5). A value is kept in one launch only where one block owns its
+cells and every reader of them. That is checked at the schedule, where the grid is known, by the rule a state has
 (`owned_cells`).
 
 A subroutine that every reader calls at one cell is held in a register of that iteration, as the shared value is
@@ -921,13 +1015,44 @@ Tile is the kernel it was lifted from.
 state at `c - 1` and `v_new` at `c`, so the kernel that carries the state runs it step by step and stores it with the
 step's other values.
 
+As built: a kernel runs a recurrence it only reads steps back along one of its loops, at any cell, in that loop
+(`stepped_back` in `ir/loop/assembly`, the third way of `in_steps`). On the chunk rule the lift then holds the
+output and the state as one kernel, and forces out the decays' running sum and the solve alone. The loop runs one
+step more than the state has; the state's step is taken at its last step again there, which reads nothing the
+recurrence does not and stores a state nothing reads. A guard on that store's own computation would save one step
+of the state's update in `chunks`: left for the cleanup phase. No output holds such a state, so it is a seam of the
+kernel (`PLACE@s_<name>`): cut, it is the kernel of its own steps, as the forced cut made it, and the carry split
+is offered on that kernel. On the RTX 5090 at 32 rows both arms match eager: 43 us with the state cut out, as before
+the stage, and 242 us with it kept, which is what the prior picks where nothing is measured.
+
 **6.5 The lowering and the runtime.** A fill, a barrier, the readers, built from what `035_shared_carry` and the
 register storage do for a state. The runtime takes a buffer that belongs to one launch: only a value kept in global
 memory needs it.
 
-**6.6 A recurrence inside another's step, if 6.0 says it pays.** A state's steps become a loop of the term, and the
-serial axis the case where that loop is the kernel's outermost. About thirty readers of the serial axis in fourteen
-files change. Without it the solve stays a kernel of its own.
+As built, lean: a value of a step is a seam with one arm, `keep` (`kept_seams`). The kernel that keeps it stores it
+once a step into a buffer of its own, at the head of the loop that is the step, and the state's step and the outputs
+load it (`kept_kernel`, `realize_kept`). The buffer is an output of the node no other kernel reads,
+in global memory, laid out by the layout rule. The arm is offered where the lift holds that kernel, the buffer has a
+type, and one block owns each cell of it with every reader (`owned_by_a_block`). The kernel it leaves has its
+placement decided. Two faults of 6.4 were found and closed on the way: a state's step, and a kept value, run over
+only the cells the loops around the step loop do not bind (`cells_around`); the first ran every cell again in each
+round of such a loop. And a barrier was missing: where a block's threads share out the kernel's loops, one thread
+loads kept cells another stored, so a barrier now stands between the two loops, and the pass that drops barriers
+which fence no shared memory keeps it. On the RTX 5090 both arms match eager. A small program of four chunks: 17.4
+us kept against 27.7 us at the prior's schedule, 4.9 us against 5.3 us with the loops shared out over 32 threads
+(`WORK=t32`). The chunk rule at 32 rows: 547 us kept against 244 us at the prior's schedule, and 93 us kept against
+10,256 us under `WORK=t32`, where the kernel that computes the value in each reader has no grid axis. Nothing
+measured picks `keep`, and the prior picks `fuse` on both.
+
+Not built, for the cleanup phase or PR 6c: the storage site and a second memory for the buffer; `keep` for a
+subroutine that is no value of a step (it needs the legality by grid for every seam, and the composed decision with
+cuts); a further cut of a kernel that keeps a value; a guard so the last, unread step of a kept value is not
+computed.
+
+**6.6 A recurrence inside another's step** is PR 6c, below (the user, 2026-12-14: "Drop it and introduce a new
+phase in the plan"). Its lean form, two serial axes with one launch a pair of coordinates, was sized and not built:
+it would serve programs of several chunks only, as an arm evidence would not pick, and the goldens' Gated DeltaNet
+programs are traced at one chunk, where the solve stands beside the rest of the kernel and not inside a step.
 
 **6.7 Refusals.** A body that reaches the lift in a form it cannot say is refused by name, and a storage no lowering
 builds is no value of the site.
@@ -936,8 +1061,67 @@ builds is no value of the site.
 storage, now one site among every subroutine's, and of the order of sibling loops in the term's lowering.
 
 Done when: the chunk rule runs as the kernels of 6.0's winner on the RTX 5090 and matches eager, every Gated DeltaNet
-program of the goldens finishes, the full suite passes on berserk, and the tests that need a card pass on the dev
-box's RTX 5090.
+program of the goldens finishes, the full suite passes on the host, and the tests that need a card pass on the dev
+box's RTX 5090. PR 6 closes with 6.1, 6.1b, 6.4, the lean 6.5, 6.7 and 6.8.
+
+## PR 6c: a state's steps are a loop of the term
+
+Added by the user on 2026-12-14, in place of PR 6's stage 6.6. It comes after PR 6 and before the cleanup phase
+(PR 6b), so before the tune.
+
+**What it builds.** A state's steps become a loop of the term at any depth, and the serial axis is the case where
+that loop is the kernel's outermost. A recurrence then runs inside a launch, beside the rest of its kernel or inside
+the step of another, with its state in shared memory or in registers.
+
+**Why.** The user's goal: Gated DeltaNet is one kernel, and a FlashInfer style kernel is expressed with scheduling
+knobs. The goldens' Gated DeltaNet programs are traced at one chunk (64 tokens at chunk size 64). Such a program
+holds the decays' running sum and the solve's rows, read at its last step by the rest of the kernel, and no chunk
+state. The solve is a loop that stands beside the rest, not inside a step, so nothing of PR 6 makes it one kernel:
+6.4 serves programs of several chunks alone, and moved no stored kernel.
+
+**What it stands on.** PR 6's 6.3, the term's lowering keeps sibling loops that store in the order of the kernel's
+stores, so a store stands ahead of the loops that load its buffer; and PR 6's lean 6.5, a value of a step kept in a
+buffer of the kernel, where one block owns its cells and their readers. A recurrence inside a launch is that with a
+loop around it: its state is a kept value the next step reads. PR 6 keeps a value in global memory. Where a
+block's threads share out the loops, a barrier stands between the loop that stores the buffer and a loop that loads
+it (`with_barriers`); a kept value in shared memory needs the same one.
+
+**Its size, and where the work is.** One to two weeks.
+- **The form already says it.** The roll closes an inner recurrence over the outer step (the outer step is a cell
+  of it) and refuses one that reads the outer state. `in_steps` never takes a recurrence another reads (`fed`),
+  and one read at a step of the reader's choice (its last) is no way of the three.
+- **A new node of the term.** The term has no ordered loop with a general carried value: a fold with a base is a
+  monoid reduction, with an observer a scan of it, and a state is `Placement.serial` with `OutputSpec.seed` and
+  nothing else.
+- **About thirty readers of the serial axis in seventeen files.** The ones that do more than pass it along:
+  `tile/_fromloop.py` (`_peel`, `peeled_steps`, `carrying_loops`, `stored_states`, `carried_program`,
+  `serial_form`), `ir/tile/ir.py` (`resident_state`, `stored_body`), `tile/_split.py` (the carry split and
+  `state_ports`), `035_shared_carry`, `036_keep_last_store`, `lowering/kernel/_resident.py`, `010_materialize`,
+  `040_schedule`. The contract they share is in `Placement.serial`: outermost of everything, never a loop in the
+  body.
+- **The two in-kernel loop lowerings**, shared storage (`035_shared_carry`) and the register walk
+  (`resident_walk`), are written for the kernel's one step loop, moved inside the block. They take a loop at any
+  depth.
+- The runtime already launches over several serial axes, nested in order.
+
+**FlashInfer's schedule as pins: what does not build** (by reading, since no one-chunk kernel holds the solve yet):
+1. The solve inside the launch: this PR.
+2. FlashInfer's solve is a blocked inverse on tensor cores. Ours is 63 row steps one after another (44.5 us a chunk
+   at 64 rows on the RTX 5090, bound by depth). No lowering builds the blocked form.
+3. The decays' running sum inside the kernel. It is read at many steps, so it is no running sum of the kernel's
+   steps and stays a kernel of its own. As a scan of the term it lowers as a warp prefix scan of a monoid only.
+4. One block a head with the chunk loop inside the launch. Shared storage for the state needs a one-dimensional
+   thread tile and the direct raster (`holds_state`), is declined where a step stores an output off the state's
+   own cells (`carried_program`), and holds two copies of the state. Register storage needs every site of the step
+   off and every output a matrix over the state's rows, and costs an output's product of the state four times the
+   state's own (6.0).
+5. A value kept in shared memory. PR 6's lean 6.5 keeps it in global memory, in a kernel with a grid axis where
+   one block owns the value's cells and all their readers.
+6. A product under a subtraction, cut as one piece, takes no tensor-core atom; and the f16 atom is offered to
+   register storage and not to a plain product of f32 operands (6.0's findings).
+
+Done when: those golden programs lift as one kernel, with the decays' running sum named as the kernel that stays
+beside it; and FlashInfer's schedule written as pins builds, or this section lists what does not.
 
 ## PR 6b: optimization and cleanup, ahead of the tune
 

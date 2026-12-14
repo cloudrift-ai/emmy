@@ -720,8 +720,16 @@ impl Fold {
     }
 
     /// The affine reading of this step in the carried `state` its loads read one step back, or `None`: `value` is
-    /// the state's next value among what the term exposes, `cells` the axes of the state's cell.
-    pub fn affine(&self, state: Name, cells: &[Name], value: Name) -> Result<Option<Affine>> {
+    /// the state's next value among what the term exposes, `cells` the axes of the state's cell, and `row` the cell
+    /// a probe packs along, which the caller names by what the step does with it. Where the reads mix a cell, the
+    /// map must not vary with the row; a step that mixes a cell and has no row is not read.
+    pub fn affine(
+        &self,
+        state: Name,
+        cells: &[Name],
+        value: Name,
+        row: Option<Name>,
+    ) -> Result<Option<Affine>> {
         let mut reads: Vec<Arc<Statement>> = Vec::new();
         let classes = affine_classes(self, state, &mut reads, &mut HashMap::new(), None)?;
         let kind = classes.get(&value).map_or(Kind::Free, |c| c.0);
@@ -747,14 +755,14 @@ impl Fold {
                 kept: None,
             }));
         }
-        if mixed.len() != 1 || cells.len() < 2 {
+        if mixed.len() != 1 {
             return Ok(None);
         }
         let position = *mixed.iter().next().expect("one mixed position");
-        let kept = (0..cells.len())
-            .filter(|&p| p != position)
-            .max()
-            .expect("two cells");
+        let kept = row.and_then(|row| cells.iter().position(|cell| *cell == row));
+        let Some(kept) = kept.filter(|&kept| kept != position) else {
+            return Ok(None);
+        };
         let varies = affine_classes(
             self,
             state,

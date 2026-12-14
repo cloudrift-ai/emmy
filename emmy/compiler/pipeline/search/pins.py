@@ -93,8 +93,9 @@ def spelled_arm(options, row) -> tuple[object, dict[str, str]] | None:
         return next(((option, knobs) for option, knobs in arms if all(value == "folded" for value in knobs.values())), None)
     if any(family_of(key) == "PLACE" for key in keys):
         route = {str(key): str(value) for key, value in row.items() if family_of(str(key)) == "PLACE"}
-        cuts = {key for key, value in route.items() if value == "cut"}
-        seams = [(option, knobs, {key for key, value in knobs.items() if value == "cut"}) for option, knobs in arms]
+        # A seam's arm is spelled by its kind: a cut, or the keeping of a value of a step. One key names one seam.
+        cuts = {key for key, value in route.items() if value != "fuse"}
+        seams = [(option, knobs, {key for key, value in knobs.items() if value != "fuse"}) for option, knobs in arms]
         ballot = cuts & {key for _, _, cut in seams for key in cut}
         for option, knobs, cut in seams:
             if ballot and cut == ballot:
@@ -105,7 +106,7 @@ def spelled_arm(options, row) -> tuple[object, dict[str, str]] | None:
                 if cut == wanted:
                     return option, knobs
         for option, knobs, cut in seams:
-            if any(key in cuts or "PLACE" in cuts for key in cut):
+            if any(key in cuts or route.get("PLACE") == "cut" == knobs[key] for key in cut):
                 return option, knobs
         if cuts:
             return None  # a cut this kernel does not offer: a stale spelling, or another kernel's seam

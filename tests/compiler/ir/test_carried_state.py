@@ -29,17 +29,17 @@ from tests.compiler.helpers import recurrent, requires_cuda
 STEPS, N = 3, 4
 
 
-def _text(out_index: str, u_index: str = "c, i, j", steps: int = STEPS, stored: str = "own", cell: str = "") -> str:
+def _text(out_index: str, u_index: str = "c, i, j", steps: int = STEPS, stored: str = "own", cell: str = "", w_index: str = "i, k") -> str:
     """``S_c = decay_c * S_{c-1} + W @ S_{c-1} + U_c``, its state stored at each step and read one step back, storing
     in ``out`` each step the state it READ (``own``) or the one it defined (``next``, the roll's store); ``cell``
-    names coordinates of the state ahead of its matrix."""
+    names coordinates of the state ahead of its matrix, and ``w_index`` where the step reads its map."""
     return f"""
         for c in 0..{steps}:
             decay = load D[c]
             for i in 0..{N}:
                 for j in 0..{N}:
                     for k in 0..{N}:
-                        w = load W[i, k]
+                        w = load W[{w_index}]
                         other = load S[c - 1, {cell}k, j]
                         p = multiply(w, other)
                         mixed <- add(mixed, p)
@@ -58,11 +58,11 @@ def _step(out_index: str, seed: float | str = 0.0, u_index: str = "c, i, j", ste
     return recurrent(_text(out_index, u_index, steps, stored), {"S": seed})
 
 
-def _inputs(seed: float | str = 0.0, batch: int | None = None, steps: int = STEPS) -> dict[str, np.ndarray]:
+def _inputs(seed: float | str = 0.0, batch: int | None = None, steps: int = STEPS, shared: bool = True) -> dict[str, np.ndarray]:
     rng = np.random.default_rng(0)
     arrays = {
         "D": rng.standard_normal(steps).astype(np.float32),
-        "W": (rng.standard_normal((N, N)) * 0.3).astype(np.float32),
+        "W": (rng.standard_normal((*(() if shared else (batch,)), N, N)) * 0.3).astype(np.float32),
         "U": rng.standard_normal((*(() if batch is None else (batch,)), steps, N, N)).astype(np.float32),
     }
     if isinstance(seed, str):
@@ -71,8 +71,9 @@ def _inputs(seed: float | str = 0.0, batch: int | None = None, steps: int = STEP
 
 
 def _reference(arrays: dict[str, np.ndarray], seed: float | str = 0.0, stored: str = "own") -> np.ndarray:
-    if arrays["U"].ndim == 4:  # a batch of recurrences, one per leading row of U
-        return np.stack([_reference({**arrays, "U": u}, seed, stored) for u in arrays["U"]])
+    if arrays["U"].ndim == 4:  # a batch of recurrences, one per leading row of U, each under its own map or one shared
+        maps = arrays["W"] if arrays["W"].ndim == 3 else [arrays["W"]] * len(arrays["U"])
+        return np.stack([_reference({**arrays, "U": u, "W": w}, seed, stored) for u, w in zip(arrays["U"], maps, strict=True)])
     state = arrays[seed].copy() if isinstance(seed, str) else np.full((N, N), seed, np.float32)
     steps = arrays["U"].shape[0]
     want = np.zeros((steps, N, N), np.float32)
@@ -116,14 +117,15 @@ def _graph(seed: float | str = 0.0, steps: int = STEPS, stored: str = "own") -> 
     return graph
 
 
-def _batched_graph(batch: int = 2, steps: int = STEPS) -> Graph:
+def _batched_graph(batch: int = 2, steps: int = STEPS, shared: bool = True) -> Graph:
     """The step under a FREE loop outside the carrying one — one recurrence per row of the batch,
     ``U`` and ``out`` carrying the batch coordinate first. The roll never makes this shape (its
-    batch loops sit inside the step, as cells); the lift takes it all the same."""
+    batch loops sit inside the step, as cells); the lift takes it all the same. The rows of the batch read one
+    map (``shared``) or each its own."""
     graph = Graph()
-    for name, shape in (("D", (steps,)), ("W", (N, N)), ("U", (batch, steps, N, N))):
+    for name, shape in (("D", (steps,)), ("W", (N, N) if shared else (batch, N, N)), ("U", (batch, steps, N, N))):
         graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
-    step = _text("b, c, i, j", u_index="b, c, i, j", steps=steps, cell="b, ").strip("\n")
+    step = _text("b, c, i, j", u_index="b, c, i, j", steps=steps, cell="b, ", w_index="i, k" if shared else "b, i, k").strip("\n")
     body = recurrent(f"for b in 0..{batch}:\n" + "\n".join("    " + line for line in step.splitlines()), {"S": 0.0})
     graph.add_node(LoopOp(body=body), ["D", "W", "U"], Tensor("out", (batch, steps, N, N), "f32"), node_id="out")
     graph.inputs, graph.outputs = ["D", "W", "U"], ["out"]
@@ -143,7 +145,11 @@ def test_a_carrying_loop_under_an_outer_loop_keeps_that_coordinate_in_its_port()
 
     assert tile.carries and [axis.extent.as_static() for axis in tile.place.free] == [2, N, N]
     (state,) = (tensor for tensor in node.outputs if tensor.name != "out")
-    assert tuple(dim.as_static() for dim in state.shape) == (STEPS, 2, N, N)
+    port = tuple(dim.as_static() for dim in state.shape)
+    (stored,) = tile.states
+    # The port keeps the outer coordinate beside the state's cells, each where the state's store has it.
+    assert port == (STEPS, *(tile.axis_of(cell.name).extent.as_static() for cell in stored.write.index[1:]))
+    assert sorted(port[1:]) == sorted((2, N, N))
     serial = serial_form(tile, node.id)
     assert serial.inputs == tile.inputs and serial.outputs == tile.outputs
     (spec,) = (spec for spec in serial.output_specs if spec.write.output == state.name)
@@ -152,7 +158,7 @@ def test_a_carrying_loop_under_an_outer_loop_keeps_that_coordinate_in_its_port()
 
     arrays = _inputs(batch=2)
     for closed in (LoopOp(body=tile.loop_body), LoopOp(body=serial.loop_body)):
-        shapes = {"out": (2, STEPS, N, N), state.name: (STEPS, 2, N, N)}
+        shapes = {"out": (2, STEPS, N, N), state.name: port}
         got = execute_loop_op_cpp(closed, arrays, {name: shape for name, shape in shapes.items() if name in closed.outputs})
         got = dict(zip(closed.outputs, got if isinstance(got, tuple) else (got,), strict=True))["out"]
         np.testing.assert_allclose(np.asarray(got), _reference(arrays), rtol=1e-5, atol=1e-6)

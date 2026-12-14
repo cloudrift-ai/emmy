@@ -40,6 +40,7 @@ tests/compiler/passes/
 ├── test_move_catalog.py           # schedule catalogs, site trees, and independent-root compatibility
 ├── test_cut_forks.py              # fused/cut offers over a kernel's subroutines and pinned CUDA lowering
 ├── test_cut_pieces.py             # output regions, composed cuts, piece pins, recorded routes and their restamp
+├── test_kept_value.py             # a value of a step kept in its kernel: the seam, the kept kernel, every backend
 ├── test_placement_routing.py       # frontend placement pins, routing rows, and MIMO preservation
 ├── test_layout_forks.py            # transposed constant layout, measured choice, pins, and golden body
 ├── test_split_fresh_kernels.py    # generic cross-CTA Fold splitting and fresh-piece invariants

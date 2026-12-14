@@ -56,13 +56,27 @@ index over the state, holds no cell: the lift drops that coordinate from the sta
 so a state's cell is its axes alone, and the step's affine reading and the split across the sequence count a read's
 coordinates against them.
 
+**A state's cells are read by what the step does with each, never by where a cell stands in the state's store**
+(`TileOp.state_roles`, the one rule in `state.state_cells`). The order of a store's coordinates is a layout, and a
+layout follows the kernel that reads the value. A cell is *mixed* where some read of the state a step back stands at
+another coordinate (a product folds over it, a walk reads another row). Every other cell is the state's *own*: every
+live read stands at the cell's own coordinate, on every path that consumes it. Among the own cells a *row* is one a
+product takes from the state alone, since its other operand does not read it: the product is the state's matrix
+against that operand's, with that cell its rows. The rest is the *batch*, the cells the step repeats over. Register
+storage takes its column, its row and its batch from these roles, shared storage its batch, the split across the
+sequence the cell its probe packs along (the row), and the composition of a row walk its column (the cell the
+coefficient of its sum does not read, the same rule on the walk's own statements). A step that treats two own cells
+alike, one map for every row of a batch, names no one row. Nothing guesses it from the place: such a state takes no
+register storage and no split.
+
 A kernel that carries a state takes the cuts of any kernel at the seams whose cone reads no state (`030_cut`), and
 a state has one kernel-set decision of its own, the **split across the sequence** (`REDUCE@map.1/scan=g<n>k[<p>]`,
 bare where the step has no reduction of its own; offered by `030_cut` through `_split.realize_carry_split`). It needs
-the step AFFINE in the state and column-wise (`Fold.affine`, asked of the step with the state's name, cells and
-next value: every load of the state keeps the cell's own coordinate at every position but one), because then a
-part's steps compose as an affine map `S ← A·S + b`. A step that is not affine (one that multiplies two reads of
-its state) offers nothing and stays one kernel. So does a walk whose stores the parts cannot write side by side.
+the step AFFINE in the state and column-wise (`Fold.affine`, asked of the step with the state's name, cells, next
+value and row: every load of the state keeps the cell's own coordinate at every position but one, and the map does
+not vary with the row), because then a part's steps compose as an affine map `S ← A·S + b`. A step that is not
+affine (one that multiplies two reads of its state) offers nothing and stays one kernel. So does a walk whose stores
+the parts cannot write side by side.
 
 The split is up to five kinds of kernel, each lifted from Loop IR like the walk:
 
@@ -135,7 +149,8 @@ The term holds no call. On that body the conversion is:
 5. the loop of a recurrence's step, in its storing kernel, is peeled with the parallel loops, as the kernel's serial
    axis: its body lifts as any step does, each store into the state a store the boundary extracts beside the writes,
    each load of the state a slab. A recurrence the kernel does not run step by step is cut out before the lift, into
-   the kernel of its own steps (`tile/lift/005_cut_recurrences`), so one loop carries a kernel's states.
+   the kernel of its own steps, so one loop carries a kernel's states. That cut is the placement cut's own rewrite
+   with one arm (`_subroutine.forced`), taken by the lift rule.
 
 There is no SDPA matching, byte-identity recognition gate, softmax pairing, fused view, or raw-loop fallback at this
 boundary. Unsupported non-canonical Loop IR fails loudly. Kernel placement is a later fork over this complete tree.
@@ -302,7 +317,9 @@ A sweep axis is never bound at kernel scope: the term opens it itself (`Fold.low
 the sweep store follows the term defining its value inside that loop. A non-contraction fold that reads a sweep axis
 (attention's `Σ_k P·V` per output column, DeepSeek-V4 post16's per-column sum) is still an operand edge of the
 projection: its slabs read the sweep axis, so the placement rule puts its loop inside the sweep loop, while a
-sibling evaluated over the grid axes alone stays ahead of it. Two sibling sweeps are two coordinates: a loop that
+sibling evaluated over the grid axes alone stays ahead of it. Sibling loops that store stand in the order of the
+kernel's output specifications, which is the order the lifted kernel stores in: a loop that stores a buffer the
+kernel keeps stays ahead of the loops that load it. Two sibling sweeps are two coordinates: a loop that
 reuses an enclosing or sibling sweep's name (the fused quantize kernel's byte sweep and scale sweep, both `a1`) is
 alpha-renamed at the lift, binder and references together, since a term tree names one coordinate per name. The
 kernel binder's serial arm hands the stores to the term the same way, so the emitted kernel places them exactly as

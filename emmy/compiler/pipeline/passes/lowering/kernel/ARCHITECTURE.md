@@ -197,6 +197,11 @@ anything else tiles nothing and folds one thread per
 output cell (the degenerate `op.lower()` + `with_store`) — except a kernel whose ONLY work is a free output sweep,
 which distributes that sweep across its `WORK` threads through the same `_lane_close` a cooperating reduce uses for
 its projection: each lane owns a strided slice and writes its own cells, so there is no combine and no store guard.
+Whatever tier shares a kernel's statements out over the threads of a block, a statement that reads a buffer of the
+kernel's own in global memory that an earlier one wrote reads cells other threads wrote, so materialize puts a
+`Sync` ahead of it (`with_barriers`, the rule the one-cell spread uses): a kernel that keeps a value stores its
+buffer in one sweep and loads it in the next. The rule fences the statements at the top of the tile; a store and a
+load of one buffer inside one of them are the tier's own to order, and so are the barriers of a shared-memory slab.
 That third path is what a placement cut needs — it leaves the reduction in one piece and a bare elementwise map in
 the other, and without it that map runs one thread per row with the sweep serial inside (an RTX 5090 measured 885.9
 us against 4.2 us for the same kernel once the sweep is distributed). There is **no** separate "scalar tier"
@@ -826,9 +831,12 @@ the two apply paths stay distinct on a coop-K contraction.
 ## Shared carried state
 
 `035_shared_carry` realizes the shared storage a row's `STAGE=d1/smem` asks for, on an ordered kernel whose state
-reads stay within independent leading batch coordinates. The schedule offers the value only where ownership is
-proved from each read's consuming predicates, including discarded clamped branches, so the pass decides nothing; it
-rejects the row where the lowered kernel cannot hold the layout. One CTA owns each batch's complete state; the ordered axis and remaining grid axes become device loops.
+reads stay within independent batch coordinates. The batch is the state's own cells its step takes no row of a
+product from, wherever they stand in the state's store: the pass places the batch and the cells shared memory holds
+by name, never by where a cell stands. The schedule offers the value only where ownership is proved from each read's
+consuming predicates, including discarded clamped branches, so the pass decides nothing; it rejects the row where the
+lowered kernel cannot hold the layout. One CTA owns each batch's complete state; the ordered axis and remaining grid
+axes become device loops.
 The scheduled reduction and its combine order remain unchanged. This changes kernel lowering, not Loop or Tile
 canonicalization, so the kernel keeps its identity.
 
@@ -987,7 +995,9 @@ four-byte stores cost the Qwen3-0.6B s512 layer about 3.5 µs); unguarded, non-a
 destination that is not 16-bit keeps the four ordinary stores;
 `110_drop_redundant_syncs` collapses the defensive `Sync`s the
 cooperative / shared-row templates emit (body-level only — a slab `Smem` decl flags `smem_seen`, so a load-bearing
-prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`).
+prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`). A `Sync`
+that stands after a store of one of the kernel's own buffers in global memory and ahead of a load of it is kept
+too: it fences a value the kernel keeps, which no shared-memory statement announces.
 `115_spread_one_cell` runs after it: a kernel with no grid axis is one cell, which the scalar tier ran on thread 0
 alone, so each free loop at the top of its body (no carrier) strides over the CTA's threads, every thread runs the
 rest, and a `Sync` precedes a statement reading a buffer an earlier spread loop wrote. It decides nothing and moves

@@ -101,13 +101,27 @@ first), and the store into the state a store of its value at this step. The step
 contraction over the previous state is a contraction whose B slab is that buffer. A term is one step under one outermost
 loop, and a fused Loop kernel may hold more than that: a recurrence inside the step of another, one a reader calls at a
 step of its choice, one that feeds another, a seed a producer computes. What the kernel does not run step by step is cut
-out ahead of the lift (`tile/lift/005_cut_recurrences`), as `030_cut` cuts any subroutine. A recurrence the kernel does
-not call at one step of its own (`in_steps`) becomes the kernel of its steps, which stores every step, or the last alone
-where nothing reads another; the rest reads the stored steps back, and the seed before the first. A seed that is neither
+out ahead of the lift, by the cut's own rewrite (`_subroutine.forced` finds it, the lift rule takes it): a seam with one
+arm, so no decision. It is forced because the lift cannot hold the kernel yet, and each such cut says what the lift
+lacks; as the lift learns to hold more, fewer are forced. A recurrence the kernel does
+not run step by step (`in_steps`) becomes the kernel of its steps, which stores every step, or the last alone
+where nothing reads another; the rest reads the stored steps back, and the seed before the first. A kernel runs a
+recurrence step by step in one of three ways: a call of it stands at a step of its own; every call reads one step at
+one cell, and the step runs where it is read; or every call reads it steps back along one loop of the kernel, at any
+cell, and the step runs in that loop after what reads it (the output of a chunk loop reads the state the chunk before
+left). In the third way no output holds the state, so keeping it is a choice: the state is a seam of that kernel
+(`PLACE@s_<12 hex>`, the recurrence's name), and cut out it is the kernel of its own steps as above. The loop may
+run more steps than the state has, since nothing reads the last ones; the step is then taken at the state's last step
+again, so it reads nothing the recurrence does not, and stores a state nothing reads. A seed that is neither
 a buffer nor a number is stored over its cells by a kernel ahead of the loop. A recurrence inside a step carries the
-outer step among its cells. A piece's step holds what it reads of the kernel's other values in place, as fusion wrote
+outer step among its cells. The forced cut starts as every cut does (`_stored_pieces`, shared with `realize`): its
+workspaces take the cut's one layout rule below, laid out as the kernel that reads them walks them, a seed as its
+recurrence is, and a recurrence kept at its last step without its step. What it has of its own is what a state needs:
+a state and its seed are stored at their own type, and nothing joins a recurrence's piece with a sibling. A piece's
+step holds what it reads of the kernel's other values in place, as fusion wrote
 it, and `030_cut` offers each of them back. The cut is taken, not offered: a recurrence has no inline arm, and one
-launch that runs two loops over steps has no row yet. The rule runs once: a chain that starts from the state of
+launch that runs two loops over steps has no row yet. Each piece is a Loop kernel the lift rule takes like any other, so
+one that still holds what the lift cannot is cut again. A chain that starts from the state of
 another recurrence is a recurrence in the kernel that holds both, so a cut leaves no chain to roll. An inner recurrence
 that reads the outer state has no such cut, and the lift refuses it. A running sum is a recurrence over its own axis (`025_lower_scan`), so it fuses as any other;
 the lift reads one the kernel calls only at its own steps back as an ordered reduction (`running_sums`), the scan it has
@@ -172,9 +186,17 @@ two kernels of one identity offer the same keys.
 **The cut** (`realize`) leaves one piece per subroutine: the subroutine under a loop over its parameters, storing its
 value in a workspace. Every call of it becomes a load of the workspace at the call's arguments, in the rest of the
 kernel, in the other subroutines and in the other pieces. A piece that reads another's workspace follows the node that
-writes it. The workspace spans the subroutine's parameters, in the order the loops around its first call bind what
-its arguments read (each argument by the innermost loop it reads), so it is laid out as the kernel that reads it walks
-it, whatever order the parameters stand in. It also keeps the size-one axes the kernel's placement holds (the
+writes it. The workspace spans the subroutine's parameters, each standing by how slowly its argument moves along
+the walk of the kernel that reads it, the slower ahead, so the workspace is laid out as that kernel walks it,
+whatever order the parameters stand in. That is one key (`walk_orders` of `ir/loop/assembly`, which a carried state's
+store takes too). Between loops it is the innermost loop around
+the first call that the argument reads. Inside one loop it is the block of positions the argument is constant on:
+`i / 64` moves once in 64 steps of `i` and `i % 64` at every one, so a row's quotient stands ahead of its remainder,
+which is also the order the reader's walk of the row is contiguous in. An argument under a mask stands where the
+values it selects stand, and inside a subroutine a parameter is read as the argument its caller binds to it. An
+argument that reads no loop, a constant, moves slower than any and stands first. Arguments that move alike keep the
+order of their parameters. A call may stand in the body, in a subroutine or in a recurrence's seed.
+It also keeps the size-one axes the kernel's placement holds (the
 row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what a
 program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters only
 index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace holds the f32
@@ -242,6 +264,11 @@ workspaces are then spliced into one kernel by the ordinary fusion splicer. The 
 preserving the selected workspace edge. The fused producer re-enters the cut pass, where an output region can separate
 it again. Input argument order and prior cross-CTA split receipts survive. Packed storage retains its required
 boundary. A bare pinned cut supplies the root-most subroutine of that single decision beside the scoped cuts.
+A value of a step has one arm beside fuse, `keep` (`kept_seams`, `realize_kept`): one kernel replaces the parent,
+with the value stored once a step in a buffer of its own and every reader loading it. It is offered where the lift
+holds that kernel and one block owns each cell of the buffer with every reader of it, and the kernel it leaves has
+its placement decided: no cut of a kernel that loads what it stores is offered. A `PLACE@<seam>=keep` pin names such
+a seam, and is taken ahead of any cut. One decision keeps one value, and a bare `PLACE=keep` is refused.
 Every cut piece, split partial and finalize is a kernel of its own name, `k_` and the first 12 hex digits
 of its exact identity (`pipeline/ARCHITECTURE.md`), and a KERNEL pin `FAMILY@k_<hash>` names every kernel of that
 name, matched by equality (`knob.kernel_pin`, `knob.pinned_kernel`). A `PLACE` kernel pin may name a seam of that

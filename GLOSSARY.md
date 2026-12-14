@@ -90,7 +90,10 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   it a subroutine where it reads the kernel, with its rounding where a rounding is all that reads it. The seams are
   read off the kernel's one form, with no search. A piece stores the subroutine's value in a workspace that every call
   then loads. A seam is spelled by the subroutine's content, `PLACE@s_<12 hex>`, so a key does not move when the rest
-  of the kernel changes. An output region is the other kind (see Output-owning cut).
+  of the kernel changes. An output region is the other kind (see Output-owning cut). A value of a step is a seam with
+  one arm, `keep`: no piece can compute it ahead of the steps, so the kernel itself computes it once a step into a
+  buffer of its own, which its step and its outputs load. It is offered where one block owns each cell of that buffer
+  with every reader of it.
 - **Output-owning cut** — A placement cut whose piece writes some of the kernel's OWN output buffers rather than a
   workspace: the cut of an output region, spelled `PLACE@store.<n>`. Outputs whose stores share a statement or a
   pointwise value are one region. Offered including when the pieces use the same grid.
@@ -172,8 +175,9 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   seed, a subroutine over the cells, is the value before the first step. The body around it calls it at a step. Its
   steps are ordered and its step is any computation, so it has no op. A **value of a step** is a subroutine that reads
   the recurrence a step back and has no seed: the step calls it, and a call from outside the step names the recurrence
-  (`call v[...](...) recur S[...]`). It is what a step computes beside its state that the rest of the kernel reads, and
-  it is no seam: the cut reads the kernel with it computed where it is read. Its storing kernel stores it into a buffer
+  (`call v[...](...) recur S[...]`). It is what a step computes beside its state that the rest of the kernel reads. No
+  cut takes it: the cut reads the kernel with it computed where it is read. The kernel may keep it instead
+  (`PLACE@s_<12 hex>=keep`, see Seam). A recurrence's storing kernel stores the state into a buffer
   whose first coordinate is the step, outside the loops over its cells, and reads that buffer one step back. In Tile IR
   the kernel's term is one step and the loop of the step is the kernel's serial axis: the store into the state rides
   among the kernel's stores, and a slab over a load of the state is how the step reads it at any cell. A step may call

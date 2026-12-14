@@ -35,10 +35,27 @@ _ATOMS = {
 }
 
 
-def _graph(n: int = 32) -> Graph:
-    """A delta rule over ``_STEPS`` tokens: ``S = clamp(g) * S + k (v - k S) / 16``, every step's state stored."""
-    body = recurrent(
-        f"""
+def _turned_seed(text: str):
+    """The recurrence of ``text`` from a seed tensor that keeps the value ahead of the key, where the state's cells
+    stand key first: the seed is read at its own index."""
+    from emmy.compiler.ir.expression import Var  # noqa: PLC0415
+    from emmy.compiler.ir.loop.analysis import BodyAnalysis  # noqa: PLC0415
+    from emmy.compiler.ir.loop.assembly import recurrence  # noqa: PLC0415
+    from emmy.compiler.ir.stmt import Body, Load, Subroutine, parse_body  # noqa: PLC0415
+
+    body = parse_body(text)
+    ((write, scope),) = ((write, scope) for write, scope in BodyAnalysis.from_body(body).writes if write.output == "acc0")
+    axes = {axis.name: axis for axis in scope.enclosing}
+    cell = tuple(axes[entry.name] for entry in write.index[1:])
+    head, key, value = (Var(axis.name) for axis in cell)
+    return recurrence(body, "acc0", Subroutine("seed", cell, Body((Load(("seed",), "s", (head, value, key)),)), "seed"))
+
+
+def _graph(n: int = 32, *, row_first: bool = False, seed_turned: bool = False) -> Graph:
+    """A delta rule over ``_STEPS`` tokens: ``S = clamp(g) * S + k (v - k S) / 16``, every step's state stored.
+    ``row_first`` keeps the state with its cells the other way round, the value ahead of the key: the same step.
+    ``seed_turned`` keeps the state as it is and reads its seed from a tensor laid out the other way round."""
+    text = f"""
 for a0 in 0..{_STEPS}:
   for a1 in 0..{_HEADS}:
     in0 = load g[a1, a0]
@@ -62,9 +79,11 @@ for a0 in 0..{_STEPS}:
         v10 = v7 + v9
         out[a0, a1, a2, a3] = v10
         acc0[a0, a1, a2, a3] = v10
-""",
-        {"acc0": "s"},
-    )
+"""
+    if row_first:
+        text = text.replace("a1, a4, a3]", "a1, a3, a4]").replace("acc0[a0 - 1, a1, a2, a3]", "acc0[a0 - 1, a1, a3, a2]")
+        text = text.replace("acc0[a0, a1, a2, a3]", "acc0[a0, a1, a3, a2]")
+    body = _turned_seed(text) if seed_turned else recurrent(text, {"acc0": "s"})
     graph = Graph()
     shapes = {"g": (_HEADS, _STEPS), "k": (_HEADS, _STEPS, n), "s": (_HEADS, n, n), "v": (_HEADS, _STEPS, n)}
     for name, shape in shapes.items():
@@ -88,8 +107,10 @@ def _feed(n: int, seed: int = 0) -> dict:
     }
 
 
-def _reference(feed: dict) -> np.ndarray:
+def _reference(feed: dict, *, row_first: bool = False) -> np.ndarray:
     state, out = feed["s"].astype(np.float64), []
+    if row_first:  # the seed is read at the state's cells, the value ahead of the key
+        state = state.transpose(0, 2, 1)
     for t in range(_STEPS):
         k, v = feed["k"][:, t].astype(np.float64) / 16, feed["v"][:, t].astype(np.float64)
         gate = np.clip(feed["g"][:, t].astype(np.float64), 0.0, 0.5)[:, None, None]
@@ -99,8 +120,8 @@ def _reference(feed: dict) -> np.ndarray:
     return np.stack(out)
 
 
-def _lifted(n: int) -> TileOp:
-    graph = Pipeline.build(["tile/lift"], select=["lift"]).run(_graph(n))
+def _lifted(n: int, **layout) -> TileOp:
+    graph = Pipeline.build(["tile/lift"], select=["lift"]).run(_graph(n, **layout))
     (tile,) = (node.op for node in graph.nodes.values() if isinstance(node.op, TileOp))
     return tile
 
@@ -112,11 +133,25 @@ def test_the_steps_run_as_one_loop_and_the_state_has_no_store():
     with pinned_knobs(_row(n)):
         compiled, kernels = compile_with_kernels(_graph(n), ctx=Context.from_target((12, 0)))
     (kernel,) = kernels.values()
-    (loop,) = [stmt for stmt in statements(kernel, Loop) if stmt.axis.name == "a0"]
+    (step,) = _lifted(n).place.serial
+    (loop,) = [stmt for stmt in statements(kernel, Loop) if stmt.axis.name == step.name]
     assert not kernel.serial and not statements(kernel, Write)
     assert {store.dst_buffer for store in statements(kernel, RegStore)} == {"out"}
     assert isinstance(loop.body[-1], FragmentApply) and loop.body[-1].in_place, "the state's fragments are overwritten last"
     assert [tensor.name for node in compiled.nodes.values() if node.id == "out" for tensor in node.outputs] == ["out"]
+
+
+def test_the_row_and_the_column_are_what_the_step_does_with_a_cell_not_where_it_stands():
+    """The step folds over the key, so the key is the state's column; a product takes the value from the state
+    alone, so the value is its row. A state stored with the value ahead of the key has the same matrix: the same
+    column and row, wherever its store keeps them."""
+    for state in (_lifted(32).resident_state, _lifted(32, row_first=True).resident_state):
+        # The output is stored head by key by value: its matrix does not follow the state's store.
+        (out,) = state.outputs
+        _, head, key, value = (entry.name for entry in out.write.index)
+        assert state.matrix(out.write.index) == (2, 3)
+        column, row = state.matrix(state.carry.index)
+        assert (state.carry.index[column].name, state.carry.index[row].name) == (key, value) and state.batch == (head,)
 
 
 def test_a_value_that_does_not_read_the_column_is_computed_once():
@@ -187,3 +222,26 @@ def test_a_state_in_registers_matches_the_recurrence(atom, n):
         feed = _feed(n, seed)
         got = np.asarray(backend.run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)
         np.testing.assert_allclose(got, _reference(feed), atol=_ATOMS[atom])
+
+
+@requires_cuda
+def test_a_seed_tensor_keeps_its_own_layout_whatever_order_the_cells_of_the_state_stand_in():
+    """The fragments are seeded from the seed tensor at the seed's own index, the block's rows and columns standing
+    for the state's matrix. A seed tensor that keeps the value ahead of the key seeds the same state as one laid out
+    as the state is."""
+    atom = "mma_m16n8k16_f16_f32"
+    with pinned_knobs(_row(32, atom)):
+        compiled = Pipeline.build(CUDA_PASSES).run(_graph(32, seed_turned=True), ctx=Context.probe())
+    feed = _feed(32)
+    got = np.asarray(CudaBackend().run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)
+    np.testing.assert_allclose(got, _reference(feed, row_first=True), atol=_ATOMS[atom])
+
+
+@requires_cuda
+def test_a_state_stored_with_its_row_ahead_of_its_column_runs_in_registers_too():
+    atom = "mma_m16n8k16_f16_f32"
+    with pinned_knobs(_row(32, atom)):
+        compiled = Pipeline.build(CUDA_PASSES).run(_graph(32, row_first=True), ctx=Context.probe())
+    feed = _feed(32)
+    got = np.asarray(CudaBackend().run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)
+    np.testing.assert_allclose(got, _reference(feed, row_first=True), atol=_ATOMS[atom])

@@ -68,6 +68,20 @@ def test_a_placement_fork_reads_cut_fuse_and_stale_rows() -> None:
     assert spelled_arm(options, {"PLACE@s_ffffffffffff": "cut"}) is None, "a cut this kernel does not offer decides nothing"
 
 
+def test_a_placement_fork_reads_the_row_that_keeps_a_value_of_a_step() -> None:
+    """A value of a step has one arm, spelled ``keep``. A row that marks it takes that arm, and a bare cut, which
+    names the root-most cut, never does."""
+    fuse, cut, keep = (
+        _arm({"PLACE": "fuse"}),
+        _arm({"PLACE@s_0123456789ab": "cut"}, structural=True),
+        _arm({"PLACE@s_ba9876543210": "keep"}, structural=True),
+    )
+    assert spelled_arm([fuse, cut, keep], {"PLACE@s_ba9876543210": "keep", "WORK": "t8"}) == (keep, {"PLACE@s_ba9876543210": "keep"})
+    assert spelled_arm([fuse, cut, keep], {"PLACE": "cut"}) == (cut, {"PLACE@s_0123456789ab": "cut"})
+    assert spelled_arm([fuse, keep], {"PLACE": "cut"}) is None, "a kernel with nothing to cut takes no bare cut"
+    assert spelled_arm([fuse, keep], {"WORK": "t8"}) == (fuse, {"PLACE": "fuse"})
+
+
 def test_a_split_fork_reads_the_cross_cta_half_alone() -> None:
     unsplit, g2k, g2a = (
         _arm({"REDUCE@inner": ""}),

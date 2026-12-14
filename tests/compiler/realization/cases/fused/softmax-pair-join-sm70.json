@@ -141,27 +141,27 @@
     "    softmax_1[a0, a3] = v6"
    ]},"inputs":["x0","x1"],"outputs":[["softmax_1__place_30ab450c92_0","f32",[32]],["softmax_1","f32",[32,4]],["softmax_1__place_4b0fa3b963_0","f32",[32]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["softmax_1__place_30ab450c92_0","softmax_1__place_4b0fa3b963_0","x0","x1"],"outputs":["square_1"],"nodes":[
+  {"loop_ir":{"inputs":["softmax_1__place_30ab450c92_0","softmax_1__place_b77520e32c_0","x0","x1"],"outputs":["square_1"],"nodes":[
    {"id":"softmax_1__place_30ab450c92_0","op":"input","outputs":[["softmax_1__place_30ab450c92_0","f32",[32]]]},
-   {"id":"softmax_1__place_4b0fa3b963_0","op":"input","outputs":[["softmax_1__place_4b0fa3b963_0","f32",[32]]]},
+   {"id":"softmax_1__place_b77520e32c_0","op":"input","outputs":[["softmax_1__place_b77520e32c_0","f32",[32]]]},
    {"id":"x0","op":"input","outputs":[["x0","f32",[32,256]]]},
    {"id":"x1","op":"input","outputs":[["x1","f32",[12,256]]]},
    {"id":"square_1","op":"loop","attrs":{"body":[
-    "sub s_0d66713be911(p0 in 0..32, p1 in 0..256) -> v3:",
-    "  for a1 in 0..256:",
-    "    f32 in0 = load x0[p0, a1]",
+    "sub s_5e8f67d7e8eb(p0 in 0..32, p1 in 0..256) -> v3:",
+    "  for a2 in 0..256:",
+    "    f32 in0 = load x0[p0, a2]",
     "    v0 = square(in0)",
-    "    acc0 <- add(acc0, v0) over a1",
+    "    acc0 <- add(acc0, v0) over a2",
     "  v1 = 0.00390625 * acc0 + 9.999999974752427e-07",
     "  v2 = rsqrt(v1)",
     "  f32 in1 = load x0[p0, p1]",
     "  v3 = in1 * v2",
     "for a0 in 0..32:",
     "  in0 = load softmax_1__place_30ab450c92_0[a0]",
-    "  in1 = load softmax_1__place_4b0fa3b963_0[a0]",
+    "  in1 = load softmax_1__place_b77520e32c_0[a0]",
     "  for a1 in 0..8:",
     "    for a2 in 0..256:",
-    "      v0 = call s_0d66713be911[x0](a0, a2)",
+    "      v0 = call s_5e8f67d7e8eb[x0](a0, a2)",
     "      f32 in2 = load x1[a1, a2]",
     "      v1 = in2 * v0",
     "      acc0 <- add(acc0, v1) over a2",
@@ -170,11 +170,11 @@
     "    v4 = v3 / in1",
     "    v5 = square(v4)",
     "    square_1[a0, a1] = v5"
-   ]},"inputs":["softmax_1__place_30ab450c92_0","softmax_1__place_4b0fa3b963_0","x0","x1"],"outputs":[["square_1","f32",[32,8]]]}
+   ]},"inputs":["softmax_1__place_30ab450c92_0","softmax_1__place_b77520e32c_0","x0","x1"],"outputs":[["square_1","f32",[32,8]]]}
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@s_7f5e297bec0a+store.1":"cut","PLACE@s_f34672ca8b1e+store.1":"cut"},"children":[1,2]}
+  {"parent":0,"arm":{"PLACE@s_7f5e297bec0a+store.1":"cut","PLACE@s_8585c209084f+store.1":"cut"},"children":[1,2]}
  ],
  "rows": [
   {"name":"k_bda66ecbd2b7.k_afb9fa022269",

@@ -12,7 +12,7 @@ from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.stmt import Body, Call, expand_calls, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
-from emmy.compiler.pipeline.passes.tile._subroutine import cut_subroutines, cuttable_seams, outlined
+from emmy.compiler.pipeline.passes.tile._subroutine import cut_subroutines, cuttable_seams, outlined, workspace_orders
 
 _PRODUCT = """
 for i in 0..4:
@@ -243,3 +243,90 @@ def test_the_type_a_load_says_changes_no_seam_and_each_outlined_body_keeps_its_o
     assert [target.name for target in definitions(first)] == [target.name for target in definitions(second)]
     assert [seam.spelling for seam in cuttable_seams(_tile(plain))] == [seam.spelling for seam in cuttable_seams(_tile(typed))]
     assert "f32 " not in str(first) and str(second).count("f32 ") == str(second).count("= load")
+
+
+# One loop read as three digits and a remainder: ``i / 64`` is constant on 64 positions of ``i``, ``i / 2 % 16`` on
+# two, ``i % 64`` and ``i % 2`` on one.
+_DIGITS = """\
+sub digits(p0 in 0..8, p1 in 0..64, p2 in 0..2, p3 in 0..16, p4 in 0..4) -> v0:
+  v0 = load x[p0, p1, p2, p3, p4]
+for i in 0..512:
+  for j in 0..4:
+    v1 = call digits[x](i / 64, i % 64, i % 2, i / 2 % 16, j)
+    out[i, j] = v1
+"""
+
+
+def test_a_workspace_is_laid_out_by_how_slowly_each_argument_moves_along_its_readers_walk() -> None:
+    """The layout rule is one key: a coordinate stands by how slowly its argument moves along the reader's walk.
+    Between loops that is the loop's depth, so what reads the outer loop stands ahead of what reads the inner one.
+    Inside one loop it is the block of positions the argument is constant on: a quotient ahead of the digit below
+    it, ahead of the remainders, which is the order the reader's walk of the loop is contiguous in. Arguments that
+    move alike keep the order of their parameters."""
+    body = parse_body(_DIGITS)
+    (target,) = definitions(body)
+    assert workspace_orders(body, (target,))[target] == (0, 3, 1, 2, 4)
+
+
+# One argument under a mask: its test reads the inner loop, the value it selects the outer one.
+_MASKED = """\
+sub masked(p0 in 0..4, p1 in 0..8, p2 in 0..8) -> v0:
+  v0 = load x[p0, p1, p2]
+for i in 0..8:
+  for j in 0..4:
+    v1 = call masked[x](j, j < 2 ? i : 0, (j < 2 ? i / 4 : 0) + 1)
+    out[i, j] = v1
+"""
+
+
+def test_an_argument_under_a_mask_stands_where_the_values_it_selects_stand() -> None:
+    """A select's test says which of its values stands, not where. So an argument ``j < 2 ? i : 0`` moves as ``i``
+    moves, though its test reads the inner loop, and it stands ahead of the argument that addresses with ``j``. A
+    mask inside a sum is read the same way: ``(j < 2 ? i / 4 : 0) + 1`` is constant on four positions of ``i``."""
+    body = parse_body(_MASKED)
+    (target,) = definitions(body)
+    assert workspace_orders(body, (target,))[target] == (2, 1, 0)
+
+
+# A subroutine called inside another: the inner call's arguments are the outer subroutine's parameters, which stand
+# in another order than the loops their caller binds them to.
+_NESTED = """\
+sub inner(p0 in 0..4, p1 in 0..8) -> v0:
+  v0 = load x[p0, p1]
+sub outer(p0 in 0..4, p1 in 0..8) -> v2:
+  v1 = call inner[x](p0, p1)
+  v2 = exp(v1)
+for i in 0..8:
+  for j in 0..4:
+    v3 = call outer[x](j, i)
+    out[i, j] = v3
+"""
+
+
+def test_a_call_inside_a_subroutine_is_walked_through_the_subroutines_own_call() -> None:
+    """Inside a subroutine's body a parameter is a name for the argument its caller binds to it. The reader's walk
+    is read through it: the inner workspace stands by the loops of the kernel, the outer loop's coordinate ahead,
+    and not by where a parameter stands in the outer subroutine's list."""
+    body = parse_body(_NESTED)
+    by_name = {target.name: target for target in definitions(body)}
+    orders = workspace_orders(body, tuple(by_name.values()))
+    assert orders[by_name["outer"]] == (1, 0) and orders[by_name["inner"]] == (1, 0)
+
+
+# One argument a constant: the call reads one row of the value at every position of its loops.
+_CONSTANT = """\
+sub rows(p0 in 0..4, p1 in 0..8, p2 in 0..3) -> v0:
+  v0 = load x[p0, p1, p2]
+for i in 0..8:
+  for j in 0..4:
+    v1 = call rows[x](j, i, 2)
+    out[i, j] = v1
+"""
+
+
+def test_an_argument_that_reads_no_loop_is_the_slowest_and_stands_first() -> None:
+    """A constant moves along no loop of the reader's walk, so by the key's own measure it is slower than every
+    argument that does, and its coordinate stands first: what the walk reads of the workspace is one block of it."""
+    body = parse_body(_CONSTANT)
+    (target,) = definitions(body)
+    assert workspace_orders(body, (target,))[target] == (2, 1, 0)

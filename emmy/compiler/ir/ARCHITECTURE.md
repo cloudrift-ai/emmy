@@ -477,16 +477,28 @@ reads the recurrence at a step with a `Call` like any subroutine. A recurrence's
 Several states are one recurrence each, and a recurrence may be called from inside the step of another: its state starts
 from its seed at every call. A fused kernel holds every recurrence of its region: one a reader calls at any step, one
 called from another's step or seed, a seed a producer computes (`recurrences` lists them in dependency order). The Tile
-lift cuts out each one the kernel does not run step by step (`in_steps`: its calls stand at one step of its own or read
-a step back from it, and no other recurrence reads it) into the kernel of its steps (`pipeline/passes/ARCHITECTURE.md`).
+lift cuts out each one the kernel does not run step by step into the kernel of its steps
+(`pipeline/passes/ARCHITECTURE.md`). A kernel runs a recurrence step by step where no other recurrence reads it and
+one of three holds of its calls (`in_steps`): one stands at a step of its own and the others read a step back from
+there; every one reads one step at one cell, and the step runs where it is read; or every one reads it steps back
+along one loop of the kernel, at any cell, and the step runs in that loop, after what reads it (`stepped_back`). There
+it runs over the cells no loop around that loop binds: a loop around it binds the one cell every call reads at that
+loop's coordinate, and its other rounds run the step of the other cells (`cells_around`). A loop around that binds
+no one cell of every call would run every step again each round, so such a recurrence is not run in the kernel.
 
 Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`, which reads every
 other subroutine written out): the one writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores
 the recurrence's value at its step and cell into a buffer the subroutine names, and a `Recur` becomes a load of that
-buffer one step back. The step is the buffer's first coordinate, its shape the loops over the cells. The store of a step
+buffer one step back. The step is the buffer's first coordinate. The cells follow in the order the kernel's walk
+reaches them (`walk_orders`, the layout every stored value has: each argument of the call by the innermost loop it
+reads, the slower ahead), which is no order of the recurrence's parameters: where a cell stands in a state's store is
+a layout, and a layout follows the kernel that reads the value. The seed is handed out over the cells in that same
+order, and every reader finds a cell by what the step does with it, never by its place. The store of a step
 is the last statement of its scope: every other read of the state there is of a step before, and stands ahead of it. A
 recurrence the kernel does not run step by step runs its steps in a nest of its own, ahead of the rest, and every call
-of it reads the state there, a call at the step's own coordinates too: one nest stores each state. The seed comes back
+of it reads the state there, a call at the step's own coordinates too: one nest stores each state. The steps of a
+nest run outermost by the normal form's own rule for a loop a nest reads its own store back along
+(`canonicalize_free_axis_order`). The seed comes back
 beside it, and the host runner, the lift and both storages read it from there. The Tile lift takes the loop of the step
 as the kernel's serial axis: the term is one step, the store into the state one of the kernel's stores, and a load of
 the state a slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes the steps as launches in order over a state
@@ -841,6 +853,14 @@ the written-out form, and reads the body as it is given. It is the one place whe
 - **Cells of one value** are no cells of a recurrence, whoever wrote it: a state over a size-one dimension is stored
   at `0` there, and a recurrence the lowering wrote over such a dimension loses the parameter, its argument in every
   read and the cell of its seed (`drop_single_cells`).
+- **The cells stand in the order of their content** (`order_cells`), as the parameters of a made subroutine do.
+  Whoever writes a recurrence writes its cells in the order of its buffer's dimensions, which is the model's, so one
+  recurrence written with its cells in two orders was two kernels. A cell's role is the number of the step's value
+  with that cell one coordinate and one other standing for every other cell; a read of the recurrence a step back is
+  numbered by its step and that cell's argument alone. Cells the step does not tell apart stand by their roles in
+  the seed, and then as written. The order is read off the step written out. No reader takes a cell by its place:
+  the storing kernel lays a state out as the kernel walks it, and the passes that keep a state find the batch, the
+  row and the column by what the step does with each cell.
 
 **A subroutine is a value that is repeated work.** A `Subroutine` is a read-only value with explicit coordinate
 parameters and captured input buffers; a symbolic dim an index names is no coordinate, so the definition reads it free,
@@ -877,8 +897,13 @@ the recurrence (`Call.recur`, spelled `call v[...](...) recur S[...]`). Read bac
 step reaches that reads the step's state is such a value. Written out it reads the recurrence as its caller does:
 in the step its reads are the step's own, and where its call names the recurrence they are calls of it. The chunked
 gated delta rule holds one: the value each chunk computes beside its state, which the state's step and the output
-both read. The cut takes no value of a step for a seam, so it reads the kernel with each computed where it is read
-(`steps_written_out`), and so does the storing kernel of a recurrence (`stored_in_place`).
+both read. No cut takes a value of a step, so the cut reads the kernel with each computed where it is read
+(`steps_written_out`), and so does the storing kernel of a recurrence (`stored_in_place`). A kernel may keep one
+instead (`kept_kernel` in the cut's module): the value is stored once a step into a buffer the kernel owns, at the
+head of the loop that is the step of its recurrence and over the cells no loop around that one binds, and every call
+of it, the one in the recurrence's step too, loads the buffer. That kernel stores and loads one buffer within a
+step, so the order of its sibling loops matters: the term's lowering keeps the loops that store in the order of the
+kernel's stores, which is the order of the kernel the term was lifted from (`Fold.lower`).
 
 **How a value is made a subroutine** (`outline_value`). The subroutine is the value with everything it
 reads, down to the loads and to the calls of other subroutines. A value is a subroutine only where it is a value of
@@ -910,6 +935,11 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   back as that site's own text when the kernel is written out, so nothing is held equal that the first layer does
   not spell alike, and no parameter starts at the least value its sites take: which sites are one subroutine would
   then decide its body.
+- **The body is the normal form of one scope.** Every parameter is bound around the whole body, so the body is the
+  normal form of the one scope that binds them all. It is read off the subroutine's storing kernel, where placement
+  holds a value in the loop of the last parameter it reads; taken as it stands there, which values stood together
+  would follow the parameters' order, and two reductions over one range would be one loop under one order and two
+  under another.
 - **The name is the content's** (`s_<12 hex>`), and one content is one object.
 
 Making a subroutine is two layers, as the normal form is. `value_subroutine` is the first alone: the value over the
@@ -952,14 +982,21 @@ writes the chain out, and the answer is the roll, never a smaller region.
   decode-softmax values that fusion hoists into the enclosing scope; copy-alias elimination then removes the identity
   update before total reduction lifting.
 - `canonicalize_free_axis_order` — sort outer free Loops by their row-major position in boundary writes, so output
-  storage geometry rather than axis spelling decides the nest. When the writes cannot totally order the chain, axis
-  roles and the least complete alpha-renamed form decide the order. Role expressions use a fixed coordinate order,
-  independent of the current nest, so affine expression ordering cannot make the loops swap on every round. A nest
+  storage geometry rather than axis spelling decides the nest. When the writes cannot totally order the chain (no
+  store carries a pair of axes together, or two stores order a pair differently, as a value stored in two layouts
+  does), what the body does with each axis decides, and then the nest of the least identity. Both are read off the
+  body's identity digest, never off its text: the text names values and orders statements as the round before left
+  them, so a key read off it could order two loops of one extent one way in one round and the other way in the
+  next. Role expressions use a fixed coordinate order, independent of the current nest, for the same reason. A nest
   that stands beside other statements (a scalar the kernel loads ahead of it) is ordered as one that stands alone.
   The nest is its free loops one inside the other through what placement holds between them, a value of the outer
   loop alone or a reduction: where those stand follows the order of the loops, so a nest that arrives with them
   between its loops is the nest that arrives with every statement in its innermost loop. The rule then reads one
   order, whichever way a stored body wrote the loops.
+  One loop is placed ahead of all this: a loop the nest reads its own store back along, where it stores a buffer at
+  the axis and loads that buffer at another position of it. That loop is the steps of a state the nest carries, and
+  it stands outside the loops the nest does not read back along: the one order sure to run each step after the step
+  it reads. The storing kernel of a recurrence is in normal form as it is, and no pass reorders it afterwards.
   A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes
   it partitions without a naming convention.
 

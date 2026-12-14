@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass, field, replace
-from functools import reduce
 from itertools import count
 from math import prod
 from typing import NamedTuple
@@ -20,7 +19,7 @@ from typing import NamedTuple
 from emmy.compiler.dtype import F32
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.expression import BinaryExpression, Expression, IntegerPolyhedron, Literal, TernaryExpression, Var, apply
+from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, TernaryExpression, Var, apply
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, in_step, recurrence, recurrences, stored_in_place
 from emmy.compiler.ir.pure import Lambda
@@ -46,6 +45,7 @@ from emmy.compiler.ir.stmt import (
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
 from emmy.compiler.ir.tile.ir import guarded_store
+from emmy.compiler.ir.tile.state import state_cells
 
 
 def _stamp_axes(loop: Loop) -> Loop:
@@ -1032,83 +1032,6 @@ def _lift_loop_op(op: LoopOp, body) -> TileOp:
     )
 
 
-def seed_index(cell: tuple[Expression, ...], shape: tuple) -> tuple[Expression, ...]:
-    """A seed read at ``cell``, one coordinate per dim of the seed tensor (``shape``). The state's cells
-    are its axes alone: a size-one dim, which normalization pins to ``0`` in every index over the state,
-    holds no cell (:func:`_axes_alone`). The seed keeps that dim, so it reads ``0`` there."""
-    if len(shape) == len(cell):
-        return cell
-    units = [dim for dim, extent in enumerate(shape) if extent == 1]
-    if len(shape) - len(cell) != len(units):
-        raise ValueError(f"a seed of shape {shape} is not its state's cells {len(cell)} with size-one dims beside them")
-    rest = iter(cell)
-    return tuple(Literal(0, "int") if dim in units else next(rest) for dim in range(len(shape)))
-
-
-def conjuncts(expression):
-    return (
-        conjuncts(expression.left) | conjuncts(expression.right)
-        if isinstance(expression, BinaryExpression) and expression.op == "&&"
-        else frozenset((expression,))
-    )
-
-
-def _says(path, axes):
-    """Whether a condition holds wherever every test of ``path`` does: each conjunct of it stands in the path, or is
-    implied by the integer polyhedron of the path's tests over ``axes``, however either is spelled."""
-    tests = sorted(path, key=str)
-    held = IntegerPolyhedron.of(reduce(lambda joined, test: BinaryExpression("&&", joined, test), tests), axes)[0] if tests else None
-    return lambda condition: all(part in path or (held is not None and held.implies(part)) for part in conjuncts(condition))
-
-
-def owned_cells(body, carry: State, states: dict[str, State]):
-    """The leading cells every live state read addresses in its own independent batch.
-
-    Coordinate selects can clamp a discarded branch to another batch. Each use contributes
-    its predicate separately; a coordinate is owned only when every consuming path proves it.
-    """
-    demand = {}
-
-    def need(name, predicates):
-        demand.setdefault(name, set()).update(predicates)
-
-    for stmt in reversed(tuple(body.iter())):
-        wanted = demand.get(getattr(stmt, "name", ""), {frozenset()})
-        if isinstance(stmt, Select):
-            remaining = wanted
-            for i, branch in enumerate(stmt.branches):
-                if i == len(stmt.branches) - 1:
-                    need(branch.value, remaining)
-                else:
-                    need(branch.value, {path | conjuncts(branch.select) for path in remaining})
-                    remaining = {path | {BinaryExpression("==", branch.select, Literal(0, "int"))} for path in remaining}
-        elif isinstance(stmt, (Assign, Accum)):
-            for name in stmt.deps():
-                if name != stmt.name:
-                    need(name, wanted)
-        elif isinstance(stmt, Write):
-            need(stmt.value, {frozenset()})
-    axes = {stmt.axis.name for stmt in body.iter() if isinstance(stmt, Loop)}
-    reads = tuple(stmt for stmt in body.iter() if isinstance(stmt, Load) and stmt.input in states)
-    owned = []
-    for dim, cell in enumerate(carry.cell):
-        if not isinstance(cell, Var):
-            continue
-        for read in reads:
-            if read.input != carry.name:
-                return ()
-            coordinate = read.index[1 + dim]
-            for path in demand.get(read.name, {frozenset()}):
-                says = _says(path, axes)
-                value = coordinate
-                while isinstance(value, TernaryExpression) and says(value.cond):
-                    value = value.if_true
-                if value != cell:
-                    return tuple(owned)
-        owned.append(cell.name)
-    return tuple(owned)
-
-
 def carried_program(op):
     """The one loop ``op`` runs a recurrence's steps in, as ``(loop, state, owned cells)``, read off the storing
     kernel (``stored_in_place``) of the Loop IR of the first op of its rewrite chain that holds one — or ``None``
@@ -1129,36 +1052,42 @@ def carried_program(op):
         (state,) = states.values()
         if any(s.atomic for s in loop.body.iter() if isinstance(s, Write)):
             return None
-        # A store keeps every step, at the step and the cell, or the cell alone: the state the loop ends with.
-        cells = tuple(state.cell)
+        # A store keeps every step, at the step and the cells, or the cells alone: the state the loop ends with.
+        # The cells may stand in any order in it: a store is at its own index.
+        cells, step = sorted(state.cells), loop.axis.name
         if any(
-            tuple(e for e, n in zip(s.index, source.outputs[s.output].shape, strict=True) if n != 1)
-            not in ((Var(loop.axis.name), *cells), cells)
+            sorted(e.name for e, n in zip(s.index, source.outputs[s.output].shape, strict=True) if n != 1 and isinstance(e, Var))
+            not in (sorted((step, *cells)), cells)
+            or any(not isinstance(e, Var) for e, n in zip(s.index, source.outputs[s.output].shape, strict=True) if n != 1)
             for s in loop.body.iter()
             if isinstance(s, Write) and s.output not in states
         ):
             return None
-        return loop, state, owned_cells(loop.body, state, states)
+        # The batch is what the step repeats over (``state_cells``), wherever it stands in the state's store.
+        return loop, state, state_cells(source.op, loop.body, state.store, states).batch
     return None
 
 
-def shared_state(op, program) -> tuple[str, tuple[int, ...]] | None:
-    """The buffer the serial kernel ``op`` keeps its carried state in and the state's static shape below the
-    step and the owned batch cells, or ``None``: the port the lift added, or the output the term stores the
-    state into itself. Its two padded copies are what shared storage holds (:func:`shared_state_bytes`)."""
+def shared_state(op, program) -> tuple[str, tuple[int, ...], tuple[int, ...]] | None:
+    """The buffer the serial kernel ``op`` keeps its carried state in, the static shape of the state's cells that are
+    no batch, in the order of the state's store, and the dimension of the buffer each of them stands at; or ``None``.
+    The buffer is the port the lift added, laid out as the state's store, or the output the term stores the state
+    into itself, laid out as that store's own index. Its two padded copies are what shared storage holds
+    (:func:`shared_state_bytes`)."""
     loop, carry, batch = program
     written = {s.output for s in loop.body.iter() if isinstance(s, Write) and s.output != carry.name}
-    ports = [name for name in op.outputs if name not in written]
+    ports, index = [name for name in op.outputs if name not in written], tuple(e for e in carry.store.index if isinstance(e, Var))
     if not ports and carry.name in (stored := stored_states(loop, (), {carry.name: carry})):
-        ports = [stored[carry.name][1].output]
-    if len(ports) != 1:
+        ports, index = [stored[carry.name][1].output], stored[carry.name][1].index
+    if len(ports) != 1 or len(index) != len(op.outputs[ports[0]].shape):
         return None
     tensor = op.outputs[ports[0]]
-    kept = tuple(dim for dim, n in enumerate(tensor.shape) if n != 1)  # the dims a size-one coordinate pins to 0 hold no cell
-    dimensions = tuple(tensor.shape[dim] for dim in kept[1 + len(batch) :])
+    stands = {entry.name: dim for dim, entry in enumerate(index) if isinstance(entry, Var)}
+    places = tuple(stands[name] for name in carry.cells if name not in batch)
+    dimensions = tuple(tensor.shape[dim] for dim in places)
     if not dimensions or any(not n.is_static for n in dimensions):
         return None
-    return ports[0], tuple(n.as_static() for n in dimensions)
+    return ports[0], tuple(n.as_static() for n in dimensions), places
 
 
 def shared_state_bytes(shape: tuple[int, ...], dtype) -> int:
@@ -1260,13 +1189,10 @@ __all__ = [
     "carried_program",
     "carries",
     "carrying_loops",
-    "conjuncts",
     "fold_from_loop",
     "lift_body",
     "lift_loop_op",
-    "owned_cells",
     "scheduled_form",
-    "seed_index",
     "seed_read",
     "state_port",
     "serial_form",
