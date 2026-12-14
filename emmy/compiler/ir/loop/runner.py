@@ -131,13 +131,14 @@ def _with_states(body: Body) -> tuple[Body, dict[str, tuple[int, ...]]]:
             fill = (Loop(axis, fill),)
         # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
         stmts[first:first] = (stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill)))
-    # A state's buffer spans what its store is written over: a slot for every step the kernel's loop runs, which may
-    # be more than the recurrence has, and the cells in the store's own order.
+    # A state's buffer has a slot for every step the kernel's loop runs, which may be more than the recurrence has,
+    # and its cells as the seed has them: the seed is over the cells in the store's own order.
     shapes: dict[str, tuple[int, ...]] = {}
     for write, scope in BodyAnalysis.from_body(plain).writes:
         if write.output in seeds:
-            extents = {axis.name: int(axis.extent.as_static()) for axis in scope.enclosing}
-            shapes[write.output] = tuple(extents[entry.name] if isinstance(entry, Var) else 1 for entry in write.index)
+            # A state of one step is stored at ``0`` there, under no loop of its own.
+            steps = next((int(axis.extent.as_static()) for axis in scope.enclosing if write.index[0] == Var(axis.name)), 1)
+            shapes[write.output] = (steps, *(int(axis.extent.as_static()) for axis in seeds[write.output].axes))
     return Body(tuple(stmts)), shapes
 
 

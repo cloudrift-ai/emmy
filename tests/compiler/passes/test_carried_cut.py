@@ -201,3 +201,38 @@ def test_a_state_read_only_steps_back_matches_eager_on_the_gpu_kept_and_cut(stat
         exact = module.double()(*(tensor.double() for tensor in example))
     (got,) = result.outputs.values()
     _held(got, exact)
+
+
+_TWO_READ_BACK = """
+import torch, torch.nn as nn
+class TwoReadBack(nn.Module):
+    # as ReadBack, with two states the output reads a chunk back, each as a matrix and as its transpose
+    def forward(self, q, k, one, two):
+        q, k = q.reshape(2, 4, 4, 8), k.reshape(2, 4, 4, 8)
+        outs = []
+        for c in range(4):
+            outs.append(q[:, c] @ one + q[:, c] @ one.transpose(1, 2) + q[:, c] @ two + q[:, c] @ two.transpose(1, 2))
+            one = one + k[:, c].transpose(1, 2) @ (k[:, c] @ one)
+            two = 0.5 * two + k[:, c].transpose(1, 2) @ k[:, c]
+        return torch.stack(outs, 1)
+m = TwoReadBack()
+m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 8, 8), torch.randn(2, 8, 8))
+"""
+
+
+def test_two_states_read_back_along_one_loop_each_run_their_step_in_it(run_graph) -> None:
+    """Two states the output reads a step back along one loop: each runs its step in that loop, after the output,
+    and neither takes the other's place."""
+    from emmy.compiler.ir.loop import LoopOp  # noqa: PLC0415
+    from emmy.compiler.ir.loop.assembly import in_steps, recurrences  # noqa: PLC0415
+    from emmy.compiler.ir.stmt import written_out  # noqa: PLC0415
+
+    graph, _, (module, example, _) = graph_from_code(_TWO_READ_BACK)
+    (kernel,) = (node.op for node in Pipeline.build(LOOP_PASSES).run(graph).nodes.values() if isinstance(node.op, LoopOp))
+    body = written_out(kernel.body)
+    assert len(recurrences(body)) == 2 and in_steps(body) == set(recurrences(body))
+    with torch.no_grad():
+        exact = module.double()(*(tensor.double() for tensor in example))
+    feed = {name: tensor.numpy() for name, tensor in zip(("q", "k", "one", "two"), example, strict=True)}
+    (got,) = run_graph(graph, feed).values()
+    _held(got, exact)

@@ -672,6 +672,10 @@ def _stored_pieces(root: Node, body: Body, workspaces: dict[Subroutine, str], st
     A workspace is laid out as the kernel that reads it walks it (:func:`workspace_orders`), whatever the order of the
     subroutine's own parameters. A recurrence of ``last`` keeps its last step alone, so its workspace has no step.
     A piece that reads another's workspace follows the node that writes it."""
+    if untyped := [target.name for target, dtype in stored.items() if dtype is None]:
+        raise ValueError(
+            f"the kernel {root.id!r} holds {untyped}, cut into kernels of their own, and no type says what their workspaces hold"
+        )
     orders = workspace_orders(body, tuple(workspaces), units)
     pieces, rest = cut_subroutines(body, workspaces, orders, last=last)
     tensors = {}
@@ -837,10 +841,6 @@ def realize_forced(root: Node, buffer) -> tuple[Graph, dict[str, str]] | None:
     inputs = {name: buffer(name) for name in root.inputs}
     known: dict[Subroutine, object] = {}
     stored = {target: value_dtype(target, inputs, known) for target in workspaces}
-    if untyped := [target.name for target, dtype in stored.items() if dtype is None]:
-        raise ValueError(
-            f"the kernel {root.id!r} holds {untyped}, cut into kernels of their own, and no type says what their workspaces hold"
-        )
     # A state is stored at its own type (``stored``), never at f32 for being a state: an integer count in a float
     # workspace is wrong past what the float holds exactly.
     fragment, rest, tensors = _stored_pieces(root, body, workspaces, stored, buffer, last=last)
