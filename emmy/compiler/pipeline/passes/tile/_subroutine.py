@@ -57,7 +57,7 @@ from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.loop.fusion._region import join
 from emmy.compiler.pipeline.passes.tile._fromloop import NotOneSerialAxis, peeled_steps, running_sum, running_sums
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
-from emmy.compiler.pipeline.passes.tile._split import input_fragment
+from emmy.compiler.pipeline.passes.tile._split import input_fragment, state_ports
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
 from emmy.compiler.structural import digest
 from emmy.compiler.tensor import Tensor
@@ -828,6 +828,7 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
             continue  # nothing read the workspace and its piece was dropped: the region's piece stands alone
         _splice_pieces(fragment, {node.id, fragment.producer(renamed[region.outputs[0]]).id}, tuple(tensors), tile)
 
+    placed = {temporary: name for name, temporary in renamed.items()}
     for node in fragment.nodes.values():
         if isinstance(node.op, LoopOp):
             loop = node.op.with_io(fragment, node)
@@ -840,6 +841,9 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
                 knobs=consume_kernel_row(lifted.knobs),
             )
             node.hints.set(PIECE, True)
+            # A state's port is laid out as the kernel that keeps the state stores it, and that is this piece now.
+            own = {port.name: port.shape for port in state_ports(lifted, root.id)}
+            node.outputs = tuple(replace(port, shape=own.get(placed.get(port.name, port.name), port.shape)) for port in node.outputs)
     return fragment
 
 

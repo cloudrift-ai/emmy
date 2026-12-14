@@ -73,6 +73,10 @@ def test_a_cut_computes_the_subroutine_ahead_of_the_loop_for_every_step() -> Non
     ahead = [cut.producer(name).op for name in workspaces]
     assert not any(tile.carries or tile.place.serial for tile in ahead)
     assert seed in keeps.inputs and not cuttable_seams(keeps.op), "what is left of the step reads the state"
+    (state,) = keeps.op.states
+    (port,) = (tensor for tensor in keeps.outputs if tensor.name not in {spec.write.output for spec in keeps.op.output_specs})
+    cells = [keeps.op.axis_of(cell.name).extent for cell in state.write.index[1:]]
+    assert list(port.shape[1:]) == cells, "the state's buffer is laid out as the kernel that keeps the state stores it"
 
 
 def _held(got, want: torch.Tensor) -> None:
