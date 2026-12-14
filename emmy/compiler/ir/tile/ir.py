@@ -529,11 +529,13 @@ class TileOp(Op):
     @cached_property
     def state_routes(self) -> tuple[str, ...]:
         """The route each carried state this kernel keeps between steps is addressed by, its own or, for its serial
-        form (:attr:`Placement.serial`), those of the carrying kernel that form was lifted from. A state is a value
-        the kernel reads again at every step, so each route is a ``STAGE`` site. No node of the term is the state, so
-        the route is a spelling: ``map.<n>/scan`` for the ``n``-th state, which is what every stored row names."""
+        form (:attr:`Placement.serial`), those of the carrying kernel that form was lifted from. A kernel that runs its
+        states itself keeps each of its own buffers (:attr:`own_buffers`) the same way, so each is a route too. A state
+        is a value the kernel reads again at every step, so each route is a ``STAGE`` site. No node of the term is the
+        state, so the route is a spelling: ``map.<n>/scan`` for the ``n``-th state, which is what every stored row
+        names."""
         carrying = self._carrying
-        count = len(carrying.states) if carrying is not None else 0
+        count = len(carrying.states) if carrying is not None else 0 if self.place.serial else len(self.own_buffers)
         return tuple(f"map.{position + 1}/scan" for position in range(count))
 
     @cached_property

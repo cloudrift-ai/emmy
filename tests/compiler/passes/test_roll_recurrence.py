@@ -22,10 +22,11 @@ from emmy.compiler.context import Context
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.expression import Var
+from emmy.compiler.ir.kernel import KernelOp, Smem
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, in_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Call, Loop, Write, normalize_body, parse_body, written_out
+from emmy.compiler.ir.stmt import Call, Load, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, output_map, realize, region_seams
@@ -218,22 +219,26 @@ def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_
         np.testing.assert_allclose(arrays[renamed[name]].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
 
 
-def _steps_on_the_gpu(code: str, pins: dict) -> CudaOp:
+def _steps_on_the_gpu(code: str, pins: dict, inputs: tuple[str, ...] = ("q", "k", "v", "g")) -> tuple[CudaOp, KernelOp]:
     """``code`` compiled for the card under ``pins``, every placement fork beyond them keeping what its kernel holds:
-    one kernel runs the steps itself, and the outputs match eager. Returns that kernel."""
+    one kernel runs the steps itself, and the outputs match eager. Returns that kernel and its Kernel IR."""
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, _, (module, _, _) = graph_from_code(code)
     arrays = _inputs(graph)
     with pinned_knobs({"FAST_MATH": False, **pins}):
-        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        compiled, kernels = compile_with_kernels(graph, decide=uncut())
         result, _ = run_program(compiled, arrays)
-    (steps,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp) and node.op.own_buffers and not node.op.serial)
-    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g")))
-    for got, want in zip(result.outputs.values(), reference, strict=True):
+    ((node_id, steps),) = (
+        (node_id, node.op)
+        for node_id, node in compiled.nodes.items()
+        if isinstance(node.op, CudaOp) and node.op.own_buffers and not node.op.serial
+    )
+    reference = module(*(torch.from_numpy(arrays[name]) for name in inputs))
+    for got, want in zip(result.outputs.values(), reference if isinstance(reference, tuple) else (reference,), strict=True):
         np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
-    return steps
+    return steps, kernels[node_id]
 
 
 def test_where_nothing_is_measured_the_pick_cuts_the_steps_of_a_kernel_with_a_grid() -> None:
@@ -297,8 +302,27 @@ def test_a_nest_that_reads_the_heads_in_groups_matches_eager_on_the_gpu() -> Non
 def test_a_sweep_width_gives_each_head_a_block_of_its_own_on_the_gpu(width: int) -> None:
     """Under a sweep width (``WORK=t<n>``) each cell of a kernel that runs its steps itself is a block of ``n``
     threads, which share the loops of each round and meet at its end: one block a head."""
-    steps = _steps_on_the_gpu(_GROUPED, {"WORK": f"t{width}"})
+    steps, _ = _steps_on_the_gpu(_GROUPED, {"WORK": f"t{width}"})
     assert (steps.grid[0], steps.block[0]) == ((2,), (width,)), "two heads, a block each"
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("case", ["grouped", "gated"])
+def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_the_gpu(case: str) -> None:
+    """A block a head holds every cell of its head's states, so each buffer of the kernel's own may live in the
+    block's shared memory (``STAGE@map.<n>/scan=d1/smem``, one storage for all of them), the head the grid binds
+    dropped from its index: the delta rule's state, and the gated delta rule's decays' running sum, rows and chunks.
+    No buffer of the kernel's own is left in global memory, and the outputs match eager."""
+    code, inputs = {
+        "grouped": (_GROUPED, ("q", "k", "v", "g")),
+        "gated": (_GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2"), ("q", "k", "v", "g", "beta")),
+    }[case]
+    steps, kernel = _steps_on_the_gpu(code, {"WORK": "t32", "STAGE@map.1/scan": "d1/smem"}, inputs)
+    held = {stmt.name for stmt in kernel.body.iter() if isinstance(stmt, Smem)}
+    assert len(held) == {"grouped": 1, "gated": 3}[case]
+    stored = {stmt.output for stmt in kernel.body.iter() if isinstance(stmt, Write)}
+    assert stored & {stmt.input for stmt in kernel.body.iter() if isinstance(stmt, Load)} == held
 
 
 @pytest.mark.parametrize("seed", ["torch.ones(B, D, D, dtype=q.dtype)", "torch.full((B, D, D), 0.5, dtype=q.dtype)"])

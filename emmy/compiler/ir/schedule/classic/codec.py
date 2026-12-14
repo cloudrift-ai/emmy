@@ -128,11 +128,11 @@ class ClassicScheduleCodec:
                 else Tile()
             )
             nodes[site] = ProjectionSchedule(tile) if reduce is None else ReductionSchedule(tile, reduce)
-        # One state takes the row's value; several are kept direct, the only storage a kernel offers them.
+        # The states take one storage, spelled under each state's key.
         states = {Stage.parse(row[key]) for key in classic_state_keys(self.tile_op)} or {Stage.direct()}
         geometry = next((row[key] for key in classic_state_tile_keys(self.tile_op)), "")
         if len(states) != 1:
-            raise ValueError("a kernel that carries several states keeps each of them direct")
+            raise ValueError("a kernel keeps every state it holds in one storage")
         return Schedule(
             KernelSchedule(work, Raster.parse(row["RASTER"]), states.pop(), Tile.parse(geometry, work) if geometry else Tile()),
             nodes,

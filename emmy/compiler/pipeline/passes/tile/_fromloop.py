@@ -55,7 +55,7 @@ from emmy.compiler.ir.stmt import (
     written_out,
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
-from emmy.compiler.ir.tile.ir import guarded_store
+from emmy.compiler.ir.tile.ir import guarded_store, loaded_buffers
 from emmy.compiler.ir.tile.state import state_cells
 
 
@@ -1348,9 +1348,43 @@ def shared_state(op, program) -> tuple[str, tuple[int, ...], tuple[int, ...]] | 
     return ports[0], tuple(n.as_static() for n in dimensions), places
 
 
-def shared_state_bytes(shape: tuple[int, ...], dtype) -> int:
-    """Shared memory the two buffers of a state of ``shape`` take, each row padded by one column."""
-    return 2 * prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes
+def shared_state_bytes(shape: tuple[int, ...], dtype, copies: int = 2) -> int:
+    """Shared memory ``copies`` buffers of a state of ``shape`` take, each row padded by one column."""
+    return copies * prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes
+
+
+def block_positions(indices, block: Collection[str]) -> tuple[int, ...] | None:
+    """The positions of a buffer's index that the ``block`` coordinates fill, the same in each of ``indices`` (every
+    store and load of the buffer), or ``None`` where an access reaches a cell another block stores: it spells a
+    ``block`` coordinate anywhere else. Dropped, the rest of the index is the cells one block holds alone."""
+    first = indices[0]
+    positions = tuple(at for at, entry in enumerate(first) if isinstance(entry, Var) and entry.name in block)
+    for index in indices:
+        for at, entry in enumerate(index):
+            if (entry != first[at]) if at in positions else bool(set(entry.free_vars()) & set(block)):
+                return None
+    return positions
+
+
+def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]] | None:
+    """For a kernel that runs its states itself, a cell of its free axes a block (a sweep width): each of its own
+    buffers (:attr:`TileOp.own_buffers`) by the static shape of the cells one block holds, the positions its free
+    axes fill dropped (:func:`block_positions`). ``None`` where a block reaches another's cells or a shape is
+    symbolic: shared memory cannot hold those buffers."""
+    if tile.place.serial or tile.carries or not tile.own_buffers:
+        return None
+    free = {axis.name for axis in tile.place.free}
+    loads = list(loaded_buffers(tile.op))
+    shapes = {}
+    for name in tile.own_buffers:
+        indices = [spec.write.index for spec in tile.output_specs if spec.write.output == name]
+        indices += [load.index for load in loads if load.input == name]
+        positions = block_positions(indices, free)
+        held = [dim for at, dim in enumerate(tile.outputs[name].shape) if positions is not None and at not in positions]
+        if positions is None or not held or any(not dim.is_static for dim in held):
+            return None
+        shapes[name] = tuple(dim.as_static() for dim in held)
+    return shapes
 
 
 def state_port(tile: TileOp, state: str, prefix: str, declared: Collection[str] = ()) -> str:
