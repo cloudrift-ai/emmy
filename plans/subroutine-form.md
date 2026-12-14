@@ -1123,6 +1123,31 @@ it (`with_barriers`); a kept value in shared memory needs the same one.
 Done when: those golden programs lift as one kernel, with the decays' running sum named as the kernel that stays
 beside it; and FlashInfer's schedule written as pins builds, or this section lists what does not.
 
+**As built** (#1562, a draft). Two picks differ from the text above, both decided with the orchestrator: no new node
+of the term, and the decays' running sum is taken in by the same rule as the solve.
+
+- **No new node.** A state's steps are a coordinate the term opens, like an output loop, and the loop runs in order
+  because the kernel loads there what it stored at the round before (`Body::reads_back` in the crate,
+  `Loop.reads_back` in Python: the normal form's nest order asks it too). The state is a buffer of the kernel's own,
+  whose first slot holds the seed (`seeded`, `ir/loop/assembly`, the reading the host runner already had): a step
+  loads the slot at its own coordinate and stores the next one, so no read is of a step before the first. A kept
+  value and a state are then one mechanism: a buffer the kernel stores and loads again (`TileOp.own_buffers`), which
+  the node owns as a port and a launch keeps live (`own` in the plan and the runtime).
+- **The serial axis is the case where a kernel is the steps of its states and nothing else**: one outermost loop is
+  the steps of every state, each state holds floats and starts from a buffer or a number (`peeled_steps`). Any other
+  kernel runs its steps itself. An integer state is no longer refused: it is held in its own buffer at its type
+  (exact past 2^24 on the RTX 5090).
+- **The lift holds every kernel fusion makes.** The forced cut and its code are gone (`forced`, `realize_forced`,
+  `NotOneSerialAxis`). A recurrence the kernel does not carry between launches is a seam, and so is a seed it
+  computes: cut, the recurrence is the kernel of its own steps, as the forced cut made it. Whether to cut is the
+  placement fork's, by evidence.
+- **No step runs inside a reduction** (`in_steps`): a recurrence called at its own step under a reduce loop runs
+  ahead of the rest, over its cells. A running sum another recurrence reads, or one whose loop stores under a loop of
+  its step, stays a recurrence.
+- **A loop whose rounds run in order is no lane's to take.** The one-block spread, the lane striping of output
+  sweeps and the barriers keep it whole: every thread runs every round, the loops of a round are shared out the same
+  way, and a barrier ends the round (`in_order`, `over_rounds` in `lowering/kernel/_siblings`).
+
 ## PR 6b: optimization and cleanup, ahead of the tune
 
 Added by the user on 2026-12-12, when PR 4 turned out to cost more than its body said: "Ignore slowdown. Add pre-tune

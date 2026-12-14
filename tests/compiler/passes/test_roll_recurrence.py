@@ -743,10 +743,14 @@ def test_the_traced_chunk_rule_is_the_body_written_by_hand(chunk: int, tokens: i
 
 
 def test_the_rolled_kernel_lowers_to_one_launch_per_step() -> None:
-    """The serial axis reaches the CUDA op as a runtime ``int`` and a launch count; the body holds
-    no loop over it and reads the previous step behind the guard."""
+    """Cut out, the recurrence is the kernel of its own steps. Its serial axis reaches the CUDA op as a runtime
+    ``int`` and a launch count; the body holds no loop over it and reads the previous step behind the guard."""
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
     graph, _, _ = graph_from_code(_delta())
-    lowered, kernels = compile_with_kernels(graph, ctx=Context.from_target((9, 0)))
+    _, steps = launched(_lifted(graph_from_code(_delta())[0]))
+    with pinned_knobs(steps):
+        lowered, kernels = compile_with_kernels(graph, ctx=Context.from_target((9, 0)))
 
     ((node_id, step),) = ((node_id, node.op) for node_id, node in lowered.nodes.items() if isinstance(node.op, CudaOp) and node.op.serial)
     ((axis, launches),) = step.serial

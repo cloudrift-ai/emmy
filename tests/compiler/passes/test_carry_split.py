@@ -408,19 +408,19 @@ def test_the_composed_parts_match_the_sequential_walk_on_the_gpu() -> None:
 
 
 def test_the_delta_rule_splits_and_matches_eager() -> None:
-    """The inter-chunk delta rule of ``test_roll_recurrence``, rolled, split two ways and run as
-    Loop IR against eager PyTorch: its step ``S·exp(g) + kᵀv`` reads the state at its own cell
+    """The inter-chunk delta rule of ``test_roll_recurrence``, rolled, cut out into the kernel of its steps, split
+    two ways and run as Loop IR against eager PyTorch: its step ``S·exp(g) + kᵀv`` reads the state at its own cell
     alone, so the map is diagonal and the probe walks from a seed of ones."""
     import torch  # noqa: PLC0415
 
     from emmy.commands.trace import graph_from_code  # noqa: PLC0415
-    from emmy.compiler.pipeline import LOOP_PASSES  # noqa: PLC0415
     from tests.compiler.passes.test_roll_recurrence import _delta  # noqa: PLC0415
     from tests.compiler.passes.test_roll_recurrence import _run as run_loops
 
     graph, _, (module, _, _) = graph_from_code(_delta(b=2, t=36, d=8, chunk=4))
-    with pinned_knobs({"REDUCE": "g2k"}):
-        graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(Pipeline.build(LOOP_PASSES).run(graph))
+    fused = Pipeline.build(LOOP_PASSES).run(graph)
+    with pinned_knobs({**_launched(fused), "REDUCE": "g2k"}):
+        graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(fused)
     carrying = [node.op for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
     assert len(carrying) == 3 and sum(carries_partition(tile) for tile in carrying) == 2
 

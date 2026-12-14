@@ -229,14 +229,16 @@ def _statistic_refusal(node: Fold) -> str | None:
 
 
 def split_pending(tile: TileOp) -> bool:
-    """Whether this kernel still has a cross-CTA split decision for ``030_cut`` to consume."""
+    """Whether this kernel still has a cross-CTA split decision for ``030_cut`` to consume. A kernel that stores and
+    loads its own buffers has none: a round of its batch runs every nest in one block, its steps among them, and the
+    split of a recurrence's steps is offered on the kernel of its own steps, which its cut leaves."""
     node = head(tile.op)
     return (
         node is not None
         and node.axis is not None
         and node.combine is not None
         and node.observe is None
-        and not tile.carries
+        and not tile.own_buffers
         and not tile.split_taken
     )
 
