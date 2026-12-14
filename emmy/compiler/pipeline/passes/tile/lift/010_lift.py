@@ -29,7 +29,7 @@ def rewrite(match: Match, root: Node, ctx=None):
         # What the lowering lacks is a grid for the kernel that would hold the recurrence: its cut is the one arm.
         held = replace(root, op=lifted)
         seams = steps_apart(lifted)
-        match.output = output_map(held, seams)
+        match.output = output_map(held)
         return realize(held, seams)
     # A buffer of the kernel's own: a state it carries between launches (``TileOp.states``), which the classic
     # schedule realizes as a buffer the kernel owns, or one it stores and loads in one launch. The node gains that

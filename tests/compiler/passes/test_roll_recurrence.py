@@ -26,7 +26,7 @@ from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Call, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, realize
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, output_map, realize, region_seams
 from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, requires_cuda, statements, text
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
 
@@ -176,6 +176,60 @@ def test_the_rolled_kernel_matches_eager(b: int, t: int, d: int, chunk: int) -> 
     reference = torch.cat(module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g"))), 1).numpy()
     chunks = np.concatenate([arrays[name] for name in graph.outputs], axis=1)
     np.testing.assert_allclose(chunks, reference, rtol=1e-4, atol=1e-5)
+
+
+#: The delta rule beside an output that reads none of its state: fusion makes them one kernel.
+_BESIDE = _DELTA.format(b=2, t=16, d=8, chunk=4, ret="torch.cat(outs, 1), S, v * 2")
+
+
+def _inputs(graph) -> dict[str, np.ndarray]:
+    rng = np.random.default_rng(0)
+    return {
+        tensor.name: (rng.standard_normal(tuple(dim.as_static() for dim in tensor.shape)) * 0.3).astype(np.float32)
+        for tensor in map(graph.buffer, graph.inputs)
+    }
+
+
+def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_step() -> None:
+    """An output region counts a recurrence as computed in common, through any reduction: the chunks' outputs read the
+    state through a product and the last state is its last step, so the two are one region, and the doubled values,
+    which read none of it, are another. Cut there, one piece runs the steps and the other runs none, and both compute
+    what the program does. With the recurrence cut as well, each output is a region of its own."""
+    graph, _, (module, _, _) = graph_from_code(_BESIDE)
+    lifted = _lifted(graph)
+    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    seams = cuttable_seams(node.op)
+    regions = [seam for seam in seams if seam.outputs]
+    assert sorted(len(seam.outputs) for seam in regions) == [1, 2]
+    (state,) = (seam.target for seam in seams if seam.target is not None and seam.target.seed is not None)
+    assert len(region_seams(node.op, (state,))) == 3
+
+    cut = realize(node, regions[:1])
+    pieces = [piece.op for piece in cut.nodes.values() if isinstance(piece.op, TileOp)]
+    assert sorted(bool(piece.own_buffers) for piece in pieces) == [False, True], "the steps run in one piece alone"
+    arrays = _run(cut, _inputs(lifted))
+    renamed = output_map(node)
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g")))
+    for name, want in zip(lifted.outputs, reference, strict=True):
+        np.testing.assert_allclose(arrays[renamed[name]].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(_BESIDE)
+    arrays = _inputs(graph)
+    with pinned_knobs({"FAST_MATH": False, "PLACE@store.1": "cut"}):
+        compiled = Pipeline.build(CUDA_PASSES).run(graph)
+        result, _ = run_program(compiled, arrays)
+
+    assert len([node for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]) >= 2
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g")))
+    for got, want in zip(result.outputs.values(), reference, strict=True):
+        np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
 
 
 @pytest.mark.parametrize("seed", ["torch.ones(B, D, D, dtype=q.dtype)", "torch.full((B, D, D), 0.5, dtype=q.dtype)"])

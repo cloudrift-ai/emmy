@@ -1245,6 +1245,24 @@ def state_port(tile: TileOp, state: str, prefix: str, declared: Collection[str] 
     return f"{prefix}__state{ported.index(state)}"
 
 
+def node_ports(tile: TileOp) -> tuple[str, ...]:
+    """The node's buffers that keep the kernel's own buffers, once ``tile`` is bound to its node: those no store of
+    the term names, in the order the node took them."""
+    written = {spec.write.output for spec in tile.output_specs}
+    return tuple(name for name in tile.outputs if name not in written)
+
+
+def own_ports(tile: TileOp, prefix: str) -> dict[str, str]:
+    """Each buffer of the kernel's own that its node keeps in a port, and that port (:func:`node_ports`), or a name
+    under ``prefix`` where ``tile`` is bound to no node. Read off the node, never named again from it: a node is
+    named after its first output, which a cut may hand to another piece than the one that named the ports. A state
+    the kernel already stores every step itself (:func:`stored_states`) has no port."""
+    plain, states = carried(tile)
+    stored = {name for loop, above in carrying_loops(plain, states) for name in stored_states(loop, above, states)}
+    owned = [name for name in tile.own_buffers if name not in stored and name not in tile.outputs]
+    return dict(zip(owned, node_ports(tile) or [state_port(tile, name, prefix) for name in owned], strict=True))
+
+
 def _cells(cell: tuple[Expression, ...], at: tuple[Expression, ...]) -> tuple[Expression, ...]:
     """The entries of ``at`` at the cells of a state's store at ``cell``: those it spells by a coordinate."""
     return tuple(here for entry, here in zip(cell, at, strict=True) if isinstance(entry, Var))
@@ -1253,7 +1271,7 @@ def _cells(cell: tuple[Expression, ...], at: tuple[Expression, ...]) -> tuple[Ex
 def serial_form(tile: TileOp, prefix: str) -> TileOp:
     """A kernel that carries a state as the classic schedule realizes it: one launch per step, in order, each
     reading the previous launch's stores, with every state a buffer the kernel owns. The buffer keeps every step,
-    indexed by the step and the cell: the port the lift added, named under ``prefix``, or, for a state the kernel
+    indexed by the step and the cell: the port the lift added (:func:`own_ports`), or, for a state the kernel
     already stores that way every step (:func:`stored_states`), that output. A load of the state becomes a load of
     the buffer one step back, the seed where there is no step before the first, and the state's update a write of
     its value at this step. Nothing of the step's own algebra changes: the term is the same step over ordinary
@@ -1261,9 +1279,10 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
     if not tile.own_buffers:
         return tile
     plain, states = carried(tile)
+    port = own_ports(tile, prefix)
     # A buffer of the kernel's own that is no state it carries between launches is stored and loaded in one launch,
     # as the term says: it only takes the name of the node's buffer.
-    kept = {name: state_port(tile, name, prefix) for name in tile.own_buffers if name not in states and name not in tile.outputs}
+    kept = {name: buffer for name, buffer in port.items() if name not in states}
     if not states:
         return _renamed(tile, kept, tile) if kept else tile
     (time,) = tile.place.serial
@@ -1283,7 +1302,7 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
             buffer, index = write.output, tuple(expression.substitute({time.name: previous, **cells}) for expression in write.index)
         else:
             # The port is indexed by the step and the cells: a size-one dim the state spells ``0`` has none.
-            buffer, index = state_port(tile, load.input, prefix), (previous, *_cells(carry.cell, at))
+            buffer, index = port[load.input], (previous, *_cells(carry.cell, at))
         held, seed = f"{load.name}__prev", f"{load.name}__seed"
         seeded = seed_read(carry, at, seed)
         chosen = Select(name=load.name, branches=(SelectBranch(held, after_first), SelectBranch(seed, Literal(True, "bool"))))
@@ -1314,9 +1333,8 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
             return (spec,)
         if spec.write.output in stored:
             return ()
-        port = state_port(tile, spec.write.output, prefix)
         index = (spec.write.index[0], *_cells(spec.write.index[1:], spec.write.index[1:]))
-        return (replace(spec, write=spec.write.replace(output=port, index=index), seed=None),)
+        return (replace(spec, write=spec.write.replace(output=port[spec.write.output], index=index), seed=None),)
 
     specs = tuple(kept for spec in tile.output_specs for kept in store(spec))
     return _renamed(replace(tile, op=ported(tile.op), output_specs=specs), kept, tile)
@@ -1362,6 +1380,8 @@ __all__ = [
     "fold_from_loop",
     "lift_body",
     "lift_loop_op",
+    "node_ports",
+    "own_ports",
     "scheduled_form",
     "seed_read",
     "state_port",
