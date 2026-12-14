@@ -99,11 +99,6 @@ class Seam:
     #: (:func:`kept_seams`), spelled ``keep``.
     kept: bool = False
 
-    @property
-    def value(self) -> str:
-        """What the arm that takes this seam is spelled."""
-        return "keep" if self.kept else "cut"
-
 
 def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[Subroutine, tuple[int | None, ...]]:
     """For each of ``targets``, the order its parameters index its workspace in: as the kernel that reads it walks

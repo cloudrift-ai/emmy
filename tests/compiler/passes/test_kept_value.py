@@ -45,7 +45,7 @@ def _walk(graph):
 
 def _keep(walk) -> dict[str, str]:
     """The pins that keep every value of a step of ``walk``."""
-    return {seam.spelling: seam.value for seam in kept_seams(walk.op)}
+    return {seam.spelling: "keep" for seam in kept_seams(walk.op)}
 
 
 def _held(got, want: torch.Tensor) -> None:
@@ -70,7 +70,7 @@ def test_a_value_of_a_step_is_a_seam_the_kernel_keeps_and_no_cut_takes() -> None
     are no seam of a cut. They are a seam all the same, with one arm: the kernel keeps them."""
     walk = _walk(graph_from_code(_KEPT)[0])
     (seam,) = kept_seams(walk.op)
-    assert seam.kept and seam.value == "keep" and seam.spelling.startswith("PLACE@s_")
+    assert seam.kept and seam.spelling.startswith("PLACE@s_")
     assert seam.spelling not in {cut.spelling for cut in cuttable_seams(walk.op)}
 
 
