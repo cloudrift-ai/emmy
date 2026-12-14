@@ -10,6 +10,7 @@ splicer chooses graph regions and wraps the resulting Body in a validated LoopOp
 from __future__ import annotations
 
 import logging
+import math
 from collections import deque
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
@@ -168,6 +169,128 @@ def in_steps(body: Body) -> set[Subroutine]:
 def seed_buffers(body: Body) -> set[str]:
     """The buffers the seed of a recurrence ``body`` calls reads."""
     return {name for target in definitions(body) if target.seed is not None for name in target.seed.buffers}
+
+
+def walk_orders(body: Body, targets: Collection[Subroutine]) -> dict[Subroutine, tuple[int, ...]]:
+    """For each of ``targets``, the order its parameters index its stored value in: the order the parameters and
+    loops around its first call bind the coordinates its arguments read, each argument by the innermost one it reads,
+    so a stored value is laid out as the kernel that reads it walks it. Inside one loop the order is the same thing:
+    the argument that moves slower along the loop stands ahead (:func:`_walked`), a row's quotient ahead of its
+    remainder, so the reader's walk of the row is contiguous. An argument under a mask stands where the values it
+    selects stand: the mask's test addresses nothing. Arguments that move alike keep the order of their parameters,
+    and one that reads no loop comes last. A call may stand in ``body``, in a subroutine it reaches or in a
+    recurrence's seed. A seed is not called: the kernel of its recurrence's steps reads it at the recurrence's
+    cells, so it is laid out as they are."""
+    out: dict[Subroutine, tuple[int, ...]] = {}
+    for target, walked in _parameters_walked(body).items():
+        if any(target is each for each in targets):
+            out[target] = tuple(sorted(range(len(walked)), key=lambda position: (walked[position], position)))
+    # A seed is read by the kernel of its recurrence's steps, at the recurrence's cells: it is laid out as they are.
+    for target in recurrences(body):
+        if target.seed not in out and any(target.seed is each for each in targets):
+            cells = out.get(target, range(len(target.axes)))
+            out[target.seed] = tuple(position - 1 for position in cells if position)
+    return out
+
+
+#: The key of an argument that addresses with no loop: it sorts last.
+_NOWHERE = (math.inf,)
+
+
+def _parameters_walked(body: Body) -> dict[Subroutine, tuple]:
+    """Per subroutine ``body`` calls, at any depth, how each of its parameters moves along the kernel's walk
+    (:func:`_walked`), read at its first call.
+
+    A call in ``body`` is walked by the loops around it. A call inside a subroutine's own body is walked through
+    that subroutine: there a parameter is a name for the argument the subroutine's own first call binds to it, so it
+    moves as that argument moves, and a loop of the subroutine's body is deeper than every loop around that call.
+    No parameter list's order is read."""
+    first: dict[Subroutine, tuple] = {}
+    for owner, stmts, bound in _readers(body):
+        scopes = BodyAnalysis.from_body(stmts, bound).scopes
+        for call in stmts.iter_of_type(Call):
+            first.setdefault(call.target, (call, owner, scopes[call.name].enclosing[len(bound) :]))
+    seeded = {target.seed: target for target in recurrences(body)}
+    found: dict[Subroutine, tuple | None] = {}
+
+    def site(owner: Subroutine | None) -> tuple:
+        """The innermost loop around ``owner``'s body: the innermost one around its first call."""
+        if owner in first:
+            _, outer, local = first[owner]
+            return (*site(outer), len(local) - 1) if local else site(outer)
+        return site(seeded[owner]) if owner in seeded else ()
+
+    def parameters(target: Subroutine) -> tuple | None:
+        if target not in found:
+            if target in first:
+                call, owner, local = first[target]
+                walk = {axis.name: ((*site(owner), at), 1) for at, axis in enumerate(local)}
+                if owner is not None and (keys := parameters(owner)) is not None:
+                    for axis, (reached, slow) in zip(owner.axes, keys, strict=True):
+                        if reached != _NOWHERE:
+                            walk[axis.name] = (reached, -slow)
+                found[target] = tuple(_walked(arg, walk) for arg in call.args)
+            else:
+                # A seed is called by nothing: the kernel of its recurrence's steps reads it at the recurrence's cells.
+                cells = parameters(seeded[target]) if target in seeded else None
+                found[target] = None if cells is None else cells[1:]
+        return found[target]
+
+    return {target: parameters(target) for target in first}
+
+
+def _walked(arg, walk: dict[str, tuple]) -> tuple:
+    """How slowly the argument ``arg`` of a call moves along its reader's walk, as a key that sorts the slower ahead.
+    ``walk`` gives, per name the argument can address with, the loop of the walk the name moves along and the block
+    of that loop's consecutive positions the name is constant on (one for the loop itself). Between loops the key is
+    the innermost loop the argument addresses with (:func:`_addressed`). Within one loop it is the block the argument
+    is constant on, the larger block ahead: ``i / 64`` moves once in 64 steps of ``i``, ``i % 64`` at every one. An
+    argument that addresses with no loop sorts last."""
+    read = [(walk[name][0], walk[name][1] * _block(arg, name)) for name in _addressed(arg) if name in walk]
+    if not read:
+        return _NOWHERE, 0
+    reached = max(loop for loop, _ in read)
+    return reached, -min(block for loop, block in read if loop == reached)
+
+
+def _values(expression) -> tuple:
+    """The parts of ``expression`` that address: all of them, but for a select its values alone. A select's test
+    says which of its values stands, not where, so an argument under a mask stands where what it selects stands."""
+    if isinstance(expression, TernaryExpression):
+        return (expression.if_true, expression.if_false)
+    return tuple(expression.children())
+
+
+def _addressed(expression) -> set[str]:
+    """The coordinates ``expression`` addresses with: every name it reads, a select's test left out."""
+    if isinstance(expression, Var):
+        return {expression.name}
+    return {name for part in _values(expression) for name in _addressed(part)}
+
+
+def _block(expression, loop: str) -> int | None:
+    """The number of consecutive positions of ``loop`` over which ``expression`` is constant, read off its integer
+    divisions: 1 where it addresses with the loop bare or under a remainder, the divisor where it reads the loop only
+    through a quotient, and the least of its parts'. ``None`` where it does not address with the loop."""
+    if isinstance(expression, Var):
+        return 1 if expression.name == loop else None
+    if isinstance(expression, BinaryExpression) and expression.op == "/" and isinstance(expression.right, Literal):
+        inner = _block(expression.left, loop)
+        divisor = expression.right.value
+        return inner * divisor if inner is not None and isinstance(divisor, int) and divisor > 0 else inner
+    blocks = [found for part in _values(expression) if (found := _block(part, loop)) is not None]
+    return min(blocks) if blocks else None
+
+
+def _readers(body: Body) -> tuple[tuple[Subroutine | None, Body, tuple], ...]:
+    """Every scope of ``body`` a call can stand in, as the subroutine whose body it is (``None`` for ``body`` itself),
+    its statements and the axes bound around it: ``body``, the body of each subroutine its calls reach, and then the
+    seed of each recurrence among those with what that seed reaches."""
+    found = list(definitions(body))
+    for target in found:  # grows as it is walked: a seed's own calls reach subroutines, recurrences among them
+        if target.seed is not None:
+            found += [each for each in (target.seed, *definitions(target.seed.body)) if each not in found]
+    return ((None, body, ()), *((target, target.body, target.axes) for target in found))
 
 
 def cut_subroutines(
@@ -329,23 +452,31 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     reads the state, one step back from the step it is at. A recurrence ``body`` does not run step by step
     (``in_steps``) — one inside the step of another, one a seed reads, one read at a step of the reader's choice —
     runs its steps ahead of the rest, over its cells. The state's seed (``Subroutine.seed``) is what a read finds
-    before the first step: the second value, by state, each reading the states of the recurrences it calls. A value
+    before the first step: the second value, by state, each reading the states of the recurrences it calls, over the
+    state's cells in the order the state is stored at. A state is stored at its step, then at its cells in the order
+    the kernel's walk reaches them (``walk_orders``), which is no order of the recurrence's parameters. A value
     of a step is computed where it is read (``steps_written_out``): in the step it reads the state, like the step."""
     body = steps_written_out(body)
     cuts = {target: target.name for target in recurrences(body)}
     if not cuts:
         return body, {}
     in_place = frozenset(cuts)
-    ahead, rest = cut_subroutines(body, cuts, in_place=in_place)
+    # A state is stored at the step, then at its cells as the kernel walks them: the layout every stored value has.
+    orders = {target: (0, *(position for position in order if position)) for target, order in walk_orders(body, tuple(cuts)).items()}
+    ahead, rest = cut_subroutines(body, cuts, orders, in_place=in_place)
     # Each nest is expanded alone, among its own loops; the normal form of the whole then shares what two nests hold.
     stored = written_out(Body(tuple(stmt for part in (*ahead.values(), rest) for stmt in expand_calls(part))))
 
-    def over_states(seed: Subroutine) -> Subroutine:
+    def over_states(target: Subroutine) -> Subroutine:
+        """The seed of ``target`` reading the states, over the state's cells in the order the store keeps them."""
+        seed = target.seed
         at = tuple(Var(axis.name) for axis in seed.axes)
-        _, (call,) = cut_subroutines(Body((Call(seed.result, seed, at),)), cuts, in_place=in_place)
-        return call.target
+        _, (call,) = cut_subroutines(Body((Call(seed.result, seed, at),)), cuts, orders, in_place=in_place)
+        stored = call.target
+        cells = tuple(stored.axes[position - 1] for position in orders.get(target, range(len(target.axes)))[1:])
+        return stored if cells == stored.axes else Subroutine(stored.name, cells, stored.body, stored.result)
 
-    seeds = {name: over_states(target.seed) for target, name in cuts.items()}
+    seeds = {name: over_states(target) for target, name in cuts.items()}
     return _seeds_ahead(tuple(stored), seeds), seeds
 
 

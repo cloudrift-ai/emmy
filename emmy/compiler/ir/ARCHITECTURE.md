@@ -483,13 +483,16 @@ a step back from it, and no other recurrence reads it) into the kernel of its st
 Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`, which reads every
 other subroutine written out): the one writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores
 the recurrence's value at its step and cell into a buffer the subroutine names, and a `Recur` becomes a load of that
-buffer one step back. The step is the buffer's first coordinate, its shape the loops over the cells. The store of a step
+buffer one step back. The step is the buffer's first coordinate. The cells follow in the order the kernel's walk
+reaches them (`walk_orders`, the layout every stored value has: each argument of the call by the innermost loop it
+reads, the slower ahead), which is no order of the recurrence's parameters: where a cell stands in a state's store is
+a layout, and a layout follows the kernel that reads the value. The seed is handed out over the cells in that same
+order, and every reader finds a cell by what the step does with it, never by its place. The store of a step
 is the last statement of its scope: every other read of the state there is of a step before, and stands ahead of it. A
 recurrence the kernel does not run step by step runs its steps in a nest of its own, ahead of the rest, and every call
 of it reads the state there, a call at the step's own coordinates too: one nest stores each state. The steps of a
-nest run outermost, whatever order the normal form gave its loops: where the nest's stores do not put the step first
-(a state stored a second time in another layout), the loop over the steps is moved out, and a value placement holds
-between two loops stays ahead of the loop it stood ahead of. The seed comes back
+nest run outermost by the normal form's own rule for a loop a nest reads its own store back along
+(`canonicalize_free_axis_order`). The seed comes back
 beside it, and the host runner, the lift and both storages read it from there. The Tile lift takes the loop of the step
 as the kernel's serial axis: the term is one step, the store into the state one of the kernel's stores, and a load of
 the state a slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes the steps as launches in order over a state

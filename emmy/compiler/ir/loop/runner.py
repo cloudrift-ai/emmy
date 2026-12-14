@@ -130,8 +130,11 @@ def _with_states(body: Body) -> tuple[Body, dict[str, tuple[int, ...]]]:
             fill = (Loop(axis, fill),)
         # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
         stmts[first:first] = (stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill)))
-    recurrences = {target.name: target for target in definitions(body) if target.seed is not None}
-    return Body(tuple(stmts)), {name: tuple(int(axis.extent.as_static()) for axis in recurrences[name].axes) for name in seeds}
+    steps = {target.name: target.axes[0] for target in definitions(body) if target.seed is not None}
+    # A state is stored at its step and then its cells as the seed has them, which is the store's own order.
+    return Body(tuple(stmts)), {
+        name: tuple(int(axis.extent.as_static()) for axis in (steps[name], *seed.axes)) for name, seed in seeds.items()
+    }
 
 
 # ---------------------------------------------------------------------------
