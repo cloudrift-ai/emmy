@@ -438,17 +438,28 @@ def launched(lifted):
     recurrence, and at each seed one computes, and the ``PLACE`` pins that spell the cut. Each recurrence is then the
     kernel of its own steps, which a launch a step runs from a buffer."""
     from emmy.compiler.ir.tile import TileOp
-    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, realize
+    from emmy.compiler.pipeline.passes.tile._subroutine import realize, steps_apart
 
     (whole,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.op is not None)
-    seams = [seam for seam in cuttable_seams(whole.op) if seam.target is not None]
-    seeds = [seam.target.seed for seam in seams if seam.target.seed is not None]
-    cut = tuple(seam for seam in seams if seam.target.seed is not None or seam.target in seeds)
+    cut = steps_apart(whole.op)
     pieces = realize(whole, cut)
     for node in pieces.nodes.values():
         if isinstance(node.op, TileOp):
             node.op = node.op.with_io(pieces, node)  # a kernel is named with its buffers
     return pieces, {seam.spelling: "cut" for seam in cut}
+
+
+def steps_cut(lifted):
+    """``lifted`` with its one kernel that holds recurrences replaced by :func:`launched`'s pieces, as the cut's arm
+    splices them in, and the ``PLACE`` pins that spell that cut."""
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline.passes.tile._subroutine import output_map, steps_apart
+
+    (whole,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
+    pieces, pins = launched(lifted)
+    graph = lifted.copy()
+    graph.splice(pieces, consumed={whole.id}, output=output_map(whole, steps_apart(whole.op)))
+    return graph, pins
 
 
 def launched_walk(lifted):

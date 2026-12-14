@@ -574,33 +574,29 @@ _NESTED_SIZES = pytest.mark.parametrize("d", [8, 16])
 
 
 @_NESTED_SIZES
-def test_the_lift_holds_a_recurrence_and_the_one_inside_its_step_in_one_kernel(d: int) -> None:
-    """The rows of a chunk read nothing the chunks carry, so the kernel runs them ahead over every chunk, the chunk
-    among the rows' cells, and the chunks after: two loops of one term, each state a buffer of the kernel's own.
-    Cut out, each is the kernel of its own steps: the rows start from a buffer of every chunk's seed, which only
-    their kernel reads, the kernel that carries the chunks reads the state each chunk's rows end with, and the
-    kernel of the outputs reads both. Both arms match eager."""
+def test_the_lift_cuts_out_a_recurrence_its_kernel_has_no_grid_for(d: int) -> None:
+    """One sequence of one head: the kernel that would hold the chunks and the rows inside their steps has no grid,
+    and would run every cell of every step in one block. The lowering lacks a grid for it, so the lift cuts each
+    recurrence out, as the cut the lift forced before. The rows read nothing the chunks carry: one kernel runs them
+    with the chunk among the state's cells, starting from a buffer of every chunk's seed that only it reads; the
+    kernel that carries the chunks reads the state each chunk's rows end with, and the kernel of the outputs reads
+    both."""
     graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=d, chunk=8))
     graph = _lifted(graph)
-    _one_kernel(graph)
-    arrays = _run(graph)
-    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
-    for name, want in zip(graph.outputs, reference, strict=True):
-        np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
-
-    pieces, _ = launched(graph)
     rows, chunks = sorted(
-        (node.op for node in pieces.nodes.values() if isinstance(node.op, TileOp) and node.op.carries),
+        (node.op for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.carries),
         key=lambda tile: -tile.place.serial[0].extent.as_static(),
     )
     assert [tile.place.serial[0].extent.as_static() for tile in (rows, chunks)] == [7, 4]
     (state,) = rows.states
     (seed,) = state.seed.buffers
-    assert 4 in [dim.as_static() for dim in pieces.buffer(seed).shape], "the seed of every chunk"
-    assert not pieces.buffer_users(seed) - {node_id for node_id, node in pieces.nodes.items() if node.op is rows}
-    cut = _run(pieces, {name: arrays[name] for name in ("q", "k", "v", "g", "s0")})
-    for name, want in zip(pieces.outputs, reference, strict=True):
-        np.testing.assert_allclose(cut[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
+    assert 4 in [dim.as_static() for dim in graph.buffer(seed).shape], "the seed of every chunk"
+    assert not graph.buffer_users(seed) - {node_id for node_id, node in graph.nodes.items() if node.op is rows}
+
+    arrays = _run(graph)
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
+    for name, want in zip(graph.outputs, reference, strict=True):
+        np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
 
 
 @requires_cuda
@@ -628,7 +624,7 @@ def test_a_recurrence_inside_the_step_of_another_matches_eager_on_the_gpu(d: int
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_the_kernel_of_the_rows_matches_eager_under_a_work_split_over_both_its_axes() -> None:
-    """The kernel the cut of the rows leaves reads the keys of the row its step takes, whatever row a thread
+    """The kernel the lift cuts the rows into reads the keys of the row its step takes, whatever row a thread
     stores. Under a work split over both axes of the state that operand is shared along one of them, and a TMA box
     over the split's rows deposited the keys of later rows: every step was wrong. The stage is no longer offered
     there, and the split is right with the stage the pick takes instead."""
@@ -641,8 +637,7 @@ def test_the_kernel_of_the_rows_matches_eager_under_a_work_split_over_both_its_a
         tensor.name: (rng.standard_normal(tuple(dim.as_static() for dim in tensor.shape)) * 0.3).astype(np.float32)
         for tensor in map(graph.buffer, graph.inputs)
     }
-    _, steps = launched(_lifted(graph))
-    with pinned_knobs({**steps, "FAST_MATH": False, "WORK": "t16x8", "TILE@map.1/inner": "f1"}):
+    with pinned_knobs({"FAST_MATH": False, "WORK": "t16x8", "TILE@map.1/inner": "f1"}):
         compiled = Pipeline.build(CUDA_PASSES).run(graph)
         result, _ = run_program(compiled, arrays)
 

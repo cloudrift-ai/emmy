@@ -631,17 +631,17 @@ def test_spell_static_activations_share_one_encode_per_scale(tmp_path):
 
 
 def test_a_static_fp8_activation_read_from_two_kernels_reaches_both_products_as_fp8_bytes(tmp_path):
-    """Two FP8 linears calibrated to one scale read one activation, and a running sum between them parts their
-    kernels at the lift (a Gated DeltaNet layer's ``in_proj_qkv`` before its recurrence and ``in_proj_z`` after it).
-    Fused, each kernel encodes the activation it reads and its product reads the encoded value. The codes are a seam
-    of the second kernel: cut, they cross as bytes, and the product reads FP8 bytes on both sides, not a 16-bit
+    """Two FP8 linears calibrated to one scale read one activation, and a running sum stands between them (a Gated
+    DeltaNet layer's ``in_proj_qkv`` before its recurrence and ``in_proj_z`` after it). The lift holds the sum and both
+    products in one kernel that carries the sum from launch to launch, and the kernel encodes the activation each
+    product reads. The codes are a seam: cut, they cross as bytes, and the product reads FP8 bytes, not a 16-bit
     decoded value."""
     from emmy.compiler.context import Context
     from emmy.compiler.ir.schedule.classic.refusals import _warp_atoms
     from emmy.compiler.ir.tensor.ir import ScanOp
     from emmy.compiler.ir.tile.ir import TileOp
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, realize
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, realize, reduction
 
     m, k, n = 32, 512, 256
     tensors = {}
@@ -666,15 +666,27 @@ def test_a_static_fp8_activation_read_from_two_kernels_reaches_both_products_as_
         return g
 
     tiled = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(program())
-    last = tiled.producer("out")
-    crossing = {tiled.buffer(name).dtype.name for name in last.inputs if isinstance(tiled.producer(name).op, TileOp)}
-    assert crossing == {"f32"}, "the running sum's rows alone"
-    cuts = [realize(last, (seam,)) for seam in cuttable_seams(last.op)]
-    pieces = [[node for node in cut.nodes.values() if isinstance(node.op, TileOp)] for cut in cuts]
-    (codes,) = [found for found in pieces if any(tensor.dtype.name == "f8e4m3" for node in found for tensor in node.outputs)]
-    (reader,) = [node for node in codes if node.op.contractions]
-    (product,) = reader.op.contractions
-    assert _warp_atoms(reader.op, Context.from_target((12, 0)), reader.op.sites[product].node) == ("mma_m16n8k32_e4m3_f32",)
+    (last,) = (node for node in tiled.nodes.values() if isinstance(node.op, TileOp))
+    assert last.op.carries, "one kernel: the running sum's steps, a row of each product a step"
+    # Cut at the codes and at each product, the codes cross as bytes and each product is a kernel of its own, over
+    # all its rows.
+    seams = cuttable_seams(last.op)
+    products = tuple(seam for seam in seams if seam.target is not None and reduction(seam.target) is not None)
+    # The activation's codes: over its rows and its columns, where a weight's decode is over the weight's.
+    (codes_seam,) = [
+        seam
+        for seam in seams
+        if seam.target is not None
+        and [axis.extent.as_static() for axis in seam.target.axes] == [m, k]
+        and any(tensor.dtype.name == "f8e4m3" for node in realize(last, (seam,)).nodes.values() for tensor in node.outputs)
+    ]
+    cut = realize(last, (codes_seam, *products))
+    codes = {tensor.name for node in cut.nodes.values() for tensor in node.outputs if tensor.dtype.name == "f8e4m3"}
+    readers = [node for node in cut.nodes.values() if isinstance(node.op, TileOp) and node.op.contractions and codes & set(node.inputs)]
+    assert readers, "a product reads the activation's codes"
+    for reader in readers:
+        for product in reader.op.contractions:
+            assert _warp_atoms(reader.op, Context.from_target((12, 0)), reader.op.sites[product].node) == ("mma_m16n8k32_e4m3_f32",)
 
 
 @pytest.mark.parametrize("dynamic", [False, True])
