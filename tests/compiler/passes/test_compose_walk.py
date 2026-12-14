@@ -20,7 +20,7 @@ from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body
+from emmy.compiler.ir.stmt import Body, Write
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.passes.tile import _compose_walk as compose_walk
 from emmy.compiler.pipeline.passes.tile._fromloop import carried, stored_form
@@ -177,8 +177,11 @@ def test_the_column_is_the_cell_the_coefficient_does_not_read_wherever_the_state
     over the same column, not over the cell that stands last."""
     arrays = _inputs(16, 16)
     (node,) = _kernels(_walk_graph(16, 16, whole=True, batch_last=True))
-    walk = compose_walk.walk_of(*stored_form(node.op.body))
-    row, column, batch = (cell.name for cell in walk.carry.cell)
+    plain, states = stored_form(node.op.body)
+    walk = compose_walk.walk_of(plain, states)
+    # The output is stored batch by row by column: the cells of the state are named by it, not by the state's store.
+    (out,) = (store for store in plain.iter_of_type(Write) if store.output == "out")
+    batch, row, column = (entry.name for entry in out.index)
 
     assert walk.row == row and compose_walk._column(walk) == column != batch
 

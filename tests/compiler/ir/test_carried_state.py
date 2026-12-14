@@ -145,7 +145,11 @@ def test_a_carrying_loop_under_an_outer_loop_keeps_that_coordinate_in_its_port()
 
     assert tile.carries and [axis.extent.as_static() for axis in tile.place.free] == [2, N, N]
     (state,) = (tensor for tensor in node.outputs if tensor.name != "out")
-    assert tuple(dim.as_static() for dim in state.shape) == (STEPS, 2, N, N)
+    port = tuple(dim.as_static() for dim in state.shape)
+    (stored,) = tile.states
+    # The port keeps the outer coordinate beside the state's cells, each where the state's store has it.
+    assert port == (STEPS, *(tile.axis_of(cell.name).extent.as_static() for cell in stored.write.index[1:]))
+    assert sorted(port[1:]) == sorted((2, N, N))
     serial = serial_form(tile, node.id)
     assert serial.inputs == tile.inputs and serial.outputs == tile.outputs
     (spec,) = (spec for spec in serial.output_specs if spec.write.output == state.name)
@@ -154,7 +158,7 @@ def test_a_carrying_loop_under_an_outer_loop_keeps_that_coordinate_in_its_port()
 
     arrays = _inputs(batch=2)
     for closed in (LoopOp(body=tile.loop_body), LoopOp(body=serial.loop_body)):
-        shapes = {"out": (2, STEPS, N, N), state.name: (STEPS, 2, N, N)}
+        shapes = {"out": (2, STEPS, N, N), state.name: port}
         got = execute_loop_op_cpp(closed, arrays, {name: shape for name, shape in shapes.items() if name in closed.outputs})
         got = dict(zip(closed.outputs, got if isinstance(got, tuple) else (got,), strict=True))["out"]
         np.testing.assert_allclose(np.asarray(got), _reference(arrays), rtol=1e-5, atol=1e-6)

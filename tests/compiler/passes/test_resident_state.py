@@ -133,7 +133,8 @@ def test_the_steps_run_as_one_loop_and_the_state_has_no_store():
     with pinned_knobs(_row(n)):
         compiled, kernels = compile_with_kernels(_graph(n), ctx=Context.from_target((12, 0)))
     (kernel,) = kernels.values()
-    (loop,) = [stmt for stmt in statements(kernel, Loop) if stmt.axis.name == "a0"]
+    (step,) = _lifted(n).place.serial
+    (loop,) = [stmt for stmt in statements(kernel, Loop) if stmt.axis.name == step.name]
     assert not kernel.serial and not statements(kernel, Write)
     assert {store.dst_buffer for store in statements(kernel, RegStore)} == {"out"}
     assert isinstance(loop.body[-1], FragmentApply) and loop.body[-1].in_place, "the state's fragments are overwritten last"
@@ -143,12 +144,14 @@ def test_the_steps_run_as_one_loop_and_the_state_has_no_store():
 def test_the_row_and_the_column_are_what_the_step_does_with_a_cell_not_where_it_stands():
     """The step folds over the key, so the key is the state's column; a product takes the value from the state
     alone, so the value is its row. A state stored with the value ahead of the key has the same matrix: the same
-    row and column extents, standing the other way round in its store."""
-    plain, turned = _lifted(32).resident_state, _lifted(32, row_first=True).resident_state
-    assert plain.matrix(plain.carry.index) == (2, 3) and turned.matrix(turned.carry.index) == (3, 2)
-    assert plain.batch == (plain.carry.index[1].name,) and turned.batch == (turned.carry.index[1].name,)
-    # The output is stored key by value in both: its matrix does not follow the state's store.
-    assert [state.matrix(spec.write.index) for state in (plain, turned) for spec in state.outputs] == [(2, 3), (2, 3)]
+    column and row, wherever its store keeps them."""
+    for state in (_lifted(32).resident_state, _lifted(32, row_first=True).resident_state):
+        # The output is stored head by key by value: its matrix does not follow the state's store.
+        (out,) = state.outputs
+        _, head, key, value = (entry.name for entry in out.write.index)
+        assert state.matrix(out.write.index) == (2, 3)
+        column, row = state.matrix(state.carry.index)
+        assert (state.carry.index[column].name, state.carry.index[row].name) == (key, value) and state.batch == (head,)
 
 
 def test_a_value_that_does_not_read_the_column_is_computed_once():

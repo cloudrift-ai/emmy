@@ -87,6 +87,13 @@ def _graph(dtype=F32, *, masked=True, n=40, last=False, batch_inside=False, seed
     return graph
 
 
+def _out_cells(body) -> tuple[str, ...]:
+    """The loops ``body`` stores ``out`` at, in the order the fixture wrote that store. A test names a cell of the
+    state by them: where a cell stands in the state's own store is the recurrence's order, which follows its content."""
+    (store,) = (store for store in body.iter_of_type(Write) if store.output == "out")
+    return tuple(entry.name for entry in store.index)
+
+
 def test_discarded_clamps_do_not_change_the_state_owner():
     """The batch is the state's own on every path that consumes a read, a clamped coordinate included. So is the
     column: the step folds over the row alone. It is the batch a block owns, and the column is the row of the matrix
@@ -94,8 +101,8 @@ def test_discarded_clamps_do_not_change_the_state_owner():
     # A recurrence names its state by its content: the body's one state.
     plain, states = stored_form(_body())
     (state,) = states.values()
-    batch, row, column = state.cells
-    assert own_cells(plain, state.store, states) == (batch, column)
+    _, batch, row, column = _out_cells(plain)
+    assert set(own_cells(plain, state.store, states)) == {batch, column}
     plain, states = stored_form(_body(extra_reader=True))
     (state,) = states.values()
     assert own_cells(plain, state.store, states) == (), "an unmasked reader can observe the other batch"
@@ -103,7 +110,7 @@ def test_discarded_clamps_do_not_change_the_state_owner():
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_graph())
     (tile,) = (node.op.with_io(lifted, node) for node in lifted.nodes.values() if isinstance(node.op, TileOp))
     _, carried, owned = carried_program(tile)
-    assert owned == carried.cells[:1]
+    assert owned == _out_cells(tile.stored_body)[1:2]
 
 
 def test_shared_storage_serves_a_read_of_the_seed_from_the_state_it_holds():
@@ -373,7 +380,7 @@ def test_a_block_owns_a_cell_the_step_repeats_over_though_it_stands_behind_the_o
     (tile,) = (node.op.with_io(lifted, node) for node in lifted.nodes.values() if isinstance(node.op, TileOp))
     program = carried_program(tile)
     _, carried, owned = program
-    row, column = carried.cells
+    _, row, column = _out_cells(tile.stored_body)
     assert owned == (column,)
     assert shared_state(tile, program)[1] == (32,), "shared memory holds one column: the rows of it"
 
@@ -414,12 +421,14 @@ def test_shared_storage_stores_a_scan_s_last_state_once_and_copies_only_the_row_
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     (kernel,) = kernels.values()
     assert not op.serial and op.arg_order == ("seed", "out") and op.knobs[_SCAN] == "d1/smem"
-    (steps,) = (loop for loop in statements(kernel, Loop) if loop.axis.name == "a0")
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_graph(last=True))
+    ((step,),) = (node.op.place.serial for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    (steps,) = (loop for loop in statements(kernel, Loop) if loop.axis.name == step.name)
     assert not [store for store in steps.body.iter() if isinstance(store, Write) and store.output == "out"]
     (closing,) = (loop for loop in statements(kernel, Loop) if loop.axis.name == "_carry_last")
     assert [store.output for store in closing.body.iter() if isinstance(store, Write)] == ["out"]
     (copy,) = (loop for loop in statements(kernel, Loop) if loop.axis.name == "_carry_copy")
-    assert tuple(map(str, copy.range)) == ("40 * a0 + thread_idx.x + 1360", "40 * a0 + 1400")
+    assert tuple(map(str, copy.range)) == (f"40 * {step.name} + thread_idx.x + 1360", f"40 * {step.name} + 1400")
 
 
 @requires_cuda
