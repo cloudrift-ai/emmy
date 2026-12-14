@@ -598,6 +598,32 @@ def test_a_recurrence_whose_states_only_the_next_step_reads_is_read_at_its_last_
     np.testing.assert_allclose(got, reference, rtol=1e-4, atol=1e-5)
 
 
+def test_a_state_read_by_the_next_step_alone_keeps_two_slots() -> None:
+    """A step reads the slot of the step before, and the reader the last slot after the steps: the state's buffer
+    keeps two slots, each step storing over the slot two steps back."""
+    graph, _, _ = graph_from_code(_INVERSE.format(n=8))
+    lifted = _lifted(graph)
+    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    (port,) = (tensor for tensor in node.outputs if tensor.name not in lifted.outputs)
+    assert [dim.as_static() for dim in port.shape] == [2, 2, 8, 8], "two slots, then the batch and the cells"
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_state_in_two_slots_matches_eager_on_the_gpu() -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(_INVERSE.format(n=8))
+    arrays = {"a": (np.random.default_rng(0).standard_normal((2, 8, 8)) * 0.1).astype(np.float32)}
+    with pinned_knobs({"FAST_MATH": False}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, arrays)
+    assert any(node.op.own_buffers and not node.op.serial for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
+    (got,) = result.outputs.values()
+    np.testing.assert_allclose(np.asarray(got).reshape(2, 8, 8), module(torch.from_numpy(arrays["a"])).numpy(), rtol=1e-4, atol=1e-5)
+
+
 _NESTED = """
 import torch, torch.nn as nn
 class Delta(nn.Module):

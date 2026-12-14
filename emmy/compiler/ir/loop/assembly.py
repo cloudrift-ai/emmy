@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from graphlib import TopologicalSorter
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, SimplifyCtx, TernaryExpression, Var, affine_form
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope
@@ -698,7 +699,8 @@ def seeded(body: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tu
 
     A kernel reads its states this way where it runs their steps itself, among its other statements: the host runner,
     and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
-    may be more than the recurrence has."""
+    may be more than the recurrence has; a state nothing reads outside its steps but at the last keeps two slots, a
+    step storing over the slot two steps back (:func:`_two_slots`)."""
     extents: dict[str, tuple] = {}
     for write, scope in BodyAnalysis.from_body(body).writes:
         if write.output in seeds:
@@ -721,7 +723,52 @@ def seeded(body: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tu
             return stmt.replace(index=(_next(stmt.index[0]), *stmt.index[1:]))
         return stmt
 
-    return Body(tuple(stmts)).map(slot), extents
+    slotted = Body(tuple(stmts)).map(slot)
+    two = _two_slots(slotted, {name: extents[name][0] for name in seeds if name in extents})
+    if not two:
+        return slotted, extents
+
+    def ring(stmt: Statement) -> Statement:
+        """A read or a store of a state that keeps two slots, at the step's slot of the two."""
+        buffer = stmt.input if isinstance(stmt, Load) else stmt.output if isinstance(stmt, Write) else None
+        if buffer not in two:
+            return stmt
+        at = stmt.index[0]
+        held = Literal(at.value % 2, "int") if isinstance(at, Literal) else BinaryExpression("%", at, Literal(2, "int"))
+        return stmt.replace(index=(held, *stmt.index[1:]))
+
+    return slotted.map(ring), {name: (Dim(2), *extent[1:]) if name in two else extent for name, extent in extents.items()}
+
+
+def _two_slots(body: Body, slots: dict[str, Dim]) -> set[str]:
+    """The states of ``body`` (stored at their slots, ``slots`` many of each) that need two slots alone: each step
+    reads the state at its own slot or the one it stores, and every other read is of the last slot, after the steps.
+    A step then stores over the slot two steps back, which nothing reads again."""
+    analysis = BodyAnalysis.from_body(body)
+    steps: dict[str, str] = {}
+    for write, scope in analysis.writes:
+        if write.output in slots:
+            names = {axis.name for axis in scope.enclosing}
+            at = write.index[0].free_vars() & names
+            if len(at) == 1:
+                steps.setdefault(write.output, next(iter(at)))
+    found = set()
+    for name, step in steps.items():
+        last = slots[name] - 1
+        own = (Var(step), _next(Var(step)))
+        if not last.is_static:
+            continue
+        reads = [
+            (load, analysis.scopes[load.names[0]])
+            for load in body.iter()
+            if isinstance(load, Load) and load.input == name and load.names and load.names[0] in analysis.scopes
+        ]
+        if all(
+            load.index[0] in own if step in {axis.name for axis in scope.enclosing} else load.index[0] == Literal(last.as_static(), "int")
+            for load, scope in reads
+        ):
+            found.add(name)
+    return found
 
 
 def _next(step: Expression) -> Expression:

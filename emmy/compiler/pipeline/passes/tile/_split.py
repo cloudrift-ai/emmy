@@ -589,9 +589,12 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
     stored = {state for loop, above in carrying_loops(plain, states) for state in stored_states(loop, above, states)}
 
     def reach(index) -> Dim:
-        """One past the last position ``index`` reaches: a coordinate, a number, or a coordinate some slots on."""
+        """One past the last position ``index`` reaches: a coordinate, a number, a coordinate some slots on, or one of
+        ``n`` slots a step takes in turn."""
         if isinstance(index, Literal):
             return Dim(int(index.value) + 1)
+        if isinstance(index, BinaryExpression) and index.op == "%" and isinstance(index.right, Literal):
+            return Dim(int(index.right.value))
         found = affine_form(index, index.free_vars())
         anchor = None if found is None else found[0].simplify(SimplifyCtx.empty())
         if not isinstance(anchor, Literal) or len(found[1]) != 1 or set(found[1].values()) != {1}:
