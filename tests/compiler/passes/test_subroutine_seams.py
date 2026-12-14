@@ -311,3 +311,22 @@ def test_a_call_inside_a_subroutine_is_walked_through_the_subroutines_own_call()
     by_name = {target.name: target for target in definitions(body)}
     orders = workspace_orders(body, tuple(by_name.values()))
     assert orders[by_name["outer"]] == (1, 0) and orders[by_name["inner"]] == (1, 0)
+
+
+# One argument a constant: the call reads one row of the value at every position of its loops.
+_CONSTANT = """\
+sub rows(p0 in 0..4, p1 in 0..8, p2 in 0..3) -> v0:
+  v0 = load x[p0, p1, p2]
+for i in 0..8:
+  for j in 0..4:
+    v1 = call rows[x](j, i, 2)
+    out[i, j] = v1
+"""
+
+
+def test_an_argument_that_reads_no_loop_is_the_slowest_and_stands_first() -> None:
+    """A constant moves along no loop of the reader's walk, so by the key's own measure it is slower than every
+    argument that does, and its coordinate stands first: what the walk reads of the workspace is one block of it."""
+    body = parse_body(_CONSTANT)
+    (target,) = definitions(body)
+    assert workspace_orders(body, (target,))[target] == (2, 1, 0)

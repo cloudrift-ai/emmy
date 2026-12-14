@@ -10,7 +10,6 @@ splicer chooses graph regions and wraps the resulting Body in a validated LoopOp
 from __future__ import annotations
 
 import logging
-import math
 from collections import deque
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
@@ -177,8 +176,9 @@ def walk_orders(body: Body, targets: Collection[Subroutine]) -> dict[Subroutine,
     so a stored value is laid out as the kernel that reads it walks it. Inside one loop the order is the same thing:
     the argument that moves slower along the loop stands ahead (:func:`_walked`), a row's quotient ahead of its
     remainder, so the reader's walk of the row is contiguous. An argument under a mask stands where the values it
-    selects stand: the mask's test addresses nothing. Arguments that move alike keep the order of their parameters,
-    and one that reads no loop comes last. A call may stand in ``body``, in a subroutine it reaches or in a
+    selects stand: the mask's test addresses nothing. An argument that reads no loop, a constant, moves slower than
+    any and stands first. Arguments that move alike keep the order of their parameters. A call may stand in
+    ``body``, in a subroutine it reaches or in a
     recurrence's seed. A seed is not called: the kernel of its recurrence's steps reads it at the recurrence's
     cells, so it is laid out as they are."""
     out: dict[Subroutine, tuple[int, ...]] = {}
@@ -193,8 +193,9 @@ def walk_orders(body: Body, targets: Collection[Subroutine]) -> dict[Subroutine,
     return out
 
 
-#: The key of an argument that addresses with no loop: it sorts last.
-_NOWHERE = (math.inf,)
+#: The key of an argument that addresses with no loop, a constant: it moves along no loop of the walk, so it is the
+#: slowest of all and sorts first.
+_NOWHERE: tuple = ()
 
 
 def _parameters_walked(body: Body) -> dict[Subroutine, tuple]:
@@ -245,7 +246,7 @@ def _walked(arg, walk: dict[str, tuple]) -> tuple:
     of that loop's consecutive positions the name is constant on (one for the loop itself). Between loops the key is
     the innermost loop the argument addresses with (:func:`_addressed`). Within one loop it is the block the argument
     is constant on, the larger block ahead: ``i / 64`` moves once in 64 steps of ``i``, ``i % 64`` at every one. An
-    argument that addresses with no loop sorts last."""
+    argument that addresses with no loop moves at none: it sorts first."""
     read = [(walk[name][0], walk[name][1] * _block(arg, name)) for name in _addressed(arg) if name in walk]
     if not read:
         return _NOWHERE, 0

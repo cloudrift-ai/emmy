@@ -181,12 +181,14 @@ value in a workspace. Every call of it becomes a load of the workspace at the ca
 kernel, in the other subroutines and in the other pieces. A piece that reads another's workspace follows the node that
 writes it. The workspace spans the subroutine's parameters, each standing by how slowly its argument moves along
 the walk of the kernel that reads it, the slower ahead, so the workspace is laid out as that kernel walks it,
-whatever order the parameters stand in. That is one key (`_walked`). Between loops it is the innermost loop around
+whatever order the parameters stand in. That is one key (`walk_orders` of `ir/loop/assembly`, which a carried state's
+store takes too). Between loops it is the innermost loop around
 the first call that the argument reads. Inside one loop it is the block of positions the argument is constant on:
 `i / 64` moves once in 64 steps of `i` and `i % 64` at every one, so a row's quotient stands ahead of its remainder,
-which is also the order the reader's walk of the row is contiguous in. Arguments that move alike (two under one
-mask) keep the order of their parameters, and one that reads no loop comes last. A call may stand in the body, in a
-subroutine or in a recurrence's seed.
+which is also the order the reader's walk of the row is contiguous in. An argument under a mask stands where the
+values it selects stand, and inside a subroutine a parameter is read as the argument its caller binds to it. An
+argument that reads no loop, a constant, moves slower than any and stands first. Arguments that move alike keep the
+order of their parameters. A call may stand in the body, in a subroutine or in a recurrence's seed.
 It also keeps the size-one axes the kernel's placement holds (the
 row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what a
 program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters only
