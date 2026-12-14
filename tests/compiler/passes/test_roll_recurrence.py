@@ -27,7 +27,7 @@ from emmy.compiler.ir.stmt import Call, Loop, Write, normalize_body, parse_body,
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, output_map, realize, region_seams
-from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, requires_cuda, statements, text
+from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, requires_cuda, statements, text, uncut
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
 
 _DELTA = """
@@ -214,22 +214,28 @@ def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_
         np.testing.assert_allclose(arrays[renamed[name]].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
 
 
-@requires_cuda
-@pytest.mark.xdist_group("cuda")
-def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
+def _steps_on_the_gpu(code: str, pins: dict) -> None:
+    """``code`` compiled for the card under ``pins``, every placement fork beyond them keeping what its kernel holds:
+    one kernel runs the steps itself, and the outputs match eager."""
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
-    graph, _, (module, _, _) = graph_from_code(_BESIDE)
+    graph, _, (module, _, _) = graph_from_code(code)
     arrays = _inputs(graph)
-    with pinned_knobs({"FAST_MATH": False, "PLACE@store.1": "cut"}):
-        compiled = Pipeline.build(CUDA_PASSES).run(graph)
+    with pinned_knobs({"FAST_MATH": False, **pins}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
         result, _ = run_program(compiled, arrays)
-
-    assert len([node for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]) >= 2
+    ops = [node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
+    assert any(op.own_buffers and not op.serial for op in ops), "a kernel runs the steps inside one launch"
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g")))
     for got, want in zip(result.outputs.values(), reference, strict=True):
         np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
+    _steps_on_the_gpu(_BESIDE, {"PLACE@store.1": "cut"})
 
 
 #: The delta rule beside the largest value of each block of four of a chunk's outputs, the heads and their values one
@@ -260,14 +266,7 @@ def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_nest_that_reads_the_heads_in_groups_matches_eager_on_the_gpu() -> None:
-    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
-
-    graph, _, (module, _, _) = graph_from_code(_GROUPED)
-    arrays = _inputs(graph)
-    with pinned_knobs({"FAST_MATH": False, "PLACE": "fuse"}):
-        result, _ = run_program(Pipeline.build(CUDA_PASSES).run(graph), arrays)
-    _matches_eager(graph, module, {**arrays, **{name: np.asarray(value) for name, value in result.outputs.items()}})
+    _steps_on_the_gpu(_GROUPED, {})
 
 
 @pytest.mark.parametrize("seed", ["torch.ones(B, D, D, dtype=q.dtype)", "torch.full((B, D, D), 0.5, dtype=q.dtype)"])

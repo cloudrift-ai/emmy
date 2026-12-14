@@ -248,6 +248,23 @@ def direct_classic_leaf(fork_point):
     return descend(fork_point.options)
 
 
+def uncut():
+    """The greedy compile pick as a ``decide``, except that a placement fork takes its uncut arm wherever it offers
+    one: a piece of a cut, which a bare ``PLACE`` pin does not reach, keeps what it holds too."""
+    from emmy.compiler.pipeline.knob import family_of
+    from emmy.compiler.pipeline.search.policy.greedy import greedy_decide
+
+    greedy = greedy_decide()
+
+    def decide(fork_point):
+        for option in fork_point.options:
+            if any(family_of(key) == "PLACE" and value == "fuse" for key, value in getattr(option, "knobs", {}).items()):
+                return option
+        return greedy(fork_point)
+
+    return decide
+
+
 def dtype_tol(dtype) -> dict[str, float]:
     """Return default ``np.testing.assert_allclose`` tolerances for a compiler dtype."""
     return {"rtol": 5e-3, "atol": 5e-3} if dtype.name == "f16" else {"rtol": 1e-4, "atol": 1e-5}
