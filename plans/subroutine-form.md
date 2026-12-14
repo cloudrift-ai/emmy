@@ -961,8 +961,18 @@ As built so far:
   and no measured row. A made subroutine's parameters' order moves with the size (two of the chunk rule's 45 seams
   at one of four sizes), so those 69 are not settled: "a masked argument is placed by what it selects" is counted,
   not built.
-- **Left:** the cells' order by content. With the patch on top, 22 of 170 tests of the state's storage fail;
-  register storage gives wrong numbers on the card, so a reader by place is left in its walk.
+- **The layout key has no exception left but one.** An argument under a mask stands where the values it selects
+  stand. A call inside a subroutine is walked through that subroutine's own call (1,673 seams of the goldens'
+  programs take another layout, no Tile kernel another name). A constant moves at no loop and stands first.
+  Arguments that move alike still keep their parameters' order (33 distinct seams of the goldens' programs).
+- **A state takes the layout rule too.** The storing kernel wrote a state at its cells in the order of the
+  recurrence's parameters; it now writes them as the kernel walks them, the step first, with the seed handed out in
+  that order. The rule's part that reads only the body (`walk_orders`) stands beside `cut_subroutines`.
+- **A subroutine's body is the normal form of one scope.** It was read off its storing kernel as it stood, so two
+  reductions over one range were one loop or two by the parameters' order, and the chunk rule's recurrence held
+  other statements at eight chunks than at four once its cells went by content.
+- **The cells go by content.** With all of the above no reader takes a cell by place, a cut piece's state port
+  follows the piece's own store, and the order of a recurrence's cells decides its identity and nothing else.
 
 **6.2 The storage site.** Today only a carried state has a storage site; a subroutine that is no recurrence has no
 schedule key at all. This stage makes the site for every subroutine a kernel keeps, addressed by its content, with its
