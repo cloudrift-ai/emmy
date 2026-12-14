@@ -452,48 +452,60 @@ def _spelled(tile: TileOp, offered: list[Subroutine]) -> list[Seam]:
 
 
 def kept_seams(tile: TileOp) -> tuple[Seam, ...]:
-    """The values of a step ``tile``'s kernel can keep, each a seam with one arm, spelled ``keep``. A value of a step
-    reads its recurrence a step back, so no kernel of its own can compute it ahead of the steps and it is no seam of
-    a cut. Kept, the kernel computes it once a step into a buffer of its own, and its step and its outputs load it
+    """The values ``tile``'s kernel can keep, each a seam spelled ``keep``: a value of a step, and a value that
+    reads a recurrence the kernel runs itself. Neither is a seam of a cut: a value of a step reads its recurrence a
+    step back, so no kernel of its own can compute it ahead of the steps, and a value that reads a recurrence runs
+    after its steps. Kept, the kernel computes the value once into a buffer of its own and every reader loads it
     (:func:`kept_kernel`). Offered where that kernel is one the lift holds, with a type for the buffer, and one block
     owns each cell of the buffer with every reader of it."""
-    if tile.loop is None or not tile.carries:
+    if tile.loop is None or not tile.own_buffers:
         return ()
-    targets = list(dict.fromkeys(stmt.target for stmt in tile.loop.body.iter() if isinstance(stmt, Call) and stmt.recur is not None))
+    body = tile.loop.body
+    carried = recurrences(body)
+    stepped = [stmt.target for stmt in body.iter() if isinstance(stmt, Call) and stmt.recur is not None]
+    reading = [target for target in definitions(body) if target not in carried and target.seed is None and recurrences(target.body)]
+    targets = list(dict.fromkeys((*stepped, *reading)))
     return tuple(seam for seam in _spelled(tile, targets) if _keeps(tile, seam.target))
 
 
-def kept_kernel(tile: TileOp, target: Subroutine, workspace: str) -> tuple[LoopOp, Tensor]:
-    """The Loop kernel of ``tile`` with the value of a step ``target`` kept in the buffer ``workspace``, and that
-    buffer. The value is stored once a step, at the head of the loop that is the step of its recurrence, and every
-    call of it, the one in the recurrence's step too, loads the buffer (``cut_subroutines``); the rest of the kernel
-    is written out. The buffer is laid out as the kernel walks it. The kernel stores and loads it: an output no
-    other kernel reads."""
+def kept_kernel(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[LoopOp, tuple[Tensor, ...]]:
+    """The Loop kernel of ``tile`` with each value of ``kept`` kept in its buffer, and those buffers. A value of a
+    step is stored once a step, at the head of the loop that is the step of its recurrence; any other value is
+    stored once over its cells ahead of what reads it, in the order the values call each other. Every call of a kept
+    value, one in a recurrence's step too, loads its buffer (``cut_subroutines``); the rest of the kernel is written
+    out. A buffer is laid out as the kernel walks it. The kernel stores and loads it: an output no other kernel
+    reads."""
     body = tile.loop.body
-    orders = walk_orders(body, (target,))
+    orders = walk_orders(body, tuple(kept))
     known: dict = {}
-    (state,) = {stmt.recur for stmt in body.iter() if isinstance(stmt, Call) and stmt.target is target and stmt.recur is not None}
-    dtype = workspace_dtype(target, tile.inputs, known, value_dtype(state, tile.inputs, known))
-    if dtype is None:
-        raise ValueError(f"no type says what the kept value {target.name!r} holds")
-    _, rest = cut_subroutines(body, {target: workspace}, orders)
-    reading = written_out(rest)
+    tensors = []
+    for target, workspace in kept.items():
+        states = {stmt.recur for stmt in body.iter() if isinstance(stmt, Call) and stmt.target is target and stmt.recur is not None}
+        state = value_dtype(next(iter(states)), tile.inputs, known) if len(states) == 1 else None
+        dtype = workspace_dtype(target, tile.inputs, known, state)
+        if dtype is None:
+            raise ValueError(f"no type says what the kept value {target.name!r} holds")
+        tensors.append(Tensor(name=workspace, shape=tuple(target.axes[place].extent for place in orders[target]), dtype=dtype))
+    pieces, rest = cut_subroutines(body, kept, orders)
+    ahead = (stmt for target in definitions(body) if kept.get(target) in pieces for stmt in pieces[kept[target]])
+    reading = written_out(Body((*ahead, *rest)))
     calls = recurrence_calls(reading)
-    if stepped := [found.name for found in calls if workspace in found.buffers and read_at_one_cell(found, calls[found])]:
-        # Its step would run where the kept value reads it, inside the store of the buffer the step loads.
-        raise ValueError(f"the recurrence {stepped[0]!r} runs its step where the kept value {target.name!r} is stored")
-    tensor = Tensor(name=workspace, shape=tuple(target.axes[place].extent for place in orders[target]), dtype=dtype)
-    return replace(tile.loop, body=reading, outputs={**tile.loop.outputs, workspace: tensor}), tensor
+    if stepped := [found.name for found in calls if set(kept.values()) & set(found.buffers) and read_at_one_cell(found, calls[found])]:
+        # Its step would run where a kept value reads it, inside the store of the buffer the step loads.
+        raise ValueError(f"the recurrence {stepped[0]!r} runs its step where a kept value is stored")
+    outputs = {**tile.loop.outputs, **{tensor.name: tensor for tensor in tensors}}
+    return replace(tile.loop, body=reading, outputs=outputs), tuple(tensors)
 
 
 def _keeps(tile: TileOp, target: Subroutine) -> bool:
-    """Whether ``tile``'s kernel can keep the value of a step ``target`` (:func:`kept_seams`)."""
+    """Whether ``tile``'s kernel can keep the value ``target`` (:func:`kept_seams`): the kept kernel runs its steps
+    as ``tile``'s does, with a grid, and one block owns every cell of the kept buffer with its readers."""
     try:
-        loop, tensor = kept_kernel(tile, target, f"{tile.name}__kept")
+        loop, (tensor,) = kept_kernel(tile, {target: f"{tile.name}__kept"})
         kept = lift_kernel(loop)
     except (ValueError, NotSupported):
         return False
-    return kept.carries and owned_by_a_block(kept, tensor.name)
+    return kept.carries == tile.carries and not one_block(kept) and owned_by_a_block(kept, tensor.name)
 
 
 def owned_by_a_block(tile: TileOp, buffer: str) -> bool:
@@ -896,16 +908,16 @@ def _add_kernel(fragment: Graph, root: Node, piece: LoopOp, outputs, renamed: di
     fragment.outputs.extend(renamed[name] for name in ordered)
 
 
-def realize_kept(root: Node, seam: Seam) -> Graph:
-    """The fragment that replaces ``root``'s kernel with the one kernel that keeps the value of a step at ``seam``
+def realize_kept(root: Node, seams) -> Graph:
+    """The fragment that replaces ``root``'s kernel with the one kernel that keeps the values at ``seams``
     (:func:`kept_kernel`). It is a new kernel, like a piece of a cut. Its placement is decided: a further cut of a
     kernel that loads what it stores is not offered."""
     tile: TileOp = root.op
-    loop, tensor = kept_kernel(tile, seam.target, f"{root.id}__kept_{seam_token(tile, seam.spelling)}")
+    loop, tensors = kept_kernel(tile, {seam.target: f"{root.id}__kept_{seam_token(tile, seam.spelling)}" for seam in seams})
     renamed = output_map(root)
     fragment = input_fragment(root, tile.inputs.__getitem__)
     # A state's port is its kernel's own buffer: the kept kernel takes its own, once it is lifted.
-    _add_kernel(fragment, root, LoopOp(body=loop.body), tuple(tile.loop.outputs), renamed, own=(tensor,))
+    _add_kernel(fragment, root, LoopOp(body=loop.body), tuple(tile.loop.outputs), renamed, own=tensors)
     _lift_pieces(fragment, tile, placement_decided=True)
     return fragment
 

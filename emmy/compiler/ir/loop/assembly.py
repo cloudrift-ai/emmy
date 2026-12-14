@@ -675,18 +675,32 @@ def first_touch(stmts: list[Statement], state: str) -> int | None:
 
 
 def _seeds_ahead(stmts: tuple[Statement, ...], seeds: dict[str, Subroutine]) -> Body:
-    """``stmts`` with the store of a buffer a state's seed reads ahead of the first statement that stores or reads
-    the state. No statement of the storing kernel reads a seed, so normalization may have placed it after."""
-    out = list(stmts)
-    for state, seed in seeds.items():
-        first = first_touch(out, state)
-        if first is None:
-            continue
-        moved = [
-            stmt for stmt in out[first:] if any(isinstance(each, Write) and each.output in seed.buffers for each in Body((stmt,)).iter())
-        ]
-        if moved:
-            out = [*out[:first], *moved, *(stmt for stmt in out[first:] if not any(stmt is each for each in moved))]
+    """``stmts`` with the stores of every buffer a statement reads ahead of it, and theirs ahead of them: a recurrence
+    that runs its steps ahead of the rest may read a value the rest stores, and that value another. A statement that
+    stores or reads a state reads what the state's seed reads too: no statement of the storing kernel reads a seed,
+    so normalization may have placed its buffers' stores after. A statement keeps its place where nothing it reads is
+    stored behind it."""
+    accesses = []
+    for stmt in stmts:
+        leaves = list(Body((stmt,)).iter())
+        stored = {each.output for each in leaves if isinstance(each, Write)}
+        read = {each.input for each in leaves if isinstance(each, Load)}
+        read |= {buffer for state, seed in seeds.items() if state in read | stored for buffer in seed.buffers}
+        accesses.append((read, stored))
+    out: list[Statement] = []
+    placed: set[int] = set()
+
+    def place(at: int, pending: frozenset[int]) -> None:
+        read = accesses[at][0]
+        for writer, (_, stored) in enumerate(accesses):
+            if writer not in placed and writer not in pending and writer != at and stored & read:
+                place(writer, pending | {at})
+        if at not in placed:
+            placed.add(at)
+            out.append(stmts[at])
+
+    for at in range(len(stmts)):
+        place(at, frozenset())
     return Body(tuple(out))
 
 

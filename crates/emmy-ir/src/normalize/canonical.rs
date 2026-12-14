@@ -1968,6 +1968,30 @@ for r in 0..4:
         text(&optimized)
     }
 
+    /// A fold an unrolled loop wrote out is one step on the seed its own trip stored, not a sum over the loop around
+    /// it: the norm of row `j`, inside the loop over `j`, stays the norm of row `j`, even beside the norm of row `i`
+    /// in a loop of the same extent around it.
+    #[test]
+    fn an_unrolled_fold_seeded_in_its_own_trip_reads_that_trip() {
+        let out = kernel_normal(
+            "
+      for i in 0..8:
+        init f32 outer = 0
+        x = load K[i, 0]
+        outer <- add(outer, x)
+        a = rsqrt(outer)
+        for j in 0..8:
+          init f32 inner = 0
+          y = load K[j, 0]
+          inner <- add(inner, y)
+          b = rsqrt(inner)
+          w = multiply(b, a)
+          O[i, j] = w
+            ",
+        );
+        assert_eq!(out.matches("rsqrt").count(), 2, "{out}");
+    }
+
     /// The optimized form moves a value and keeps what it does not move: the statements stand in the order their
     /// builder wrote them and under its names.
     #[test]

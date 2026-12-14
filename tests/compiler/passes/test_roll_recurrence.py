@@ -29,7 +29,7 @@ from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Call, Load, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, output_map, realize, region_seams
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_seams, output_map, realize, region_seams
 from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, requires_cuda, statements, text, uncut
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
 
@@ -894,6 +894,46 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     assert all(cuttable_seams(tile) for tile in tiles if tile.carries)
     (placed,) = pieces.outputs
     np.testing.assert_allclose(_run(pieces, arrays)[placed].reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
+
+
+#: One chunk of the gated delta rule, as the goldens trace a prefill: the decays' running sum and the solve's rows, and
+#: no state carried across chunks.
+_ONE_CHUNK = _GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "8, 2")
+
+
+def _every_value_kept(lifted) -> dict[str, str]:
+    """The ``PLACE`` pins that keep every value the kernel of ``lifted`` that runs its recurrences can keep."""
+    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
+    return {seam.spelling: "keep" for seam in kept_seams(node.op)}
+
+
+def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -> None:
+    """The values that read the decays' running sum or the solve's rows are no seam of a cut: each runs after the steps
+    it reads. Kept, the kernel computes each once into a buffer of its own, one decision keeping them all, and the
+    output matches eager: a kept value that reads another is stored after it, and the rows, whose steps run ahead of
+    the rest, after both."""
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(_ONE_CHUNK)
+    lifted = _lifted(graph)
+    pins = _every_value_kept(lifted)
+    assert len(pins) > 2
+    with pinned_knobs(pins):
+        kept = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
+    (node,) = (node for node in kept.nodes.values() if isinstance(node.op, TileOp))
+    assert len(node.op.own_buffers) == 2 + len(pins), "the two recurrences' states and a buffer for each kept value"
+    arrays = _inputs(lifted)
+    (out,) = kept.outputs
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "beta")))
+    np.testing.assert_allclose(_run(kept, arrays)[out].reshape(reference.shape), reference.numpy(), rtol=1e-4, atol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_kernel_that_keeps_every_value_that_reads_a_recurrence_matches_eager_on_the_gpu() -> None:
+    pins = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
+    steps, _ = _steps_on_the_gpu(_ONE_CHUNK, pins, ("q", "k", "v", "g", "beta"))
+    assert len(steps.own_buffers) == 2 + len(pins)
 
 
 @pytest.mark.parametrize(("chunk", "tokens"), [(4, 32), (8, 32), (64, 256)])

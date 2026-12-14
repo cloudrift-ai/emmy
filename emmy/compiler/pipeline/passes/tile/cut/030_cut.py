@@ -70,9 +70,10 @@ def _cut_arm(root: Node, materialize, seams, joins=()) -> DeferredFork:
     return DeferredFork(materialize, knobs, structural=True, output=output_map(root))
 
 
-def _keep_arm(root: Node, seam) -> DeferredFork:
-    """The arm that keeps the value of a step at ``seam`` in ``root``'s kernel: one kernel replaces it."""
-    return DeferredFork(lambda: realize_kept(root, seam), {seam.spelling: "keep"}, structural=True, output=output_map(root))
+def _keep_arm(root: Node, seams) -> DeferredFork:
+    """The arm that keeps the values at ``seams`` in ``root``'s kernel: one kernel replaces it."""
+    knobs = {seam.spelling: "keep" for seam in seams}
+    return DeferredFork(lambda: realize_kept(root, seams), knobs, structural=True, output=output_map(root))
 
 
 def _resolved_seams(tile: TileOp, seams, cuts, others=()) -> dict[str, tuple | None]:
@@ -117,23 +118,22 @@ def _placement_restriction(tile: TileOp, seams, keeps, piece: bool) -> tuple[tup
     their pieces into one; the last element of the result lists those pairs. A pin decides the forks it names: every
     piece a pinned cut mints takes its own fork, which a pin naming the piece decides, else evidence or the prior.
 
-    A scoped ``PLACE@seam=keep`` names a value of a step among ``keeps``, and is taken ahead of any cut: the kernel
-    that keeps the value offers none. One decision keeps one value, and ``keep`` names its seam: a bare
-    ``PLACE=keep`` is refused."""
+    A scoped ``PLACE@seam=keep`` names a value among ``keeps``, and is taken ahead of any cut: the kernel that keeps
+    the value offers none. Every keep pin that names a value of this kernel joins one decision, and ``keep`` names
+    its seam: a bare ``PLACE=keep`` is refused."""
     scoped_pins, source_keys = _placement_pins(tile, piece)
     pins = [(name, value) for name, value in scoped_pins if family_of(name) == "PLACE"]
     if not pins:
         return None
     for name, value in pins:
         if value not in {"fuse", "cut", "keep"} or (name, value) == ("PLACE", "keep"):
-            raise ValueError(f"bad PLACE pin {name}={value!r}; expected 'fuse' or 'cut', or 'keep' at a value of a step")
+            raise ValueError(f"bad PLACE pin {name}={value!r}; expected 'fuse' or 'cut', or 'keep' at a value")
     kept = tuple(seam for seam in keeps if (seam.spelling, "keep") in pins)
-    if len(kept) > 1:
-        raise ValueError(f"PLACE pins keep {[seam.spelling for seam in kept]} of one kernel; one decision keeps one value of a step")
     if kept:
-        note_place_key(source_keys.get(kept[0].spelling, kept[0].spelling))
+        for seam in kept:
+            note_place_key(source_keys.get(seam.spelling, seam.spelling))
         return kept, "keep", ()
-    # A keep pin that names none of this kernel's values of a step addresses another kernel, as a cut pin does.
+    # A keep pin that names none of this kernel's values addresses another kernel, as a cut pin does.
     pins = [(name, value) for name, value in pins if value != "keep"]
     if not pins:
         return ("PLACE",), "fuse", ()
@@ -239,7 +239,7 @@ def _placement_forks(root: Node, tile: TileOp, ctx=None):
             (spelling,) = chosen
             return DeferredFork(lambda: replace(tile, placement_decided=True), {spelling: "fuse"})
         if value == "keep":
-            return _keep_arm(root, *chosen)
+            return _keep_arm(root, chosen)
         return _cut_arm(root, lambda: mint(chosen, joins), chosen, joins)
 
     options = [DeferredFork(lambda: replace(tile, placement_decided=True), {"PLACE": "fuse"})]
@@ -261,7 +261,7 @@ def _placement_forks(root: Node, tile: TileOp, ctx=None):
     knobs = {seam.spelling: "cut" for seam in steps}
     if steps and not any(option.knobs == knobs for option in options):
         options.append(_cut_arm(root, lambda: mint(steps), steps))
-    options.extend(_keep_arm(root, seam) for seam in keeps)
+    options.extend(_keep_arm(root, (seam,)) for seam in keeps)
     return options
 
 
