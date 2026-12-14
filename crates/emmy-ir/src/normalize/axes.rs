@@ -307,8 +307,8 @@ fn content_key(body: &Body) -> Key {
     Key::Num(digest(body, None, Chains::Flat).0)
 }
 
-/// Sort each outer free-loop chain. A loop the nest reads its own store back along (`reads_back`), the steps of a
-/// state it carries, stands outside the loops it does not. Each of the two groups takes row-major output storage
+/// Sort each outer free-loop chain. A loop the nest reads its own store back along (`reads_back`) stands outside
+/// the loops it does not. Each of the two groups takes row-major output storage
 /// order: by the depth every store carries each axis at,
 /// or, where stores of different rank carry them at different depths, by the order the stores agree on. Where the
 /// stores do not order it, by what the body does with each axis and then by the nest of the least identity: both
@@ -502,8 +502,8 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
 }
 
 /// Whether the nest reads its own store back along `axis`: it stores a buffer at the axis and loads that buffer at
-/// another position of it. The loop is the steps of a state the nest carries, and only the order that runs it
-/// outside the other loops is sure to compute every step after the one it reads.
+/// another position of it. Only the order that runs that loop outside the others is sure to store every position
+/// ahead of the read of it.
 fn reads_back(stmts: &Body, axis: &Name) -> bool {
     stmts.writes().iter().any(|write| {
         let Statement::Write(w) = &**write.stmt() else {
@@ -564,12 +564,12 @@ fn ordered_nest(body: &Body) -> Result<Body> {
             .cloned()
             .collect(),
     );
-    // The steps run in order: a loop the nest reads its own store back along stands outside the loops it does not.
-    let (stepped, free): (Vec<Loop>, Vec<Loop>) = chain
+    // A loop the nest reads its own store back along stands outside the loops it does not.
+    let (back, free): (Vec<Loop>, Vec<Loop>) = chain
         .iter()
         .cloned()
         .partition(|l| reads_back(&terminal, &l.axis.name));
-    let mut sorted = ordered_chain(&terminal, &stepped)?;
+    let mut sorted = ordered_chain(&terminal, &back)?;
     sorted.extend(ordered_chain(&terminal, &free)?);
     // A nest that stands in its order keeps what placement holds between its loops where it is.
     if sorted.iter().zip(&chain).all(|(a, b)| a.same(b)) {
@@ -647,9 +647,9 @@ for j in 0..4:
         assert_eq!(text(&normalize_body(&body(&first)).unwrap()), first);
     }
 
-    /// A kernel that stores a state step first beside an output that keeps the step last: the two stores do not
-    /// agree on where the step stands, and it stands outermost, the loop the nest reads its own store back along.
-    /// The other loops take the order the two stores agree on.
+    /// A nest that stores one buffer with an axis first and another with that axis last, and loads the first a
+    /// position back along it: the two stores do not agree on where the axis stands. It stands outermost, the loop
+    /// the nest reads its own store back along, and the other loops take the order the two stores agree on.
     #[test]
     fn a_loop_the_nest_reads_its_own_store_back_along_stands_outermost() {
         let given = "for a0 in 0..2:
