@@ -286,3 +286,28 @@ def test_an_argument_under_a_mask_stands_where_the_values_it_selects_stand() -> 
     body = parse_body(_MASKED)
     (target,) = definitions(body)
     assert workspace_orders(body, (target,))[target] == (2, 1, 0)
+
+
+# A subroutine called inside another: the inner call's arguments are the outer subroutine's parameters, which stand
+# in another order than the loops their caller binds them to.
+_NESTED = """\
+sub inner(p0 in 0..4, p1 in 0..8) -> v0:
+  v0 = load x[p0, p1]
+sub outer(p0 in 0..4, p1 in 0..8) -> v2:
+  v1 = call inner[x](p0, p1)
+  v2 = exp(v1)
+for i in 0..8:
+  for j in 0..4:
+    v3 = call outer[x](j, i)
+    out[i, j] = v3
+"""
+
+
+def test_a_call_inside_a_subroutine_is_walked_through_the_subroutines_own_call() -> None:
+    """Inside a subroutine's body a parameter is a name for the argument its caller binds to it. The reader's walk
+    is read through it: the inner workspace stands by the loops of the kernel, the outer loop's coordinate ahead,
+    and not by where a parameter stands in the outer subroutine's list."""
+    body = parse_body(_NESTED)
+    by_name = {target.name: target for target in definitions(body)}
+    orders = workspace_orders(body, tuple(by_name.values()))
+    assert orders[by_name["outer"]] == (1, 0) and orders[by_name["inner"]] == (1, 0)

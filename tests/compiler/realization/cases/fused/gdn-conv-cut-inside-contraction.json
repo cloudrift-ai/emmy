@@ -698,10 +698,10 @@
     "    in9 when true",
     "  f32 v6 = in4 * v5",
     "  f16 v7 = v6 + v4 + v2 + v0",
-    "for a0 in 0..4:",
-    "  for a1 in 0..2:",
+    "for a0 in 0..2:",
+    "  for a1 in 0..4:",
     "    for a2 in 0..16:",
-    "      v0 = call s_1c7aaed4b892[history, type_as__place_72919e813d_0, p_block_linear_attn_conv1d_weight](a0, a1, a2)",
+    "      v0 = call s_1c7aaed4b892[history, type_as__place_72919e813d_0, p_block_linear_attn_conv1d_weight](a1, a0, a2)",
     "      f32 v1 = v0",
     "      v2 = -v1",
     "      v3 = exp(v2)",
@@ -711,20 +711,21 @@
     "      acc0 <- add(acc0, v6) over a2",
     "    f16 v7 = acc0",
     "    pad_4__place_407111a271_0[a0, a1] = v7",
-    "  for a3 in 0..4:",
-    "    for a4 in 0..64:",
-    "      f16 in0 = load linear_2_wt[a4, a0]",
-    "      f16 in1 = load type_as__place_a30f728258_0[a3, a4]",
+    "for a3 in 0..4:",
+    "  for a4 in 0..4:",
+    "    for a5 in 0..64:",
+    "      f16 in0 = load linear_2_wt[a5, a3]",
+    "      f16 in1 = load type_as__place_a30f728258_0[a4, a5]",
     "      f32 v8 = in1 * in0",
-    "      acc1 <- add(acc1, v8) over a4",
+    "      acc1 <- add(acc1, v8) over a5",
     "    f16 v9 = acc1",
-    "    pad_4__place_f13d0a962a_0[a0, a3] = v9"
-   ]},"inputs":["type_as__place_72919e813d_0","type_as__place_a30f728258_0","linear_2_wt","p_block_linear_attn_conv1d_weight","history"],"outputs":[["pad_4__place_407111a271_0","f16",[4,2]],["pad_4__place_f13d0a962a_0","f16",[4,4]]]}
+    "    pad_4__place_f13d0a962a_0[a3, a4] = v9"
+   ]},"inputs":["type_as__place_72919e813d_0","type_as__place_a30f728258_0","linear_2_wt","p_block_linear_attn_conv1d_weight","history"],"outputs":[["pad_4__place_407111a271_0","f16",[2,4]],["pad_4__place_f13d0a962a_0","f16",[4,4]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["pad_4__place_f13d0a962a_0","pad_4__place_407111a271_0","type_as__place_72919e813d_0","p_block_linear_attn_conv1d_weight","history"],"outputs":["pad_4","view_5","view_7"],"nodes":[
    {"id":"history","op":"input","outputs":[["history","f16",[1,128,4]]]},
    {"id":"p_block_linear_attn_conv1d_weight","op":"input","outputs":[["p_block_linear_attn_conv1d_weight","f16",[128,1,4]]]},
-   {"id":"pad_4__place_407111a271_0","op":"input","outputs":[["pad_4__place_407111a271_0","f16",[4,2]]]},
+   {"id":"pad_4__place_407111a271_0","op":"input","outputs":[["pad_4__place_407111a271_0","f16",[2,4]]]},
    {"id":"pad_4__place_f13d0a962a_0","op":"input","outputs":[["pad_4__place_f13d0a962a_0","f16",[4,4]]]},
    {"id":"type_as__place_72919e813d_0","op":"input","outputs":[["type_as__place_72919e813d_0","f32",[128,4]]]},
    {"id":"pad_4","op":"loop","attrs":{"body":[
@@ -762,7 +763,7 @@
     "    in8 when true",
     "  f32 v6 = in0 * v5",
     "  f16 v7 = v6 + v4 + v2 + v0",
-    "sub s_d7ccb5add18f(p0 in 0..16, p1 in 0..2, p2 in 0..64) -> v12:",
+    "sub s_8c5e9452b1b9(p0 in 0..16, p1 in 0..2, p2 in 0..64) -> v12:",
     "  let f32 v0 = 0.0",
     "  let f16 v1 = 1.0132789611816406e-06",
     "  v2 = call s_3870c0569bb0[p_block_linear_attn_conv1d_weight, history, type_as__place_72919e813d_0](16 * p1 + p0 + 32, p2)",
@@ -771,7 +772,7 @@
     "  v5 = exp(v4)",
     "  v6 = v5 + 1.0",
     "  f16 v7 = v3 / v6",
-    "  in0 = load pad_4__place_407111a271_0[p2 < 4 ? p2 : 0, p1]",
+    "  in0 = load pad_4__place_407111a271_0[p1, p2 < 4 ? p2 : 0]",
     "  v8 = in0 + v1",
     "  v9 = rsqrt(v8)",
     "  v10 = v7 * v9",
@@ -784,7 +785,7 @@
     "    v0 = call s_29795aebfd05[pad_4__place_f13d0a962a_0](a1, a1 < 4 ? a0 : 0)",
     "    pad_4[0, a0, a1] = v0",
     "    for a2 in 0..16:",
-    "      v1 = call s_d7ccb5add18f[p_block_linear_attn_conv1d_weight, history, type_as__place_72919e813d_0, pad_4__place_407111a271_0](a1 < 4 ? a2 : 0, (a1 < 4 ? a0 : 0) / 2, a1)",
+    "      v1 = call s_8c5e9452b1b9[p_block_linear_attn_conv1d_weight, history, type_as__place_72919e813d_0, pad_4__place_407111a271_0](a1 < 4 ? a2 : 0, (a1 < 4 ? a0 : 0) / 2, a1)",
     "      v2 = v0 * v1",
     "      view_5[0, a0, 0, a1, a2] = v1",
     "      view_7[0, a0, 0, a1, a2] = v2"
@@ -821,10 +822,10 @@
     "    in9 when true",
     "  f32 v6 = in4 * v5",
     "  f16 v7 = v6 + v4 + v2 + v0",
-    "for a0 in 0..4:",
-    "  for a1 in 0..2:",
+    "for a0 in 0..2:",
+    "  for a1 in 0..4:",
     "    for a2 in 0..16:",
-    "      v0 = call s_1c7aaed4b892[history, type_as__place_72919e813d_0, p_block_linear_attn_conv1d_weight](a0, a1, a2)",
+    "      v0 = call s_1c7aaed4b892[history, type_as__place_72919e813d_0, p_block_linear_attn_conv1d_weight](a1, a0, a2)",
     "      f32 v1 = v0",
     "      v2 = -v1",
     "      v3 = exp(v2)",
@@ -834,7 +835,7 @@
     "      acc0 <- add(acc0, v6) over a2",
     "    f16 v7 = acc0",
     "    pad_4__place_407111a271_0[a0, a1] = v7"
-   ]},"inputs":["type_as__place_72919e813d_0","p_block_linear_attn_conv1d_weight","history"],"outputs":[["pad_4__place_407111a271_0","f16",[4,2]]]}
+   ]},"inputs":["type_as__place_72919e813d_0","p_block_linear_attn_conv1d_weight","history"],"outputs":[["pad_4__place_407111a271_0","f16",[2,4]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["type_as__place_a70a36bb5f_0","linear_2_wt"],"outputs":["pad_4__place_6bb2b399f1_0"],"nodes":[
    {"id":"linear_2_wt","op":"input","outputs":[["linear_2_wt","f16",[64,4]]]},

@@ -17,6 +17,7 @@ A cut is evidence's choice but for one case: a recurrence, or a seed, the lift c
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
@@ -104,14 +105,9 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
     A sum of products whose parameters only index its loads keeps none: its workspace is laid out in the
     contraction's own coordinates."""
     out: dict[Subroutine, tuple[int | None, ...]] = {}
-    for stmts, bound in _readers(body):
-        scopes = BodyAnalysis.from_body(stmts, bound).scopes
-        for call in stmts.iter_of_type(Call):
-            if call.target in out or not any(call.target is target for target in targets):
-                continue
-            depth = {axis.name: at for at, axis in enumerate((*bound, *scopes[call.name].enclosing))}
-            walked = [_walked(arg, depth) for arg in call.args]
-            out[call.target] = tuple(sorted(range(len(walked)), key=lambda position: (walked[position], position)))
+    for target, walked in _parameters_walked(body).items():
+        if any(target is each for each in targets):
+            out[target] = tuple(sorted(range(len(walked)), key=lambda position: (walked[position], position)))
     # A seed is read by the kernel of its recurrence's steps, at the recurrence's cells: it is laid out as they are.
     for target in recurrences(body):
         if target.seed not in out and any(target.seed is each for each in targets):
@@ -134,15 +130,64 @@ def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[S
     return out
 
 
-def _walked(arg, depth: dict[str, int]) -> tuple[int, int]:
+#: The key of an argument that addresses with no loop: it sorts last.
+_NOWHERE = (math.inf,)
+
+
+def _parameters_walked(body: Body) -> dict[Subroutine, tuple]:
+    """Per subroutine ``body`` calls, at any depth, how each of its parameters moves along the kernel's walk
+    (:func:`_walked`), read at its first call.
+
+    A call in ``body`` is walked by the loops around it. A call inside a subroutine's own body is walked through
+    that subroutine: there a parameter is a name for the argument the subroutine's own first call binds to it, so it
+    moves as that argument moves, and a loop of the subroutine's body is deeper than every loop around that call.
+    No parameter list's order is read."""
+    first: dict[Subroutine, tuple] = {}
+    for owner, stmts, bound in _readers(body):
+        scopes = BodyAnalysis.from_body(stmts, bound).scopes
+        for call in stmts.iter_of_type(Call):
+            first.setdefault(call.target, (call, owner, scopes[call.name].enclosing[len(bound) :]))
+    seeded = {target.seed: target for target in recurrences(body)}
+    found: dict[Subroutine, tuple | None] = {}
+
+    def site(owner: Subroutine | None) -> tuple:
+        """The innermost loop around ``owner``'s body: the innermost one around its first call."""
+        if owner in first:
+            _, outer, local = first[owner]
+            return (*site(outer), len(local) - 1) if local else site(outer)
+        return site(seeded[owner]) if owner in seeded else ()
+
+    def parameters(target: Subroutine) -> tuple | None:
+        if target not in found:
+            if target in first:
+                call, owner, local = first[target]
+                walk = {axis.name: ((*site(owner), at), 1) for at, axis in enumerate(local)}
+                if owner is not None and (keys := parameters(owner)) is not None:
+                    for axis, (reached, slow) in zip(owner.axes, keys, strict=True):
+                        if reached != _NOWHERE:
+                            walk[axis.name] = (reached, -slow)
+                found[target] = tuple(_walked(arg, walk) for arg in call.args)
+            else:
+                # A seed is called by nothing: the kernel of its recurrence's steps reads it at the recurrence's cells.
+                cells = parameters(seeded[target]) if target in seeded else None
+                found[target] = None if cells is None else cells[1:]
+        return found[target]
+
+    return {target: parameters(target) for target in first}
+
+
+def _walked(arg, walk: dict[str, tuple]) -> tuple:
     """How slowly the argument ``arg`` of a call moves along its reader's walk, as a key that sorts the slower ahead.
-    ``depth`` numbers the loops around the call, outermost first. Between loops the key is the innermost loop the
-    argument addresses with (:func:`_addressed`). Within one loop it is the block of consecutive positions the
-    argument is constant on, the larger block ahead: ``i / 64`` moves once in 64 steps of ``i``, ``i % 64`` at every
-    one. An argument that addresses with no loop sorts last."""
-    reached = max((depth[name] for name in _addressed(arg) if name in depth), default=len(depth))
-    loop = next((name for name, at in depth.items() if at == reached), None)
-    return reached, -(_block(arg, loop) or 1) if loop is not None else 0
+    ``walk`` gives, per name the argument can address with, the loop of the walk the name moves along and the block
+    of that loop's consecutive positions the name is constant on (one for the loop itself). Between loops the key is
+    the innermost loop the argument addresses with (:func:`_addressed`). Within one loop it is the block the argument
+    is constant on, the larger block ahead: ``i / 64`` moves once in 64 steps of ``i``, ``i % 64`` at every one. An
+    argument that addresses with no loop sorts last."""
+    read = [(walk[name][0], walk[name][1] * _block(arg, name)) for name in _addressed(arg) if name in walk]
+    if not read:
+        return _NOWHERE, 0
+    reached = max(loop for loop, _ in read)
+    return reached, -min(block for loop, block in read if loop == reached)
 
 
 def _values(expression) -> tuple:
@@ -174,14 +219,15 @@ def _block(expression, loop: str) -> int | None:
     return min(blocks) if blocks else None
 
 
-def _readers(body: Body) -> tuple[tuple[Body, tuple], ...]:
-    """Every scope of ``body`` a call can stand in, with the axes bound around it: ``body`` itself, the body of each
-    subroutine its calls reach, and then the seed of each recurrence among those with what that seed reaches."""
+def _readers(body: Body) -> tuple[tuple[Subroutine | None, Body, tuple], ...]:
+    """Every scope of ``body`` a call can stand in, as the subroutine whose body it is (``None`` for ``body`` itself),
+    its statements and the axes bound around it: ``body``, the body of each subroutine its calls reach, and then the
+    seed of each recurrence among those with what that seed reaches."""
     found = list(definitions(body))
     for target in found:  # grows as it is walked: a seed's own calls reach subroutines, recurrences among them
         if target.seed is not None:
             found += [each for each in (target.seed, *definitions(target.seed.body)) if each not in found]
-    return ((body, ()), *((target.body, target.axes) for target in found))
+    return ((None, body, ()), *((target, target.body, target.axes) for target in found))
 
 
 def _indexes_only(target: Subroutine) -> bool:
