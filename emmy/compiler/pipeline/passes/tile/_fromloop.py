@@ -1258,6 +1258,8 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
     the buffer one step back, the seed where there is no step before the first, and the state's update a write of
     its value at this step. Nothing of the step's own algebra changes: the term is the same step over ordinary
     slabs, and its source is the carrying kernel, which the register schedule reads."""
+    if not tile.own_buffers:
+        return tile
     plain, states = carried(tile)
     # A buffer of the kernel's own that is no state it carries between launches is stored and loaded in one launch,
     # as the term says: it only takes the name of the node's buffer.

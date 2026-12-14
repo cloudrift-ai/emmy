@@ -14,8 +14,9 @@ order protects a measured row, and the last PR records every hardware golden aga
 | 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | merged (#1555) |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | merged (#1557) |
 | 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, merged. Every gate passed at its head and every stored file was restamped from main's |
-| 6 | Scheduling and realization on the GPU | #1561, ready for review. 6.0 is measured. 6.1: the forced cut is the cut's own one arm. 6.1b: a stored value's layout follows one rule, no reader takes a state's cell by place, and a recurrence's cells stand by content. 6.4: a kernel runs a state it only reads a step back along one of its loops, and that state is a seam. 6.5, lean: a value of a step is kept in its kernel, as a third value of its seam's placement (`keep`). 6.6 moved to PR 6c |
-| 6c | A state's steps as a loop of the term at any depth: a recurrence runs inside a launch, beside the rest of its kernel | a draft, on PR 6's branch. Before the cleanup phase, by the user |
+| 6 | Scheduling and realization on the GPU | #1561, merged. 6.0 is measured. 6.1: the forced cut is the cut's own one arm. 6.1b: a stored value's layout follows one rule, no reader takes a state's cell by place, and a recurrence's cells stand by content. 6.4: a kernel runs a state it only reads a step back along one of its loops, and that state is a seam. 6.5, lean: a value of a step is kept in its kernel, as a third value of its seam's placement (`keep`). 6.6 moved to PR 6c |
+| 6c | A state's steps as a loop of the term at any depth: a recurrence runs inside a launch, beside the rest of its kernel | #1562. The lift holds every recurrence; a batch is a grid axis; cutting a recurrence out is an arm, and the one arm where its kernel would have no grid |
+| 6d | FlashInfer's form by knobs: the grid and the cuts it needs, shared storage at depth, the schedule as pins | not started; stacked on 6c, in 6c's session. Before the cleanup phase |
 | 6b | Optimization and cleanup, ahead of the tune: the compile time and memory the stack added come down, and what the PRs left in the wrong place is moved or removed | not started |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
 
@@ -1104,7 +1105,8 @@ it (`with_barriers`); a kept value in shared memory needs the same one.
   depth.
 - The runtime already launches over several serial axes, nested in order.
 
-**FlashInfer's schedule as pins: what does not build** (by reading, since no one-chunk kernel holds the solve yet):
+**FlashInfer's schedule as pins: what does not build** (by reading, before 6c; 6c built item 1, and 6d takes up the
+rest):
 1. The solve inside the launch: this PR.
 2. FlashInfer's solve is a blocked inverse on tensor cores. Ours is 63 row steps one after another (44.5 us a chunk
    at 64 rows on the RTX 5090, bound by depth). No lowering builds the blocked form.
@@ -1147,6 +1149,13 @@ of the term, and the decays' running sum is taken in by the same rule as the sol
 - **A loop whose rounds run in order is no lane's to take.** The one-block spread, the lane striping of output
   sweeps and the barriers keep it whole: every thread runs every round, the loops of a round are shared out the same
   way, and a barrier ends the round (`in_order`, `over_rounds` in `lowering/kernel/_siblings`).
+- **Where a kernel would run a recurrence with no grid, the lift cuts it out** (`one_block`, `steps_apart`): every
+  recurrence and every seed it computes, each into the kernel of its own steps with a grid over its cells. That is
+  the cut the lift forced before, now naming what the lowering lacks, a grid for the kernel that would hold the
+  recurrence. Its one arm is the cut's own realization. It keeps main from a hang: at the prior's pick, golden program
+  7 of the NVFP4 RTX 5090 recipe golden kept the solve's rows in a one-block kernel of five outputs (the chunk's
+  final state, two FP4 outputs that read heads as h/3 and h/8, the padded input), which ran past the 62 s watchdog.
+  As the grid reaches more kernels, fewer are cut, with no edit to the rule.
 - **A batch is a grid axis.** A kernel that runs its recurrences itself keeps each in a nest of its own beside the
   nests that read it, and the lift peeled a grid from one chain of loops alone, so such a kernel was one block.
   Nests side by side are now one loop over a batch they share (`_batched` in `tile/_fromloop`): a coordinate every
@@ -1154,6 +1163,28 @@ of the term, and the decays' running sum is taken in by the same rule as the sol
   buffers and nowhere else. Every grid axis of such a kernel is bound around the whole term, so a round holds every
   nest. The chunk rule at one chunk and at four is one kernel with its heads on the grid. Such a kernel offers no
   cross-CTA reduce split: a recurrence's split across the sequence is offered on the kernel its cut leaves.
+
+## PR 6d: FlashInfer's form by knobs
+
+Added on 2026-12-14 by the orchestrator, from what 6c found: one block for 48 heads is one kernel in name only. It
+stacks on 6c in the same session, after 6c lands, and comes before the cleanup phase.
+
+1. **Output regions on a kernel that holds a recurrence.** Today such a kernel offers none. Tried in 6c and taken
+   out: the region walk stops at a reduction, so a recurrence read through one does not join two outputs, and each
+   region's piece would compute the 63-step solve again. The regions have to count a recurrence as computed in common.
+2. **A batch read in groups.** A head read as h/3 or h/8 (the GQA heads of an FP4 output) breaks the batch of
+   `_batched`, which takes a coordinate at its own position only. With 1 and 2 the goldens' Gated DeltaNet kernels
+   get a grid, and the one-block rule lets their uncut arm through by itself.
+3. **Shared storage at depth** (`035_shared_carry`): a state's buffer in shared memory where the steps are a loop of
+   the term beside other nests; today the pass wraps the whole tile body in the step loop of the serial axis. With it,
+   a kept value in shared memory.
+4. **FlashInfer's schedule as pins** on the goldens' one-chunk program, and the list of what does not build. Known
+   before starting: the blocked inverse on tensor cores; a product inside an output sweep the grid does not bind takes
+   no tile (`_swept_root_refusal`); one worker inventory a kernel; warp groups with different roles at once.
+5. **Register storage at depth** (`resident_walk`) only if it comes cheap after 3; otherwise listed here.
+
+For the cleanup phase, not 6d: the normal form merging sibling nests over equal ranges would give a kernel one nest
+where `_batched` finds the batch at the lift; a change of the form that moves every multi-output kernel.
 
 ## PR 6b: optimization and cleanup, ahead of the tune
 
