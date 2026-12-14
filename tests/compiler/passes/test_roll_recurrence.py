@@ -218,9 +218,9 @@ def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_
         np.testing.assert_allclose(arrays[renamed[name]].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
 
 
-def _steps_on_the_gpu(code: str, pins: dict) -> None:
+def _steps_on_the_gpu(code: str, pins: dict) -> CudaOp:
     """``code`` compiled for the card under ``pins``, every placement fork beyond them keeping what its kernel holds:
-    one kernel runs the steps itself, and the outputs match eager."""
+    one kernel runs the steps itself, and the outputs match eager. Returns that kernel."""
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
@@ -229,11 +229,11 @@ def _steps_on_the_gpu(code: str, pins: dict) -> None:
     with pinned_knobs({"FAST_MATH": False, **pins}):
         compiled, _ = compile_with_kernels(graph, decide=uncut())
         result, _ = run_program(compiled, arrays)
-    ops = [node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
-    assert any(op.own_buffers and not op.serial for op in ops), "a kernel runs the steps inside one launch"
+    (steps,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp) and node.op.own_buffers and not node.op.serial)
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g")))
     for got, want in zip(result.outputs.values(), reference, strict=True):
         np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
+    return steps
 
 
 def test_where_nothing_is_measured_the_pick_cuts_the_steps_of_a_kernel_with_a_grid() -> None:
@@ -289,6 +289,16 @@ def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
 @pytest.mark.xdist_group("cuda")
 def test_a_nest_that_reads_the_heads_in_groups_matches_eager_on_the_gpu() -> None:
     _steps_on_the_gpu(_GROUPED, {})
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("width", [32, 128])
+def test_a_sweep_width_gives_each_head_a_block_of_its_own_on_the_gpu(width: int) -> None:
+    """Under a sweep width (``WORK=t<n>``) each cell of a kernel that runs its steps itself is a block of ``n``
+    threads, which share the loops of each round and meet at its end: one block a head."""
+    steps = _steps_on_the_gpu(_GROUPED, {"WORK": f"t{width}"})
+    assert (steps.grid[0], steps.block[0]) == ((2,), (width,)), "two heads, a block each"
 
 
 @pytest.mark.parametrize("seed", ["torch.ones(B, D, D, dtype=q.dtype)", "torch.full((B, D, D), 0.5, dtype=q.dtype)"])
