@@ -1211,10 +1211,12 @@ where `_batched` finds the batch at the lift; a change of the form that moves ev
   recomputed the solve's value for every cell of the chunk's state (8.6e9 operations a head, one thread a head) and
   hung. The lift's one-block rule stays for its own reason: a kernel with no grid has no arm that runs it in more
   than one block. PR 7 removes the policy if the reproduction gate holds without it.
-- **What a fast one-kernel arm needs:** an inventory of one point a block with its rounds' loops spread over the
-  block's threads (no inventory does that for a kernel with a grid; the pins' "one worker inventory" blocker, built
-  before item 3), and keep for a value read by a recurrence's step, which removes the duplicated work the uncut arm
-  recomputes.
+- **A head a block exists:** the sweep width (`WORK=t<n>`) makes each cell of a kernel that runs its steps itself a
+  block of `n` threads, which share the loops of each round and meet at its end. On the card the grouped delta rule
+  runs its heads a block each and matches eager. The prior picks the direct inventory, one thread a head, only for
+  want of evidence.
+- **What a fast one-kernel arm still needs:** keep for a value read by a recurrence's step, which removes the
+  duplicated work the uncut arm recomputes, and item 3 under the sweep width.
 
 ## PR 6b: optimization and cleanup, ahead of the tune
 
