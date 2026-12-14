@@ -110,32 +110,14 @@ impl Site {
         (range.lo >= 0 && range.hi < ANY_EXTENT as i128).then(|| Dim::static_(range.hi as i64 + 1))
     }
 
-    /// The number of the site's value and the coordinate expressions it is read at, where each parameter is what
-    /// `stands` says, loops over `around` stand around the cone, and `buffer` spells a buffer. The numbering reads
-    /// what a value is computed from, and not where its statements stand or what they are called: it is what the
-    /// normal form shares equal values by.
+    /// The number of the site's value ([`numbered`]) where each parameter is what `stands` says.
     fn numbered(
         &self,
         stands: &HashMap<Name, Expression>,
         around: &[Name],
         buffer: &dyn Fn(&Name) -> Key,
     ) -> Option<Content> {
-        let around: Vec<Arc<Axis>> = around
-            .iter()
-            .map(|name| Axis::new(name, Dim::static_(ANY_EXTENT), None))
-            .collect();
-        let framed = under(&substituted(&self.cone, stands), &around);
-        let numbering = value_numbers(&framed, buffer, Chains::Flat);
-        let mut found = None;
-        framed.walk(&mut |here| {
-            if here.stmt().defines().contains(&self.name) {
-                found = numbering
-                    .ordinal_of(here)
-                    .and_then(|ordinal| numbering.instance(ordinal))
-                    .cloned();
-            }
-        });
-        found
+        numbered(&substituted(&self.cone, stands), self.name, around, buffer)
     }
 
     /// What tells the site's computation from another: its value's number over its parameters, each a coordinate
@@ -220,6 +202,34 @@ impl Site {
             ..self
         }
     }
+}
+
+/// The number of the value `name` of `cone` and the coordinate expressions it is read at, where loops over `around`
+/// stand around the cone, each a coordinate of any extent, and `buffer` spells a buffer. The numbering reads what a
+/// value is computed from, and not where its statements stand or what they are called: it is what the normal form
+/// shares equal values by.
+pub(super) fn numbered(
+    cone: &Body,
+    name: Name,
+    around: &[Name],
+    buffer: &dyn Fn(&Name) -> Key,
+) -> Option<Content> {
+    let around: Vec<Arc<Axis>> = around
+        .iter()
+        .map(|name| Axis::new(name, Dim::static_(ANY_EXTENT), None))
+        .collect();
+    let framed = under(cone, &around);
+    let numbering = value_numbers(&framed, buffer, Chains::Flat);
+    let mut found = None;
+    framed.walk(&mut |here| {
+        if here.stmt().defines().contains(&name) {
+            found = numbering
+                .ordinal_of(here)
+                .and_then(|ordinal| numbering.instance(ordinal))
+                .cloned();
+        }
+    });
+    found
 }
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name

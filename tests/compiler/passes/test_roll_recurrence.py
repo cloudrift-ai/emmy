@@ -59,6 +59,13 @@ def _recurrences(body) -> list:
     return [target for target in definitions(written_out(body)) if target.seed is not None]
 
 
+def _steps_and_cells(state) -> tuple[int, list[int]]:
+    """How many steps ``state`` takes, and the extents of its cells. The cells stand in the order of their content,
+    which no test reads."""
+    steps, *cells = (axis.extent.as_static() for axis in state.axes)
+    return steps, sorted(cells)
+
+
 def _carriers(graph) -> list[LoopOp]:
     return [node.op for node in graph.nodes.values() if isinstance(node.op, LoopOp) and _recurrences(node.op.body)]
 
@@ -199,7 +206,7 @@ def test_a_half_precision_state_rolls_and_matches_eager() -> None:
     graph, _, (module, _, _) = graph_from_code(_HALF)
     (rolled,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
     (state,) = _recurrences(rolled.body)
-    assert [axis.extent.as_static() for axis in state.axes] == [3, 2, 8, 8]
+    assert _steps_and_cells(state) == (3, [2, 8, 8])
 
     graph, _, _ = graph_from_code(_HALF)
     lifted = _lifted(graph)
@@ -219,7 +226,7 @@ def test_an_integer_count_rolls_and_matches_eager() -> None:
     graph, _, (module, _, _) = graph_from_code(_COUNT)
     (rolled,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
     (state,) = _recurrences(rolled.body)
-    assert [axis.extent.as_static() for axis in state.axes] == [4, 2, 8]
+    assert _steps_and_cells(state) == (4, [2, 8])
 
     graph, _, _ = graph_from_code(_COUNT)
     lifted = _lifted(graph)
@@ -241,7 +248,7 @@ def test_the_lift_refuses_an_integer_state_by_name() -> None:
     graph, _, _ = graph_from_code(code)
     (rolled,) = _kernels(Pipeline.build(LOOP_PASSES).run(graph))
     (state,) = _recurrences(rolled.body)
-    assert [axis.extent.as_static() for axis in state.axes] == [4, 2, 8]
+    assert _steps_and_cells(state) == (4, [2, 8])
 
     graph, _, _ = graph_from_code(code)
     with pytest.raises(ValueError, match=r"the kernel carries s_\w+ \(i64\)"):
@@ -504,7 +511,9 @@ def test_a_recurrence_inside_the_step_of_another_rolls_into_one_kernel_and_match
     assert (chunks.axes[0].extent.as_static(), rows.axes[0].extent.as_static()) == (4, 7), (
         "every chunk a step, and every row after the first"
     )
-    assert rows.axes[1].extent.as_static() == 4 and not set(rows.seed.buffers) & set(rolled.outputs), "the rows are a value of the chunk"
+    # The chunk is one of the rows' cells, wherever the order of their content puts it.
+    cells = [axis.extent.as_static() for axis in rows.axes[1:]]
+    assert 4 in cells and not set(rows.seed.buffers) & set(rolled.outputs), "the rows are a value of the chunk"
 
     rng = np.random.default_rng(0)
     arrays = {}
@@ -544,7 +553,7 @@ def test_the_lift_cuts_a_recurrence_out_of_the_step_of_another_and_matches_eager
     assert [axis.extent.as_static() for axis in (*rows.place.serial, *chunks.place.serial)] == [7, 4]
     (state,) = rows.states
     (seed,) = state.seed.buffers
-    assert graph.buffer(seed).shape[0].as_static() == 4, "the seed of every chunk"
+    assert 4 in [dim.as_static() for dim in graph.buffer(seed).shape], "the seed of every chunk"
     assert not graph.buffer_users(seed) - {node_id for node_id, node in graph.nodes.items() if node.op is rows}
 
     arrays = _run(graph)

@@ -847,6 +847,14 @@ the written-out form, and reads the body as it is given. It is the one place whe
 - **Cells of one value** are no cells of a recurrence, whoever wrote it: a state over a size-one dimension is stored
   at `0` there, and a recurrence the lowering wrote over such a dimension loses the parameter, its argument in every
   read and the cell of its seed (`drop_single_cells`).
+- **The cells stand in the order of their content** (`order_cells`), as the parameters of a made subroutine do.
+  Whoever writes a recurrence writes its cells in the order of its buffer's dimensions, which is the model's, so one
+  recurrence written with its cells in two orders was two kernels. A cell's role is the number of the step's value
+  with that cell one coordinate and one other standing for every other cell; a read of the recurrence a step back is
+  numbered by its step and that cell's argument alone. Cells the step does not tell apart stand by their roles in
+  the seed, and then as written. The order is read off the step written out. No reader takes a cell by its place:
+  the storing kernel lays a state out as the kernel walks it, and the passes that keep a state find the batch, the
+  row and the column by what the step does with each cell.
 
 **A subroutine is a value that is repeated work.** A `Subroutine` is a read-only value with explicit coordinate
 parameters and captured input buffers; a symbolic dim an index names is no coordinate, so the definition reads it free,

@@ -146,12 +146,19 @@ pub fn written_out(body: &Body) -> Result<Body> {
         let (rolled, refused) = roll_chains(body)?;
         let rolled = drop_single_cells(&rolled)?;
         // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
-        expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
+        let written = expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
             (Error::Value(message), false) => {
                 Error::Value(format!("{message}\n{}", refused.join("\n")))
             }
             (err, _) => err,
-        })
+        })?;
+        // The order of a recurrence's cells is read off its step written out, so it is settled here and nowhere
+        // else: the body read again holds each recurrence over the cells in the order of their content.
+        let ordered = order_cells(&written)?;
+        match ordered.ptr_eq(&written) {
+            true => Ok(written),
+            false => operations(&ordered),
+        }
     })
 }
 
@@ -401,7 +408,7 @@ pub mod ties;
 pub use axes::*;
 pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
-use cells::drop_single_cells;
+use cells::{drop_single_cells, order_cells};
 pub use congruent::*;
 pub use definitions::*;
 pub use demand::*;
@@ -528,7 +535,8 @@ for a0 in 0..4:
         };
         let normal = spelled("walk", "zero", "add");
         assert!(normal.contains("-> v2 seed s_"), "{normal}");
-        assert!(normal.contains("= recur(p0 - 1, p1, a"), "{normal}");
+        // Its cells stand in the order of their content: the one each step folds over is the first.
+        assert!(normal.contains("= recur(p0 - 1, a3, p2)"), "{normal}");
         // The spellings of the recurrence and its seed decide nothing, and the form reads back as itself.
         assert_eq!(normal, spelled("other", "first", "add"));
         let again = body_text(&normalize_body(&parse_body(&normal).unwrap()).unwrap()).unwrap();

@@ -9,7 +9,8 @@ subroutine stands only where it names repeated work:
 - three recurrences, each with its seed: the gate's running sum inside a chunk (``G``), the forward substitution over
   the rows of a chunk (``A``, from ``a0``), and the state over the chunks (``S``). ``A`` takes every row after the
   first as a step, and ``S`` a step for every chunk but the last, whose state nothing reads. Their cells stand in
-  the order of the model's tensors: the head, then the chunk;
+  an order of this text's own, the chunk ahead of the head and the state's head last: the normal form orders a
+  recurrence's cells by their content, so the text does not follow the order of the model's tensors;
 - the values several places read or a loop repeats: the norms (``kn``, ``qn``), the keys times their rates (``kb``),
   the exponential of the running sum (``eg``), the decay between two places of a chunk (``pair``), the keys the
   state is read with (``kcd``), the attention inside a chunk (``attn``);
@@ -27,20 +28,20 @@ import numpy as np
 _EPS = "9.999999974752427e-07"
 
 _RULE = """\
-sub zero_g(h in 0..{H}, c in 0..{N}) -> z:
+sub zero_g(c in 0..{N}, h in 0..{H}) -> z:
   let f32 z = 0.0
-sub G(i in 0..{C}, h in 0..{H}, c in 0..{N}) -> s seed zero_g[]:
+sub G(i in 0..{C}, c in 0..{N}, h in 0..{H}) -> s seed zero_g[]:
   f32 x = load g[0, {C} * c + i, h]
-  back = recur(i - 1, h, c)
+  back = recur(i - 1, c, h)
   s = x + back
 sub eg(c in 0..{N}, h in 0..{H}, i in 0..{C}) -> e:
-  s = call G[g](i, h, c)
+  s = call G[g](i, c, h)
   e = exp(s)
 sub pair(c in 0..{N}, h in 0..{H}, i in 0..{C}, j in 0..{C}) -> e:
   let bool yes = true
   let bool no = false
-  gi = call G[g](i, h, c)
-  gj = call G[g](j, h, c)
+  gi = call G[g](i, c, h)
+  gj = call G[g](j, c, h)
   d = gi - gj
   above = select:
     yes when i + 1 <= j
@@ -67,7 +68,7 @@ sub kb(c in 0..{N}, h in 0..{H}, i in 0..{C}, d in 0..{D}) -> y:
   xn = x * n
   f32 b = load beta[0, {C} * c + i, h]
   y = b * xn
-sub a0(h in 0..{H}, c in 0..{N}, i in 0..{C}, j in 0..{C}) -> v:
+sub a0(c in 0..{N}, h in 0..{H}, i in 0..{C}, j in 0..{C}) -> v:
   nj = call kn[k](c, h, j)
   for d in 0..{D}:
     x = call kb[k, beta](c, h, i, d)
@@ -82,15 +83,15 @@ sub a0(h in 0..{H}, c in 0..{N}, i in 0..{C}, j in 0..{C}) -> v:
     m when j + 1 <= i
     zero when true
   v = -low
-sub A(s in 0..{rows}, h in 0..{H}, c in 0..{N}, i in 0..{C}, j in 0..{C}) -> v seed a0[k, beta, g]:
+sub A(s in 0..{rows}, c in 0..{N}, h in 0..{H}, i in 0..{C}, j in 0..{C}) -> v seed a0[k, beta, g]:
   for m in 0..s + 1 of {rows}:
-    coef = recur(s - 1, h, c, s + 1, m)
-    x = recur(s - 1, h, c, m, j)
+    coef = recur(s - 1, c, h, s + 1, m)
+    x = recur(s - 1, c, h, m, j)
     p = coef * x
     acc <- add(acc, p) over m
-  own = recur(s - 1, h, c, s + 1, j)
+  own = recur(s - 1, c, h, s + 1, j)
   new = acc + own
-  old = recur(s - 1, h, c, i, j)
+  old = recur(s - 1, c, h, i, j)
   v = select:
     new when s + 1 == i && j < s + 1
     old when true
@@ -98,7 +99,7 @@ sub kcd(c in 0..{N}, h in 0..{H}, i in 0..{C}, dk in 0..{D}) -> acc:
   let f32 one = 1.0
   let f32 zero = 0.0
   for j in 0..{C}:
-    a = call A[k, beta, g]({last}, h, c, i, j)
+    a = call A[k, beta, g]({last}, c, h, i, j)
     eye = select:
       one when i == j
       zero when true
@@ -108,13 +109,13 @@ sub kcd(c in 0..{N}, h in 0..{H}, i in 0..{C}, dk in 0..{D}) -> acc:
     ke = x * e
     p = t * ke
     acc <- add(acc, p) over j
-sub zero_s(h in 0..{H}, dk in 0..{D}, dv in 0..{D}) -> z:
+sub zero_s(dv in 0..{D}, dk in 0..{D}, h in 0..{H}) -> z:
   let f32 z = 0.0
 sub vnew(c in 0..{N}, h in 0..{H}, i in 0..{C}, dv in 0..{D}) -> u:
   let f32 one = 1.0
   let f32 zero = 0.0
   for j in 0..{C}:
-    a = call A[k, beta, g]({last}, h, c, i, j)
+    a = call A[k, beta, g]({last}, c, h, i, j)
     eye = select:
       one when i == j
       zero when true
@@ -126,24 +127,24 @@ sub vnew(c in 0..{N}, h in 0..{H}, i in 0..{C}, dv in 0..{D}) -> u:
     value <- add(value, p) over j
   for dk in 0..{D}:
     kc = call kcd[k, beta, g](c, h, i, dk)
-    st = recur(c - 1, h, dk, dv)
+    st = recur(c - 1, dv, dk, h)
     p2 = kc * st
     vp <- add(vp, p2) over dk
   u = value - vp
-sub S(c in 0..{steps}, h in 0..{H}, dk in 0..{D}, dv in 0..{D}) -> s seed zero_s[]:
+sub S(c in 0..{steps}, dv in 0..{D}, dk in 0..{D}, h in 0..{H}) -> s seed zero_s[]:
   for i in 0..{C}:
     f32 x = load k[0, {C} * c + i, h, dk]
     n = call kn[k](c, h, i)
     xn = x * n
-    gl = call G[g]({end}, h, c)
-    gi = call G[g](i, h, c)
+    gl = call G[g]({end}, c, h)
+    gi = call G[g](i, c, h)
     left = gl - gi
     e = exp(left)
     w = xn * e
     u = call vnew[k, beta, g, v](c, h, i, dv)
     p = w * u
     acc <- add(acc, p) over i
-  old = recur(c - 1, h, dk, dv)
+  old = recur(c - 1, dv, dk, h)
   e7 = call eg[g](c, h, {end})
   kept = old * e7
   s = kept + acc
@@ -171,7 +172,7 @@ for c in 0..{N}:
           xn = x * n
           xs = {scale} * xn
           w = xs * e
-          st = call S[k, g, beta, v](c - 1, h, dk, dv)
+          st = call S[k, g, beta, v](c - 1, dv, dk, h)
           p = w * st
           inter <- add(inter, p) over dk
         for j in 0..{C}:
