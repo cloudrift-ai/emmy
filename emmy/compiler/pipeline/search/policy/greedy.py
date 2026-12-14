@@ -351,6 +351,22 @@ class EvidenceError(RuntimeError):
     no measured row — tune DB or golden — vouches for any of its candidates."""
 
 
+def recurrence_unmeasured(fp: ForkPoint) -> object | None:
+    """THE POLICY for a kernel that runs a recurrence itself: where none of its placement arms is measured, the pick
+    is the cut of its steps (``steps_apart``), each recurrence the kernel of its own steps. An arm that keeps a
+    recurrence inside a kernel is taken on evidence or a pin, never by the placement prior alone: the prior was fit
+    on no such arm, and its pick kept a Gated DeltaNet chunk whole while recomputing the solve's value for every
+    cell of the chunk's state, past the watchdog. No size or speed bounds it. ``None`` for any other fork."""
+    from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import steps_apart  # noqa: PLC0415
+
+    tile = fp.root_op
+    if not isinstance(tile, TileOp) or not tile.own_buffers or tile.carries:
+        return None
+    want = {seam.spelling: "cut" for seam in steps_apart(tile)}
+    return next((option for option in fp.options if want and getattr(option, "knobs", None) == want), None)
+
+
 def _require_evidence(fp: ForkPoint, why: str) -> None:
     """Under strict evidence, refuse to decide ``fp`` by anything but a measurement."""
     from emmy import config  # noqa: PLC0415
@@ -727,6 +743,8 @@ def greedy_decide(
             return chosen
         if len(fp.options) > 1:
             _require_evidence(fp, "no measured row spells a kernel-set arm")
+        if (steps := recurrence_unmeasured(fp)) is not None:
+            return steps
         return kernel_set_ranking(fp, placement if fp.ctx.backend_name == "cuda" else None, failed(fp))[0]
 
     def pick(fp: ForkPoint) -> object:

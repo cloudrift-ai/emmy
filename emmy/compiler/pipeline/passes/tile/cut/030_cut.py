@@ -30,6 +30,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     realize_kept,
     region_seams,
     rootmost,
+    steps_apart,
 )
 from emmy.compiler.pipeline.passes.tile.cut import takes_kernel_set_decision
 from emmy.compiler.pipeline.search.pins import composed_cuts_for, note_place_key
@@ -254,6 +255,12 @@ def _placement_forks(root: Node, tile: TileOp, ctx=None):
         options.append(_cut_arm(root, lambda: mint(whole), whole))
     options.extend(_cut_arm(root, lambda pair=pair: mint(pair, (pair,)), pair, (pair,)) for pair in join_pairs(tile, seams))
     options.extend(_composed_forks(root, tile, seams, ctx, mint))
+    # A kernel that runs its recurrences itself offers the cut of all its steps as one arm: the pick where none of
+    # its arms is measured (``greedy.recurrence_unmeasured``).
+    steps = steps_apart(tile) if tile.own_buffers and not tile.carries else ()
+    knobs = {seam.spelling: "cut" for seam in steps}
+    if steps and not any(option.knobs == knobs for option in options):
+        options.append(_cut_arm(root, lambda: mint(steps), steps))
     options.extend(_keep_arm(root, seam) for seam in keeps)
     return options
 

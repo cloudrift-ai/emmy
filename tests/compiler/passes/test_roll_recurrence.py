@@ -11,6 +11,8 @@ that re-derive no state when fused whole, stay available for ordinary fusion.
 
 from __future__ import annotations
 
+from importlib import import_module
+
 import numpy as np
 import pytest
 import torch
@@ -29,6 +31,8 @@ from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, output_map, realize, region_seams
 from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, requires_cuda, statements, text, uncut
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
+
+_CUT = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut")
 
 _DELTA = """
 import torch, torch.nn as nn
@@ -230,6 +234,24 @@ def _steps_on_the_gpu(code: str, pins: dict) -> None:
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g")))
     for got, want in zip(result.outputs.values(), reference, strict=True):
         np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
+
+
+def test_where_nothing_is_measured_the_pick_cuts_the_steps_of_a_kernel_with_a_grid() -> None:
+    """A kernel with a grid keeps its recurrences at the lift, and its placement fork offers keeping them whole. The
+    pick takes that arm on evidence or a pin alone (``greedy.recurrence_unmeasured``): where none of its arms is
+    measured, it cuts every recurrence out, the arm the lift takes itself for a kernel with no grid."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from emmy.compiler.pipeline.search.policy.greedy import recurrence_unmeasured  # noqa: PLC0415
+
+    lifted = _lifted(graph_from_code(_BESIDE)[0])
+    (whole,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    assert whole.op.own_buffers and any(axis.extent != 1 for axis in whole.op.place.free), "the lift keeps it, gridded"
+    whole.op = whole.op.with_io(lifted, whole)
+    options = _CUT._placement_forks(whole, whole.op)
+    assert {"PLACE": "fuse"} in [option.knobs for option in options]
+    _, pins = launched(lifted)
+    assert recurrence_unmeasured(SimpleNamespace(root_op=whole.op, options=options)).knobs == pins
 
 
 @requires_cuda

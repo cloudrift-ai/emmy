@@ -407,7 +407,9 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
 
 def steps_apart(tile: TileOp) -> tuple[Seam, ...]:
     """The seams that make each recurrence ``tile``'s kernel runs itself the kernel of its own steps: every recurrence
-    seam, and the seam of every seed the kernel computes for one, so the kernel of the steps starts from a buffer."""
+    seam, and the seam of every seed the kernel computes for one, so the kernel of the steps starts from a buffer.
+    Cut together, they are the lift's one arm for a kernel with no grid (:func:`gridded`), and the pick of a kernel
+    with one where none of its arms is measured (``greedy.recurrence_unmeasured``)."""
     seams = [seam for seam in cuttable_seams(tile) if seam.target is not None]
     seeds = {seam.target.seed for seam in seams if seam.target.seed is not None}
     return tuple(seam for seam in seams if seam.target.seed is not None or seam.target in seeds)
@@ -426,7 +428,11 @@ def one_block(tile: TileOp) -> bool:
     """Whether ``tile``'s kernel runs a recurrence itself with no grid axis: every cell of every step in one block.
     The lowering lacks a grid for such a kernel, so the lift cuts its recurrences out (``steps_apart``), each into the
     kernel of its own steps with a grid over its cells, as it cut them before a kernel ran its own steps. That cut has
-    one arm. A kernel whose nests share a batch has that batch for a grid (``_fromloop._batched``), and keeps both."""
+    one arm. A kernel whose nests share a batch has that batch for a grid (``_fromloop._batched``), and keeps both.
+
+    Two rules keep a recurrence out of a kernel, each for its own reason: this one is the lowering's, a kernel with no
+    grid has no arm that runs it in more than one block; ``greedy.recurrence_unmeasured`` is the evidence's, a
+    kernel with a grid keeps its recurrences on a measurement or a pin alone."""
     return bool(tile.own_buffers) and not tile.carries and all(axis.extent == 1 for axis in tile.place.free)
 
 
