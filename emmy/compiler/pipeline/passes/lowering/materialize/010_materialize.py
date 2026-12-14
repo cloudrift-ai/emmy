@@ -35,6 +35,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, reduce_plan, sched_of
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
+from emmy.compiler.pipeline.passes.lowering.kernel._siblings import with_barriers
 
 PATTERN = [Pattern("root", TileOp)]
 
@@ -58,6 +59,10 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
     assert rplan is None or not rplan.needs_split, "materialize: a GRID split stage reached the kernel pass past 030_cut"
     try:
         materialized = _pointwise_strip(tile, factorize(tile, root, sm_count=getattr(ctx, "sm_count", 0)))
+        if materialized.block_threads is not None:
+            # The threads of a block share out the kernel's statements. One that reads a buffer an earlier one wrote
+            # reads cells other threads wrote, so a barrier stands ahead of it: a value the kernel keeps.
+            materialized = materialized.with_bodies((Body(with_barriers(materialized.body, lambda _: True)),))
         body = Body((materialized,))
         unbound = _unbound_names(tile, root, body)
         assert not unbound, f"materialize: kernel {tile.name!r} reads names it never binds: {sorted(unbound)}"

@@ -567,16 +567,6 @@ def cut_subroutines(
     return own, rest
 
 
-def kept_in_place(body: Body, kept: dict[Subroutine, str]) -> Body:
-    """``body``, a kernel in normal form, with each subroutine of ``kept`` computed once into the workspace it is
-    named with, a buffer of the kernel's own, and read from there by every call of it: the kernel written out but
-    for those. A subroutine that reads no state is stored ahead of the rest. A value of a step is stored in the loop
-    its recurrence steps along, at the head (``cut_subroutines``). A workspace is laid out as the kernel that reads it
-    walks it (``walk_orders``)."""
-    pieces, rest = cut_subroutines(body, kept, walk_orders(body, tuple(kept)))
-    return written_out(Body((*(stmt for piece in pieces.values() for stmt in piece), *rest)))
-
-
 def _stores_last(body: Body, states: Collection[str]) -> Body:
     """``body`` with each store of a state of ``states`` the last statements of its scope. A step is stored where
     it runs, and every other read of the state in that scope is of a step before: it stands ahead of the store."""

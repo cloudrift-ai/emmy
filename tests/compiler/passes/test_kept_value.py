@@ -70,7 +70,7 @@ def test_a_value_of_a_step_is_a_seam_the_kernel_keeps_and_no_cut_takes() -> None
     are no seam of a cut. They are a seam all the same, with one arm: the kernel keeps them."""
     walk = _walk(graph_from_code(_KEPT)[0])
     (seam,) = kept_seams(walk.op)
-    assert seam.kept and seam.spelling.startswith("PLACE@s_")
+    assert seam.spelling.startswith("PLACE@s_")
     assert seam.spelling not in {cut.spelling for cut in cuttable_seams(walk.op)}
 
 
@@ -97,6 +97,13 @@ def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None
     with pinned_knobs({"PLACE@s_ffffffffffff": "keep"}):
         (fused,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph))
     assert fused.op.carries and not any("__kept_" in tensor.name for tensor in fused.outputs)
+
+
+def test_a_bare_keep_pin_is_refused_by_name() -> None:
+    """``keep`` names its seam: a bare ``PLACE=keep`` says which value of no kernel."""
+    graph = graph_from_code(_KEPT)[0]
+    with pinned_knobs({"PLACE": "keep"}), pytest.raises(ValueError, match="'keep' at a value of a step"):
+        Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
 
 
 def test_a_kept_value_matches_eager_on_every_backend(run_graph) -> None:

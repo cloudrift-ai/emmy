@@ -13,7 +13,7 @@ import heapq
 from collections.abc import Callable, Iterable
 
 from emmy.compiler.ir.kernel.ir import Sync
-from emmy.compiler.ir.stmt import Body, Load, Statement, Write, ordering_constraints
+from emmy.compiler.ir.stmt import Body, Statement, ordering_constraints
 
 
 def with_barriers(stmts: Iterable[Statement], spread: Callable[[Statement], bool]) -> list[Statement]:
@@ -33,20 +33,13 @@ def with_barriers(stmts: Iterable[Statement], spread: Callable[[Statement], bool
 
 
 def loaded(stmt: Statement) -> set[str]:
-    """The buffers ``stmt`` loads, at any depth."""
-    return {inner.input for inner in _walk(stmt) if isinstance(inner, Load)}
+    """The buffers ``stmt`` reads, at any depth."""
+    return {name for inner in Body((stmt,)).iter() for name in inner.external_reads()}
 
 
 def stored(stmt: Statement) -> set[str]:
-    """The buffers ``stmt`` stores, at any depth."""
-    return {inner.output for inner in _walk(stmt) if isinstance(inner, Write)}
-
-
-def _walk(stmt: Statement):
-    yield stmt
-    for body in stmt.nested():
-        for child in body:
-            yield from _walk(child)
+    """The buffers ``stmt`` writes, at any depth."""
+    return {name for inner in Body((stmt,)).iter() for name in inner.external_writes()}
 
 
 class Siblings:

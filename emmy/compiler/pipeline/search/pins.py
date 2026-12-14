@@ -106,7 +106,7 @@ def spelled_arm(options, row) -> tuple[object, dict[str, str]] | None:
                 if cut == wanted:
                     return option, knobs
         for option, knobs, cut in seams:
-            if any(key in cuts or route.get("PLACE") == knobs[key] for key in cut):
+            if any(key in cuts or route.get("PLACE") == "cut" == knobs[key] for key in cut):
                 return option, knobs
         if cuts:
             return None  # a cut this kernel does not offer: a stale spelling, or another kernel's seam

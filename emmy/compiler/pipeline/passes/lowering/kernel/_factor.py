@@ -70,7 +70,6 @@ from emmy.compiler.pipeline.passes.lowering.kernel._atom import (
     store_sink,
     unroll_ok_n,
 )
-from emmy.compiler.pipeline.passes.lowering.kernel._siblings import with_barriers
 from emmy.compiler.pipeline.passes.lowering.kernel._stage import sync_row_fill
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
 
@@ -1116,11 +1115,6 @@ def _register_copies(op: Fold, rloop, count: int, unit: int, stride: int, protec
     return [stmt for r in range(count) for stmt in _replicate(rloop.body, r, unit, axis, end, protected, stream_identity)]
 
 
-def _sweeps(stmt: Statement) -> bool:
-    """Whether ``stmt`` is a free sweep the lanes of a block share out."""
-    return isinstance(stmt, Loop) and not stmt.is_reduce
-
-
 def _interleaved(loop: Loop, lane, stride: int, body) -> Loop:
     """Every ``stride``-th position of the walk of ``loop``, from ``lane`` positions past its start: one lane's share
     of an interleaved split, over the range the loop walks."""
@@ -1162,9 +1156,8 @@ def _lane_close(tail: list[Statement], lane: Axis | None, coop: int, ctx: Ctx, o
     every lane writes the same value."""
     if lane is None:
         body_tail = with_store(tail, ctx.output, ctx.grid, out_val)
-    elif any(_sweeps(s) for s in tail):
-        # A sweep that loads what an earlier sweep stored reads cells other lanes wrote: a barrier stands between.
-        body_tail = [_interleaved(s, Var(lane.name), coop, s.body) if _sweeps(s) else s for s in with_barriers(tail, _sweeps)]
+    elif any(isinstance(s, Loop) and not s.is_reduce for s in tail):
+        body_tail = [_interleaved(s, Var(lane.name), coop, s.body) if isinstance(s, Loop) and not s.is_reduce else s for s in tail]
     elif any(isinstance(s, Loop) for s in tail):
         body_tail = list(tail)  # reduce-bearing scalar tail: identical per lane, stores deterministic
     else:

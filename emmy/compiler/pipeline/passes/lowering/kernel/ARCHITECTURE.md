@@ -197,9 +197,11 @@ anything else tiles nothing and folds one thread per
 output cell (the degenerate `op.lower()` + `with_store`) — except a kernel whose ONLY work is a free output sweep,
 which distributes that sweep across its `WORK` threads through the same `_lane_close` a cooperating reduce uses for
 its projection: each lane owns a strided slice and writes its own cells, so there is no combine and no store guard.
-A sweep that loads a buffer an earlier sweep of the block stored reads cells other lanes wrote, so a `Sync` stands
-ahead of it (`with_barriers`, the rule the one-cell spread uses): a kernel that keeps a value stores its buffer in
-one sweep and loads it in the next.
+Whatever tier shares a kernel's statements out over the threads of a block, a statement that reads a buffer an
+earlier one wrote reads cells other threads wrote, so materialize puts a `Sync` ahead of it (`with_barriers`, the
+rule the one-cell spread uses): a kernel that keeps a value stores its buffer in one sweep and loads it in the next.
+The rule fences the statements at the top of the tile; a store and a load of one buffer inside one of them are the
+tier's own to order.
 That third path is what a placement cut needs — it leaves the reduction in one piece and a bare elementwise map in
 the other, and without it that map runs one thread per row with the sweep serial inside (an RTX 5090 measured 885.9
 us against 4.2 us for the same kernel once the sweep is distributed). There is **no** separate "scalar tier"

@@ -1031,7 +1031,7 @@ memory needs it.
 
 As built, lean: a value of a step is a seam with one arm, `keep` (`kept_seams`). The kernel that keeps it stores it
 once a step into a buffer of its own, at the head of the loop that is the step, and the state's step and the outputs
-load it (`kept_in_place`, `kept_kernel`, `realize_kept`). The buffer is an output of the node no other kernel reads,
+load it (`kept_kernel`, `realize_kept`). The buffer is an output of the node no other kernel reads,
 in global memory, laid out by the layout rule. The arm is offered where the lift holds that kernel, the buffer has a
 type, and one block owns each cell of it with every reader (`owned_by_a_block`). The kernel it leaves has its
 placement decided. Two faults of 6.4 were found and closed on the way: a state's step, and a kept value, run over

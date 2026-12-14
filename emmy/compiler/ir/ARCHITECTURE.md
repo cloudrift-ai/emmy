@@ -899,11 +899,11 @@ in the step its reads are the step's own, and where its call names the recurrenc
 gated delta rule holds one: the value each chunk computes beside its state, which the state's step and the output
 both read. No cut takes a value of a step, so the cut reads the kernel with each computed where it is read
 (`steps_written_out`), and so does the storing kernel of a recurrence (`stored_in_place`). A kernel may keep one
-instead (`kept_in_place`): the value is stored once a step into a buffer the kernel owns, at the head of the loop
-that is the step of its recurrence and over the cells no loop around that one binds, and every call of it, the one in
-the recurrence's step too, loads the buffer. That kernel stores and loads one buffer within a step, so the order of
-its sibling loops matters: the term's lowering keeps the loops that store in the order of the kernel's stores, which
-is the order of the kernel the term was lifted from (`Fold.lower`).
+instead (`kept_kernel` in the cut's module): the value is stored once a step into a buffer the kernel owns, at the
+head of the loop that is the step of its recurrence and over the cells no loop around that one binds, and every call
+of it, the one in the recurrence's step too, loads the buffer. That kernel stores and loads one buffer within a
+step, so the order of its sibling loops matters: the term's lowering keeps the loops that store in the order of the
+kernel's stores, which is the order of the kernel the term was lifted from (`Fold.lower`).
 
 **How a value is made a subroutine** (`outline_value`). The subroutine is the value with everything it
 reads, down to the loads and to the calls of other subroutines. A value is a subroutine only where it is a value of

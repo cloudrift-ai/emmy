@@ -268,7 +268,7 @@ A value of a step has one arm beside fuse, `keep` (`kept_seams`, `realize_kept`)
 with the value stored once a step in a buffer of its own and every reader loading it. It is offered where the lift
 holds that kernel and one block owns each cell of the buffer with every reader of it, and the kernel it leaves has
 its placement decided: no cut of a kernel that loads what it stores is offered. A `PLACE@<seam>=keep` pin names such
-a seam; the pins that name ones of a kernel are one decision, taken ahead of any cut.
+a seam, and is taken ahead of any cut. One decision keeps one value, and a bare `PLACE=keep` is refused.
 Every cut piece, split partial and finalize is a kernel of its own name, `k_` and the first 12 hex digits
 of its exact identity (`pipeline/ARCHITECTURE.md`), and a KERNEL pin `FAMILY@k_<hash>` names every kernel of that
 name, matched by equality (`knob.kernel_pin`, `knob.pinned_kernel`). A `PLACE` kernel pin may name a seam of that
