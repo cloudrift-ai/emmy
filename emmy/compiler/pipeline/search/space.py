@@ -36,8 +36,11 @@ logger = logging.getLogger(__name__)
 PLACE = Knob(
     "PLACE",
     KnobType.STR,
-    hints=("fuse", "cut"),
-    help="Stored Fold-edge placement (fuse into the consumer or cut to a fresh workspace kernel).",
+    hints=("fuse", "cut", "keep"),
+    help=(
+        "Where a subroutine is computed: in each reader (fuse), in a kernel of its own that stores a workspace (cut), "
+        "or, for a value of a step, once a step in the kernel that reads it (keep)."
+    ),
 )
 
 LAYOUT = Knob(

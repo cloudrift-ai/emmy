@@ -27,10 +27,12 @@ from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import (
+    NotSupported,
     cut_subroutines,
     definitions,
     fed,
     in_steps,
+    kept_in_place,
     recurrence_calls,
     recurrences,
     stepped_back,
@@ -60,6 +62,7 @@ from emmy.compiler.ir.stmt import (
     written_out,
 )
 from emmy.compiler.ir.tile import TileOp
+from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
 from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.loop.fusion._region import join
@@ -92,6 +95,14 @@ class Seam:
     spelling: str
     target: Subroutine | None = None
     outputs: tuple[str, ...] = ()
+    #: A value of a step: no piece can store it ahead of the steps, so its one arm keeps it in the kernel
+    #: (:func:`kept_seams`), spelled ``keep``.
+    kept: bool = False
+
+    @property
+    def value(self) -> str:
+        """What the arm that takes this seam is spelled."""
+        return "keep" if self.kept else "cut"
 
 
 def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[Subroutine, tuple[int | None, ...]]:
@@ -395,17 +406,80 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     for read, target in zip(recurrences(written), carried, strict=True):
         if read in calls and read not in fed(calls) and stepped_back(written, read, calls[read]) is not None:
             offered.append(target)
+    return (*_spelled(tile, offered), *region_seams(tile))
+
+
+def _spelled(tile: TileOp, offered: list[Subroutine], kept: bool = False) -> list[Seam]:
+    """A seam for each subroutine of ``offered``, spelled by its content, and by its buffers' roles where two of one
+    content read different buffers (:func:`_listed`)."""
     listed = _listed(tile)
     alike: dict[str, list[Subroutine]] = {}
     for target in offered:
         alike.setdefault(target.name, []).append(target)
     for targets in alike.values():
         targets.sort(key=lambda target: tuple(listed.get(name, len(listed)) for name in target.buffers))
-    found = [
-        Seam(f"PLACE@{target.name}" + (f".{alike[target.name].index(target) + 1}" if len(alike[target.name]) > 1 else ""), target)
+    return [
+        Seam(
+            f"PLACE@{target.name}" + (f".{alike[target.name].index(target) + 1}" if len(alike[target.name]) > 1 else ""), target, kept=kept
+        )
         for target in offered
     ]
-    return (*found, *region_seams(tile))
+
+
+def kept_seams(tile: TileOp) -> tuple[Seam, ...]:
+    """The values of a step ``tile``'s kernel can keep. A value of a step reads its recurrence a step back, so no
+    kernel of its own can compute it ahead of the steps and it is no seam of a cut. Kept, the kernel computes it once
+    a step into a buffer of its own, and its step and its outputs load it (:func:`kept_kernel`). Offered where that
+    kernel is one the lift holds, with a type for the buffer, and one block owns each cell of the buffer with every
+    reader of it."""
+    if tile.loop is None or not tile.carries:
+        return ()
+    targets = list(dict.fromkeys(stmt.target for stmt in tile.loop.body.iter() if isinstance(stmt, Call) and stmt.recur is not None))
+    return tuple(seam for seam in _spelled(tile, targets, kept=True) if _keeps(tile, seam.target))
+
+
+def kept_kernel(tile: TileOp, workspaces: dict[Subroutine, str]) -> tuple[LoopOp, tuple[Tensor, ...]]:
+    """The Loop kernel of ``tile`` with each value of a step of ``workspaces`` kept in the buffer it is named with
+    (``kept_in_place``), and those buffers, each laid out as the kernel walks it. The kernel stores and loads them:
+    they are outputs no other kernel reads."""
+    body = tile.loop.body
+    orders = walk_orders(body, tuple(workspaces))
+    known: dict[Subroutine, object] = {}
+    states = {stmt.target: stmt.recur for stmt in body.iter() if isinstance(stmt, Call) and stmt.recur is not None}
+    dtypes = {target: workspace_dtype(target, tile.inputs, known, value_dtype(states[target], tile.inputs, known)) for target in workspaces}
+    if untyped := [target.name for target, dtype in dtypes.items() if dtype is None]:
+        raise ValueError(f"no type says what the kept values {untyped} hold")
+    tensors = tuple(
+        Tensor(name=workspace, shape=tuple(target.axes[place].extent for place in orders[target]), dtype=dtypes[target])
+        for target, workspace in workspaces.items()
+    )
+    outputs = {**tile.loop.outputs, **{tensor.name: tensor for tensor in tensors}}
+    return replace(tile.loop, body=kept_in_place(body, workspaces), outputs=outputs), tensors
+
+
+def _keeps(tile: TileOp, target: Subroutine) -> bool:
+    """Whether ``tile``'s kernel can keep the value of a step ``target`` (:func:`kept_seams`)."""
+    try:
+        loop, (tensor,) = kept_kernel(tile, {target: f"{tile.name}__kept"})
+        kept = lift_kernel(loop)
+    except (ValueError, NotSupported):
+        return False
+    return kept.carries and owned_by_a_block(kept, tensor.name)
+
+
+def owned_by_a_block(tile: TileOp, buffer: str) -> bool:
+    """Whether one block of ``tile`` owns each cell of ``buffer``, which it stores, and every reader of that cell:
+    the store names every grid axis of more than one cell as a coordinate of its own, and every load reads those
+    coordinates at the same axes. A cell another block read would need a launch of its own ahead of the readers."""
+    grid = {axis.name for axis in tile.place.free if axis.extent != 1}
+    for spec in tile.output_specs:
+        if spec.write.output != buffer:
+            continue
+        places = {index.name: at for at, index in enumerate(spec.write.index) if isinstance(index, Var) and index.name in grid}
+        loads = [load for load in loaded_buffers(tile.op) if load.input == buffer]
+        if set(places) != grid or any(load.index[at] != Var(name) for load in loads for name, at in places.items()):
+            return False
+    return True
 
 
 def _folds(target: Subroutine) -> bool:
@@ -545,67 +619,72 @@ def join_pairs(tile: TileOp, seams) -> tuple[tuple[Seam, Seam], ...]:
     return tuple(pairs)
 
 
-def value_dtype(target: Subroutine, inputs, known: dict[Subroutine, object]):
+def value_dtype(target: Subroutine, inputs, known: dict[Subroutine, object], state=None):
     """The dtype of the value ``target`` returns: a load at its buffer's element type, an operation at the promotion
     of its operands (:func:`~emmy.compiler.ir.tile.ops.assign_dtype`, as the lift types a term's results), a
     reduction at the type of what it folds, and a select at the promotion of its branches, as an addition's operands
     (:func:`~emmy.compiler.ir.expression.promoted_dtype`), where the lift requires them to agree: a zero-padded read
     selects between a 16-bit load and an f32 zero. A recurrence's state is a select of its seed and what its step
     returns, so it has the promotion of the two, the step reading the state at that type: an integer count from an
-    integer zero is an integer, and a 16-bit step from an f32 zero is f32. ``None`` where a value it reads is untyped,
-    or where no one type is both."""
+    integer zero is an integer, and a 16-bit step from an f32 zero is f32. A value of a step reads the state of the
+    recurrence that calls it, at the type ``state``. ``None`` where a value it reads is untyped, or where no one type
+    is both."""
+    if target.open:
+        return _returned(target, inputs, known, state)
     if target in known:
         return known[target]
-
-    def promoted(*found):
-        return get_dtype(dtype_promote("add", [dtype.name for dtype in found])) if found and None not in found else None
-
-    def returned(state):
-        env: dict[str, object] = {}
-
-        def walk(stmts) -> None:
-            for stmt in stmts:
-                if isinstance(stmt, Load):
-                    tensor = inputs.get(stmt.input)
-                    env.update((name, stmt.dtype or (tensor.dtype if tensor is not None else None)) for name in stmt.names)
-                elif isinstance(stmt, Recur):
-                    env[stmt.name] = state
-                elif isinstance(stmt, Call):
-                    env[stmt.name] = value_dtype(stmt.target, inputs, known)
-                elif isinstance(stmt, Assign):
-                    env[stmt.name] = assign_dtype(stmt, env)
-                elif isinstance(stmt, Accum):
-                    folded = [env.get(name) for name in stmt.deps() if name != stmt.name]
-                    env[stmt.name] = stmt.dtype or (None if None in folded else max(folded, key=lambda dtype: dtype.nbytes, default=F32))
-                elif isinstance(stmt, (Init, Let)):
-                    env[stmt.name] = stmt.dtype
-                elif isinstance(stmt, Select):
-                    env[stmt.name] = promoted(*(env.get(branch.value) for branch in stmt.branches))
-                for nested in stmt.nested():
-                    walk(nested)
-
-        walk(target.body)
-        return env.get(target.result)
-
     if target.seed is None:
-        known[target] = returned(None)
+        known[target] = _returned(target, inputs, known, None)
         return known[target]
     seeded = value_dtype(target.seed, inputs, known)
-    state = promoted(seeded, returned(seeded))
-    if state != seeded and promoted(seeded, returned(state)) != state:
+    state = _promoted(seeded, _returned(target, inputs, known, seeded))
+    if state != seeded and _promoted(seeded, _returned(target, inputs, known, state)) != state:
         state = None
     known[target] = state
     return state
 
 
-def workspace_dtype(target: Subroutine, inputs, known: dict[Subroutine, object]):
+def _promoted(*found):
+    return get_dtype(dtype_promote("add", [dtype.name for dtype in found])) if found and None not in found else None
+
+
+def _returned(target: Subroutine, inputs, known: dict[Subroutine, object], state):
+    """The dtype of what ``target``'s body returns where it reads its recurrence's state at the type ``state``."""
+    env: dict[str, object] = {}
+
+    def walk(stmts) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, Load):
+                tensor = inputs.get(stmt.input)
+                env.update((name, stmt.dtype or (tensor.dtype if tensor is not None else None)) for name in stmt.names)
+            elif isinstance(stmt, Recur):
+                env[stmt.name] = state
+            elif isinstance(stmt, Call):
+                env[stmt.name] = value_dtype(stmt.target, inputs, known, state)
+            elif isinstance(stmt, Assign):
+                env[stmt.name] = assign_dtype(stmt, env)
+            elif isinstance(stmt, Accum):
+                folded = [env.get(name) for name in stmt.deps() if name != stmt.name]
+                env[stmt.name] = stmt.dtype or (None if None in folded else max(folded, key=lambda dtype: dtype.nbytes, default=F32))
+            elif isinstance(stmt, (Init, Let)):
+                env[stmt.name] = stmt.dtype
+            elif isinstance(stmt, Select):
+                env[stmt.name] = _promoted(*(env.get(branch.value) for branch in stmt.branches))
+            for nested in stmt.nested():
+                walk(nested)
+
+    walk(target.body)
+    return env.get(target.result)
+
+
+def workspace_dtype(target: Subroutine, inputs, known: dict[Subroutine, object], state=None):
     """The dtype a workspace holds ``target``'s value at. A reduction's carrier is f32 until lowering decides it,
     whatever it folds. Any other value is stored at the type it is computed at (:func:`value_dtype`): a reduction its
     reader rounds is the rounded value, so the conversion happens once in the piece, and a 16-bit workspace is one a
     warp atom's copy transports can stage."""
     if isinstance(target.body.definitions[target.result], Accum):
         return F32
-    return value_dtype(target, inputs, known)
+    return value_dtype(target, inputs, known, state)
 
 
 def stored_as(tile: TileOp, seams) -> dict[Seam, tuple[str, tuple]]:
@@ -744,6 +823,13 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
             continue  # nothing read the workspace and its piece was dropped: the region's piece stands alone
         _splice_pieces(fragment, {node.id, fragment.producer(renamed[region.outputs[0]]).id}, tuple(tensors), tile)
 
+    _lift_pieces(fragment, tile, renamed)
+    return fragment
+
+
+def _lift_pieces(fragment: Graph, tile: TileOp, renamed: dict[str, str], **decided) -> None:
+    """Lift every Loop kernel of ``fragment``, the pieces that replace ``tile``'s kernel under the temporary names
+    ``renamed``: each a new kernel, with the parent's split receipt and ``decided`` of its own decisions taken."""
     placed = {temporary: name for name, temporary in renamed.items()}
     for node in fragment.nodes.values():
         if isinstance(node.op, LoopOp):
@@ -755,6 +841,7 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
                 loop=loop,
                 split_consumed=tile.split_taken,
                 knobs=consume_kernel_row(lifted.knobs),
+                **decided,
             )
             node.hints.set(PIECE, True)
             # A piece that keeps a state owns the state's port, laid out as the piece stores the state and named
@@ -762,6 +849,25 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
             ports = state_ports(lifted, placed.get(node.id, node.id))
             node.outputs = (*node.outputs, *(replace(port, name=renamed.get(port.name, port.name)) for port in ports))
             fragment.outputs.extend(renamed[port.name] for port in ports if port.name in renamed)
+
+
+def realize_kept(root: Node, seams) -> Graph:
+    """The fragment that replaces ``root``'s kernel with the one kernel that keeps the values of a step at ``seams``
+    (:func:`kept_kernel`). It is a new kernel, like a piece of a cut. Its placement is decided: a further cut of a
+    kernel that loads what it stores is not offered."""
+    tile: TileOp = root.op
+    workspaces = {seam.target: f"{root.id}__kept_{seam_token(tile, seam.spelling)}" for seam in seams}
+    loop, tensors = kept_kernel(tile, workspaces)
+    renamed = output_map(root)
+    by_name = dict(zip(root.buffer_names(), root.outputs, strict=True))
+    # A state's port is its kernel's own buffer: the kept kernel takes its own, once it is lifted.
+    names = [name for name in root.buffer_names() if name in renamed and name in loop.outputs]
+    ports = tuple(replace(by_name[name], name=name if index == 0 else renamed[name]) for index, name in enumerate(names))
+    fragment = input_fragment(root, tile.inputs.__getitem__)
+    op = LoopOp(body=loop.body).rename_buffers({name: renamed[name] for name in names})
+    fragment.add_node(op=op, inputs=list(root.inputs), outputs=(*ports, *tensors), node_id=renamed[names[0]])
+    fragment.outputs.extend(renamed[name] for name in names)
+    _lift_pieces(fragment, tile, renamed, placement_decided=True)
     return fragment
 
 

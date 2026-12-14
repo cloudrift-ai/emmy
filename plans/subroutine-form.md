@@ -14,7 +14,7 @@ order protects a measured row, and the last PR records every hardware golden aga
 | 4b | The limits PR 4 left in the form: a subroutine's parameters are the least its sites allow, and the first layer is final on every stored body | merged (#1555) |
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | merged (#1557) |
 | 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, merged. Every gate passed at its head and every stored file was restamped from main's |
-| 6 | Scheduling and realization on the GPU | #1561, a draft. 6.0 is measured. 6.1: the forced cut is the cut's own one arm. 6.1b: a stored value's layout follows one rule, no reader takes a state's cell by place, and a recurrence's cells stand by content. 6.4: a kernel runs a state it only reads a step back along one of its loops, and that state is a seam. The lean 6.5 (a value kept in the kernel) is in work. 6.6 moved to PR 6c |
+| 6 | Scheduling and realization on the GPU | #1561, a draft. 6.0 is measured. 6.1: the forced cut is the cut's own one arm. 6.1b: a stored value's layout follows one rule, no reader takes a state's cell by place, and a recurrence's cells stand by content. 6.4: a kernel runs a state it only reads a step back along one of its loops, and that state is a seam. 6.5, lean: a value of a step is kept in its kernel, as a third value of its seam's placement (`keep`). 6.6 moved to PR 6c |
 | 6c | A state's steps as a loop of the term at any depth: a recurrence runs inside a launch, beside the rest of its kernel | not started. Before the cleanup phase, by the user |
 | 6b | Optimization and cleanup, ahead of the tune: the compile time and memory the stack added come down, and what the PRs left in the wrong place is moved or removed | not started |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
@@ -916,8 +916,8 @@ hold is a seam whose only arm is the cut: the cut's module finds it, the lift ru
 `005_cut_recurrences` goes with its own code. That cut is forced because the lift cannot hold the parent yet, and
 each one says what the lift lacks; 6.4 and PR 6c take the chunk rule's away. A seam of a parent the lift cannot hold is
 not offered other than the forced ones, so on the chunk rule the solve applied to the values and to the keys is
-computed by the state's kernel and by the output's until then. `PLACE` keeps its two values. The prior's work feature
-counts what a subroutine does where it is called.
+computed by the state's kernel and by the output's until then. The forced cut adds no value to `PLACE` (6.5 adds
+`keep`). The prior's work feature counts what a subroutine does where it is called.
 
 The state port stays. It is how a kernel that is not cut runs a recurrence whose state does not fit on chip: the
 state in global memory, one launch per step. The one-kernel form of the chunk rule needs it there. Cut out instead,
@@ -975,10 +975,22 @@ As built so far:
 - **The cells go by content.** With all of the above no reader takes a cell by place, a cut piece's state port
   follows the piece's own store, and the order of a recurrence's cells decides its identity and nothing else.
 
-**6.2 and 6.3, as taken:** the respelling of a state's site by content waits for 6.5, where a subroutine that is
-no recurrence gets a second place to live; until then a content address would re-spell 88 stored keys and 25 test
-lines and add no capability. 6.3 has nothing to order until a kernel stores and loads one value within a step (6.5,
-PR 6c). So 6.4 is built first.
+**6.2 and 6.3, as taken.** 6.4 was built first, since 6.3 has nothing to order until a kernel stores and loads one
+value within a step. Then, with 6.5:
+
+- **6.2: keeping a value is a placement, and the storage site waits.** A kept value changes the kernel's term (a
+  store and loads of a buffer the kernel owns), so the choice is a kernel-set decision like a cut, not a choice
+  inside one term's schedule. It is the third value of the seam's `PLACE` key: computed in each reader (`fuse`), in
+  a kernel of its own (`cut`), once in the reader's kernel (`keep`). It reuses the cut's fork, pins, routing row and
+  pricing, and no pair of keys can disagree. The kept buffer has one memory today, global, and a site with one
+  legal value is no site. So `STAGE@s_<name>`, with the state's `STAGE`, `TILE` and `REDUCE` respelled by content
+  (88 stored keys, 25 test lines), waits until a kept value has a second memory: shared memory or registers.
+- **6.3: sibling loops that store stand in the order of the kernel's stores.** The term's lowering (`Fold.lower`)
+  kept sibling loops in the order they were opened. It now puts those that store in the order of the output
+  specifications, which is the order the lifted kernel stores in, so the kernel read back from Tile stores in the
+  order of the kernel it was lifted from. A rule on indices (a loop that stores a buffer ahead of a loop that loads
+  it, unless the load is a step back) was built first and dropped: the schedule's form of a state reads it at a
+  clamped step, which no sound rule tells from a read of this step. No stored corpus kernel moves (260 cases).
 
 **6.2 The storage site.** Today only a carried state has a storage site; a subroutine that is no recurrence has no
 schedule key at all. This stage makes the site for every subroutine a kernel keeps, addressed by its content, with its
@@ -1017,6 +1029,22 @@ the stage, and 242 us with it kept, which is what the prior picks where nothing 
 register storage do for a state. The runtime takes a buffer that belongs to one launch: only a value kept in global
 memory needs it.
 
+As built, lean: a value of a step is a seam with one arm, `keep` (`kept_seams`). The kernel that keeps it stores it
+once a step into a buffer of its own, at the head of the loop that is the step, and the state's step and the outputs
+load it (`kept_in_place`, `kept_kernel`, `realize_kept`). The buffer is an output of the node no other kernel reads,
+in global memory, laid out by the layout rule. The arm is offered where the lift holds that kernel, the buffer has a
+type, and one block owns each cell of it with every reader (`owned_by_a_block`). The kernel it leaves has its
+placement decided. Two faults of 6.4 were found and closed on the way: a state's step, and a kept value, run over
+only the cells the loops around the step loop do not bind (`cells_around`); the first ran every cell again in each
+round of such a loop. On the RTX 5090 both arms match eager. A small program of four chunks: 17.4 us kept against
+27.7 us. The chunk rule at 32 rows: 547 us kept against 244 us, at the prior's schedule of each. Nothing measured
+picks `keep`, and the prior picks `fuse` on both.
+
+Not built, for the cleanup phase or PR 6c: the storage site and a second memory for the buffer; `keep` for a
+subroutine that is no value of a step (it needs the legality by grid for every seam, and the composed decision with
+cuts); a further cut of a kernel that keeps a value; a guard so the last, unread step of a kept value is not
+computed.
+
 **6.6 A recurrence inside another's step** is PR 6c, below (the user, 2026-12-14: "Drop it and introduce a new
 phase in the plan"). Its lean form, two serial axes with one launch a pair of coordinates, was sized and not built:
 it would serve programs of several chunks only, as an arm evidence would not pick, and the goldens' Gated DeltaNet
@@ -1047,10 +1075,12 @@ holds the decays' running sum and the solve's rows, read at its last step by the
 state. The solve is a loop that stands beside the rest, not inside a step, so nothing of PR 6 makes it one kernel:
 6.4 serves programs of several chunks alone, and moved no stored kernel.
 
-**What it stands on.** PR 6's 6.3, the term's lowering orders a store ahead of the terms that load its buffer; and
-PR 6's lean 6.5, a value kept in a buffer of the kernel with a barrier between the loop that writes it and the
-loops that read it. A recurrence inside a launch is that with a loop around it: its state is a kept value the next
-step reads.
+**What it stands on.** PR 6's 6.3, the term's lowering keeps sibling loops that store in the order of the kernel's
+stores, so a store stands ahead of the loops that load its buffer; and PR 6's lean 6.5, a value of a step kept in a
+buffer of the kernel, where one block owns its cells and their readers. A recurrence inside a launch is that with a
+loop around it: its state is a kept value the next step reads. PR 6 keeps a value in global memory and puts no
+barrier between sibling loops of a block: the kernels it was run on walk each such loop in one thread. A kept value
+in shared memory, read by a loop spread over a block's threads, needs the barrier.
 
 **Its size, and where the work is.** One to two weeks.
 - **The form already says it.** The roll closes an inner recurrence over the outer step (the outer step is a cell
@@ -1081,8 +1111,8 @@ step reads.
    own cells (`carried_program`), and holds two copies of the state. Register storage needs every site of the step
    off and every output a matrix over the state's rows, and costs an output's product of the state four times the
    state's own (6.0).
-5. A value kept in shared memory in a kernel with a grid axis, where one block must own the value's cells and all
-   their readers. PR 6's lean 6.5 builds the kernel with no grid axis first.
+5. A value kept in shared memory. PR 6's lean 6.5 keeps it in global memory, in a kernel with a grid axis where
+   one block owns the value's cells and all their readers.
 6. A product under a subtraction, cut as one piece, takes no tensor-core atom; and the f16 atom is offered to
    register storage and not to a plain product of f32 operands (6.0's findings).
 

@@ -481,8 +481,10 @@ lift cuts out each one the kernel does not run step by step into the kernel of i
 (`pipeline/passes/ARCHITECTURE.md`). A kernel runs a recurrence step by step where no other recurrence reads it and
 one of three holds of its calls (`in_steps`): one stands at a step of its own and the others read a step back from
 there; every one reads one step at one cell, and the step runs where it is read; or every one reads it steps back
-along one loop of the kernel, at any cell, and the step runs in that loop, over the state's cells, after what reads it
-(`stepped_back`).
+along one loop of the kernel, at any cell, and the step runs in that loop, after what reads it (`stepped_back`). There
+it runs over the cells no loop around that loop binds: a loop around it binds the one cell every call reads at that
+loop's coordinate, and its other rounds run the step of the other cells (`cells_around`). A loop around that binds
+no one cell of every call would run every step again each round, so such a recurrence is not run in the kernel.
 
 Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`, which reads every
 other subroutine written out): the one writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores
@@ -895,8 +897,13 @@ the recurrence (`Call.recur`, spelled `call v[...](...) recur S[...]`). Read bac
 step reaches that reads the step's state is such a value. Written out it reads the recurrence as its caller does:
 in the step its reads are the step's own, and where its call names the recurrence they are calls of it. The chunked
 gated delta rule holds one: the value each chunk computes beside its state, which the state's step and the output
-both read. The cut takes no value of a step for a seam, so it reads the kernel with each computed where it is read
-(`steps_written_out`), and so does the storing kernel of a recurrence (`stored_in_place`).
+both read. No cut takes a value of a step, so the cut reads the kernel with each computed where it is read
+(`steps_written_out`), and so does the storing kernel of a recurrence (`stored_in_place`). A kernel may keep one
+instead (`kept_in_place`): the value is stored once a step into a buffer the kernel owns, at the head of the loop
+that is the step of its recurrence and over the cells no loop around that one binds, and every call of it, the one in
+the recurrence's step too, loads the buffer. That kernel stores and loads one buffer within a step, so the order of
+its sibling loops matters: the term's lowering keeps the loops that store in the order of the kernel's stores, which
+is the order of the kernel the term was lifted from (`Fold.lower`).
 
 **How a value is made a subroutine** (`outline_value`). The subroutine is the value with everything it
 reads, down to the loads and to the calls of other subroutines. A value is a subroutine only where it is a value of

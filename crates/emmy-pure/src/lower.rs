@@ -292,6 +292,36 @@ impl Lowering<'_> {
         self.nests[nest].paths[path]
     }
 
+    /// The sibling loops of one level with those that store in the order of the kernel's stores: a loop stands by
+    /// the first of the stores it holds, and a loop that stores nothing keeps its place. The stores are in the order
+    /// of the kernel the term was lifted from, where a store of a buffer stands ahead of what loads it.
+    fn in_store_order(&self, loops: Vec<Arc<Statement>>) -> Vec<Arc<Statement>> {
+        let first = |stmt: &Arc<Statement>| {
+            Body::new(vec![stmt.clone()])
+                .iter_stmts()
+                .into_iter()
+                .filter_map(|inner| match &*inner {
+                    Statement::Write(write) => self.stores.iter().position(
+                        |spec| matches!(&*spec.write, Statement::Write(own) if own.output == write.output),
+                    ),
+                    _ => None,
+                })
+                .min()
+        };
+        let mut storing: Vec<(usize, usize)> = loops
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, stmt)| first(stmt).map(|store| (store, slot)))
+            .collect();
+        let slots: Vec<usize> = storing.iter().map(|&(_, slot)| slot).collect();
+        storing.sort();
+        let mut ordered = loops.clone();
+        for (&slot, &(_, from)) in slots.iter().zip(&storing) {
+            ordered[slot] = loops[from].clone();
+        }
+        ordered
+    }
+
     fn assemble(&self, nest: usize, path: &[Name]) -> Result<Body> {
         let here = &self.nests[nest];
         let mut body = self.lists[here.paths[path]].clone();
@@ -303,6 +333,7 @@ impl Lowering<'_> {
                 .map_or(here.opened.len(), |i| i + 1),
             None => 0,
         };
+        let mut loops: Vec<Arc<Statement>> = Vec::new();
         for name in &here.opened[start..] {
             let mut deeper = path.to_vec();
             deeper.push(*name);
@@ -310,7 +341,7 @@ impl Lowering<'_> {
                 let axis = self
                     .coordinate(name)
                     .ok_or_else(|| Error::Value(format!("lower: no extent for {name}")))?;
-                body.push(Arc::new(Statement::Loop(Loop {
+                loops.push(Arc::new(Statement::Loop(Loop {
                     axis: axis.clone(),
                     body: self.assemble(nest, &deeper)?,
                     unroll: false,
@@ -321,6 +352,7 @@ impl Lowering<'_> {
                 })));
             }
         }
+        body.extend(self.in_store_order(loops));
         Ok(Body::new(body).coalesce())
     }
 

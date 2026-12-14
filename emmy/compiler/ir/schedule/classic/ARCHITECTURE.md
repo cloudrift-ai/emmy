@@ -108,7 +108,7 @@ mixture-of-experts kernel, and the triangular inverse, which FlashInfer does not
 | A recurrence's steps composed pairwise by matrix products | `REDUCE=g<n>k<p>` |
 | Reduction split across CTAs, atomic add combines | `REDUCE=g<n>a` |
 | Order of CTAs over the output, for cache reuse | `RASTER=gm<G>` or `gn<G>` |
-| Which work is fused into the kernel | `PLACE@<seam>=cut` or `fuse` |
+| Which work is fused into the kernel | `PLACE@<seam>=cut`, `keep` or `fuse` |
 
 A CUTLASS tile of 128 x 128 x 32 on four warps is therefore `WORK=w2x2`, `TILE=mma_m16n8k16_f16_f32/f4x8/k2`: each
 warp holds 4 x 8 instructions of 16 x 8, and the K step is two atoms of 16.

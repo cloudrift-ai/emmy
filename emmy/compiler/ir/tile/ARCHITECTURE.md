@@ -317,7 +317,9 @@ A sweep axis is never bound at kernel scope: the term opens it itself (`Fold.low
 the sweep store follows the term defining its value inside that loop. A non-contraction fold that reads a sweep axis
 (attention's `Σ_k P·V` per output column, DeepSeek-V4 post16's per-column sum) is still an operand edge of the
 projection: its slabs read the sweep axis, so the placement rule puts its loop inside the sweep loop, while a
-sibling evaluated over the grid axes alone stays ahead of it. Two sibling sweeps are two coordinates: a loop that
+sibling evaluated over the grid axes alone stays ahead of it. Sibling loops that store stand in the order of the
+kernel's output specifications, which is the order the lifted kernel stores in: a loop that stores a buffer the
+kernel keeps stays ahead of the loops that load it. Two sibling sweeps are two coordinates: a loop that
 reuses an enclosing or sibling sweep's name (the fused quantize kernel's byte sweep and scale sweep, both `a1`) is
 alpha-renamed at the lift, binder and references together, since a term tree names one coordinate per name. The
 kernel binder's serial arm hands the stores to the term the same way, so the emitted kernel places them exactly as

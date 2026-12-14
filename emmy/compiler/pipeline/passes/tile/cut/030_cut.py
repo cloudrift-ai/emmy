@@ -24,8 +24,10 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     join_pairs,
     joined_halves,
     joined_spelling,
+    kept_seams,
     output_map,
     realize,
+    realize_kept,
     region_seams,
     rootmost,
 )
@@ -67,6 +69,13 @@ def _cut_arm(root: Node, materialize, seams, joins=()) -> DeferredFork:
     return DeferredFork(materialize, knobs, structural=True, output=output_map(root, seams))
 
 
+def _keep_arm(root: Node, seams) -> DeferredFork:
+    """The arm that keeps the values of a step at ``seams`` in ``root``'s kernel: one kernel replaces it."""
+    return DeferredFork(
+        lambda: realize_kept(root, seams), {seam.spelling: "keep" for seam in seams}, structural=True, output=output_map(root)
+    )
+
+
 def _resolved_seams(tile: TileOp, seams, cuts, others=()) -> dict[str, tuple | None]:
     """The seams each of the keys ``cuts`` and ``others`` names on this kernel (two for a joined key), or ``None`` for
     a key one of whose seams is none of it: a subroutine's key is its content's, so such a key addresses another
@@ -95,7 +104,7 @@ def _placement_pins(tile: TileOp, piece: bool) -> tuple[tuple[tuple[str, str], .
     return (() if piece else family_pins("PLACE")), {}
 
 
-def _placement_restriction(tile: TileOp, seams, piece: bool) -> tuple[tuple, str, tuple] | None:
+def _placement_restriction(tile: TileOp, seams, keeps, piece: bool) -> tuple[tuple, str, tuple] | None:
     """The authoritative placement spelled by live PLACE pins, or ``None``.
 
     This restriction is consumed entirely by the cut pass before classic schedule enumeration.
@@ -107,14 +116,26 @@ def _placement_restriction(tile: TileOp, seams, piece: bool) -> tuple[tuple, str
     cut supplies the root-most seam and composes with scoped cuts; a bare fuse applies only when no scoped pin
     addressed this kernel. A JOINED key (``PLACE@<subroutine>+<output region>=cut``) cuts both seams and splices
     their pieces into one; the last element of the result lists those pairs. A pin decides the forks it names: every
-    piece a pinned cut mints takes its own fork, which a pin naming the piece decides, else evidence or the prior."""
+    piece a pinned cut mints takes its own fork, which a pin naming the piece decides, else evidence or the prior.
+
+    A scoped ``PLACE@seam=keep`` names a value of a step among ``keeps``: the pins that name ones of this kernel are
+    one decision, which keeps them all, and it is taken ahead of any cut: the kernel that keeps them offers none."""
     scoped_pins, source_keys = _placement_pins(tile, piece)
     pins = [(name, value) for name, value in scoped_pins if family_of(name) == "PLACE"]
     if not pins:
         return None
     for _, value in pins:
-        if value not in {"fuse", "cut"}:
-            raise ValueError(f"bad PLACE value {value!r}; expected 'fuse' or 'cut'")
+        if value not in {"fuse", "cut", "keep"}:
+            raise ValueError(f"bad PLACE value {value!r}; expected 'fuse', 'cut' or 'keep'")
+    kept = tuple(seam for seam in keeps if (seam.spelling, "keep") in pins)
+    if kept:
+        for seam in kept:
+            note_place_key(source_keys.get(seam.spelling, seam.spelling))
+        return kept, "keep", ()
+    # A keep pin that names none of this kernel's values of a step addresses another kernel, as a cut pin does.
+    pins = [(name, value) for name, value in pins if value != "keep"]
+    if not pins:
+        return ("PLACE",), "fuse", ()
     cut: list = []
     joins: list = []
     fused: list[str] = []
@@ -203,18 +224,21 @@ def _composed_forks(root: Node, tile: TileOp, seams, ctx, mint) -> list[Deferred
 def _placement_forks(root: Node, tile: TileOp, ctx=None):
     """Return the next placement fork, or ``None`` when that domain is consumed."""
     seams = cuttable_seams(tile)
-    if not seams:
+    keeps = kept_seams(tile)
+    if not seams and not keeps:
         return None
 
     def mint(chosen, joins: tuple = ()) -> Graph:
         return realize(root, chosen, joins=joins)
 
-    pinned = _placement_restriction(tile, seams, root.hints.has(PIECE))
+    pinned = _placement_restriction(tile, seams, keeps, root.hints.has(PIECE))
     if pinned is not None:
         chosen, value, joins = pinned
         if value == "fuse":
             (spelling,) = chosen
             return DeferredFork(lambda: replace(tile, placement_decided=True), {spelling: "fuse"})
+        if value == "keep":
+            return _keep_arm(root, chosen)
         return _cut_arm(root, lambda: mint(chosen, joins), chosen, joins)
 
     options = [DeferredFork(lambda: replace(tile, placement_decided=True), {"PLACE": "fuse"})]
@@ -230,6 +254,7 @@ def _placement_forks(root: Node, tile: TileOp, ctx=None):
         options.append(_cut_arm(root, lambda: mint(whole), whole))
     options.extend(_cut_arm(root, lambda pair=pair: mint(pair, (pair,)), pair, (pair,)) for pair in join_pairs(tile, seams))
     options.extend(_composed_forks(root, tile, seams, ctx, mint))
+    options.extend(_keep_arm(root, (seam,)) for seam in keeps)
     return options
 
 
