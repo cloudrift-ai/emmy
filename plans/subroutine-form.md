@@ -1036,9 +1036,13 @@ in global memory, laid out by the layout rule. The arm is offered where the lift
 type, and one block owns each cell of it with every reader (`owned_by_a_block`). The kernel it leaves has its
 placement decided. Two faults of 6.4 were found and closed on the way: a state's step, and a kept value, run over
 only the cells the loops around the step loop do not bind (`cells_around`); the first ran every cell again in each
-round of such a loop. On the RTX 5090 both arms match eager. A small program of four chunks: 17.4 us kept against
-27.7 us. The chunk rule at 32 rows: 547 us kept against 244 us, at the prior's schedule of each. Nothing measured
-picks `keep`, and the prior picks `fuse` on both.
+round of such a loop. And a barrier was missing: where a block's threads share out the kernel's loops, one thread
+loads kept cells another stored, so a barrier now stands between the two loops, and the pass that drops barriers
+which fence no shared memory keeps it. On the RTX 5090 both arms match eager. A small program of four chunks: 17.4
+us kept against 27.7 us at the prior's schedule, 4.9 us against 5.3 us with the loops shared out over 32 threads
+(`WORK=t32`). The chunk rule at 32 rows: 547 us kept against 244 us at the prior's schedule, and 93 us kept against
+10,256 us under `WORK=t32`, where the kernel that computes the value in each reader has no grid axis. Nothing
+measured picks `keep`, and the prior picks `fuse` on both.
 
 Not built, for the cleanup phase or PR 6c: the storage site and a second memory for the buffer; `keep` for a
 subroutine that is no value of a step (it needs the legality by grid for every seam, and the composed decision with
@@ -1078,9 +1082,9 @@ state. The solve is a loop that stands beside the rest, not inside a step, so no
 **What it stands on.** PR 6's 6.3, the term's lowering keeps sibling loops that store in the order of the kernel's
 stores, so a store stands ahead of the loops that load its buffer; and PR 6's lean 6.5, a value of a step kept in a
 buffer of the kernel, where one block owns its cells and their readers. A recurrence inside a launch is that with a
-loop around it: its state is a kept value the next step reads. PR 6 keeps a value in global memory and puts no
-barrier between sibling loops of a block: the kernels it was run on walk each such loop in one thread. A kept value
-in shared memory, read by a loop spread over a block's threads, needs the barrier.
+loop around it: its state is a kept value the next step reads. PR 6 keeps a value in global memory. Where a
+block's threads share out the loops, a barrier stands between the loop that stores the buffer and a loop that loads
+it (`with_barriers`); a kept value in shared memory needs the same one.
 
 **Its size, and where the work is.** One to two weeks.
 - **The form already says it.** The roll closes an inner recurrence over the outer step (the outer step is a cell

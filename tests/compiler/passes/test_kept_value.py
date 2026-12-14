@@ -100,13 +100,40 @@ def test_a_kept_value_matches_eager_on_every_backend(run_graph) -> None:
     _held(got, exact)
 
 
+def test_a_barrier_stands_between_the_loop_that_stores_a_kept_value_and_the_loop_that_loads_it() -> None:
+    """Spread over a block's threads, one thread stores a column of the kept value and another loads it in the
+    state's step. A barrier stands between the two loops, and the pass that drops the barriers that fence no shared
+    memory keeps it."""
+    from emmy.compiler.context import Context  # noqa: PLC0415
+    from emmy.compiler.ir.kernel.ir import Sync  # noqa: PLC0415
+    from emmy.compiler.ir.stmt import Load  # noqa: PLC0415
+    from tests.compiler.helpers import statements  # noqa: PLC0415
+
+    graph = graph_from_code(_KEPT)[0]
+    with pinned_knobs({**_keep(_walk(graph)), "WORK": "t32", "FAST_MATH": "off"}):
+        _, kernels = compile_with_kernels(graph, ctx=Context.from_target((12, 0)))
+
+    def mark(stmt) -> str:
+        if isinstance(stmt, Sync):
+            return "sync"
+        if isinstance(stmt, Write) and "__kept_" in stmt.output:
+            return "store"
+        return "load" if isinstance(stmt, Load) and "__kept_" in stmt.input else ""
+
+    marks = [found for stmt in statements(kernels) if (found := mark(stmt))]
+    (barrier,) = (at for at, found in enumerate(marks) if found == "sync")
+    assert "store" in marks[:barrier] and set(marks[barrier + 1 :]) == {"load"}, "the state's step loads what every thread stored"
+
+
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
-def test_a_kept_value_matches_eager_on_the_gpu() -> None:
+@pytest.mark.parametrize("work", ["", "t32"])
+def test_a_kept_value_matches_eager_on_the_gpu(work: str) -> None:
+    """One thread to a cell, and spread over a block's threads, where the barrier is what makes it right."""
     from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
 
     graph, _, (module, example, _) = graph_from_code(_KEPT)
-    with pinned_knobs({**_keep(_walk(graph)), "FAST_MATH": "off"}):
+    with pinned_knobs({**_keep(_walk(graph)), "FAST_MATH": "off", **({"WORK": work} if work else {})}):
         compiled, kernels = compile_with_kernels(graph)
     assert len(kernels) == 1
     result, _ = CudaBackend().run(compiled, input_data={name: tensor.numpy() for name, tensor in zip(_NAMES, example, strict=True)})

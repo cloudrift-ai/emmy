@@ -10,9 +10,43 @@ in an order that keeps every constraint: each statement as early as its constrai
 from __future__ import annotations
 
 import heapq
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
-from emmy.compiler.ir.stmt import Body, Statement, ordering_constraints
+from emmy.compiler.ir.kernel.ir import Sync
+from emmy.compiler.ir.stmt import Body, Load, Statement, Write, ordering_constraints
+
+
+def with_barriers(stmts: Iterable[Statement], spread: Callable[[Statement], bool]) -> list[Statement]:
+    """``stmts``, the statements of one scope every thread of a block runs, with a barrier ahead of each one that
+    reads a buffer an earlier statement ``spread`` over the block's threads wrote: another thread may have written
+    the cell it reads. A kernel that keeps a value stores a buffer in one loop and loads it in the next."""
+    out: list[Statement] = []
+    written: set[str] = set()
+    for stmt in stmts:
+        if written & loaded(stmt):
+            out.append(Sync())
+            written.clear()
+        out.append(stmt)
+        if spread(stmt):
+            written |= stored(stmt)
+    return out
+
+
+def loaded(stmt: Statement) -> set[str]:
+    """The buffers ``stmt`` loads, at any depth."""
+    return {inner.input for inner in _walk(stmt) if isinstance(inner, Load)}
+
+
+def stored(stmt: Statement) -> set[str]:
+    """The buffers ``stmt`` stores, at any depth."""
+    return {inner.output for inner in _walk(stmt) if isinstance(inner, Write)}
+
+
+def _walk(stmt: Statement):
+    yield stmt
+    for body in stmt.nested():
+        for child in body:
+            yield from _walk(child)
 
 
 class Siblings:

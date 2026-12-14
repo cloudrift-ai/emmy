@@ -3,8 +3,9 @@
 A materializer that stages smem emits a defensive ``Sync()`` at several
 template boundaries (stage prologue, combine, TMA wait). Many collapse: two
 consecutive ``Sync``s are one, and a leading ``Sync`` before any smem access
-fences nothing. This Kernel-IR peephole runs after materialize and before the
-CUDA lowering.
+fences nothing, unless it stands between a store of a buffer and a load of it
+(a value the kernel keeps, stored by one thread and loaded by another). This
+Kernel-IR peephole runs after materialize and before the CUDA lowering.
 
 Scope: the immediate body of each :class:`Tile` (the thread-schedule
 wrapper). No descent into nested ``Loop`` / ``Cond`` bodies, where the syncs
@@ -35,6 +36,7 @@ from emmy.compiler.ir.kernel.ir import (
 )
 from emmy.compiler.ir.stmt import Body, Statement
 from emmy.compiler.pipeline import Pattern, RuleSkipped
+from emmy.compiler.pipeline.passes.lowering.kernel._siblings import loaded, stored
 
 PATTERN = [Pattern("root", KernelOp)]
 
@@ -62,7 +64,8 @@ def _drop_redundant_syncs(body: tuple[Statement, ...]) -> list[Statement]:
     * Two consecutive ``Sync`` stmts collapse to one.
     * A leading ``Sync`` before any smem access is unnecessary — at kernel
       entry no thread can hold a stale view of smem because nothing has
-      been written yet.
+      been written yet. One that stands after a store of a buffer and ahead
+      of a load of it stays: it fences what the kernel keeps in global memory.
 
     Body-level only (no descent into nested ``Loop`` / ``Cond`` bodies);
     the bulk of redundant syncs come from materializer templates that emit
@@ -70,9 +73,11 @@ def _drop_redundant_syncs(body: tuple[Statement, ...]) -> list[Statement]:
     """
     smem_seen = False
     out: list[Statement] = []
-    for s in body:
+    kept: set[str] = set()
+    for at, s in enumerate(body):
+        kept |= stored(s)
         if isinstance(s, Sync):
-            if not smem_seen:
+            if not smem_seen and not any(kept & loaded(later) for later in body[at + 1 :]):
                 continue  # nothing for the sync to fence yet
             if out and isinstance(out[-1], Sync) and out[-1] == s:
                 # Back-to-back identical syncs collapse. Equality (frozen
