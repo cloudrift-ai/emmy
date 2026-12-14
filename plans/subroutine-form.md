@@ -1205,6 +1205,16 @@ where `_batched` finds the batch at the lift; a change of the form that moves ev
   one it stores, every other read is of the last slot. Golden program 7's rows fall from 64 slots to 2.
 - Golden program 7 of the NVFP4 RTX 5090 recipe golden lifts its Gated DeltaNet kernel as one kernel with both
   recurrences, its 48 heads on the grid.
+- **The uncut arm of a recurrence is taken on evidence or a pin, never by the prior alone**
+  (`greedy.recurrence_unmeasured`, decided with the orchestrator): where none of the arms of a kernel that runs a
+  recurrence itself is measured, the pick cuts its steps. At the prior's pick golden program 7 kept a piece that
+  recomputed the solve's value for every cell of the chunk's state (8.6e9 operations a head, one thread a head) and
+  hung. The lift's one-block rule stays for its own reason: a kernel with no grid has no arm that runs it in more
+  than one block. PR 7 removes the policy if the reproduction gate holds without it.
+- **What a fast one-kernel arm needs:** an inventory of one point a block with its rounds' loops spread over the
+  block's threads (no inventory does that for a kernel with a grid; the pins' "one worker inventory" blocker, built
+  before item 3), and keep for a value read by a recurrence's step, which removes the duplicated work the uncut arm
+  recomputes.
 
 ## PR 6b: optimization and cleanup, ahead of the tune
 
@@ -1292,7 +1302,8 @@ decision is new, since the seams are the kernel's own subroutines now.
 4. Gather the tune DBs per card and record each card's hardware golden from them.
 5. Build the candidate files from what the runs measured beside the best.
 6. Export and refit both priors (README, "Fit the priors"). Run the whole reproduction gate. Its known misses are
-   the user's call.
+   the user's call. Then run the gate once more without the pick's recurrence policy
+   (`greedy.recurrence_unmeasured`, PR 6d): if it holds, remove the policy.
 7. Restamp the realization corpus (`make test-corpus-regen`): its cases pin schedules by hand and are tests, not
    evidence.
 8. Restamp the recipe goldens once more. Recording them again is each model's own flow, after this plan. Then empty
