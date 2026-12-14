@@ -307,7 +307,9 @@ fn content_key(body: &Body) -> Key {
     Key::Num(digest(body, None, Chains::Flat).0)
 }
 
-/// Sort each outer free-loop chain by row-major output storage order: by the depth every store carries each axis at,
+/// Sort each outer free-loop chain. A loop the nest reads its own store back along (`reads_back`), the steps of a
+/// state it carries, stands outside the loops it does not. Each of the two groups takes row-major output storage
+/// order: by the depth every store carries each axis at,
 /// or, where stores of different rank carry them at different depths, by the order the stores agree on. Where the
 /// stores do not order it, by what the body does with each axis and then by the nest of the least identity: both
 /// read off the body's digest, never off its text, which names values and orders statements as the round before
@@ -341,6 +343,180 @@ fn free_to_move(stmt: &Arc<Statement>) -> bool {
                     .any(|member| is_protocol(&member))
         }
     }
+}
+
+/// The loops of `chain`, a nest's free loops or some of them, in order, outermost first, read off `terminal`, the
+/// nest with every statement in its innermost loop.
+fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
+    let depths: Vec<Option<usize>> = chain
+        .iter()
+        .map(|l| output_storage_depth(terminal, &l.axis.name))
+        .collect();
+    let distinct_depths: HashSet<Option<usize>> = depths.iter().copied().collect();
+    Ok(
+        if depths.iter().all(|d| d.is_some()) && distinct_depths.len() == depths.len() {
+            let mut pairs: Vec<(usize, Loop)> = depths
+                .iter()
+                .flatten()
+                .copied()
+                .zip(chain.iter().cloned())
+                .collect();
+            pairs.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
+            pairs.into_iter().map(|(_, l)| l).collect()
+        } else if let Some(agreed) = agreed_storage_order(terminal, chain) {
+            agreed
+        } else {
+            let axis_metadata = |l: &Loop| -> Result<Key> {
+                let mut mapping: HashMap<Name, Name> =
+                    HashMap::from([(l.axis.name, Name::from("__axis__"))]);
+                for (depth, source) in l.axis.sources().iter().enumerate() {
+                    mapping
+                        .entry(source.name)
+                        .or_insert_with(|| format!("__parent{depth}__").into());
+                }
+                let renamed = Statement::rename(&Arc::new(Statement::Loop(l.clone())), &mapping);
+                let Statement::Loop(renamed) = &*renamed else {
+                    return Ok(Key::None);
+                };
+                Ok(Key::tuple([
+                    Key::text(crate::axis::spell_axis(&renamed.axis, None)?),
+                    Key::Bool(renamed.unroll),
+                    Key::Bool(renamed.seed),
+                ]))
+            };
+            let metadata: HashMap<Name, Key> = chain
+                .iter()
+                .map(|l| Ok((l.axis.name, axis_metadata(l)?)))
+                .collect::<Result<_>>()?;
+            let mut source_counts: HashMap<Name, usize> = HashMap::new();
+            for l in chain {
+                if let Some(source) = l.axis.source_axis() {
+                    *source_counts.entry(source.name).or_default() += 1;
+                }
+            }
+            let mut role_of: HashMap<Name, Key> = HashMap::new();
+            for (focus, depth) in chain.iter().zip(&depths) {
+                let mapping: HashMap<Name, Name> = chain
+                    .iter()
+                    .map(|l| {
+                        (
+                            l.axis.name,
+                            Name::from(if l.axis.name == focus.axis.name {
+                                "__self__"
+                            } else {
+                                "__other__"
+                            }),
+                        )
+                    })
+                    .collect();
+                // The current nest orders affine sums too; compare roles independently of that order to avoid cycles.
+                let focused = canonicalize_expressions(
+                    &rename_axes(terminal, &mapping),
+                    &[Name::from("__self__"), Name::from("__other__")],
+                    true,
+                )?;
+                let source_arity = focus.axis.source_axis().map_or(1, |source| {
+                    source_counts.get(&source.name).copied().unwrap_or(1)
+                });
+                // A coordinate carried by a consistent output position has a fixed row-major role; an unresolved one
+                // stays outside the known output suffix, then its structural role breaks ties.
+                let storage_order = match depth {
+                    None => Key::tuple([Key::Int(0), Key::Int(0)]),
+                    Some(d) => Key::tuple([Key::Int(1), Key::Int(-(*d as i64))]),
+                };
+                let role = Key::tuple([
+                    storage_order,
+                    Key::tuple([
+                        metadata[&focus.axis.name].clone(),
+                        Key::Int(source_arity as i64),
+                        content_key(&focused),
+                    ]),
+                ]);
+                role_of.insert(focus.axis.name, role);
+            }
+            let mut groups: BTreeMap<Key, Vec<Loop>> = BTreeMap::new();
+            for l in chain {
+                groups
+                    // Every loop of the chain took its role in the loop above.
+                    .entry(role_of.get(&l.axis.name).cloned().unwrap_or(Key::None))
+                    .or_default()
+                    .push(l.clone());
+            }
+            let interchangeable = |left: &Loop, right: &Loop| -> bool {
+                if metadata[&left.axis.name] != metadata[&right.axis.name] {
+                    return false;
+                }
+                if let (Some(ls), Some(rs)) = (left.axis.source_axis(), right.axis.source_axis())
+                    && ls.name != rs.name
+                    && (source_counts.get(&ls.name).copied() != Some(1)
+                        || source_counts.get(&rs.name).copied() != Some(1))
+                {
+                    return false;
+                }
+                let swapped = rename_axes(
+                    terminal,
+                    &HashMap::from([
+                        (left.axis.name, right.axis.name),
+                        (right.axis.name, left.axis.name),
+                    ]),
+                );
+                swapped == *terminal
+            };
+            let candidate = |order: &[Loop]| -> Key {
+                let mut result = terminal.clone();
+                for l in order.iter().rev() {
+                    result = loop_over(l.axis.clone(), result, l);
+                }
+                content_key(&result)
+            };
+            let per_group: Vec<Vec<Vec<Loop>>> = groups
+                .values()
+                .map(|group| orders_modulo_transpositions(group, &interchangeable))
+                .collect();
+            let mut best: Option<(Key, Vec<Loop>)> = None;
+            fn product(
+                groups: &[Vec<Vec<Loop>>],
+                chosen: &mut Vec<Loop>,
+                f: &mut dyn FnMut(&[Loop]),
+            ) {
+                if groups.is_empty() {
+                    f(chosen);
+                    return;
+                }
+                for choice in &groups[0] {
+                    let len = chosen.len();
+                    chosen.extend(choice.iter().cloned());
+                    product(&groups[1..], chosen, f);
+                    chosen.truncate(len);
+                }
+            }
+            product(&per_group, &mut Vec::new(), &mut |order| {
+                let key = candidate(order);
+                if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                    best = Some((key, order.to_vec()));
+                }
+            });
+            best.map_or_else(Vec::new, |(_, order)| order)
+        },
+    )
+}
+
+/// Whether the nest reads its own store back along `axis`: it stores a buffer at the axis and loads that buffer at
+/// another position of it. The loop is the steps of a state the nest carries, and only the order that runs it
+/// outside the other loops is sure to compute every step after the one it reads.
+fn reads_back(stmts: &Body, axis: &Name) -> bool {
+    stmts.writes().iter().any(|write| {
+        let Statement::Write(w) = &**write.stmt() else {
+            return false;
+        };
+        w.index.iter().enumerate().any(|(position, cell)| {
+            cell.as_var() == Some(axis)
+                && stmts.loads().iter().any(|load| {
+                    matches!(&**load.stmt(), Statement::Load(l) if l.input == w.output
+                        && l.index.get(position).is_some_and(|at| at != cell && at.reads(*axis)))
+                })
+        })
+    })
 }
 
 /// [`canonicalize_free_axis_order`] of a body of one statement. The nest is its free loops one inside the other,
@@ -388,153 +564,13 @@ fn ordered_nest(body: &Body) -> Result<Body> {
             .cloned()
             .collect(),
     );
-    let depths: Vec<Option<usize>> = chain
+    // The steps run in order: a loop the nest reads its own store back along stands outside the loops it does not.
+    let (stepped, free): (Vec<Loop>, Vec<Loop>) = chain
         .iter()
-        .map(|l| output_storage_depth(&terminal, &l.axis.name))
-        .collect();
-    let distinct_depths: HashSet<Option<usize>> = depths.iter().copied().collect();
-    let sorted: Vec<Loop> = if depths.iter().all(|d| d.is_some())
-        && distinct_depths.len() == depths.len()
-    {
-        let mut pairs: Vec<(usize, Loop)> = depths
-            .iter()
-            .flatten()
-            .copied()
-            .zip(chain.iter().cloned())
-            .collect();
-        pairs.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
-        pairs.into_iter().map(|(_, l)| l).collect()
-    } else if let Some(agreed) = agreed_storage_order(&terminal, &chain) {
-        agreed
-    } else {
-        let axis_metadata = |l: &Loop| -> Result<Key> {
-            let mut mapping: HashMap<Name, Name> =
-                HashMap::from([(l.axis.name, Name::from("__axis__"))]);
-            for (depth, source) in l.axis.sources().iter().enumerate() {
-                mapping
-                    .entry(source.name)
-                    .or_insert_with(|| format!("__parent{depth}__").into());
-            }
-            let renamed = Statement::rename(&Arc::new(Statement::Loop(l.clone())), &mapping);
-            let Statement::Loop(renamed) = &*renamed else {
-                return Ok(Key::None);
-            };
-            Ok(Key::tuple([
-                Key::text(crate::axis::spell_axis(&renamed.axis, None)?),
-                Key::Bool(renamed.unroll),
-                Key::Bool(renamed.seed),
-            ]))
-        };
-        let metadata: HashMap<Name, Key> = chain
-            .iter()
-            .map(|l| Ok((l.axis.name, axis_metadata(l)?)))
-            .collect::<Result<_>>()?;
-        let mut source_counts: HashMap<Name, usize> = HashMap::new();
-        for l in &chain {
-            if let Some(source) = l.axis.source_axis() {
-                *source_counts.entry(source.name).or_default() += 1;
-            }
-        }
-        let mut role_of: HashMap<Name, Key> = HashMap::new();
-        for (focus, depth) in chain.iter().zip(&depths) {
-            let mapping: HashMap<Name, Name> = chain
-                .iter()
-                .map(|l| {
-                    (
-                        l.axis.name,
-                        Name::from(if l.axis.name == focus.axis.name {
-                            "__self__"
-                        } else {
-                            "__other__"
-                        }),
-                    )
-                })
-                .collect();
-            // The current nest orders affine sums too; compare roles independently of that order to avoid cycles.
-            let focused = canonicalize_expressions(
-                &rename_axes(&terminal, &mapping),
-                &[Name::from("__self__"), Name::from("__other__")],
-                true,
-            )?;
-            let source_arity = focus.axis.source_axis().map_or(1, |source| {
-                source_counts.get(&source.name).copied().unwrap_or(1)
-            });
-            // A coordinate carried by a consistent output position has a fixed row-major role; an unresolved one
-            // stays outside the known output suffix, then its structural role breaks ties.
-            let storage_order = match depth {
-                None => Key::tuple([Key::Int(0), Key::Int(0)]),
-                Some(d) => Key::tuple([Key::Int(1), Key::Int(-(*d as i64))]),
-            };
-            let role = Key::tuple([
-                storage_order,
-                Key::tuple([
-                    metadata[&focus.axis.name].clone(),
-                    Key::Int(source_arity as i64),
-                    content_key(&focused),
-                ]),
-            ]);
-            role_of.insert(focus.axis.name, role);
-        }
-        let mut groups: BTreeMap<Key, Vec<Loop>> = BTreeMap::new();
-        for l in &chain {
-            groups
-                // Every loop of the chain took its role in the loop above.
-                .entry(role_of.get(&l.axis.name).cloned().unwrap_or(Key::None))
-                .or_default()
-                .push(l.clone());
-        }
-        let interchangeable = |left: &Loop, right: &Loop| -> bool {
-            if metadata[&left.axis.name] != metadata[&right.axis.name] {
-                return false;
-            }
-            if let (Some(ls), Some(rs)) = (left.axis.source_axis(), right.axis.source_axis())
-                && ls.name != rs.name
-                && (source_counts.get(&ls.name).copied() != Some(1)
-                    || source_counts.get(&rs.name).copied() != Some(1))
-            {
-                return false;
-            }
-            let swapped = rename_axes(
-                &terminal,
-                &HashMap::from([
-                    (left.axis.name, right.axis.name),
-                    (right.axis.name, left.axis.name),
-                ]),
-            );
-            swapped == terminal
-        };
-        let candidate = |order: &[Loop]| -> Key {
-            let mut result = terminal.clone();
-            for l in order.iter().rev() {
-                result = loop_over(l.axis.clone(), result, l);
-            }
-            content_key(&result)
-        };
-        let per_group: Vec<Vec<Vec<Loop>>> = groups
-            .values()
-            .map(|group| orders_modulo_transpositions(group, &interchangeable))
-            .collect();
-        let mut best: Option<(Key, Vec<Loop>)> = None;
-        fn product(groups: &[Vec<Vec<Loop>>], chosen: &mut Vec<Loop>, f: &mut dyn FnMut(&[Loop])) {
-            if groups.is_empty() {
-                f(chosen);
-                return;
-            }
-            for choice in &groups[0] {
-                let len = chosen.len();
-                chosen.extend(choice.iter().cloned());
-                product(&groups[1..], chosen, f);
-                chosen.truncate(len);
-            }
-        }
-        product(&per_group, &mut Vec::new(), &mut |order| {
-            let key = candidate(order);
-            if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
-                best = Some((key, order.to_vec()));
-            }
-        });
-        best.map_or_else(Vec::new, |(_, order)| order)
-    };
+        .cloned()
+        .partition(|l| reads_back(&terminal, &l.axis.name));
+    let mut sorted = ordered_chain(&terminal, &stepped)?;
+    sorted.extend(ordered_chain(&terminal, &free)?);
     // A nest that stands in its order keeps what placement holds between its loops where it is.
     if sorted.iter().zip(&chain).all(|(a, b)| a.same(b)) {
         let mut result = current.rebuilt(innermost);
@@ -609,5 +645,37 @@ for j in 0..4:
         let second = text(&normalize_body(&body(other)).unwrap());
         assert_eq!(first, second);
         assert_eq!(text(&normalize_body(&body(&first)).unwrap()), first);
+    }
+
+    /// A kernel that stores a state step first beside an output that keeps the step last: the two stores do not
+    /// agree on where the step stands, and it stands outermost, the loop the nest reads its own store back along.
+    /// The other loops take the order the two stores agree on.
+    #[test]
+    fn a_loop_the_nest_reads_its_own_store_back_along_stands_outermost() {
+        let given = "for a0 in 0..2:
+  for a1 in 0..8:
+    for a2 in 0..8:
+      for a3 in 0..8:
+        for a4 in 0..4:
+          in0 = load g[a0, 4 * a3 + a4]
+          acc0 <- add(acc0, in0) over a4
+        v0 = exp(acc0)
+        for a5 in 0..4:
+          in1 = load v[a0, 4 * a3 + a5, a1]
+          in2 = load k[a0, 4 * a3 + a5, a2]
+          v1 = in2 * in1
+          acc1 <- add(acc1, v1) over a5
+        v2 = load s[a3 - 1, a0, a1, a2]
+        v3 = v2 * v0
+        v4 = acc1 + v3
+        out[a0, a1, a2, a3] = v4
+        s[a3, a0, a1, a2] = v4";
+        let first = text(&crate::normalize::written_out(&body(given)).unwrap());
+        assert!(first.starts_with("for a0 in 0..8:\n  for a1 in 0..2:\n"));
+        assert!(first.contains("out[a1, a3, a4, a0] = ") && first.contains("s[a0, a1, a3, a4] = "));
+        assert_eq!(
+            text(&crate::normalize::written_out(&body(&first)).unwrap()),
+            first
+        );
     }
 }

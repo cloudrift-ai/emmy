@@ -321,36 +321,6 @@ def nest_of(stmt: Statement) -> tuple[list[Loop], list[tuple[Statement, ...]]]:
     return chain, held
 
 
-def _steps_first(stmt: Statement, states: Collection[str]) -> Statement:
-    """``stmt``, where it is a nest of loops one in another around the store of a state, with the loop over the
-    steps the outermost: the steps run in order over every cell, each step after the one it reads. A value placement
-    holds between two loops of the nest (``nest_of``) stays ahead of the loop it stood ahead of. It reads the loops
-    around it alone, and they are still around it, the step's among them."""
-    chain, held = nest_of(stmt)
-    if len(chain) < 2:
-        return stmt
-    steps = {
-        found.index[0].name
-        for found in chain[-1].body.iter()
-        if isinstance(found, Write) and found.output in states and isinstance(found.index[0], Var)
-    }
-    first = [at for at, loop in enumerate(chain) if loop.axis.name in steps]
-    if len(first) != 1 or first[0] == 0:
-        return stmt
-    (at,) = first
-    # ``held[i]`` stood in loop ``i`` ahead of loop ``i + 1``. With the step loop taken out of the chain, what stood
-    # ahead of it and what stood in it ahead of the next loop stand together, in the loop that was around it.
-    loops = [*chain[:at], *chain[at + 1 :]]
-    gaps = [*held[: at - 1], (*held[at - 1], *(held[at] if at < len(held) else ())), *held[at + 1 :]]
-    inner = tuple(chain[-1].body)
-    if at == len(chain) - 1:  # the step loop was the innermost: its body is the nest's
-        inner, gaps = (*gaps[-1], *inner), gaps[:-1]
-    nest = loops[-1].replace(body=Body(inner))
-    for loop, ahead in zip(reversed(loops[:-1]), reversed(gaps), strict=True):
-        nest = loop.replace(body=Body((*ahead, nest)))
-    return chain[at].replace(body=Body((nest,)))
-
-
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     """``body``, a kernel written out (``written_out``), with each recurrence as its storage says. It is read as it
     is given: a reader that rewrote the written-out kernel keeps its spelling. Every recurrence ``body`` reaches is read
@@ -376,8 +346,7 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
         return call.target
 
     seeds = {name: over_states(target.seed) for target, name in cuts.items()}
-    # Normalization orders the loops of a nest its own way; the steps run outermost.
-    return _seeds_ahead(tuple(_steps_first(stmt, cuts.values()) for stmt in stored), seeds), seeds
+    return _seeds_ahead(tuple(stored), seeds), seeds
 
 
 def first_touch(stmts: list[Statement], state: str) -> int | None:

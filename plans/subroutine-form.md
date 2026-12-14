@@ -947,8 +947,9 @@ As built so far:
   choice, to look at again with the storage site in 6.2.
 - **Two fixes of the form came first.** A nest its stores do not order is ordered by the body's identity digest,
   not by its text (a kernel that stores one value in two layouts did not settle); 153 of the goldens' 538 programs
-  reach that order and no Tile kernel re-keys. And a storing kernel's steps run outermost through what placement
-  holds between its loops.
+  reach that order and no Tile kernel re-keys. And a storing kernel's steps run outermost by the normal form's own
+  rule: a loop the nest reads its own store back along stands outside the loops it does not, so no pass reorders
+  a storing kernel after it.
 - **The forced cut takes the layout rule.** One builder starts the chosen cut and the forced cut. 168 stored kernels
   of the goldens move and no measured row. On the RTX 5090 the small chunk rule is faster (43.0 to 30.7 us) and the
   Sinkhorn program slower (11.8 to 23.6 us): the writer's loops follow the reader's layout, and a sum its step

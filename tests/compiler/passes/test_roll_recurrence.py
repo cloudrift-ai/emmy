@@ -18,10 +18,11 @@ from emmy.commands.trace import graph_from_code
 from emmy.compiler.context import Context
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
+from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, in_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Call, Loop, normalize_body, parse_body, written_out
+from emmy.compiler.ir.stmt import Call, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
@@ -423,37 +424,31 @@ def test_a_recurrence_the_lift_cuts_out_is_stored_as_its_reader_walks_it() -> No
     np.testing.assert_allclose(arrays["kept"], np.einsum("sik,skj->sij", arrays["q"], states), rtol=1e-5)
 
 
-def test_the_steps_of_a_storing_kernel_run_outermost_through_what_stands_between_its_loops() -> None:
-    """A nest whose stores do not put the step first arrives with the step loop inside the others, and placement
-    holds a value of an outer loop and a reduction between them. The steps still run outermost: each of those stays
-    ahead of the loop it stood ahead of, with the step's loop around it."""
-    from emmy.compiler.ir.loop.assembly import _steps_first  # noqa: PLC0415
-
-    (nest,) = parse_body(
-        """
-        for a0 in 0..4:
-            x = load X[a0]
-            for a1 in 0..4:
-                for r in 0..4:
-                    y = load Y[a1, r]
-                    acc <- add(acc, y)
-                for t in 0..3:
-                    old = load s[t - 1, a0, a1]
-                    moved = add(old, x)
-                    v = add(moved, acc)
-                    s[t, a0, a1] = v
-                    kept[a1, a0, t] = v
-        """
+def test_the_steps_of_a_storing_kernel_run_outermost_whatever_its_stores_say() -> None:
+    """A kernel that stores a state step first and an output that keeps the step last: its stores do not agree on
+    where the step stands. In the normal form it stands outermost, the loop the kernel reads its own store back
+    along, so each step runs after the one it reads; a value of an outer loop and a reduction stay in their loops."""
+    (steps,) = written_out(
+        parse_body(
+            """
+            for a0 in 0..4:
+                x = load X[a0]
+                for a1 in 0..4:
+                    for r in 0..4:
+                        y = load Y[a1, r]
+                        acc <- add(acc, y)
+                    for t in 0..3:
+                        old = load s[t - 1, a0, a1]
+                        moved = add(old, x)
+                        v = add(moved, acc)
+                        s[t, a0, a1] = v
+                        kept[a1, a0, t] = v
+            """
+        )
     )
-    steps = _steps_first(nest, {"s"})
-    assert steps.axis.name == "t" and [type(stmt) for stmt in steps.body] == [Loop]
-    (cells,) = steps.body
-    assert cells.axis.name == "a0" and [stmt.name for stmt in cells.body if not isinstance(stmt, Loop)] == ["x"]
-    (inner,) = (stmt for stmt in cells.body if isinstance(stmt, Loop))
-    reduction, *rest = inner.body
-    assert inner.axis.name == "a1" and reduction.is_reduce and [write.output for write in inner.body.writes] == ["s", "kept"]
-    assert not any(isinstance(stmt, Loop) for stmt in rest), "the step's statements stand where its loop stood"
-    assert _steps_first(steps, {"s"}) is steps, "a nest whose steps run outermost is left as it is"
+    assert isinstance(steps, Loop) and steps.axis.extent == 3
+    stores = {write.output: write for write in steps.body.iter() if isinstance(write, Write)}
+    assert stores["s"].index[0] == stores["kept"].index[2] == Var(steps.axis.name)
 
 
 def test_a_recurrence_whose_states_only_the_next_step_reads_is_read_at_its_last_step_alone() -> None:

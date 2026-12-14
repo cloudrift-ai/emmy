@@ -966,6 +966,10 @@ writes the chain out, and the answer is the roll, never a smaller region.
   loop alone or a reduction: where those stand follows the order of the loops, so a nest that arrives with them
   between its loops is the nest that arrives with every statement in its innermost loop. The rule then reads one
   order, whichever way a stored body wrote the loops.
+  One loop is placed ahead of all this: a loop the nest reads its own store back along, where it stores a buffer at
+  the axis and loads that buffer at another position of it. That loop is the steps of a state the nest carries, and
+  it stands outside the loops the nest does not read back along: the one order sure to run each step after the step
+  it reads. The storing kernel of a recurrence is in normal form as it is, and no pass reorders it afterwards.
   A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes
   it partitions without a naming convention.
 
