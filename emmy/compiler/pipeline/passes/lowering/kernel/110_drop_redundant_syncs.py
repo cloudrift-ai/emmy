@@ -58,14 +58,15 @@ _SMEM_TOUCHING = (
 )
 
 
-def _drop_redundant_syncs(body: tuple[Statement, ...]) -> list[Statement]:
+def _drop_redundant_syncs(body: tuple[Statement, ...], own: frozenset[str] = frozenset()) -> list[Statement]:
     """Drop ``Sync`` stmts that are guaranteed no-ops at the body level:
 
     * Two consecutive ``Sync`` stmts collapse to one.
     * A leading ``Sync`` before any smem access is unnecessary — at kernel
       entry no thread can hold a stale view of smem because nothing has
-      been written yet. One that stands after a store of a buffer and ahead
-      of a load of it stays: it fences what the kernel keeps in global memory.
+      been written yet. One that stands after a store of a buffer of ``own``,
+      the kernel's buffers in global memory, and ahead of a load of it stays:
+      it fences a value the kernel keeps.
 
     Body-level only (no descent into nested ``Loop`` / ``Cond`` bodies);
     the bulk of redundant syncs come from materializer templates that emit
@@ -75,7 +76,7 @@ def _drop_redundant_syncs(body: tuple[Statement, ...]) -> list[Statement]:
     out: list[Statement] = []
     kept: set[str] = set()
     for at, s in enumerate(body):
-        kept |= stored(s)
+        kept |= stored(s) & own
         if isinstance(s, Sync):
             if not smem_seen and not any(kept & loaded(later) for later in body[at + 1 :]):
                 continue  # nothing for the sync to fence yet
@@ -97,7 +98,7 @@ def rewrite(root: Node) -> KernelOp | None:
 
     def clean_tile(t: Tile) -> Tile:
         nonlocal changed
-        deduped = _drop_redundant_syncs(tuple(t.body))
+        deduped = _drop_redundant_syncs(tuple(t.body), frozenset(tensor.name for tensor in root.outputs))
         if list(deduped) != list(t.body):
             changed = True
             # ``with_bodies`` preserves ``block_threads`` — a bare ``Tile(axes, body)``

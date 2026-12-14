@@ -10,16 +10,20 @@ in an order that keeps every constraint: each statement as early as its constrai
 from __future__ import annotations
 
 import heapq
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 
 from emmy.compiler.ir.kernel.ir import Sync
 from emmy.compiler.ir.stmt import Body, Statement, ordering_constraints
 
 
-def with_barriers(stmts: Iterable[Statement], spread: Callable[[Statement], bool]) -> list[Statement]:
+def with_barriers(
+    stmts: Iterable[Statement], spread: Callable[[Statement], bool], buffers: Collection[str] | None = None
+) -> list[Statement]:
     """``stmts``, the statements of one scope every thread of a block runs, with a barrier ahead of each one that
     reads a buffer an earlier statement ``spread`` over the block's threads wrote: another thread may have written
-    the cell it reads. A kernel that keeps a value stores a buffer in one loop and loads it in the next."""
+    the cell it reads. A kernel that keeps a value stores a buffer in one loop and loads it in the next. Only
+    ``buffers`` count where they are given: the kernel's buffers in global memory, since a tier that stages into
+    shared memory places the barriers of its own slabs."""
     out: list[Statement] = []
     written: set[str] = set()
     for stmt in stmts:
@@ -28,7 +32,7 @@ def with_barriers(stmts: Iterable[Statement], spread: Callable[[Statement], bool
             written.clear()
         out.append(stmt)
         if spread(stmt):
-            written |= stored(stmt)
+            written |= stored(stmt) if buffers is None else stored(stmt) & set(buffers)
     return out
 
 

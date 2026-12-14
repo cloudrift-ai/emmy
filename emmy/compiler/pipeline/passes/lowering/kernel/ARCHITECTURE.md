@@ -197,11 +197,11 @@ anything else tiles nothing and folds one thread per
 output cell (the degenerate `op.lower()` + `with_store`) — except a kernel whose ONLY work is a free output sweep,
 which distributes that sweep across its `WORK` threads through the same `_lane_close` a cooperating reduce uses for
 its projection: each lane owns a strided slice and writes its own cells, so there is no combine and no store guard.
-Whatever tier shares a kernel's statements out over the threads of a block, a statement that reads a buffer an
-earlier one wrote reads cells other threads wrote, so materialize puts a `Sync` ahead of it (`with_barriers`, the
-rule the one-cell spread uses): a kernel that keeps a value stores its buffer in one sweep and loads it in the next.
-The rule fences the statements at the top of the tile; a store and a load of one buffer inside one of them are the
-tier's own to order.
+Whatever tier shares a kernel's statements out over the threads of a block, a statement that reads a buffer of the
+kernel's own in global memory that an earlier one wrote reads cells other threads wrote, so materialize puts a
+`Sync` ahead of it (`with_barriers`, the rule the one-cell spread uses): a kernel that keeps a value stores its
+buffer in one sweep and loads it in the next. The rule fences the statements at the top of the tile; a store and a
+load of one buffer inside one of them are the tier's own to order, and so are the barriers of a shared-memory slab.
 That third path is what a placement cut needs — it leaves the reduction in one piece and a bare elementwise map in
 the other, and without it that map runs one thread per row with the sweep serial inside (an RTX 5090 measured 885.9
 us against 4.2 us for the same kernel once the sweep is distributed). There is **no** separate "scalar tier"
@@ -996,8 +996,8 @@ destination that is not 16-bit keeps the four ordinary stores;
 `110_drop_redundant_syncs` collapses the defensive `Sync`s the
 cooperative / shared-row templates emit (body-level only — a slab `Smem` decl flags `smem_seen`, so a load-bearing
 prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`). A `Sync`
-that stands after a store of a buffer and ahead of a load of it is kept too: it fences a value the kernel keeps in
-global memory, which no shared-memory statement announces.
+that stands after a store of one of the kernel's own buffers in global memory and ahead of a load of it is kept
+too: it fences a value the kernel keeps, which no shared-memory statement announces.
 `115_spread_one_cell` runs after it: a kernel with no grid axis is one cell, which the scalar tier ran on thread 0
 alone, so each free loop at the top of its body (no carrier) strides over the CTA's threads, every thread runs the
 rest, and a `Sync` precedes a statement reading a buffer an earlier spread loop wrote. It decides nothing and moves
