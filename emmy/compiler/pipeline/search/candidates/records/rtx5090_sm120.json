@@ -118545,10 +118545,6 @@
   {"parent":561,"arm":{"PLACE@s_5aba13d58a06":"cut"},"children":[1416,1417]},
   {"parent":1417,"arm":{"PLACE@store.2":"cut"},"children":[1418,1419]},
   {"parent":127,"arm":{"PLACE@s_e8e4e3c106c9.2":"cut","PLACE@s_e8e4e3c106c9.1":"cut","PLACE@store.1":"cut"},"children":[135,136,137]},
-  {"parent":266,"arm":{"PLACE@s_1be7928ac41e":"cut"},"children":[1435,1436]},
-  {"parent":1436,"arm":{"PLACE@store.1":"cut","PLACE@store.2":"cut","PLACE@store.3":"cut"},"children":[1437,1438,1439]},
-  {"parent":282,"arm":{"PLACE@s_2473756b79e2":"cut"},"children":[1440,1441]},
-  {"parent":1441,"arm":{"PLACE@store.1":"cut","PLACE@store.2":"cut","PLACE@store.3":"cut"},"children":[1442,1443,1444]},
   {"parent":548,"arm":{"PLACE@s_1613e0ef9e29":"cut","PLACE@s_17f19a9c1d41":"cut"},"children":[770,771]},
   {"parent":770,"arm":{"REDUCE":"g64k"},"children":[772,773]},
   {"parent":771,"arm":{"REDUCE":"g64k"},"children":[774,775]},
@@ -118815,7 +118811,11 @@
   {"parent":901,"arm":{"PLACE@s_eab5f7e11a37":"cut","PLACE@s_59e8a2ab67d3.2":"cut","PLACE@s_59e8a2ab67d3.1":"cut","PLACE@store.3":"cut"},"children":[904,905,906]},
   {"parent":904,"arm":{"PLACE@store.1":"cut"},"children":[908,907]},
   {"parent":908,"arm":{"REDUCE":"g8a"},"children":[909]},
-  {"parent":251,"arm":{"PLACE@store.1":"cut"},"children":[1584,1585]}
+  {"parent":251,"arm":{"PLACE@store.1":"cut"},"children":[1584,1585]},
+  {"parent":266,"arm":{"PLACE@s_1be7928ac41e":"cut"},"children":[1435,1436]},
+  {"parent":1436,"arm":{"PLACE@store.1":"cut","PLACE@store.2":"cut","PLACE@store.3":"cut"},"children":[1437,1438,1439]},
+  {"parent":282,"arm":{"PLACE@s_2473756b79e2":"cut"},"children":[1440,1441]},
+  {"parent":1441,"arm":{"PLACE@store.1":"cut","PLACE@store.2":"cut","PLACE@store.3":"cut"},"children":[1442,1443,1444]}
  ],
  "rows": [
   {"name":"attention.hd128.causal.fused.c0",
