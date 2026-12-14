@@ -166,7 +166,7 @@ Still **ineligible**, first failing gate unchanged: `emmy/serving/twins.py` refu
 layers of this checkpoint (`blocks whose token mixer is not attention … have no serving program yet`), which is
 the gate `emmy serve` must pass to substitute an Emmy-compiled kernel for the vLLM attention seam. The compiler's
 lowering half is demonstrated — sibling V100 goldens for quantized Qwen3.8-27B (`recipes/Qwen3.8-27B-AWQ-INT4/`,
-`-GPTQ-Int4/`, `-FP8/`, `-EXL3/`) contain `v100_sm70.json` measured on this card — but no serving runner deploys
+`-GPTQ-Int4/`, `-FP8/`) contain `v100_sm70.json` measured on this card — but no serving runner deploys
 the GDN recurrence, so there is no Emmy recipe and no Emmy lane in the numbers above.
 
 ## 2026-09-05 initial qualification
