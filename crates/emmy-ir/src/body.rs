@@ -789,6 +789,25 @@ impl Body {
         self.of_types(&[StatementType::Accum])
     }
 
+    /// Whether these statements read their own store back along `axis`: they store a buffer at a position by an
+    /// expression of the axis and load that buffer there by another expression of it (a state stored at the step
+    /// and loaded a step back). A loop over that axis runs its rounds in order, since a round reads what another
+    /// stored.
+    pub fn reads_back(&self, axis: &Name) -> bool {
+        self.writes().iter().any(|write| {
+            let Statement::Write(w) = &**write.stmt() else {
+                return false;
+            };
+            w.index.iter().enumerate().any(|(position, cell)| {
+                cell.reads(*axis)
+                    && self.loads().iter().any(|load| {
+                        matches!(&**load.stmt(), Statement::Load(l) if l.input == w.output
+                            && l.index.get(position).is_some_and(|at| at != cell && at.reads(*axis)))
+                    })
+            })
+        })
+    }
+
     pub fn loops(&self) -> Vec<StmtRef> {
         self.of_types(&[StatementType::Loop])
     }

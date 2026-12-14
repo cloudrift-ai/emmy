@@ -93,46 +93,50 @@ post-decomposition Python source file for known format names.
 the normal form's one sum, is one node) and an accumulation a name or a literal to sum (the lift names the literal),
 which is the granularity of the tile IR's nodes, so a body and its chain spelling lift to the same Fold tree and the
 cones, the edges between them and the seams `030_cut` offers do not depend on how a program was spelled
-(`test_total_lift.py` pins it). `010_lift` reads a recurrence's storing kernel and takes the loop of its step as the
-kernel's serial axis (`Placement.serial`) and its body as the term, one step, with the store into the state among the
-kernel's stores. The classic schedule's fork realizes that kernel over a state buffer (`serial_form`): the state a
-buffer the node owns and keeps every step of, a load of the state a load of that buffer one launch back (the seed at the
-first), and the store into the state a store of its value at this step. The step's own algebra is untouched, so a
-contraction over the previous state is a contraction whose B slab is that buffer. A term is one step under one outermost
-loop, and a fused Loop kernel may hold more than that: a recurrence inside the step of another, one a reader calls at a
-step of its choice, one that feeds another, a seed a producer computes. What the kernel does not run step by step is cut
-out ahead of the lift, by the cut's own rewrite (`_subroutine.forced` finds it, the lift rule takes it): a seam with one
-arm, so no decision. It is forced because the lift cannot hold the kernel yet, and each such cut says what the lift
-lacks; as the lift learns to hold more, fewer are forced. A recurrence the kernel does
-not run step by step (`in_steps`) becomes the kernel of its steps, which stores every step, or the last alone
-where nothing reads another; the rest reads the stored steps back, and the seed before the first. A kernel runs a
-recurrence step by step in one of three ways: a call of it stands at a step of its own; every call reads one step at
-one cell, and the step runs where it is read; or every call reads it steps back along one loop of the kernel, at any
-cell, and the step runs in that loop after what reads it (the output of a chunk loop reads the state the chunk before
-left). In the third way no output holds the state, so keeping it is a choice: the state is a seam of that kernel
-(`PLACE@s_<12 hex>`, the recurrence's name), and cut out it is the kernel of its own steps as above. The loop may
-run more steps than the state has, since nothing reads the last ones; the step is then taken at the state's last step
-again, so it reads nothing the recurrence does not, and stores a state nothing reads. A seed that is neither
-a buffer nor a number is stored over its cells by a kernel ahead of the loop. A recurrence inside a step carries the
-outer step among its cells. The forced cut starts as every cut does (`_stored_pieces`, shared with `realize`): its
-workspaces take the cut's one layout rule below, laid out as the kernel that reads them walks them, a seed as its
-recurrence is, and a recurrence kept at its last step without its step. What it has of its own is what a state needs:
-a state and its seed are stored at their own type, and nothing joins a recurrence's piece with a sibling. A piece's
-step holds what it reads of the kernel's other values in place, as fusion wrote
-it, and `030_cut` offers each of them back. The cut is taken, not offered: a recurrence has no inline arm, and one
-launch that runs two loops over steps has no row yet. Each piece is a Loop kernel the lift rule takes like any other, so
-one that still holds what the lift cannot is cut again. A chain that starts from the state of
-another recurrence is a recurrence in the kernel that holds both, so a cut leaves no chain to roll. An inner recurrence
-that reads the outer state has no such cut, and the lift refuses it. A running sum is a recurrence over its own axis (`025_lower_scan`), so it fuses as any other;
-the lift reads one the kernel calls only at its own steps back as an ordered reduction (`running_sums`), the scan it has
-always scheduled, and cuts one another recurrence reads. The runner launches one kernel's steps to completion before the
-next kernel's first, so two pieces that read the state could not interleave step by step: `030_cut` cuts out of such a
-kernel only a cone that reads no state, which a kernel ahead of the loop computes for every step (below). Where the
-state lives is the row's `STAGE` at the state's route (`map.1/scan`), a site of the same schedule. Register storage
-realizes the ordered axis inside a CTA when every state read stays within its warp's rows. Shared storage does when the
-complete state belongs to one CTA per independent batch and fits the card's shared-memory limit; kernel lowering
-realizes it, keeping the scheduled reduction order and requested snapshots while moving the ordered axis into the CTA.
-Global storage, one launch per step, is the third value.
+(`test_total_lift.py` pins it). `010_lift` reads a kernel's recurrences from its storing kernel, and holds every
+kernel fusion makes: a recurrence inside the step of another, one a reader calls at a step of its choice, one that
+feeds another, a seed a producer computes. Where the kernel is the steps of its states and nothing else (one outermost
+loop is the steps of every state, each state holds floats and starts from a buffer or a number), the loop of the steps
+is the kernel's serial axis (`Placement.serial`) and its body the term, one step, with the store into the state among
+the kernel's stores. The classic schedule's fork realizes that kernel over a state buffer (`serial_form`): the state a
+buffer the node owns and keeps every step of, a load of the state a load of that buffer one launch back (the seed at
+the first), and the store into the state a store of its value at this step. The step's own algebra is untouched, so a
+contraction over the previous state is a contraction whose B slab is that buffer. Any other kernel runs its steps
+itself (`peeled_steps`): each state's steps are a loop of the term, ordered because the kernel loads there what it
+stored at the round before (`Loop.reads_back`), and the state a buffer of the kernel's own whose first slot holds the
+seed (`seeded`), so a step loads the slot at its own coordinate and stores the next one. Such a buffer, and a value the
+kernel keeps, is one of the kernel's own buffers (`TileOp.own_buffers`): the node owns it as a port and its launch
+keeps it live. The nests such a kernel holds side by side are one loop over a batch they share where there is one
+(`_batched`): a coordinate every nest runs in parallel, around every store of the nest, at which each nest stores and
+loads the kernel's own buffers and nowhere else. The batch is a grid axis, and every grid axis of the kernel is bound
+around the whole term, so a round of the batch holds every nest, in order.
+
+A kernel runs a recurrence step by step in one of three ways: a call of it stands at a step of its own, outside every
+reduction; every call reads one step at one cell, and the step runs where it is read; or every call reads it steps back
+along one loop of the kernel, at any cell, and the step runs in that loop after what reads it (the output of a chunk
+loop reads the state the chunk before left). The loop may run more steps than the state has, since nothing reads the
+last ones; the step is then taken at the state's last step again, so it reads nothing the recurrence does not, and
+stores a state nothing reads. Any other recurrence runs its steps in a nest of its own, ahead of what reads it. A
+recurrence inside a step carries the outer step among its cells.
+
+Every recurrence the kernel does not carry between launches is a seam (`PLACE@s_<12 hex>`, the recurrence's name), and
+so is a seed the kernel computes: whether one is cut is the placement fork's, by evidence. Cut out, the recurrence is
+the kernel of its own steps, which stores every step, or the last alone where nothing reads another; the rest reads
+the stored steps back, and the seed before the first. That cut starts as every cut does (`_stored_pieces`): its
+workspaces take the cut's one layout rule below, laid out as the kernel that reads them walks them, and a state and
+its seed are stored at their own type. A piece's step holds what it reads of the kernel's other values in place, as
+fusion wrote it, and `030_cut` offers each of them back. A chain that starts from the state of another recurrence is a
+recurrence in the kernel that holds both, so a cut leaves no chain to roll. An inner recurrence that reads the outer
+state does not roll. A running sum is a recurrence over its own axis (`025_lower_scan`), so it fuses as any other; the
+lift reads one the kernel calls only at its own steps back as an ordered reduction (`running_sums`), the scan it has
+always scheduled, and keeps one another recurrence reads a recurrence. The runner launches one kernel's steps to
+completion before the next kernel's first, so two pieces that read the state could not interleave step by step:
+`030_cut` cuts out of a kernel that carries a state between launches only a cone that reads no state, which a kernel
+ahead of the loop computes for every step (below). Where the state lives is the row's `STAGE` at the state's route
+(`map.1/scan`), a site of the same schedule. Register storage realizes the ordered axis inside a CTA when every state
+read stays within its warp's rows. Shared storage does when the complete state belongs to one CTA per independent batch
+and fits the card's shared-memory limit; kernel lowering realizes it, keeping the scheduled reduction order and
+requested snapshots while moving the ordered axis into the CTA. Global storage, one launch per step, is the third value.
 
 `020_twisted` first applies the general exp-family Fold rewrite described at the boundary below. The single `030_cut`
 pass runs to a fixpoint over three ordered domains: the placement of the kernel's subroutines, the layout of a
@@ -229,7 +233,7 @@ cut piece's outputs are workspaces named after its parent, so one piece reached 
 order from each, and one name has to mean one cut on both. The regions belong to the decision (`region_seams`): cut
 beside subroutines, they are the regions of the body once those subroutines are stored, so storing a value two stores
 share can separate their outputs. Of exactly two regions, cutting either leaves the same two pieces, so the pass offers
-one arm, the first region's. A kernel that carries a state offers no region. A piece's grid follows `TileOp`'s
+one arm, the first region's. A kernel that holds a recurrence offers no region. A piece's grid follows `TileOp`'s
 `promoted_sweep`; separating stores whose axes differ can expose the `(m, n)` pair that a contraction's schedule needs.
 A piece stored over a buffer another kernel writes (`Tensor.alias`) keeps that buffer as an input, though its body never
 loads it: the edge is what orders the piece after the buffer's producer and keeps the producer read.

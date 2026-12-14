@@ -511,6 +511,15 @@ class TileOp(Op):
         return tuple(spec for spec in self.output_specs if spec.seed is not None)
 
     @cached_property
+    def own_buffers(self) -> tuple[str, ...]:
+        """The buffers this kernel stores and loads again, in the order it first stores them: each a buffer of its
+        own, which no other kernel reads. A state it carries from launch to launch (:attr:`states`) is one. So is a
+        value it keeps for its later statements, and a state whose steps it runs itself, each a loop of its term
+        (``_fromloop.peeled_steps``): the store of one of those and its loads stand in one launch."""
+        loaded = {load.input for load in loaded_buffers(self.op)} if self.op is not None else set()
+        return tuple(dict.fromkeys(spec.write.output for spec in self.output_specs if spec.write.output in loaded))
+
+    @cached_property
     def carries(self) -> bool:
         """Whether this kernel carries a state (:attr:`states`), so its steps run in order along its serial axis and
         the kernel stays one kernel — the classic schedule realizes the steps as one launch each over a state buffer,
@@ -871,9 +880,12 @@ class TileOp(Op):
         # evaluated over it — is the kernel's to bind: the term opens every coordinate it declares
         # and those loops wrap outside, in grid order. Under a serial axis every grid axis is bound here: the
         # steps enclose the state's cells, each a loop of its own, so a kernel a split of the sequence lifts from
-        # this body has every cell for a grid axis as this one does.
+        # this body has every cell for a grid axis as this one does. So is every grid axis of a kernel that stores
+        # and loads its own buffers: a round of its batch holds every nest, a value the round reads and does not
+        # vary along included (``_fromloop._batched``).
         serial = tuple(self.place.serial)
-        glue = tuple(axis for axis in self.place.free if serial or axis.name not in self.op.free_axes)
+        whole = bool(serial) or bool(self.own_buffers)
+        glue = tuple(axis for axis in self.place.free if whole or axis.name not in self.op.free_axes)
         with binding_extents(self.extents):
             body = self.op.lower(frozenset(axis.name for axis in (*glue, *serial)), self.output_specs, self.axes)
         # A serial axis is time: it encloses every cell, so a lagged read of this kernel's own

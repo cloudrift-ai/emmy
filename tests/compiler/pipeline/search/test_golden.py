@@ -76,25 +76,25 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
 _STORED_RECURRENCE = """
 import torch, torch.nn as nn
 class Decay(nn.Module):
-    # a state every step reads, beside every input the state is made of, and every step reads the last state too:
-    # a step of the reader's choice, so the lift stores the state in a kernel of its own
+    # a state every step reads, beside every input the state is made of, and every step reads the last state too, all
+    # of it in one sum: no batch is the kernel's to run on its grid, so the lift stores the state in a kernel of its own
     def forward(self, g, u, q):
         s = torch.zeros_like(u[0]); outs = []
         for t in range(8):
             s = s * g[t] + u[t]
             outs.append((s * q[t] + g[t] * u[t]).sum(-1))
-        return torch.stack(outs) + s.sum(-1)
+        return torch.stack(outs) + s.sum()
 m = Decay()
 m(torch.rand(8, 16, 32), torch.randn(8, 16, 32), torch.randn(8, 16, 32))
 """
 
 
 def test_a_kernel_that_reads_a_stored_recurrence_has_no_reference_twin() -> None:
-    """The lift stores a recurrence its kernel does not run step by step in a kernel of its own, so the kernel that
-    reads it has the stored recurrence as a boundary input. Traced ops that compute the recurrence themselves are no
-    exact twin of it, also where they read nothing else the kernel does not: a bench that took them for one fed the
-    kernel random state beside them and failed every kernel set, right or wrong (a whole-layer Gated DeltaNet root
-    comes with all of its ops; here the reader is given them)."""
+    """The lift stores a recurrence in a kernel of its own where the kernel that holds it has no grid
+    (``_subroutine.one_block``), so the kernel that reads it has the stored recurrence as a boundary input. Traced ops
+    that compute the recurrence themselves are no exact twin of it, also where they read nothing else the kernel does
+    not: a bench that took them for one fed the kernel random state beside them and failed every kernel set, right or
+    wrong (a whole-layer Gated DeltaNet root comes with all of its ops; here the reader is given them)."""
     from emmy.commands.trace import graph_from_code
     from emmy.compiler.ir.base import InputOp
     from tests.compiler.helpers import inventory_document

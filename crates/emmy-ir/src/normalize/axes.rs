@@ -307,8 +307,8 @@ fn content_key(body: &Body) -> Key {
     Key::Num(digest(body, None, Chains::Flat).0)
 }
 
-/// Sort each outer free-loop chain. A loop the nest reads its own store back along (`reads_back`) stands outside
-/// the loops it does not. Each of the two groups takes row-major output storage
+/// Sort each outer free-loop chain. A loop the nest reads its own store back along (`Body::reads_back`) stands
+/// outside the loops it does not. Each of the two groups takes row-major output storage
 /// order: by the depth every store carries each axis at,
 /// or, where stores of different rank carry them at different depths, by the order the stores agree on. Where the
 /// stores do not order it, by what the body does with each axis and then by the nest of the least identity: both
@@ -501,24 +501,6 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
     )
 }
 
-/// Whether the nest reads its own store back along `axis`: it stores a buffer at the axis and loads that buffer at
-/// another position of it. Only the order that runs that loop outside the others is sure to store every position
-/// ahead of the read of it.
-fn reads_back(stmts: &Body, axis: &Name) -> bool {
-    stmts.writes().iter().any(|write| {
-        let Statement::Write(w) = &**write.stmt() else {
-            return false;
-        };
-        w.index.iter().enumerate().any(|(position, cell)| {
-            cell.as_var() == Some(axis)
-                && stmts.loads().iter().any(|load| {
-                    matches!(&**load.stmt(), Statement::Load(l) if l.input == w.output
-                        && l.index.get(position).is_some_and(|at| at != cell && at.reads(*axis)))
-                })
-        })
-    })
-}
-
 /// [`canonicalize_free_axis_order`] of a body of one statement. The nest is its free loops one inside the other,
 /// through what placement holds between them: a value of the outer loop alone stands ahead of the inner one, and a
 /// nest that arrives so is the nest that arrives with every statement in its innermost loop.
@@ -568,7 +550,7 @@ fn ordered_nest(body: &Body) -> Result<Body> {
     let (back, free): (Vec<Loop>, Vec<Loop>) = chain
         .iter()
         .cloned()
-        .partition(|l| reads_back(&terminal, &l.axis.name));
+        .partition(|l| terminal.reads_back(&l.axis.name));
     let mut sorted = ordered_chain(&terminal, &back)?;
     sorted.extend(ordered_chain(&terminal, &free)?);
     // A nest that stands in its order keeps what placement holds between its loops where it is.

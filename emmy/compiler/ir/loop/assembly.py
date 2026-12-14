@@ -17,7 +17,7 @@ from functools import cached_property
 from graphlib import TopologicalSorter
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, TernaryExpression, Var
+from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, SimplifyCtx, TernaryExpression, Var, affine_form
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope
 from emmy.compiler.ir.loop.builder import BodyBuilder
 from emmy.compiler.ir.sigma import Sigma
@@ -143,17 +143,28 @@ def in_steps(body: Body) -> set[Subroutine]:
     - none does, and every one reads steps back along one loop of ``body``, at any cell: the step runs in that loop,
       after what reads it (``stepped_back``).
 
-    A read steps back is of one step back: the storing kernel holds a state one step back and no further. Any other
+    A read steps back is of one step back: the storing kernel holds a state one step back and no further. A step
+    runs where a call stands only outside every reduction of ``body``: a reduction holds no store. Any other
     recurrence is run over its cells ahead of what reads it."""
     calls = recurrence_calls(body)
+
+    def folded(call: Call) -> bool:
+        """Whether ``call`` stands in a reduction of ``body``."""
+        return any(loop.is_reduce for loop in _around(body, call) or ())
 
     def one(target: Subroutine) -> bool:
         runs = {call.args for call in calls[target] if in_step(target, call.args) == call.args}
         if not runs:
-            return read_at_one_cell(target, calls[target]) or stepped_back(body, target, calls[target]) is not None
+            if read_at_one_cell(target, calls[target]):
+                return not any(folded(call) for call in calls[target])
+            return stepped_back(body, target, calls[target]) is not None
         step = next(iter(runs))[0]
-
-        return len(runs) == 1 and all(call.args in runs or _one_back(call.args[0]) == step for call in calls[target])
+        plain = [call for call in calls[target] if call.args in runs]
+        return (
+            len(runs) == 1
+            and not any(map(folded, plain))
+            and all(call.args in runs or _one_back(call.args[0]) == step for call in calls[target])
+        )
 
     return {target for target in calls if one(target)} - fed(recurrences(body))
 
@@ -676,6 +687,54 @@ def _seeds_ahead(stmts: tuple[Statement, ...], seeds: dict[str, Subroutine]) -> 
         if moved:
             out = [*out[:first], *moved, *(stmt for stmt in out[first:] if not any(stmt is each for each in moved))]
     return Body(tuple(out))
+
+
+def seeded(body: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tuple]]:
+    """``body``, a storing kernel of the states ``seeds`` names (``stored_in_place``), with each state's seed stored in
+    the state's own buffer, and the extents of each buffer. The buffer has one slot ahead of the first step, which
+    holds the seed: the slot of step ``k + 1`` holds the state after step ``k``. So a step loads the slot at its own
+    coordinate and stores the next one, and no read is of a step before the first. The seed is stored ahead of the
+    first statement that stores or reads the state, over the state's cells in the order its store keeps them.
+
+    A kernel reads its states this way where it runs their steps itself, among its other statements: the host runner,
+    and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
+    may be more than the recurrence has."""
+    extents: dict[str, tuple] = {}
+    for write, scope in BodyAnalysis.from_body(body).writes:
+        if write.output in seeds:
+            # A state of one step is stored at ``0``, under no loop of its own.
+            steps = next((axis.extent for axis in scope.enclosing if write.index[0] == Var(axis.name)), 1)
+            extents[write.output] = (steps + 1, *(axis.extent for axis in seeds[write.output].axes))
+    stmts: list[Statement] = list(body)
+    for name, seed in seeds.items():
+        first = first_touch(stmts, name)
+        at = tuple(Var(axis.name) for axis in seed.axes)
+        fill: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
+        for axis in reversed(seed.axes):
+            fill = (Loop(axis, fill),)
+        # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
+        stmts[first:first] = (stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill)))
+
+    def slot(stmt: Statement) -> Statement:
+        """A read or a store of a state at the slot that holds its step: one past it."""
+        if (isinstance(stmt, Load) and stmt.input in seeds) or (isinstance(stmt, Write) and stmt.output in seeds):
+            return stmt.replace(index=(_next(stmt.index[0]), *stmt.index[1:]))
+        return stmt
+
+    return Body(tuple(stmts)).map(slot), extents
+
+
+def _next(step: Expression) -> Expression:
+    """The step after ``step``, a number or a coordinate some steps on, as the normal form spells it."""
+    found = affine_form(step, step.free_vars())
+    anchor = None if found is None else found[0].simplify(SimplifyCtx.empty())
+    if not isinstance(anchor, Literal) or len(found[1]) > 1 or set(found[1].values()) - {1}:
+        return step + Literal(1, "int")
+    after = Literal(int(anchor.value) + 1, "int")
+    if not found[1]:
+        return after
+    (name,) = found[1]
+    return Var(name) if after.value == 0 else BinaryExpression("+" if after.value > 0 else "-", Var(name), Literal(abs(after.value), "int"))
 
 
 def recurrence(body: Body, state: str, seed: Subroutine) -> Body:

@@ -13,7 +13,7 @@ import heapq
 from collections.abc import Callable, Collection, Iterable
 
 from emmy.compiler.ir.kernel.ir import Sync
-from emmy.compiler.ir.stmt import Body, Statement, ordering_constraints
+from emmy.compiler.ir.stmt import Body, Loop, Statement, ordering_constraints
 
 
 def with_barriers(
@@ -23,10 +23,14 @@ def with_barriers(
     reads a buffer an earlier statement ``spread`` over the block's threads wrote: another thread may have written
     the cell it reads. A kernel that keeps a value stores a buffer in one loop and loads it in the next. Only
     ``buffers`` count where they are given: the kernel's buffers in global memory, since a tier that stages into
-    shared memory places the barriers of its own slabs."""
+    shared memory places the barriers of its own slabs. A loop whose rounds run in order is fenced inside too."""
     out: list[Statement] = []
     written: set[str] = set()
     for stmt in stmts:
+        if in_order(stmt):
+            # Every thread runs every round. A round's statements are fenced like the scope's, and a barrier ends
+            # the round, since the next one loads what any thread stored in this one.
+            stmt = stmt.with_bodies((Body((*with_barriers(stmt.body, spread, buffers), Sync())),))
         if written & loaded(stmt):
             out.append(Sync())
             written.clear()
@@ -34,6 +38,18 @@ def with_barriers(
         if spread(stmt):
             written |= stored(stmt) if buffers is None else stored(stmt) & set(buffers)
     return out
+
+
+def in_order(stmt: Statement) -> bool:
+    """Whether ``stmt`` is a loop whose rounds run in order (``Loop.reads_back``): a state stored at one round and
+    loaded at the next. No thread of a block may take a round for itself: every thread runs every round."""
+    return isinstance(stmt, Loop) and stmt.reads_back
+
+
+def over_rounds(stmts: Iterable[Statement], share: Callable[[Statement], Statement]) -> list[Statement]:
+    """``stmts`` with each one shared out over the threads of a block by ``share``, a loop whose rounds run in order
+    left whole and the statements of its rounds shared out the same way."""
+    return [stmt.with_bodies((Body(over_rounds(stmt.body, share)),)) if in_order(stmt) else share(stmt) for stmt in stmts]
 
 
 def loaded(stmt: Statement) -> set[str]:

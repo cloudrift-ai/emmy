@@ -433,6 +433,56 @@ def compile_with_kernels(graph, *, ctx=None, passes=None, decide=None, **run):
     return compiled, recorder.kernels(compiled)
 
 
+def launched(lifted):
+    """Of a lifted graph whose one kernel holds its recurrences, each a loop of its term: that kernel cut at each
+    recurrence, and at each seed one computes, and the ``PLACE`` pins that spell the cut. Each recurrence is then the
+    kernel of its own steps, which a launch a step runs from a buffer."""
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline.passes.tile._subroutine import realize, steps_apart
+
+    (whole,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.op is not None)
+    cut = steps_apart(whole.op)
+    pieces = realize(whole, cut)
+    for node in pieces.nodes.values():
+        if isinstance(node.op, TileOp):
+            node.op = node.op.with_io(pieces, node)  # a kernel is named with its buffers
+    return pieces, {seam.spelling: "cut" for seam in cut}
+
+
+def steps_cut(lifted):
+    """``lifted`` with its one kernel that holds recurrences replaced by :func:`launched`'s pieces, as the cut's arm
+    splices them in, and the ``PLACE`` pins that spell that cut."""
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline.passes.tile._subroutine import output_map, steps_apart
+
+    (whole,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
+    pieces, pins = launched(lifted)
+    graph = lifted.copy()
+    graph.splice(pieces, consumed={whole.id}, output=output_map(whole, steps_apart(whole.op)))
+    return graph, pins
+
+
+def launched_walk(lifted):
+    """The one kernel :func:`launched` leaves that carries a state between launches, and the pins that make it."""
+    from emmy.compiler.ir.tile import TileOp
+
+    pieces, pins = launched(lifted)
+    (walk,) = (node for node in pieces.nodes.values() if isinstance(node.op, TileOp) and node.op.carries)
+    return walk, pins
+
+
+def host_kernel(node):
+    """The Loop kernel a lifted node runs as on the host: its body, with each buffer of its own that it stores and
+    loads in one launch under the name the node has for it."""
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.pipeline.passes.tile._fromloop import state_port
+
+    tile = node.op
+    carried = {spec.write.output for spec in tile.states}
+    ports = {name: state_port(tile, name, node.id) for name in tile.own_buffers if name not in carried and name not in tile.outputs}
+    return LoopOp(body=tile.loop_body.rename_buffers(ports))
+
+
 @contextlib.contextmanager
 def recording_kernels():
     """Record the Kernel IR of every kernel lowered inside the block, for a compile the test does not run itself (a

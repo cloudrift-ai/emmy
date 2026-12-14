@@ -150,14 +150,14 @@ def classic_forks(
     # A kernel that carries a state has a ``STAGE`` site for it. Direct is the serial form: a buffer in global
     # memory, one launch per step. ``d1/smem`` runs the steps of that form inside one launch; ``d1/reg`` keeps the
     # state in register fragments, and the carrying kernel itself is what the lowering then reads.
-    state_stages, state_tiles = (), ()
-    if tile.carries:
-        state_tiles = _resident_tiles(tile, ctx)
-        tile = serial_form(tile, node)
-        if _shared_state_fits(tile, ctx):
-            state_stages += (Stage(transport="smem"),)
-        if state_tiles:
-            state_stages += (Stage(transport="reg"),)
+    state_stages = ()
+    carries = tile.carries
+    state_tiles = _resident_tiles(tile, ctx) if carries else ()
+    tile = serial_form(tile, node)
+    if carries and _shared_state_fits(tile, ctx):
+        state_stages += (Stage(transport="smem"),)
+    if state_tiles:
+        state_stages += (Stage(transport="reg"),)
     # A block of a partition walks from zero, and each range is stated of the axis as a tier walks it.
     tile = tile.scheduled()
 

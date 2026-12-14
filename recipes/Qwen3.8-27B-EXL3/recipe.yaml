@@ -1,8 +1,9 @@
 # Qwen3.8-27B at EXL3 5.0 bpw on one V100 SXM3 32GB (sm_70 Volta).
 #
-# Compiler-qualified on one V100 SXM3; NOT serving-qualified. The golden under golden/ carries
-# measured Gated DeltaNet chunk kernels; no engine reads EXL3 on this card, so there is no serving
-# lane here. See RESULTS.md for what is and is not established.
+# Compiler-qualified on one V100 SXM3; NOT serving-qualified. Its golden was deleted on 2026-12-14:
+# the compiler re-keyed every kernel it held, no row survived the restamp, and no V100 was in reach to
+# re-record it. No engine reads EXL3 on this card, so there is no serving lane here. See RESULTS.md
+# for what is and is not established.
 #
 # Fit: 18.53 GiB of EXL3 weights at revision a35e75a (5.0 bpw body, 6-bit head, 4-bit MTP), so a
 # min-to-serve near 24.1 GiB against 32,768 MiB on one card. Stock vLLM has no sm_70 support and no
