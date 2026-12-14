@@ -415,18 +415,11 @@ def steps_apart(tile: TileOp) -> tuple[Seam, ...]:
 
 def gridded(root: Node) -> Graph:
     """The fragment that gives a grid to every recurrence of ``root``'s kernel, which would run them in one block
-    (:func:`one_block`): the kernel parted into its output regions, and each region's kernel that would still run one
-    in one block cut into the kernels of its steps (:func:`steps_apart`). An output that reads none of the steps, like
-    a padded input beside them, shares no batch with them, and kept beside them leaves the kernel no grid."""
-    regions = region_seams(root.op)
-    if not regions:
-        return realize(root, steps_apart(root.op))
-    fragment = realize(root, regions)
-    for node in [node for node in fragment.nodes.values() if isinstance(node.op, TileOp)]:
-        node.op = node.op.with_io(fragment, node)
-        if one_block(node.op):
-            fragment.splice(realize(node, steps_apart(node.op)), consumed={node.id}, output=output_map(node))
-    return fragment
+    (:func:`one_block`): the kernel parted into its output regions, or, where it has one, cut into the kernels of its
+    steps (:func:`steps_apart`). A region that still runs one in one block is cut the same way, as every piece of a
+    cut is (:func:`realize`). An output that reads none of the steps, like a padded input beside them, shares no batch
+    with them, and kept beside them leaves the kernel no grid."""
+    return realize(root, region_seams(root.op) or steps_apart(root.op))
 
 
 def one_block(tile: TileOp) -> bool:
@@ -854,6 +847,11 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
         _splice_pieces(fragment, {node.id, fragment.producer(renamed[region.outputs[0]]).id}, tuple(tensors), tile)
 
     _lift_pieces(fragment, tile)
+    # A piece that would run a recurrence in one block gets a grid as the lift gives one to any kernel.
+    for node in [node for node in fragment.nodes.values() if isinstance(node.op, TileOp)]:
+        node.op = node.op.with_io(fragment, node)
+        if one_block(node.op):
+            fragment.splice(gridded(node), consumed={node.id}, output=output_map(node))
     return fragment
 
 
