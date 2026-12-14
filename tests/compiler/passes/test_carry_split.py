@@ -282,18 +282,34 @@ def test_the_chunk_loop_of_the_gated_delta_rule_composes_and_matches_eager(pin: 
     stores a second value beside its state every step, under the batch's one coordinate, and three parts
     of one step read their maps off the step. The row substitution defines one row of its state a step, which
     is no one matrix on every column: its split is its own (``test_compose_walk``), so the pin names the chunk
-    loop's kernel, and every kernel is kept whole: a cut the prior takes would leave no kernel of that name."""
+    loop's kernel, and every other kernel is kept whole: a cut the prior takes would leave no kernel of that name.
+
+    The kernel that stores the rule's output runs the chunk loop's state too, in the loop that reads it back, and
+    what it stores each step is no affine map of the state. The state is a seam of that kernel: cut out, it is the
+    kernel of its own steps, and that kernel is the one the split composes."""
     import torch  # noqa: PLC0415
 
     from emmy.commands.trace import graph_from_code  # noqa: PLC0415
     from emmy.compiler.pipeline import LOOP_PASSES  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
     from tests.compiler.passes.test_roll_recurrence import _run as run_loops  # noqa: PLC0415
 
     graph, _, (module, _, _) = graph_from_code(_WRAPPED_RULE)
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(Pipeline.build(LOOP_PASSES).run(graph))
-    carrying = [node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
-    (chunks,) = (node.op.with_io(lifted, node).name for node in carrying if _affine(node.op) is not None)
-    with pinned_knobs({f"REDUCE@{chunks}": pin, "REDUCE": "", "PLACE": "fuse"}):
+    states = {
+        node.op.with_io(lifted, node).name: [
+            seam for seam in cuttable_seams(node.op) if seam.target is not None and seam.target.seed is not None
+        ]
+        for node in lifted.nodes.values()
+        if isinstance(node.op, TileOp) and node.op.carries
+    }
+    ((walk, (state,)),) = ((name, seams) for name, seams in states.items() if seams)
+    cut = {f"PLACE@{walk}/{state.spelling.partition('@')[2]}": "cut", "PLACE": "fuse", "REDUCE": ""}
+    with pinned_knobs(cut):
+        apart = Pipeline.build(["tile/cut"], select=["cut"]).run(lifted)
+    carrying = [node for node in apart.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
+    (chunks,) = (node.op.with_io(apart, node).name for node in carrying if _affine(node.op) is not None)
+    with pinned_knobs({**cut, f"REDUCE@{chunks}": pin}):
         graph = Pipeline.build(["tile/cut"], select=["cut"]).run(lifted)
     names = [node.id for node in graph.nodes.values() if isinstance(node.op, TileOp)]
     assert not any(name.endswith("__probe") for name in names)

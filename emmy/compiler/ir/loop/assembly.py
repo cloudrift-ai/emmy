@@ -136,19 +136,20 @@ def fed(found: Collection[Subroutine]) -> set[Subroutine]:
 
 
 def in_steps(body: Body) -> set[Subroutine]:
-    """The recurrences ``body`` runs step by step: the calls of one stand at one step of its own (``in_step``), every
-    other call of it reads a step back from there, at any cell, and no other recurrence reads it. Any other is run
-    over its cells ahead of what reads it."""
-    calls: dict[Subroutine, list[Call]] = {}
-    for stmt in body.iter():
-        if isinstance(stmt, Call) and stmt.target.seed is not None:
-            calls.setdefault(stmt.target, []).append(stmt)
+    """The recurrences ``body`` runs step by step, and no other recurrence reads. One of three holds of its calls:
+
+    - one stands at a step of its own (``in_step``), and every other reads a step back from there, at any cell;
+    - none does, and every one reads one step at one cell: the step runs where it is read (``read_at_one_cell``);
+    - none does, and every one reads steps back along one loop of ``body``, at any cell: the step runs in that loop,
+      after what reads it (``stepped_back``).
+
+    Any other recurrence is run over its cells ahead of what reads it."""
+    calls = recurrence_calls(body)
 
     def one(target: Subroutine) -> bool:
         runs = {call.args for call in calls[target] if in_step(target, call.args) == call.args}
         if not runs:
-            # Its step runs where it is read: every read is of one step, at one cell.
-            return None not in (found := {in_step(target, call.args) for call in calls[target]}) and len(found) == 1
+            return read_at_one_cell(target, calls[target]) or stepped_back(body, target, calls[target]) is not None
         step = next(iter(runs))[0]
 
         def earlier(at) -> bool:
@@ -163,6 +164,42 @@ def in_steps(body: Body) -> set[Subroutine]:
         return len(runs) == 1 and all(call.args in runs or earlier(call.args[0]) for call in calls[target])
 
     return {target for target in calls if one(target)} - fed(recurrences(body))
+
+
+def recurrence_calls(body: Body) -> dict[Subroutine, list[Call]]:
+    """The calls of each recurrence that stand in ``body`` itself, at any depth of its loops."""
+    calls: dict[Subroutine, list[Call]] = {}
+    for stmt in body.iter():
+        if isinstance(stmt, Call) and stmt.target.seed is not None:
+            calls.setdefault(stmt.target, []).append(stmt)
+    return calls
+
+
+def read_at_one_cell(target: Subroutine, calls: Collection[Call]) -> bool:
+    """Whether every one of ``calls``, the calls of ``target``, reads one step of it at one cell: its step then runs
+    where it is read."""
+    found = {in_step(target, call.args) for call in calls}
+    return None not in found and len(found) == 1
+
+
+def stepped_back(body: Body, target: Subroutine, calls: Collection[Call]) -> Loop | None:
+    """The loop of ``body`` along which every one of ``calls``, the calls of ``target``, reads the recurrence steps
+    back, at more than one cell: each reads step ``x - c`` of the loop's coordinate ``x``, ``c`` at least one. The
+    recurrence's step then runs in that loop, over its cells, after what reads it. ``None`` where the calls name no
+    one such loop, the loop is a reduction (which reads every step, in no order), or an extent is not static."""
+    if read_at_one_cell(target, calls):
+        return None
+    along = set()
+    for call in calls:
+        at = call.args[0]
+        back = isinstance(at, BinaryExpression) and at.op == "-" and isinstance(at.left, Var) and isinstance(at.right, Literal)
+        if not back or at.right.value < 1:
+            return None
+        along.add(at.left.name)
+    loops = [stmt for stmt in body.iter() if isinstance(stmt, Loop) and stmt.axis.name in along]
+    if len(along) != 1 or len(loops) != 1 or loops[0].is_reduce:
+        return None
+    return loops[0] if loops[0].axis.extent.is_static and target.axes[0].extent.is_static else None
 
 
 def seed_buffers(body: Body) -> set[str]:
@@ -317,8 +354,11 @@ def cut_subroutines(
     rewritten: dict[Subroutine, Subroutine] = {}
     orders = orders or {}
     stepped = in_steps(body) & in_place
-    # A recurrence called at plain coordinates runs its steps there; one called only steps back, where it is read.
+    # A recurrence called at plain coordinates runs its steps there; one called only steps back, where it is read,
+    # or in the loop it is read back along.
     plain = {stmt.target for stmt in body.iter() if isinstance(stmt, Call) and in_step(stmt.target, stmt.args) == stmt.args}
+    calls = recurrence_calls(body)
+    along = {target: loop for target in stepped - plain if (loop := stepped_back(body, target, calls[target])) is not None}
 
     def ordered(target: Subroutine, at: tuple) -> tuple:
         return tuple(at[position] for position in orders.get(target, range(len(at))) if position is not None)
@@ -338,7 +378,7 @@ def cut_subroutines(
         # A step runs where the body itself calls it; a subroutine reads what is stored.
         if own is None and stmt.target in stepped and at == stmt.args:
             return (stmt.replace(target=over_workspaces(stmt.target)), Write(workspace, stored_at(stmt.target, at), (stmt.name,)))
-        if own is None and stmt.target in stepped - plain and at is not None:
+        if own is None and stmt.target in stepped - plain - set(along) and at is not None:
             value = f"{stmt.name}__step"
             return (
                 Call(value, over_workspaces(stmt.target), at),
@@ -392,7 +432,41 @@ def cut_subroutines(
             stmts = (Loop(axis, stmts),)
         return Body(stmts)
 
-    rest = _stores_last(body.map(read), {cuts[target] for target in stepped})
+    def step_along(target: Subroutine, loop: Loop) -> Statement:
+        """The step of ``target`` over its cells, stored at ``loop``'s coordinate: what the loop's body reads steps
+        back. The loop may run more steps than the recurrence has, since nothing reads the last ones. There the step
+        is taken at the recurrence's last step again, so it reads nothing the recurrence does not."""
+        workspace, steps = cuts[target], target.axes[0].extent.as_static()
+        step = Var(loop.axis.name)
+        cells = tuple(Axis(f"{workspace}__cell{position}", axis.extent) for position, axis in enumerate(target.axes[1:]))
+        at = (step, *(Var(axis.name) for axis in cells))
+        taken = step
+        if loop.axis.extent.as_static() > steps:
+            taken = TernaryExpression(BinaryExpression("<", step, Literal(steps, "int")), step, Literal(steps - 1, "int"))
+        value = f"{workspace}__step"
+        stmts: tuple[Statement, ...] = (
+            Call(value, over_workspaces(target), (taken, *at[1:])),
+            Write(workspace, stored_at(target, at), (value,)),
+        )
+        for axis in reversed(ordered(target, (loop.axis, *cells))[1:]):
+            stmts = (Loop(axis, stmts),)
+        return stmts[0]
+
+    def stepping(stmts: Body, steps: dict[str, Statement]) -> Body:
+        """``stmts`` with each step of ``steps`` the last statement of the loop it is named by."""
+        out = []
+        for stmt in stmts:
+            if nested := stmt.nested():
+                stmt = stmt.with_bodies(tuple(stepping(child, steps) for child in nested))
+            if isinstance(stmt, Loop) and stmt.axis.name in steps:
+                stmt = stmt.with_bodies((Body((*stmt.body, steps[stmt.axis.name])),))
+            out.append(stmt)
+        return Body(tuple(out))
+
+    rest = body.map(read)
+    if along:
+        rest = stepping(rest, {loop.axis.name: step_along(target, loop) for target, loop in along.items()})
+    rest = _stores_last(rest, {cuts[target] for target in stepped})
     return {workspace: piece(target, workspace) for target, workspace in cuts.items() if target not in stepped}, rest
 
 

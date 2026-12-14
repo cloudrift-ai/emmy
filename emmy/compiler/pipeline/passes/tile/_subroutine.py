@@ -26,7 +26,17 @@ from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import cut_subroutines, definitions, fed, in_steps, recurrences, storing, walk_orders
+from emmy.compiler.ir.loop.assembly import (
+    cut_subroutines,
+    definitions,
+    fed,
+    in_steps,
+    recurrence_calls,
+    recurrences,
+    stepped_back,
+    storing,
+    walk_orders,
+)
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
     Accum,
@@ -357,7 +367,11 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     computes in passing, and one that only loads copies global memory: storing either removes no work. A recurrence
     and its seed are the kernel's state, and a subroutine that calls a recurrence runs inside the step, after the
     step before it, so its own kernel would run every step ahead of the first. One the kernel only copies to its
-    outputs is the kernel itself (:func:`_only_copied`)."""
+    outputs is the kernel itself (:func:`_only_copied`).
+
+    One recurrence is a seam: a state the kernel only reads steps back along one of its loops (``stepped_back``).
+    The kernel runs its step in that loop, and no output holds it. Cut, it is the kernel of its own steps, which
+    stores every one, and what read it reads that workspace."""
     if tile.loop is None:
         return ()
     body = outlined(tile)
@@ -374,6 +388,13 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         and not all(isinstance(stmt, Load) for stmt in target.body.iter())
         and not _only_copied(body, target)
     ]
+    # Read as the lift reads the kernel, where every call of a recurrence stands in the kernel's own statements. The
+    # outlined kernel holds the same recurrences in the same order, each over the subroutines it keeps.
+    written = steps_written_out(tile.loop.body)
+    calls = recurrence_calls(written)
+    for read, target in zip(recurrences(written), carried, strict=True):
+        if read in calls and read not in fed(calls) and stepped_back(written, read, calls[read]) is not None:
+            offered.append(target)
     listed = _listed(tile)
     alike: dict[str, list[Subroutine]] = {}
     for target in offered:
@@ -597,9 +618,14 @@ def stored_as(tile: TileOp, seams) -> dict[Seam, tuple[str, tuple]]:
     }
 
 
-def output_map(root: Node) -> dict[str, str]:
-    """Stable temporary output names used by every cut sibling of ``root``."""
-    return {name: f"{name}{_PLACED}" for name in root.buffer_names()}
+def output_map(root: Node, seams=()) -> dict[str, str]:
+    """Stable temporary output names used by every sibling of the cut of ``root`` at ``seams``: one per buffer of the
+    kernel a piece of that cut writes. A state the cut takes out leaves no port: the kernel of its steps stores it
+    in its workspace. The ports that stay are the first ones, since a kernel numbers its ports by its own states."""
+    ports = [port.name for port in state_ports(root.op, root.id)]
+    out = sum(seam.target is not None and seam.target.seed is not None for seam in seams)
+    gone = set(ports[len(ports) - out :]) if out else set()
+    return {name: f"{name}{_PLACED}" for name in root.buffer_names() if name not in gone}
 
 
 def _reads(kernel: LoopOp, buffers) -> list[str]:
@@ -684,13 +710,17 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     held = (*tile.place.serial, *tile.place.free)
     units = tuple(sum(other.extent != 1 for other in held[:at]) for at, axis in enumerate(held) if axis.extent == 1)
     known: dict[Subroutine, object] = {}
-    stored = {target: workspace_dtype(target, tile.inputs, known) for target in workspaces}
+    # A state is stored at its own type, as the cut the lift forces stores one.
+    stored = {target: (workspace_dtype if target.seed is None else value_dtype)(target, tile.inputs, known) for target in workspaces}
     fragment, rest, tensors = _stored_pieces(root, body, workspaces, stored, tile.inputs.__getitem__, units=units)
 
-    renamed = output_map(root)
+    renamed = output_map(root, seams)
     by_name = dict(zip(root.buffer_names(), root.outputs, strict=True))
+    # A state's port is its kernel's own buffer: no piece inherits one, and the piece that keeps a state takes its
+    # own below, once it is lifted.
+    private = {port.name for port in state_ports(tile, root.id)}
     taken = [name for seam in owning for name in seam.outputs]
-    kept = tuple(name for name in root.buffer_names() if name not in taken)
+    kept = tuple(name for name in root.buffer_names() if name not in taken and name not in private)
     for outputs in (*(seam.outputs for seam in owning), kept):
         if not outputs:
             continue  # a composed decision may hand every output away: no piece keeps the rest
@@ -723,9 +753,11 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
                 knobs=consume_kernel_row(lifted.knobs),
             )
             node.hints.set(PIECE, True)
-            # A state's port is laid out as the kernel that keeps the state stores it, and that is this piece now.
-            own = {port.name: port.shape for port in state_ports(lifted, root.id)}
-            node.outputs = tuple(replace(port, shape=own.get(placed.get(port.name, port.name), port.shape)) for port in node.outputs)
+            # A piece that keeps a state owns the state's port, laid out as the piece stores the state and named
+            # under the name the piece's node takes once the fragment is spliced in.
+            ports = state_ports(lifted, placed.get(node.id, node.id))
+            node.outputs = (*node.outputs, *(replace(port, name=renamed.get(port.name, port.name)) for port in ports))
+            fragment.outputs.extend(renamed[port.name] for port in ports if port.name in renamed)
     return fragment
 
 

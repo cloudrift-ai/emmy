@@ -110,3 +110,94 @@ def test_the_cut_kernels_match_eager_on_the_gpu() -> None:
         exact = module.double()(*(tensor.double() for tensor in example))
     (got,) = result.outputs.values()
     _held(got, exact)
+
+
+_READ_BACK = """
+import torch, torch.nn as nn
+class ReadBack(nn.Module):
+    # four chunks of four rows, the chunk a dimension of its own; a chunk's output reads the state the chunk before
+    # left, as a matrix and as its transpose, and no output holds the state. Nothing reads the state the last chunk
+    # leaves, so the state has three steps
+    def forward(self, q, k, state):
+        q, k = q.reshape(2, 4, 4, 8), k.reshape(2, 4, 4, 8)
+        outs = []
+        for c in range(4):
+            outs.append(q[:, c] @ state + q[:, c] @ state.transpose(1, 2))
+            state = state + k[:, c].transpose(1, 2) @ (k[:, c] @ state)
+        return torch.stack(outs, 1)
+m = ReadBack()
+m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 8, 8))
+"""
+_READ_BACK_NAMES = ("q", "k", "state")
+
+
+def _state_seams(tile: TileOp) -> list:
+    return [seam for seam in cuttable_seams(tile) if seam.target is not None and seam.target.seed is not None]
+
+
+def test_a_state_read_only_steps_back_runs_in_the_loop_that_reads_it() -> None:
+    """The output reads the state a step back at two cells, and no call of the state stands at a step of its own. The
+    kernel runs the state all the same: its step runs in the loop the output reads it back along, after the output,
+    so the lift holds one kernel with the output's steps for its serial axis. The loop runs one step more than the
+    state has, since nothing reads the last one."""
+    from emmy.compiler.ir.loop import LoopOp  # noqa: PLC0415
+    from emmy.compiler.ir.loop.assembly import in_steps, recurrences  # noqa: PLC0415
+    from emmy.compiler.ir.stmt import written_out  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import forced  # noqa: PLC0415
+
+    graph = graph_from_code(_READ_BACK)[0]
+    fused = Pipeline.build(LOOP_PASSES).run(graph)
+    (kernel,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
+    body = written_out(kernel.body)
+    (state,) = recurrences(body)
+    assert in_steps(body) == {state} and not forced(body)
+    (walk,) = _tiles(Pipeline.build(["tile/lift"]).run(fused))
+    (steps,) = walk.op.place.serial
+    assert walk.op.carries and steps.extent.as_static() == 4 and state.axes[0].extent.as_static() == 3
+
+
+def test_a_state_read_only_steps_back_is_a_seam_and_cut_out_it_is_the_kernel_of_its_own_steps() -> None:
+    """No output holds such a state, so keeping it in the kernel that reads it is a choice: the state is a seam.
+    Cut, it is a kernel of its own that stores every step in a workspace, the kernel that stores the output carries
+    nothing and reads that workspace, and no port of the state is left on it."""
+    graph = graph_from_code(_READ_BACK)[0]
+    (walk,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph))
+    (seam,) = _state_seams(walk.op)
+    with pinned_knobs({f"PLACE@{walk.op.name}/{seam.spelling.partition('@')[2]}": "cut", "PLACE": "fuse"}):
+        cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
+    (keeps,) = (node for node in _tiles(cut) if node.op.carries)
+    (reads,) = (node for node in _tiles(cut) if not node.op.carries)
+    (workspace,) = keeps.outputs
+    assert workspace.name in reads.inputs and sorted(dim.as_static() for dim in workspace.shape) == [2, 3, 8, 8], "every step is stored"
+    assert [tensor.name for tensor in reads.outputs] == list(cut.outputs)
+
+
+def test_a_state_read_only_steps_back_matches_eager_on_every_backend(run_graph) -> None:
+    graph, _, (module, example, _) = graph_from_code(_READ_BACK)
+    with torch.no_grad():
+        exact = module.double()(*(tensor.double() for tensor in example))
+    feed = {name: tensor.numpy() for name, tensor in zip(_READ_BACK_NAMES, example, strict=True)}
+    (got,) = run_graph(graph, feed).values()
+    _held(got, exact)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("state", ["kept", "cut"])
+def test_a_state_read_only_steps_back_matches_eager_on_the_gpu_kept_and_cut(state: str) -> None:
+    from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
+
+    graph, _, (module, example, _) = graph_from_code(_READ_BACK)
+    (walk,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph))
+    (seam,) = _state_seams(walk.op)
+    placed = {f"PLACE@{walk.op.name}/{seam.spelling.partition('@')[2]}": "cut"} if state == "cut" else {}
+    with pinned_knobs({"PLACE": "fuse", **placed, "FAST_MATH": "off"}):
+        compiled, kernels = compile_with_kernels(graph)
+    assert len(kernels) == (2 if state == "cut" else 1)
+    result, _ = CudaBackend().run(
+        compiled, input_data={name: tensor.numpy() for name, tensor in zip(_READ_BACK_NAMES, example, strict=True)}
+    )
+    with torch.no_grad():
+        exact = module.double()(*(tensor.double() for tensor in example))
+    (got,) = result.outputs.values()
+    _held(got, exact)

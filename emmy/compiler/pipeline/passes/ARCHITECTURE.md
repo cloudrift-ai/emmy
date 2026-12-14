@@ -104,8 +104,15 @@ step of its choice, one that feeds another, a seed a producer computes. What the
 out ahead of the lift, by the cut's own rewrite (`_subroutine.forced` finds it, the lift rule takes it): a seam with one
 arm, so no decision. It is forced because the lift cannot hold the kernel yet, and each such cut says what the lift
 lacks; as the lift learns to hold more, fewer are forced. A recurrence the kernel does
-not call at one step of its own (`in_steps`) becomes the kernel of its steps, which stores every step, or the last alone
-where nothing reads another; the rest reads the stored steps back, and the seed before the first. A seed that is neither
+not run step by step (`in_steps`) becomes the kernel of its steps, which stores every step, or the last alone
+where nothing reads another; the rest reads the stored steps back, and the seed before the first. A kernel runs a
+recurrence step by step in one of three ways: a call of it stands at a step of its own; every call reads one step at
+one cell, and the step runs where it is read; or every call reads it steps back along one loop of the kernel, at any
+cell, and the step runs in that loop after what reads it (the output of a chunk loop reads the state the chunk before
+left). In the third way no output holds the state, so keeping it is a choice: the state is a seam of that kernel
+(`PLACE@s_<12 hex>`, the recurrence's name), and cut out it is the kernel of its own steps as above. The loop may
+run more steps than the state has, since nothing reads the last ones; the step is then taken at the state's last step
+again, so it reads nothing the recurrence does not, and stores a state nothing reads. A seed that is neither
 a buffer nor a number is stored over its cells by a kernel ahead of the loop. A recurrence inside a step carries the
 outer step among its cells. The forced cut starts as every cut does (`_stored_pieces`, shared with `realize`): its
 workspaces take the cut's one layout rule below, laid out as the kernel that reads them walks them, a seed as its

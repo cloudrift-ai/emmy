@@ -31,7 +31,8 @@ import numpy as np
 
 from emmy.compiler.ir.address import flat_accesses
 from emmy.compiler.ir.expression import Literal, Var
-from emmy.compiler.ir.loop.assembly import definitions, first_touch, stored_in_place
+from emmy.compiler.ir.loop.analysis import BodyAnalysis
+from emmy.compiler.ir.loop.assembly import first_touch, stored_in_place
 from emmy.compiler.ir.loop.render import RenderCtx, render_body
 from emmy.compiler.ir.stmt import Body, Call, Loop, Statement, Write, written_out
 from emmy.compiler.ir.types import explicit_conversions
@@ -130,11 +131,14 @@ def _with_states(body: Body) -> tuple[Body, dict[str, tuple[int, ...]]]:
             fill = (Loop(axis, fill),)
         # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
         stmts[first:first] = (stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill)))
-    steps = {target.name: target.axes[0] for target in definitions(body) if target.seed is not None}
-    # A state is stored at its step and then its cells as the seed has them, which is the store's own order.
-    return Body(tuple(stmts)), {
-        name: tuple(int(axis.extent.as_static()) for axis in (steps[name], *seed.axes)) for name, seed in seeds.items()
-    }
+    # A state's buffer spans what its store is written over: a slot for every step the kernel's loop runs, which may
+    # be more than the recurrence has, and the cells in the store's own order.
+    shapes: dict[str, tuple[int, ...]] = {}
+    for write, scope in BodyAnalysis.from_body(plain).writes:
+        if write.output in seeds:
+            extents = {axis.name: int(axis.extent.as_static()) for axis in scope.enclosing}
+            shapes[write.output] = tuple(extents[entry.name] if isinstance(entry, Var) else 1 for entry in write.index)
+    return Body(tuple(stmts)), shapes
 
 
 # ---------------------------------------------------------------------------

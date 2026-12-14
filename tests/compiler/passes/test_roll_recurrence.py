@@ -642,8 +642,8 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     its zero state enters the first step through a broadcast that belongs to the step, it keeps
     a second value per step (``v_new``) beside the state, and it reads a running sum of the decays. The decays'
     sum, the rows of each chunk's substitution, the chunks' state and the outputs that read them are one kernel.
-    Run as Loop IR, where a recurrence executes as it is spelled, and again after the lift cut it into the
-    kernels of its steps."""
+    Run as Loop IR, where a recurrence executes as it is spelled, and again after the lift cut the decays' sum and
+    the rows into kernels of their own: the kernel that stores the output runs the chunks' state."""
     code = _GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2")
     graph, _, (module, _, _) = graph_from_code(code)
     fused = Pipeline.build(LOOP_PASSES).run(graph)
@@ -673,7 +673,9 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     lifted = Pipeline.build(["tile/lift"]).run(fused)
     tiles = [node.op for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
     serial = sorted(axis.extent.as_static() for tile in tiles for axis in tile.place.serial)
-    assert serial == [3, 7], "the rows and the chunks run step by step; the decays' sum is one ordered reduction"
+    # The chunks' state runs in the loop of the output that reads it a chunk back, which has a step more than the
+    # state: nothing reads the state the last chunk leaves.
+    assert serial == [4, 7], "the rows and the chunks run step by step; the decays' sum is one ordered reduction"
     # A step holds what it reads of the kernel's other values in place, and each is a seam: whether it is stored
     # once or computed again by every cell of every step is the cut's choice.
     assert all(cuttable_seams(tile) for tile in tiles if tile.carries)

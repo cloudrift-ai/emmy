@@ -974,6 +974,11 @@ As built so far:
 - **The cells go by content.** With all of the above no reader takes a cell by place, a cut piece's state port
   follows the piece's own store, and the order of a recurrence's cells decides its identity and nothing else.
 
+**6.2 and 6.3, as taken:** the respelling of a state's site by content waits for 6.5, where a subroutine that is
+no recurrence gets a second place to live; until then a content address would re-spell 88 stored keys and 25 test
+lines and add no capability. 6.3 has nothing to order until a kernel stores and loads one value within a step (6.5,
+6.6). So 6.4 is built first.
+
 **6.2 The storage site.** Today only a carried state has a storage site; a subroutine that is no recurrence has no
 schedule key at all. This stage makes the site for every subroutine a kernel keeps, addressed by its content, with its
 values: computed where it is read, a buffer, shared memory and registers. For a state the buffer is the state port of
@@ -996,6 +1001,16 @@ Tile is the kernel it was lifted from.
 **6.4 The output runs in the step.** After PR 5 the output of chunk `c` is one body for every chunk. It reads the
 state at `c - 1` and `v_new` at `c`, so the kernel that carries the state runs it step by step and stores it with the
 step's other values.
+
+As built: a kernel runs a recurrence it only reads steps back along one of its loops, at any cell, in that loop
+(`stepped_back` in `ir/loop/assembly`, the third way of `in_steps`). On the chunk rule the lift then holds the
+output and the state as one kernel, and forces out the decays' running sum and the solve alone. The loop runs one
+step more than the state has; the state's step is taken at its last step again there, which reads nothing the
+recurrence does not and stores a state nothing reads. A guard on that store's own computation would save one step
+of the state's update in `chunks`: left for the cleanup phase. No output holds such a state, so it is a seam of the
+kernel (`PLACE@s_<name>`): cut, it is the kernel of its own steps, as the forced cut made it, and the carry split
+is offered on that kernel. On the RTX 5090 at 32 rows both arms match eager: 43 us with the state cut out, as before
+the stage, and 242 us with it kept, which is what the prior picks where nothing is measured.
 
 **6.5 The lowering and the runtime.** A fill, a barrier, the readers, built from what `035_shared_carry` and the
 register storage do for a state. The runtime takes a buffer that belongs to one launch: only a value kept in global

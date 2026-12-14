@@ -64,7 +64,7 @@ def _cut_arm(root: Node, materialize, seams, joins=()) -> DeferredFork:
     joined = {id(seam) for pair in joins for seam in pair}
     knobs = {seam.spelling: "cut" for seam in seams if id(seam) not in joined}
     knobs.update((joined_spelling(producer, region), "cut") for producer, region in joins)
-    return DeferredFork(materialize, knobs, structural=True, output=output_map(root))
+    return DeferredFork(materialize, knobs, structural=True, output=output_map(root, seams))
 
 
 def _resolved_seams(tile: TileOp, seams, cuts, others=()) -> dict[str, tuple | None]:
