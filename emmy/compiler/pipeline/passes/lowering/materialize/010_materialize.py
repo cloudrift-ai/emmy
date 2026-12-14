@@ -48,10 +48,9 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
     # request is a bug — the materializer only lowers single-launch kernels.
     if tile.schedule is not None and tile.schedule.kernel.state.transport == "reg":
         return _resident(match, root, tile)
-    if tile.carries:
-        from emmy.compiler.pipeline.passes.tile._fromloop import serial_form  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import serial_form  # noqa: PLC0415
 
-        tile = serial_form(tile, root.id)
+    tile = serial_form(tile, root.id)
     # The schedule addressed the kernel with each range left on its term (``TileOp.scheduled``), and every tier
     # reads a range itself: as the bounds of its loop, or as the chunks it walks and the mask of the block a bound cuts.
     tile = tile.scheduled()

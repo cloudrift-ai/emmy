@@ -21,7 +21,7 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, TernaryExpression, Var, apply
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions, in_step, recurrence, recurrences, seeded, stored_in_place
+from emmy.compiler.ir.loop.assembly import fed, in_step, recurrence, recurrences, seeded, stored_in_place
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
 from emmy.compiler.ir.sigma import Sigma
@@ -658,10 +658,6 @@ class State(NamedTuple):
         return self.store.values[0]
 
 
-class NotOneSerialAxis(ValueError):
-    """A kernel's recurrences do not run under one outermost loop over their steps."""
-
-
 def _added(target: Subroutine) -> Subroutine | None:
     """What each step of the recurrence ``target`` adds, where it is a running sum: a step is a sum, one term of it
     the step before at its own cell, from zero."""
@@ -757,17 +753,21 @@ def _suffixed(suffix: str, names: frozenset[str]):
 
 def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
     """The sums, by the name of their accumulator, whose loop stores at a step a value that is no observation of
-    the running state (``_observers``): the fold over the steps has no place for it."""
+    the running state (``_observers``), or stores under a loop of the step: the fold over the steps has no place
+    for either."""
     out: set[Subroutine] = set()
     for loop in body.iter():
         if not isinstance(loop, Loop):
             continue
         accums = [stmt for stmt in loop.body if isinstance(stmt, Accum)]
         stored = tuple(dict.fromkeys(value for stmt in loop.body if isinstance(stmt, Write) for value in stmt.values))
-        if not stored or not any(stmt.name in sums for stmt in accums):
+        below = any(isinstance(inner, Write) for stmt in loop.body if stmt.nested() for inner in Body((stmt,)).iter())
+        if not (stored or below) or not any(stmt.name in sums for stmt in accums):
             continue
         step = tuple(stmt for stmt in loop.body if not isinstance(stmt, (Accum, Write)))
         try:
+            if below:
+                raise ValueError("a store under a loop of the step")
             _observers(step, stored, tuple(stmt.name for stmt in accums), loop.axis.name)
         except ValueError:
             out.update(sums[stmt.name] for stmt in accums if stmt.name in sums)
@@ -785,13 +785,14 @@ def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
     (``025_lower_scan`` writes one, and fusion merges it with its producer and readers). Where ``body`` calls it
     only at its own steps, in a loop over them no other recurrence steps in, the call is the accumulator of that
     loop, observed at every step: the scan the lift reads as an observed fold (``scan_from_loop``). A sum called
-    any other way stays a recurrence, and so does one a step stores a value of that is no observation of it
-    (``_observers``)."""
+    any other way stays a recurrence, and so does one another recurrence's step or seed reads (``fed``), and one a
+    step stores a value of that is no observation of it (``_observers``)."""
     calls: dict[Subroutine, list[Call]] = {}
     for stmt in body.iter():
         if isinstance(stmt, Call) and stmt.target.seed is not None:
             calls.setdefault(stmt.target, []).append(stmt)
-    added = {target: found for target in calls if (found := _added(target)) is not None}
+    read = fed(recurrences(body))
+    added = {target: found for target in calls if target not in read and (found := _added(target)) is not None}
     while added:
         plain = {target for target in added if all(in_step(target, call.args) == call.args for call in calls[target])}
         others = [(target, in_step(target, call.args)) for target, found in calls.items() if target not in plain for call in found]
@@ -810,9 +811,7 @@ def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
 def stored_form(body: Body) -> tuple[Body, dict[str, State]]:
     """``body``'s storing kernel (``stored_in_place``) and its states, by name. A running sum is no state: it is
     the ordered reduction over its steps (``running_sums``)."""
-    summed, sums = running_sums(body)
-    if sums and any(target.seed is not None for target in definitions(summed)):
-        raise NotOneSerialAxis("a running sum and a recurrence are the steps of two loops")
+    summed, _ = running_sums(body)
     plain, seeds = stored_in_place(summed)
     plain = _typed_states(plain, summed)
     return plain, {write.output: State(write, seeds[write.output]) for write in plain.writes if write.output in seeds}
@@ -821,19 +820,12 @@ def stored_form(body: Body) -> tuple[Body, dict[str, State]]:
 def _typed_states(plain: Body, body: Body) -> Body:
     """``plain``, the storing kernel of ``body``, with each load of a state saying the state's type (``value_dtype``).
     A state buffer is the kernel's own and no tensor types it, so a load of it with no type reads as f32. A state
-    with no type to read stays as it is.
-
-    A state that is no float is refused by name: the step reads it through a select of the state and its seed, which
-    the lowering types as a float, and an integer past what a float holds exactly would come back another integer.
-    A running sum is no state (``running_sums``): it is folded as every reduction of integers is."""
+    with no type to read stays as it is."""
     from emmy.compiler.pipeline.passes.tile._subroutine import value_dtype  # noqa: PLC0415 — it imports this module
 
     known: dict[Subroutine, object] = {}
     types = {target.name: value_dtype(target, {}, known) for target in recurrences(steps_written_out(body))}
     types = {name: dtype for name, dtype in types.items() if dtype is not None}
-    exact = [f"{name} ({dtype})" for name, dtype in types.items() if dtype.np.kind != "f"]
-    if exact:
-        raise ValueError(f"the lift holds a state in float registers, and the kernel carries {', '.join(exact)}")
 
     def typed(stmt: Statement) -> Statement:
         if isinstance(stmt, Load) and stmt.dtype is None and stmt.input in types:
@@ -841,6 +833,14 @@ def _typed_states(plain: Body, body: Body) -> Body:
         return stmt
 
     return plain.map(typed) if types else plain
+
+
+def _in_floats(plain: Body, states: Collection[str]) -> bool:
+    """Whether every state of ``states`` holds floats, by the type its loads in ``plain`` say. A launch reads a
+    state it carries through a select of the state and its seed, which the lowering types as a float: an integer
+    past what a float holds exactly would come back another integer. A running sum is no state (``running_sums``):
+    it is folded as every reduction of integers is."""
+    return all(load.dtype is None or load.dtype.np.kind == "f" for load in plain.loads if load.input in states)
 
 
 def carried(tile: TileOp) -> tuple[Body, dict[str, State]]:
@@ -995,14 +995,18 @@ def peeled_steps(body: Body) -> tuple[dict[str, State], list, list, list]:
     axes, the one among them that is the steps of those states, and what is left under them.
 
     A kernel is launched once a step where it is the steps of its states and nothing else: one outermost loop is the
-    steps of every state, and each state starts from a buffer or a number, which a launch reads at any step
-    (``read_whole``). That loop is the kernel's serial axis. Any other kernel runs its steps itself, each a loop of
-    what is left, among its other statements: a state is then a buffer of the kernel's own that holds its seed in its
-    first slot (``seeded``), and the kernel carries nothing between launches."""
+    steps of every state, and each state holds floats (``_in_floats``) and starts from a buffer or a number, which a
+    launch reads at any step (``read_whole``). That loop is the kernel's serial axis. Any other kernel runs its steps
+    itself, each a loop of what is left, among its other statements: a state is then a buffer of the kernel's own
+    that holds its seed in its first slot (``seeded``), and the kernel carries nothing between launches."""
     plain, states = stored_form(body)
     free, serial, cell = _peel(plain, states)
-    if states and not (serial and all(state.step == serial[0].name and read_whole(state.seed) for state in states.values())):
-        plain, _ = seeded(plain, {name: state.seed for name, state in states.items()})
+    launched = (
+        serial and _in_floats(plain, states) and all(state.step == serial[0].name and read_whole(state.seed) for state in states.values())
+    )
+    if states and not launched:
+        # The normal form places what the seeds brought in: a value of no loop ahead of every loop.
+        plain = written_out(seeded(plain, {name: state.seed for name, state in states.items()})[0])
         states = {}
         free, serial, cell = _peel(plain, states)
     return states, free, serial, cell
@@ -1138,7 +1142,7 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
     # as the term says: it only takes the name of the node's buffer.
     kept = {name: state_port(tile, name, prefix) for name in tile.own_buffers if name not in states and name not in tile.outputs}
     if not states:
-        return _renamed(tile, kept) if kept else tile
+        return _renamed(tile, kept, tile) if kept else tile
     (time,) = tile.place.serial
     step = Var(time.name)
     # Spelled as the normal form spells it: the shared-memory storage finds the first step by this test.
@@ -1192,13 +1196,12 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
         return (replace(spec, write=spec.write.replace(output=port, index=index), seed=None),)
 
     specs = tuple(kept for spec in tile.output_specs for kept in store(spec))
-    return _renamed(replace(tile, op=ported(tile.op), output_specs=specs, source=tile), kept)
+    return _renamed(replace(tile, op=ported(tile.op), output_specs=specs), kept, tile)
 
 
-def _renamed(tile: TileOp, buffers: dict[str, str]) -> TileOp:
-    """``tile`` with each buffer of ``buffers`` under its new name, in every load of the term and every store."""
-    if not buffers:
-        return tile
+def _renamed(tile: TileOp, buffers: dict[str, str], source: TileOp) -> TileOp:
+    """``tile`` with each buffer of ``buffers`` under its new name, in every load of the term and every store: a
+    form of the kernel ``source``."""
     done: dict[int, Fold] = {}
 
     def named(stmt: Statement) -> Statement:
@@ -1214,7 +1217,7 @@ def _renamed(tile: TileOp, buffers: dict[str, str]) -> TileOp:
         return done[id(node)]
 
     specs = tuple(replace(spec, write=spec.write.rename_buffers(buffers)) for spec in tile.output_specs)
-    return replace(tile, op=over(tile.op), output_specs=specs, source=tile if tile.source is None else tile.source)
+    return replace(tile, op=over(tile.op), output_specs=specs, source=source)
 
 
 def scheduled_form(tile: TileOp, prefix: str) -> TileOp:

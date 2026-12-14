@@ -225,15 +225,16 @@ _TO_THE_CUT = {"select": ["lift", "cut"]}
 
 
 def _coefficients_stored(graph) -> dict[str, str]:
-    """The pin that stores what the traced loop's step reads beside its state. The lift cuts the recurrence into the
-    kernel of its steps, whose step computes its coefficients where it reads them; with them stored, the step reads
-    two buffers and is the walk the split composes."""
+    """The pins that make the traced loop the walk the split composes. The lift holds the recurrence as a loop of
+    one kernel; cut out with its seed, it is the kernel of its steps, whose step computes its coefficients where it
+    reads them; with them stored too, the step reads two buffers."""
     from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
+    from tests.compiler.helpers import launched_walk  # noqa: PLC0415
 
-    lifted = Pipeline.build(["tile/lift"], select=_TO_THE_CUT["select"][:2]).run(graph)
-    (node,) = (node for node in lifted.nodes.values() if _carries(node.op))
-    return {seam.spelling: "cut" for seam in cuttable_seams(node.op)}
+    node, steps = launched_walk(Pipeline.build(["tile/lift"], select=_TO_THE_CUT["select"][:2]).run(graph))
+    stored = {f"PLACE@{node.op.name}/{seam.spelling.partition('@')[2]}": "cut" for seam in cuttable_seams(node.op)}
+    return {**steps, **stored}
 
 
 def _walk(rows: int, batch: str = "3"):

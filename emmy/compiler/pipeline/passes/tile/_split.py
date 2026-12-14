@@ -55,6 +55,7 @@ from emmy.compiler.ir.schedule.catalog import splitk_moves
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Select, SelectBranch, Write, written_out
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
+from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.ir.tile.ops import Sched, head, projection_regions, projection_root, projection_tail
 from emmy.compiler.ir.tile.split import merged, split_axis
 from emmy.compiler.pipeline import Match
@@ -595,13 +596,16 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
         if name in stored or name in declared or name in tile.outputs:
             continue
         writes = [spec.write for spec in tile.output_specs if spec.write.output == name]
+        dtype = F32
         if name in states:
             # A size-one dim a carried state spells ``0`` holds no cell, and its port has none.
             shape = tuple(tile.axis_of(index.name).extent for index in writes[0].index if isinstance(index, Var))
         else:
+            # A buffer stored and loaded in one launch holds what its loads say: a state's own type.
+            dtype = next((load.dtype for load in loaded_buffers(tile.op) if load.input == name and load.dtype is not None), F32)
             reached = ([reach(write.index[place]) for write in writes] for place in range(len(writes[0].index)))
             shape = tuple(max(dims, key=lambda dim: dim.as_static() if dim.is_static else dim.hint or 0) for dims in reached)
-        ports.append(Tensor(name=state_port(tile, name, prefix, declared), shape=shape, dtype=F32))
+        ports.append(Tensor(name=state_port(tile, name, prefix, declared), shape=shape, dtype=dtype))
     return tuple(ports)
 
 

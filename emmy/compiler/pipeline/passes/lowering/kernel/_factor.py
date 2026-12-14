@@ -70,6 +70,7 @@ from emmy.compiler.pipeline.passes.lowering.kernel._atom import (
     store_sink,
     unroll_ok_n,
 )
+from emmy.compiler.pipeline.passes.lowering.kernel._siblings import over_rounds
 from emmy.compiler.pipeline.passes.lowering.kernel._stage import sync_row_fill
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
 
@@ -1157,7 +1158,12 @@ def _lane_close(tail: list[Statement], lane: Axis | None, coop: int, ctx: Ctx, o
     if lane is None:
         body_tail = with_store(tail, ctx.output, ctx.grid, out_val)
     elif any(isinstance(s, Loop) and not s.is_reduce for s in tail):
-        body_tail = [_interleaved(s, Var(lane.name), coop, s.body) if isinstance(s, Loop) and not s.is_reduce else s for s in tail]
+        # A sweep whose rounds run in order is no lane's to take: every lane runs every round, and the sweeps of a
+        # round are distributed the same way.
+        def lanes(stmt: Statement) -> Statement:
+            return _interleaved(stmt, Var(lane.name), coop, stmt.body) if isinstance(stmt, Loop) and not stmt.is_reduce else stmt
+
+        body_tail = over_rounds(tail, lanes)
     elif any(isinstance(s, Loop) for s in tail):
         body_tail = list(tail)  # reduce-bearing scalar tail: identical per lane, stores deterministic
     else:

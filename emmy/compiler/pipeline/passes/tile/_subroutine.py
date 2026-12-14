@@ -30,7 +30,6 @@ from emmy.compiler.ir.loop.assembly import (
     NotSupported,
     cut_subroutines,
     definitions,
-    fed,
     in_steps,
     read_at_one_cell,
     recurrence_calls,
@@ -66,7 +65,7 @@ from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
 from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.loop.fusion._region import join
-from emmy.compiler.pipeline.passes.tile._fromloop import NotOneSerialAxis, peeled_steps, running_sum, running_sums
+from emmy.compiler.pipeline.passes.tile._fromloop import read_whole
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 from emmy.compiler.pipeline.passes.tile._split import input_fragment, state_ports
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
@@ -367,36 +366,39 @@ def _only_copied(body: Body, target: Subroutine) -> bool:
 def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     """Every seam of ``tile``'s kernel: the subroutines it keeps and the reductions it folds, at any depth, and its
     output regions where it has several. A subroutine with no parameter that folds nothing is a scalar the kernel
-    computes in passing, and one that only loads copies global memory: storing either removes no work. A recurrence
-    and its seed are the kernel's state, and a subroutine that calls a recurrence runs inside the step, after the
-    step before it, so its own kernel would run every step ahead of the first. One the kernel only copies to its
-    outputs is the kernel itself (:func:`_only_copied`).
+    computes in passing, and one that only loads copies global memory: storing either removes no work. A subroutine
+    that calls a recurrence runs inside the step, after the step before it, so its own kernel would run every step
+    ahead of the first. One the kernel only copies to its outputs is the kernel itself (:func:`_only_copied`).
 
-    One recurrence is a seam: a state the kernel only reads steps back along one of its loops (``stepped_back``).
-    The kernel runs its step in that loop, and no output holds it. Cut, it is the kernel of its own steps, which
-    stores every one, and what read it reads that workspace."""
+    A recurrence is a seam where the kernel is not the kernel of its steps already: one it runs among its other
+    statements, ahead of what reads it or in the loop that reads it back (``in_steps``). Uncut, its steps are a loop
+    of the kernel's term and its state a buffer of the kernel's own. Cut, it is the kernel of its own steps, which
+    stores every one, or the last where nothing reads another, and what read it reads that workspace. Its seed is a
+    seam like any subroutine: a seed the kernel computes, cut, is a buffer the state starts from."""
     if tile.loop is None:
         return ()
     body = outlined(tile)
     carried = recurrences(body)
-    states = {*carried, *(target.seed for target in carried)}
     stored = _stored_whole(body)
     offered = [
         target
         for target in definitions(body)
         if target not in stored
         and (target.axes or _folds(target))
-        and target not in states
+        and target not in carried
         and not recurrences(target.body)
         and not all(isinstance(stmt, Load) for stmt in target.body.iter())
         and not _only_copied(body, target)
     ]
+    # A seed the kernel computes is a value ahead of the first step: no call names it, its recurrence starts from it.
+    offered.extend(target.seed for target in carried if not read_whole(target.seed) and target.seed not in offered)
     # Read as the lift reads the kernel, where every call of a recurrence stands in the kernel's own statements. The
     # outlined kernel holds the same recurrences in the same order, each over the subroutines it keeps.
     written = steps_written_out(tile.loop.body)
     calls = recurrence_calls(written)
+    stepped = in_steps(written)
     for read, target in zip(recurrences(written), carried, strict=True):
-        if read in calls and read not in fed(calls) and stepped_back(written, read, calls[read]) is not None:
+        if read not in stepped or (read in calls and stepped_back(written, read, calls[read]) is not None):
             offered.append(target)
     return (*_spelled(tile, offered), *region_seams(tile))
 
@@ -789,9 +791,19 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     held = (*tile.place.serial, *tile.place.free)
     units = tuple(sum(other.extent != 1 for other in held[:at]) for at, axis in enumerate(held) if axis.extent == 1)
     known: dict[Subroutine, object] = {}
-    # A state is stored at its own type, as the cut the lift forces stores one.
+    # A state is stored at its own type, never at f32 for being a state: an integer count in a float workspace is
+    # wrong past what the float holds exactly.
     stored = {target: (workspace_dtype if target.seed is None else value_dtype)(target, tile.inputs, known) for target in workspaces}
-    fragment, rest, tensors = _stored_pieces(root, body, workspaces, stored, tile.inputs.__getitem__, units=units)
+    # A recurrence every reader reads at its last step keeps that step alone: each step stores over the one before.
+    steps = _steps_read(body)
+    last = frozenset(
+        target
+        for target in workspaces
+        if target.seed is not None
+        and (extent := target.axes[0].extent).is_static
+        and steps.get(target) == {Literal(int(extent.as_static()) - 1, "int")}
+    )
+    fragment, rest, tensors = _stored_pieces(root, body, workspaces, stored, tile.inputs.__getitem__, units=units, last=last)
 
     renamed = output_map(root, seams)
     # A state's port is its kernel's own buffer: no piece inherits one, and the piece that keeps a state takes its
@@ -867,102 +879,13 @@ def realize_kept(root: Node, seam: Seam) -> Graph:
     return fragment
 
 
-#: The temporary a kernel's own buffers travel under while the pieces of a forced cut are spliced in.
-_OUTER = "__outer"
-
-
-def forced(body: Body) -> dict[Subroutine, str]:
-    """What the lift cannot hold of the kernel ``body`` (written out), each with what the lift lacks for it.
-
-    A Tile kernel's term is one step: it runs under one outermost loop over the steps of its states, and reads each
-    state's seed, a buffer or a number. A Loop kernel may hold more, since fusion merges every kernel a stored edge
-    joins, recurrences among them. What the kernel does not run step by step is a seam with one arm:
-
-    - a recurrence the kernel does not call at one step of its own (``in_steps``). A running sum the kernel calls
-      only at its steps is no such recurrence: it is an ordered reduction (``running_sums``). One another recurrence
-      reads is cut like any other;
-    - a seed that is neither a buffer nor a number;
-    - every recurrence of a kernel left with recurrences that run under no single outermost loop."""
-    found = recurrences(body)
-    kept = {target for target in in_steps(body) if not running_sum(target)} | (running_sums(body)[1] - fed(found))
-    lacks: dict[Subroutine, str] = {}
-    for target in found:
-        if not _read(target.seed):
-            lacks.setdefault(target.seed, "a seed the kernel computes: a state starts from a buffer or a number")
-        if target not in kept:
-            lacks[target] = "a recurrence run where a call stands at a step of its own, or read a step back at one cell"
-    if not lacks and found:
-        try:
-            peeled_steps(body)
-        except NotOneSerialAxis:
-            lacks = dict.fromkeys(found, "recurrences that step under one outermost loop")
-    return lacks
-
-
-def _read(seed: Subroutine) -> bool:
-    """Whether ``seed`` is a buffer or a number: one load or one constant."""
-    return len(seed.body) == 1 and isinstance(seed.body[0], (Load, Let, Assign))
-
-
-def realize_forced(root: Node, buffer) -> tuple[Graph, dict[str, str]] | None:
-    """The fragment that replaces ``root``'s Loop kernel cut at what the lift cannot hold (:func:`forced`), with the
-    name each of the kernel's buffers travels under; ``None`` where the lift holds the kernel as it is.
-
-    Each cut recurrence is the kernel of its own steps, which stores every one, or the last alone where nothing reads
-    another; the rest reads them back, and reads the seed before the first step. A seed is cut into a kernel that
-    stores it over its cells, which the recurrence's kernel starts from. Each workspace is laid out as every cut's
-    is (:func:`_stored_pieces`): as the kernel that reads it walks it. A piece's step holds what it reads of the
-    kernel's other values in place, as fusion wrote it: which of those are stored, and which kernels the pieces are cut
-    into further, is the choice of each piece's own fork. Every kernel left is a Loop kernel, which the lift takes
-    like any other."""
-    op: LoopOp = root.op
-    if not recurrences(op.body):
-        return None
-    # Read as the lift reads it, every other subroutine computed where it is read: a reduction over a state is then
-    # a loop of the kernel that calls the recurrence, and how the kernel reads each one is in its statements.
-    body = written_out(op.body)
-    lacks = forced(body)
-    if not lacks:
-        return None
-    found = recurrences(body)
-    workspaces: dict[Subroutine, str] = {}
-    for target in found:
-        if target.seed in lacks:
-            workspaces.setdefault(target.seed, f"{root.id}__{target.name}__seed")
-        if target in lacks:
-            workspaces[target] = f"{root.id}__{target.name}"
-    # A recurrence every reader reads at its last step keeps that step alone: each step stores over the one before.
-    steps = _steps_read(body, found)
-    last = frozenset(
-        target
-        for target in found
-        if target in lacks
-        and (extent := target.axes[0].extent).is_static
-        and steps[target] == {Literal(int(extent.as_static()) - 1, "int")}
-    )
-    inputs = {name: buffer(name) for name in root.inputs}
-    known: dict[Subroutine, object] = {}
-    stored = {target: value_dtype(target, inputs, known) for target in workspaces}
-    # A state is stored at its own type (``stored``), never at f32 for being a state: an integer count in a float
-    # workspace is wrong past what the float holds exactly.
-    fragment, rest, tensors = _stored_pieces(root, body, workspaces, stored, buffer, last=last)
-    for target, workspace in workspaces.items():
-        if fragment.nodes[workspace].op.body == body.rename_buffers({root.outputs[0].name: workspace}):
-            raise ValueError(f"the kernel of the recurrence {target.name!r} does not run its steps under one outermost loop")
-    names = {tensor.name: f"{tensor.name}{_OUTER}" for tensor in root.outputs}
-    outer = LoopOp(body=rest)
-    reads = [*_reads(outer, tensors), *_reads(outer, root.inputs)]
-    kept = (root.outputs[0], *(replace(tensor, name=names[tensor.name]) for tensor in root.outputs[1:]))
-    fragment.add_node(replace(outer, body=outer.body.rename_buffers(names), outputs={}), reads, outputs=kept, node_id=names[kept[0].name])
-    fragment.outputs = list(names.values())
-    return fragment, names
-
-
-def _steps_read(body: Body, found: tuple[Subroutine, ...]) -> dict[Subroutine, set]:
-    """The steps each recurrence of ``found`` is read at: by ``body``, and by the steps and seeds of the others."""
-    steps: dict[Subroutine, set] = {target: set() for target in found}
-    for stmts in (body, *(each for target in found for each in (target.body, target.seed.body))):
+def _steps_read(body: Body) -> dict[Subroutine, set]:
+    """The steps each recurrence ``body`` reaches is read at: by ``body`` and by every subroutine it reaches, the
+    steps and the seeds of the recurrences among them. A read a recurrence makes of itself, a step back, is none."""
+    steps: dict[Subroutine, set] = {}
+    seeds = (target.seed for target in recurrences(body))
+    for stmts in (body, *(target.body for target in (*definitions(body), *seeds))):
         for stmt in stmts.iter():
-            if isinstance(stmt, Call) and stmt.target in steps:
-                steps[stmt.target].add(stmt.args[0])
+            if isinstance(stmt, Call) and stmt.target.seed is not None:
+                steps.setdefault(stmt.target, set()).add(stmt.args[0])
     return steps

@@ -287,6 +287,8 @@ pub struct Launch {
     pub zero_outputs: Vec<String>,
     pub zero_prologues: Vec<String>,
     pub writes: Vec<String>,
+    /// The buffers of `writes` the launch also loads: its own, live through it and read by no other.
+    pub own: Vec<String>,
     pub runtime_args: Vec<String>,
     pub serial: Vec<(String, i64)>,
     pub tma: Vec<Tma>,
@@ -313,6 +315,7 @@ impl Launch {
             zero_outputs: raw.zero_outputs,
             zero_prologues: raw.zero_prologues,
             writes: raw.writes,
+            own: raw.own,
             runtime_args: raw.runtime_args,
             serial: raw.serial,
             size_range: raw.size_range,
@@ -515,6 +518,8 @@ struct RawLaunch {
     zero_prologues: Vec<String>,
     #[serde(default)]
     writes: Vec<String>,
+    #[serde(default)]
+    own: Vec<String>,
     #[serde(default)]
     runtime_args: Vec<String>,
     #[serde(default)]
@@ -1102,8 +1107,9 @@ impl Program {
 
     /// Per slab member, the launch that first writes it and the last that reads it (`None` when
     /// nothing does). A launch reads the operands it does not itself store; a serial launch also
-    /// reads what its own earlier steps stored. A launch's output overlaps its inputs, so an output
-    /// never shares bytes with its own input unless the plan says it is stored over it.
+    /// reads what its own earlier steps stored, and any launch the buffers of its own it loads
+    /// again (`own`). A launch's output overlaps its inputs, so an output never shares bytes with
+    /// its own input unless the plan says it is stored over it.
     fn live_intervals<'a>(
         &'a self,
         members: &BTreeMap<&'a str, usize>,
@@ -1118,7 +1124,9 @@ impl Program {
                 }
             }
             for name in launch.operands() {
-                let reads = !launch.serial.is_empty() || !stored.iter().any(|s| s == name);
+                let reads = !launch.serial.is_empty()
+                    || launch.own.iter().any(|s| s == name)
+                    || !stored.iter().any(|s| s == name);
                 if reads && members.contains_key(name) {
                     last_read.insert(name, i);
                 }

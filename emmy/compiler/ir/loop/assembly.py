@@ -17,7 +17,7 @@ from functools import cached_property
 from graphlib import TopologicalSorter
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, TernaryExpression, Var
+from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, SimplifyCtx, TernaryExpression, Var, affine_form
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope
 from emmy.compiler.ir.loop.builder import BodyBuilder
 from emmy.compiler.ir.sigma import Sigma
@@ -707,15 +707,23 @@ def seeded(body: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tu
     def slot(stmt: Statement) -> Statement:
         """A read or a store of a state at the slot that holds its step: one past it."""
         if (isinstance(stmt, Load) and stmt.input in seeds) or (isinstance(stmt, Write) and stmt.output in seeds):
-            step = stmt.index[0]
-            if isinstance(step, Literal):
-                after: Expression = Literal(int(step.value) + 1, "int")
-            else:
-                after = step + Literal(1, "int") if (back := _one_back(step)) is None else back
-            return stmt.replace(index=(after, *stmt.index[1:]))
+            return stmt.replace(index=(_next(stmt.index[0]), *stmt.index[1:]))
         return stmt
 
     return Body(tuple(stmts)).map(slot), extents
+
+
+def _next(step: Expression) -> Expression:
+    """The step after ``step``, a number or a coordinate some steps on, as the normal form spells it."""
+    found = affine_form(step, step.free_vars())
+    anchor = None if found is None else found[0].simplify(SimplifyCtx.empty())
+    if not isinstance(anchor, Literal) or len(found[1]) > 1 or set(found[1].values()) - {1}:
+        return step + Literal(1, "int")
+    after = Literal(int(anchor.value) + 1, "int")
+    if not found[1]:
+        return after
+    (name,) = found[1]
+    return Var(name) if after.value == 0 else BinaryExpression("+" if after.value > 0 else "-", Var(name), Literal(abs(after.value), "int"))
 
 
 def recurrence(body: Body, state: str, seed: Subroutine) -> Body:

@@ -110,6 +110,8 @@ class LaunchSpec:
     # Empty on plans stored before the field existed — readers fall back to
     # ``(node_id,)``. ``node_id`` itself stays for naming / diagnostics.
     writes: tuple[str, ...] = ()
+    # Buffers of ``writes`` this launch also loads (``CudaOp.own_buffers``): live through it, read by no other.
+    own: tuple[str, ...] = ()
     # A CPU launch's thread split, ``{mode, extent, partial_floats, parallel}``: each thread runs
     # ``[lo, hi)`` of an ``extent``-long axis, and a ``"reduce"`` launch combines per-thread
     # partials in its kernel's ``finish``. ``None`` on every CUDA launch.
@@ -238,6 +240,7 @@ def plan_from_graph(graph: Graph) -> ExecutionPlan:
                 runtime_args=tuple(getattr(op, "runtime_args", ())),
                 serial=tuple(getattr(op, "serial", ())),
                 writes=node.buffer_names(),
+                own=tuple(name for name in getattr(op, "own_buffers", ()) if name in node.buffer_names()),
             )
         )
 
@@ -651,6 +654,7 @@ def plan_to_dict(plan: ExecutionPlan) -> dict:
                 "zero_outputs": list(lc.zero_outputs),
                 **({"zero_prologues": list(lc.zero_prologues)} if lc.zero_prologues else {}),
                 **({"writes": list(lc.writes)} if lc.writes else {}),
+                **({"own": list(lc.own)} if lc.own else {}),
                 "runtime_args": list(lc.runtime_args),
                 **({"serial": [[name, extent] for name, extent in lc.serial]} if lc.serial else {}),
                 **({"size_range": list(lc.size_range)} if lc.size_range else {}),
@@ -740,6 +744,7 @@ def plan_from_dict(d: dict) -> ExecutionPlan:
                 zero_outputs=tuple(lc.get("zero_outputs", ())),
                 zero_prologues=tuple(lc.get("zero_prologues", ())),
                 writes=tuple(lc.get("writes", ())),
+                own=tuple(lc.get("own", ())),
                 tma_descriptors=tuple(
                     TmaDescMeta(name=t["name"], src_buf=t["src_buf"], box_extents=tuple(t["box_extents"]), swizzle=t["swizzle"])
                     for t in lc.get("cuda", {}).get("tma", ())
