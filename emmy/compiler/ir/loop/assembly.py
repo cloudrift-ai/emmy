@@ -143,17 +143,28 @@ def in_steps(body: Body) -> set[Subroutine]:
     - none does, and every one reads steps back along one loop of ``body``, at any cell: the step runs in that loop,
       after what reads it (``stepped_back``).
 
-    A read steps back is of one step back: the storing kernel holds a state one step back and no further. Any other
+    A read steps back is of one step back: the storing kernel holds a state one step back and no further. A step
+    runs where a call stands only outside every reduction of ``body``: a reduction holds no store. Any other
     recurrence is run over its cells ahead of what reads it."""
     calls = recurrence_calls(body)
+
+    def folded(call: Call) -> bool:
+        """Whether ``call`` stands in a reduction of ``body``."""
+        return any(loop.is_reduce for loop in _around(body, call) or ())
 
     def one(target: Subroutine) -> bool:
         runs = {call.args for call in calls[target] if in_step(target, call.args) == call.args}
         if not runs:
-            return read_at_one_cell(target, calls[target]) or stepped_back(body, target, calls[target]) is not None
+            if read_at_one_cell(target, calls[target]):
+                return not any(folded(call) for call in calls[target])
+            return stepped_back(body, target, calls[target]) is not None
         step = next(iter(runs))[0]
-
-        return len(runs) == 1 and all(call.args in runs or _one_back(call.args[0]) == step for call in calls[target])
+        plain = [call for call in calls[target] if call.args in runs]
+        return (
+            len(runs) == 1
+            and not any(map(folded, plain))
+            and all(call.args in runs or _one_back(call.args[0]) == step for call in calls[target])
+        )
 
     return {target for target in calls if one(target)} - fed(recurrences(body))
 

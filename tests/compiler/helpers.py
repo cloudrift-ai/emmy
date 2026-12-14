@@ -433,27 +433,10 @@ def compile_with_kernels(graph, *, ctx=None, passes=None, decide=None, **run):
     return compiled, recorder.kernels(compiled)
 
 
-def launched_steps(graph) -> dict[str, str]:
-    """The ``PLACE`` pins that cut each recurrence of ``graph``'s lifted kernels out of the kernel that holds it, with
-    each seed one computes: the recurrence is then the kernel of its own steps, launched once a step from a buffer.
-    Uncut, its steps are a loop of the kernel that reads it."""
-    from emmy.compiler.ir.tile import TileOp
-    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
-
-    pins: dict[str, str] = {}
-    for node in Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph).nodes.values():
-        if isinstance(node.op, TileOp) and node.op.op is not None:
-            seams = [seam for seam in cuttable_seams(node.op) if seam.target is not None]
-            seeds = [seam.target.seed for seam in seams if seam.target.seed is not None]
-            pins.update({seam.spelling: "cut" for seam in seams if seam.target.seed is not None or seam.target in seeds})
-    return pins
-
-
-def launched_walk(lifted):
-    """Of a lifted graph whose one kernel holds one recurrence: the kernel that carries the state between launches,
-    named with its buffers, and the ``PLACE`` pins that make it. It is the piece the cut of the recurrence leaves,
-    with the seed it computes cut too, so the piece starts from a buffer."""
+def launched(lifted):
+    """Of a lifted graph whose one kernel holds its recurrences, each a loop of its term: that kernel cut at each
+    recurrence, and at each seed one computes, and the ``PLACE`` pins that spell the cut. Each recurrence is then the
+    kernel of its own steps, which a launch a step runs from a buffer."""
     from emmy.compiler.ir.tile import TileOp
     from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, realize
 
@@ -462,9 +445,19 @@ def launched_walk(lifted):
     seeds = [seam.target.seed for seam in seams if seam.target.seed is not None]
     cut = tuple(seam for seam in seams if seam.target.seed is not None or seam.target in seeds)
     pieces = realize(whole, cut)
+    for node in pieces.nodes.values():
+        if isinstance(node.op, TileOp):
+            node.op = node.op.with_io(pieces, node)  # a kernel is named with its buffers
+    return pieces, {seam.spelling: "cut" for seam in cut}
+
+
+def launched_walk(lifted):
+    """The one kernel :func:`launched` leaves that carries a state between launches, and the pins that make it."""
+    from emmy.compiler.ir.tile import TileOp
+
+    pieces, pins = launched(lifted)
     (walk,) = (node for node in pieces.nodes.values() if isinstance(node.op, TileOp) and node.op.carries)
-    walk.op = walk.op.with_io(pieces, walk)  # a kernel is named with its buffers
-    return walk, {seam.spelling: "cut" for seam in cut}
+    return walk, pins
 
 
 def host_kernel(node):

@@ -20,10 +20,10 @@ from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import carries_partition
-from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
+from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._split import _affine_state, split_forks
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import recurrent, requires_cuda
+from tests.compiler.helpers import launched, recurrent, requires_cuda
 from tests.compiler.ir.test_carried_state import N, _graph, _inputs, _reference, _step, _text
 
 STEPS = 8
@@ -170,6 +170,12 @@ def test_the_split_parts_match_the_sequential_walk(parts: int) -> None:
 SCAN = "REDUCE@map.1/scan"  # the carrying site: a bare pin would reach the product pieces too
 
 
+def _launched(fused) -> dict[str, str]:
+    """The pins that cut each recurrence of ``fused``'s one kernel out, into the kernel of its own steps: the
+    kernel that carries a state between launches, which the split takes."""
+    return launched(Pipeline.build(["tile/lift"], select=["lift"]).run(fused))[1]
+
+
 def test_a_piece_of_a_split_walk_keeps_every_cell_a_grid_axis() -> None:
     """A split rebuilds its pieces from the walk's body and lifts them. The delta rule's contraction reads the
     state's row and not its column, and a body that opens the contraction's loop outside the column's lifts to a
@@ -250,8 +256,9 @@ def test_the_row_substitution_composes_to_its_last_state_and_matches_eager(pin: 
     from tests.compiler.passes.test_roll_recurrence import _run as run_loops  # noqa: PLC0415
 
     graph, _, (module, _, _) = graph_from_code(_INVERSE.format(n=8))
-    with pinned_knobs({SCAN: pin} if pin else {}):
-        graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(Pipeline.build(LOOP_PASSES).run(graph))
+    fused = Pipeline.build(LOOP_PASSES).run(graph)
+    with pinned_knobs({**_launched(fused), **({SCAN: pin} if pin else {})}):
+        graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(fused)
     carrying = [node.op for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
     # Two parts walk a probe and a prefix; six read their maps off the step, and one map left carries nothing.
     assert len(carrying) == {"": 1, "g2k": 2, "g6k3": 0}.get(pin, 1), "no walk: the prefix stores the last state"
@@ -284,27 +291,18 @@ def test_the_chunk_loop_of_the_gated_delta_rule_composes_and_matches_eager(pin: 
     is no one matrix on every column: its split is its own (``test_compose_walk``), so the pin names the chunk
     loop's kernel, and every other kernel is kept whole: a cut the prior takes would leave no kernel of that name.
 
-    The kernel that stores the rule's output runs the chunk loop's state too, in the loop that reads it back, and
-    what it stores each step is no affine map of the state. The state is a seam of that kernel: cut out, it is the
-    kernel of its own steps, and that kernel is the one the split composes."""
+    The lift holds the rule as one kernel, each recurrence a loop of its term. Each is a seam of that kernel: cut
+    out, the chunk loop is the kernel of its own steps, and that kernel is the one the split composes."""
     import torch  # noqa: PLC0415
 
     from emmy.commands.trace import graph_from_code  # noqa: PLC0415
     from emmy.compiler.pipeline import LOOP_PASSES  # noqa: PLC0415
-    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
     from tests.compiler.passes.test_roll_recurrence import _run as run_loops  # noqa: PLC0415
 
     graph, _, (module, _, _) = graph_from_code(_WRAPPED_RULE)
-    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(Pipeline.build(LOOP_PASSES).run(graph))
-    states = {
-        node.op.with_io(lifted, node).name: [
-            seam for seam in cuttable_seams(node.op) if seam.target is not None and seam.target.seed is not None
-        ]
-        for node in lifted.nodes.values()
-        if isinstance(node.op, TileOp) and node.op.carries
-    }
-    ((walk, (state,)),) = ((name, seams) for name, seams in states.items() if seams)
-    cut = {f"PLACE@{walk}/{state.spelling.partition('@')[2]}": "cut", "PLACE": "fuse", "REDUCE": ""}
+    fused = Pipeline.build(LOOP_PASSES).run(graph)
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(fused)
+    cut = {**_launched(fused), "REDUCE": ""}
     with pinned_knobs(cut):
         apart = Pipeline.build(["tile/cut"], select=["cut"]).run(lifted)
     carrying = [node for node in apart.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
@@ -446,7 +444,7 @@ def test_the_row_substitution_composes_to_its_last_state_on_the_gpu(pin: str) ->
 
     graph, _, (module, _, _) = graph_from_code(_INVERSE.format(n=8))
     # The atoms are the prior's to pick, and the numbers are held to f32: fast math off.
-    with pinned_knobs({SCAN: pin, "FAST_MATH": False}):
+    with pinned_knobs({**_launched(Pipeline.build(LOOP_PASSES).run(graph)), SCAN: pin, "FAST_MATH": False}):
         graph = Pipeline.build(CUDA_PASSES).run(graph)
     assert sum(node.id.endswith("__probe") for node in graph.nodes.values()) == (pin == "g2k")
     a = (np.random.default_rng(0).standard_normal((2, 8, 8)) * 0.1).astype(np.float32)

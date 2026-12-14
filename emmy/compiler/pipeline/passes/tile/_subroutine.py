@@ -514,11 +514,13 @@ def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
 
 def rootmost(tile: TileOp, seams) -> Seam | None:
     """The subroutine among ``seams`` the fewest calls away from the kernel's stores, the first of them in
-    dependency order: the seam a bare ``PLACE=cut`` names."""
+    dependency order: the seam a bare ``PLACE=cut`` names. A recurrence's seed is as far as its recurrence: no call
+    names it, and the recurrence starts from it."""
     depth: dict[Subroutine, int] = {}
     frontier, level = [outlined(tile)], 1
     while frontier:
-        found = [call.target for stmts in frontier for call in stmts.iter_of_type(Call) if call.target not in depth]
+        called = [call.target for stmts in frontier for call in stmts.iter_of_type(Call)]
+        found = [target for target in (*called, *(target.seed for target in called if target.seed is not None)) if target not in depth]
         depth.update((target, level) for target in found)
         frontier, level = [target.body for target in dict.fromkeys(found)], level + 1
     stored = [seam for seam in seams if seam.target is not None]
