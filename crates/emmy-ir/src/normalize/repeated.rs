@@ -882,7 +882,7 @@ mod tests {
             "{seen}"
         );
         assert!(
-            seen.contains("[SA, A](") && seen.contains("[SB, B]("),
+            seen.contains("[A, SA](") && seen.contains("[B, SB]("),
             "{seen}"
         );
         assert_eq!(seen.matches(" <- add(").count(), 2, "{seen}");

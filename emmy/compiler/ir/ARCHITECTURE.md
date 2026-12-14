@@ -916,6 +916,11 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   back as that site's own text when the kernel is written out, so nothing is held equal that the first layer does
   not spell alike, and no parameter starts at the least value its sites take: which sites are one subroutine would
   then decide its body.
+- **The body is the normal form of one scope.** Every parameter is bound around the whole body, so the body is the
+  normal form of the one scope that binds them all. It is read off the subroutine's storing kernel, where placement
+  holds a value in the loop of the last parameter it reads; taken as it stands there, which values stood together
+  would follow the parameters' order, and two reductions over one range would be one loop under one order and two
+  under another.
 - **The name is the content's** (`s_<12 hex>`), and one content is one object.
 
 Making a subroutine is two layers, as the normal form is. `value_subroutine` is the first alone: the value over the

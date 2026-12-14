@@ -304,11 +304,41 @@ fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         };
         axes.push(axis.renamed(&mut |_| Some(name)));
     }
-    let body = Body::new(
+    // One scope binds every parameter, so the body is the normal form of that one scope. The nest held a value in
+    // the loop of the last parameter it reads, and which values stood together there followed the parameters'
+    // order: two reductions over one range were one loop under one order and two under another.
+    flat.push(Arc::new(Statement::Write(store.clone())));
+    let scope = operations(&Body::new(
         flat.iter()
             .map(|stmt| Statement::rename(stmt, &rename))
             .collect(),
-    );
+    ))?;
+    // A subroutine's own loops are numbered after its parameters, as its storing kernel numbers them.
+    let own: HashMap<Name, Name> = scope
+        .iter_stmts()
+        .iter()
+        .filter_map(|stmt| match &**stmt {
+            Statement::Loop(l) => Some(l.axis.name),
+            _ => None,
+        })
+        .filter_map(|name| {
+            let number: usize = name.to_string().strip_prefix('a')?.parse().ok()?;
+            Some((
+                name,
+                Name::from(format!("a{}", number + sub.axes.len()).as_str()),
+            ))
+        })
+        .collect();
+    let scope = scope.map_each(&mut |stmt| Statement::rename(stmt, &own));
+    let (store, body) = match scope.stmts().split_last() {
+        Some((last, rest)) => match &**last {
+            Statement::Write(write) if is_store(&write.output) => {
+                (write.clone(), Body::new(rest.to_vec()))
+            }
+            _ => return Err(Error::Value("a subroutine's body lost its store".into())),
+        },
+        None => return Err(Error::Value("a subroutine's body lost its store".into())),
+    };
     let axes: crate::field::Axes = axes.into();
     let seed = sub.seed.as_ref().map(canonical_subroutine).transpose()?;
     let unnamed = Subroutine::new(
@@ -427,6 +457,46 @@ mod tests {
             Statement::Call(call) => call.target.0.clone(),
             _ => unreachable!(),
         }
+    }
+
+    /// A subroutine's body is the normal form of the one scope that binds its parameters. Two reductions over one
+    /// range are one loop there, whichever parameter each reads and whatever order the parameters stand in: under
+    /// loops over the parameters one of them would stand in the outer loop and the other in the inner one.
+    #[test]
+    fn a_subroutines_body_is_one_scope_whatever_order_its_parameters_stand_in() {
+        let loops = |text: &str| {
+            let sub = canonical_subroutine(&called(&body(text))).unwrap();
+            sub.body
+                .iter_stmts()
+                .iter()
+                .filter(|stmt| matches!(&***stmt, Statement::Loop(_)))
+                .count()
+        };
+        let one = "sub f(p0 in 0..4, p1 in 0..8) -> v0:
+  for a2 in 0..16:
+    in0 = load X[p0, a2]
+    acc0 <- add(acc0, in0) over a2
+  for a3 in 0..16:
+    in1 = load Y[p1, a3]
+    acc1 <- add(acc1, in1) over a3
+  v0 = acc0 * acc1
+for i in 0..4:
+  for j in 0..8:
+    v = call f[X, Y](i, j)
+    out[i, j] = v";
+        let other = "sub f(p0 in 0..8, p1 in 0..4) -> v0:
+  for a2 in 0..16:
+    in0 = load X[p1, a2]
+    acc0 <- add(acc0, in0) over a2
+  for a3 in 0..16:
+    in1 = load Y[p0, a3]
+    acc1 <- add(acc1, in1) over a3
+  v0 = acc0 * acc1
+for i in 0..4:
+  for j in 0..8:
+    v = call f[X, Y](j, i)
+    out[i, j] = v";
+        assert_eq!((loops(one), loops(other)), (1, 1));
     }
 
     #[test]
