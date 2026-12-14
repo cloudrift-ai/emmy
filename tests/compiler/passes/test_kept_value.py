@@ -90,6 +90,15 @@ def test_the_kernel_that_keeps_a_value_stores_it_once_a_step_ahead_of_what_loads
     assert len(stores) == 1 and touched[0] is stores[0] and len(touched) == 3, "one store, then the output's load and the step's"
 
 
+def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None:
+    """A seam's key is its content's, so a keep pin that names none of this kernel's values of a step addresses
+    another kernel: this one computes its value in each reader, and no buffer is added."""
+    graph = graph_from_code(_KEPT)[0]
+    with pinned_knobs({"PLACE@s_ffffffffffff": "keep"}):
+        (fused,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph))
+    assert fused.op.carries and not any("__kept_" in tensor.name for tensor in fused.outputs)
+
+
 def test_a_kept_value_matches_eager_on_every_backend(run_graph) -> None:
     graph, _, (module, example, _) = graph_from_code(_KEPT)
     with torch.no_grad():
