@@ -773,13 +773,12 @@ class SearchDB:
             ),
         }
 
-    def decisions(self) -> list[tuple[str, dict]]:
-        """Every stored kernel-set decision as ``(the parent's exact identity, the arm)`` — what offers a composed
-        arm (every seam it names cut, or every value kept) to a later compile of the parent kernel, without decoding
-        any wire."""
-        return [
-            (parent, json.loads(arm)) for parent, arm in self._conn.execute("SELECT DISTINCT parent, arm FROM routing ORDER BY parent, arm")
-        ]
+    def decisions_on(self, parent: str) -> list[dict]:
+        """Every kernel-set decision stored on the kernel of exact identity ``parent``, each its arm: what offers a
+        composed arm (every seam it names cut, or every value kept) to a later compile of that kernel, without
+        decoding any wire."""
+        rows = self._conn.execute("SELECT DISTINCT arm FROM routing WHERE parent = ? ORDER BY arm", (parent,))
+        return [json.loads(arm) for (arm,) in rows]
 
     # ------------------------------------------------------------------
     # House-keeping

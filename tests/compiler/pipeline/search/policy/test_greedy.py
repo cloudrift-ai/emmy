@@ -463,10 +463,10 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
     assert len(kernels(131072, greedy.greedy_decide(prior=None, db=db))) == 2, "the long matvec's whole time is its own 300 us"
 
 
-def test_stored_placement_cuts_register_composed_and_child_routes() -> None:
-    """Measured cut routes register composed offers and later piece continuations."""
+def test_the_db_gives_the_decisions_stored_on_one_kernel() -> None:
+    """The cut pass offers a stored decision of several seams as one arm; it asks the run's DB for the decisions on
+    the kernel it decides, and no copy of the routing table is kept beside it."""
     from emmy.compiler.pipeline.search.db import RoutingRow, SearchDB
-    from emmy.compiler.pipeline.search.strategy.greedy import _measured_composed_routes
     from tests.compiler.pipeline.search.helpers import kernel_row
 
     db = SearchDB()
@@ -475,11 +475,8 @@ def test_stored_placement_cuts_register_composed_and_child_routes() -> None:
     db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut", "PLACE@store.1": "cut"}, children=("c1", "c2", "c3")))
     db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut"}, children=("c1", "c2")))
 
-    assert _measured_composed_routes(db) == [
-        ("p", (("PLACE@s_0123456789ab", "cut"), ("PLACE@store.1", "cut"))),
-        ("p", (("PLACE@s_0123456789ab", "cut"),)),
-    ]
-    assert _measured_composed_routes(SearchDB()) == []
+    assert db.decisions_on("p") == [{"PLACE@s_0123456789ab": "cut", "PLACE@store.1": "cut"}, {"PLACE@s_0123456789ab": "cut"}]
+    assert db.decisions_on("c1") == [] and SearchDB().decisions_on("p") == []
 
 
 # ---------------------------------------------------------------------------

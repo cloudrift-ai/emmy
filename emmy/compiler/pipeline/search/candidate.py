@@ -81,7 +81,7 @@ class Candidate:
                 node.op = node.op.with_io(match.graph, node)
         rule = match.rule
         try:
-            result = rule.rewrite(**_build_rewrite_kwargs(rule, match, self.ctx))
+            result = rule.rewrite(**_build_rewrite_kwargs(rule, match, self.ctx, self.run.db))
         except RuleSkipped as exc:
             if _logger.isEnabledFor(logging.DEBUG):
                 emit(format_skipped(display_name(rule.pass_.name if rule.pass_ else None, rule.name), match.root_node_id, exc.reason))
@@ -333,10 +333,10 @@ def _format_nodes(nodes: list, graph: Graph) -> str:
     return "\n".join(lines)
 
 
-def _build_rewrite_kwargs(rule, match: Match, ctx: Context | None) -> dict:
+def _build_rewrite_kwargs(rule, match: Match, ctx: Context | None, db=None) -> dict:
     """Bind each ``rewrite`` param to its source.
 
-    Reserved-name params (``match`` / ``root`` / ``out`` / ``ctx``) and
+    Reserved-name params (``match`` / ``root`` / ``out`` / ``ctx`` / ``db``, the run's evidence) and
     ``PATTERN``-name params bind by name; every remaining param binds
     positionally to ``root.inputs[i]`` (in declaration order, ``None``
     when the position exceeds the available inputs)."""
@@ -354,6 +354,8 @@ def _build_rewrite_kwargs(rule, match: Match, ctx: Context | None) -> dict:
             kwargs[pname] = root_node.output
         elif pname == "ctx":
             kwargs[pname] = ctx
+        elif pname == "db":
+            kwargs[pname] = db
         elif pname in pattern_names:
             kwargs[pname] = match.node(pname)
         else:

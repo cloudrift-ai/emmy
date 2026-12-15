@@ -33,7 +33,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     steps_apart,
 )
 from emmy.compiler.pipeline.passes.tile.cut import takes_kernel_set_decision
-from emmy.compiler.pipeline.search.pins import composed_arms_for, note_place_key
+from emmy.compiler.pipeline.search.pins import composed_arms_for, decided, note_place_key
 
 PATTERN = [Pattern("root", TileOp)]
 FIXPOINT = True
@@ -192,9 +192,10 @@ def _placement_restriction(tile: TileOp, seams, keeps, piece: bool) -> tuple[tup
     return None
 
 
-def _composed_forks(root: Node, tile: TileOp, seams, keeps, ctx, mint) -> list[DeferredFork]:
-    """One composed arm per measured route of this kernel that names several of its seams
-    (:func:`composed_arms_for`): the decision a pinned compile consumed those seams as, offered
+def _composed_forks(root: Node, tile: TileOp, seams, keeps, ctx, db, mint) -> list[DeferredFork]:
+    """One composed arm per decision of this kernel that names several of its seams: each the run's evidence
+    stores on this kernel (``db``, :meth:`SearchDB.decisions_on`), and each a replay registers
+    (:func:`composed_arms_for`), the decision a pinned compile consumed those seams as, offered
     again so the row that measured it can spell it. A route that keeps every value it names is the
     arm that keeps them all; one that cuts every seam it names, the arm that cuts them all. A route is
     registered for every kernel of the compile, so most of its keys name a seam of another one, and
@@ -202,7 +203,10 @@ def _composed_forks(root: Node, tile: TileOp, seams, keeps, ctx, mint) -> list[D
     a kernel that keeps a value takes no cut beside it."""
     if ctx is None:
         return []
-    routes = composed_arms_for(tile.identity_key(structural=False, with_io=True))
+    identity = tile.identity_key(structural=False, with_io=True)
+    routes = composed_arms_for(identity)
+    if db is not None:
+        routes.extend(arm for arm in (dict(decided(arm)) for arm in db.decisions_on(identity)) if arm and arm not in routes)
     if not routes:
         return []
     out: list[DeferredFork] = []
@@ -231,7 +235,7 @@ def _composed_forks(root: Node, tile: TileOp, seams, keeps, ctx, mint) -> list[D
     return out
 
 
-def _placement_forks(root: Node, tile: TileOp, ctx=None):
+def _placement_forks(root: Node, tile: TileOp, ctx=None, db=None):
     """Return the next placement fork, or ``None`` when that domain is consumed."""
     seams = cuttable_seams(tile)
     keeps = kept_seams(tile)
@@ -263,7 +267,7 @@ def _placement_forks(root: Node, tile: TileOp, ctx=None):
     if whole:
         options.append(_cut_arm(root, lambda: mint(whole), whole))
     options.extend(_cut_arm(root, lambda pair=pair: mint(pair, (pair,)), pair, (pair,)) for pair in join_pairs(tile, seams))
-    options.extend(_composed_forks(root, tile, seams, keeps, ctx, mint))
+    options.extend(_composed_forks(root, tile, seams, keeps, ctx, db, mint))
     # A kernel that runs its recurrences itself offers the cut of all its steps as one arm: the pick where none of
     # its arms is measured (``greedy.recurrence_unmeasured``).
     steps = steps_apart(tile) if tile.own_buffers and not tile.carries else ()
@@ -274,11 +278,11 @@ def _placement_forks(root: Node, tile: TileOp, ctx=None):
     return options
 
 
-def rewrite(match: Match, root: Node, ctx=None):
+def rewrite(match: Match, root: Node, ctx=None, db=None):
     tile: TileOp = root.op
     if not takes_kernel_set_decision(tile):
         raise RuleSkipped("TileOp already scheduled")
-    choices = None if tile.placement_decided else _placement_forks(root, tile, ctx)
+    choices = None if tile.placement_decided else _placement_forks(root, tile, ctx, db)
     if choices is None and not tile.carries:
         choices = layout_forks(match, root)
     if choices is None:
