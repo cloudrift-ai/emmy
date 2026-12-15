@@ -1196,3 +1196,21 @@ def test_product_reduction_fuses_before_upstream_activation():
         "r": rng.standard_normal((4, 6)).astype(np.float32),
     }
     _assert_close(_run(before, inputs), _run(fused, inputs))
+
+
+def test_a_load_that_says_another_type_than_its_buffer_is_refused():
+    """A load says the type of the buffer it reads, and the buffer's tensor says it too: the two are one fact. A load
+    that says f16 of an f32 buffer is an error, not a conversion, and the rule that types the loads says so."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (4,)), node_id="x")
+    body = parse_body(
+        """
+        for a0 in 0..4:
+            f16 xv = load x[a0]
+            out[a0] = xv
+        """
+    )
+    graph.add_node(LoopOp(body=body), ["x"], Tensor("out", (4,)), node_id="out")
+    graph.inputs, graph.outputs = ["x"], ["out"]
+    with pytest.raises(ValueError, match="the load of 'x' says f16, and its buffer is f32"):
+        Pipeline.build(["loop/fusion"]).run(graph)

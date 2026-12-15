@@ -25,7 +25,17 @@ from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
 from emmy.compiler.pipeline.fork import Fork
-from emmy.compiler.pipeline.passes.tile._subroutine import Seam, _fuse_sibling_producers, cuttable_seams, realize, reduction, stored_as
+from emmy.compiler.pipeline.passes.tile._subroutine import (
+    Seam,
+    _fuse_sibling_producers,
+    cuttable_seams,
+    join_pairs,
+    joined_spelling,
+    realize,
+    reduction,
+    region_seams,
+    stored_as,
+)
 from emmy.compiler.pipeline.pipeline import Run, _is_structural_option
 from emmy.compiler.pipeline.search.db import RoutingRow, SearchDB
 from emmy.compiler.pipeline.search.golden import Measurements, Row, evidence_scope, import_rows, mint, restamp
@@ -945,6 +955,23 @@ def test_bare_and_scoped_place_cuts_compose_in_one_decision() -> None:
     (fragment,) = fork.expand()
     pieces = _pieces(fragment)
     assert len(pieces) == 3 and not any(node.op.placement_decided for node in pieces)
+
+
+def test_a_joined_pin_whose_region_reads_the_subroutine_is_refused_by_name() -> None:
+    """A joined cut hands one piece a subroutine and an output region that does not read it. Both outputs here read
+    the normalized row, so a key that joins it with either region names two seams no joined cut offers."""
+    lifted, root = _lifted(
+        _traced(
+            "(lambda x, a, b: (lambda h: (h * a, h + b))(x * torch.rsqrt((x * x).mean(-1, keepdim=True))))"
+            "(torch.randn(4, 64), torch.randn(64), torch.randn(64))"
+        )
+    )
+    seams = cuttable_seams(root.op)
+    (normed,) = [seam for seam in seams if region_seams(root.op, (seam.target,))]
+    region = region_seams(root.op, (normed.target,))[0]
+    assert not join_pairs(root.op, seams)
+    with pinned_knobs({joined_spelling(normed, region): "cut"}), pytest.raises(ValueError, match="joins two seams no joined cut offers"):
+        _CUT.rewrite(_match(lifted, root), root)
 
 
 def test_a_composed_route_skips_a_bare_key() -> None:

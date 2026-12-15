@@ -7,10 +7,14 @@ import pytest
 import torch
 
 from emmy.commands.trace import graph_from_code
-from emmy.compiler.ir.stmt import Write
+from emmy.compiler.graph import Graph, Tensor
+from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.stmt import Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_seams, owned_by_a_block
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_kernel, kept_seams, owned_by_a_block
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda
 
@@ -212,3 +216,57 @@ def test_two_recurrences_of_one_content_over_other_buffers_run_in_one_kernel(run
     feed = {name: tensor.numpy() for name, tensor in zip(("q", "k", "v", "s", "t"), example, strict=True)}
     (got,) = run_graph(graph, feed).values()
     _held(got, exact)
+
+
+_WALK = """\
+sub start(i in 0..4) -> z:
+  {seed}
+sub gain(t in 0..3, i in 0..4) -> u:
+  x = load a[t, i]
+  back = recur(t - 1, i)
+  u = x * back
+sub walk(t in 0..3, i in 0..4) -> s seed start[]:
+  u = call gain[a](t, i)
+  b = load b[t, i]
+  s = u + b
+for t in 0..3:
+  for i in 0..4:
+    u = call gain[a](t, i) recur walk[a, b]
+{reads}
+"""
+#: The kernel stores the state's steps and the value of a step beside them.
+_BOTH = "    s = call walk[a, b](t, i)\n    o = s + u\n    out[t, i] = o"
+
+
+def _hand_walk(seed: str, reads: str):
+    """The lifted kernel of a walk written by hand, and its value of a step ``gain``: the state starts from ``seed``,
+    ``gain`` reads it a step back, and the statements ``reads`` store what the kernel stores."""
+    graph = Graph()
+    for name in ("a", "b"):
+        graph.add_node(InputOp(), [], Tensor(name, (3, 4)), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(_WALK.format(seed=seed, reads=reads))), ["a", "b"], Tensor("out", (3, 4)), node_id="out")
+    graph.inputs, graph.outputs = ["a", "b"], ["out"]
+    walk = _walk(graph)
+    (gain,) = [target for target in definitions(walk.op.loop.body) if target.open]
+    return walk, gain
+
+
+def test_a_value_of_a_step_no_type_says_is_not_kept() -> None:
+    """A kept value is stored in a buffer of its type, here the type of the state it reads. A state whose seed says no
+    type has none, so the value is no seam: the kernel that would keep it says no type says what it holds."""
+    walk, _ = _hand_walk("let f32 z = 0.0", _BOTH)
+    assert kept_seams(walk.op), "typed, the value is kept"
+    walk, gain = _hand_walk("let z = 0.0", _BOTH)
+    assert not kept_seams(walk.op)
+    with pytest.raises(ValueError, match="no type says what the kept value"):
+        kept_kernel(walk.op, {gain: "kept"})
+
+
+def test_a_value_of_a_step_is_not_kept_where_the_kernel_reads_its_state_through_it_alone() -> None:
+    """Kept, a value of a step is stored at the head of the step, reading the state a step back. Where the kernel
+    reads the state through that value alone, the step would run inside that store and load the buffer it stores,
+    so the value is no seam."""
+    walk, gain = _hand_walk("let f32 z = 0.0", "    out[t, i] = u")
+    assert not kept_seams(walk.op)
+    with pytest.raises(ValueError, match="runs its step where a kept value is stored"):
+        kept_kernel(walk.op, {gain: "kept"})

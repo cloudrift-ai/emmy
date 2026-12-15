@@ -1460,3 +1460,30 @@ for a0 in 0..3:
     (codes,) = [seam for seam in cuttable_seams(root.op) if not _is_reduction(seam)]
     assert stored_as(root.op, (codes,))[codes][0] == "f8e4m3"
     assert len([target for target in definitions(outlined(root.op)) if target.seed is not None]) == 1
+
+
+def test_a_cut_of_a_recurrence_whose_seed_says_no_type_is_refused_by_name() -> None:
+    """A recurrence cut into the kernel of its steps stores them in a workspace of the state's type: the promotion of
+    its seed and its step. A seed that says no type leaves the state none, and the cut says so."""
+    _, root = _lifted(
+        """
+sub zero(p0 in 0..4) -> v0:
+  let v0 = 0.0
+sub walk(p0 in 0..3, p1 in 0..4) -> v1 seed zero[]:
+  back = recur(p0 - 1, p1)
+  x = load a[p0, p1]
+  v1 = x + back
+for a0 in 0..2:
+  for a1 in 0..4:
+    last = call walk[a](2, a1)
+    y = load c[a0, a1]
+    o = last * y
+    out[a0, a1] = o
+""",
+        {"a": (3, 4), "c": (2, 4)},
+        {"out": (2, 4)},
+    )
+    (walk,) = cuttable_seams(root.op)
+    assert walk.target.seed is not None
+    with pytest.raises(ValueError, match="no type says what their workspaces hold"):
+        realize(root, (walk,))
