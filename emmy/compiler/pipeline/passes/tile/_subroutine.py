@@ -628,6 +628,19 @@ def full_projection_seams(tile: TileOp, seams) -> tuple[Seam, ...]:
     return chosen if len(chosen) > 1 else ()
 
 
+def kernel_seams(tile: TileOp) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Every seam of ``tile``'s kernel with the values its ``PLACE`` key takes, the one list of them: each seam a cut
+    takes (:func:`cuttable_seams`, an output region among them), ``fuse`` or ``cut``; each value the kernel can keep
+    (:func:`kept_seams`), ``fuse`` or ``keep``; each subroutine and output region a cut may join
+    (:func:`join_pairs`), ``fuse`` or ``cut``. A decision of several seams is a set of these keys, no key of its own."""
+    seams = cuttable_seams(tile)
+    return (
+        *((seam.spelling, ("fuse", "cut")) for seam in seams),
+        *((seam.spelling, ("fuse", "keep")) for seam in kept_seams(tile)),
+        *((joined_spelling(producer, region), ("fuse", "cut")) for producer, region in join_pairs(tile, seams)),
+    )
+
+
 def joined_spelling(producer: Seam, region: Seam) -> str:
     """The one key a join of ``producer`` (a subroutine) and ``region`` (an output region) is spelled by."""
     return f"{producer.spelling}{JOIN}{region.spelling.partition('@')[2]}"

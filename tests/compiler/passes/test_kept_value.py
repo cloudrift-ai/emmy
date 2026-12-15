@@ -270,3 +270,25 @@ def test_a_value_of_a_step_is_not_kept_where_the_kernel_reads_its_state_through_
     assert not kept_seams(walk.op)
     with pytest.raises(ValueError, match="runs its step where a kept value is stored"):
         kept_kernel(walk.op, {gain: "kept"})
+
+
+def test_one_list_holds_every_seam_a_kernel_offers_with_its_values() -> None:
+    """``kernel_seams`` is the one list of a kernel's seams: every key the cut pass offers an arm of one seam at is in
+    it, with the value that arm takes, a kept value's ``keep`` beside the cuts."""
+    from importlib import import_module
+
+    from emmy.compiler.context import Context
+    from emmy.compiler.pipeline import Match, Rule
+    from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
+
+    ctx = Context.from_target((12, 0))
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph_from_code(_KEPT)[0], ctx=ctx, db=None)
+    (node,) = _tiles(lifted)
+    node.op = node.op.with_io(lifted, node)
+    listed = dict(kernel_seams(node.op))
+    options = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut").rewrite(
+        Match(graph=lifted, root_node_id=node.id, rule=Rule(name="test", pattern=[])), node, ctx
+    )
+    single = [dict(option.knobs) for option in options if len(option.knobs) == 1 and "PLACE" not in option.knobs]
+    assert single and all(value in listed[key] for knobs in single for key, value in knobs.items()), (listed, single)
+    assert "keep" in {value for values in listed.values() for value in values}

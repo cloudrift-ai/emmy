@@ -44,7 +44,7 @@ def piece_seams(graph: Graph, key: str) -> str:
     the keys a pin on it can name — so a pin that names none of them says what would have resolved; ``""`` for any
     other key."""
     from emmy.compiler.pipeline.knob import pinned_kernel  # noqa: PLC0415
-    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams  # noqa: PLC0415
     from emmy.compiler.wire import kernel_tile  # noqa: PLC0415
 
     name = pinned_kernel(key)
@@ -53,7 +53,7 @@ def piece_seams(graph: Graph, key: str) -> str:
     kernels = [
         node.op for node in graph.nodes.values() if (getattr(node.op, "kernel_name", None) or getattr(node.op, "name", None)) == name
     ]
-    offered = sorted({seam.spelling for op in kernels if (tile := kernel_tile(op)) is not None for seam in cuttable_seams(tile)})
+    offered = sorted({key for op in kernels if (tile := kernel_tile(op)) is not None for key, _ in kernel_seams(tile)})
     if not kernels:
         return f"; no kernel of the compile is {name}"
     return f"; that kernel offers {', '.join(offered)}" if offered else "; that kernel offers no seam"
