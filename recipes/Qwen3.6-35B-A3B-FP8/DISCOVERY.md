@@ -1,5 +1,44 @@
 # Qwen3.6-35B-A3B-FP8 discovery
 
+## The gate of milestone 16, on the milestone 15 commit (2026-12-14)
+
+One RTX 5090 rented for six hours (EPYC 9654, 46 CPUs, pinned copies 56.7 GB/s, a 500 W power limit), one session,
+the protocol of the sections below. The commit is `da2046011`, milestone 15's, not main: main's golden had lost the
+measured rows a strict export needs (the section below), and `da2046011` is the last commit whose pack exported
+strictly and whose audit deployed 102 of 102 twins (2026-11-30). The export passed again here, in 69 minutes. The
+audit was not repeated: the compiler and the golden are the ones it passed on. Medians, one request at a time,
+256 tokens out.
+
+| | native | stock vLLM 0.32.0 | native / stock | bar | plugin |
+| --- | --- | --- | --- | --- | --- |
+| first token, 256 tokens (10 requests) | 0.351 s | 0.262 s | 1.34x | 2x | 3.81 s |
+| first token, 7,680 tokens (4) | 3.15 s | 2.35 s | 1.34x | 2x | 123 s |
+| first token, 261,632 tokens (1) | 121.7 s | 127.9 s | 0.95x | 2x | 4,146 s |
+| TPOT, 256 tokens | 10.66 ms | 11.47 ms | 0.93x | 1.2x | 79.3 ms |
+| TPOT, 7,680 tokens | 11.38 ms | 11.70 ms | 0.97x | 1.2x | 81.4 ms |
+| TPOT, 261,632 tokens | 13.80 ms | 11.99 ms | 1.15x | 1.5x | 77.3 ms |
+| device memory at rest | 31,440 MiB | 30,528 / 31,470 / 31,468 / 31,468 MiB | | not above stock | 30,592 MiB |
+| GSM8K, 200 questions, 5-shot | 0.455 | 0.345 | | one standard error below the plugin | 0.360 |
+
+Every speed cell and GSM8K meet the bar. A second boot of each server repeated the 7,680-token cell within 2% (native
+3.15 s and 11.47 ms, stock 2.34 s and 11.99 ms). The full window serves on both, and native's first token there is
+faster than stock's; each is one request.
+
+**Memory at rest is a tie, not a pass.** Native held 31,440 MiB on both boots. Stock held 30,528 MiB on its first boot
+and 31,468 to 31,470 on three more (two were added after the gate to read this): native is 28 MiB under three of them
+and 912 MiB over the first. Stock fills the card while it loads and keeps a different amount afterwards. Native is
+848 MiB over the plugin, so "matches or beats the plugin in every cell" holds for speed and GSM8K and not for memory.
+Each expert a layer taken off the card frees about 127 MiB, at a cost in speed and another export; that is the
+owner's call.
+
+**Probes.** Six greedy 64-token probes (three at 256 tokens, three at 7,680) part from stock in all six. In five the
+token native takes is stock's second choice, 0 to 0.375 below its first in log probability. In one it is not in
+stock's top two: there stock's own first choice has a probability of 0.14.
+
+The plugin runs as the recipe ships it, in 64-row chunks against native's 1,024. Not measured: the concurrency cells,
+any profile, and main. Main needs this golden recorded again after its re-keying changes land, then a short run to
+confirm these numbers.
+
 ## The strict audit refuses 13 twins (2026-12-09)
 
 Two RTX 5090 rentals on CloudRift ($0.65/h, about 11 and 16 hours), main at ca6687dcc for the second. Nothing was
