@@ -845,9 +845,9 @@ What the session changes for the milestones:
 
     #1392 wrote the design into `emmy/serving/native/ARCHITECTURE.md`: a region of the window-sized cache per
     request, reached through a one-entry page table; a state block per request; what a batched step runs and which
-    programs are new; the scheduler. Nothing of it is built. The gate is open: the owner has not approved it.
+    programs are new; the scheduler. Nothing of it is built.
 
-    **Revised 2026-12-14, after 10 and 16, still not approved.** Checked against the code and the measurements since
+    **Revised 2026-12-14 and 2026-12-15, after 10 and 16.** Checked against the code and the measurements since
     #1392. What held: one page per request, the window cap as the one compiler change, TMA off the cache (no attention
     row of either golden uses it), the scheduler between steps, prefix reuse and preemption out. What changed:
     - **One allocation for the cache and the state.** The window-sized cache and a separate set of state blocks do not
@@ -889,6 +889,15 @@ What the session changes for the milestones:
     past the memory wait instead of prefilling, and the 32-request 256-token cells miss, TPOT with every lever. The
     decisions it puts to the owner: the page grain, the one allocation and its size, blocks without a carry, the waiting
     rule, the batch widths (8 and 16), where Qwen3.6's memory at concurrency comes from, and shared steps in scope.
+
+    **Gate closed 2026-12-15: the owner approved the design** with the recommended option at each decision: one page per
+    request; one allocation for the cache and the state, today's footprint at one request and up to
+    `--gpu-memory-utilization` above it; state blocks with no carry; requests waiting in arrival order inside
+    `--max-num-seqs`; batch widths 8 and 16; on Qwen3.6, admit what fits, measure, and accept the 32-request misses at
+    25; shared chunk and verify steps in scope (24). One point stays open: the log-probability bound the batched gates
+    use. The proposed 0.01 nats at the median and 0.1 at the 99th percentile may be too tight beside native against the
+    plugin on the 27B (0.002 and 0.54), so 21 measures how far a batched step parts from the solo run first, and the
+    owner sets the bound from it before 21, 22 and 24 gate on it.
 
 20. **Per-request regions, state blocks and reclamation, at one request.** Build the design's request memory: one
     allocation at load holding the cache of every attention layer, the drafter's cache and the state blocks; a region
@@ -952,9 +961,10 @@ What the session changes for the milestones:
       resident, so padding adds no copies.
     A step runs at the narrowest width that holds its rows; a step of one row is today's. Local: the programs, the
     padding, the clamp and agreement on the surrogates. Card: the rows and the timings. Gate, over batches of mixed
-    prompt lengths: each request teacher-forced on its solo run's tokens within the design's log-probability bound, and
-    a generated token differing only at a top-two near tie; TPOT per request at 8 rows beside 8 solo runs; the cost of a
-    padded request at each width; capture replays; the copies per step at each Qwen3.6 width written down. Needs 20.
+    prompt lengths: each request teacher-forced on its solo run's tokens within the log-probability bound the owner sets
+    from this milestone's measurement of it, and a generated token differing only at a top-two near tie; TPOT per
+    request at 8 rows beside 8 solo runs; the cost of a padded request at each width; capture replays; the copies per
+    step at each Qwen3.6 width written down. Needs 20.
 
 22. **Continuous batching proper.** The scheduler in `emmy-server`: up to `--max-num-seqs` accepted, busy above it; of
     those, as many run as the request memory holds, admitted in arrival order with no skipping; a step is one request's

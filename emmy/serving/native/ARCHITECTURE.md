@@ -560,10 +560,10 @@ device slots hold, so its expert kernels read their pages over the link.
 
 ## Concurrent requests: the design
 
-The request memory, its regions, their zeroing and the state blocks are built and serve one request at a time
-("Execution and state"); batched steps are not built. This section is the design the batching work follows, written
-first so the programs, the pack and the goldens move once. Every single-request program keeps its kernels and
-its rows. What changes under them is where a request's cache and state live.
+The owner approved this design on 2026-12-15. The request memory, its regions, their zeroing and the state blocks are
+built and serve one request at a time ("Execution and state"); batched steps are not built. This section is the design
+the batching work follows, written first so the programs, the pack and the goldens move once. Every single-request
+program keeps its kernels and its rows. What changes under them is where a request's cache and state live.
 
 **The request memory.** The device memory that today holds the window's cache, the drafter's cache, the Gated DeltaNet
 state and a verify step's per-row states becomes one allocation, made at load. An admitted request takes one *region* of
@@ -763,10 +763,12 @@ a prompt.
 bit, and today's memory at rest, also in a region that held another request's state; an admit-and-retire sequence
 returns device memory to its baseline; the full window still serves at concurrency one; and the single-request cells do
 not move. A batched step runs other kernels than the solo run, with another order of reduction, so a batch is held to
-agreement, not identity: teacher-forced on its solo run's tokens, each request's log-probabilities within 0.01 nats at
-the median and 0.1 at the 99th percentile (proposed; the owner sets the bound), and a generated token differs only where
-the solo run's top two are within that bound. The batches mix prompt lengths, so a short request runs beside a long one,
-which the bar's uniform cells never do.
+agreement, not identity: teacher-forced on its solo run's tokens, each request's log-probabilities within a bound, and a
+generated token differs only where the solo run's top two are within that bound. The batches mix prompt lengths, so a
+short request runs beside a long one, which the bar's uniform cells never do. The bound is set by the owner from
+milestone 21's measurement of how far a batched step parts from the solo run, before milestones 21, 22 and 24 gate on
+it: 0.01 nats at the median and 0.1 at the 99th percentile was proposed, and may be too tight, since native against the
+plugin on the 27B parts by 0.002 at the median and 0.54 at the 99th.
 
 ## Native HTTP launcher
 
