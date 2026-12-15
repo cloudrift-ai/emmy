@@ -183,3 +183,21 @@ def test_a_parallel_expansion_builds_each_unbuilt_arm_on_a_worker(monkeypatch) -
     monkeypatch.setattr("emmy.compiler.pipeline.fork._copies_that_fit", lambda: 1)
     parallel_expand(arms_of("zw"), workers=3)
     assert made == ["a", "x", "y", "z", "w"]
+
+
+def test_the_pool_counts_the_memory_its_control_groups_leave(tmp_path) -> None:
+    """A job under a memory limit sees the whole machine in ``/proc/meminfo``: the room a forked copy has is what the
+    limits of its control group and of each group above it leave, the least of them."""
+    from emmy.compiler.pipeline.fork import _room_in_cgroup
+
+    root = tmp_path / "cgroup"
+    groups = (("", "max", "0"), ("user.slice", str(64 << 30), str(10 << 30)), ("user.slice/job.scope", str(8 << 30), str(3 << 30)))
+    for group, limit, current in groups:
+        (root / group).mkdir(parents=True, exist_ok=True)
+        (root / group / "memory.max").write_text(limit + "\n")
+        (root / group / "memory.current").write_text(current + "\n")
+    membership = tmp_path / "self.cgroup"
+    membership.write_text("0::/user.slice/job.scope\n")
+    assert _room_in_cgroup(root, membership) == 5 << 30
+    membership.write_text("0::/\n")
+    assert _room_in_cgroup(root, membership) is None
