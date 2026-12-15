@@ -102,7 +102,7 @@ def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None
 def test_a_bare_keep_pin_is_refused_by_name() -> None:
     """``keep`` names its seam: a bare ``PLACE=keep`` says which value of no kernel."""
     graph = graph_from_code(_KEPT)[0]
-    with pinned_knobs({"PLACE": "keep"}), pytest.raises(ValueError, match="'keep' at a value of a step"):
+    with pinned_knobs({"PLACE": "keep"}), pytest.raises(ValueError, match="'keep' at a value"):
         Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
 
 

@@ -790,9 +790,10 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         )
 
     def _states(self) -> tuple[Stage, ...]:
-        """Where the carried state may be kept: direct, and the storage its ownership proof admits."""
+        """Where the carried states may be kept, one storage for all of them: direct, and the storage their
+        ownership proof admits."""
         keys = classic_state_keys(self.problem.tile)
-        catalog = (Stage.direct(), *self.problem.state_stages) if len(keys) == 1 else (Stage.direct(),)
+        catalog = (Stage.direct(), *self.problem.state_stages)
         if not keys:
             return catalog
         spelled = {stage.spell(): stage for stage in catalog}

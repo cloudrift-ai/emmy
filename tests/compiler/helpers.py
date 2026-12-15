@@ -248,6 +248,23 @@ def direct_classic_leaf(fork_point):
     return descend(fork_point.options)
 
 
+def uncut():
+    """The greedy compile pick as a ``decide``, except that a placement fork takes its uncut arm wherever it offers
+    one: a piece of a cut, which a bare ``PLACE`` pin does not reach, keeps what it holds too."""
+    from emmy.compiler.pipeline.knob import family_of
+    from emmy.compiler.pipeline.search.policy.greedy import greedy_decide
+
+    greedy = greedy_decide()
+
+    def decide(fork_point):
+        for option in fork_point.options:
+            if any(family_of(key) == "PLACE" and value == "fuse" for key, value in getattr(option, "knobs", {}).items()):
+                return option
+        return greedy(fork_point)
+
+    return decide
+
+
 def dtype_tol(dtype) -> dict[str, float]:
     """Return default ``np.testing.assert_allclose`` tolerances for a compiler dtype."""
     return {"rtol": 5e-3, "atol": 5e-3} if dtype.name == "f16" else {"rtol": 1e-4, "atol": 1e-5}
@@ -453,12 +470,12 @@ def steps_cut(lifted):
     """``lifted`` with its one kernel that holds recurrences replaced by :func:`launched`'s pieces, as the cut's arm
     splices them in, and the ``PLACE`` pins that spell that cut."""
     from emmy.compiler.ir.tile import TileOp
-    from emmy.compiler.pipeline.passes.tile._subroutine import output_map, steps_apart
+    from emmy.compiler.pipeline.passes.tile._subroutine import output_map
 
     (whole,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
     pieces, pins = launched(lifted)
     graph = lifted.copy()
-    graph.splice(pieces, consumed={whole.id}, output=output_map(whole, steps_apart(whole.op)))
+    graph.splice(pieces, consumed={whole.id}, output=output_map(whole))
     return graph, pins
 
 
@@ -474,12 +491,15 @@ def launched_walk(lifted):
 def host_kernel(node):
     """The Loop kernel a lifted node runs as on the host: its body, with each buffer of its own that it stores and
     loads in one launch under the name the node has for it."""
+    from dataclasses import replace
+
     from emmy.compiler.ir.loop import LoopOp
-    from emmy.compiler.pipeline.passes.tile._fromloop import state_port
+    from emmy.compiler.pipeline.passes.tile._fromloop import own_ports
 
     tile = node.op
     carried = {spec.write.output for spec in tile.states}
-    ports = {name: state_port(tile, name, node.id) for name in tile.own_buffers if name not in carried and name not in tile.outputs}
+    bound = replace(tile, outputs=dict(zip(node.buffer_names(), node.outputs, strict=True)))
+    ports = {name: port for name, port in own_ports(bound, node.id).items() if name not in carried}
     return LoopOp(body=tile.loop_body.rename_buffers(ports))
 
 

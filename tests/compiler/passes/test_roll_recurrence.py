@@ -11,6 +11,8 @@ that re-derive no state when fused whole, stay available for ordinary fusion.
 
 from __future__ import annotations
 
+from importlib import import_module
+
 import numpy as np
 import pytest
 import torch
@@ -20,15 +22,18 @@ from emmy.compiler.context import Context
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.expression import Var
+from emmy.compiler.ir.kernel import KernelOp, Smem
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, in_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Call, Loop, Write, normalize_body, parse_body, written_out
+from emmy.compiler.ir.stmt import Call, Load, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, realize
-from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, requires_cuda, statements, text
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_seams, output_map, realize, region_seams
+from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, requires_cuda, statements, text, uncut
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
+
+_CUT = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut")
 
 _DELTA = """
 import torch, torch.nn as nn
@@ -176,6 +181,151 @@ def test_the_rolled_kernel_matches_eager(b: int, t: int, d: int, chunk: int) -> 
     reference = torch.cat(module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g"))), 1).numpy()
     chunks = np.concatenate([arrays[name] for name in graph.outputs], axis=1)
     np.testing.assert_allclose(chunks, reference, rtol=1e-4, atol=1e-5)
+
+
+#: The delta rule beside an output that reads none of its state: fusion makes them one kernel.
+_BESIDE = _DELTA.format(b=2, t=16, d=8, chunk=4, ret="torch.cat(outs, 1), S, v * 2")
+
+
+def _inputs(graph) -> dict[str, np.ndarray]:
+    rng = np.random.default_rng(0)
+    return {
+        tensor.name: (rng.standard_normal(tuple(dim.as_static() for dim in tensor.shape)) * 0.3).astype(np.float32)
+        for tensor in map(graph.buffer, graph.inputs)
+    }
+
+
+def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_step() -> None:
+    """An output region counts a recurrence as computed in common, through any reduction: the chunks' outputs read the
+    state through a product and the last state is its last step, so the two are one region, and the doubled values,
+    which read none of it, are another. Cut there, one piece runs the steps and the other runs none, and both compute
+    what the program does. With the recurrence cut as well, each output is a region of its own."""
+    graph, _, (module, _, _) = graph_from_code(_BESIDE)
+    lifted = _lifted(graph)
+    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    seams = cuttable_seams(node.op)
+    regions = [seam for seam in seams if seam.outputs]
+    assert sorted(len(seam.outputs) for seam in regions) == [1, 2]
+    (state,) = (seam.target for seam in seams if seam.target is not None and seam.target.seed is not None)
+    assert len(region_seams(node.op, (state,))) == 3
+
+    cut = realize(node, regions[:1])
+    pieces = [piece.op for piece in cut.nodes.values() if isinstance(piece.op, TileOp)]
+    assert sorted(bool(piece.own_buffers) for piece in pieces) == [False, True], "the steps run in one piece alone"
+    arrays = _run(cut, _inputs(lifted))
+    renamed = output_map(node)
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g")))
+    for name, want in zip(lifted.outputs, reference, strict=True):
+        np.testing.assert_allclose(arrays[renamed[name]].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+
+
+def _steps_on_the_gpu(code: str, pins: dict, inputs: tuple[str, ...] = ("q", "k", "v", "g")) -> tuple[CudaOp, KernelOp]:
+    """``code`` compiled for the card under ``pins``, every placement fork beyond them keeping what its kernel holds:
+    one kernel runs the steps itself, and the outputs match eager. Returns that kernel and its Kernel IR."""
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(code)
+    arrays = _inputs(graph)
+    with pinned_knobs({"FAST_MATH": False, **pins}):
+        compiled, kernels = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, arrays)
+    ((node_id, steps),) = (
+        (node_id, node.op)
+        for node_id, node in compiled.nodes.items()
+        if isinstance(node.op, CudaOp) and node.op.own_buffers and not node.op.serial
+    )
+    reference = module(*(torch.from_numpy(arrays[name]) for name in inputs))
+    for got, want in zip(result.outputs.values(), reference if isinstance(reference, tuple) else (reference,), strict=True):
+        np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
+    return steps, kernels[node_id]
+
+
+def test_where_nothing_is_measured_the_pick_cuts_the_steps_of_a_kernel_with_a_grid() -> None:
+    """A kernel with a grid keeps its recurrences at the lift, and its placement fork offers keeping them whole. The
+    pick takes that arm on evidence or a pin alone (``greedy.recurrence_unmeasured``): where none of its arms is
+    measured, it cuts every recurrence out, the arm the lift takes itself for a kernel with no grid."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from emmy.compiler.pipeline.search.policy.greedy import recurrence_unmeasured  # noqa: PLC0415
+
+    lifted = _lifted(graph_from_code(_BESIDE)[0])
+    (whole,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    assert whole.op.own_buffers and any(axis.extent != 1 for axis in whole.op.place.free), "the lift keeps it, gridded"
+    whole.op = whole.op.with_io(lifted, whole)
+    options = _CUT._placement_forks(whole, whole.op)
+    assert {"PLACE": "fuse"} in [option.knobs for option in options]
+    _, pins = launched(lifted)
+    assert recurrence_unmeasured(SimpleNamespace(root_op=whole.op, options=options)).knobs == pins
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
+    _steps_on_the_gpu(_BESIDE, {"PLACE@store.1": "cut"})
+
+
+#: The delta rule beside the largest value of each block of four of a chunk's outputs, the heads and their values one
+#: coordinate as a quantized output reads them, and beside the queries summed over the heads.
+_GROUPED = _DELTA.format(b=2, t=16, d=8, chunk=4, ret="torch.cat(outs, 1).transpose(0, 1).reshape(16, 4, 4).abs().amax(-1), S, q.sum(0)")
+
+
+def _matches_eager(graph, module, arrays) -> None:
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g")))
+    for name, want in zip(graph.outputs, reference, strict=True):
+        np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+
+
+def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
+    """The blocks' loop runs over a coordinate that spells a head and a block of its values in one, and reads the
+    state at that coordinate over the blocks a head holds. It is a loop over the heads around a loop over a head's
+    blocks, so the heads are a batch every nest shares. The sum over the heads shares none: the lift parts it off
+    first, as a region of its own, and the kernel that runs the steps keeps the heads as its grid."""
+    graph, _, (module, _, _) = graph_from_code(_GROUPED)
+    lifted = _lifted(graph)
+    kernels = [node.op for node in lifted.nodes.values() if isinstance(node.op, TileOp)]
+    (steps,) = (kernel for kernel in kernels if kernel.own_buffers)
+    assert len(kernels) == 2 and not steps.carries, "the steps run in the kernel of the outputs that read them"
+    assert [axis.extent.as_static() for axis in steps.place.free] == [2], "the heads"
+    _matches_eager(lifted, module, _run(lifted, _inputs(lifted)))
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_nest_that_reads_the_heads_in_groups_matches_eager_on_the_gpu() -> None:
+    _steps_on_the_gpu(_GROUPED, {})
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("width", [32, 128])
+def test_a_sweep_width_gives_each_head_a_block_of_its_own_on_the_gpu(width: int) -> None:
+    """Under a sweep width (``WORK=t<n>``) each cell of a kernel that runs its steps itself is a block of ``n``
+    threads, which share the loops of each round and meet at its end: one block a head."""
+    steps, _ = _steps_on_the_gpu(_GROUPED, {"WORK": f"t{width}"})
+    assert (steps.grid[0], steps.block[0]) == ((2,), (width,)), "two heads, a block each"
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("case", ["grouped", "gated", "one chunk"])
+def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_the_gpu(case: str) -> None:
+    """A block a head holds every cell of its head's states, so each buffer of the kernel's own may live in the
+    block's shared memory (``STAGE@map.<n>/scan=d1/smem``, one storage for all of them), the head the grid binds
+    dropped from its index: the delta rule's state, and the gated delta rule's decays' running sum, rows and chunks.
+    In one chunk the decays' seed is one value a head, which every lane of the block stores. No buffer of the
+    kernel's own is left in global memory, and the outputs match eager."""
+    gated = ("q", "k", "v", "g", "beta")
+    code, inputs, buffers = {
+        "grouped": (_GROUPED, ("q", "k", "v", "g"), 1),
+        "gated": (_GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2"), gated, 3),
+        "one chunk": (_ONE_CHUNK, gated, 2),
+    }[case]
+    steps, kernel = _steps_on_the_gpu(code, {"WORK": "t32", "STAGE@map.1/scan": "d1/smem"}, inputs)
+    held = {stmt.name for stmt in kernel.body.iter() if isinstance(stmt, Smem)}
+    assert len(held) == buffers and (steps.grid[0], steps.block[0]) == ((2,), (32,)), "a block a head"
+    stored = {stmt.output for stmt in kernel.body.iter() if isinstance(stmt, Write)}
+    assert stored & {stmt.input for stmt in kernel.body.iter() if isinstance(stmt, Load)} == held
 
 
 @pytest.mark.parametrize("seed", ["torch.ones(B, D, D, dtype=q.dtype)", "torch.full((B, D, D), 0.5, dtype=q.dtype)"])
@@ -507,6 +657,32 @@ def test_a_recurrence_whose_states_only_the_next_step_reads_is_read_at_its_last_
     np.testing.assert_allclose(got, reference, rtol=1e-4, atol=1e-5)
 
 
+def test_a_state_read_by_the_next_step_alone_keeps_two_slots() -> None:
+    """A step reads the slot of the step before, and the reader the last slot after the steps: the state's buffer
+    keeps two slots, each step storing over the slot two steps back."""
+    graph, _, _ = graph_from_code(_INVERSE.format(n=8))
+    lifted = _lifted(graph)
+    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    (port,) = (tensor for tensor in node.outputs if tensor.name not in lifted.outputs)
+    assert [dim.as_static() for dim in port.shape] == [2, 2, 8, 8], "two slots, then the batch and the cells"
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_state_in_two_slots_matches_eager_on_the_gpu() -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(_INVERSE.format(n=8))
+    arrays = {"a": (np.random.default_rng(0).standard_normal((2, 8, 8)) * 0.1).astype(np.float32)}
+    with pinned_knobs({"FAST_MATH": False}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, arrays)
+    assert any(node.op.own_buffers and not node.op.serial for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
+    (got,) = result.outputs.values()
+    np.testing.assert_allclose(np.asarray(got).reshape(2, 8, 8), module(torch.from_numpy(arrays["a"])).numpy(), rtol=1e-4, atol=1e-5)
+
+
 _NESTED = """
 import torch, torch.nn as nn
 class Delta(nn.Module):
@@ -721,6 +897,46 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     assert all(cuttable_seams(tile) for tile in tiles if tile.carries)
     (placed,) = pieces.outputs
     np.testing.assert_allclose(_run(pieces, arrays)[placed].reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
+
+
+#: One chunk of the gated delta rule, as the goldens trace a prefill: the decays' running sum and the solve's rows, and
+#: no state carried across chunks.
+_ONE_CHUNK = _GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "8, 2")
+
+
+def _every_value_kept(lifted) -> dict[str, str]:
+    """The ``PLACE`` pins that keep every value the kernel of ``lifted`` that runs its recurrences can keep."""
+    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
+    return {seam.spelling: "keep" for seam in kept_seams(node.op)}
+
+
+def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -> None:
+    """The values that read the decays' running sum or the solve's rows are no seam of a cut: each runs after the steps
+    it reads. Kept, the kernel computes each once into a buffer of its own, one decision keeping them all, and the
+    output matches eager: a kept value that reads another is stored after it, and the rows, whose steps run ahead of
+    the rest, after both."""
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, (module, _, _) = graph_from_code(_ONE_CHUNK)
+    lifted = _lifted(graph)
+    pins = _every_value_kept(lifted)
+    assert len(pins) > 2
+    with pinned_knobs(pins):
+        kept = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
+    (node,) = (node for node in kept.nodes.values() if isinstance(node.op, TileOp))
+    assert len(node.op.own_buffers) == 2 + len(pins), "the two recurrences' states and a buffer for each kept value"
+    arrays = _inputs(lifted)
+    (out,) = kept.outputs
+    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "beta")))
+    np.testing.assert_allclose(_run(kept, arrays)[out].reshape(reference.shape), reference.numpy(), rtol=1e-4, atol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_kernel_that_keeps_every_value_that_reads_a_recurrence_matches_eager_on_the_gpu() -> None:
+    pins = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
+    steps, _ = _steps_on_the_gpu(_ONE_CHUNK, pins, ("q", "k", "v", "g", "beta"))
+    assert len(steps.own_buffers) == 2 + len(pins)
 
 
 @pytest.mark.parametrize(("chunk", "tokens"), [(4, 32), (8, 32), (64, 256)])

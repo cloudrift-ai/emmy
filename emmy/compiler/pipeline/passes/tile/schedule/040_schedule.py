@@ -44,7 +44,13 @@ from emmy.compiler.pipeline.fork import Fork, exact_schedule_leaf, iter_leaves
 # pass. Pin reads / knob-key spelling ride the enumerator's helpers instead; the family NAMES below
 # are plain strings and a function, which that scan does not see.
 from emmy.compiler.pipeline.knob import family_pins, kernel_pin, schedule_pin_fingerprint
-from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, serial_form, shared_state, shared_state_bytes
+from emmy.compiler.pipeline.passes.tile._fromloop import (
+    carried_program,
+    own_shared_shapes,
+    serial_form,
+    shared_state,
+    shared_state_bytes,
+)
 from emmy.compiler.pipeline.passes.tile._subroutine import PIECE
 from emmy.compiler.pipeline.schedule import fork_schedule
 from emmy.compiler.structural import digest
@@ -94,9 +100,12 @@ def cpu_forks(tile: TileOp, knobs: dict, ctx) -> list[Fork]:
 
 
 def _shared_state_fits(tile: TileOp, ctx) -> bool:
-    """Whether the one state the serial kernel ``tile`` carries can be kept in shared memory: one CTA owns each
-    state whole (:func:`carried_program`), and the two padded buffers the steps alternate between fit beside
-    nothing else. What only the lowered kernel shows is the kernel lowering's to decline."""
+    """Whether shared memory can keep the states of ``tile``, beside nothing else: the one state a serial kernel
+    carries, where one CTA owns each state whole (:func:`carried_program`), in the two padded buffers the steps
+    alternate between; or every buffer of a kernel that runs its states itself, at the cells one block holds
+    (:func:`own_shared_shapes`). What only the lowered kernel shows is the kernel lowering's to decline."""
+    if (shapes := own_shared_shapes(tile)) is not None:
+        return sum(shared_state_bytes(shape, tile.outputs[name].dtype, copies=1) for name, shape in shapes.items()) <= ctx.max_dynamic_smem
     program = carried_program(tile)
     state = shared_state(tile, program) if program is not None else None
     if state is None:
@@ -149,12 +158,14 @@ def classic_forks(
     catalog = () if published else ("catalog",)  # a pool without the published pins is another pool
     # A kernel that carries a state has a ``STAGE`` site for it. Direct is the serial form: a buffer in global
     # memory, one launch per step. ``d1/smem`` runs the steps of that form inside one launch; ``d1/reg`` keeps the
-    # state in register fragments, and the carrying kernel itself is what the lowering then reads.
+    # state in register fragments, and the carrying kernel itself is what the lowering then reads. A kernel that runs
+    # its states itself has the site for each buffer of its own: direct keeps it in global memory, ``d1/smem`` in
+    # each block's shared memory.
     state_stages = ()
     carries = tile.carries
     state_tiles = _resident_tiles(tile, ctx) if carries else ()
     tile = serial_form(tile, node)
-    if carries and _shared_state_fits(tile, ctx):
+    if (carries or tile.own_buffers) and _shared_state_fits(tile, ctx):
         state_stages += (Stage(transport="smem"),)
     if state_tiles:
         state_stages += (Stage(transport="reg"),)

@@ -204,16 +204,19 @@ def packed_works(work: Work | None) -> frozenset[Work]:
 def output_sweep_works(tile_op, nodes=()) -> frozenset[Work]:
     """The ``WORK`` values that may stripe every output sweep of a kernel whose node choices ``nodes`` stay serial.
 
-    Each output must own a sweep, because a scalar sibling would be repeated by every lane. The binder
-    distributes a sweep only on its untiled, unpartitioned arm: a reduce it builds around (:func:`binds_root`)
-    takes another, so a tiled or cooperative choice's inventory must agree through the ordinary compatibility
-    relation instead, and a register fold, which claims none, leaves a sweep width beside it unread. A map's
-    register strip is applied after that arm and keeps it.
+    Each output must own a sweep, because a scalar sibling would be repeated by every lane. In a kernel that runs
+    its states itself, inside one launch, a buffer of its own (:attr:`TileOp.own_buffers`) is no such output: every
+    lane runs each round that stores and loads it, the scalar seed of a state included. The binder distributes a
+    sweep only on its untiled, unpartitioned arm: a reduce it builds around (:func:`binds_root`) takes another, so a
+    tiled or cooperative choice's inventory must agree through the ordinary compatibility relation instead, and a
+    register fold, which claims none, leaves a sweep width beside it unread. A map's register strip is applied after
+    that arm and keeps it.
     """
+    own = set() if tile_op.place.serial else set(tile_op.own_buffers)
     if (
         any(isinstance(choice, ReductionSchedule) and binds_root(choice) for choice in nodes)
         or not tile_op.output_specs
-        or not all(spec.sweep for spec in tile_op.output_specs)
+        or not all(spec.sweep or spec.write.output in own for spec in tile_op.output_specs)
     ):
         return frozenset()
     return frozenset(Work(kind="thread", units=(move.coop, 1)) for move in coop_reduce_moves() if move.coop > 1)

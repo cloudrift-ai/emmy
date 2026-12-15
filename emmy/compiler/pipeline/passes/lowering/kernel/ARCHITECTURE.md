@@ -840,6 +840,11 @@ axes become device loops.
 The scheduled reduction and its combine order remain unchanged. This changes kernel lowering, not Loop or Tile
 canonicalization, so the kernel keeps its identity.
 
+A kernel that runs its states itself has no ordered axis to move inside the launch: its rounds already run there.
+Under `d1/smem` the pass moves each of its own buffers into a 16-byte aligned shared buffer of the block, the positions
+the block coordinates fill dropped from every index (`_held`), and its global port goes. The barriers that already
+stand between a store of an own buffer and its loads stand as they are.
+
 Two shared buffers separate the previous and next state. The seed initializes the first buffer, and barriers keep
 initialization, copies and updates uniform across the CTA. A wider seed retains its original first-iteration reads
 instead of rounding through shared storage early. Requested snapshots and externally read carry ports remain global

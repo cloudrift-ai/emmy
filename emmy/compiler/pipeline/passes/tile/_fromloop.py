@@ -16,10 +16,21 @@ from itertools import count
 from math import prod
 from typing import NamedTuple
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F32
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, TernaryExpression, Var, apply
+from emmy.compiler.ir.expression import (
+    BinaryExpression,
+    Expression,
+    Interval,
+    Literal,
+    SimplifyCtx,
+    TernaryExpression,
+    Var,
+    affine_form,
+    apply,
+)
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import fed, in_step, recurrence, recurrences, seeded, stored_in_place
 from emmy.compiler.ir.pure import Lambda
@@ -44,7 +55,7 @@ from emmy.compiler.ir.stmt import (
     written_out,
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
-from emmy.compiler.ir.tile.ir import guarded_store
+from emmy.compiler.ir.tile.ir import guarded_store, loaded_buffers
 from emmy.compiler.ir.tile.state import state_cells
 
 
@@ -936,12 +947,13 @@ def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statem
     axes, time = [], []
     prefix: list[Statement] = []
     current = list(body)
+    own = {write.output for write in body.writes} & {load.input for load in body.loads}
     while True:
         index = 0
         while index < len(current) and isinstance(current[index], (Load, Assign, Init, Let, Select)):
             index += 1
         head, rest = current[:index], current[index:]
-        if not states and len(rest) > 1 and (batched := _batched(rest)) is not None:
+        if not states and len(rest) > 1 and (batched := _batched(rest, own)) is not None:
             rest = [batched]
         loop = rest[0] if len(rest) == 1 and isinstance(rest[0], Loop) else None
         # The steps of a state are the kernel's time only where they are its outermost loop: under a parallel loop
@@ -956,18 +968,21 @@ def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statem
         current = list(loop.body)
 
 
-def _batched(stmts: list[Statement]) -> Loop | None:
+def _batched(stmts: list[Statement], own: set[str]) -> Loop | None:
     """``stmts``, nests side by side, as one loop over a batch they share, or ``None``. A batch is a coordinate every
     nest runs in parallel, a loop around every store of the nest, at which each nest stores and loads the kernel's
-    own buffers (those it stores and loads again) and nowhere else: each takes the cells of the batch's position,
-    the same position of a buffer in every nest, at its own coordinate. Its rounds then touch apart cells of every
-    buffer, so the nests run one round of the batch after another, each round the nests in order. What stands
-    between the top of a nest and its batch loop stores nothing; inside the batch it runs once a round.
+    own buffers ``own`` (those it stores and loads again) and nowhere else: each takes the cells of the batch's
+    position, the same position of a buffer in every nest, at its own coordinate. Its rounds then touch apart cells
+    of every buffer, so the nests run one round of the batch after another, each round the nests in order. What
+    stands between the top of a nest and its batch loop stores nothing; inside the batch it runs once a round, and
+    so does every statement beside the nests, which touches no buffer of the kernel's own.
+
+    A nest may read a batch in groups: a loop over a coordinate that spells a head and its cells in one, whose reads
+    of the kernel's own buffers take the head as the coordinate over a group's size. Its loop is a loop over the
+    groups around a loop over a group's cells (:func:`_grouped`), and the loop over the groups can be the batch.
 
     A kernel that runs its recurrences itself keeps each in a nest of its own beside the nests that read it: the
     batch is what makes such a kernel a launch of many blocks."""
-    body = Body(tuple(stmts))
-    own = {write.output for write in body.writes} & {load.input for load in body.loads}
     if not own or not all(isinstance(stmt, Loop) or not Body((stmt,)).writes for stmt in stmts):
         return None
 
@@ -989,64 +1004,165 @@ def _batched(stmts: list[Statement]) -> Loop | None:
             loop = storing[0]
         return found
 
-    def places(stmt: Statement, name: str) -> frozenset:
-        """Where each access of an own buffer in ``stmt`` takes ``name`` as a coordinate: by buffer and position."""
+    def places(stmt: Statement, at_batch: Expression) -> frozenset:
+        """Where each access of an own buffer in ``stmt`` takes ``at_batch`` as a coordinate: by buffer and position."""
         return frozenset(
             (inner.input if isinstance(inner, Load) else inner.output, at)
             for inner in access(stmt)
             for at, index in enumerate(inner.index)
-            if index == Var(name)
+            if index == at_batch
         )
+
+    def options(nest: Loop) -> list[tuple[Loop, int, frozenset]]:
+        """Each loop of ``nest``'s spine a round may be, with the group it reads the batch in (``1``: by its own
+        coordinate) and where it does."""
+        found = []
+        for loop in spine(nest):
+            name, extent = loop.axis.name, loop.axis.extent
+            found.append((loop, 1, places(nest, Var(name))))
+            groups = {
+                index.right.value
+                for inner in access(nest)
+                for index in inner.index
+                if isinstance(index, BinaryExpression) and index.op == "/" and index.left == Var(name) and isinstance(index.right, Literal)
+            }
+            if extent.is_static and not loop.reads_back:
+                found.extend(
+                    (loop, group, places(nest, BinaryExpression("/", Var(name), Literal(group, "int"))))
+                    for group in sorted(groups)
+                    if group > 1 and extent.as_static() % group == 0
+                )
+        return found
 
     # A loop of a nest that holds nests side by side holds their batch first: the chunk loop around a chunk's
     # outputs and its state's step.
-    stmts = [_inner_batched(stmt) if isinstance(stmt, Loop) else stmt for stmt in stmts]
-    nests = [stmt for stmt in stmts if isinstance(stmt, Loop)]
-    candidates = [[(loop, places(nest, loop.axis.name)) for loop in spine(nest)] for nest in nests]
-    for first, held in candidates[0]:
-        chosen, taken = {0: first}, set(held)
+    stmts = [_inner_batched(stmt, own) if isinstance(stmt, Loop) else stmt for stmt in stmts]
+    nests = [stmt for stmt in stmts if Body((stmt,)).writes]
+    if any(access(stmt) for stmt in stmts if not any(stmt is nest for nest in nests)):
+        return None
+    candidates = [options(nest) for nest in nests]
+    for first in candidates[0]:
+        chosen, taken = {0: first}, set(first[2])
         while len(chosen) < len(nests) and taken:
             grown = False
-            for at, options in enumerate(candidates):
-                found = [loop for loop, where in options if at not in chosen and where & taken]
+            for at, choices in enumerate(candidates):
+                found = [choice for choice in choices if at not in chosen and choice[2] & taken]
                 if len(found) == 1:
                     chosen[at] = found[0]
-                    taken |= dict(options)[found[0]]
+                    taken |= found[0][2]
                     grown = True
             if not grown:
                 break
-        extents = {loop.axis.extent for loop in chosen.values()}
+        extents = {loop.axis.extent if group == 1 else Dim(loop.axis.extent.as_static() // group) for loop, group, _ in chosen.values()}
         if len(chosen) < len(nests) or len(extents) != 1:
             continue
-        # Every access of an own buffer at a batch position takes the batch of its nest, and every store takes it.
+        split = {at: _grouped(nests[at], loop, group) for at, (loop, group, _) in chosen.items()}
+        # Every access of an own buffer at a batch position takes the batch of its nest, and every store keeps the
+        # rounds apart (:func:`_apart`).
         legal = all(
             all(
-                inner.index[at] == Var(chosen[n].axis.name)
+                inner.index[at] == Var(outer.axis.name)
                 for inner in access(nest)
                 for buffer, at in taken
                 if (inner.input if isinstance(inner, Load) else inner.output) == buffer
             )
-            and all(Var(chosen[n].axis.name) in write.index for write in Body((nest,)).writes)
-            for n, nest in enumerate(nests)
+            and all(_apart(nest, write, outer.axis.name) for write in Body((nest,)).writes)
+            for nest, outer in split.values()
         )
         if not legal:
             continue
-        batched = _rounds(stmts, nests, chosen)
-        # A round's values stand ahead of its stores in the term, and a store of the kernel's own buffer ahead of
-        # the loops that load it (``in_store_order``): a load of one outside every loop of the round has no place.
-        if all(isinstance(stmt, Loop) for stmt in batched.body if any(load.input in own for load in Body((stmt,)).loads)):
+        grouped = {id(nests[at]): nest for at, (nest, _) in split.items()}
+        placed = [grouped.get(id(stmt), stmt) for stmt in stmts]
+        batched = _sunk(_rounds(placed, [nest for nest, _ in split.values()], dict(enumerate(outer for _, outer in split.values()))), own)
+        if batched is not None:
             return batched
     return None
 
 
-def _inner_batched(loop: Loop) -> Loop:
+def _sunk(batched: Loop, own: set[str]) -> Loop | None:
+    """``batched`` with every value of a round that reads a buffer of the kernel's own computed again inside each loop
+    of the round that reads it, or ``None`` where a statement that is no loop reads one. A round's values stand ahead
+    of its stores in the term, and a store of the kernel's own buffer ahead of the loops that load it
+    (``in_store_order``): a value of the round that read one would read it before the round stored it, like the last
+    step of a state that a nest after the steps reads once a round."""
+    reading: dict[str, Statement] = {}
+    kept: list[Statement] = []
+    for stmt in batched.body:
+        uses = Body((stmt,)).ssa_uses
+        if isinstance(stmt, Loop):
+            needed = [value for name, value in reading.items() if name in _reached(uses, reading)]
+            kept.append(stmt.replace(body=Body((*dict.fromkeys(needed), *stmt.body))) if needed else stmt)
+        elif any(load.input in own for load in Body((stmt,)).loads) or uses & reading.keys():
+            if Body((stmt,)).writes:
+                return None
+            reading.update(dict.fromkeys(stmt.defines(), stmt))
+        else:
+            kept.append(stmt)
+    return batched.replace(body=Body(tuple(kept)))
+
+
+def _reached(uses: set[str], values: dict[str, Statement]) -> set[str]:
+    """The names of ``values`` that ``uses`` reaches, through the values that define them."""
+    found, frontier = set(), set(uses) & values.keys()
+    while frontier:
+        found |= frontier
+        frontier = {name for value in frontier for name in Body((values[value],)).ssa_uses} & values.keys() - found
+    return found
+
+
+def _grouped(nest: Loop, loop: Loop, group: int) -> tuple[Loop, Loop]:
+    """``nest`` with ``loop``, a loop of it, read in groups of ``group`` cells: a loop over the groups around a loop
+    over a group's cells, the coordinate ``group * outer + cell`` and every read of it by the group folded to the
+    outer coordinate. Returns the nest and the loop over the groups; a group of one is the loop itself."""
+    name = loop.axis.name
+    if group == 1:
+        return nest, loop
+    taken = {axis.name for stmt in Body((nest,)).iter() for axis in stmt.bound_axes()}
+    outer = Axis(next(f"{name}_{n}" for n in count() if f"{name}_{n}" not in taken), Dim(loop.axis.extent.as_static() // group))
+    ctx = SimplifyCtx(ranges={outer.name: Interval(0, outer.extent.as_static() - 1), name: Interval(0, group - 1)})
+    spread = Sigma({name: BinaryExpression("+", BinaryExpression("*", Literal(group, "int"), Var(outer.name)), Var(name))}, ctx)
+    cells = loop.replace(axis=Axis(name, Dim(group)), body=Body(tuple(stmt.rewrite({}, spread) for stmt in loop.body)))
+    groups = Loop(outer, Body((cells,)))
+
+    def within(stmt: Statement) -> Statement:
+        if stmt is loop:
+            return groups
+        if not stmt.nested():
+            return stmt
+        return stmt.with_bodies(tuple(Body(tuple(within(child) for child in body)) for body in stmt.nested()))
+
+    return within(nest), groups
+
+
+def _apart(nest: Loop, write: Write, batch: str) -> bool:
+    """Whether ``write``, a store of ``nest``, keeps two rounds of ``batch`` apart: an entry of its index is the
+    batch, or a coordinate the batch is the group of, ``c * batch`` and less than ``c`` more, by the loops of the
+    nest."""
+    ranges = {
+        axis.name: Interval(0, axis.extent.as_static() - 1)
+        for stmt in Body((nest,)).iter()
+        for axis in stmt.bound_axes()
+        if axis.extent.is_static
+    }
+    for index in write.index:
+        if index == Var(batch):
+            return True
+        found = affine_form(index, index.free_vars())
+        group = None if found is None else found[1].get(batch)
+        if isinstance(group, int) and group > 1:
+            if BinaryExpression("/", index, Literal(group, "int")).simplify(SimplifyCtx(ranges=ranges)) == Var(batch):
+                return True
+    return False
+
+
+def _inner_batched(loop: Loop, own: set[str]) -> Loop:
     """``loop`` with the nests side by side in it, at any depth, each one loop over the batch they share
     (``_batched``)."""
     if loop.is_reduce:
         return loop
-    stmts = [_inner_batched(stmt) if isinstance(stmt, Loop) else stmt for stmt in loop.body]
+    stmts = [_inner_batched(stmt, own) if isinstance(stmt, Loop) else stmt for stmt in loop.body]
     storing = [stmt for stmt in stmts if Body((stmt,)).writes]
-    if len(storing) > 1 and (batched := _batched(stmts)) is not None:
+    if len(storing) > 1 and (batched := _batched(stmts, own)) is not None:
         stmts = [batched]
     return loop.with_bodies((Body(tuple(stmts)),))
 
@@ -1065,12 +1181,13 @@ def _rounds(stmts: list[Statement], nests: list[Loop], chosen: dict[int, Loop]) 
 
     out: list[Statement] = []
     for stmt in stmts:
-        if isinstance(stmt, Loop):
-            loop = chosen[next(at for at, nest in enumerate(nests) if nest is stmt)]
-            name = loop.axis.name
-            out.extend(inner.rename(lambda each, name=name: batch.name if each == name else each) for inner in without(stmt, loop))
-        else:
+        at = next((at for at, nest in enumerate(nests) if nest is stmt), None)
+        if at is None:
             out.append(stmt)
+            continue
+        loop = chosen[at]
+        name = loop.axis.name
+        out.extend(inner.rename(lambda each, name=name: batch.name if each == name else each) for inner in without(stmt, loop))
     return Loop(batch, Body(tuple(out)))
 
 
@@ -1231,9 +1348,43 @@ def shared_state(op, program) -> tuple[str, tuple[int, ...], tuple[int, ...]] | 
     return ports[0], tuple(n.as_static() for n in dimensions), places
 
 
-def shared_state_bytes(shape: tuple[int, ...], dtype) -> int:
-    """Shared memory the two buffers of a state of ``shape`` take, each row padded by one column."""
-    return 2 * prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes
+def shared_state_bytes(shape: tuple[int, ...], dtype, copies: int = 2) -> int:
+    """Shared memory ``copies`` buffers of a state of ``shape`` take, each row padded by one column."""
+    return copies * prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes
+
+
+def block_positions(indices, block: Collection[str]) -> tuple[int, ...] | None:
+    """The positions of a buffer's index that the ``block`` coordinates fill, the same in each of ``indices`` (every
+    store and load of the buffer), or ``None`` where an access reaches a cell another block stores: it spells a
+    ``block`` coordinate anywhere else. Dropped, the rest of the index is the cells one block holds alone."""
+    first = indices[0]
+    positions = tuple(at for at, entry in enumerate(first) if isinstance(entry, Var) and entry.name in block)
+    for index in indices:
+        for at, entry in enumerate(index):
+            if (entry != first[at]) if at in positions else bool(set(entry.free_vars()) & set(block)):
+                return None
+    return positions
+
+
+def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]] | None:
+    """For a kernel that runs its states itself, a cell of its free axes a block (a sweep width): each of its own
+    buffers (:attr:`TileOp.own_buffers`) by the static shape of the cells one block holds, the positions its free
+    axes fill dropped (:func:`block_positions`). ``None`` where a block reaches another's cells or a shape is
+    symbolic: shared memory cannot hold those buffers."""
+    if tile.place.serial or tile.carries or not tile.own_buffers:
+        return None
+    free = {axis.name for axis in tile.place.free}
+    loads = list(loaded_buffers(tile.op))
+    shapes = {}
+    for name in tile.own_buffers:
+        indices = [spec.write.index for spec in tile.output_specs if spec.write.output == name]
+        indices += [load.index for load in loads if load.input == name]
+        positions = block_positions(indices, free)
+        held = [dim for at, dim in enumerate(tile.outputs[name].shape) if positions is not None and at not in positions]
+        if positions is None or not held or any(not dim.is_static for dim in held):
+            return None
+        shapes[name] = tuple(dim.as_static() for dim in held)
+    return shapes
 
 
 def state_port(tile: TileOp, state: str, prefix: str, declared: Collection[str] = ()) -> str:
@@ -1245,6 +1396,24 @@ def state_port(tile: TileOp, state: str, prefix: str, declared: Collection[str] 
     return f"{prefix}__state{ported.index(state)}"
 
 
+def node_ports(tile: TileOp) -> tuple[str, ...]:
+    """The node's buffers that keep the kernel's own buffers, once ``tile`` is bound to its node: those no store of
+    the term names, in the order the node took them."""
+    written = {spec.write.output for spec in tile.output_specs}
+    return tuple(name for name in tile.outputs if name not in written)
+
+
+def own_ports(tile: TileOp, prefix: str) -> dict[str, str]:
+    """Each buffer of the kernel's own that its node keeps in a port, and that port (:func:`node_ports`), or a name
+    under ``prefix`` where ``tile`` is bound to no node. Read off the node, never named again from it: a node is
+    named after its first output, which a cut may hand to another piece than the one that named the ports. A state
+    the kernel already stores every step itself (:func:`stored_states`) has no port."""
+    plain, states = carried(tile)
+    stored = {name for loop, above in carrying_loops(plain, states) for name in stored_states(loop, above, states)}
+    owned = [name for name in tile.own_buffers if name not in stored and name not in tile.outputs]
+    return dict(zip(owned, node_ports(tile) or [state_port(tile, name, prefix) for name in owned], strict=True))
+
+
 def _cells(cell: tuple[Expression, ...], at: tuple[Expression, ...]) -> tuple[Expression, ...]:
     """The entries of ``at`` at the cells of a state's store at ``cell``: those it spells by a coordinate."""
     return tuple(here for entry, here in zip(cell, at, strict=True) if isinstance(entry, Var))
@@ -1253,7 +1422,7 @@ def _cells(cell: tuple[Expression, ...], at: tuple[Expression, ...]) -> tuple[Ex
 def serial_form(tile: TileOp, prefix: str) -> TileOp:
     """A kernel that carries a state as the classic schedule realizes it: one launch per step, in order, each
     reading the previous launch's stores, with every state a buffer the kernel owns. The buffer keeps every step,
-    indexed by the step and the cell: the port the lift added, named under ``prefix``, or, for a state the kernel
+    indexed by the step and the cell: the port the lift added (:func:`own_ports`), or, for a state the kernel
     already stores that way every step (:func:`stored_states`), that output. A load of the state becomes a load of
     the buffer one step back, the seed where there is no step before the first, and the state's update a write of
     its value at this step. Nothing of the step's own algebra changes: the term is the same step over ordinary
@@ -1261,9 +1430,10 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
     if not tile.own_buffers:
         return tile
     plain, states = carried(tile)
+    port = own_ports(tile, prefix)
     # A buffer of the kernel's own that is no state it carries between launches is stored and loaded in one launch,
     # as the term says: it only takes the name of the node's buffer.
-    kept = {name: state_port(tile, name, prefix) for name in tile.own_buffers if name not in states and name not in tile.outputs}
+    kept = {name: buffer for name, buffer in port.items() if name not in states}
     if not states:
         return _renamed(tile, kept, tile) if kept else tile
     (time,) = tile.place.serial
@@ -1283,7 +1453,7 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
             buffer, index = write.output, tuple(expression.substitute({time.name: previous, **cells}) for expression in write.index)
         else:
             # The port is indexed by the step and the cells: a size-one dim the state spells ``0`` has none.
-            buffer, index = state_port(tile, load.input, prefix), (previous, *_cells(carry.cell, at))
+            buffer, index = port[load.input], (previous, *_cells(carry.cell, at))
         held, seed = f"{load.name}__prev", f"{load.name}__seed"
         seeded = seed_read(carry, at, seed)
         chosen = Select(name=load.name, branches=(SelectBranch(held, after_first), SelectBranch(seed, Literal(True, "bool"))))
@@ -1314,9 +1484,8 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
             return (spec,)
         if spec.write.output in stored:
             return ()
-        port = state_port(tile, spec.write.output, prefix)
         index = (spec.write.index[0], *_cells(spec.write.index[1:], spec.write.index[1:]))
-        return (replace(spec, write=spec.write.replace(output=port, index=index), seed=None),)
+        return (replace(spec, write=spec.write.replace(output=port[spec.write.output], index=index), seed=None),)
 
     specs = tuple(kept for spec in tile.output_specs for kept in store(spec))
     return _renamed(replace(tile, op=ported(tile.op), output_specs=specs), kept, tile)
@@ -1362,6 +1531,8 @@ __all__ = [
     "fold_from_loop",
     "lift_body",
     "lift_loop_op",
+    "node_ports",
+    "own_ports",
     "scheduled_form",
     "seed_read",
     "state_port",

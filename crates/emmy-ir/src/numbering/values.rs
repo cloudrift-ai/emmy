@@ -141,6 +141,9 @@ struct Context<'a> {
     env: ScopedValues,
     axes: HashMap<Name, Key>,
     loops: Vec<Name>,
+    /// The loop depth each state was last seeded at by an `init`: a fold with no axes of its own at that depth is a
+    /// step on the value its own trip seeded, which the loop around it does not carry.
+    seeded_at: HashMap<Name, usize>,
     path: Vec<usize>,
     carried: HashSet<Name>,
     binding: Vec<Name>,
@@ -1019,6 +1022,7 @@ impl Context<'_> {
                 Statement::Init(s) => {
                     let payload = Key::tuple([Key::float(s.identity.0), Key::str(s.dtype.text())]);
                     let value = self.compose(Tag::Init, payload, vec![], &[], &[], false);
+                    self.seeded_at.insert(s.name, self.loops.len());
                     self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
                 }
                 Statement::Accum(s) => {
@@ -1035,10 +1039,16 @@ impl Context<'_> {
                         }
                         _ => Key::None,
                     };
-                    let bound: Vec<Name> = if s.axes.is_empty() {
-                        self.loops.last().cloned().into_iter().collect()
-                    } else {
+                    // A fold with no axes of its own folds over the loop around it, which carries its state, unless its
+                    // state was seeded in that loop's own trip: then it is one step on that seed (an unrolled copy),
+                    // and its value reads whatever coordinate its operand does.
+                    let own_trip = self.seeded_at.get(&s.name) == Some(&self.loops.len());
+                    let bound: Vec<Name> = if !s.axes.is_empty() {
                         s.axes.to_vec()
+                    } else if own_trip {
+                        Vec::new()
+                    } else {
+                        self.loops.last().cloned().into_iter().collect()
                     };
                     let descriptors: Vec<Key> = bound
                         .iter()
@@ -1365,6 +1375,7 @@ pub(super) fn numbered(
         env: ScopedValues::default(),
         axes: HashMap::new(),
         loops: Vec::new(),
+        seeded_at: HashMap::new(),
         path: Vec::new(),
         carried: HashSet::new(),
         binding: Vec::new(),
