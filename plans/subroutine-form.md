@@ -1588,7 +1588,14 @@ against the code when it is built.
   on a coordinate stays: an assigned value reads values only. So a select is the guarded or the coordinate choice,
   `where` the plain choice of a value.
 - **The gates at the loop-renumbering commit** (`bb5173e04`): one form on all 627 golden and 271 corpus kernels, the
-  same 724 kernels listed; 126 subroutines stand over more cells (152 at main).
+  same 724 kernels listed; 126 subroutines stand over more cells (152 at main). At the `where` commit one form holds
+  on every golden kernel too.
+- **M2 done:** the cut pass asks the run's DB for the decisions stored on its kernel (`SearchDB.decisions_on`, a
+  rule's rewrite takes `db` like `ctx`); the process-wide list stays only for a replay's arms (the restamp, the
+  placement walk), which are what to replay, not evidence.
+- **6b.5's refusals:** eight got a test (an Opus subagent found an input for each); two had one; three no input can
+  reach are assertions stating why; "fusion cannot splice cut pieces" stays a refusal, no input found and no reason
+  that none can.
 - **Open from this work:** K4: a parameter
   `given` should take in part off another (`p2 + 32` beside `128 * p2 + p3 + 4096`) stands 100 times its cells in
   the whole-model kernels.
