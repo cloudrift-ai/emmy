@@ -407,16 +407,17 @@ _PRIOR_GATE_COUNTS = "prior_gate_counts"
 
 
 def pytest_configure(config):
-    """On the controller of an xdist run of the ``goldens`` lane: count the reproduction gate's pools once
+    """On the controller of an xdist run that runs the reproduction gate: count the gate's pools once
     (``test_reproduction.pool_counts``), which every worker would otherwise count in its own collection, building
     every hardware golden's pools each time."""
     if hasattr(config, "workerinput") or "goldens" not in (config.getoption("-m") or ""):
         return
     if not config.pluginmanager.hasplugin("xdist") or not config.getoption("numprocesses", None):
         return
-    from tests.compiler.pipeline.search.prior.test_reproduction import pool_counts  # noqa: PLC0415
+    from tests.compiler.pipeline.search.prior.test_reproduction import gate_runs, pool_counts  # noqa: PLC0415
 
-    config._prior_gate_counts = json.dumps(pool_counts())
+    if gate_runs(config):
+        config._prior_gate_counts = json.dumps(pool_counts())
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -443,11 +444,14 @@ def pytest_collection_modifyitems(config, items):
             if marker in item.keywords:
                 item.add_marker(skip)
 
-    # The nodes a change re-keyed and a later PR of its stack restamps: exact ids, strict, so a node that comes back
-    # green fails until its id leaves the registry.
+    # The tests that wait for the stored goldens: a whole function does not run, an exact node must fail.
     for item in items:
-        if item.nodeid in stale_goldens.NODE_IDS:
-            item.add_marker(pytest.mark.xfail(reason=stale_goldens.REASON, strict=True))
+        if held := stale_goldens.FUNCTIONS.get(item.nodeid.partition("[")[0]):
+            reason = f"holds a stored golden or candidate file to {held}: waits for the restamp"
+            # First among the item's marks: pytest reads one xfail, and a node may carry one of its own.
+            item.add_marker(pytest.mark.xfail(reason=reason, run=False), append=False)
+        elif reason := stale_goldens.NODE_IDS.get(item.nodeid):
+            item.add_marker(pytest.mark.xfail(reason=reason, strict=True))
 
     # Pin every CUDA-touching item to an xdist_group so each chain lands
     # on one worker and runs sequentially — ``cuda`` for in-process device

@@ -111,7 +111,10 @@ jobs:
 
   # Fill one hardware golden's missing measurements on its own card: the file with the most rows `emmy golden list
   # --missing` names among the cards CloudRift can rent now. Skipped when every row is measured or no card is free.
+  # Paused while the hardware goldens wait for a restamp (tests/stale_goldens.py): the restamp drops what the job would
+  # measure and rewrites the files it commits.
   fill:
+    if: false
     runs-on:
       group: ubuntu-runners
     timeout-minutes: 180

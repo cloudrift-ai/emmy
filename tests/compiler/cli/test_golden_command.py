@@ -7,7 +7,6 @@ compiles every row that has a schedule under it and names the rows the compiler 
 from __future__ import annotations
 
 import json
-import shutil
 from argparse import Namespace
 from dataclasses import replace
 
@@ -18,14 +17,16 @@ from emmy.compiler.pipeline.search.db import RoutingRow
 from emmy.compiler.pipeline.search.golden import GoldenFile, restamp
 from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR
 
-#: Eight square matmuls with one measured row each — the smallest repository golden, and current.
+#: Eight square matmuls with one measured row each — the smallest repository golden.
 _SMALLEST = _RECORDS_DIR / "rtx4080_sm89.json"
 
 
 @pytest.fixture
 def golden(tmp_path):
+    """The smallest golden, current: restamped here, since the stored file may wait for its restamp
+    (``tests/stale_goldens.py``)."""
     path = tmp_path / "golden.json"
-    shutil.copy(_SMALLEST, path)
+    restamp(GoldenFile.load(_SMALLEST))[0].dump(path, overwrite=True)
     return path
 
 
@@ -243,9 +244,10 @@ def test_restamp_keeps_a_shared_piece_with_the_decision_that_still_mints_it(half
     program alone agree on which program's kernel set is stale."""
     full = GoldenFile.load(_RECORDS_DIR / "rtx5090_sm120.json")
     route = next(route for route in full.routing if full.kernel(route.parent).traced is not None)
-    one = _one_program(full, full.kernel(route.parent).traced)
+    stored = _one_program(full, full.kernel(route.parent).traced)
     piece = route.children[0]
-    measured = next(row for row in one.rows if row.kernel == route.parent and row.measured)
+    measured = next(row for row in stored.rows if row.kernel == route.parent and row.measured)
+    one, _ = restamp(stored)  # current, where the stored file may wait for its restamp
     current = _beside_its_half(replace(one, rows=[*one.rows, replace(measured, name="piece", kernel=piece)]))
     assert restamp(current)[0] == current
     assert current.kernel(piece + HALF).exact_identity != current.kernel(piece).exact_identity
