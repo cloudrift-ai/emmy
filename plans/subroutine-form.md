@@ -1503,8 +1503,9 @@ optimization is spent on a path that goes.
   Cause A holds every subroutine above 400 times and most of those above ten. It is mostly in kernels that hold a
   slice or a pad. One subroutine is exact in one kernel and stands over more in another, so the total is 155 or 156
   by which kernel is read first.
-- **At the phase's start, the count runs again** at the base it stacks on, before 6b.2 builds on it. It needs a
-  64-core host for minutes, or the dev box for hours.
+- **Run again at main `886c92e80` (2026-12-15, PR 6d merged)**, 537 programs (the EXL3 golden is gone), 2,849
+  distinct kept subroutines: 152 stand over more cells than their calls read, cause A 95 (27 of them ten times or
+  more, most 418), cause B 43, cause C 14. PR 6, 6c and 6d did not change the picture.
 
 **6b.1 The inventory.** Read-only. Opus subagents, one to an area: the crate's normal form and value numbering;
 fusion, the cut and forming a kernel; the Tile lift and how a subroutine is realized; the kernel lowering and the
@@ -1515,6 +1516,38 @@ in two places); **special case** (a branch for one shape, model, size or name; a
 in a rule); **fixed bound** (a literal limit that decides what the compiler does); **dead** (code no path reaches since
 a later PR of the stack); **stale text** (a document, comment or test name that describes the form as it was). An
 agent's row is a claim: each is checked against the code before it enters this plan, and each then gets a stage.
+
+Ran 2026-12-15 at `886c92e80`: six readers, 180 rows, merged into the fixes below. The reports and the merge
+(`pr6b-inventory/SUMMARY.md`) are in the notes folder; the letters and numbers name their rows. Each fix is checked
+against the code when it is built.
+- **Possible wrong answers, first.** K1: the CPU code generator asks a loop whether it carries state through an
+  attribute gone since #1514, so a recurrence's loop may be split across threads (D11, checked by reading). K2: the
+  term's lowering can assemble a store nowhere, and `stored_body` steps around it (C5). K3: two fixed points of
+  demand stop after four rounds with no error (A20). K4: a subroutine `given` should shrink stands 80 times its
+  cells (A2).
+- **The form (6b.2):** F1 sibling free nests over one range are one nest by content, so fusion's sharing by
+  spelling, the lift's repair and the cut's own join go (A17, B1, B2, C9); F2 a subroutine named by its storing
+  kernel's identity, with `formed`'s rename and the ties by old spelling gone (A4, A5, A11, A22); F3 one spelling
+  of a choice (A10); F4 the box as the digits of the coordinates the calls read (A1, A13, A18); F5 cause A, by the
+  user's answer below; F6 one seed rule, the load key's empty place, PR 3's patch, the first chunk's branch.
+- **One mechanism each (6b.4):** M1 one walk lists every seam with its legal values and every schedule site with
+  its offer, for every reader, and a site with one legal value spells no key (goals 3, 4, 5); M2 a kernel-set
+  decision read as "not fuse" everywhere, the composed routes asked of the DB, a keep of several values
+  recordable; M3 a state's and an own buffer's storage keyed by content; M4 one crate walk over reached
+  subroutines, the rule's three Python pieces into the crate; M5 one lift of a Loop kernel and one port rule; M6
+  one ownership reading for the batch, the grid and the serial axis; M7 one realization of a recurrence; M8 to M10
+  smaller pairs.
+- **6b.3, 6b.5 to 6b.7** take the rest of the rows: any monoid as a scan, an integer state launched once a step;
+  refusals by name with no test, rules for one shape, fixed bounds; keep's trial lift (the likely cause of program
+  7's 8 GB), the import's double forming, the gate's count once a session; the form gates as tests, about 35
+  stale texts, ten pieces of dead code.
+
+**The user's answers (2026-12-15):**
+- **Cause A: split a subroutine by how its sites read it.** A subroutine whose call sites each read another slice
+  of its box is one subroutine per way of reading, each a box its calls fill; a part used once is no subroutine.
+- **Goal 4 keeps reduction seams.** A reduction read once stays a seam: cutting there is how a contraction gets a
+  kernel and a tile of its own. Goal 4 removes the seams of other values computed once, and sites with one legal
+  value.
 
 **6b.2 The form.** One author, one change at a time; this is what re-keys.
 1. **Minimal.** The three causes of 6b.0 are one fault: a subroutine's box is larger than the set its calls pass.
@@ -1607,7 +1640,6 @@ switches, the cells-read count). Goal 4's two counts and goal 5's one-walk test 
 ### Open, and the user's to decide
 
 - This section itself: its order, gates and three-PR split are a draft.
-- How far "minimal" goes once the count is whole: every cause, or the ones that cost a seam its cells.
 - Which limits of 6b.3 are in.
 - The nightly's time limit, when it is taken up again.
 
