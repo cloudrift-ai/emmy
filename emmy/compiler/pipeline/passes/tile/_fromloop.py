@@ -785,11 +785,6 @@ def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
     return out
 
 
-def running_sum(target: Subroutine) -> bool:
-    """Whether the recurrence ``target`` is a running sum (``_added``)."""
-    return _added(target) is not None
-
-
 def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
     """``body`` with each running sum it calls read as one ordered reduction over its steps, and the sums read so.
     A running sum is a recurrence whose step adds a value to the step before at its own cell, from zero

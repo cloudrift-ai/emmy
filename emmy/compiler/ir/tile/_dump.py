@@ -70,7 +70,7 @@ class _Ctx:
         """The VALUE names ``lam``'s body reads but neither binds nor takes from the iteration
         space. Non-empty means the λ is NOT closed, which is exactly what
         makes a subtree unhoistable to an operand edge; no stored term prints one (the computed-A
-        cone binds the statistic's ``m`` positionally — ``ops.make_cone``), so an annotation marks
+        cone binds the statistic's ``m`` positionally), so an annotation marks
         a hand-built tree. Empty when the iteration space is unknown (no owning ``TileOp``) — an
         unanswered question prints as no annotation, never as "closed"."""
         return ()  # nothing captures: a Lambda binds everything it reads (Lambda.__post_init__)
