@@ -631,7 +631,8 @@ def nest_of(stmt: Statement) -> tuple[list[Loop], list[tuple[Statement, ...]]]:
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     """``body``, a kernel written out (``written_out``), with each recurrence as its storage says. It is read as it
     is given: a reader that rewrote the written-out kernel keeps its spelling. Every recurrence ``body`` reaches is read
-    from a state of its own, named as the recurrence: the recurrence's body runs where ``body`` calls it at plain
+    from a state of its own, named as the recurrence (a second one of that name, over other buffers, with its number
+    after the name): the recurrence's body runs where ``body`` calls it at plain
     coordinates and stores the state there, and every other call, and every read of the recurrence in its own body,
     reads the state, one step back from the step it is at. A recurrence ``body`` does not run step by step
     (``in_steps``) — one inside the step of another, one a seed reads, one read at a step of the reader's choice —
@@ -641,7 +642,11 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     the kernel's walk reaches them (``walk_orders``), which is no order of the recurrence's parameters. A value
     of a step is computed where it is read (``steps_written_out``): in the step it reads the state, like the step."""
     body = steps_written_out(body)
-    cuts = {target: target.name for target in recurrences(body)}
+    # Two recurrences of one content over other buffers share a name: each has a state of its own all the same.
+    cuts: dict[Subroutine, str] = {}
+    for target in recurrences(body):
+        alike = sum(other.name == target.name for other in cuts)
+        cuts[target] = f"{target.name}_{alike + 1}" if alike else target.name
     if not cuts:
         return body, {}
     in_place = frozenset(cuts)

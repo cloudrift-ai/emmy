@@ -141,14 +141,14 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None) -> TileOp:
     # reads agree on; the swapped term is lowered and lifted again, so the grid comes out of the same lift.
     paired = _paired_by_loads(tile)
     if paired is not tile:
-        body = paired.op.lower(bound=frozenset(), stores=paired.output_specs, axes=paired.axes)
-        # The lowered term stores its states; the lift reads a state off a recurrence.
-        body = as_recurrences(body, {spec.write.output: spec.seed for spec in paired.states})
         try:
+            body = paired.op.lower(bound=frozenset(), stores=paired.output_specs, axes=paired.axes)
+            # The lowered term stores its states; the lift reads a state off a recurrence.
+            body = as_recurrences(body, {spec.write.output: spec.seed for spec in paired.states})
             again = lift_loop_op(replace(loop, body=body))
             again.op.lower(bound=frozenset(), stores=again.output_specs, axes=again.axes)
         except ValueError:
-            pass
+            pass  # the pairing does not hold: the kernel keeps the lift it had
         else:
             loop, tile = replace(loop, body=body), again
     # A contraction that owns no free axis has no row for any tier to tile. Its row is a size-one

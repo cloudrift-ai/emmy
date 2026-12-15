@@ -157,3 +157,58 @@ def test_a_kept_value_matches_eager_on_the_gpu(work: str) -> None:
         exact = module.double()(*(tensor.double() for tensor in example))
     (got,) = result.outputs.values()
     _held(got, exact)
+
+
+_TWO_KEPT = """
+import torch, torch.nn as nn
+class TwoKept(nn.Module):
+    # two states, each as _KEPT's, one output that reads both: one kernel with a value of each state's step
+    def forward(self, q, k, v, s, t):
+        q, k, v = q.reshape(2, 4, 4, 8), k.reshape(2, 4, 4, 8), v.reshape(2, 4, 4, 8)
+        outs = []
+        for c in range(4):
+            new = v[:, c] - k[:, c] @ s
+            other = q[:, c] - v[:, c] @ t
+            outs.append(q[:, c] @ s + (q[:, c] @ k[:, c].transpose(1, 2)) @ new + k[:, c] @ t + (k[:, c] @ v[:, c].transpose(1, 2)) @ other)
+            s = s + k[:, c].transpose(1, 2) @ new
+            t = t + v[:, c].transpose(1, 2) @ other
+        return torch.stack(outs, 1)
+m = TwoKept()
+m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 8, 8), torch.randn(2, 8, 8))
+"""
+
+
+def test_a_recorded_keep_of_several_values_is_offered_again_as_one_arm() -> None:
+    """A measured route that keeps several values of one kernel is one decision: the cut pass offers it again as the
+    arm that keeps them all, as it offers a measured cut of several seams, so the row that measured it can spell it."""
+    from importlib import import_module
+
+    from emmy.compiler.context import Context
+    from emmy.compiler.pipeline import Match, Rule
+    from emmy.compiler.pipeline.search.pins import composed_routes
+
+    ctx = Context.from_target((12, 0))
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph_from_code(_TWO_KEPT)[0], ctx=ctx, db=None)
+    for tile in _tiles(lifted):
+        tile.op = tile.op.with_io(lifted, tile)
+    node = max(_tiles(lifted), key=lambda tile: len(kept_seams(tile.op)))
+    keeps = kept_seams(node.op)
+    assert len(keeps) >= 2, [seam.spelling for seam in keeps]
+    arm = tuple(sorted((seam.spelling, "keep") for seam in keeps[:2]))
+    with composed_routes([(None, arm)]):
+        options = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut").rewrite(
+            Match(graph=lifted, root_node_id=node.id, rule=Rule(name="test", pattern=[])), node, ctx
+        )
+    assert dict(arm) in [dict(option.knobs) for option in options]
+
+
+def test_two_recurrences_of_one_content_over_other_buffers_run_in_one_kernel(run_graph) -> None:
+    """Two states that step alike over other buffers are two recurrences of one content, so of one name. The kernel
+    that runs both stores each in a state of its own, and the lift reads both back: before, the two states took one
+    buffer, and the lift failed reading two stores of it."""
+    graph, _, (module, example, _) = graph_from_code(_TWO_KEPT)
+    with torch.no_grad():
+        exact = module.double()(*(tensor.double() for tensor in example))
+    feed = {name: tensor.numpy() for name, tensor in zip(("q", "k", "v", "s", "t"), example, strict=True)}
+    (got,) = run_graph(graph, feed).values()
+    _held(got, exact)
