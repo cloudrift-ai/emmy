@@ -43,8 +43,6 @@ class BodyAnalysis:
       that loop. Only present where the loop states one.
     - ``writes``: every ``Write`` stmt paired with the ``Scope`` it sits
       in — one entry per output, in body order.
-    - ``guards``: the predicate of the bare ``Cond`` a ``Write`` sits in, by the write's identity: a
-      store that runs only where its guard holds (a scatter pointed past the end stores nothing).
     - ``live_axes``: SSA name → axis names transitively reachable through
       Expression subtrees (``Load.index``, ``SelectBranch.select``) while resolving
       the stmt's dep chain. For an ``Accum``, the reduce axis is excluded
@@ -57,7 +55,6 @@ class BodyAnalysis:
     reduce_axes: dict[str, Axis]
     writes: tuple[tuple[Write, Scope], ...]
     live_axes: dict[str, frozenset[str]]
-    guards: dict[int, Expression] = field(default_factory=dict)
     reduce_ranges: dict[str, tuple[Expression, Expression]] = field(default_factory=dict)
 
     @classmethod
@@ -69,15 +66,12 @@ class BodyAnalysis:
         reduce_axes: dict[str, Axis] = {}
         reduce_ranges: dict[str, tuple[Expression, Expression]] = {}
         writes: list[tuple[Write, Scope]] = []
-        guards: dict[int, Expression] = {}
 
         def walk(stmts: Body, scope: Scope, walked: tuple[Expression, Expression] | None = None) -> None:
             for s in stmts:
                 if isinstance(s, Loop):
                     walk(s.body, scope.nest(s.axis), s.range)
                 elif isinstance(s, Cond):
-                    if not s.else_body:
-                        guards.update((id(w), s.cond) for w in s.body if isinstance(w, Write))
                     walk(s.body, scope)
                     walk(s.else_body, scope)
                 elif isinstance(s, Accum):
@@ -111,7 +105,6 @@ class BodyAnalysis:
             reduce_axes=reduce_axes,
             writes=tuple(writes),
             live_axes=bound.axis_dependencies,
-            guards=guards,
             reduce_ranges=reduce_ranges,
         )
 

@@ -553,7 +553,7 @@ class _Fn:
         for s in stmts:
             k = _kind(s)
             if k == "Loop":
-                if getattr(s, "carries", None):
+                if s.reads_back:
                     raise Unsupported("loop-carried state")
                 opened = [
                     a
@@ -692,7 +692,7 @@ def _require_disjoint(writes, loops) -> None:
 def _independent(loop_stmt) -> bool:
     """Iterations of ``loop_stmt`` touch disjoint output cells and share no running state."""
     axis = loop_stmt.axis.name
-    if getattr(loop_stmt, "carries", None) or any(axis in a.axes for a in _accums_in(loop_stmt.body)):
+    if loop_stmt.reads_back or any(axis in a.axes for a in _accums_in(loop_stmt.body)):
         return False
     return _disjoint(list(_writes_in(loop_stmt.body)), loop_stmt)
 

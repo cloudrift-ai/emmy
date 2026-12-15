@@ -597,8 +597,10 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
             return Dim(int(index.right.value))
         found = affine_form(index, index.free_vars())
         anchor = None if found is None else found[0].simplify(SimplifyCtx.empty())
-        if not isinstance(anchor, Literal) or len(found[1]) != 1 or set(found[1].values()) != {1}:
-            raise ValueError(f"TileOp {tile.name!r}: no extent bounds the store of one of its own buffers at {index}")
+        # An own buffer is stored at a coordinate plus a number, or at a remainder, which the lines above read.
+        assert isinstance(anchor, Literal) and len(found[1]) == 1 and set(found[1].values()) == {1}, (
+            f"TileOp {tile.name!r}: no extent bounds the store of one of its own buffers at {index}"
+        )
         ((name, _),) = found[1].items()
         return tile.axis_of(name).extent + int(anchor.value)
 

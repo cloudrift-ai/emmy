@@ -33,6 +33,7 @@ node into an unexpected pass, which is the signal to drop the entry.
 from __future__ import annotations
 
 import functools
+import json
 import operator
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
@@ -288,20 +289,28 @@ def _marks(path: Path, space: str, k: int) -> tuple:
     return (pytest.mark.goldens, group) + ((pytest.mark.xfail(reason=reason, strict=True),) if reason else ())
 
 
-def _parameters():
-    """One node per slice of each hardware golden's pools, per space, in a stable order. Collection only counts the
-    pools, and building them lifts every kernel of every card's golden, which the process would then hold to the end
-    of the session (1.3 GB a worker). So the count is taken on forked processes, which take the pools with them
-    (two of them: one worker runs the jobs in this process), and a worker has the pools of a golden built
-    (:func:`_pools`) when it runs one of that golden's nodes. The counter rides as the shared object: a function is
-    sent to a worker by name, and this module is still being imported."""
+def pool_counts() -> dict[str, dict[str, int]]:
+    """Each hardware golden's pool count per space, by its path. Counting builds every pool, which lifts every kernel
+    of every card's golden, and a process would hold them to the end of the session (1.3 GB). So the count is taken
+    on forked processes, which take the pools with them (two of them: one worker runs the jobs in this process). The
+    counter rides as the shared object: a function is sent to a worker by name, and this module may still be being
+    imported. Under xdist the root ``conftest.py`` counts once, on the controller, and hands each worker the counts."""
     from emmy.compiler.pipeline.fork import forked
 
     paths = hardware_golden_paths()
+    return {str(path): counts for path, counts in zip(paths, forked(operator.call, paths, 2, shared=_pool_counts), strict=True)}
+
+
+def _parameters(config: pytest.Config):
+    """One node per slice of each hardware golden's pools, per space, in a stable order: the counts the controller
+    took (:func:`pool_counts`), else counted here. A worker has the pools of a golden built (:func:`_pools`) when it
+    runs one of that golden's nodes."""
+    given = getattr(config, "workerinput", {}).get("prior_gate_counts")
+    counted = json.loads(given) if given is not None else pool_counts()
     return [
         pytest.param(path, space, k, id=f"{path.name}/{space}/{k}", marks=_marks(path, space, k))
-        for path, counts in zip(paths, forked(operator.call, paths, 2, shared=_pool_counts), strict=True)
-        for space, count in counts.items()
+        for path in hardware_golden_paths()
+        for space, count in counted[str(path)].items()
         for k in range(_slices(count))
     ]
 
@@ -317,7 +326,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     if metafunc.definition.name != "test_the_shipped_priors_reproduce_the_goldens":
         return
     if "goldens" in (metafunc.config.getoption("-m") or ""):
-        parameters = _parameters()
+        parameters = _parameters(metafunc.config)
     else:
         parameters = [pytest.param(None, None, None, id="every-hardware-golden", marks=pytest.mark.goldens)]
     metafunc.parametrize(("path", "space", "k"), parameters)

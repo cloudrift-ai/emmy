@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import numpy as np
+import pytest
 
 from emmy.compiler.backend.numpy import NumpyBackend
 from emmy.compiler.dim import Dim
@@ -165,6 +166,25 @@ def test_total_lift_fires_through_the_pipeline() -> None:
     from emmy.compiler.ir.tile import TileOp
 
     assert any(isinstance(node.op, TileOp) for node in lowered.nodes.values())
+
+
+def test_a_store_in_each_branch_of_a_conditional_is_refused_by_name() -> None:
+    """An output specification is one store under at most one predicate. A conditional that stores in both of its
+    branches is no such list, so the lift refuses it. No lowering writes one: a choice of two values is a select."""
+    body = parse_body(
+        """
+        for m in 0..4:
+            c = load flag[m]
+            xv = load x[m]
+            yv = load y[m]
+            if c > 0:
+                out[m] = xv
+            else:
+                out[m] = yv
+        """
+    )
+    with pytest.raises(ValueError, match="cannot be represented as output specifications"):
+        _tile(body)
 
 
 def test_singleton_reduce_over_an_enclosing_value_lifts_as_a_projection() -> None:

@@ -1,7 +1,8 @@
-"""``emmy db export`` — a DB instance's rows as a :class:`~..dataset.Dataset`: its golden pools, each enumerated from
-the kernel's definition and packed into a training group (``ranking.build_golden_groups``) with the rows the
-candidate files measured on its group, its measured pools
-labelled with their microseconds, and the provenance a reader needs to know what it holds.
+"""``emmy db export`` — a DB instance's rows as a :class:`~..dataset.Dataset` of one space. The schedule space holds
+its golden pools, each enumerated from the kernel's definition and packed into a training group
+(``ranking.build_golden_groups``) with the rows the candidate files measured on its group, and its measured pools
+labelled with their microseconds. The placement space holds each kernel's kernel-set forks, the decision a golden
+took on it marked (:func:`placement_pools`). Both carry the provenance a reader needs to know what they hold.
 
 This is the one place the DB's rows become the dataset's groups, and the one direction the two packages meet: the
 export reads ``db`` and builds ``dataset`` values, and nothing under ``dataset/`` reads a DB.
@@ -84,10 +85,11 @@ def with_candidates(pools: list[GoldenPool], candidates: Mapping[tuple, tuple[Go
 
 def placement_pools(db: SearchDB, pools: list[GoldenPool]) -> list[GoldenPool]:
     """The kernels whose kernel-set forks the placement space ranks, each a pool whose one row is the kernel-set
-    decision a golden took on it — a ``PLACE`` cut or a ``REDUCE`` split — or no row where the golden kept it one
-    kernel: every kernel a golden cut or split, on the card and at the sizes it did it (``taken``; of two decisions
-    on one kernel there, the one over more seams), then every golden pool (a piece a cut minted included — it is a
-    kernel with forks of its own, walked from its own definition). Nothing is priced: what the golden did is the
+    decision a golden took on it — ``PLACE`` seams cut or values kept, a ``REDUCE`` split or a ``LAYOUT`` — or no
+    row where the golden took the fuse arm: every kernel a golden took a decision on, on the card and at the sizes it
+    took it (``taken``; of two decisions on one kernel there, the one over more seams), then every golden pool (a
+    piece a cut minted included — it is a kernel with forks of its own, walked from its own definition). Nothing is
+    priced: what the golden did is the
     label. Each pool carries the constant inputs its own file's program binds on the kernel at its sizes (the
     ``constant`` rows the import filed under the pool's source; a piece, or a target the file keeps no program for,
     has none and reads every input as an activation), so the placement walk offers the forks a deploy sees — the

@@ -1,7 +1,7 @@
 """BodyBuilder — incremental body construction for statement bodies.
 
 Accumulates a statement body by inserting stmts one at a time at a given
-enclosing ``Scope``. Callers drive two concerns:
+enclosing ``Scope``. Callers drive three concerns:
 
 - **Fresh SSA names**: ``fresh(hint)`` returns an unused name derived from
   ``hint``, reserving it in the builder's name pool.
@@ -12,15 +12,14 @@ enclosing ``Scope``. Callers drive two concerns:
 
 Insertions are prepend-at-leaf. Callers that want defined-before-use
 ordering should insert in reverse-topological order (consumers first,
-producers after) — that's what the fusion splicer does.
+producers after) — that's what the worklist that outlines one loop's value
+(``assembly.Splicer``) does.
 
 Construction is MUTABLE and the immutable body is built once, by :meth:`BodyBuilder.finish`.
 Descending a scope path is a dict lookup per level, and prepending is an append to a
 reverse-ordered list. The straightforward form — rebuild the ``Body`` tuple at every level on
 every insert, finding each level's ``Loop`` by scanning for a matching axis — is quadratic in the
-program size, and it re-runs ``Loop.__post_init__`` (which normalizes the whole body) once per
-level per insert. That is invisible on a small graph and decisive on a large one: DeepSeek-V4's
-644-node post twin drove 404k inserts, and its compile did not finish in 25 minutes.
+body size. That is invisible on a small body and decisive on a large one.
 """
 
 from __future__ import annotations

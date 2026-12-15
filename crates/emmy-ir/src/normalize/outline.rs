@@ -858,6 +858,113 @@ fn cells(extents: &[Dim]) -> u128 {
     })
 }
 
+/// The sites of `found` at `indices` as one subroutine: each parameter what the sites multiply and add to alike
+/// ([`unscaled`]), computed in the body where the others give it ([`given`]), and spanning what the sites read of it.
+/// `None` where a parameter the subroutine keeps has no extent to stand over, or two sites read one over extents that
+/// do not compare.
+fn part_of(found: &[Option<Site>], indices: &[usize]) -> Result<Option<Part>> {
+    let mut sites: Vec<Site> = indices
+        .iter()
+        .filter_map(|index| found[*index].clone())
+        .collect();
+    let mut cone = sites[0].cone.clone();
+    for position in 0..sites[0].params.len() {
+        unscaled(&mut sites, &mut cone, position);
+    }
+    let dropped = given(&mut sites, &mut cone)?;
+    let sites: Vec<&Site> = sites.iter().collect();
+    let first = sites[0];
+    let kept: Vec<usize> = (0..first.params.len())
+        .filter(|position| !dropped.contains(position))
+        .collect();
+    // Each parameter kept spans what the sites read between them. One the others give needs no extent.
+    let mut kept_extents: Vec<Dim> = Vec::with_capacity(kept.len());
+    for position in &kept {
+        let Some(mut extent) = first.extents[*position].clone() else {
+            return Ok(None);
+        };
+        for other in &sites[1..] {
+            let Some(theirs) = &other.extents[*position] else {
+                return Ok(None);
+            };
+            match (extent.as_static(), theirs.as_static()) {
+                (Some(ours), Some(more)) if more > ours => extent = theirs.clone(),
+                (Some(_), Some(_)) => {}
+                _ if extent == *theirs => {}
+                _ => return Ok(None),
+            }
+        }
+        kept_extents.push(extent);
+    }
+    // Each parameter under the place it keeps.
+    let places: HashMap<Name, Expression> = kept
+        .iter()
+        .enumerate()
+        .map(|(place, position)| {
+            (
+                parameter(*position),
+                Expression::var(&kept_parameter(place)),
+            )
+        })
+        .collect();
+    Ok(Some(Part {
+        cone: substituted(&cone, &places),
+        result: first.name,
+        args: sites
+            .iter()
+            .map(|site| {
+                kept.iter()
+                    .map(|position| site.params[*position].clone())
+                    .collect()
+            })
+            .collect(),
+        extents: kept_extents,
+        sites: indices.to_vec(),
+    }))
+}
+
+/// The parameters of the sites of `found` at `indices` that the others give at every one of them ([`given`]).
+fn given_at(found: &[Option<Site>], indices: &[usize]) -> Result<Vec<usize>> {
+    let mut sites: Vec<Site> = indices
+        .iter()
+        .filter_map(|index| found[*index].clone())
+        .collect();
+    let mut cone = sites[0].cone.clone();
+    for position in 0..sites[0].params.len() {
+        unscaled(&mut sites, &mut cone, position);
+    }
+    let mut dropped = given(&mut sites, &mut cone)?;
+    dropped.sort_unstable();
+    Ok(dropped)
+}
+
+/// The sites of `found` at `indices` by how they read the value: a site joins the first way of reading whose
+/// parameters the others give at it too, by the same expression of the others ([`given`] over the way and the
+/// site), else it is a way of its own. In the order of `indices`.
+fn read_alike(found: &[Option<Site>], indices: &[usize]) -> Result<Vec<Vec<usize>>> {
+    let mut ways: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+    for index in indices {
+        let alone = given_at(found, &[*index])?;
+        let mut joined = false;
+        for (way, sites) in ways.iter_mut() {
+            if *way != alone {
+                continue;
+            }
+            let mut with = sites.clone();
+            with.push(*index);
+            if given_at(found, &with)? == alone {
+                sites.push(*index);
+                joined = true;
+                break;
+            }
+        }
+        if !joined {
+            ways.push((alone, vec![*index]));
+        }
+    }
+    Ok(ways.into_iter().map(|(_, sites)| sites).collect())
+}
+
 /// The subroutines `found` are calls of, where each of the names asked for is a site or none. Sites are one
 /// subroutine where their values, the outside expressions parameters in the order of their roles, number alike
 /// ([`Site::content`]). Each parameter is then what its sites multiply and add to alike ([`scaled`]), spans what
@@ -902,65 +1009,30 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
             site.map(|parameter| parameter.text()).collect()
         };
         indices.sort_by_cached_key(passed);
-        let mut sites: Vec<Site> = indices
-            .iter()
-            .filter_map(|index| found[*index].clone())
-            .collect();
-        let mut cone = sites[0].cone.clone();
-        for position in 0..sites[0].params.len() {
-            unscaled(&mut sites, &mut cone, position);
-        }
-        let dropped = given(&mut sites, &mut cone)?;
-        let sites: Vec<&Site> = sites.iter().collect();
-        let first = sites[0];
-        let kept: Vec<usize> = (0..first.params.len())
-            .filter(|position| !dropped.contains(position))
-            .collect();
-        // Each parameter kept spans what the sites read between them. One the others give needs no extent.
-        let mut kept_extents: Vec<Dim> = Vec::with_capacity(kept.len());
-        for position in &kept {
-            let Some(mut extent) = first.extents[*position].clone() else {
-                return Ok(None);
-            };
-            for other in &sites[1..] {
-                let Some(theirs) = &other.extents[*position] else {
-                    return Ok(None);
-                };
-                match (extent.as_static(), theirs.as_static()) {
-                    (Some(ours), Some(more)) if more > ours => extent = theirs.clone(),
-                    (Some(_), Some(_)) => {}
-                    _ if extent == *theirs => {}
-                    _ => return Ok(None),
-                }
-            }
-            kept_extents.push(extent);
-        }
-        // Each parameter under the place it keeps.
-        let places: HashMap<Name, Expression> = kept
-            .iter()
-            .enumerate()
-            .map(|(place, position)| {
-                (
-                    parameter(*position),
-                    Expression::var(&kept_parameter(place)),
-                )
-            })
-            .collect();
-        let cone = substituted(&cone, &places);
-        parts.push(Part {
-            cone,
-            result: first.name,
-            args: sites
+        let Some(whole) = part_of(&found, &indices)? else {
+            return Ok(None);
+        };
+        // Sites that read the value another way, a parameter the others give at some and not at the rest, are a
+        // subroutine each way of reading, where that stands over fewer cells than one box over every site: the box
+        // over every site holds each way's cells and the cells no site reads between them.
+        let ways = read_alike(&found, &indices)?;
+        let split = match ways.len() > 1 {
+            true => ways
                 .iter()
-                .map(|site| {
-                    kept.iter()
-                        .map(|position| site.params[*position].clone())
-                        .collect()
-                })
-                .collect(),
-            extents: kept_extents,
-            sites: indices,
-        });
+                .map(|way| part_of(&found, way))
+                .collect::<Result<Option<Vec<Part>>>>()?,
+            false => None,
+        };
+        let fewer = |split: &Vec<Part>| {
+            let total = split.iter().fold(0u128, |total, part| {
+                total.saturating_add(cells(&part.extents))
+            });
+            total < cells(&whole.extents)
+        };
+        match split.filter(fewer) {
+            Some(split) => parts.extend(split),
+            None => parts.push(whole),
+        }
     }
     Ok(Some(parts))
 }
@@ -1438,9 +1510,9 @@ mod tests {
         );
         assert!(
             kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
-                && kept.contains("load X[8 * p1 + p0, a2]")
+                && kept.contains("load X[8 * p1 + p0, a0]")
                 || kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
-                    && kept.contains("load X[8 * p0 + p1, a2]"),
+                    && kept.contains("load X[8 * p0 + p1, a0]"),
             "{kept}"
         );
     }
@@ -1468,8 +1540,8 @@ mod tests {
             "{kept}"
         );
         assert!(
-            kept.contains("load W[128 * (p0 / 3) + p1, a2]")
-                || kept.contains("load W[128 * (p1 / 3) + p0, a2]"),
+            kept.contains("load W[128 * (p0 / 3) + p1, a0]")
+                || kept.contains("load W[128 * (p1 / 3) + p0, a0]"),
             "{kept}"
         );
     }

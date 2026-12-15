@@ -305,7 +305,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             // integer polyhedron, so none waits on its spelling. They read a body whose equal values are one: what a
             // value is read under is what every reader of it says, and a value written once per reader, as a
             // subroutine expanded at two calls writes it, would take each reader's spelling and stay two values.
-            next = merge_select_branches(&flatten_selects(&simplify_under_demand(&next)?)?)?;
+            next = plain_selects_as_wheres(&merge_select_branches(&flatten_selects(
+                &simplify_under_demand(&next)?,
+            )?)?);
         }
         stmts = next.clone();
         settled = Some(next);
@@ -536,7 +538,7 @@ for a0 in 0..4:
         let normal = spelled("walk", "zero", "add");
         assert!(normal.contains("-> v2 seed s_"), "{normal}");
         // Its cells stand in the order of their content: the one each step folds over is the first.
-        assert!(normal.contains("= recur(p0 - 1, a3, p2)"), "{normal}");
+        assert!(normal.contains("= recur(p0 - 1, a0, p2)"), "{normal}");
         // The spellings of the recurrence and its seed decide nothing, and the form reads back as itself.
         assert_eq!(normal, spelled("other", "first", "add"));
         let again = body_text(&normalize_body(&parse_body(&normal).unwrap()).unwrap()).unwrap();

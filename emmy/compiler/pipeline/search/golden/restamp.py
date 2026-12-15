@@ -69,7 +69,7 @@ from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
 from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, row_text
 from emmy.compiler.pipeline.search.inventory import KernelInventory
-from emmy.compiler.pipeline.search.pins import composed_routes, spelled_arm, unpinned_decisions
+from emmy.compiler.pipeline.search.pins import composed_routes, decided, spelled_arm, unpinned_decisions
 from emmy.compiler.specialize import specialize_program
 from emmy.compiler.wire import declared_outputs, name_of, wire_class, wire_writes
 
@@ -226,9 +226,9 @@ def _replay(
     pipeline = Pipeline.build(CUT_PASSES).with_strategies(KernelInventory(on_routing=on_routing))
     composed = []
     for route in path:
-        keys = tuple(sorted(key for key, value in route.arm.items() if family_of(key) == "PLACE" and value == "cut"))
-        if len(keys) > 1 and (None, keys) not in composed:
-            composed.append((None, keys))
+        seams = decided(route.arm)
+        if len(seams) > 1 and (None, seams) not in composed:
+            composed.append((None, seams))
     graph = None
     with unpinned_decisions(), composed_routes(composed), settled_layouts(settled):
         program = (
@@ -747,7 +747,8 @@ def _respelled(
     stand apart, and a cut of ten seams has more combinations than can be realized."""
     route = path[-1]
     tile = tiles.get(parent.exact_identity)
-    if tile is None or tile.loop is None:
+    # A respell finds the cut whose pieces are the stored ones; a kept value leaves no piece to find it by.
+    if tile is None or tile.loop is None or "keep" in route.arm.values():
         return None
     stored = [document.kernel(ref) for ref in route.children]
     want = Counter(_identity(kernel) or "" for kernel in stored)
@@ -958,8 +959,7 @@ def _plain_descent(routing: list[RoutingRow], route: RoutingRow, scope) -> list[
     its depth."""
     out: list[RoutingRow] = []
     while (below := next((step for step in routing if step.parent in route.children and step.parent in scope), None)) is not None:
-        cuts = [key for key, value in below.arm.items() if family_of(key) == "PLACE" and value == "cut"]
-        if len(cuts) > 1 or any(family_of(key) == "LAYOUT" for key in below.arm):
+        if len(decided(below.arm)) > 1 or any(family_of(key) == "LAYOUT" for key in below.arm):
             break
         out.append(below)
         route = below

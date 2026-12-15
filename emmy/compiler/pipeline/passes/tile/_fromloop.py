@@ -785,11 +785,6 @@ def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
     return out
 
 
-def running_sum(target: Subroutine) -> bool:
-    """Whether the recurrence ``target`` is a running sum (``_added``)."""
-    return _added(target) is not None
-
-
 def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
     """``body`` with each running sum it calls read as one ordered reduction over its steps, and the sums read so.
     A running sum is a recurrence whose step adds a value to the step before at its own cell, from zero
@@ -889,8 +884,8 @@ def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
     """The seed of ``state`` at the cell ``at``, bound to ``name``: a load of a buffer or a number, the two seeds a
     kernel reads (the tensor an unrolled loop started from, or a constant)."""
     seed = state.seed
-    if not read_whole(seed):
-        raise ValueError(f"the seed of {state.name!r} is neither a buffer nor a number")
+    # The lift keeps a state only where its seed reads a buffer or a number whole (``peeled_steps``).
+    assert read_whole(seed), f"the seed of {state.name!r} is neither a buffer nor a number"
     (stmt,) = seed.body
     params = dict(zip(seed.params, at, strict=True))
     if isinstance(stmt, Load):
@@ -912,9 +907,8 @@ def carrying_loops(body: Body, states: dict[str, State], outer: tuple[Axis, ...]
 def stored_states(loop: Loop, outer: tuple[Axis, ...], states: dict[str, State]) -> dict[str, tuple[State, Write]]:
     """The states ``loop`` is the steps of whose value the term stores itself, every step: a plain store of the
     state's value (or an exact copy of it a normalization step named) at the step, the free coordinates outside the
-    loop and the cell, with ``0`` where a size-one dim pins the coordinate — the per-step store the roll gives a
-    rolled recurrence's state. Such a state needs no buffer of its own: that output holds every step, so the lagged
-    read is a read of it one step back (:func:`serial_form`)."""
+    loop and the cell, with ``0`` where a size-one dim pins the coordinate. Such a state needs no buffer of its own:
+    that output holds every step, so the lagged read is a read of it one step back (:func:`serial_form`)."""
     fixed = {loop.axis.name, *(axis.name for axis in outer)}
     stmts = tuple(loop.body.iter())
     # A size-one axis the lift bound back holds its one coordinate, as a ``0`` does.
@@ -1260,10 +1254,9 @@ def _lift_loop_op(op: LoopOp, body) -> TileOp:
     output_specs = tuple(
         replace(spec, seed=states[spec.write.output].seed if spec.write.output in states else None) for spec in output_specs
     )
+    # Output specifications come back only where the rest of the body is pure, and no pure statement holds a loop.
     raw = _raw_loops(Body(body))
-    if raw:
-        axes = ", ".join(inner.axis.name for inner in raw)
-        raise ValueError(f"total lift left raw inner loops: {axes}")
+    assert not raw, f"total lift left raw inner loops: {', '.join(inner.axis.name for inner in raw)}"
     # The root term, constructed DIRECTLY: ``lift_body`` already handed back its operands and its
     # statements apart, so there is nothing for a former to separate, dedup or name. The lift binds
     # one param per operand result component, positionally, and reads the grid axes free.

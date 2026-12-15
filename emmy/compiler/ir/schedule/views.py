@@ -19,15 +19,13 @@ class ContractionFacts:
 
     Every field is read off the Fold root alone: the effective ``k_axis`` (a derived singleton
     marker borrows its enclosing sweep's), the computed-A cone's ``seam``, the single nested
-    ``producer`` its A edge contracts, and the ``need`` site whose fragment this one consumes
-    (``need_step`` when that need is a sibling step rather than a nested producer).
+    ``producer`` its A edge contracts, and the ``need`` site whose fragment this one consumes.
     """
 
     k_axis: object
     seam: tuple | None = None
     producer: Fold | None = None
     need: NodeId | None = None
-    need_step: bool = False
 
 
 def contraction_facts(owner) -> frozendict[NodeId, ContractionFacts]:
@@ -79,13 +77,6 @@ def _terms(term: Fold):
         yield from _terms(edge)
 
 
-def _operand_position(node: Fold, wanted) -> int:
-    for position, operand in enumerate(node.operands):
-        if operand is wanted:
-            return position
-    raise ValueError("contraction role is not one of the node's operand edges")
-
-
 __all__ = [
     "ContractionView",
     "ContractionFacts",
@@ -126,7 +117,7 @@ def cone_seam(cone, k_name: str, axes: tuple = ()) -> tuple[tuple, tuple, tuple[
     scanning stmts: the cone is a zero-axis term over ``<the per-cell normalize>`` with ``<the row-invariant
     prologue>, <any per-cell producer>…))``, and the prologue node IS the per-row statistic (its
     own zero-axis ``Fold`` over the stat ``Fold``) plus any row-invariant cone prefix, placed there
-    when the cone was built (:func:`make_cone` splits at the K seam once, structurally).
+    when the cone was built, split at the K seam once.
 
     The split is the K SEAM, on the edges as on the stmts: an edge that never indexes the
     contraction axis ``k_name`` is row-invariant and belongs to the prologue; a k-VARYING producer

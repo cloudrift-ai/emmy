@@ -774,8 +774,8 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         )
 
     def _resident(self) -> tuple[KernelSchedule, ...]:
-        """The kernel choices that keep the state in registers: warps to a CTA and the fragment geometry the
-        pipeline found a kernel for (:attr:`ClassicProblem.state_tiles`). A narrow accumulator is offered under the
+        """The kernel choices that keep the state in registers: warps to a CTA and a fragment geometry the state's
+        shape gives (:attr:`ClassicProblem.state_tiles`). A narrow accumulator is offered under the
         f16-accumulate policy; a row that names a geometry gets it whatever the policy."""
         problem = self.problem
         (key,) = classic_state_tile_keys(problem.tile)
@@ -915,12 +915,14 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
     #: such an operand, so the stage catalog keeps the transports that need one off it
     #: (:func:`~.refusals._stage_candidates`).
     paged: Mapping[str, tuple[int, int, int | None]] = field(default_factory=frozendict)
-    #: The fragment geometries a state in registers may take: the pipeline builds the kernel for each and keeps
-    #: those that build. Empty where :attr:`state_stages` holds no register storage.
+    #: The fragment geometries a state in registers may take, offered on the state's shape alone: a step the
+    #: fragments cannot evaluate declines the row where it is lowered. Empty where :attr:`state_stages` holds no
+    #: register storage.
     state_tiles: tuple[Tile, ...] = ()
-    #: The storage, beside direct, the kernel's one carried state may take: shared memory where one CTA owns
-    #: each state whole, registers where the kernel has a register program. Empty for a kernel that carries no
-    #: state, or whose state stays global.
+    #: The storage, beside direct, the kernel's states may take: shared memory for the one state a kernel carries,
+    #: where one CTA owns each state whole, or for each buffer of its own of a kernel that runs its states itself,
+    #: at the cells a block holds; registers where :attr:`state_tiles` offers a geometry. Empty where the states
+    #: stay global.
     state_stages: tuple[Stage, ...] = ()
     #: Row keys whose values must be accepted exactly. Strict replay adds only the keys it supplies,
     #: leaving unrelated inherited pins under their original published-row reading.

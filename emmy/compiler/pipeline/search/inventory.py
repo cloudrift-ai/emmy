@@ -17,8 +17,8 @@ class KernelInventory(PipelineStrategy):
     notifies — the event protocol is how a search shape hears about splices.
 
     Each kernel-set decision is reported once per run, to ``on_routing(parent, arm, pieces,
-    ids)``: the tile kernel the fork was offered on, the arm's knobs with one key per seam cut, the pieces as they
-    stand in the graph after the splice — a piece's buffers are bound only then, and its identity
+    ids)``: the tile kernel the fork was offered on, the arm's knobs with one key per seam it decides,
+    the pieces as they stand in the graph after the splice — a piece's buffers are bound only then, and its identity
     reads them — and the graph ids the splice consumed and minted, ``(root id, minted ids)``,
     which is how a recorded pick attributes its per-kernel launches to the decision that produced
     them. A run that starts over (a greedy retry) reports its decisions afresh: a retired decision

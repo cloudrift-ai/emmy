@@ -7,10 +7,14 @@ import pytest
 import torch
 
 from emmy.commands.trace import graph_from_code
-from emmy.compiler.ir.stmt import Write
+from emmy.compiler.graph import Graph, Tensor
+from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.stmt import Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_seams, owned_by_a_block
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_kernel, kept_seams, owned_by_a_block
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda
 
@@ -157,3 +161,134 @@ def test_a_kept_value_matches_eager_on_the_gpu(work: str) -> None:
         exact = module.double()(*(tensor.double() for tensor in example))
     (got,) = result.outputs.values()
     _held(got, exact)
+
+
+_TWO_KEPT = """
+import torch, torch.nn as nn
+class TwoKept(nn.Module):
+    # two states, each as _KEPT's, one output that reads both: one kernel with a value of each state's step
+    def forward(self, q, k, v, s, t):
+        q, k, v = q.reshape(2, 4, 4, 8), k.reshape(2, 4, 4, 8), v.reshape(2, 4, 4, 8)
+        outs = []
+        for c in range(4):
+            new = v[:, c] - k[:, c] @ s
+            other = q[:, c] - v[:, c] @ t
+            outs.append(q[:, c] @ s + (q[:, c] @ k[:, c].transpose(1, 2)) @ new + k[:, c] @ t + (k[:, c] @ v[:, c].transpose(1, 2)) @ other)
+            s = s + k[:, c].transpose(1, 2) @ new
+            t = t + v[:, c].transpose(1, 2) @ other
+        return torch.stack(outs, 1)
+m = TwoKept()
+m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 8, 8), torch.randn(2, 8, 8))
+"""
+
+
+def test_a_recorded_keep_of_several_values_is_offered_again_as_one_arm() -> None:
+    """A measured route that keeps several values of one kernel is one decision: the cut pass offers it again as the
+    arm that keeps them all, as it offers a measured cut of several seams, so the row that measured it can spell it."""
+    from importlib import import_module
+
+    from emmy.compiler.context import Context
+    from emmy.compiler.pipeline import Match, Rule
+    from emmy.compiler.pipeline.search.pins import composed_routes
+
+    ctx = Context.from_target((12, 0))
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph_from_code(_TWO_KEPT)[0], ctx=ctx, db=None)
+    for tile in _tiles(lifted):
+        tile.op = tile.op.with_io(lifted, tile)
+    node = max(_tiles(lifted), key=lambda tile: len(kept_seams(tile.op)))
+    keeps = kept_seams(node.op)
+    assert len(keeps) >= 2, [seam.spelling for seam in keeps]
+    arm = tuple(sorted((seam.spelling, "keep") for seam in keeps[:2]))
+    with composed_routes([(None, arm)]):
+        options = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut").rewrite(
+            Match(graph=lifted, root_node_id=node.id, rule=Rule(name="test", pattern=[])), node, ctx
+        )
+    assert dict(arm) in [dict(option.knobs) for option in options]
+
+
+def test_two_recurrences_of_one_content_over_other_buffers_run_in_one_kernel(run_graph) -> None:
+    """Two states that step alike over other buffers are two recurrences of one content, so of one name. The kernel
+    that runs both stores each in a state of its own, and the lift reads both back: before, the two states took one
+    buffer, and the lift failed reading two stores of it."""
+    graph, _, (module, example, _) = graph_from_code(_TWO_KEPT)
+    with torch.no_grad():
+        exact = module.double()(*(tensor.double() for tensor in example))
+    feed = {name: tensor.numpy() for name, tensor in zip(("q", "k", "v", "s", "t"), example, strict=True)}
+    (got,) = run_graph(graph, feed).values()
+    _held(got, exact)
+
+
+_WALK = """\
+sub start(i in 0..4) -> z:
+  {seed}
+sub gain(t in 0..3, i in 0..4) -> u:
+  x = load a[t, i]
+  back = recur(t - 1, i)
+  u = x * back
+sub walk(t in 0..3, i in 0..4) -> s seed start[]:
+  u = call gain[a](t, i)
+  b = load b[t, i]
+  s = u + b
+for t in 0..3:
+  for i in 0..4:
+    u = call gain[a](t, i) recur walk[a, b]
+{reads}
+"""
+#: The kernel stores the state's steps and the value of a step beside them.
+_BOTH = "    s = call walk[a, b](t, i)\n    o = s + u\n    out[t, i] = o"
+
+
+def _hand_walk(seed: str, reads: str):
+    """The lifted kernel of a walk written by hand, and its value of a step ``gain``: the state starts from ``seed``,
+    ``gain`` reads it a step back, and the statements ``reads`` store what the kernel stores."""
+    graph = Graph()
+    for name in ("a", "b"):
+        graph.add_node(InputOp(), [], Tensor(name, (3, 4)), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(_WALK.format(seed=seed, reads=reads))), ["a", "b"], Tensor("out", (3, 4)), node_id="out")
+    graph.inputs, graph.outputs = ["a", "b"], ["out"]
+    walk = _walk(graph)
+    (gain,) = [target for target in definitions(walk.op.loop.body) if target.open]
+    return walk, gain
+
+
+def test_a_value_of_a_step_no_type_says_is_not_kept() -> None:
+    """A kept value is stored in a buffer of its type, here the type of the state it reads. A state whose seed says no
+    type has none, so the value is no seam: the kernel that would keep it says no type says what it holds."""
+    walk, _ = _hand_walk("let f32 z = 0.0", _BOTH)
+    assert kept_seams(walk.op), "typed, the value is kept"
+    walk, gain = _hand_walk("let z = 0.0", _BOTH)
+    assert not kept_seams(walk.op)
+    with pytest.raises(ValueError, match="no type says what the kept value"):
+        kept_kernel(walk.op, {gain: "kept"})
+
+
+def test_a_value_of_a_step_is_not_kept_where_the_kernel_reads_its_state_through_it_alone() -> None:
+    """Kept, a value of a step is stored at the head of the step, reading the state a step back. Where the kernel
+    reads the state through that value alone, the step would run inside that store and load the buffer it stores,
+    so the value is no seam."""
+    walk, gain = _hand_walk("let f32 z = 0.0", "    out[t, i] = u")
+    assert not kept_seams(walk.op)
+    with pytest.raises(ValueError, match="runs its step where a kept value is stored"):
+        kept_kernel(walk.op, {gain: "kept"})
+
+
+def test_one_list_holds_every_seam_a_kernel_offers_with_its_values() -> None:
+    """``kernel_seams`` is the one list of a kernel's seams: every key the cut pass offers an arm of one seam at is in
+    it, with the value that arm takes, a kept value's ``keep`` beside the cuts."""
+    from importlib import import_module
+
+    from emmy.compiler.context import Context
+    from emmy.compiler.pipeline import Match, Rule
+    from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
+
+    ctx = Context.from_target((12, 0))
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph_from_code(_KEPT)[0], ctx=ctx, db=None)
+    (node,) = _tiles(lifted)
+    node.op = node.op.with_io(lifted, node)
+    listed = dict(kernel_seams(node.op))
+    options = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut").rewrite(
+        Match(graph=lifted, root_node_id=node.id, rule=Rule(name="test", pattern=[])), node, ctx
+    )
+    single = [dict(option.knobs) for option in options if len(option.knobs) == 1 and "PLACE" not in option.knobs]
+    assert single and all(value in listed[key] for knobs in single for key, value in knobs.items()), (listed, single)
+    assert "keep" in {value for values in listed.values() for value in values}

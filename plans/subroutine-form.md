@@ -1,8 +1,8 @@
 # Loop IR keeps its subroutines, and each subroutine has a storage site
 
-Written 2026-12-09 on `main` (60e7b7347), revised 2026-12-10, 2026-12-12, 2026-12-13 and 2026-12-14. Twelve PRs,
-one after the other, in the order that needs the fewest workarounds between them. Any of them may re-key a kernel:
-nothing in the order protects a measured row, and the last PR records every hardware golden again.
+Written 2026-12-09 on `main` (60e7b7347), revised 2026-12-10, 2026-12-12, 2026-12-13, 2026-12-14 and 2026-12-15.
+Thirteen PRs, one after the other, in the order that needs the fewest workarounds between them. Any of them may re-key
+a kernel: nothing in the order protects a measured row, and the last PR records every hardware golden again.
 
 **To pick the work up, read "Checkpoint, 2026-12-14" first.** It holds the user's goals and rules, where every
 branch stands, and what comes next.
@@ -20,7 +20,8 @@ branch stands, and what comes next.
 | 6 | Scheduling and realization on the GPU | #1561, merged. 6.0 is measured. 6.1: the forced cut is the cut's own one arm. 6.1b: a stored value's layout follows one rule, no reader takes a state's cell by place, and a recurrence's cells stand by content. 6.4: a kernel runs a state it only reads a step back along one of its loops, and that state is a seam. 6.5, lean: a value of a step is kept in its kernel, as a third value of its seam's placement (`keep`). 6.6 moved to PR 6c |
 | 6c | A state's steps as a loop of the term at any depth: a recurrence runs inside a launch, beside the rest of its kernel | #1562, merged. Closed by its session: restamped, form gates and the full suite passed; ready once CI is green at its head, then the user's merge. The lift holds every recurrence; a batch is a grid axis; cutting a recurrence out is an arm, and the one arm where its kernel would have no grid |
 | 6d | FlashInfer's form by knobs: the grid and the cuts it needs, shared storage at depth, keep for a value a step reads, the schedule as pins | #1563, closed by its session: restamped, form gates and the full suite passed; ready once CI is green, then the user's merge. FlashInfer's schedule as pins builds without tensor cores; its section lists what does not |
-| 6b | Cleanup ahead of the tune, held to the user's seven goals: the form closed, each thing said once, the special cases general, then time and memory | not started; runs in the user's cleanup session after 6d. Its plan below is that session's draft |
+| 6b | Cleanup ahead of the tune, held to the user's seven goals: the form closed, each thing said once, the special cases general, then time and memory | in two PRs, on the user's word (2026-12-15: "Yes, finish the work in flight and finalize"): #1565 lands what is done (below, "Done on the branch so far"); the rest continues on a branch stacked on it. Its plan below is that session's draft |
+| 6e | The lowering FlashInfer's form needs: a tensor-core tile in a kernel that runs its recurrences itself, one storage for its own buffers, operand staging; the blocked inverse and warp roles sized first | not started; after 6b, before 7 |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
 
 ## Checkpoint, 2026-12-14
@@ -67,9 +68,10 @@ sets weeks of scope goes to the user.
   its limits (8 GB, one job, two minutes); a step that needs a CPU host goes to the user first.
 - **"Forget about nightly for now"**: the nightly's time limit is set aside.
 - **Models.** The Fable usage limit ran out on 2026-12-14 and resets 2026-12-19; the sessions run on Opus 5.5 since.
-  The user wants the hardest compiler work on Fable. An Opus session stops after about two hours on a fault that
-  resists, or before a hand-pinned schedule, a case named for one shape or a deep bisection, and sends it up as a
-  fork.
+  The user wants the hardest compiler work on Fable, except PR 6b: "Let Opus handle the cleanup" (2026-12-15), so
+  the cleanup does not wait for the reset, the form changes of 6b.2 included. An Opus session stops after about two
+  hours on a fault that resists, or before a hand-pinned schedule, a case named for one shape or a deep bisection,
+  and sends it up as a fork.
 
 ### Where every branch stands
 
@@ -78,7 +80,8 @@ sets weeks of scope goes to the user.
 | 6 | merged | main `0875f49fd` | merged 2026-12-14 |
 | 6c | merged | main `133bc9d1f` | merged 2026-12-14 |
 | 6d | `feature/recurrence-grid` | main merged in, then restamped | #1563, based on main: closed by its session, ready once CI is green; the user merges |
-| 6b | none | | its plan below is a draft |
+| 6b | `feature/subroutine-cleanup` | | started 2026-12-15; its plan below is a draft |
+| 6e | none | | after 6b |
 | 7 | none | | |
 
 Main moves under the stack: a bot fills measurements in the goldens and refreshes the test durations. Look at
@@ -1500,8 +1503,9 @@ optimization is spent on a path that goes.
   Cause A holds every subroutine above 400 times and most of those above ten. It is mostly in kernels that hold a
   slice or a pad. One subroutine is exact in one kernel and stands over more in another, so the total is 155 or 156
   by which kernel is read first.
-- **At the phase's start, the count runs again** at the base it stacks on, before 6b.2 builds on it. It needs a
-  64-core host for minutes, or the dev box for hours.
+- **Run again at main `886c92e80` (2026-12-15, PR 6d merged)**, 537 programs (the EXL3 golden is gone), 2,849
+  distinct kept subroutines: 152 stand over more cells than their calls read, cause A 95 (27 of them ten times or
+  more, most 418), cause B 43, cause C 14. PR 6, 6c and 6d did not change the picture.
 
 **6b.1 The inventory.** Read-only. Opus subagents, one to an area: the crate's normal form and value numbering;
 fusion, the cut and forming a kernel; the Tile lift and how a subroutine is realized; the kernel lowering and the
@@ -1512,6 +1516,92 @@ in two places); **special case** (a branch for one shape, model, size or name; a
 in a rule); **fixed bound** (a literal limit that decides what the compiler does); **dead** (code no path reaches since
 a later PR of the stack); **stale text** (a document, comment or test name that describes the form as it was). An
 agent's row is a claim: each is checked against the code before it enters this plan, and each then gets a stage.
+
+Ran 2026-12-15 at `886c92e80`: six readers, 180 rows, merged into the fixes below. The reports and the merge
+(`pr6b-inventory/SUMMARY.md`) are in the notes folder; the letters and numbers name their rows. Each fix is checked
+against the code when it is built.
+- **Possible wrong answers, first.** K1: the CPU code generator asks a loop whether it carries state through an
+  attribute gone since #1514, so a recurrence's loop may be split across threads (D11, checked by reading). K2: the
+  term's lowering can assemble a store nowhere, and `stored_body` steps around it (C5). K3: two fixed points of
+  demand stop after four rounds with no error (A20). K4: a subroutine `given` should shrink stands 80 times its
+  cells (A2).
+- **The form (6b.2):** F1 sibling free nests over one range are one nest by content, so fusion's sharing by
+  spelling, the lift's repair and the cut's own join go (A17, B1, B2, C9); F2 a subroutine named by its storing
+  kernel's identity, with `formed`'s rename and the ties by old spelling gone (A4, A5, A11, A22); F3 one spelling
+  of a choice (A10); F4 the box as the digits of the coordinates the calls read (A1, A13, A18); F5 cause A, by the
+  user's answer below; F6 one seed rule, the load key's empty place, PR 3's patch, the first chunk's branch.
+- **One mechanism each (6b.4):** M1 one walk lists every seam with its legal values and every schedule site with
+  its offer, for every reader, and a site with one legal value spells no key (goals 3, 4, 5); M2 a kernel-set
+  decision read as "not fuse" everywhere, the composed routes asked of the DB, a keep of several values
+  recordable; M3 a state's and an own buffer's storage keyed by content; M4 one crate walk over reached
+  subroutines, the rule's three Python pieces into the crate; M5 one lift of a Loop kernel and one port rule; M6
+  one ownership reading for the batch, the grid and the serial axis; M7 one realization of a recurrence; M8 to M10
+  smaller pairs.
+- **6b.3, 6b.5 to 6b.7** take the rest of the rows: any monoid as a scan, an integer state launched once a step;
+  refusals by name with no test, rules for one shape, fixed bounds; keep's trial lift (the likely cause of program
+  7's 8 GB), the import's double forming, the gate's count once a session; the form gates as tests, about 35
+  stale texts, ten pieces of dead code.
+
+**The user's answers (2026-12-15):**
+- **Cause A: split a subroutine by how its sites read it.** A subroutine whose call sites each read another slice
+  of its box is one subroutine per way of reading, each a box its calls fill; a part used once is no subroutine.
+- **Goal 4 keeps reduction seams.** A reduction read once stays a seam: cutting there is how a contraction gets a
+  kernel and a tile of its own. Goal 4 removes the seams of other values computed once, and sites with one legal
+  value.
+
+**Done on the branch so far (2026-12-15), each with its commit's tests.** The user split the phase: #1565 is finalized
+with this work (one restamp, the form gates, the full suite, CI), and the rest goes on a branch stacked on it: goal
+4's schedule sites, K4, the larger merges (one lift of a Loop kernel, one realization of a recurrence, one ownership
+reading), the small pairs, and F1 last.
+- **Cause A, the user's rule.** Sites of one computation are grouped by how they read it: a site joins the first
+  way whose parameters the others give at it too, by the same expression, and each way is a subroutine where that
+  stands over fewer cells. The count at that commit: 129 of 2,841 stand over more (152 at main); the most in cause
+  A is 60 times (418 at main), ten times or more 11 (27). One kernel one form on all 627 golden and 271 corpus
+  kernels.
+- **A subroutine's own loops are numbered from zero.** Naming a subroutine by its storing kernel's identity does not
+  hold: that kernel keeps a recurrence's first read as a bare `recur` with no seed, so two seeds give one identity.
+- **K1, K2.** The CPU code generator asks `reads_back`; it gave no wrong answer, since the CPU backend refuses a
+  kernel that keeps a recurrence's call. The term's lowering refuses a store it would place nowhere; the lift's row
+  trial reads that refusal as a row that does not bind (on main the dropped store failed its store comparison).
+- **M2 in part.** A recorded keep is a decision wherever a cut is (`pins.decided`), and a measured keep of several
+  values is offered again as one arm. The composed routes are still a process-wide registry.
+- **A fault on main:** two recurrences of one content over other buffers took one state buffer, and the lift failed
+  with no name. Each has its own state now; the lift's re-pairing reads back inside its guard.
+- **6b.6, program 7 of the NVFP4 RTX 5090 recipe golden.** Keep's trial lift is about 8 s a value, so 19 values are
+  not what killed its compile in 8 GB. The kernel-set pick forks one copy per arm, about 2 GB each, and capped them
+  by the machine's free memory: under an 8 GB scope it saw 26 GB. The cap reads the control group's limit now. On a
+  64-core host with no limit the same compile holds 64 copies, 130 GB. Its profile at main (871 s): expanding the
+  arms of the kernel-set forks on forked copies about 420 s (118 pools, 2,643 copies, 93 s of it forking), keep's
+  trial lifts 147 s (20 at 7.4 s), the crate writing kernels out 115 s.
+- **Also measured costs taken:** a stored kernel its sizes change nothing in is kept, so it is formed once on import
+  (PR 4's patch, 468 s to 335 s over a golden's identities); the reproduction gate's pools are counted once a
+  session on the xdist controller, not in every worker's collection.
+- **The documents** describe the join, the cut, recurrences and the normal form as they are (an Opus subagent,
+  checked against the code); the docstrings and test names it found stale are left to the finalization.
+- **Left to PR 6e:** a state's and an own buffer's storage keyed by content (`STAGE@s_<name>`). PR 6e gives each own
+  buffer a storage of its own, so the key is rebuilt there once, on the spelling it needs.
+- **The one-form gate is a test** (`test_normal_form_is_final.py`), checked green against main's code and files.
+- **Dead code removed:** five functions and a field.
+- **The user's answers (2026-12-15, later):** F1, sibling nests merged by content, comes after the smaller items,
+  last in this phase. F3: a choice between two plain values is a `where`; a select stays only where a branch holds
+  statements of its own (2,530 selects and 330 `where` values in the stored kernels, 66 kernels with both).
+- **F3 built, as the user chose and the form allows.** A select of two branches becomes `where` where its test reads
+  values and what only one branch reads holds no load, recurrence read or call. A select that guards a load stays:
+  a `where` reads both sides everywhere, and the normal form sees no buffer shape to tell a load in bounds. A select
+  on a coordinate stays: an assigned value reads values only. So a select is the guarded or the coordinate choice,
+  `where` the plain choice of a value.
+- **The gates at the loop-renumbering commit** (`bb5173e04`): one form on all 627 golden and 271 corpus kernels, the
+  same 724 kernels listed; 126 subroutines stand over more cells (152 at main). At the `where` commit one form holds
+  on every golden kernel too.
+- **M2 done:** the cut pass asks the run's DB for the decisions stored on its kernel (`SearchDB.decisions_on`, a
+  rule's rewrite takes `db` like `ctx`); the process-wide list stays only for a replay's arms (the restamp, the
+  placement walk), which are what to replay, not evidence.
+- **6b.5's refusals:** eight got a test (an Opus subagent found an input for each); two had one; three no input can
+  reach are assertions stating why; "fusion cannot splice cut pieces" stays a refusal, no input found and no reason
+  that none can.
+- **Open from this work:** K4: a parameter
+  `given` should take in part off another (`p2 + 32` beside `128 * p2 + p3 + 4096`) stands 100 times its cells in
+  the whole-model kernels.
 
 **6b.2 The form.** One author, one change at a time; this is what re-keys.
 1. **Minimal.** The three causes of 6b.0 are one fault: a subroutine's box is larger than the set its calls pass.
@@ -1604,14 +1694,14 @@ switches, the cells-read count). Goal 4's two counts and goal 5's one-walk test 
 ### Open, and the user's to decide
 
 - This section itself: its order, gates and three-PR split are a draft.
-- How far "minimal" goes once the count is whole: every cause, or the ones that cost a seam its cells.
 - Which limits of 6b.3 are in.
 - The nightly's time limit, when it is taken up again.
 
 ### When it starts
 
-When PR 6d is ready: its gates passed, CI green, its restamp on the branch, its section here final. The cleanup
-session is told PR 6d's head and base. Until then it changes no file of the repository.
+Started 2026-12-15, when PR 6d was merged (main `886c92e80`), on `feature/subroutine-cleanup` from main. The user
+allowed a CPU host for it the same day ("Feel free to rent a CPU host on GCP"). It stays free of lowering features:
+PR 6e builds them. Its 6b.3 items stay here where the fix is a general rule or a refusal by name.
 
 ### Risks
 
@@ -1622,11 +1712,40 @@ session is told PR 6d's head and base. Until then it changes no file of the repo
   that is.
 - **The phase grows.** Every row of the inventory is a possible change. A row that serves no goal is left alone.
 
+## PR 6e: the lowering FlashInfer's form needs
+
+Added by the user on 2026-12-15, after PR 6d was merged, to the question whether a lowering phase comes between the
+cleanup and the re-record: "Yes, after cleanup". It comes after PR 6b and before PR 7. It re-keys no kernel: it adds
+what a schedule can realize. It could land after the record, but then the Gated DeltaNet kernels would need a second
+tune and the placement prior a second refit; before it, the record measures a real one-kernel arm. The user wants
+this kind of work on Fable (its usage limit resets 2026-12-19).
+
+**What it builds,** from PR 6d's list of what FlashInfer's schedule lacks, in order:
+1. **A tensor-core tile in a kernel that runs its recurrences itself** (`_swept_root_refusal` refuses it today). A
+   week or more; most of the rest waits on it.
+2. **One storage for all of a kernel's own buffers.** Golden program 7's 19 kept values do not fit shared memory one
+   storage each. Medium.
+3. **Operand staging inside a round.** Medium, after 1.
+4. **The FP4 group scale as a keep seam.** Small to medium.
+5. **Sized before anything is built, each taken to the user:** the blocked inverse (FlashInfer inverts the chunk's
+   unit lower-triangular system by blocks on tensor cores; the trace solves it row by row, which may be another
+   algorithm, and the goals leave a choice between algorithms to no compiler); warp groups with different roles at
+   once; register storage at depth.
+
+**Read first** (PR 6d's findings, not chased): the FP4 codes of program 7's kept arms (2 to 3 codes beyond one,
+reached by pins only). Golden program 7 no longer compiling in the dev box's 8 GB at the default pick (killed at 40
+minutes, was 1,131 s; likely keep's trial lift of each of its 19 values at every visit of the placement fork) is PR
+6b's (6b.6); read whether it is still there.
+
+Done when: golden program 7's Gated DeltaNet kernel runs as one kernel under a FlashInfer-style schedule written as
+pins, correct on the RTX 5090, with its time set beside FlashInfer's; or this section says what still does not build
+and why.
+
 ## PR 7: tune, record and refit, once
 
 The only tune, record and refit of the plan, after the form (PR 4, 4b and PR 5) and the schedule space (PR 6) have
-stopped moving, and after PR 6b, the last PR that may re-key a kernel. It carries the record and the refit #1539 left
-to follow: nothing is recorded or refit before it.
+stopped moving, and after PR 6b, the last PR that may re-key a kernel, and PR 6e, the lowering. It carries the record
+and the refit #1539 left to follow: nothing is recorded or refit before it.
 
 - **Only the hardware goldens, on every card.** The recipe goldens are no part of the run. They are restamped at
   its end (step 8).

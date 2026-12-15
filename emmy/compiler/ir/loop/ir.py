@@ -3,15 +3,13 @@
 After fusion, each ``LoopOp`` describes the compute for one GPU kernel as
 an SSA program over a named iteration space:
 
-    body              : Body   — SSA body: Assign | Accum | Write | Select | Loop | Load
+    body              : Body   — SSA body of the shared statements (``ir.stmt``), in its normal form
     axes              : computed property  — iteration space walked from body's Loop tree
     reduce_axis_names : computed property  — names of axes whose Loop wraps an Accum
-    loads             : computed property  — body-form Load stmts (external reads)
-    accums            : computed property  — unique Accum stmts, first-use order
-    input_bufs        : computed property  — distinct Load.source names (in first-use order)
-    num_inputs        : computed property  — len(input_bufs)
+    loads / writes    : computed property  — the body's Load / Write stmts
     analyze()         : BodyAnalysis           — precomputed name → def / scope / reduce-axis / live-axes
-    __iter__          : Iterator[Statement]     — pre-order walk (via ``iter_body``)
+    written_out()     : WrittenOut             — the kernel with every subroutine but a recurrence computed where read
+    __iter__          : Iterator[Statement]     — pre-order walk (via ``Body.iter``)
 
 Iteration is explicit via ``Loop(axis, body)`` statements. Each ``Loop``
 is one iteration dimension; ``Loop.body`` runs ``axis.extent`` times.
@@ -25,9 +23,8 @@ Loop boundaries (via ``Accum``). Invariants (unique names, defined-
 before-use, accumulator liveness) are enforced by ``LoopOp.__post_init__``
 (which also runs ``normalize_body`` to canonicalize the body).
 
-Free-function companions (used by passes that work on raw
-``Body``): ``iter_body`` (pre-order generator),
-``map_body`` (transformer supporting ``Statement | None | Iterable[Statement]``),
+Companions for passes that work on a raw ``Body``: ``Body.iter`` (pre-order walk),
+``Body.map`` (transformer supporting ``Statement | None | Iterable[Statement]``),
 ``Statement.rewrite(rename_ssa, sigma)`` (per-stmt SSA / Expression rewrite).
 """
 
@@ -63,10 +60,9 @@ from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  #
     written_out,
 )
 
-# Body Stmts (Statement, Load, Assign, Accum, Write, Select, SelectBranch,
-# Loop, Cond) and the tree-walk helpers (map_body) live in
-# ``ir/stmt.py`` — they're shared across all IR layers. Imported above
-# and re-exported via ``ir/loop/__init__.py``.
+# The statement types and ``Body`` live in the ``ir/stmt`` package — they're
+# shared across all IR layers. Imported above and re-exported via
+# ``ir/loop/__init__.py``.
 
 
 # ---------------------------------------------------------------------------
@@ -79,12 +75,11 @@ class LoopOp(BodyOp):
     """One kernel's worth of computation as an SSA program over named axes.
 
     ``body`` is the sole stored field (inherited from :class:`BodyOp`): a
-    tuple of nested ``Loop`` blocks with leaf ``Load`` / ``Assign`` /
-    ``Accum`` / ``Write`` / ``Select`` statements. ``axes``, ``loads``,
-    ``accums`` are computed properties derived from that tree;
-    ``inputs`` / ``outputs`` are seeded from body Loads / Writes by
-    :class:`BodyOp` and later snapped to real graph Tensors by the
-    matcher's ``with_io`` rebind.
+    ``Body`` of nested ``Loop`` blocks and the shared statements
+    (``ir.stmt``). ``axes``, ``loads``, ``writes`` are computed properties
+    derived from that tree; ``inputs`` / ``outputs`` are seeded from body
+    Loads / Writes by :class:`BodyOp` and later snapped to real graph
+    Tensors by the matcher's ``with_io`` rebind.
     """
 
     wire_tag = "loop"
@@ -105,8 +100,7 @@ class LoopOp(BodyOp):
 
     def _body_identity(self, *, structural: bool = True, typed: bool = False):
         """Override :meth:`Op._body_identity`: a kernel's identity is of what it computes, its body written out.
-        What stays a subroutine says nothing of that, and the tile lifted from this kernel, which reads it written
-        out, digests the same statements: every stage of one rewrite chain keys off one content."""
+        What stays a subroutine says nothing of that."""
         return written_out(self.body).identity(structural=structural, types=buffer_types(self) if typed else None)
 
     def rename_buffers(self, rename: dict[str, str]) -> LoopOp:
@@ -172,8 +166,8 @@ class LoopOp(BodyOp):
     def analyze(self) -> BodyAnalysis:
         """One-pass summary of the body: name→def, name→scope, writes.
 
-        Convenience for passes (e.g. the fusion splicer) that resolve SSA
-        dependencies against a stable snapshot of the body tree.
+        Convenience for passes that resolve SSA dependencies against a
+        stable snapshot of the body tree.
         """
         return BodyAnalysis.from_body(self.body)
 
@@ -253,10 +247,10 @@ class LoopOp(BodyOp):
 @dataclass(frozen=True)
 class WrittenOut(LoopOp):
     """A Loop kernel with every subroutine but a recurrence computed where it is read (``stmt.written_out``): the
-    reading of a kernel that holds its every operation. The lift forms its folds from it, a splice takes a member so
-    and shares across the region again, and the reference runs it. It is formed written out, so a reader that
-    rewrites its body gets a kernel written out back, where a :class:`LoopOp` would make the subroutines again. It
-    is a reading computed where it is read: no graph node and no stored file holds one."""
+    reading of a kernel that holds its every operation. The lift forms its folds from it, and the reference and the
+    CPU backend run it. It is formed written out, so a reader that rewrites its body gets a kernel written out back,
+    where a :class:`LoopOp` would make the subroutines again. It is a reading computed where it is read: no graph
+    node and no stored file holds one."""
 
     @staticmethod
     def _formed(body: Body) -> Body:

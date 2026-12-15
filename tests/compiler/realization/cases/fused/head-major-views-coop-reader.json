@@ -49,28 +49,28 @@
    {"id":"x1","op":"input","outputs":[["x1","f32",[32]]]},
    {"id":"x2","op":"input","outputs":[["x2","f32",[1,192]]]},
    {"id":"add_1","op":"loop","attrs":{"body":[
-    "sub s_1f0ccc7873ec(p0 in 0..4, p1 in 0..32) -> acc0:",
+    "sub s_072ae8abb06d(p0 in 0..4, p1 in 0..32) -> acc0:",
     "  f32 in0 = load x2[0, 32 * p0 + p1 + 64]",
-    "  for a2 in 0..16:",
-    "    f32 in1 = load x0[p0, a2, p1]",
+    "  for a0 in 0..16:",
+    "    f32 in1 = load x0[p0, a0, p1]",
     "    v0 = in1 + in0",
-    "    f32 in2 = load x1[16 * (p0 / 2) + a2]",
+    "    f32 in2 = load x1[16 * (p0 / 2) + a0]",
     "    v1 = in2 * v0",
-    "    acc0 <- add(acc0, v1) over a2",
+    "    acc0 <- add(acc0, v1) over a0",
     "for a0 in 0..4:",
     "  for a1 in 0..32:",
-    "    v0 = call s_1f0ccc7873ec[x2, x0, x1](a0, a1)",
+    "    v0 = call s_072ae8abb06d[x2, x0, x1](a0, a1)",
     "    v1 = v0 * v0",
     "    acc0 <- add(acc0, v1) over a1",
     "  sum_2[a0] = acc0",
     "  for a2 in 0..16:",
-    "    v2 = call s_1f0ccc7873ec[x2, x0, x1](a0, 2 * a2 + 1)",
-    "    v3 = call s_1f0ccc7873ec[x2, x0, x1](a0, 2 * a2)",
+    "    v2 = call s_072ae8abb06d[x2, x0, x1](a0, 2 * a2 + 1)",
+    "    v3 = call s_072ae8abb06d[x2, x0, x1](a0, 2 * a2)",
     "    v4 = v2 + v3",
     "    add_1[a0, a2] = v4",
     "  for a3 in 0..2:",
     "    for a4 in 0..16:",
-    "      v5 = call s_1f0ccc7873ec[x2, x0, x1](a0, 16 * a3 + a4)",
+    "      v5 = call s_072ae8abb06d[x2, x0, x1](a0, 16 * a3 + a4)",
     "      v6 = abs(v5)",
     "      acc1 <- maximum(acc1, v6) over a4",
     "    amax[a0, a3] = acc1"
@@ -117,7 +117,7 @@
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@s_1f0ccc7873ec":"cut"},"children":[1,2]}
+  {"parent":0,"arm":{"PLACE@s_072ae8abb06d":"cut"},"children":[1,2]}
  ],
  "rows": [
   {"name":"k_reshape_slice_unsqueeze_reduce_7146d5.5a42ac1a9e1a",

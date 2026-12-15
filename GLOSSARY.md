@@ -96,13 +96,19 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   it a subroutine where it reads the kernel, with its rounding where a rounding is all that reads it. The seams are
   read off the kernel's one form, with no search. A piece stores the subroutine's value in a workspace that every call
   then loads. A seam is spelled by the subroutine's content, `PLACE@s_<12 hex>`, so a key does not move when the rest
-  of the kernel changes. An output region is the other kind (see Output-owning cut). A value of a step is a seam with
-  one arm, `keep`: no piece can compute it ahead of the steps, so the kernel itself computes it once a step into a
-  buffer of its own, which its step and its outputs load. It is offered where one block owns each cell of that buffer
-  with every reader of it.
+  of the kernel changes. An output region is the other kind (see Output-owning cut). A value no piece can compute
+  ahead of the steps it reads — a value of a step, or a value that reads a recurrence the kernel runs itself — is a
+  seam with one arm, `keep`: the kernel itself computes it once (a value of a step once a step) into a buffer of its
+  own, which every reader loads. It is offered where one block owns each cell of that buffer with every reader of it.
+- **Piece** — A kernel a kernel-set decision leaves in place of the kernel it was taken on: a cut's piece computes a
+  seam's value or an output region, a split's a partial or its finalize. Each is a brand-new kernel (see Structural
+  fork), with its own name and its own forks.
+- **Workspace** — The buffer a cut's piece stores a subroutine's value in, over the subroutine's parameters, laid out
+  as the kernel that reads it walks it. Every call of the subroutine becomes a load of the workspace at the call's
+  arguments.
 - **Output-owning cut** — A placement cut whose piece writes some of the kernel's OWN output buffers rather than a
-  workspace: the cut of an output region, spelled `PLACE@store.<n>`. Outputs whose stores share a statement or a
-  pointwise value are one region. Offered including when the pieces use the same grid.
+  workspace: the cut of an output region, spelled `PLACE@store.<n>`. Outputs whose stores share a statement, a
+  pointwise value or a recurrence are one region. Offered including when the pieces use the same grid.
   It can separate fused sibling producers again; each piece may also bind a store's sweep axis that the fused
   kernel could not bind across all its stores.
 - **Full-projection cut** — A composed placement decision selecting each contraction, each reduce evaluated once
@@ -140,9 +146,14 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   computed once at the shallowest scope that holds its operands, unread values dropped. A Kernel IR body takes these
   alone at construction (`optimize_body`) and keeps the loops, the order and the names its passes wrote, since no
   identity reads it. Like normalization, it answers to no knob, pin or evidence.
-- **Statement type** — The type a Loop IR statement belongs to: `Loop`, `Load`, `Accum`, … Forty-three are declared in
-  one list in the `emmy-ir` crate, thirteen shared and thirty of the Kernel IR; each is a Rust struct and a Python class
-  of the same name. A statement is one instance of its type in a body.
+- **Subroutine** — A value of a Loop IR body over coordinate parameters, defined once and read by a call at the cells
+  it needs. A Loop kernel keeps one only where the value is repeated work (see Body normalization), and a recurrence
+  is one with a seed (see Carried state). Its name is its content's (`s_<12 hex>`).
+- **Storing kernel** — The kernel that stores a subroutine's value: its body under loops over its parameters, with one
+  store of its result at those parameters. A subroutine's normal form and name are read off it.
+- **Statement type** — The type a Loop IR statement belongs to: `Loop`, `Load`, `Accum`, … They are declared in one
+  list in the `emmy-ir` crate, each shared or of the Kernel IR; each is a Rust struct and a Python class of the same
+  name. A statement is one instance of its type in a body.
 - **Expression class** — Which of the two kinds of scalar arithmetic an expression field admits: `Index`, integer
   arithmetic over integer operands (an index, an extent, a guard), or `Value`, every operation over any operand (the
   value an `Assign` or an `Accum` computes, a condition). Every expression field of a statement type declares one, and
@@ -185,11 +196,13 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   cut takes it: the cut reads the kernel with it computed where it is read. The kernel may keep it instead
   (`PLACE@s_<12 hex>=keep`, see Seam). A recurrence's storing kernel stores the state into a buffer
   whose first coordinate is the step, outside the loops over its cells, and reads that buffer one step back. In Tile IR
-  the kernel's term is one step and the loop of the step is the kernel's serial axis: the store into the state rides
-  among the kernel's stores, and a slab over a load of the state is how the step reads it at any cell. A kernel that is
-  not the steps of its states and nothing else runs them itself: the steps a loop of its term, the state a buffer of
-  the kernel's own whose first slot holds the seed. A step may call another recurrence, started from its seed at every
-  call. Cutting a recurrence out into the kernel of its own steps is a choice of the placement fork. A step affine in the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan`
+  a kernel that is the steps of its states and nothing else carries them: its term is one step and the loop of the
+  step is the kernel's serial axis, the store into the state rides among the kernel's stores, and a slab over a load
+  of the state is how the step reads it at any cell. Any other kernel runs its states' steps itself: the steps a loop
+  of its term, the state one of its own buffers, whose first slot holds the seed. A step may call another recurrence,
+  started from its seed at every call. Cutting a recurrence out into the kernel of its own steps is a choice of the
+  placement fork, but for a kernel that would run it in one block, with no grid, which the lift cuts. A step affine in
+  the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan`
   where the step has a reduction of its own): a probe reads each part's affine map off two walks from known seeds, a
   prefix carries the state across the parts, and the walk runs every part from its start. A part of one step reads its
   map off the step with no probe. The parts' maps can first be composed pairwise, each composition a matrix product
@@ -197,6 +210,8 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   (a forward substitution) is such a map with no one matrix for every kept cell, since it writes the cells left of its
   row's diagonal. Its split composes the steps as the rows they wrote, one step a part to every depth
   (`g<steps>k<depth>`): no probe, no prefix, and no kernel that carries a state.
+- **Own buffer** — A buffer a kernel stores and loads again, which no other kernel reads (`TileOp.own_buffers`): a
+  state it carries from launch to launch, a state whose steps it runs itself, or a value it keeps.
 - **Componentwise / twisted combine** — The two shapes a stored fold combine takes: one independent ⊕ per state (a
   planar fold — sum, max — built by `Lambda.componentwise` and read back by `Lambda.components`), or a componentwise
   monoid conjugated by a bijection (a twist) such as the exp/LSE family behind online softmax, stated by a twist
@@ -221,8 +236,8 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Runtime** — The code and state involved while a compiled program is executing. Emmy's CUDA runtime allocates
   buffers, resolves dynamic sizes, and launches kernels.
 - **Fusion** — Combining operations so that one GPU kernel performs work that would otherwise require several
-  kernels. Emmy fuses every structurally legal region before placement considers cuts; only correctness or termination
-  may retain an earlier kernel boundary.
+  kernels. Emmy fuses every structurally legal region before placement considers cuts; only correctness may retain an
+  earlier kernel boundary, and a region the join cannot build is an error, never a smaller region.
 - **Static shape** — A tensor shape known when compiling, such as exactly 512 tokens.
 - **Dynamic or symbolic shape** — A shape containing a named value, such as `seq_len`, whose actual size is supplied
   when the program runs.
@@ -245,8 +260,8 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   names the node stood on and the 1-based stored operand taken (`map.1`), and the last segment names the kind of the
   node arrived at — `TILE@map.1/twist.1/inner`. Kinds are the term's derived
   readings (`map`, `reduce`, `inner`, `twist`, `scan`); a bare family name is sugar for its one site. A carried
-  state has a route too, though no node is the state: `map.1/scan`, where a row spells its storage
-  (`STAGE@map.1/scan`).
+  state has a route too, though no node is the state: `map.<n>/scan` for the `n`-th, where a row spells its storage
+  (`STAGE@map.1/scan`). A kernel that runs its states' steps itself gives each of its own buffers one.
 - **Twist recipe** — A twisted monoid stated as data (`ir/pure/twist.py`): a componentwise base monoid with its
   per-element lift, conjugated by a bijection ψ (transport of structure — associativity is inherited), beside which
   the recipe stores what conjugation does not give stably: one pattern per channel (the per-element map a dependent
@@ -451,11 +466,11 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   `run --bench` writes its rows there, and a golden file's rows are imported there before a compile picks. A row is
   evidence for the kernel whose exact identity it is keyed by. All are read by one rule.
 - **Routing row** (*route row*, in older text) — The tune database's record of one kernel-set decision: the kernel it
-  was offered on, the arm — a `PLACE` key, or a `REDUCE` value carrying a cross-CTA `g<n>` half — and the pieces it
-  minted, one row per piece. A golden stores the same rows, pointing at kernels by their position in the file. At that
-  kernel's fork the decision is priced as the sum of its pieces' measured rows, which outranks the placement prior's
-  ranking; a decision no piece's row prices is off the measured ballot, and the pieces the arm mints are decided from
-  rows of their own (see *Routing table*).
+  was offered on, the arm — its `PLACE` or `LAYOUT` keys, or a `REDUCE` value carrying a cross-CTA `g<n>` half — and
+  the pieces it minted, one row per piece. A golden stores the same rows, pointing at kernels by their position in the
+  file. At that kernel's fork the decision is priced as the sum of its pieces' measured rows, which outranks the
+  placement prior's ranking; a decision no piece's row prices is off the measured ballot, and the pieces the arm mints
+  are decided from rows of their own (see *Routing table*).
 - **Routing table** — The tune database table that links a parent kernel and one decision taken on it to the kernels
   the decision minted, one row per piece. It says which pieces a route leads to, and the decision's price on a card
   is the sum of the pieces' fastest measurements there — every piece measured, or the decision is unpriced. Where a

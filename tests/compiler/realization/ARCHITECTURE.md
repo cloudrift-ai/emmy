@@ -65,10 +65,10 @@ kernel of the set — and nothing else:
   {"inputs":["a","b"],"outputs":["c"],"nodes":[…]}
  ],
  "kernels": [
-  {"loop_ir":{…},"name":"k_matmul_5b7645","formed":true,"traced":0,"origins":["c"]}
+  {"loop_ir":{…},"formed":true,"traced":0,"origins":["c"]}
  ],
  "rows": [
-  {"name":"k_matmul_5b7645","kernel":"k_matmul_5b7645","pins":{"FAST_MATH":true},"knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_f16_f16/f4x8/k2","REDUCE":"g2k","STAGE":""}}
+  {"name":"k_matmul_5b7645","kernel":0,"pins":{"FAST_MATH":true},"knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_f16_f16/f4x8/k2","REDUCE":"g2k","STAGE":""}}
  ]}
 ```
 
@@ -82,14 +82,12 @@ Why each part, and why nothing else:
 - `routing` — the kernel-set decisions the case authors: each `PLACE@seam: cut` or cross-CTA `REDUCE` arm on the
   kernel it is offered on, and the pieces it mints. A case that cuts its target carries no row on the target: the
   target never runs, its pieces do.
-- `rows` — the authored schedules, one per kernel of the set, each naming its kernel by its `ref` in the file (the
-  kernel's `key`, or its C name where no key is set; a second kernel sharing a C name carries a key like
-  `k_matmul_5b7645#2`). `name` is a label, written once and never re-derived: the kernel's provenance name for the
-  target's row (`k_matmul_5b7645` — the ops it realizes, as the backend and the profiler show it), that name plus the
-  piece's identity prefix for a further row. `--realization` selects a row by it, so it has to stay put whatever the
-  compiler does to keys and features. `pins` are the input regime; `knobs` are the row the kernel realizes, spelled
-  on that kernel's own tree. Regeneration structurally cannot produce these, which is what makes the staleness
-  mechanism safe.
+- `rows` — the authored schedules, one per kernel of the set, each naming its kernel by its position in the file's
+  kernel list. `name` is a label, written once and never re-derived: the name the case was written under for the
+  target's row (`k_matmul_5b7645`), that name plus the piece's own name for a further row. `--realization` selects a
+  row by it, so it has to stay put whatever the compiler does to keys and features. `pins` are the input regime;
+  `knobs` are the row the kernel realizes, spelled on that kernel's own tree. Regeneration structurally cannot produce
+  these, which is what makes the staleness mechanism safe.
 - The optional per-card `latency` block on a row is the only addition the corpus makes to the golden schema.
 
 Three spelling rules decide what a case actually asserts:

@@ -251,7 +251,7 @@ def unreproducible_pin_flag(
 #: Measured composed routes the cut pass offers beside its single seams: ``(kernel, cut keys)``
 #: entries — the kernel's exact identity (``None``: every kernel of the compile, a record
 #: replaying its own target), the keys the ``PLACE@…`` seams one measured row marks ``cut`` together.
-_COMPOSED_ROUTES: list[tuple[str | None, tuple[str, ...]]] = []
+_COMPOSED_ROUTES: list[tuple[str | None, tuple[tuple[str, str], ...]]] = []
 _RESOLVED_PLACE_KEYS: list[set[str]] = []
 
 
@@ -298,13 +298,19 @@ def composed_routes(entries):
         _COMPOSED_ROUTES[:] = saved
 
 
-def composed_cuts_for(kernel: str | None) -> list[tuple[str, ...]]:
+def decided(arm: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    """The seams a kernel-set arm decides, each with its value: every ``PLACE`` key whose value is not ``fuse``, in
+    key order. A cut and a keep are each a decision; the fuse arm decides none."""
+    return tuple(sorted((key, value) for key, value in arm.items() if family_of(key) == "PLACE" and value != "fuse"))
+
+
+def composed_arms_for(kernel: str | None) -> list[dict[str, str]]:
     """The registered composed routes recorded on the kernel of exact identity ``kernel``, or registered for
-    every kernel."""
-    out: list[tuple[str, ...]] = []
-    for recorded, keys in _COMPOSED_ROUTES:
-        if (recorded is None or recorded == kernel) and keys not in out:
-            out.append(keys)
+    every kernel: each the seams it decides with their values (:func:`decided`)."""
+    out: list[dict[str, str]] = []
+    for recorded, arm in _COMPOSED_ROUTES:
+        if (recorded is None or recorded == kernel) and dict(arm) not in out:
+            out.append(dict(arm))
     return out
 
 

@@ -1,16 +1,17 @@
-//! The memos: what a process remembers across bodies. Two caches, the normal forms (`normalize::normal_forms`) and the
-//! identities (`identity::identities`), each bounded by the statements its entries hold between them and keyed by a
-//! body's exact form (`body::MemoKey`), never its text. The caches are `quick_cache`'s: sharded, locked per shard and
-//! never across a computation (a second asker of a key waits for the first's value instead of computing it again),
-//! evicting by its one policy (S3-FIFO: a probation queue ahead of the main one and a ghost list of what left, so an
-//! entry met once does not push out one met many times).
+//! The memos: what a process remembers across bodies. Five caches, the normal forms, the forms of the operations, the
+//! written-out forms and the optimized forms (`normalize::normal_forms`, `operation_forms`, `written_forms`,
+//! `optimized_forms`) and the identities (`identity::identities`), each bounded by the statements its entries hold
+//! between them and keyed by a body's exact form (`body::MemoKey`), never its text. The caches are `quick_cache`'s:
+//! sharded, locked per shard and never across a computation (a second asker of a key waits for the first's value
+//! instead of computing it again), evicting by its one policy (S3-FIFO: a probation queue ahead of the main one and a
+//! ghost list of what left, so an entry met once does not push out one met many times).
 
 use std::hash::Hash;
 
 use quick_cache::Weighter;
 use quick_cache::sync::Cache;
 
-/// How many statements the body-keyed memos keep between them, each body weighing its statement count: a cut's arms
+/// How many statements each body-keyed memo keeps, each body weighing its statement count: a cut's arms
 /// lower the same pieces again and again, and a whole-layer body is thousands of statements, so the bound is on what
 /// the memo holds rather than on how many bodies.
 pub const BODY_MEMO_WEIGHT: u64 = 1_000_000;
@@ -30,7 +31,7 @@ impl<K, V> Weighter<K, V> for Weigh<K, V> {
     }
 }
 
-/// Empty every memo of bodies: the normal forms, the optimized forms and the identities. What only a memo
+/// Empty every memo of bodies: the four forms and the identities. What only a memo
 /// kept alive is freed, and a body met again is computed again: a memo holds nothing its key does not compute.
 pub fn clear_all() {
     crate::normalize::normal_forms().clear();

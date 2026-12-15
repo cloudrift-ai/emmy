@@ -969,10 +969,10 @@ def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, pairs, 
                 return f"the chunk tier builds this score as {spelled.spell()}"
             compatible = True
         elif offer[0] == "free":
-            compatible = need[0] != "step"
+            compatible = True
         else:
             compatible = (
-                need[0] in ("warp", "step")
+                need[0] == "warp"
                 and offer[0] == "warp"
                 and need[1] == offer[1]
                 and need[2] == offer[2]
@@ -1018,7 +1018,7 @@ def _fragment_agreements(
             # producer, and that row would be stamped on a kernel whose emission ignored it.
             need = ("chunk", plan.atom.shape, _seam_layout(plan.atom), plan.atom.atom_k * plan.bk, placed.m.reg, node.axis)
         elif plan.is_warp and stage is not None and stage.transport == "smem":
-            need = ("step" if facts.need_step else "warp", plan.atom.shape, plan.atom.fragment_layout, stage.bk_elems)
+            need = ("warp", plan.atom.shape, plan.atom.fragment_layout, stage.bk_elems)
         else:
             need = ("free",)
         out.append(_FragmentAgreement("need", node_id_spelling(facts.need), need))
