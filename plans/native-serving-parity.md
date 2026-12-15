@@ -35,9 +35,10 @@ In today's numbers the bar is: 27B TPOT <= 9.2 / 9.8 / 13.1 ms at 256 / 7,680 / 
 (27B 6.3 ms / 0.050 s; Qwen3.6 1.75 ms / 0.042 s) are not the bar; they are proof the card has the headroom —
 12,300 tokens a second of 27B prefill, a 15.5 ms three-row verify step — at these quantizations.
 
-At concurrency the window is a shared budget, not a per-request promise: the cache allocation stays window-sized, and
-an admitted request's context is that budget over the admission cap — 32,768 tokens at concurrency 8, 8,192 at 32 —
-unless milestone 19's design picks another split. The concurrency bar, accepted by the owner on 2026-11-02 against
+At concurrency the window is a shared budget, not a per-request promise. Milestone 19's revised design (2026-12-14)
+makes it one allocation that holds the cache and the Gated DeltaNet state together: each admitted request takes a
+region sized to its own prompt and output budget, and how many run at once follows from what the allocation holds,
+the rest waiting in arrival order. The concurrency bar, accepted by the owner on 2026-11-02 against
 milestone 1's columns: per-request TPOT and total output tokens per second each within 1.5x stock at concurrency 8
 and 32. Its numbers are under "Measured 2026-11-01".
 
@@ -847,52 +848,95 @@ What the session changes for the milestones:
     request, reached through a one-entry page table; a state block per request; what a batched step runs and which
     programs are new; the scheduler. Nothing of it is built. The gate is open: the owner has not approved it.
 
-20. **Per-request cache regions and reclamation.** Today the KV cache is one key and one value buffer per layer,
-    sized to the window and allocated at load, and the Gated DeltaNet state is one set of carried buffers — one
-    request's. Give each admitted request a cache region (one page, as 19 recommends) and a state block,
-    allocated at admission and reclaimed at retirement; the window-sized allocation does not grow. The state block
-    takes the plugin's mechanism: one-page paged outputs and one launch pointing every layer's table at the
-    request's block (`point_gdn_layers`). This milestone carries the compiler change the grain needs: a symbolic
-    extent never counts as one page today, so the cache window has to count as one under its cap. No repository
-    golden pages anything, so no stored offer moves. Paging re-keys nothing, since a kernel's identity is its
-    hint-free shape. Gate: one request through a region is bit-identical to today (tokens and
-    logprobs); every attention row of both goldens still realizes over the paged cache; a scripted admit-and-retire
-    sequence across regions leaks nothing (device memory at rest returns to its baseline); capture replays.
-    Needs 19.
+    **Revised 2026-12-14, after 10 and 16, still not approved.** Checked against the code and the measurements since
+    #1392. What held: one page per request, the window cap as the one compiler change, TMA off the cache (no attention
+    row of either golden uses it), the scheduler between steps, prefix reuse and preemption out. What changed:
+    - **One allocation for the cache and the state.** The window-sized cache and a separate set of state blocks do
+      not fit: a drafting 27B request owns 591 MiB of state blocks, so 8 of them need 4.6 GiB beside the window
+      against 2.4 GiB of room under stock's memory. In one allocation, regions sized to their own prompts, 8 fit with
+      room to spare and 15 of 32 run at once at 256 tokens. Qwen3.6 has no room at all: it is already 1.5 GiB above
+      stock's peak at 8 and 32 requests.
+    - **No carry.** A request owns a state block more than its widest step's rows; the programs read one block and
+      write the next, and the host picks the current one. The carry programs and the verify step's per-row scratch go,
+      single-request steps included. The old design kept the carry for single-request programs.
+    - **The trunk's widths are reused.** A batched step pads into the `pre` and `post` widths the pack already holds
+      (16 and 64 on the 27B, 4 and 64 on Qwen3.6). New per batch width (8 and 32 to start, not 4/8/16/32): a Gated
+      DeltaNet layer over a batch, which the plugin does not have (it loops over requests), rotary and attention over
+      a batch, and native's row-wise programs. The launch-per-row attention form is dropped.
+    - **A prompt's tail rides the batched step,** where today each tail token is a step of its own.
+    - **Requests beyond what fits wait,** in arrival order, inside `--max-num-seqs`; busy only above it.
+    - **Qwen3.6's experts:** a batched step stages like a wide chunk where it reaches more experts than the slots
+      hold; per width, measured in 21. A staging step costs about 0.35 s whatever it computes.
+    - **Drafting is expected to pay at concurrency** on both models, by estimate, so 24 batches verify steps.
+    The estimates in the design put the 27B's four cells inside the bar and Qwen3.6's 32-request cells outside it.
+    The decisions it puts to the owner: the page grain, the one allocation and its size, blocks without a carry, the
+    waiting rule, the batch widths, and where Qwen3.6's memory at concurrency comes from.
 
-21. **Batched decode at a fixed width.** N requests, one row each, through the trunk's existing decode-bucket
-    programs, each row over its own cache region and state block from 20, rows padded as the plugin pads, per-row
-    positions. The trunk's buckets are the easy part. Three other kinds of program are new here:
-    - **Gated DeltaNet layers.** A batch row already owns independent state and history, but N carried states is a
-      new buffer shape, and a buffer's shape is part of a kernel's identity.
-    - **Native's own programs at N.** Norm, greedy selection, carry and the head have rows at one and three rows
-      only. Rotary, attention, merge, router and combine also have the decode bucket, at 16 and 64 on the 27B and at
-      4 and 64 on Qwen3.6, and each widens to whatever N the design picks.
-    - **Attention over N regions.** A batched body reads several pages, so TMA and cp.async are off it (Decisions).
-      The alternative is one launch per row over one page each. Measure both, as 19 scopes them.
+20. **Per-request regions, state blocks and reclamation, at one request.** Build the design's request memory: one
+    allocation at load holding the cache of every attention layer, the drafter's cache and the state blocks; a region
+    per admitted request (first fit, coalesced on return, in steps of 4,096 positions); every cache and state buffer
+    of every program a one-page buffer whose table the host writes with the step's inputs; a request's `rows + 1`
+    state blocks, the programs reading one and writing the next, so the carry programs and a verify step's per-row
+    scratch leave the export; the `Generator` split into what is one per pack and a request record. The allocation
+    at `--max-num-seqs 1` is today's footprint. The compiler change: a paged extent counts as one page when the bound
+    the runtime caps it at fits the page, so the windowed cache keeps cp.async. Paging re-keys nothing; the carry
+    programs' rows go unused and leave the golden at its next record. Gate: one request through a region is
+    bit-identical to today (tokens and log-probabilities) and holds today's memory at rest; every attention and Gated
+    DeltaNet row of both goldens still realizes with the cache and state paged; a scripted admit-and-retire sequence
+    over several regions returns device memory to its baseline; the full window serves at concurrency one; capture
+    replays. Needs 19.
 
-    Their rows are recorded here and promoted at 25. Gate: N=1 bit-identical to today; each request's greedy tokens
-    equal its solo run; TPOT per request at N=4 and 8 beside N solo runs; capture replays. Needs 20.
+    **What can start now, and what waits.** On the CPU and the local RTX 4080, with no card and no golden: the
+    compiler change, with a lowering at `--target sm_120` of both recipes' traced attention and Gated DeltaNet programs
+    showing the offered schedules are the same paged and flat, and naming any GDN row that reads the state through
+    TMA; the allocation, the regions, the tables and the state blocks in the runtime, and the carry's removal from the
+    export; bit-identity, the leak check and capture on the tiny Qwen3.5 and Qwen3.5-MoE surrogates and their drafter,
+    which hold every feature of both models. What waits: the strict export and the bit-identity gate on the two
+    recipes need goldens with the rows a strict export reads, which main lacks until the subroutine-form plan's last
+    PR records them, and the memory and bit-identity gate is the RTX 5090's.
 
-22. **Continuous batching proper.** Admission and retirement between steps; a step is a prefill chunk or a batch
-    of decode rows (the plugin's own alternation at `--max-num-batched-tokens 64` is the reference shape);
-    per-request page reclamation; streaming per request; busy only above the admission cap. Gate: the benchmark
-    client at concurrency 8 and 32 completes on both models with every request's tokens equal to its solo run;
-    the single-request bar cells re-checked at concurrency one, unregressed. Needs 21.
+21. **Batched decode at fixed widths.** One row each for up to 8 and up to 32 requests, each row over its own region
+    and blocks from 20, at its own position, padded rows on a reserved region and block. The trunk's `pre` and `post`
+    run at the widths the pack holds (16 and 64 on the 27B, 4 and 64 on Qwen3.6) and keep their rows. New at each
+    width, as native twins with rows recorded here and promoted at 25:
+    - **A Gated DeltaNet layer over a batch,** whole, each row reading and writing its own blocks. The plugin has none:
+      it runs its layer once per request.
+    - **Rotary and attention over a batch,** the cache read as one page a row, so gmem-direct with no cp.async. The
+      compiler change that resolves a page once per CTA is made only if this milestone measures these reads, or the
+      batched state reads, as the gap.
+    - **Native's row-wise programs:** final norm, head, greedy selection; on Qwen3.6 the router, the expert program
+      and the combine.
+    - **Qwen3.6's expert regime per width:** paging through the slots or staging like a wide chunk, measured on the
+      card at each width and fixed in the pack.
+    A step runs at the narrowest width that holds its rows; a step of one row is today's. Local: the programs, the
+    padding and token equality on the surrogates. Card: the rows and the timings. Gate: each request's greedy tokens
+    equal its solo run; TPOT per request at 8 rows beside 8 solo runs; capture replays; the copies per step at each
+    Qwen3.6 width written down. Needs 20.
+
+22. **Continuous batching proper.** The scheduler in `emmy-server`: up to `--max-num-seqs` accepted, busy above it;
+    of those, as many run as the request memory holds, admitted in arrival order with no skipping; a step is one
+    request's prefill chunk or a batched step of every other running request, prompt tails included, alternating
+    while both wait; streaming per request; retirement frees the region and blocks; one image request's prompt runs to
+    its end before the next tower. Gate: the benchmark client at concurrency 8 and 32 completes on both models with
+    every request's tokens equal to its solo run; device memory at rest at each `--max-num-seqs` beside stock's
+    column; the single-request bar cells re-checked at concurrency one, unregressed. Needs 21.
 
 23. **Sampling above temperature zero at concurrency.** Native's sampler is one host-core vocabulary sort per
     token per request; at concurrency 32 that is 32 sorts a step on one core, and retiring the plugin lane means
-    serving positive temperature, not only greedy. Per 19's design: per-row sampling on the device (a compiled
-    program beside greedy selection) or a batched host path, whichever the measurement justifies; a seeded
+    serving positive temperature, not only greedy. Per 19's design: the host sorts the rows on its cores in
+    parallel first, and a compiled sampler beside greedy selection comes only if that is measured short; a seeded
     request reproduces itself. Gate: at temperature 1, concurrency 8 and 32, per-request TPOT within 1.1x the
     same cell's greedy run on both models; a fixed seed repeats its tokens; any new program's rows recorded.
     Needs 22.
 
-24. **The drafter at concurrency.** Verify steps batch K+1 rows per request — new widths, new rows — or the
-    scheduler drafts only below a measured concurrency, whichever the measurement justifies; Qwen3.6's slot list
-    re-sized to the batched verify step's picks (milestone 12's rule at the new L). Gate: drafted throughput at
-    concurrency 8 at or above undrafted, or the verdict that the drafter stays off above concurrency N written
-    into the recipes. Needs 22.
+24. **The drafter at concurrency.** By 19's estimates drafting pays at concurrency on both models: on the 27B the
+    per-row cost of a step is small beside its weight read, and on Qwen3.6 a step's copies cost the same whatever it
+    computes. So the batched verify step is the expected form: `B (K + 1)` rows, the attention fold per request beside
+    its group, accept and pick per request, the drafter's later steps one row a request; `K + 2` state blocks per
+    request; Qwen3.6's expert regime at each verify width (its picks pass the budget at 8 requests). The scheduler
+    turns drafting off above a concurrency only if the measurement says so. Gate: drafted throughput at concurrency 8
+    and 32 at or above undrafted, or the concurrency above which the drafter stays off written into the recipes.
+    Needs 22.
 
 25. **The concurrency bar met, and the batching rows promoted.** The bar's numbers were fixed with the owner from
     milestone 1's stock and plugin concurrency columns; this milestone closes the named gaps, promotes the
@@ -901,7 +945,9 @@ What the session changes for the milestones:
     restamp keeps such a row's schedule and drops its microseconds, and this milestone re-measures those once.
     Gate: the concurrency bar met or each miss named with its reason, and native at or above
     the plugin lane's measured concurrency cells; the DISCOVERY tables carry native's concurrency columns;
-    reproduction gate green. Needs 17, 23, 24.
+    reproduction gate green. Needs 17, 23, 24. By 19's estimates Qwen3.6's 32-request cells miss: about 10 requests fit
+    its memory and a staging step costs about 0.35 s. The levers are its memory (experts off the card, one scratch
+    slab for all programs) and a chunk's rows sharing a step with decode rows; which to take is the owner's.
 
 26. **The switch.** What must be true: milestones 10 and 16 green (or their misses accepted by the owner), 25
     green, `emmy eval golden` clean on both recipes, the strict exports and the GDN GPU tests #1290 unblocks
@@ -1306,9 +1352,12 @@ this plan's own: the stored `gdn3rows` row stays whole until 17 re-records it (#
 - **The folded attention and the paged cache pull against each other.** 5 and 6 want tensor-core staging over the
   cache; 20 wants that cache paged, and paging takes TMA away and, over several pages, cp.async too (Decisions). One
   page per request keeps cp.async, at the cost of a compiler change in 20 that is unbuilt and of a batched attention
-  in 21 that still reads several pages. If 21's one-launch-per-row form costs too much at concurrency 32 and the
-  batched body has no fast legal schedule, the concurrency bar misses, and that needs 13's renderer change or the
-  owner's revision at 25.
+  in 21 that still reads several pages. No attention row of either golden uses TMA (checked 2026-12-14). If the
+  batched attention's gmem-direct reads cost too much at concurrency 32, the fix is a page resolved once per CTA, a
+  compiler change 21 makes only on that measurement.
+- **Qwen3.6 at concurrency is bound by memory and the link.** Its card is full at one request, 1.5 GiB above stock's
+  peak at 8 and 32 requests, and a step that reaches most experts costs about 0.35 s of copies. By 19's estimates its
+  32-request cells miss; 25 names the miss or the owner moves memory from the experts.
 - **Continuous batching is the largest untested surface.** A scheduler in the Rust server, per-request cache and
   state, capture across varying widths, and sampling that today sorts a vocabulary per token on one core (23).
   The bar's concurrency numbers rest on milestone 1's stock columns and the owner's revision there. The switch
