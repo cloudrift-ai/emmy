@@ -402,6 +402,31 @@ _CUDA_CLI_GROUP = "cuda-cli"
 # late: the routing silently degrades to plain ``load`` and CUDA tests
 # scatter across workers (concurrent CUDA contexts → flaky GPU OOM in
 # the ``run_cli`` subprocess tests, accuracy drift in attention chains).
+#: The ``workerinput`` key the reproduction gate's pool counts ride to each xdist worker under.
+_PRIOR_GATE_COUNTS = "prior_gate_counts"
+
+
+def pytest_configure(config):
+    """On the controller of an xdist run of the ``goldens`` lane: count the reproduction gate's pools once
+    (``test_reproduction.pool_counts``), which every worker would otherwise count in its own collection, building
+    every hardware golden's pools each time."""
+    if hasattr(config, "workerinput") or "goldens" not in (config.getoption("-m") or ""):
+        return
+    if not config.pluginmanager.hasplugin("xdist") or not config.getoption("numprocesses", None):
+        return
+    from tests.compiler.pipeline.search.prior.test_reproduction import pool_counts  # noqa: PLC0415
+
+    config._prior_gate_counts = json.dumps(pool_counts())
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    """Hand each xdist worker the counts the controller took (:func:`pytest_configure`)."""
+    counts = getattr(node.config, "_prior_gate_counts", None)
+    if counts is not None:
+        node.workerinput[_PRIOR_GATE_COUNTS] = counts
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
     # Deselect every off-lane marker unless explicitly requested. Lives here — not in
