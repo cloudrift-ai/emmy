@@ -295,8 +295,11 @@ route row never becomes a pin — the deploy's evidence pick takes one of the pa
 (`pins.spelled_arm`), and every piece the arm mints is a brand-new kernel whose own forks consult its own rows. A
 row that names several of a kernel's seams (the composed decision a pinned compile consumed them as, written by
 `run --record-greedy`) can only be taken if that composition is on the ballot, so beside its single seams the pass
-offers one composed arm per such route registered for the kernel's exact identity (`pins.composed_routes`, filled by
-the greedy strategy from the decisions the DB stores and by a golden's restamp from its own routing rows). Every
+offers one composed arm per such decision: each the run's DB stores on the kernel's exact identity (the rule's
+`db`, `SearchDB.decisions_on`), and each a replay registers (`pins.composed_routes`, a golden's restamp and the
+placement walk from its own routing rows). A decision that keeps several values is the arm that keeps them all, one
+that cuts several seams the arm that cuts them all; a decision is every `PLACE` seam whose value is not `fuse`
+(`pins.decided`). `kernel_seams` is the one list of a kernel's seams with the values each key takes. Every
 fresh piece remains open for its own placement decision, including a child of a composed cut. Deploy consults that
 piece's evidence; restamp follows the stored route path on the fresh pieces and fuses where the path has no later cut.
 An old child identity never decides whether the fresh child may expose another fork.

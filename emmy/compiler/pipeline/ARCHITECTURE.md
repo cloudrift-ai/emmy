@@ -339,7 +339,9 @@ trees. `Fork` (`fork.py`) is an interface with four members:
   core by default, `1` in this process, which the test suite sets). A worker returns knob rows, since the lazy tree
   cannot be pickled, and the greedy builds only the leaf it picks; the rows are the same at any worker count.
   Every forked pool (`fork.forked`) also takes no more workers than the available memory holds copies of the
-  parent's private resident memory, since over a long job a child writes most of the pages it shares.
+  parent's private resident memory, since over a long job a child writes most of the pages it shares. The available
+  memory is the least of the machine's and what the limits of the process's control groups leave: a CI runner's
+  service and a systemd scope see the whole machine in `/proc/meminfo`.
   A kernel-set fork's arms are built the same way before the placement prior ranks them (`fork.parallel_expand`):
   each arm is a splice of the whole kernel, so a cut offering dozens of seams costs one arm per worker instead of
   their sum, and the parent memoizes what each worker built on the arm, where its own expansion would. The worker

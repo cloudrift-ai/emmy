@@ -20,7 +20,7 @@ branch stands, and what comes next.
 | 6 | Scheduling and realization on the GPU | #1561, merged. 6.0 is measured. 6.1: the forced cut is the cut's own one arm. 6.1b: a stored value's layout follows one rule, no reader takes a state's cell by place, and a recurrence's cells stand by content. 6.4: a kernel runs a state it only reads a step back along one of its loops, and that state is a seam. 6.5, lean: a value of a step is kept in its kernel, as a third value of its seam's placement (`keep`). 6.6 moved to PR 6c |
 | 6c | A state's steps as a loop of the term at any depth: a recurrence runs inside a launch, beside the rest of its kernel | #1562, merged. Closed by its session: restamped, form gates and the full suite passed; ready once CI is green at its head, then the user's merge. The lift holds every recurrence; a batch is a grid axis; cutting a recurrence out is an arm, and the one arm where its kernel would have no grid |
 | 6d | FlashInfer's form by knobs: the grid and the cuts it needs, shared storage at depth, keep for a value a step reads, the schedule as pins | #1563, closed by its session: restamped, form gates and the full suite passed; ready once CI is green, then the user's merge. FlashInfer's schedule as pins builds without tensor cores; its section lists what does not |
-| 6b | Cleanup ahead of the tune, held to the user's seven goals: the form closed, each thing said once, the special cases general, then time and memory | started 2026-12-15 in the user's cleanup session, on `feature/subroutine-cleanup`. Its plan below is that session's draft |
+| 6b | Cleanup ahead of the tune, held to the user's seven goals: the form closed, each thing said once, the special cases general, then time and memory | in two PRs, on the user's word (2026-12-15: "Yes, finish the work in flight and finalize"): #1565 lands what is done (below, "Done on the branch so far"); the rest continues on a branch stacked on it. Its plan below is that session's draft |
 | 6e | The lowering FlashInfer's form needs: a tensor-core tile in a kernel that runs its recurrences itself, one storage for its own buffers, operand staging; the blocked inverse and warp roles sized first | not started; after 6b, before 7 |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
 
@@ -1549,7 +1549,10 @@ against the code when it is built.
   kernel and a tile of its own. Goal 4 removes the seams of other values computed once, and sites with one legal
   value.
 
-**Done on the branch so far (2026-12-15), each with its commit's tests; the suite and the restamp wait for the end:**
+**Done on the branch so far (2026-12-15), each with its commit's tests.** The user split the phase: #1565 is finalized
+with this work (one restamp, the form gates, the full suite, CI), and the rest goes on a branch stacked on it: goal
+4's schedule sites, K4, the larger merges (one lift of a Loop kernel, one realization of a recurrence, one ownership
+reading), the small pairs, and F1 last.
 - **Cause A, the user's rule.** Sites of one computation are grouped by how they read it: a site joins the first
   way whose parameters the others give at it too, by the same expression, and each way is a subroutine where that
   stands over fewer cells. The count at that commit: 129 of 2,841 stand over more (152 at main); the most in cause
