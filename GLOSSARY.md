@@ -35,6 +35,12 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **KV cache (key/value cache)** — GPU memory that stores attention information for tokens a model has already
   processed. Reusing it avoids recalculating the entire earlier sequence during text generation. A paged KV cache
   manages this memory in fixed-size pieces.
+- **Request memory** — The one device allocation native serving makes at load for every request's KV cache and
+  recurrent state. Each admitted request takes a **region** of it, zeroed, and gives it back when it ends; programs
+  reach a region through page tables the host writes before each step.
+- **State block** — The part of a region that holds one copy of every recurrent state buffer (a Gated DeltaNet
+  layer's state and convolution history). A step reads the current block and writes the next state into the block
+  after it, so no step copies state.
 - **Hugging Face** — An ecosystem for publishing and loading models, datasets, and related tools. Emmy can trace
   compatible models loaded through Hugging Face libraries.
 - **Mixture of experts (MoE)** — A transformer variant whose feed-forward block holds many independent "expert"

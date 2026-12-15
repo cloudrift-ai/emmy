@@ -328,36 +328,35 @@ position, then its state blocks, each holding every state buffer once: two, or `
 Regions are first fit over the free runs, coalesced when `retire` gives one back, and zeroed at admission, cache and
 blocks alike: the memory may hold another request's FP32 state, whose bytes can read as FP8 NaN past attention's
 additive mask. Every program reaches the request memory through one-page tables, paged buffers with no slots
-("Paging"), which the host writes with each step's inputs: a cache buffer's base in the region, a state buffer's
+("Paging"), which the host writes with each step's inputs: a cache buffer's pages in the region, a state buffer's
 current block, and the blocks its next value goes to, one a row for a verify step. A program reads the state from the
 current block and writes the next into the block after it; after the step the block after the last accepted row is
 current, so nothing copies state between steps.
 
-With state a prefill chunk is taken only where every row is a
-prompt token, since no later step overwrites what a row past the prompt folds into the state. Every chunk also fits the
-request's region, not just the context, since a padded row writes its cache row. A chunk is taken at the
-widest width that fits, so with chunks at the prefill width and the decode width a prompt's tail runs at the narrower
-one before the one-token program takes over: 256 tokens are four 64-row chunks, the last of which generates the first
-token, and 255 tokens are three 64-row chunks, three 16-row chunks and 15 steps, not three chunks and 63 steps.
+With state a prefill chunk is taken only where every row is a prompt token, since no later step overwrites what a row
+past the prompt folds into the state. Every chunk also fits the request's region, not just the context, since a padded
+row writes its cache row. A chunk is taken at the widest width that fits, so with chunks at the prefill width and the
+decode width a prompt's tail runs at the narrower one before the one-token program takes over: 256 tokens are four
+64-row chunks, the last of which generates the first token, and 255 tokens are three 64-row chunks, three 16-row chunks
+and 15 steps, not three chunks and 63 steps.
 
 `admit` returns the request record: its region and current block, the prompt, kept on the host, the sampling controls
-and the position. `advance` takes the record and processes one
-prefill chunk, one verify step or one decode token at the current absolute position and returns the tokens it
-generated, taking a chunk only where every one of its rows fits the context; the diagnostic `step` always processes one
-token. A chunk's program ends at its last row's logits and greedy token, so the chunk whose last row is the prompt's
-last token generates the first token; a prompt no chunk ends leaves its final token to decode or verify. A pack whose
-key names `drafts` above zero has a verify program, which at temperature zero takes every step from the prompt's last
-token on, or past it where a chunk ended the prompt, wherever its reach fits the context:
-the step uploads the token it continues from and the last step's drafts, and reads back the picks, the accepted count
-and the next drafts, all decided on the device (native `ARCHITECTURE.md`, "Speculative decoding"). It generates the
-picks through the last accepted row, up to the first EOS, and the position advances past them. With a drafter every
-step also uploads `next_tokens`, the token after each of its rows, which the drafter's cache is written from: past the
-prompt token zero in decode, and -1 in a chunk, whose program puts its own pick there. Each step
-uploads the tokens it embeds, its `tokens` input: a chunk's prompt tokens, token zero past the prompt, or the one
-token a decode step takes, the prompt's while it lasts and then the previous selection. No copy of the prompt lives
-on the device, so a prompt of the whole context costs the host its token IDs alone. Before prompt completion either
-returns no token; afterward it reads back the token the program selected, or at positive temperature downloads the
-step's FP32 logits and draws one on the host as the native contract describes.
+and the position. `advance` takes the record and processes one prefill chunk, one verify step or one decode token at the
+current absolute position and returns the tokens it generated, taking a chunk only where every one of its rows fits the
+context; the diagnostic `step` always processes one token. A chunk's program ends at its last row's logits and greedy
+token, so the chunk whose last row is the prompt's last token generates the first token; a prompt no chunk ends leaves
+its final token to decode or verify. A pack whose key names `drafts` above zero has a verify program, which at
+temperature zero takes every step from the prompt's last token on, or past it where a chunk ended the prompt, wherever
+its reach fits the context: the step uploads the token it continues from and the last step's drafts, and reads back the
+picks, the accepted count and the next drafts, all decided on the device (native `ARCHITECTURE.md`, "Speculative
+decoding"). It generates the picks through the last accepted row, up to the first EOS, and the position advances past
+them. With a drafter every step also uploads `next_tokens`, the token after each of its rows, which the drafter's cache
+is written from: past the prompt token zero in decode, and -1 in a chunk, whose program puts its own pick there. Each
+step uploads the tokens it embeds, its `tokens` input: a chunk's prompt tokens, token zero past the prompt, or the one
+token a decode step takes, the prompt's while it lasts and then the previous selection. No copy of the prompt lives on
+the device, so a prompt of the whole context costs the host its token IDs alone. Before prompt completion either returns
+no token; afterward it reads back the token the program selected, or at positive temperature downloads the step's FP32
+logits and draws one on the host as the native contract describes.
 
 A pack whose key names a vision tower (`vision`) also loads one program per image width (`tower<tokens>`,
 `vision::Tower`), widest first, each onto decode's `images` buffer and the pager's pools: the pools are buffers of the
@@ -402,8 +401,8 @@ The worker adds `load_generation` (`draft: false` leaves a pack's verify program
 `generation_step`, `retire_generation`, `generation_memory` and `generate`. `start_generation` admits a request with an
 optional output `budget` and answers its number; it retires the request the steps took before unless `keep` holds it,
 and `generation_step` takes the request a `request` number names, so a test can keep several regions at once.
-`generation_memory` answers the request memory's free bytes and runs and the device's free memory. Prompt and result token arrays are little-endian i64 binary files; the `generate`
-response lists each token's time in `token_ms`. Step responses list the tokens the step generated, none during prefill;
-optional logits use a little-endian f32 binary output file, one row per generated token. Loading either a generation
-model or a benchmark program releases the previous object, and `release` handles both. These additive operations use the
-existing framed protocol and failure retirement.
+`generation_memory` answers the request memory's free bytes and runs and the device's free memory. Prompt and result
+token arrays are little-endian i64 binary files; the `generate` response lists each token's time in `token_ms`. Step
+responses list the tokens the step generated, none during prefill; optional logits use a little-endian f32 binary output
+file, one row per generated token. Loading either a generation model or a benchmark program releases the previous
+object, and `release` handles both. These additive operations use the existing framed protocol and failure retirement.
