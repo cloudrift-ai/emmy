@@ -1,8 +1,8 @@
 # Loop IR keeps its subroutines, and each subroutine has a storage site
 
-Written 2026-12-09 on `main` (60e7b7347), revised 2026-12-10, 2026-12-12, 2026-12-13 and 2026-12-14. Twelve PRs,
-one after the other, in the order that needs the fewest workarounds between them. Any of them may re-key a kernel:
-nothing in the order protects a measured row, and the last PR records every hardware golden again.
+Written 2026-12-09 on `main` (60e7b7347), revised 2026-12-10, 2026-12-12, 2026-12-13, 2026-12-14 and 2026-12-15.
+Thirteen PRs, one after the other, in the order that needs the fewest workarounds between them. Any of them may re-key
+a kernel: nothing in the order protects a measured row, and the last PR records every hardware golden again.
 
 **To pick the work up, read "Checkpoint, 2026-12-14" first.** It holds the user's goals and rules, where every
 branch stands, and what comes next.
@@ -20,7 +20,8 @@ branch stands, and what comes next.
 | 6 | Scheduling and realization on the GPU | #1561, merged. 6.0 is measured. 6.1: the forced cut is the cut's own one arm. 6.1b: a stored value's layout follows one rule, no reader takes a state's cell by place, and a recurrence's cells stand by content. 6.4: a kernel runs a state it only reads a step back along one of its loops, and that state is a seam. 6.5, lean: a value of a step is kept in its kernel, as a third value of its seam's placement (`keep`). 6.6 moved to PR 6c |
 | 6c | A state's steps as a loop of the term at any depth: a recurrence runs inside a launch, beside the rest of its kernel | #1562, merged. Closed by its session: restamped, form gates and the full suite passed; ready once CI is green at its head, then the user's merge. The lift holds every recurrence; a batch is a grid axis; cutting a recurrence out is an arm, and the one arm where its kernel would have no grid |
 | 6d | FlashInfer's form by knobs: the grid and the cuts it needs, shared storage at depth, keep for a value a step reads, the schedule as pins | #1563, closed by its session: restamped, form gates and the full suite passed; ready once CI is green, then the user's merge. FlashInfer's schedule as pins builds without tensor cores; its section lists what does not |
-| 6b | Cleanup ahead of the tune, held to the user's seven goals: the form closed, each thing said once, the special cases general, then time and memory | not started; runs in the user's cleanup session after 6d. Its plan below is that session's draft |
+| 6b | Cleanup ahead of the tune, held to the user's seven goals: the form closed, each thing said once, the special cases general, then time and memory | started 2026-12-15 in the user's cleanup session, on `feature/subroutine-cleanup`. Its plan below is that session's draft |
+| 6e | The lowering FlashInfer's form needs: a tensor-core tile in a kernel that runs its recurrences itself, one storage for its own buffers, operand staging; the blocked inverse and warp roles sized first | not started; after 6b, before 7 |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
 
 ## Checkpoint, 2026-12-14
@@ -78,7 +79,8 @@ sets weeks of scope goes to the user.
 | 6 | merged | main `0875f49fd` | merged 2026-12-14 |
 | 6c | merged | main `133bc9d1f` | merged 2026-12-14 |
 | 6d | `feature/recurrence-grid` | main merged in, then restamped | #1563, based on main: closed by its session, ready once CI is green; the user merges |
-| 6b | none | | its plan below is a draft |
+| 6b | `feature/subroutine-cleanup` | | started 2026-12-15; its plan below is a draft |
+| 6e | none | | after 6b |
 | 7 | none | | |
 
 Main moves under the stack: a bot fills measurements in the goldens and refreshes the test durations. Look at
@@ -1610,8 +1612,9 @@ switches, the cells-read count). Goal 4's two counts and goal 5's one-walk test 
 
 ### When it starts
 
-When PR 6d is ready: its gates passed, CI green, its restamp on the branch, its section here final. The cleanup
-session is told PR 6d's head and base. Until then it changes no file of the repository.
+Started 2026-12-15, when PR 6d was merged (main `886c92e80`), on `feature/subroutine-cleanup` from main. The user
+allowed a CPU host for it the same day ("Feel free to rent a CPU host on GCP"). It stays free of lowering features:
+PR 6e builds them. Its 6b.3 items stay here where the fix is a general rule or a refusal by name.
 
 ### Risks
 
@@ -1622,11 +1625,40 @@ session is told PR 6d's head and base. Until then it changes no file of the repo
   that is.
 - **The phase grows.** Every row of the inventory is a possible change. A row that serves no goal is left alone.
 
+## PR 6e: the lowering FlashInfer's form needs
+
+Added by the user on 2026-12-15, after PR 6d was merged, to the question whether a lowering phase comes between the
+cleanup and the re-record: "Yes, after cleanup". It comes after PR 6b and before PR 7. It re-keys no kernel: it adds
+what a schedule can realize. It could land after the record, but then the Gated DeltaNet kernels would need a second
+tune and the placement prior a second refit; before it, the record measures a real one-kernel arm. The user wants
+this kind of work on Fable (its usage limit resets 2026-12-19).
+
+**What it builds,** from PR 6d's list of what FlashInfer's schedule lacks, in order:
+1. **A tensor-core tile in a kernel that runs its recurrences itself** (`_swept_root_refusal` refuses it today). A
+   week or more; most of the rest waits on it.
+2. **One storage for all of a kernel's own buffers.** Golden program 7's 19 kept values do not fit shared memory one
+   storage each. Medium.
+3. **Operand staging inside a round.** Medium, after 1.
+4. **The FP4 group scale as a keep seam.** Small to medium.
+5. **Sized before anything is built, each taken to the user:** the blocked inverse (FlashInfer inverts the chunk's
+   unit lower-triangular system by blocks on tensor cores; the trace solves it row by row, which may be another
+   algorithm, and the goals leave a choice between algorithms to no compiler); warp groups with different roles at
+   once; register storage at depth.
+
+**Read first** (PR 6d's findings, not chased): the FP4 codes of program 7's kept arms (2 to 3 codes beyond one,
+reached by pins only). Golden program 7 no longer compiling in the dev box's 8 GB at the default pick (killed at 40
+minutes, was 1,131 s; likely keep's trial lift of each of its 19 values at every visit of the placement fork) is PR
+6b's (6b.6); read whether it is still there.
+
+Done when: golden program 7's Gated DeltaNet kernel runs as one kernel under a FlashInfer-style schedule written as
+pins, correct on the RTX 5090, with its time set beside FlashInfer's; or this section says what still does not build
+and why.
+
 ## PR 7: tune, record and refit, once
 
 The only tune, record and refit of the plan, after the form (PR 4, 4b and PR 5) and the schedule space (PR 6) have
-stopped moving, and after PR 6b, the last PR that may re-key a kernel. It carries the record and the refit #1539 left
-to follow: nothing is recorded or refit before it.
+stopped moving, and after PR 6b, the last PR that may re-key a kernel, and PR 6e, the lowering. It carries the record
+and the refit #1539 left to follow: nothing is recorded or refit before it.
 
 - **Only the hardware goldens, on every card.** The recipe goldens are no part of the run. They are restamped at
   its end (step 8).
