@@ -1,5 +1,6 @@
 """Enumerate and rank candidates for the goldens: the DB's golden pools (``db/export.golden_pools``)
-as training groups (:func:`build_golden_groups`), and one program-backed record's own enumeration
+as training groups (:func:`build_golden_groups`), its placement pools as groups of their kernel-set forks
+(:func:`build_placement_groups`), and one program-backed record's own enumeration.
 
 
 A golden pool is one kernel's schedule space on one card, in one precision regime, at one set of sizes,
@@ -45,7 +46,7 @@ def enumerate_graph(
     tree offers a live compile, captured by resolving the graph through ``passes`` (the whole pipeline
     to the kernel lowering by default; from the tile lowering for a kernel's definition, which the Loop passes
     would normalize into another kernel) with a decide that flattens each fork's leaves. Every leaf encodes one
-    accepted classic ``Schedule`` with bare kernel keys and exact ``@n`` / ``@n.e`` sites, which is exactly
+    accepted classic ``Schedule`` with bare kernel keys and each scoped key at its site's route, which is exactly
     what ``tile_signature`` joins a golden against. ``family`` keeps only rows carrying that knob
     family (``"TILE"`` for a contraction pool); ``""`` keeps every row with a per-node schedule
     knob (a reduce's ``REDUCE`` fork). ``prefer`` is the schedule row the walk continues through where a fork
@@ -385,8 +386,8 @@ PLACEMENT_PASSES = ("tile/lift", "tile/cut")
 class PlacementFork:
     """One kernel-set fork as the walk saw it: its domain's tier, whether the kernel it decides has a symbolic axis
     (``dynamic``: a piece a cut leaves may be static under a symbolic root, and is its own regime), each arm's feature
-    row and its label (``fuse`` or the seams a cut cuts, ``unsplit`` or a split's width, a layout), the arms on the
-    golden's path (``positives``) and the arm the walk itself took (``pick``)."""
+    row and its label (``fuse`` or the seams an arm cuts or keeps, ``unsplit`` or a split's width, a layout), the
+    arms on the golden's path (``positives``) and the arm the walk itself took (``pick``)."""
 
     tier: str
     dynamic: bool
@@ -450,8 +451,8 @@ def _recorded_kernel_set(
 ) -> tuple[Counter, frozenset[str]]:
     """The kernel set the golden left below the pool's kernel, by exact identity with multiplicity, and the kernels
     it cut on the way there. The walk that follows the golden ends in it: at a placement fork the recorded arm —
-    ``cuts``, the seams each decision cuts, registers a several-seam decision as one composed route under its
-    kernel's identity, so the one decision a pinned compile consumed those seams as is one arm, and a decision on
+    ``cuts``, the seams each decision cuts or keeps, registers a several-seam decision as one composed route under
+    its kernel's identity, so the one decision a pinned compile consumed those seams as is one arm, and a decision on
     a piece is found by identity; a kernel with no decision stays fused, and every kernel stays unsplit and
     folded, since a cut is decided before either. A kernel whose recorded cut is not on offer (a stale spelling)
     is named in ``unmatched`` and kept whole."""
@@ -576,7 +577,8 @@ def walk_placement(
 
 
 def placement_decisions(pools: Sequence[GoldenPool], like: GoldenPool) -> dict[str, dict]:
-    """Recorded kernel-set arms (a ``PLACE`` cut, a ``REDUCE`` split) in ``like``'s card, precision regime and sizes, by kernel identity."""
+    """Recorded kernel-set arms (``PLACE`` seams cut or values kept, a ``REDUCE`` split, a ``LAYOUT``) in ``like``'s
+    card, precision regime and sizes, by kernel identity."""
     return {
         pool.kernel.exact_identity: pool.rows[0].knobs
         for pool in pools
@@ -622,9 +624,9 @@ def build_placement_groups(pools: Sequence[GoldenPool], *, jobs: int = 1) -> tup
     layout), each featurized from the kernels it leaves (:meth:`~.features.Featurizer.features`), with the
     golden's arms marked. The second return is the pools that produced no group, as ``(gpu, name, reason)``.
 
-    A placement pool's one row is the kernel-set decision recorded on its kernel — a ``PLACE`` cut or a
-    ``REDUCE`` split; none: it stayed one kernel. The walk runs the tile lift and the cut pass only
-    (``PLACEMENT_PASSES``) and cuts one seam at a time, as a deploy with no recorded route does
+    A placement pool's one row is the kernel-set decision recorded on its kernel — ``PLACE`` seams cut or values
+    kept, a ``REDUCE`` split or a ``LAYOUT``; none: the golden took the fuse arm. The walk runs the tile lift and
+    the cut pass only (``PLACEMENT_PASSES``) and cuts one seam at a time, as a deploy with no recorded route does
     (:func:`walk_placement`): a several-seam decision is the kernel set it left, and every fork on the way to that
     set is a group — the kernel's, then that of each kernel a cut leaves on the way, until it is itself a piece of the
     set — with

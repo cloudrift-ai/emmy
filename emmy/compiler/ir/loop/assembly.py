@@ -62,9 +62,9 @@ class NotSupported(Exception):
 class UnfusableStmt(NotSupported):
     """A region cannot be one kernel, and no smaller region is the answer. Two reasons reach it: the region written
     out multiplies its statements past the bound instead of sharing them (a chain of loops each read at several
-    cells: a recurrence the roller did not roll), and a Write that observes a running accumulator (a scan), whose
+    cells: a recurrence the roll did not find), and a Write that observes a running accumulator (a scan), whose
     order no merged body preserves. Raised, never folded into ``None``: fusion decides its regions before it joins
-    them, so a region it cannot build is a compiler bug to fix, and the roller declines a step it cannot join."""
+    them, so a region it cannot build is a compiler bug to fix."""
 
 
 # Unified binding key: ``(origin, name, emit_scope, sigma.restrict(enclosing))``.

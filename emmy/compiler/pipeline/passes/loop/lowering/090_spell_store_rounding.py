@@ -8,7 +8,7 @@ disappears.
 
 So it is spelled here instead, once, as an ordinary ``Assign`` conversion ahead of the store. After
 this pass the rounding is a VALUE fact, and every later transform preserves it for free — the
-splicer inlines the conversion through its ordinary plain-stmt path, total lift carries it into the
+join carries the conversion in the subroutine of the stored value, total lift carries it into the
 projection epilogue, and no pass needs a private channel for "this edge also converts".
 
 **Which stores round.** A store whose value is an ``Accum``: a reduce accumulates in f32 until

@@ -70,10 +70,9 @@ def test_a_chunk_loop_with_no_state_is_one_copy_of_its_work_at_any_number_of_chu
     assert four == eight
 
 
-def test_the_chunk_rules_output_is_one_body_beside_the_first_chunks() -> None:
-    """The output of chunk ``c`` reads the state at ``c - 1``, so the chunks after the first are one body at the chunk.
-    The first chunk reads the zero state the rule starts from, folded in, and stays a branch of its own. The kernel
-    holds the same statements at eight chunks as at four."""
+def test_the_chunk_rule_is_one_copy_of_its_work_at_any_number_of_chunks() -> None:
+    """The output of chunk ``c`` reads the state at ``c - 1``, so the chunks are one body at the chunk, whatever their
+    number: the kernel holds the same statements at eight chunks as at four."""
     code = _GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8")
     four, eight = (_statements(code.replace("16, 2", f"{8 * chunks}, 2"), ("q", "k", "v", "g", "beta")) for chunks in (4, 8))
     assert four == eight

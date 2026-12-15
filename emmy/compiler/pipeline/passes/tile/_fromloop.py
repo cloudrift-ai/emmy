@@ -907,9 +907,8 @@ def carrying_loops(body: Body, states: dict[str, State], outer: tuple[Axis, ...]
 def stored_states(loop: Loop, outer: tuple[Axis, ...], states: dict[str, State]) -> dict[str, tuple[State, Write]]:
     """The states ``loop`` is the steps of whose value the term stores itself, every step: a plain store of the
     state's value (or an exact copy of it a normalization step named) at the step, the free coordinates outside the
-    loop and the cell, with ``0`` where a size-one dim pins the coordinate — the per-step store the roll gives a
-    rolled recurrence's state. Such a state needs no buffer of its own: that output holds every step, so the lagged
-    read is a read of it one step back (:func:`serial_form`)."""
+    loop and the cell, with ``0`` where a size-one dim pins the coordinate. Such a state needs no buffer of its own:
+    that output holds every step, so the lagged read is a read of it one step back (:func:`serial_form`)."""
     fixed = {loop.axis.name, *(axis.name for axis in outer)}
     stmts = tuple(loop.body.iter())
     # A size-one axis the lift bound back holds its one coordinate, as a ``0`` does.
