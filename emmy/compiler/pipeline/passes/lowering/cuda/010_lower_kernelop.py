@@ -16,7 +16,6 @@ takes, or the compiler is wrong.
 
 from dataclasses import replace
 
-from emmy.compiler.dim import spans_one_page
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import is_f4_pair_table
@@ -122,7 +121,7 @@ def rewrite(match: Match, root: Node, ctx) -> CudaOp | None:
         # would need a base this ABI cannot give — unless one page spans the buffer, whose base
         # the code reads from the table once — and a zero-init would have to memset a slab that does not exist.
         names = {entry[0] for entry in paged}
-        split = {n for n, axis, page in paged if not spans_one_page(tensors[n].shape, axis, page)}
+        split = {n for n, _, _, whole in paged if not whole}
         staging = [s for s in kernel.body.iter() if not isinstance(s, (Load, Write))]
         touched = {b for s in staging for b in (*s.external_reads(), *s.external_writes()) if b in split}
         if touched:
@@ -139,11 +138,11 @@ def rewrite(match: Match, root: Node, ctx) -> CudaOp | None:
     tma_descs = _tma_descriptors(kernel)
     back = {slot: buffer for buffer, slot in slots.items()}
     tensors = {**kernel.inputs, **kernel.outputs}
-    paged = tuple((slots.get(n, n), axis, page) for n, axis, page in paged)
+    paged = tuple((slots.get(n, n), axis, page, whole) for n, axis, page, whole in paged)
     pair_tables = frozenset(slots.get(n, n) for n in pair_tables)
     # The input check of whatever generates this kernel's code: the body says every type and every conversion, every
     # access of a buffer that is one allocation holds one flat index, and no loop asks for unrolling.
-    split_pages = [n for n, axis, page in paged if not spans_one_page(tensors[n].shape, axis, page)]
+    split_pages = [n for n, _, _, whole in paged if not whole]
     check_input(kernel.body, {name: dtype.name for name, dtype in buffer_dtypes(kernel, tensors).items()}, split_pages)
     # A cooperative tile fixes the per-CTA thread count (``coop · ∏block-cells``): one CTA
     # per output-cell group, ``blockDim = block_threads``, ``gridDim = N / block_threads``
@@ -163,7 +162,7 @@ def rewrite(match: Match, root: Node, ctx) -> CudaOp | None:
     # launch-encoded ``CUtensorMap`` device arrays); the symbolic ``int`` args are tail-appended in ``_launch``. A
     # paged operand binds its page TABLE, not the buffer: the name in ``arg_order`` is what the launcher looks up in
     # ``arrays``, so the rename is the whole runtime change.
-    interface = kernel_interface(kernel, tensors, runtime_args, {n: (axis, page) for n, axis, page in paged}, pair_tables)
+    interface = kernel_interface(kernel, tensors, runtime_args, {n: (axis, page, whole) for n, axis, page, whole in paged}, pair_tables)
     source, dependent_launch = ptx.compile_kernel(
         kernel,
         interface,

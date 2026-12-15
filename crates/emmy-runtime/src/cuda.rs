@@ -162,6 +162,12 @@ impl Device {
         ))
     }
 
+    /// The device memory free now and in all, in bytes.
+    pub fn memory(&self) -> Result<(usize, usize)> {
+        self.context.bind_to_thread()?;
+        Ok(result::mem_get_info()?)
+    }
+
     /// The per-device limits an occupancy estimate and the hardware feature probe read.
     pub fn properties(&self) -> Result<BTreeMap<&'static str, f64>> {
         use sys::CUdevice_attribute as A;
@@ -432,6 +438,25 @@ impl DeviceMemory {
 
     pub fn ptr(&self) -> u64 {
         self.region.ptr
+    }
+
+    /// Zero `len` bytes from `offset` on, on the device's stream behind every launch queued there.
+    pub fn zero(&self, offset: usize, len: usize) -> Result<()> {
+        self.context.bind_to_thread()?;
+        ensure!(
+            offset + len <= self.region.len,
+            "{len} bytes at {offset} exceed the allocation ({} bytes)",
+            self.region.len
+        );
+        unsafe {
+            result::memset_d8_async(
+                self.region.ptr + offset as u64,
+                0,
+                len,
+                self.stream.cu_stream(),
+            )?;
+        }
+        Ok(())
     }
 
     /// Overwrite the allocation from `offset` on with host bytes. The copy goes on the device's

@@ -341,11 +341,11 @@ def test_a_verify_step_takes_the_drafts_the_targets_picks_confirm():
     """The accept program counts the leading drafts the target's pick at the row before confirms: a draft after a
     miss stands for nothing, and one that matches by chance stands, since it is the greedy token all the same. It
     gives the drafter's later steps their positions, one past the last accepted row each; the pick takes that row of
-    the drafter's first step, with M-RoPE positions also the later steps' on every axis, and the carry the state after
-    it. Eager and through the traced graph alike."""
+    the drafter's first step, with M-RoPE positions also the later steps' on every axis. Eager and through the traced
+    graph alike."""
     import torch
 
-    from emmy.serving.native.prepare import accept_module, carry_module, pick_module
+    from emmy.serving.native.prepare import accept_module, pick_module
 
     run = _eager_and_traced
     # Three drafts after token 9; the target's picks at each of the four rows.
@@ -359,11 +359,6 @@ def test_a_verify_step_takes_the_drafts_the_targets_picks_confirm():
     mrope = torch.tensor([[20, 20, 20], [21, 21, 21], [22, 22, 22]])
     picked, *later = run(pick_module(3), (rows, torch.tensor([1]), mrope))
     assert [m.tolist() for m in later] == [[[22, 22, 22]], [[23, 23, 23]]]
-    states, histories = torch.randn(3, 2, 3, 3), torch.randn(3, 4, 2).half()
-    examples = (states, histories, torch.tensor([1]), torch.zeros(1, 2, 3, 3), torch.zeros(1, 4, 2).half())
-    state, history = run(carry_module(select=True), examples)
-    np.testing.assert_array_equal(state, states[1:2].numpy())
-    np.testing.assert_array_equal(history, histories[1:2].numpy())
 
 
 def test_a_chunk_reads_its_last_row_and_its_drafter_takes_its_pick_past_the_prompt():
@@ -377,26 +372,6 @@ def test_a_chunk_reads_its_last_row_and_its_drafter_takes_its_pick_past_the_prom
     np.testing.assert_array_equal(_eager_and_traced(last_module(), (rows,))[0], rows[3:].numpy())
     (tokens,) = _eager_and_traced(next_module(), (torch.tensor([6, 7, 8, -1]), torch.tensor([9])))
     assert tokens.tolist() == [6, 7, 8, 9]
-
-
-def test_a_carry_writes_the_next_state_over_the_carried_one():
-    """The Gated DeltaNet program writes the next state apart from the one it reads; the carry stores it over the
-    carried buffer, eager and through the traced graph, each output spelled over the input it replaces."""
-    import torch
-
-    from emmy.compiler.backend.numpy import NumpyBackend
-    from emmy.compiler.trace.torch import trace_module
-    from emmy.serving.native.prepare import carry_module
-
-    examples = (torch.randn(1, 2, 3, 3), torch.randn(1, 4, 2).half(), torch.zeros(1, 2, 3, 3), torch.zeros(1, 4, 2).half())
-    module = carry_module()
-    with torch.no_grad():
-        for actual, expected in zip(module(*examples), examples[:2], strict=True):
-            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-    graph = trace_module(module, examples)
-    result, _ = NumpyBackend().run(graph, input_data=dict(zip(graph.inputs, (e.numpy() for e in examples), strict=True)))
-    for name, expected in zip(graph.outputs, examples[:2], strict=True):
-        np.testing.assert_array_equal(result.outputs[name], expected.numpy())
 
 
 @pytest.mark.parametrize("backend", ["loop", pytest.param("cuda", marks=requires_cuda)])
@@ -506,7 +481,7 @@ def test_native_programs_are_the_twins_a_native_serving_config_adds(tmp_path):
     # The trunk is the plugin's: its attention halves, Gated DeltaNet layers and one-row fixed-slot experts are none of
     # native's twins. A chunk runs every layer whole and the final norm, then the head and greedy selection over its
     # last row, which the decode step's programs run; the gather is one any-width program.
-    decode = ["carry", "router", "combine", "rope", "attend", "norm", "head", "greedy"]
+    decode = ["router", "combine", "rope", "attend", "norm", "head", "greedy"]
     prefill = ["router", "experts", "combine", "rope", "attend", "norm", "pick"]
     assert sorted(twins) == sorted([f"{k}1-native" for k in decode] + [f"{k}3-native" for k in prefill] + ["embed-sym-native"])
     # A drafter adds the verify step's programs at its three rows, its decision and its pick, and a chunk's drafter pass
@@ -519,7 +494,7 @@ def test_native_programs_are_the_twins_a_native_serving_config_adds(tmp_path):
     drafter, _ = load_drafter(str(tmp_path / "mtp"), None, model, 2)
     drafted = trace_programs(model, prefill_size=8, decode_width=4, drafter=drafter)
     # A verify step attends per key-value head over all its rows at once, and puts the rows back in order (``unfold``).
-    verify = ["router", "experts", "combine", "rope", "attend", "unfold", "norm", "head", "greedy", "carry", "accept", "pick", "prologue"]
+    verify = ["router", "experts", "combine", "rope", "attend", "unfold", "norm", "head", "greedy", "accept", "pick", "prologue"]
     chunk = ["router", "experts", "combine", "rope", "attend", "norm", "pick", "next", "prologue"]
     expected = [f"{k}1-native" for k in (*decode, "prologue")] + [f"{k}3-native" for k in verify]
     # A chunk whose picks outnumber its expert blocks sorts them first (``group``): 8 rows here, not 4.

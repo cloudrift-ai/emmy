@@ -1,13 +1,16 @@
-//! Single-request cached generation over a compiler-prepared token-step program. The step
-//! computes the logits and the greedy token on the device; sampling at positive temperature
-//! happens here, on the host, so nothing the device runs is hand-written. The prompt stays on the
-//! host: each step uploads the tokens it embeds. A pack with a drafter also holds a verify
-//! program, which at temperature zero checks the last step's drafts and drafts the next ones,
-//! deciding on the device which drafts stand.
+//! Cached generation over a compiler-prepared token-step program. The step computes the logits
+//! and the greedy token on the device; sampling at positive temperature happens here, on the
+//! host, so nothing the device runs is hand-written. The prompt stays on the host: each step
+//! uploads the tokens it embeds. A pack with a drafter also holds a verify program, which at
+//! temperature zero checks the last step's drafts and drafts the next ones, deciding on the device
+//! which drafts stand. What is one per pack — the programs, the pager, the request memory — is the
+//! [`Generator`]; what is one per request — its region of the request memory, its current state
+//! block, its position and prompt — is a [`Request`] the host hands to each step.
 
 use crate::{
     artifact::{Artifact, Env, Paging, Program, member},
     cuda::{Device, DeviceMemory, Executor, HostMemory},
+    memory::{Layout, Region, RequestMemory},
     pager::Pager,
     vision::{Image, Rows, STEP_INPUTS, Tower, Vision},
 };
@@ -17,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const GENERATION_FORMAT: u32 = 16;
+const GENERATION_FORMAT: u32 = 17;
 const DEFAULT_TEMPERATURE: f64 = 0.0;
 const DEFAULT_TOP_P: f64 = 1.0;
 const DEFAULT_SEED: u64 = 0;
@@ -36,6 +39,8 @@ const CHUNK_PICK: i64 = -1;
 /// Where a paged buffer's pages live: the resident ones in device memory, the rest in pinned host
 /// memory.
 type Homes = (DeviceMemory, HostMemory);
+/// The bytes of a page table's entry: one page's address.
+const ENTRY_BYTES: usize = size_of::<u64>();
 
 /// The nucleus of `logits`: the tokens of the smallest prefix of the descending-logit order (ties
 /// by ascending id) reaching top-p, each with its positive f64 weight at the sampling temperature,
@@ -157,7 +162,11 @@ pub struct Config {
     /// (`chunk_fits`), so a prompt's tail runs at a narrower one before it runs a token at a time.
     pub prefill_sizes: Vec<usize>,
     pub eos_ids: Vec<i64>,
-    pub state: Vec<String>,
+    /// The request memory: the cache buffers, which every program reaches at a request's region,
+    /// and each Gated DeltaNet state buffer with the buffer its next value is written into, which
+    /// a step reads from the request's current block and writes into the blocks after it.
+    pub cache: Vec<String>,
+    pub state: BTreeMap<String, String>,
     /// A pack that answers images: its vision tower (`vision.rs`).
     #[serde(default)]
     pub vision: Option<Vision>,
@@ -165,21 +174,22 @@ pub struct Config {
     pub drafts: usize,
 }
 
-/// Whether the prefill program may take the chunk at `position`. A chunk's head reads its last
-/// row, so the chunk whose last row is the prompt's last token gives the first generated token. A
-/// chunk's rows past the prompt embed a padding token and write cache rows the decode step
-/// overwrites, so it is taken wherever the whole chunk fits the context, and the prompt's last
-/// token then stays for decode. Carried state has no such repair: a row past the prompt would be
-/// folded into the request, so then every row of the chunk must be a prompt token.
+/// Whether the prefill program may take the chunk at `position` of a request whose region holds
+/// `capacity` positions. A chunk's head reads its last row, so the chunk whose last row is the
+/// prompt's last token gives the first generated token. A chunk's rows past the prompt embed a
+/// padding token and write cache rows the decode step overwrites, so it is taken wherever the
+/// whole chunk fits the region, and the prompt's last token then stays for decode. Carried state
+/// has no such repair: a row past the prompt would be folded into the request, so then every row
+/// of the chunk must be a prompt token.
 fn chunk_fits(
     position: usize,
     prompt_length: usize,
     prefill_size: usize,
-    context_length: usize,
+    capacity: usize,
     carried: bool,
 ) -> bool {
     position + 1 < prompt_length
-        && position + prefill_size <= context_length
+        && position + prefill_size <= capacity
         && (!carried || position + prefill_size <= prompt_length)
 }
 
@@ -227,16 +237,24 @@ impl Config {
                 .all(|&id| id >= 0 && (id as usize) < self.vocab_size),
             "invalid EOS token"
         );
-        let mut names = std::collections::BTreeSet::new();
+        let mut names = BTreeSet::new();
         ensure!(
-            self.state.iter().all(|name| names.insert(name)),
-            "a state buffer is named twice"
+            self.memory().all(|name| names.insert(name)),
+            "a buffer of the request memory is named twice"
         );
         ensure!(
             verify_reach(self.drafts) < self.context_length,
             "invalid draft count"
         );
         Ok(())
+    }
+
+    /// Every buffer of the request memory: the cache, the state and the buffers its next values
+    /// are written into.
+    fn memory(&self) -> impl Iterator<Item = &String> {
+        self.cache
+            .iter()
+            .chain(self.state.iter().flat_map(|(state, next)| [state, next]))
     }
 
     fn validate_prompt(&self, prompt: &[i64]) -> Result<()> {
@@ -276,17 +294,11 @@ enum Last {
     Verify(usize),
 }
 
-pub struct Generator {
-    // The borrowers drop before the decode executor that owns the shared allocations, and all
-    // before the pager's tables and slots and the pages they point at.
-    tower: Option<Tower>,
-    // The prefill chunk programs, widest first, each with its rows.
-    prefill: Vec<(usize, Executor)>,
-    verify: Option<Executor>,
-    executor: Executor,
-    _pager: Pager,
-    _homes: Vec<Homes>,
-    config: Config,
+/// What is one per request: its region of the request memory and the block of it that holds its
+/// current state, its prompt, position and sampling, and what its last step left.
+pub struct Request {
+    region: Region,
+    current: usize,
     sampling: Sampling,
     position: usize,
     prompt: Vec<i64>,
@@ -299,6 +311,32 @@ pub struct Generator {
     // A pack with a tower: each row's M-RoPE position and image row, which every step uploads.
     rows: Option<Rows>,
     stopped: bool,
+}
+
+impl Request {
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    /// The positions its region holds: no step writes or reads past them.
+    fn capacity(&self) -> usize {
+        self.region.positions
+    }
+}
+
+pub struct Generator {
+    // The borrowers drop before the decode executor that owns the shared allocations, and all
+    // before the pager's tables and slots and the pages they point at, and the request memory.
+    tower: Option<Tower>,
+    // The prefill chunk programs, widest first, each with its rows and its tables.
+    prefill: Vec<(usize, Executor, Tables)>,
+    verify: Option<(Executor, Tables)>,
+    executor: Executor,
+    tables: Tables,
+    memory: RequestMemory,
+    _pager: Pager,
+    _homes: Vec<Homes>,
+    config: Config,
 }
 
 /// The cache positions a step of `rows` rows at `position` attends over: every position it reads,
@@ -434,19 +472,169 @@ fn load_prefill(root: &Path, config: &Config, vocab: i64) -> Result<Vec<(usize, 
         .collect()
 }
 
-/// Check that each of decode's `state` buffers is a flat output the step writes in place.
-fn check_state(decode: &Artifact, state: &[String]) -> Result<()> {
-    for name in state {
-        let buffer = decode
-            .program
-            .buffer(name)
-            .context("missing state buffer")?;
+/// The request memory's layout, read off decode's buffers: each cache buffer, paged along its
+/// positions and read where the host points it, with the bytes a position takes; each state
+/// buffer, one row paged by the row, with its bytes. Every program that reaches a buffer of the
+/// request memory pages it so (`Tables::bind`).
+fn layout(decode: &Artifact, config: &Config) -> Result<Layout> {
+    let program = &decode.program;
+    let env = program.default_env();
+    let mut layout = Layout::default();
+    for name in &config.cache {
+        let (_, (_, positions, bytes)) = paging_of(program, name, &env)?;
         ensure!(
-            buffer.role == "output" && !decode.program.paged.contains_key(name),
-            "state buffer {name} is not a flat output the step writes in place"
+            positions == config.context_length,
+            "cache buffer {name} does not hold the context"
         );
+        layout.cache.push((name.clone(), bytes));
     }
-    Ok(())
+    for (state, next) in &config.state {
+        let (paging, (_, rows, bytes)) = paging_of(program, state, &env)?;
+        ensure!(
+            paging.page == 1 && rows == 1,
+            "state buffer {state} is not one row a block"
+        );
+        let (paging, (_, _, row)) = paging_of(program, next, &env)?;
+        ensure!(
+            paging.page == 1 && row == bytes,
+            "{next} does not take {state}'s next value a row a block"
+        );
+        layout.state.push((state.clone(), bytes));
+    }
+    Ok(layout)
+}
+
+/// A paged buffer's paging and its geometry under `env`.
+fn paging_of<'a>(
+    program: &'a Program,
+    name: &str,
+    env: &Env,
+) -> Result<(&'a Paging, (usize, usize, usize))> {
+    let paging = program
+        .paged
+        .get(name)
+        .with_context(|| format!("{name} of the request memory is not paged"))?;
+    ensure!(
+        paging.axis == 0 && paging.slots == Some(0),
+        "{name} of the request memory is not paged along its leading axis, in place"
+    );
+    Ok((paging, paging.geometry(program.buffer(name)?, env)?))
+}
+
+/// What a program's table of a request-memory buffer points at.
+enum Entry {
+    /// A cache buffer's pages, each `page_bytes` past the one before from the buffer's start in
+    /// the request's region.
+    Cache {
+        name: String,
+        pages: usize,
+        page_bytes: usize,
+    },
+    /// A state buffer, read from the request's current block.
+    State(String),
+    /// The buffer `state`'s next value is written into, `rows` rows: the blocks after the current
+    /// one, a row each.
+    Next { state: String, rows: usize },
+}
+
+/// One program's page tables of the request memory, in one allocation the host rewrites before
+/// each step from the request's region and current block. The kernels and a captured graph hold
+/// only the tables' addresses, so nothing they hold changes with the request.
+struct Tables {
+    memory: Option<DeviceMemory>,
+    entries: Vec<Entry>,
+}
+
+impl Tables {
+    /// Bind every buffer of the request memory `executor`'s program reaches to its part of one
+    /// table allocation.
+    fn bind(device: &Device, executor: &mut Executor, config: &Config) -> Result<Self> {
+        let program = executor.program();
+        let env = program.default_env();
+        let mut entries = Vec::new();
+        for name in config
+            .cache
+            .iter()
+            .filter(|n| program.paged.contains_key(*n))
+        {
+            let (paging, _) = paging_of(program, name, &env)?;
+            let buffer = program.buffer(name)?;
+            entries.push(Entry::Cache {
+                name: name.clone(),
+                pages: paging.page_count(buffer, &env)?,
+                page_bytes: paging.page_bytes(buffer, &env)?,
+            });
+        }
+        for (state, next) in &config.state {
+            if program.paged.contains_key(state) {
+                entries.push(Entry::State(state.clone()));
+            }
+            if program.paged.contains_key(next) {
+                let (_, (_, rows, _)) = paging_of(program, next, &env)?;
+                let state = state.clone();
+                entries.push(Entry::Next { state, rows });
+            }
+        }
+        let names: Vec<(String, usize)> = entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::Cache { name, pages, .. } => (name.clone(), *pages),
+                Entry::State(name) => (name.clone(), 1),
+                Entry::Next { state, rows } => (config.state[state].clone(), *rows),
+            })
+            .collect();
+        let count: usize = names.iter().map(|(_, n)| n).sum();
+        let memory = (count > 0)
+            .then(|| DeviceMemory::zeroed(device, count * ENTRY_BYTES))
+            .transpose()?;
+        let mut at = 0;
+        for (name, n) in names {
+            let ptr = memory.as_ref().map_or(0, DeviceMemory::ptr) + (at * ENTRY_BYTES) as u64;
+            executor.set_external(&Paging::table(&name), ptr, n * ENTRY_BYTES)?;
+            at += n;
+        }
+        Ok(Self { memory, entries })
+    }
+
+    /// Point every table at `request`'s region: the cache at its positions, a state at its
+    /// current block and a next value at the blocks after it.
+    fn write(&self, memory: &RequestMemory, request: &Request) -> Result<()> {
+        let Some(tables) = &self.memory else {
+            return Ok(());
+        };
+        let (region, current) = (&request.region, request.current);
+        let mut bytes = Vec::new();
+        for entry in &self.entries {
+            match entry {
+                Entry::Cache {
+                    name,
+                    pages,
+                    page_bytes,
+                } => {
+                    let base = memory.cache(region, name)?;
+                    bytes.extend(
+                        (0..*pages)
+                            .flat_map(|page| (base + (page * page_bytes) as u64).to_le_bytes()),
+                    );
+                }
+                Entry::State(name) => {
+                    bytes.extend(memory.state(region, current, name)?.to_le_bytes());
+                }
+                Entry::Next { state, rows } => {
+                    ensure!(
+                        rows < &region.blocks,
+                        "a step of {rows} rows needs more state blocks than the request's {}",
+                        region.blocks
+                    );
+                    for row in 1..=*rows {
+                        let block = (current + row) % region.blocks;
+                        bytes.extend(memory.state(region, block, state)?.to_le_bytes());
+                    }
+                }
+            }
+        }
+        tables.write(0, &bytes)
+    }
 }
 
 /// Declare every paged buffer the pack's `manifest` holds pages for with `pager`, each owned by
@@ -471,15 +659,17 @@ fn declare_pack(
 }
 
 /// Check that every paged buffer with device slots in `programs` has its pages `held` by the pack.
+/// The request memory's buffers are the exception: the host points their tables.
 fn check_held<'a>(
     programs: impl IntoIterator<Item = &'a Artifact>,
     held: &BTreeSet<String>,
+    memory: &BTreeSet<&String>,
 ) -> Result<()> {
     for program in programs {
         for (name, paging) in &program.program.paged {
             let owner = name.strip_suffix("__view").unwrap_or(name);
             ensure!(
-                paging.slots.is_none() || held.contains(owner),
+                paging.slots.is_none() || held.contains(owner) || memory.contains(&name),
                 "paged buffer {name} has no pages in the pack"
             );
         }
@@ -528,17 +718,20 @@ fn staged(owner: &Program, borrower: &Program, name: &str) -> bool {
     }
 }
 
-/// The buffers `borrower` takes from decode's `owner` as it loads: every output decode carries
-/// (the cache, the state), constant whose binding is decode's file, and pager table, split into
+/// The buffers `borrower` takes from decode's `owner` as it loads: every output decode carries,
+/// constant whose binding is decode's file, and pager table, split into
 /// the flat ones it lends as regions, the paged ones whose page tables it lends and the ones the
 /// borrower stages (`staged`), whose tables the pager binds. A program's
-/// step inputs and outputs are its own: the host binds and reads them every step. The borrower
-/// reads none of the files it shares: decode uploads them and lends them.
-fn shared(owner: &Artifact, borrower: &mut Artifact) -> Result<Shared> {
+/// step inputs and outputs are its own: the host binds and reads them every step. So are its
+/// tables of the request memory (`Tables`). The borrower reads none of the files it shares: decode
+/// uploads them and lends them.
+fn shared(owner: &Artifact, borrower: &mut Artifact, config: &Config) -> Result<Shared> {
     let mut shared = Shared::default();
+    let memory: BTreeSet<&String> = config.memory().collect();
     for buffer in &borrower.program.buffers {
         let own = &borrower.program;
         if buffer.role == "scratch"
+            || memory.contains(&buffer.name)
             || own.inputs.contains(&buffer.name)
             || own.outputs.contains(&buffer.name)
             || (buffer.role == "output"
@@ -633,8 +826,9 @@ fn words(bytes: &[u8]) -> Vec<i64> {
 
 impl Generator {
     /// Load the pack at `root`; with `draft` off a pack's verify program stays unloaded and every
-    /// step decodes one token.
-    pub fn load(device: &Device, root: &Path, draft: bool) -> Result<Self> {
+    /// step decodes one token. `memory` is the request memory's bytes: by default one region of
+    /// the whole context with the blocks of a drafting request, which one request at a time needs.
+    pub fn load(device: &Device, root: &Path, draft: bool, memory: Option<usize>) -> Result<Self> {
         let root = &root.canonicalize()?;
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(root.join("manifest.json"))?)?;
@@ -653,13 +847,13 @@ impl Generator {
             .transpose()?;
         let prefill_shared = prefill_artifacts
             .iter_mut()
-            .map(|(_, p)| shared(&artifact, p))
+            .map(|(_, p)| shared(&artifact, p, &config))
             .collect::<Result<Vec<_>>>()?;
         let verify_shared = verify_artifact
             .as_mut()
-            .map(|v| shared(&artifact, v))
+            .map(|v| shared(&artifact, v, &config))
             .transpose()?;
-        check_state(&artifact, &config.state)?;
+        let layout = layout(&artifact, &config)?;
 
         // The buffers the pager holds keep every page at its home, read straight from the pack: the
         // resident pages in device memory, the rest in pinned host memory, and the device slots
@@ -680,6 +874,7 @@ impl Generator {
                 .chain(prefill_artifacts.iter().map(|(_, p)| p))
                 .chain(&verify_artifact),
             &held,
+            &config.memory().collect(),
         )?;
         let decoded: BTreeSet<String> = held
             .into_iter()
@@ -693,23 +888,25 @@ impl Generator {
         for name in &decoded {
             pager.bind(&mut executor, name)?;
         }
+        let tables = Tables::bind(device, &mut executor, &config)?;
         let tower = match &config.vision {
             Some(vision) => Some(Tower::load(device, vision, towers, &executor, &pager)?),
             None => None,
         };
-
         let mut prefill = prefill_artifacts
             .into_iter()
             .zip(&prefill_shared)
             .map(|((size, artifact), shared)| {
-                Ok((size, borrow(device, &executor, artifact, shared)?))
+                let mut chunk = borrow(device, &executor, artifact, shared)?;
+                let tables = Tables::bind(device, &mut chunk, &config)?;
+                Ok((size, chunk, tables))
             })
             .collect::<Result<Vec<_>>>()?;
         let mut chunks: Vec<_> = prefill
             .iter_mut()
             .zip(prefill_shared)
             .filter(|(_, shared)| !shared.staged.is_empty())
-            .map(|((_, chunk), shared)| (chunk, shared.staged))
+            .map(|((_, chunk, _), shared)| (chunk, shared.staged))
             .collect();
         pager.stage(device, &mut chunks)?;
 
@@ -720,92 +917,132 @@ impl Generator {
                     shared.staged.is_empty(),
                     "only prefill chunks stage their pages"
                 );
-                borrow(device, &executor, artifact, &shared)
+                let mut verify = borrow(device, &executor, artifact, &shared)?;
+                let tables = Tables::bind(device, &mut verify, &config)?;
+                Ok((verify, tables))
             })
             .transpose()?;
+        let blocks = 2 + verify.as_ref().map_or(0, |_| config.drafts);
+        let bytes = memory.unwrap_or(layout.region_bytes(config.context_length, blocks));
+        let memory = RequestMemory::new(device, layout, bytes)?;
 
         Ok(Self {
             tower,
             prefill,
             verify,
             executor,
+            tables,
+            memory,
             _pager: pager,
             _homes: homes,
-            drafts: vec![0; config.drafts],
             config,
-            sampling: Sampling::default(),
-            position: 0,
-            prompt: Vec::new(),
-            selected: 0,
-            last: Last::Decode,
-            rows: None,
-            stopped: true,
         })
     }
 
-    /// Reset request state. Old cache entries are invisible until overwritten at their absolute
-    /// positions, and the state a step carries starts at zero. The prompt stays on the host.
-    pub fn start(&mut self, prompt: &[i64], sampling: Sampling) -> Result<()> {
+    /// Admit a request: take its region of the request memory, zeroed, so its first current
+    /// block holds the zero state and its cache holds nothing another request wrote. The region
+    /// holds the prompt, the output `budget` (the rest of the context when `None`) and, for a
+    /// request that drafts, a verify step's reach, rounded up to the window step; a request that
+    /// drafts owns a state block for each of a verify step's rows and one more, any other two.
+    /// The prompt stays on the host.
+    pub fn admit(
+        &mut self,
+        prompt: &[i64],
+        sampling: Sampling,
+        budget: Option<usize>,
+    ) -> Result<Request> {
         self.config.validate_prompt(prompt)?;
         sampling.validate()?;
-        self.stopped = true;
-        self.sampling = sampling;
-        for name in &self.config.state {
-            self.executor.zero(name)?;
-        }
-        self.prompt = prompt.to_vec();
-        self.rows = self.tower.as_ref().map(|_| Rows::text(prompt.len()));
-        self.position = 0;
-        self.drafts.fill(0);
-        self.stopped = false;
-        Ok(())
+        let context = self.config.context_length;
+        let budget = budget.unwrap_or(context - prompt.len());
+        ensure!(
+            budget <= context - prompt.len(),
+            "generation exceeds context capacity"
+        );
+        let drafting = self.verify.is_some() && sampling.temperature == 0.0;
+        let drafts = if drafting { self.config.drafts } else { 0 };
+        let positions = (prompt.len() + budget + verify_reach(drafts))
+            .next_multiple_of(WINDOW_STEP)
+            .min(context);
+        let region = self.memory.admit(positions, drafts + 2)?;
+        Ok(Request {
+            region,
+            current: 0,
+            sampling,
+            position: 0,
+            prompt: prompt.to_vec(),
+            selected: 0,
+            drafts: vec![0; self.config.drafts],
+            last: Last::Decode,
+            rows: self.tower.as_ref().map(|_| Rows::text(prompt.len())),
+            stopped: false,
+        })
     }
 
-    /// [`start`](Self::start) a request whose prompt carries `image`: the tower writes its rows,
+    /// [`admit`](Self::admit) a request whose prompt carries `image`: the tower writes its rows,
     /// and every prompt token takes its M-RoPE position and, for an image token, its image row.
-    pub fn start_image(
+    pub fn admit_image(
         &mut self,
         prompt: &[i64],
         image: &Image,
         capture: bool,
         sampling: Sampling,
-    ) -> Result<()> {
+        budget: Option<usize>,
+    ) -> Result<Request> {
         let tower = self
             .tower
             .as_ref()
             .context("the pack holds no vision tower")?;
         let rows = Rows::image(prompt, image, tower.vision())?;
-        self.start(prompt, sampling)?;
-        self.stopped = true;
-        if let Some(tower) = &mut self.tower {
-            tower.encode(image, capture)?;
+        let mut request = self.admit(prompt, sampling, budget)?;
+        let encoded = self
+            .tower
+            .as_mut()
+            .map_or(Ok(()), |t| t.encode(image, capture));
+        if let Err(error) = encoded {
+            self.retire(request);
+            return Err(error);
         }
-        self.rows = Some(rows);
-        self.stopped = false;
-        Ok(())
+        request.rows = Some(rows);
+        Ok(request)
+    }
+
+    /// Return `request`'s region to the request memory.
+    pub fn retire(&mut self, request: Request) {
+        self.memory.retire(request.region);
+    }
+
+    /// The request memory's free bytes and the runs they lie in.
+    pub fn free_memory(&self) -> (usize, usize) {
+        self.memory.free()
     }
 
     /// Consume a prefill chunk, a verify step or one token on the decode program, and return the
     /// tokens it generated. The chunk rule (`chunk_fits`) says where a chunk is taken, at the widest
     /// width that fits, and the chunk that ends the prompt generates the first token; at temperature
     /// zero a pack's verify program takes every step from the prompt's last token on, where its rows
-    /// fit the context; the decode step covers the rest.
-    pub fn advance(&mut self, capture: bool, ignore_eos: bool) -> Result<Vec<i64>> {
-        ensure!(!self.stopped, "generation is stopped");
-        let (position, length) = (self.position, self.prompt.len());
-        let (context, carried) = (self.config.context_length, !self.config.state.is_empty());
-        if let Some((index, rows, prefill)) = self
+    /// fit the request's region; the decode step covers the rest.
+    pub fn advance(
+        &mut self,
+        request: &mut Request,
+        capture: bool,
+        ignore_eos: bool,
+    ) -> Result<Vec<i64>> {
+        ensure!(!request.stopped, "generation is stopped");
+        let (position, length) = (request.position, request.prompt.len());
+        let (capacity, carried) = (request.capacity(), !self.config.state.is_empty());
+        if let Some((index, rows, prefill, tables)) = self
             .prefill
             .iter_mut()
             .enumerate()
-            .map(|(index, (rows, prefill))| (index, *rows, prefill))
-            .find(|(_, rows, _)| chunk_fits(position, length, *rows, context, carried))
+            .map(|(index, (rows, prefill, tables))| (index, *rows, prefill, &*tables))
+            .find(|(_, rows, _, _)| chunk_fits(position, length, *rows, capacity, carried))
         {
-            self.stopped = true;
+            request.stopped = true;
             // The chunk's prompt tokens; a row past the prompt embeds token zero, and nothing reads
             // its cache row before the decode step rewrites it.
             let mut tokens = vec![0; rows * TOKEN_BYTES];
-            let chunk = &self.prompt[self.position..length.min(self.position + rows)];
+            let chunk = &request.prompt[position..length.min(position + rows)];
             for (slot, token) in tokens
                 .as_chunks_mut::<TOKEN_BYTES>()
                 .0
@@ -814,65 +1051,77 @@ impl Generator {
             {
                 slot.copy_from_slice(&token.to_le_bytes());
             }
-            set_window(prefill, self.position, rows, self.config.context_length)?;
-            prefill.bind("position", &(self.position as i64).to_le_bytes())?;
+            set_window(prefill, position, rows, self.config.context_length)?;
+            tables.write(&self.memory, request)?;
+            prefill.bind("position", &(position as i64).to_le_bytes())?;
             prefill.bind("tokens", &tokens)?;
             if self.config.drafts > 0 {
                 prefill.bind(
                     "next_tokens",
-                    &next_tokens(&self.prompt, self.position, rows, CHUNK_PICK),
+                    &next_tokens(&request.prompt, position, rows, CHUNK_PICK),
                 )?;
             }
-            if let Some(image) = &self.rows {
-                image.bind(prefill, self.position, rows)?;
+            if let Some(image) = &request.rows {
+                image.bind(prefill, position, rows)?;
             }
             prefill.advance(capture)?;
-            if self.position + rows == length {
-                self.position = length;
-                self.last = Last::Chunk(index);
-                return Ok(vec![self.select(ignore_eos)?]);
+            request.current = (request.current + 1) % request.region.blocks;
+            if position + rows == length {
+                request.position = length;
+                request.last = Last::Chunk(index);
+                return Ok(vec![self.select(request, ignore_eos)?]);
             }
-            self.position += rows.min(length - self.position - 1);
-            self.stopped = false;
+            request.position += rows.min(length - position - 1);
+            request.stopped = false;
             return Ok(Vec::new());
         }
-        if self.sampling.temperature == 0.0
-            && self.position + 1 >= length
-            && self.position + verify_reach(self.config.drafts) <= self.config.context_length
+        if request.sampling.temperature == 0.0
+            && position + 1 >= length
+            && position + verify_reach(self.config.drafts) <= capacity
             && self.verify.is_some()
         {
-            return self.verify(capture, ignore_eos);
+            return self.verify(request, capture, ignore_eos);
         }
-        Ok(self.step(capture, ignore_eos)?.into_iter().collect())
+        Ok(self
+            .step(request, capture, ignore_eos)?
+            .into_iter()
+            .collect())
     }
 
     /// One verify step: the target over the token it continues from and the last step's drafts,
-    /// which takes the drafts its greedy choice confirms and carries the state after the last
-    /// accepted row, all decided on the device, and the drafter's drafts for the next step. The
-    /// tokens are the target's picks through the last accepted row, up to the first EOS.
-    fn verify(&mut self, capture: bool, ignore_eos: bool) -> Result<Vec<i64>> {
-        self.stopped = true;
+    /// which takes the drafts its greedy choice confirms, all decided on the device, and the
+    /// drafter's drafts for the next step. Each row's state goes into a block of its own, and the
+    /// block after the last accepted row becomes current. The tokens are the target's picks
+    /// through the last accepted row, up to the first EOS.
+    fn verify(
+        &mut self,
+        request: &mut Request,
+        capture: bool,
+        ignore_eos: bool,
+    ) -> Result<Vec<i64>> {
+        request.stopped = true;
         let drafts = self.config.drafts;
-        let first = self
+        let first = request
             .prompt
-            .get(self.position)
+            .get(request.position)
             .copied()
-            .unwrap_or(self.selected);
+            .unwrap_or(request.selected);
         let tokens: Vec<u8> = std::iter::once(first)
-            .chain(self.drafts.iter().copied())
+            .chain(request.drafts.iter().copied())
             .flat_map(i64::to_le_bytes)
             .collect();
-        let verify = self.verify.as_mut().context("no verify program")?;
+        let (verify, tables) = self.verify.as_mut().context("no verify program")?;
         set_window(
             verify,
-            self.position,
+            request.position,
             verify_reach(drafts),
             self.config.context_length,
         )?;
-        verify.bind("position", &(self.position as i64).to_le_bytes())?;
+        tables.write(&self.memory, request)?;
+        verify.bind("position", &(request.position as i64).to_le_bytes())?;
         verify.bind("tokens", &tokens)?;
-        if let Some(rows) = &self.rows {
-            rows.bind(verify, self.position, drafts + 1)?;
+        if let Some(rows) = &request.rows {
+            rows.bind(verify, request.position, drafts + 1)?;
         }
         verify.advance(capture)?;
         let picks = words(&verify.output("token")?);
@@ -881,7 +1130,8 @@ impl Generator {
             (0..=drafts as i64).contains(&accepted),
             "invalid accepted draft count"
         );
-        for (j, draft) in self.drafts.iter_mut().enumerate() {
+        request.current = (request.current + 1 + accepted as usize) % request.region.blocks;
+        for (j, draft) in request.drafts.iter_mut().enumerate() {
             *draft = words(&verify.output(&format!("draft{}", j + 1))?)[0];
         }
         let vocab = self.config.vocab_size as i64;
@@ -889,77 +1139,75 @@ impl Generator {
         ensure!(
             picks
                 .iter()
-                .chain(&self.drafts)
+                .chain(&request.drafts)
                 .all(|t| (0..vocab).contains(t)),
             "invalid selected token"
         );
         let picked = &picks[..=accepted as usize];
-        self.position += picked.len();
-        self.selected = picked[picked.len() - 1];
+        request.position += picked.len();
+        request.selected = picked[picked.len() - 1];
         let stop = picked
             .iter()
             .position(|token| !ignore_eos && self.config.eos_ids.contains(token));
         let generated = picked[..stop.map_or(picked.len(), |at| at + 1)].to_vec();
-        self.last = Last::Verify(generated.len());
-        self.stopped = stop.is_some();
+        request.last = Last::Verify(generated.len());
+        request.stopped = stop.is_some();
         Ok(generated)
-    }
-
-    pub fn position(&self) -> usize {
-        self.position
     }
 
     /// Diagnostic single-token execution, including during prefill. A decode step takes the
     /// token the program selected, or samples one here from its logits, and hands it back for
     /// the next step.
-    pub fn step(&mut self, capture: bool, ignore_eos: bool) -> Result<Option<i64>> {
+    pub fn step(
+        &mut self,
+        request: &mut Request,
+        capture: bool,
+        ignore_eos: bool,
+    ) -> Result<Option<i64>> {
         ensure!(
-            !self.stopped && self.position < self.config.context_length,
-            "generation is stopped or context is full"
+            !request.stopped && request.position < request.capacity(),
+            "generation is stopped or its region is full"
         );
-        self.stopped = true;
+        request.stopped = true;
         // The prompt's token at this position while the prompt lasts, else the last selection.
-        let token = self
+        let position = request.position;
+        let token = request
             .prompt
-            .get(self.position)
+            .get(position)
             .copied()
-            .unwrap_or(self.selected);
-        self.last = Last::Decode;
-        set_window(
-            &mut self.executor,
-            self.position,
-            1,
-            self.config.context_length,
-        )?;
+            .unwrap_or(request.selected);
+        request.last = Last::Decode;
+        set_window(&mut self.executor, position, 1, self.config.context_length)?;
+        self.tables.write(&self.memory, request)?;
         self.executor
-            .bind("position", &(self.position as i64).to_le_bytes())?;
+            .bind("position", &(position as i64).to_le_bytes())?;
         self.executor.bind("tokens", &token.to_le_bytes())?;
         if self.config.drafts > 0 {
-            self.executor.bind(
-                "next_tokens",
-                &next_tokens(&self.prompt, self.position, 1, 0),
-            )?;
+            self.executor
+                .bind("next_tokens", &next_tokens(&request.prompt, position, 1, 0))?;
         }
-        if let Some(rows) = &self.rows {
-            rows.bind(&mut self.executor, self.position, 1)?;
+        if let Some(rows) = &request.rows {
+            rows.bind(&mut self.executor, position, 1)?;
         }
         self.executor.advance(capture)?;
-        self.position += 1;
-        if self.position < self.prompt.len() {
-            self.stopped = false;
+        request.current = (request.current + 1) % request.region.blocks;
+        request.position += 1;
+        if request.position < request.prompt.len() {
+            request.stopped = false;
             return Ok(None);
         }
-        self.select(ignore_eos).map(Some)
+        self.select(request, ignore_eos).map(Some)
     }
 
-    /// The token the program that took the token before `position` generated: its greedy pick, or
-    /// at positive temperature one sampled here from its logits. The next step embeds it.
-    fn select(&mut self, ignore_eos: bool) -> Result<i64> {
-        let executor = match self.last {
+    /// The token the program that took the token before the request's position generated: its
+    /// greedy pick, or at positive temperature one sampled here from its logits. The next step
+    /// embeds it.
+    fn select(&mut self, request: &mut Request, ignore_eos: bool) -> Result<i64> {
+        let executor = match request.last {
             Last::Chunk(index) => &self.prefill[index].1,
             _ => &self.executor,
         };
-        let token = if self.sampling.temperature == 0.0 {
+        let token = if request.sampling.temperature == 0.0 {
             // The program's own greedy pick; a nonfinite logit leaves it out of range.
             words(&executor.output("token")?)[0]
         } else {
@@ -977,25 +1225,26 @@ impl Generator {
             // The generated-token index: one for the first token after the prompt.
             sample(
                 &logits,
-                &self.sampling,
-                (self.position + 1 - self.prompt.len()) as u64,
+                &request.sampling,
+                (request.position + 1 - request.prompt.len()) as u64,
             )?
         };
         ensure!(
             token >= 0 && (token as usize) < self.config.vocab_size,
             "invalid selected token"
         );
-        self.selected = token;
-        self.stopped = !ignore_eos && self.config.eos_ids.contains(&token);
+        request.selected = token;
+        request.stopped = !ignore_eos && self.config.eos_ids.contains(&token);
         Ok(token)
     }
 
     /// Diagnostic transfer only; a step at positive temperature downloads them anyway. A verify
-    /// step's are the rows of the tokens it generated, a chunk's its last row's.
-    pub fn logits(&self) -> Result<Vec<u8>> {
-        match self.last {
+    /// step's are the rows of the tokens it generated, a chunk's its last row's. They are the
+    /// last step's, which must be `request`'s.
+    pub fn logits(&self, request: &Request) -> Result<Vec<u8>> {
+        match request.last {
             Last::Verify(rows) => {
-                let verify = self.verify.as_ref().context("no verify program")?;
+                let (verify, _) = self.verify.as_ref().context("no verify program")?;
                 let mut bytes = verify.output("logits")?;
                 bytes.truncate(rows * self.config.vocab_size * LOGIT_BYTES);
                 Ok(bytes)
@@ -1006,6 +1255,7 @@ impl Generator {
     }
 
     /// Each generated token, with the time since the request started at which the host had it.
+    /// The request is admitted with its output budget and retired at its end.
     pub fn generate(
         &mut self,
         prompt: &[i64],
@@ -1013,21 +1263,21 @@ impl Generator {
         capture: bool,
         sampling: Sampling,
     ) -> Result<Vec<(i64, Duration)>> {
-        self.config.validate_prompt(prompt)?;
-        ensure!(
-            max_new_tokens <= self.config.context_length - prompt.len(),
-            "generation exceeds context capacity"
-        );
         let started = Instant::now();
-        self.start(prompt, sampling)?;
+        let mut request = self.admit(prompt, sampling, Some(max_new_tokens))?;
         let mut tokens = Vec::new();
-        while tokens.len() < max_new_tokens && !self.stopped {
-            let generated = self.advance(capture, false)?;
-            let at = started.elapsed();
-            tokens.extend(generated.into_iter().map(|token| (token, at)));
-        }
+        let mut run = || -> Result<()> {
+            while tokens.len() < max_new_tokens && !request.stopped {
+                let generated = self.advance(&mut request, capture, false)?;
+                let at = started.elapsed();
+                tokens.extend(generated.into_iter().map(|token| (token, at)));
+            }
+            Ok(())
+        };
+        let ran = run();
+        self.retire(request);
+        ran?;
         tokens.truncate(max_new_tokens);
-        self.stopped = true;
         Ok(tokens)
     }
 }
@@ -1262,7 +1512,11 @@ mod tests {
             vocab_size: 32,
             prefill_sizes: vec![],
             eos_ids: vec![31],
-            state: vec!["state".into(), "history".into()],
+            cache: vec!["keys".into()],
+            state: BTreeMap::from([
+                ("state".into(), "state_next".into()),
+                ("history".into(), "history_next".into()),
+            ]),
             vision: None,
             drafts: 0,
         };
@@ -1273,8 +1527,10 @@ mod tests {
         config.drafts = 4;
         assert!(config.validate().is_err());
         config.drafts = 0;
-        config.state.push("state".into());
+        // A buffer of the request memory is one thing.
+        config.cache.push("state_next".into());
         assert!(config.validate().is_err());
+        config.cache.clear();
         config.state.clear();
         config.validate_prompt(&[0, 31]).unwrap();
         for prompt in [vec![], vec![-1], vec![32], vec![1; 9]] {
