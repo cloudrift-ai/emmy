@@ -793,10 +793,12 @@ What the session changes for the milestones:
     to the owner as a recipe decision: a checkpoint whose experts fit the card whole — the model line publishes an
     NVFP4 quant, and NInfer fits with integer experts at 20.4 GiB — re-gated on GSM8K against the FP8 recipe.
     Gate: every Qwen3.6 bar cell green, or each miss named with its floor and the fallback question put. Needs 6,
-    11-15. Status 2026-12-09: not timed. On a second rental the strict audit deploys 89 of 102 twins from the
-    golden alone; router, group, the 256- and 1,024-row Gated DeltaNet and the carry twins stop at an undecided cut
-    fork (the DISCOVERY names each), and the golden holds no traced program for the carry twins. Main's fusion stack
-    (#1531, #1533) re-keys the golden again; its last PR re-records it, then the gate on a new rental.
+    11-15. Status 2026-12-14: measured on milestone 15's commit (`da2046011`), not main, whose golden has lost the
+    rows a strict export needs until the subroutine-form plan records. Every speed cell and GSM8K meet the bar, the
+    full window included (first token 121.7 s against stock's 127.9, TPOT 13.80 ms against 11.99). Device memory at
+    rest is a tie: 31,440 MiB against stock's 30,528 on one boot and about 31,469 on three, and 848 MiB above the
+    plugin. One of six probes parts from stock outside its top two. The owner decides whether the tie meets the
+    bar. Main then needs its record and a short confirmation run. The DISCOVERY has the table.
 
 17. **Hardware golden promotion and both prior refits, once.** Every row this plan and the retired tuning plan
     recorded on the RTX 5090 promotes with the record-and-promote flow; re-record what the restamps re-keyed and
