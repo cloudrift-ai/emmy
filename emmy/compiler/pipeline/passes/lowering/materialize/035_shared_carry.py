@@ -461,7 +461,7 @@ def _held(op, outputs, retained=frozenset()):
             out.append(stmt)
         return Body(out)
 
-    buffers = tuple(Smem(smem, (*shape[:-1], shape[-1] + 1), outputs[name].dtype) for name, (smem, _, shape) in held.items())
+    buffers = tuple(Smem(smem, shape, outputs[name].dtype, align=16) for name, (smem, _, shape) in held.items())
     return replace(op, body=Body((tile.replace(body=Body((*buffers, *rewrite(tile.body)))),)))
 
 

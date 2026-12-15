@@ -308,19 +308,22 @@ def test_a_sweep_width_gives_each_head_a_block_of_its_own_on_the_gpu(width: int)
 
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
-@pytest.mark.parametrize("case", ["grouped", "gated"])
+@pytest.mark.parametrize("case", ["grouped", "gated", "one chunk"])
 def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_the_gpu(case: str) -> None:
     """A block a head holds every cell of its head's states, so each buffer of the kernel's own may live in the
     block's shared memory (``STAGE@map.<n>/scan=d1/smem``, one storage for all of them), the head the grid binds
     dropped from its index: the delta rule's state, and the gated delta rule's decays' running sum, rows and chunks.
-    No buffer of the kernel's own is left in global memory, and the outputs match eager."""
-    code, inputs = {
-        "grouped": (_GROUPED, ("q", "k", "v", "g")),
-        "gated": (_GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2"), ("q", "k", "v", "g", "beta")),
+    In one chunk the decays' seed is one value a head, which every lane of the block stores. No buffer of the
+    kernel's own is left in global memory, and the outputs match eager."""
+    gated = ("q", "k", "v", "g", "beta")
+    code, inputs, buffers = {
+        "grouped": (_GROUPED, ("q", "k", "v", "g"), 1),
+        "gated": (_GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2"), gated, 3),
+        "one chunk": (_ONE_CHUNK, gated, 2),
     }[case]
     steps, kernel = _steps_on_the_gpu(code, {"WORK": "t32", "STAGE@map.1/scan": "d1/smem"}, inputs)
     held = {stmt.name for stmt in kernel.body.iter() if isinstance(stmt, Smem)}
-    assert len(held) == {"grouped": 1, "gated": 3}[case]
+    assert len(held) == buffers and (steps.grid[0], steps.block[0]) == ((2,), (32,)), "a block a head"
     stored = {stmt.output for stmt in kernel.body.iter() if isinstance(stmt, Write)}
     assert stored & {stmt.input for stmt in kernel.body.iter() if isinstance(stmt, Load)} == held
 
