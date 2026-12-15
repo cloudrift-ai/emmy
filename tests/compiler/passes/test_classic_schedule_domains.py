@@ -101,9 +101,10 @@ def _pointwise() -> TileOp:
     return TileOp(op=root, place=Placement(free=(n,)), axes=(n,))
 
 
-def _sweep_tile(*sweeps: tuple[Axis, ...]):
+def _sweep_tile(*sweeps: tuple[Axis, ...], own: tuple[str, ...] = (), serial: tuple = ()):
     specs = tuple(OutputSpec(parse_body(f"out{i}[] = v{i}")[0], sweep=sweep) for i, sweep in enumerate(sweeps))
-    return SimpleNamespace(family_sites={"TILE": (), "REDUCE": (0,)}, output_specs=specs)
+    place = SimpleNamespace(serial=serial)
+    return SimpleNamespace(family_sites={"TILE": (), "REDUCE": (0,)}, output_specs=specs, own_buffers=own, place=place)
 
 
 def _sweep_work(*sweeps: tuple[Axis, ...]) -> set[str]:
@@ -120,6 +121,16 @@ def test_disjoint_output_sweeps_offer_worker_widths() -> None:
 def test_a_scalar_output_suppresses_sweep_worker_widths() -> None:
     """A scalar sibling would be repeated by lanes, so mixed outputs stay serial."""
     assert _sweep_work((Axis("n", 16),), ()) == set()
+
+
+def test_a_scalar_store_of_a_buffer_of_the_kernels_own_keeps_the_widths() -> None:
+    """In a kernel that runs its states itself inside one launch, every lane runs each round that stores and loads a
+    buffer of its own, so a scalar store into one (a state's seed, one value a head) leaves the widths offered. A
+    kernel that runs one launch a step has no such rounds, and keeps them serial."""
+    mixed = ((Axis("n", 16),), ())
+    widths = {work.spell() for work in output_sweep_works(_sweep_tile(*mixed, own=("out1",)))}
+    assert "t128" in widths
+    assert not output_sweep_works(_sweep_tile(*mixed, own=("out1",), serial=(Axis("t", 4),)))
 
 
 @pytest.mark.parametrize("reduce", ["coop", "r2"])
