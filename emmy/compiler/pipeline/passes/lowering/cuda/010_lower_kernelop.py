@@ -22,7 +22,7 @@ from emmy.compiler.ir.base import is_f4_pair_table
 from emmy.compiler.ir.cuda import CudaOp, TmaDescMeta
 from emmy.compiler.ir.kernel import KernelOp, ptx
 from emmy.compiler.ir.kernel.interface import buffer_dtypes, kernel_interface
-from emmy.compiler.ir.kernel.ir import Grid, TmaDescriptor, tile_is_static, tile_n_dim, tile_n_elements
+from emmy.compiler.ir.kernel.ir import Grid, RegStore, TmaDescriptor, tile_is_static, tile_n_dim, tile_n_elements
 from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.stmt import Load, Write, ZeroPrologue, check_input
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
@@ -120,9 +120,16 @@ def rewrite(match: Match, root: Node, ctx) -> CudaOp | None:
         # so any other stmt touching it (a TMA descriptor, a cp.async stage, a fragment store)
         # would need a base this ABI cannot give — unless one page spans the buffer, whose base
         # the code reads from the table once — and a zero-init would have to memset a slab that does not exist.
+        # A fragment store whose rows and columns lie inside the paged axis stores into the one page its index names.
         names = {entry[0] for entry in paged}
-        split = {n for n, _, _, whole in paged if not whole}
-        staging = [s for s in kernel.body.iter() if not isinstance(s, (Load, Write))]
+        split = {n: axis for n, axis, _, whole in paged if not whole}
+
+        def one_page(s):
+            if not isinstance(s, RegStore) or s.dst_buffer not in split:
+                return False
+            return all(dim is not None and dim > split[s.dst_buffer] for dim in (s.row_dim, s.col_dim))
+
+        staging = [s for s in kernel.body.iter() if not isinstance(s, (Load, Write)) and not one_page(s)]
         touched = {b for s in staging for b in (*s.external_reads(), *s.external_writes()) if b in split}
         if touched:
             raise NotImplementedError(

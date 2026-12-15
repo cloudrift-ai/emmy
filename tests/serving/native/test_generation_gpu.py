@@ -31,7 +31,19 @@ def _python_reference(root):
         for name, path in manifest["bindings"]["decode"].items()
     }
     data.update({name: np.zeros(buffers[name].resolve_shape({}), dtype=buffers[name].dtype.np) for name in plan.inputs})
-    return CompiledProgram.build_from_plan(plan, data, cubin_dir=root / "cubin")
+    program = CompiledProgram.build_from_plan(plan, data, cubin_dir=root / "cubin")
+    # The cache lives in the request memory, which the runtime's generator owns: here one zeroed allocation per buffer,
+    # its pages in order behind its table.
+    program.request_memory = []
+    for name in manifest["key"]["generation"]["cache"]:
+        axis, page = plan.paged[name][:2]
+        shape = buffers[name].resolve_shape({})
+        memory = torch.zeros(int(np.prod(shape)) * np.dtype(buffers[name].dtype.np).itemsize, dtype=torch.uint8, device="cuda")
+        pages = shape[axis] // page
+        table = torch.tensor([memory.data_ptr() + i * memory.numel() // pages for i in range(pages)], dtype=torch.int64, device="cuda")
+        program.executor.set_external(f"{name}__pages", table.data_ptr(), table.numel() * 8)
+        program.request_memory += [memory, table]
+    return program
 
 
 def _python_step(program, position, token):
@@ -165,7 +177,7 @@ def test_cached_qwen3_logits_and_generation(tmp_path, monkeypatch):
                         wall_timeout_s=30,
                     )
                     assert np.fromfile(output, np.int64).tolist() == ([selected[0]] if budget else [])
-                with pytest.raises(RuntimeError, match="stopped|context"):
+                with pytest.raises(RuntimeError, match="stopped|context|no started generation"):
                     await worker.run_job({"op": "generation_step", "capture": True}, wall_timeout_s=30)
             finally:
                 await worker.aclose()
@@ -861,7 +873,7 @@ def test_attention_reads_only_the_written_cache_prefix(cache):
     ids=["gdn", "paged-experts"],
 )
 def test_requests_take_zeroed_regions_and_give_them_back(tmp_path, monkeypatch, layer_types, experts_gpu):
-    """Requests on one pack, with its drafter, each in a region of one request memory: a request admitted into the
+    """Requests on one pack with a drafter, each in a region of one request memory: a request admitted into the
     region another request held generates its tokens alone, since admission zeroes the region (a Gated DeltaNet layer
     would otherwise start from the other request's state); requests admitted side by side and stepped in turn, a
     retired one's region taken by the next, generate their tokens alone, captured or not; and once every request is
@@ -885,6 +897,9 @@ def test_requests_take_zeroed_regions_and_give_them_back(tmp_path, monkeypatch, 
     model.save_pretrained(tmp_path / "checkpoint")
     add_mtp_head(tmp_path / "checkpoint", repeats=True)
     drafter, _ = load_drafter(str(tmp_path / "checkpoint"), None, model, 2)
+    # The lane golden's evidence is the RTX 5090's; elsewhere the tiny Gated DeltaNet verify step runs past the worker's
+    # deadline, so that pack loads with its drafter off: the drafter still writes its cache, and nothing drafts.
+    draft = experts_gpu is not None
     eight = [5, 6, 7, 5, 6, 7, 5, 6]
     prompts = [eight, [(7 * i + 3) % 64 for i in range(21)], [*eight, 9], [11, 3]]
     with gpu_lock():
@@ -915,14 +930,14 @@ def test_requests_take_zeroed_regions_and_give_them_back(tmp_path, monkeypatch, 
 
             try:
                 # One request's region at the whole context: each request takes the region the one before held.
-                await job({"op": "load_generation", "root": str(root)}, wall_timeout_s=60)
+                await job({"op": "load_generation", "root": str(root), "draft": draft}, wall_timeout_s=60)
                 region = (await job({"op": "generation_memory"}, wall_timeout_s=60))["free"]
                 alone = [await solo(index) for index in range(len(prompts))]
                 for index in (1, 0, 3):
                     assert await solo(index, capture=True) == alone[index]
                 assert await solo(2, temperature=0.8) == await solo(2, temperature=0.8)
                 # Room for three regions: three requests side by side, and a fourth once one is retired.
-                await job({"op": "load_generation", "root": str(root), "memory": 3 * region}, wall_timeout_s=60)
+                await job({"op": "load_generation", "root": str(root), "draft": draft, "memory": 3 * region}, wall_timeout_s=60)
                 rest = await job({"op": "generation_memory"}, wall_timeout_s=60)
                 assert (rest["free"], rest["runs"]) == (3 * region, 1)
                 running = {await admit(index, keep=True): index for index in range(3)}

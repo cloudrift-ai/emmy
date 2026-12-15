@@ -92,10 +92,10 @@ only a pack with images holds ("Images", below). Its full-attention layers add t
 module rotates only the leading part of each head (the family's partial rotary embedding), and the attention split
 carries the fused output gate as a fourth `pre` output and third `post` input. Its Gated DeltaNet layers run whole,
 through the plugin's program, which reads the FP32 recurrent state and the convolution history in the model dtype and
-writes the next ones apart from them, since some of its kernels read the old state after another wrote the new one. A
-carry program then writes them over the ones the step carries: each output is spelled as the carried buffer with every
-row replaced (a scatter), which the compiler stores into its memory. The plugin moves the same bytes the other way,
-gathering a request's state block into the program's inputs. The pack key lists these buffers under `state` (below).
+writes the next ones apart from them, since some of its kernels read the old state after another wrote the new one. It
+reads them from the request's current state block and writes the next ones into the block after it ("Execution and
+state"), as the plugin reads and writes a request's state block. The pack key maps each of these buffers to the one its
+next value goes to, under `state` (below).
 
 A Qwen3.5-MoE decoder has routed experts and a gated shared expert in every layer, behind either mixer. Each layer's
 E-stacked expert weights are two buffers of the step (`layer{i}.w_gate_up`, `layer{i}.w_down`). Preparation reads
@@ -219,8 +219,8 @@ previous step's token, which the runtime read back from the program or sampled f
 position scalar. Only the chunk that ends the prompt downloads anything: its token, or at positive temperature its
 row's logits.
 
-The cache is one K and one V buffer per attention layer, token-major (`[context, kv_heads, head_dim]`) and allocated
-for the whole context at load. It holds the model dtype, or FP8 e4m3 under `--kv-cache-dtype fp8` (a recipe names it
+The cache is one K and one V buffer per attention layer, token-major (`[context, kv_heads, head_dim]`), in the
+request's region of the request memory (below). It holds the model dtype, or FP8 e4m3 under `--kv-cache-dtype fp8` (a recipe names it
 in `SERVE_EXTRA_ARGS`, which the plugin's boot reads too); an FP8 store has no scale and saturates to e4m3's largest
 finite value, as vLLM's does. The rotary program writes a chunk of each at `position` and names the whole cache, since
 a scatter into a windowed buffer leaves its store no grid. The attention program reads only the cache's leading
@@ -237,19 +237,22 @@ starts at 16,384, where on the RTX 5090 its picks stop losing to the short range
 cache is paged along its positions only when a page (`export_model(page_tokens=…)`, `emmy generate --page-tokens`) is
 shorter than the context; the runtime then allocates every page at load and binds the tables (see the runtime's
 paged-buffer contract). The default page spans the context, which is the flat buffer; a smaller page changes only the
-addressing, never the tokens generated. A new request
-resets the position and prompt length. Attention can only read positions already overwritten by that request, so
-clearing the entire cache is unnecessary. Decode owns the shared inputs, cache pages and constants. Prefill loads with
+addressing, never the tokens generated. Decode owns the shared inputs, cache pages and constants. Prefill loads with
 the same inputs and constants lent through the runtime's region interface, takes the same cache, and retains a
 separate scratch slab; scratch is packed by liveness within each program. The borrower drops before the owner. Only a
 paged cache's pages are allocated twice at load, until prefill takes decode's tables. The embedding and tied
 output-head copies within decode remain separate.
 
-The state is updated in place. The next state reads whole columns of the old one, so the kernel that stores it over
-the old state must not also compute it: fusion keeps a kernel stored over a buffer apart from every loop that
-computes from that buffer's old cells, and the store becomes a copy of the next state, computed by an earlier kernel
-into scratch. A new request zeroes every state buffer. Prefill borrows them as it borrows the other outputs decode
-owns, so decode reads what prefill last wrote.
+**The request memory** holds every request's cache and state, one allocation made at load; each admitted request takes
+a region of it, zeroed, and gives it back when it ends (runtime `ARCHITECTURE.md`, "Cached generation"). The pack key
+names the cache buffers (`cache`) and the state buffers (`state`), and every program reaches them through one-page
+tables the host writes with the step's inputs, so no program allocates them and a captured graph serves every region.
+The cache is paged along its positions with the context as its bound, so its symbolic window still counts as one page
+and keeps cp.async. A Gated DeltaNet layer's state and history are pages of one row: the program reads the request's
+current block and writes the next state into the block after it, a verify step each row's into a block of its own, and
+the host makes the block after the last accepted row current. A request owns two blocks, or `K + 2` while it drafts,
+and no copy carries state between steps. The region is zeroed at admission, cache and blocks: its memory may hold
+another request's FP32 state, whose bytes can read as FP8 NaN, and attention's mask is additive.
 
 A prefill chunk may hold rows past the prompt's end, which decode repairs by overwriting their cache rows. The
 state has no such repair — those rows would be folded into the request — so an artifact that declares state takes a
@@ -325,9 +328,9 @@ each Gated DeltaNet layer through the plugin's program that keeps the state and 
 1. An accept program counts the leading drafts the target's greedy choice confirms: draft `j` stands when the
    target's pick at every row before it is the draft that follows. A draft that matches by chance is the greedy token
    all the same, which is why the first verify step after the prompt can draft zeros.
-2. A carry per Gated DeltaNet layer writes the state and history after the last accepted row over the carried ones, as
-   the plugin reads the state block of a request's last accepted token. The per-row states of every layer stay alive
-   until the step decides, `K + 1` states per layer.
+2. Each Gated DeltaNet layer has written the state and history after each row into a block of its own, and the block
+   after the last accepted row becomes current, as the plugin reads the state block of a request's last accepted
+   token.
 3. The drafter's first step runs over all `K + 1` rows at the step's position: each row's next token is the target's
    pick there and its hidden row the target's normalized one, so its cache takes every row the target confirmed. A pick
    program takes its normalized row after the last accepted row; the head and greedy selection give the first draft.
@@ -364,9 +367,9 @@ the image's row, as the plugin's drafter does.
 
 ## Sampling contract
 
-Generation artifact version 16 ends the decode step and every prefill chunk at the FP32 logits and the greedy token, a
-chunk's of its last row, adds the prefill width, with a separate prefill program when that width exceeds one, lists the
-buffers a step carries, empty for dense Qwen3, reads the pages of every buffer the pager holds from the pack, reads the
+Generation artifact version 17 ends the decode step and every prefill chunk at the FP32 logits and the greedy token, a
+chunk's of its last row, adds the prefill width, with a separate prefill program when that width exceeds one, names the
+cache buffers and the buffers a step carries with the ones their next values go to, which the request memory holds, reads the pages of every buffer the pager holds from the pack, reads the
 cache to the `cache_tokens` window through each range of windows' attention, for a pack with images names its tower
 (`vision`: its widths, the image token and the geometry the host writes the tower's inputs at, and its pools), and
 names the tokens a verify program drafts (`drafts`, zero without one). Every program's inputs are the position and the
@@ -558,8 +561,9 @@ device slots hold, so its expert kernels read their pages over the link.
 
 ## Concurrent requests: the design
 
-Not built, and not yet approved. Native serves one request; this section is the design the batching work follows,
-written first so the programs, the pack and the goldens move once. Every single-request program keeps its kernels and
+The request memory, its regions, their zeroing and the state blocks are built and serve one request at a time
+("Execution and state"); batched steps are not built. This section is the design the batching work follows, written
+first so the programs, the pack and the goldens move once. Every single-request program keeps its kernels and
 its rows. What changes under them is where a request's cache and state live.
 
 **The request memory.** The device memory that today holds the window's cache, the drafter's cache, the Gated DeltaNet

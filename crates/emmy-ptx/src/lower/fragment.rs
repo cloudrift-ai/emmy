@@ -1024,7 +1024,22 @@ impl Lowerer {
                 "a fragment stored to a slab laid out as {mode}"
             )));
         };
-        let base = self.flat_index(name, &node.dst_index)?;
+        // A buffer of several pages: a fragment whose rows and columns are both dimensions inside the paged one lies in
+        // the page its index names, read from the table once, and every element is stored inside that page, whose
+        // strides along those dimensions are the buffer's.
+        let (page, base) = match self.pages.get(&name) {
+            Some((paging, _)) => {
+                let inside = |dim: Option<i64>| dim.is_some_and(|dim| dim > paging.axis as i64);
+                if !(inside(node.row_dim) && inside(node.col_dim)) {
+                    return Err(self.refuse(format_args!(
+                        "a fragment stored to {name} may cross its pages"
+                    )));
+                }
+                let (page, within) = self.page_of(name, buffer, &node.dst_index, ctx)?;
+                (Some(page), within)
+            }
+            None => (None, self.flat_index(name, &node.dst_index)?),
+        };
         let row_stride = match node.ldm {
             0 => self.stride(name, node.row_dim)?,
             ldm => Expression::int(ldm),
@@ -1106,7 +1121,10 @@ impl Lowerer {
             // The addresses are computed ahead of the guard, where every store of the statement shares their parts.
             let mut addresses = Vec::with_capacity(group);
             for (index, _, _) in &elements[at..at + group] {
-                addresses.push(self.address(name, std::slice::from_ref(index), ctx)?);
+                addresses.push(match page {
+                    Some(page) => self.address_in(page, index, ctx)?,
+                    None => self.address(name, std::slice::from_ref(index), ctx)?,
+                });
             }
             let open = match guard {
                 Some(guard) => {

@@ -540,3 +540,42 @@ fn a_pair_of_codes_decodes_to_halves_by_its_byte() {
     assert_eq!(count(&module, "cvt.rn.f16.f32"), 0, "{lines:#?}");
     super::common::assemble(&crate::print::print(&module), "sm_70");
 }
+
+/// A fragment stored to a buffer of several pages, its rows and columns both inside the paged dimension, lies in the
+/// page its index names: the table is read once and every element is stored inside that page. A fragment whose rows
+/// run along the paged dimension may cross a page, and is refused.
+#[test]
+fn a_fragment_inside_one_page_is_stored_through_its_page() {
+    let paged = |row_dim: i64| {
+        let mut interface = super::common::interface(HALVES);
+        let output = interface
+            .params
+            .iter_mut()
+            .find(|p| p.name == emmy_ir::Name::from("o"))
+            .unwrap();
+        output.page = Some(crate::Page {
+            axis: 0,
+            size: 1,
+            whole: false,
+        });
+        output.shape = [4, 16, 8].map(Expression::int).to_vec();
+        let body = format!(
+            "{GRID}\n{}",
+            super::common::indented(&format!(
+                "{FRAGMENTS}
+        RegStore(dst_buffer=o, dst_index=(r, 0, 0), frag=fc, shape=(16, 8, 16), row_dim={row_dim}, col_dim=2)
+        "
+            ))
+        );
+        lowered_in(&body, &interface, Target::Sm(80), EXACT)
+    };
+    let module = paged(1).unwrap();
+    assert_eq!(
+        count(&module, "ld.global.u64"),
+        1,
+        "{:#?}",
+        listing(&module)
+    );
+    assert_eq!(count(&module, "st.global.v2.f32"), 2);
+    assert!(paged(0).is_err());
+}
