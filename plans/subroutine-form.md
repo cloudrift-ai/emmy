@@ -1549,6 +1549,32 @@ against the code when it is built.
   kernel and a tile of its own. Goal 4 removes the seams of other values computed once, and sites with one legal
   value.
 
+**Done on the branch so far (2026-12-15), each with its commit's tests; the suite and the restamp wait for the end:**
+- **Cause A, the user's rule.** Sites of one computation are grouped by how they read it: a site joins the first
+  way whose parameters the others give at it too, by the same expression, and each way is a subroutine where that
+  stands over fewer cells. The count at that commit: 129 of 2,841 stand over more (152 at main); the most in cause
+  A is 60 times (418 at main), ten times or more 11 (27). One kernel one form on all 627 golden and 271 corpus
+  kernels.
+- **A subroutine's own loops are numbered from zero.** Naming a subroutine by its storing kernel's identity does not
+  hold: that kernel keeps a recurrence's first read as a bare `recur` with no seed, so two seeds give one identity.
+- **K1, K2.** The CPU code generator asks `reads_back`; it gave no wrong answer, since the CPU backend refuses a
+  kernel that keeps a recurrence's call. The term's lowering refuses a store it would place nowhere; the lift's row
+  trial reads that refusal as a row that does not bind (on main the dropped store failed its store comparison).
+- **M2 in part.** A recorded keep is a decision wherever a cut is (`pins.decided`), and a measured keep of several
+  values is offered again as one arm. The composed routes are still a process-wide registry.
+- **A fault on main:** two recurrences of one content over other buffers took one state buffer, and the lift failed
+  with no name. Each has its own state now; the lift's re-pairing reads back inside its guard.
+- **6b.6, program 7 of the NVFP4 RTX 5090 recipe golden.** Keep's trial lift is about 8 s a value, so 19 values are
+  not what killed its compile in 8 GB. The kernel-set pick forks one copy per arm, about 2 GB each, and capped them
+  by the machine's free memory: under an 8 GB scope it saw 26 GB. The cap reads the control group's limit now. On a
+  64-core host with no limit the same compile holds 64 copies, 130 GB.
+- **The one-form gate is a test** (`test_normal_form_is_final.py`), checked green against main's code and files.
+- **Dead code removed:** five functions and a field.
+- **Open from this work:** F3, one spelling of a choice, is the user's: a `where` computes both sides, a select
+  branches; 2,530 selects and 330 `where` values in the stored kernels, 66 kernels with both. K4: a parameter
+  `given` should take in part off another (`p2 + 32` beside `128 * p2 + p3 + 4096`) stands 100 times its cells in
+  the whole-model kernels.
+
 **6b.2 The form.** One author, one change at a time; this is what re-keys.
 1. **Minimal.** The three causes of 6b.0 are one fault: a subroutine's box is larger than the set its calls pass.
    Look for one rule first. Failing that, cause A alone is worth a rule: it is 94 of the 155 and every large one
