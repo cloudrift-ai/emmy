@@ -1510,9 +1510,9 @@ mod tests {
         );
         assert!(
             kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
-                && kept.contains("load X[8 * p1 + p0, a2]")
+                && kept.contains("load X[8 * p1 + p0, a0]")
                 || kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
-                    && kept.contains("load X[8 * p0 + p1, a2]"),
+                    && kept.contains("load X[8 * p0 + p1, a0]"),
             "{kept}"
         );
     }
@@ -1540,8 +1540,8 @@ mod tests {
             "{kept}"
         );
         assert!(
-            kept.contains("load W[128 * (p0 / 3) + p1, a2]")
-                || kept.contains("load W[128 * (p1 / 3) + p0, a2]"),
+            kept.contains("load W[128 * (p0 / 3) + p1, a0]")
+                || kept.contains("load W[128 * (p1 / 3) + p0, a0]"),
             "{kept}"
         );
     }

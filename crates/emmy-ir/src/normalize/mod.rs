@@ -536,7 +536,7 @@ for a0 in 0..4:
         let normal = spelled("walk", "zero", "add");
         assert!(normal.contains("-> v2 seed s_"), "{normal}");
         // Its cells stand in the order of their content: the one each step folds over is the first.
-        assert!(normal.contains("= recur(p0 - 1, a3, p2)"), "{normal}");
+        assert!(normal.contains("= recur(p0 - 1, a0, p2)"), "{normal}");
         // The spellings of the recurrence and its seed decide nothing, and the form reads back as itself.
         assert_eq!(normal, spelled("other", "first", "add"));
         let again = body_text(&normalize_body(&parse_body(&normal).unwrap()).unwrap()).unwrap();

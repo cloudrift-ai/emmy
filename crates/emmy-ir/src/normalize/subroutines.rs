@@ -313,23 +313,6 @@ fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
             .map(|stmt| Statement::rename(stmt, &rename))
             .collect(),
     ))?;
-    // A subroutine's own loops are numbered after its parameters, as its storing kernel numbers them.
-    let own: HashMap<Name, Name> = scope
-        .iter_stmts()
-        .iter()
-        .filter_map(|stmt| match &**stmt {
-            Statement::Loop(l) => Some(l.axis.name),
-            _ => None,
-        })
-        .filter_map(|name| {
-            let number: usize = name.to_string().strip_prefix('a')?.parse().ok()?;
-            Some((
-                name,
-                Name::from(format!("a{}", number + sub.axes.len()).as_str()),
-            ))
-        })
-        .collect();
-    let scope = scope.map_each(&mut |stmt| Statement::rename(stmt, &own));
     let (store, body) = match scope.stmts().split_last() {
         Some((last, rest)) => match &**last {
             Statement::Write(write) if is_store(&write.output) => {
