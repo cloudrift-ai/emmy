@@ -1579,8 +1579,10 @@ against the code when it is built.
   buffer a storage of its own, so the key is rebuilt there once, on the spelling it needs.
 - **The one-form gate is a test** (`test_normal_form_is_final.py`), checked green against main's code and files.
 - **Dead code removed:** five functions and a field.
-- **Open from this work:** F3, one spelling of a choice, is the user's: a `where` computes both sides, a select
-  branches; 2,530 selects and 330 `where` values in the stored kernels, 66 kernels with both. K4: a parameter
+- **The user's answers (2026-12-15, later):** F1, sibling nests merged by content, comes after the smaller items,
+  last in this phase. F3: a choice between two plain values is a `where`; a select stays only where a branch holds
+  statements of its own (2,530 selects and 330 `where` values in the stored kernels, 66 kernels with both).
+- **Open from this work:** K4: a parameter
   `given` should take in part off another (`p2 + 32` beside `128 * p2 + p3 + 4096`) stands 100 times its cells in
   the whole-model kernels.
 
