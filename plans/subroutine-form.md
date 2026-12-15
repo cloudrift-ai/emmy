@@ -68,9 +68,10 @@ sets weeks of scope goes to the user.
   its limits (8 GB, one job, two minutes); a step that needs a CPU host goes to the user first.
 - **"Forget about nightly for now"**: the nightly's time limit is set aside.
 - **Models.** The Fable usage limit ran out on 2026-12-14 and resets 2026-12-19; the sessions run on Opus 5.5 since.
-  The user wants the hardest compiler work on Fable. An Opus session stops after about two hours on a fault that
-  resists, or before a hand-pinned schedule, a case named for one shape or a deep bisection, and sends it up as a
-  fork.
+  The user wants the hardest compiler work on Fable, except PR 6b: "Let Opus handle the cleanup" (2026-12-15), so
+  the cleanup does not wait for the reset, the form changes of 6b.2 included. An Opus session stops after about two
+  hours on a fault that resists, or before a hand-pinned schedule, a case named for one shape or a deep bisection,
+  and sends it up as a fork.
 
 ### Where every branch stands
 
