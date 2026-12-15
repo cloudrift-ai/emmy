@@ -18,8 +18,8 @@ branch stands, and what comes next.
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | merged (#1557) |
 | 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, merged. Every gate passed at its head and every stored file was restamped from main's |
 | 6 | Scheduling and realization on the GPU | #1561, merged. 6.0 is measured. 6.1: the forced cut is the cut's own one arm. 6.1b: a stored value's layout follows one rule, no reader takes a state's cell by place, and a recurrence's cells stand by content. 6.4: a kernel runs a state it only reads a step back along one of its loops, and that state is a seam. 6.5, lean: a value of a step is kept in its kernel, as a third value of its seam's placement (`keep`). 6.6 moved to PR 6c |
-| 6c | A state's steps as a loop of the term at any depth: a recurrence runs inside a launch, beside the rest of its kernel | #1562, closed by its session: restamped, form gates and the full suite passed; ready once CI is green at its head, then the user's merge. The lift holds every recurrence; a batch is a grid axis; cutting a recurrence out is an arm, and the one arm where its kernel would have no grid |
-| 6d | FlashInfer's form by knobs: the grid and the cuts it needs, shared storage at depth, keep for a value a step reads, the schedule as pins | #1563, a draft stacked on 6c. Built: output regions on a kernel with a recurrence, a batch read in groups, two slots for a state, the pick's recurrence policy. Next: shared storage at depth, keep for a value a recurrence's step reads, FlashInfer's schedule as pins |
+| 6c | A state's steps as a loop of the term at any depth: a recurrence runs inside a launch, beside the rest of its kernel | #1562, merged. Closed by its session: restamped, form gates and the full suite passed; ready once CI is green at its head, then the user's merge. The lift holds every recurrence; a batch is a grid axis; cutting a recurrence out is an arm, and the one arm where its kernel would have no grid |
+| 6d | FlashInfer's form by knobs: the grid and the cuts it needs, shared storage at depth, keep for a value a step reads, the schedule as pins | #1563, closed by its session: restamped, form gates and the full suite passed; ready once CI is green, then the user's merge. FlashInfer's schedule as pins builds without tensor cores; its section lists what does not |
 | 6b | Cleanup ahead of the tune, held to the user's seven goals: the form closed, each thing said once, the special cases general, then time and memory | not started; runs in the user's cleanup session after 6d. Its plan below is that session's draft |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
 
@@ -76,8 +76,8 @@ sets weeks of scope goes to the user.
 | PR | Branch | Head | State |
 | --- | --- | --- | --- |
 | 6 | merged | main `0875f49fd` | merged 2026-12-14 |
-| 6c | `feature/recurrence-in-a-launch` | this commit, on main `b782fcc95` | #1562: ready once CI is green; the user merges |
-| 6d | `feature/recurrence-grid` | `5147f956d`, then this commit merged in | #1563, a draft whose base is 6c's branch: every commit on it is built and checked on the card; nothing half done is on it |
+| 6c | merged | main `133bc9d1f` | merged 2026-12-14 |
+| 6d | `feature/recurrence-grid` | main merged in, then restamped | #1563, based on main: closed by its session, ready once CI is green; the user merges |
 | 6b | none | | its plan below is a draft |
 | 7 | none | | |
 
@@ -1402,6 +1402,19 @@ head, the projections cut to inputs, every value computed once, the states in sh
 7. **Register storage at depth** (item 5) is not built: `resident_walk` holds the one state of a serial kernel in
    fragments, every site of its step off. At depth it would hold several buffers across the rounds of a block. Not
    cheap.
+
+**Closed** (2026-12-15, the restamp at `c66782629`, on main `133bc9d1f`).
+- **The restamp**, from main's files on a 64-core host: every repository golden, candidate file and corpus case (43
+  runs, none failed), 22 stored files changed. Its first attempt found the one-block rule's endless loop (above).
+- **The gates:** one form for each of 627 golden and 271 corpus kernels, 18,930 stored bodies final, the five hash
+  seeds. The full suite on the restamped tree: 7,574 passed, 4 failed in 13 minutes at 40 workers; the four were the
+  sweep-width tests' stand-in kernel, which lacked the fields the rule now reads, fixed and passing.
+- **Compile memory:** golden program 7 at the default pick no longer compiles under the dev box's 8 GB cap (killed at
+  40 minutes; 1,131 s under the cap before). Likely the keep arm's trial lift of 19 values at each visit of the
+  kernel's placement fork (6b.5 names that one-off). Reported, not reduced; that program was not checked on the card
+  at the default pick again.
+- **Not checked on the card:** the corpus and the golden lane at the new lowering (CI and the host have no GPU); the
+  card tests this PR touches pass.
 
 **One-offs left in** (goal 7): `_sunk` computes a round's value that reads an own buffer again in each loop of the
 round that reads it, because the term places a round's values ahead of its stores; the one-block rule cuts a region
