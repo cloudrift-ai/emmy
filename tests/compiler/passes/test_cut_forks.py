@@ -960,7 +960,7 @@ def test_a_composed_route_skips_a_bare_key() -> None:
     seams = cuttable_seams(root.op)
     assert len(seams) > 1
 
-    with composed_routes([(None, ("PLACE", seams[0].spelling))]):
+    with composed_routes([(None, (("PLACE", "cut"), (seams[0].spelling, "cut")))]):
         options = _CUT.rewrite(_match(lifted, root), root, _CTX)
 
     assert [dict(option.knobs) for option in options] == [{"PLACE": "fuse"}, *({seam.spelling: "cut"} for seam in seams)], (

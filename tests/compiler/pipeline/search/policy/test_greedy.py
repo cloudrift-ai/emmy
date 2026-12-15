@@ -475,7 +475,10 @@ def test_stored_placement_cuts_register_composed_and_child_routes() -> None:
     db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut", "PLACE@store.1": "cut"}, children=("c1", "c2", "c3")))
     db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut"}, children=("c1", "c2")))
 
-    assert _measured_composed_routes(db) == [("p", ("PLACE@s_0123456789ab", "PLACE@store.1")), ("p", ("PLACE@s_0123456789ab",))]
+    assert _measured_composed_routes(db) == [
+        ("p", (("PLACE@s_0123456789ab", "cut"), ("PLACE@store.1", "cut"))),
+        ("p", (("PLACE@s_0123456789ab", "cut"),)),
+    ]
     assert _measured_composed_routes(SearchDB()) == []
 
 

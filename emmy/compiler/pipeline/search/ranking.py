@@ -446,7 +446,7 @@ def _resolve_placement(pool: GoldenPool, ctx: Context, routes: list, decide):
 
 
 def _recorded_kernel_set(
-    pool: GoldenPool, ctx: Context, decisions: dict[str, dict], cuts: dict[str, tuple[str, ...]], unmatched: list[str]
+    pool: GoldenPool, ctx: Context, decisions: dict[str, dict], cuts: dict[str, tuple[tuple[str, str], ...]], unmatched: list[str]
 ) -> tuple[Counter, frozenset[str]]:
     """The kernel set the golden left below the pool's kernel, by exact identity with multiplicity, and the kernels
     it cut on the way there. The walk that follows the golden ends in it: at a placement fork the recorded arm —
@@ -456,7 +456,7 @@ def _recorded_kernel_set(
     folded, since a cut is decided before either. A kernel whose recorded cut is not on offer (a stale spelling)
     is named in ``unmatched`` and kept whole."""
     from emmy.compiler.pipeline.pipeline import NO_OPTION, _structural_domain  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS, spelled_arm  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS, decided, spelled_arm  # noqa: PLC0415
 
     cut: set[str] = set()
 
@@ -472,11 +472,11 @@ def _recorded_kernel_set(
         if arm is None:
             unmatched.append(identity[:12])
             return leaves[0]
-        if "cut" in arm[1].values():
+        if decided(arm[1]):
             cut.add(identity)
         return arm[0]
 
-    routes = [(identity, keys) for identity, keys in cuts.items() if len(keys) > 1]
+    routes = [(identity, seams) for identity, seams in cuts.items() if len(seams) > 1]
     terminal = _resolve_placement(pool, ctx, routes, decide)
     left = Counter(key for op, _ in features.kernel_pieces(terminal) if (key := op.identity_key(structural=False, with_io=True)))
     return left, frozenset(cut)
@@ -501,17 +501,14 @@ def walk_placement(
     reads."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline.fork import leaf_knobs  # noqa: PLC0415
-    from emmy.compiler.pipeline.knob import family_of  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import NO_OPTION, _structural_domain  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS, spelled_arm  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS, decided, spelled_arm  # noqa: PLC0415
 
     featurizer = features.Featurizer.of(ctx)
     forks: list[PlacementFork] = []
     unmatched: list[str] = []
-    # The seams each recorded decision cuts, by its kernel's identity.
-    cuts = {
-        identity: tuple(sorted(k for k, v in arm.items() if family_of(k) == "PLACE" and v == "cut")) for identity, arm in decisions.items()
-    }
+    # The seams each recorded decision cuts or keeps, with their values, by its kernel's identity.
+    cuts = {identity: decided(arm) for identity, arm in decisions.items()}
     cuts = {identity: keys for identity, keys in cuts.items() if keys}
     recorded, continued = (
         _recorded_kernel_set(pool, ctx, decisions, cuts, unmatched) if pool.kernel.exact_identity in cuts else (None, frozenset())

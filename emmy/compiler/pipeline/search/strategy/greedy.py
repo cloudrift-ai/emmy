@@ -23,6 +23,7 @@ from emmy.compiler.pipeline.search.pins import (
     PLACEMENT_APPLIED_PINS_HINT,
     PLACEMENT_DECISIONS_HINT,
     composed_routes,
+    decided,
     place_keys_tracked,
     tracking_place_keys,
     unmatched_place_pins,
@@ -162,16 +163,16 @@ class GreedyStrategy(SearchStrategy):
         return terminal
 
 
-def _measured_composed_routes(db) -> list[tuple[str, tuple[str, ...]]]:
-    """Measured placement cuts by exact parent identity.
+def _measured_composed_routes(db) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
+    """Measured placement decisions by exact parent identity, each the seams it decides with their values
+    (:func:`~emmy.compiler.pipeline.search.pins.decided`): a cut or a keep.
 
     Multi-seam routes add a composed arm; any route can keep its fresh child open
     when that child has a later measured cut.
     """
-    out: list[tuple[str, tuple[str, ...]]] = []
+    out: list[tuple[str, tuple[tuple[str, str], ...]]] = []
     for parent, arm in db.decisions():
-        keys = tuple(sorted(key for key, value in arm.items() if family_of(key) == "PLACE" and value == "cut"))
-        if keys and (entry := (parent, keys)) not in out:
+        if (seams := decided(arm)) and (entry := (parent, seams)) not in out:
             out.append(entry)
     return out
 

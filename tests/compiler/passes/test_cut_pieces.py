@@ -870,7 +870,7 @@ def test_an_output_region_and_its_complement_label_the_same_exact_kernel_set() -
     graph, node = _mimo_kernel()
     match = _match(graph, node)
     first, second = (seam.spelling for seam in cuttable_seams(node.op) if seam.outputs)
-    with composed_routes([(None, (first, second))]):
+    with composed_routes([(None, ((first, "cut"), (second, "cut")))]):
         leaves = _CUT.rewrite(match, node, _CTX)
     with pinned_knobs({second: "cut"}):
         complement = _CUT.rewrite(match, node, _CTX)
