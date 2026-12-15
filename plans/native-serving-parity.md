@@ -868,9 +868,16 @@ What the session changes for the milestones:
     - **Qwen3.6's experts:** a batched step stages like a wide chunk where it reaches more experts than the slots
       hold; per width, measured in 21. A staging step costs about 0.35 s whatever it computes.
     - **Drafting is expected to pay at concurrency** on both models, by estimate, so 24 batches verify steps.
-    The estimates in the design put the 27B's four cells inside the bar and Qwen3.6's 32-request cells outside it.
-    The decisions it puts to the owner: the page grain, the one allocation and its size, blocks without a carry, the
-    waiting rule, the batch widths, and where Qwen3.6's memory at concurrency comes from.
+    - **A chunk's rows share a step with verify rows,** after the scheduler (24). Prefill runs one request at a time,
+      so every request costs its whole prompt, and at 1.42 s a 7,680-token prompt caps the 27B at 180 output tokens a
+      second against the bar's 184 and 187.
+    The design's estimates, all eight cells a model (TPOT and output, 256 and 7,680 tokens, 8 and 32 requests): on the
+    27B both 256-token output cells are met, the 8-request TPOT at 256 met and the 32-request one at the bar, the
+    32-request TPOT at 7,680 at the bar, and the 8-request TPOT and both output cells at 7,680 missed. Shared steps
+    and a first token near 1.25 s at 7,680 tokens bring them in. On Qwen3.6 the 8-request cells turn on an unmeasured
+    step, and the 32-request cells miss; shared steps bring the 7,680-token ones in, and its TPOT at 256 tokens stays a
+    miss. The decisions it puts to the owner: the page grain, the one allocation and its size, blocks without a carry,
+    the waiting rule, the batch widths, where Qwen3.6's memory at concurrency comes from, and shared steps in scope.
 
 20. **Per-request regions, state blocks and reclamation, at one request.** Build the design's request memory: one
     allocation at load holding the cache of every attention layer, the drafter's cache and the state blocks; a region
@@ -934,9 +941,13 @@ What the session changes for the milestones:
     computes. So the batched verify step is the expected form: `B (K + 1)` rows, the attention fold per request beside
     its group, accept and pick per request, the drafter's later steps one row a request; `K + 2` state blocks per
     request; Qwen3.6's expert regime at each verify width (its picks pass the budget at 8 requests). The scheduler
-    turns drafting off above a concurrency only if the measurement says so. Gate: drafted throughput at concurrency 8
-    and 32 at or above undrafted, or the concurrency above which the drafter stays off written into the recipes.
-    Needs 22.
+    turns drafting off above a concurrency only if the measurement says so. Then a prefill chunk shares its step with
+    the running requests' verify rows: one program a layer over both, at each chunk width and batch width, so a layer's
+    weights and Qwen3.6's staged experts are read once for both; the scheduler takes it while a prompt waits. 19's
+    estimates need it for the 7,680-token cells on both models. Gate: drafted throughput at concurrency 8
+    and 32 at or above undrafted, or the concurrency above which the drafter stays off written into the recipes; with
+    shared steps, the 7,680-token output at 8 and 32 requests above the alternating schedule's on both models, and each
+    request's tokens equal to its solo run. Needs 22.
 
 25. **The concurrency bar met, and the batching rows promoted.** The bar's numbers were fixed with the owner from
     milestone 1's stock and plugin concurrency columns; this milestone closes the named gaps, promotes the
@@ -945,9 +956,11 @@ What the session changes for the milestones:
     restamp keeps such a row's schedule and drops its microseconds, and this milestone re-measures those once.
     Gate: the concurrency bar met or each miss named with its reason, and native at or above
     the plugin lane's measured concurrency cells; the DISCOVERY tables carry native's concurrency columns;
-    reproduction gate green. Needs 17, 23, 24. By 19's estimates Qwen3.6's 32-request cells miss: about 10 requests fit
-    its memory and a staging step costs about 0.35 s. The levers are its memory (experts off the card, one scratch
-    slab for all programs) and a chunk's rows sharing a step with decode rows; which to take is the owner's.
+    reproduction gate green. Needs 17, 23, 24. By 19's estimates, with 24's shared steps: the 27B's 7,680-token output
+    cells also need its first token at 7,680 near 1.25 s (1.42 s at 10's gate), which only a faster chunk gives;
+    Qwen3.6's 32-request TPOT at 256 tokens misses (about 10 requests fit its memory and a staging step costs about 0.35 s). The
+    Qwen3.6 levers are its memory (experts off the card, one scratch slab for all programs) and staging only the
+    experts not resident; which to take is the owner's.
 
 26. **The switch.** What must be true: milestones 10 and 16 green (or their misses accepted by the owner), 25
     green, `emmy eval golden` clean on both recipes, the strict exports and the GDN GPU tests #1290 unblocks
@@ -1358,6 +1371,10 @@ this plan's own: the stored `gdn3rows` row stays whole until 17 re-records it (#
 - **Qwen3.6 at concurrency is bound by memory and the link.** Its card is full at one request, 1.5 GiB above stock's
   peak at 8 and 32 requests, and a step that reaches most experts costs about 0.35 s of copies. By 19's estimates its
   32-request cells miss; 25 names the miss or the owner moves memory from the experts.
+- **The 27B's 7,680-token output cells rest on prefill speed.** Prefill runs one request at a time, so output at
+  that length is capped at 256 tokens over the first token: 180 a second at 10's 1.42 s, against 184 and 187. Even
+  with 24's shared steps they need about 1.25 s. Nothing in this plan owns that speedup; the subroutine-form kernel
+  work on the Gated DeltaNet chunk is the candidate, unmeasured.
 - **Continuous batching is the largest untested surface.** A scheduler in the Rust server, per-request cache and
   state, capture across varying widths, and sampling that today sorts a vocabulary per token on one core (23).
   The bar's concurrency numbers rest on milestone 1's stock columns and the owner's revision there. The switch

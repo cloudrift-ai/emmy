@@ -684,18 +684,51 @@ folding each request's rows beside its group as the single-request verify step d
 per request, and the drafter's later steps run one row a request at its own position. By the estimates below drafting
 pays at concurrency on both models, so the batched verify step is the expected form, not a fallback.
 
-**Cost, by estimate.** On the 27B a drafted step of one request is about 20 ms (8.02 ms a token at 2.52 tokens a
-step), each further row adds about 0.15 ms (from the 256-row chunk), and each further request adds about 0.4 ms of
-state traffic (four blocks read or written). At 8 requests that is 26 ms a step, about 10 ms a token against the bar's
-13.8. At 32 requests with 15 running it is 32 ms, about 13 ms against 15.2; all 32 running would take about 18 ms, and
-32 undrafted about 27 ms (from a one-row step of 16.6 ms, measured 2026-11-01). Prefill chunks interleaved with the
-steps (about 47 ms each for 256 rows) add to these, and none of it is measured. Qwen3.6's step is its copies: between
-the two bounds above, with no measurement at concurrency. A staged step of 0.35 s at 2.5 tokens is about 140 ms a
-token against 117.9 at 32 requests, and with about 10 requests running it gives about 71 tokens a second against 95.9,
-so both 32-request cells are expected to miss. At 8 requests the bar allows a step of about 200 ms.
+**Cost, by estimate.** Nothing here is measured at concurrency. The protocol's cells run 4 x concurrency requests at
+256 prompt tokens and 2 x concurrency at 7,680, 256 output tokens each, and the bar holds per-request TPOT and total
+output tokens a second. Prefill runs one request at a time, so every request costs its whole prompt: on the 27B its
+measured first token, 0.044 s at 256 tokens and 1.42 s at 7,680 (2026-11-19), and on Qwen3.6 0.351 s and 3.15 s
+(2026-12-14). A drafted 27B step of one request is about 20 ms (8.02 ms a token at 2.52 tokens a step); each further
+row adds about 0.15 ms (from the 256-row chunk) and each further request about 0.4 ms of state traffic (four blocks
+read or written): 26 ms at 8 requests, 32 ms at 32 with 15 running, about 4 ms more at 7,680 tokens for the cache
+reads. Output tokens a second are all output over prefill plus decode steps. TPOT spreads the prefill over the decode
+at 256 tokens; at 7,680 a running request's step alternates with a waiting prompt's chunk for most of the cell, so its
+TPOT is a step and a chunk (about 47 ms) over 2.52 tokens. Qwen3.6's step `S` is unmeasured, between a one-request
+verify step (about 23 ms, 7 ms of it copies) and a step that stages (about 0.35 s); a 32-row step reaches most experts,
+so 0.35 s is the likely value there, and about 10 requests run at once at 256 tokens, 9 at 7,680.
 
-**What stays out:** prefix reuse, preemption, moving a waiting request's region to host memory, more than one image a
-prompt, and a prefill chunk's rows sharing a step with decode rows, which is the lever on Qwen3.6's 0.35 s steps.
+| estimate, against the bar | 27B, 8 | 27B, 32 | Qwen3.6, 8 | Qwen3.6, 32 |
+| --- | --- | --- | --- | --- |
+| TPOT, 256 tokens | 11.7 / 13.8 ms, met | 15.3 / 15.2 ms, at the bar | met if `S` <= 0.16 s | 153 / 117.9 ms at `S` = 0.35 s, missed |
+| output, 256 tokens | 680 / 504, met | 980 / 713, met | met if `S` <= 0.2 s | 65 / 95.9, missed |
+| TPOT, 7,680 tokens | 31 / 29.0 ms, missed | 34 / 36.3 ms, at the bar | (`S` + 0.35 s) / 2.52 >= 139 / 145.5 ms, at the bar | 280 / 195.8 ms, missed |
+| output, 7,680 tokens | 142 / 184, missed | 149 / 187, missed | met if `S` <= 0.27 s | 36 / 39.9, missed |
+
+The 27B's 7,680-token output cells miss on prefill alone: at 1.42 s a prompt no schedule passes 256 / 1.42 = 180
+tokens a second. The levers, each a rough gain:
+
+- *A chunk's rows sharing a step with the running requests' verify rows,* one program a layer over both, so a
+  layer's weights and Qwen3.6's staged experts are read once for both. The decode steps that today alternate with
+  chunks then cost their rows alone, about 0.85 ms a request on the 27B instead of a whole step. The 27B's 7,680
+  output cells go from about 145 to about 170 tokens a second (still short) and its TPOT there to about 21 ms; Qwen3.6's 7,680-token
+  cells at 32 to about 64 tokens a second and about 150 ms, both met. Little gain at 256 tokens, where a prompt is one
+  chunk.
+- *A faster 27B prefill chunk.* With chunks shared, the 7,680-token output cells need a first token near 1.25 s, 12%
+  under 1.42 s (milestone 9 measured 1.32 s on another card). The chunk is mostly its Gated DeltaNet layers, which
+  the subroutine-form kernel work is changing; its effect on the chunk is not measured.
+- *More Qwen3.6 requests running,* memory moved off its experts: all 32 at 256 tokens give about 174 tokens a second,
+  met, but the TPOT stays at a staged step over 2.52 tokens, about 139 ms. Staging only the experts not resident
+  (128 a layer, not 156) takes the step to about 0.28 s and that TPOT to about 110 ms, at the bar.
+
+So with both 27B levers its eight cells are met or at the bar, by estimate. Qwen3.6's 8-request cells turn on a step
+nobody has measured, and its 32-request TPOT at 256 tokens is expected to miss even with every lever.
+
+**A chunk's rows sharing a step with verify rows** are in scope, after the scheduler: the estimates above need them on
+both models at 7,680 tokens. They add programs, one per chunk width and batch width, and change nothing below them:
+the request memory, the one-page tables and the state blocks already serve rows of several requests in one step.
+
+**What stays out:** prefix reuse, preemption, moving a waiting request's region to host memory, and more than one
+image a prompt.
 
 **Gates,** each on the recipe's card: one request through a region gives today's tokens and log-probabilities, bit for
 bit, and today's memory at rest; an admit-and-retire sequence returns device memory to its baseline; every request of
