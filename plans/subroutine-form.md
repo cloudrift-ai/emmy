@@ -1337,40 +1337,78 @@ where `_batched` finds the batch at the lift; a change of the form that moves ev
 - **What a fast one-kernel arm still needs:** keep for a value read by a recurrence's step, which removes the
   duplicated work the uncut arm recomputes, and item 3 under the sweep width.
 
-**State at the checkpoint** (2026-12-14, head `5147f956d`, then this plan merged in). Every commit is built and
-checked; nothing half done is on the branch. With the pick policy golden program 7 is correct against eager on all
-three outputs, 50 launches, compile 1,131 s. Without it, at the prior's pick: 740 s, 31 launches, and kernel 20 hung.
-The lift gives that program `pad` (the padded input, a region of its own) and one kernel with both recurrences, a
-grid of 48 heads, the chunk's final state and the two FP4 outputs (which read the head over 8 and 64 inside a loop
-over the 16 positions). The rows state keeps two slots (1.5 MB), the decays all 65, since they are read at many
-steps.
+**State at the checkpoint** (2026-12-14, head `5147f956d`). With the pick policy golden program 7 was correct against
+eager on all three outputs, 50 launches, compile 1,131 s; without it, at the prior's pick, kernel 20 hung.
 
-**Next, in order:**
-1. **Shared storage at depth** (item 3), a day or two. Under a sweep width a cell is a block, so a kernel's own
-   buffer can live in shared memory with the positions the grid binds dropped. The site: `TileOp.state_routes`
-   (`ir/tile/ir.py`) takes the own buffers of a kernel that runs its states itself, so `classic_state_keys` gives
-   them `STAGE@map.<n>/scan` sites (the codec spells one state stage under every state key; `_states` in
-   `ir/schedule/classic/sites.py` limits shared storage to one key today). The offer: `040_schedule.py` offers
-   `Stage(transport="smem")` only where `tile.carries`, and takes the kernel that runs its states itself where its
-   own buffers fit. The rewrite: a branch of `035_shared_carry.py` for a kernel with no serial axis, each own buffer
-   an `Smem` buffer and its port dropped (`_drop_private_ports` in `010_materialize`). Golden program 7's rows (two
-   slots of 64x64 f32, 32 KB a head) and decays fit. First file:
-   `emmy/compiler/pipeline/passes/lowering/materialize/035_shared_carry.py`.
-2. **Keep for a value a recurrence's step reads**, a day. `kept_seams` offers keep only where `tile.carries`; extend
-   it to a kernel that runs its steps itself, where the kept buffer is one more own buffer. First file:
-   `emmy/compiler/pipeline/passes/tile/_subroutine.py` (`kept_seams`, `kept_kernel`, `_keeps`).
-3. **FlashInfer's schedule as pins**, large and mostly a list of what does not build: the blocked inverse on tensor
-   cores; a product inside an output sweep the grid does not bind takes no tile (`_swept_root_refusal`); warp groups
-   with different roles at once. Start from golden program 7 pinned `WORK=t128` with the uncut arm
-   (`tests.compiler.helpers.uncut`). First file: `emmy/compiler/pipeline/passes/tile/schedule/040_schedule.py`.
-4. **Register storage at depth** (`lowering/kernel/_resident.py`), only if cheap after 1.
-5. **The restamp and the full suite** at the end: 6d moves the lowering again, so its goldens are stale until then.
+**Built after the checkpoint** (2026-12-14 and 15; #1563 based on main since #1562 merged):
 
-**One-offs left in so far** (goal 7): `_sunk` computes a round's value that reads an own buffer again in each loop
-of the round that reads it, because the term places a round's values ahead of its stores; the one-block rule still
-cuts a region with no grid; a piece's port names, and the workspaces of a cut nested in the lift's region cut, carry
-a temporary node id and the parent's digest (`add_70__placed_<digest>__state0`); the pick's recurrence policy, until
-PR 7's gate says otherwise.
+- **Shared storage at depth** (item 3). Each buffer of a kernel that runs its states itself is a route
+  (`map.<n>/scan`, `TileOp.state_routes`), and the buffers take one storage, spelled under every key. `d1/smem` is
+  offered under a sweep width where the cells one block holds fit together (`own_shared_shapes`: the positions a free
+  axis fills, the same in every store and load, dropped); `035_shared_carry._held` moves each buffer into a 16-byte
+  aligned, unpadded shared buffer of the block and drops its port. On the card the grouped delta rule and the gated
+  delta rule at four chunks and at one match eager with their states in shared memory, a block a head.
+- **A block a head at one chunk.** A sweep width is offered to a kernel that runs its states itself though a store of
+  its own buffers has no sweep (the decays' seed, one value a head): every lane runs every round. Before, one chunk
+  was offered one thread a head only, and golden program 7's uncut arm ran its 48 heads in one block.
+- **Keep for a value that reads a recurrence** (`kept_seams`). In a kernel that runs its recurrences itself each value
+  that reads one is a keep seam (none is a seam of a cut). One decision keeps every value its pins name, each stored
+  once ahead of what reads it, in the order they call each other. Golden program 7 offers 19.
+- **Two faults the kept kernels showed, fixed where they were.** The value numbering read an unrolled fold seeded in
+  its own loop's trip as a sum over that loop, so the Kernel IR optimizer merged the norm of row `j` with the norm of
+  row `i` of an outer loop of the same extent (a wrong answer on the card; `numbering/values.rs`, with a crate test).
+  The storing kernel moved ahead only the stores a state's seed reads directly, so a recurrence run ahead read a kept
+  value stored after it (`_seeds_ahead` now puts every store a statement reads ahead of it, at any remove).
+- **The one-block rule stops where nothing parts a kernel** (`gridded` gives `None`). A region whose recurrence it
+  already runs step by step has no region and no seam to cut, and the rule called itself without end: program 7 of the
+  Qwen3.6-35B-A3B-FP8 RTX 5090 recipe golden, found by the restamp. Such a kernel stays one block, as before 6d.
+
+**Golden program 7, the one-kernel arm** (RTX 5090). The Gated DeltaNet kernel's launch, under `WORK=t128` on it; the
+test helper `uncut` takes every other fork's fuse arm as well, which leaves two other kernels of the program at 40 s
+and 14 s.
+
+| Arm | Its launch | Against eager |
+| --- | --- | --- |
+| uncut, states in shared memory | past the 62 s watchdog | |
+| uncut, the 19 values kept | 46 s | 3 of 98,304 FP4 codes beyond one; the FP4 projection after them off in half its outputs |
+| the 36 plain values cut, the 19 kept | 0.30 s | every output in tolerance; 2 of 98,304 FP4 codes beyond one |
+
+Keep removes the recomputation of what reads the recurrences. What it does not reach is the projections, which read
+none: they are computed where read, in every nest and inside the rows' 63 steps, which every lane runs whole (a round
+is no lane's). The 36 plain values are those projections and norms, which FlashInfer's kernel takes as inputs. The
+pins name kernels by identity, so they are found by realizing the decisions first:
+`PLACE@k_513089ec2a8b/<seam>=cut` for the 36 and `=keep` for the 19 on the piece the cut leaves (`k_3fc818328e17`),
+and `WORK@k_6460517c81f1=t128` on the kernel the keep leaves. The two FP4 codes are not chased: a fault of an arm only
+a pin reaches.
+
+**FlashInfer's schedule as pins** (item 4). What builds is the last arm above: one kernel for the chunk with a block a
+head, the projections cut to inputs, every value computed once, the states in shared memory. What does not, sized:
+1. **No tensor-core tile in a kernel that runs its recurrences itself.** Every product's output coordinate is a sweep
+   the block's lanes share, no grid axis, so the offer refuses every tile (`_swept_root_refusal`): the kept one-chunk
+   rule has four product sites and none is offered one. FlashInfer runs its five products a chunk (K Kᵀ, Q Kᵀ, A V,
+   Kᵀ u, Q S) on tensor cores. It needs a tile whose cells are a block's threads over a round's sweep: the offer and
+   the binder (`_factor`). Large, a week or more; 2, 4 and 5 wait on it.
+2. **The solve as a blocked inverse on tensor cores.** Ours is 63 row steps, each run on every lane. Large, after 1.
+3. **One storage for every buffer of a kernel's own.** With the 19 kept values the buffers do not fit shared memory
+   together, so all of them stay in global memory; FlashInfer keeps the state and the chunk's tiles in shared memory.
+   A storage site per buffer: the codec spells a key per buffer already, the kernel schedule holds one stage. Medium,
+   days.
+4. **Warp specialization**, producer warps loading by TMA beside consumer warp groups: one worker inventory a kernel.
+   Large.
+5. **Operand staging inside a round** (cp.async or TMA of a chunk's q, k and v tiles): the staged edges belong to tiled
+   products, so none is reached before 1. Medium, after 1.
+6. **The FP4 group scale is no keep seam:** its cells read the head over 8 (`p1 / 8`), not a coordinate of their own
+   (`owned_by_a_block`). Small to medium: the grouped batch for a kept buffer.
+7. **Register storage at depth** (item 5) is not built: `resident_walk` holds the one state of a serial kernel in
+   fragments, every site of its step off. At depth it would hold several buffers across the rounds of a block. Not
+   cheap.
+
+**One-offs left in** (goal 7): `_sunk` computes a round's value that reads an own buffer again in each loop of the
+round that reads it, because the term places a round's values ahead of its stores; the one-block rule cuts a region
+with no grid, and leaves one nothing parts in one block; a piece's port names, and the workspaces of a cut nested in
+the lift's region cut, carry a temporary node id and the parent's digest (`add_70__placed_<digest>__state0`); the
+pick's recurrence policy, until PR 7's gate says otherwise; one storage for every buffer of a kernel's own; the sweep
+width's rule counts a kernel's own buffers apart from its outputs.
 
 **Card tests that fail on main too:** nine TMA tests on the dev box's RTX 5090 ("STAGE pin 'd2/smem-tma' does not
 resolve for this contraction", and `d2/smem-async`, `d2/smem`): `test_fp8_block_staged.py::test_the_byte_slab_
