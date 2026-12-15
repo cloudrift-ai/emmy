@@ -415,13 +415,15 @@ def steps_apart(tile: TileOp) -> tuple[Seam, ...]:
     return tuple(seam for seam in seams if seam.target.seed is not None or seam.target in seeds)
 
 
-def gridded(root: Node) -> Graph:
+def gridded(root: Node) -> Graph | None:
     """The fragment that gives a grid to every recurrence of ``root``'s kernel, which would run them in one block
     (:func:`one_block`): the kernel parted into its output regions, or, where it has one, cut into the kernels of its
     steps (:func:`steps_apart`). A region that still runs one in one block is cut the same way, as every piece of a
     cut is (:func:`realize`). An output that reads none of the steps, like a padded input beside them, shares no batch
-    with them, and kept beside them leaves the kernel no grid."""
-    return realize(root, region_seams(root.op) or steps_apart(root.op))
+    with them, and kept beside them leaves the kernel no grid. ``None`` where neither parts the kernel: one region,
+    whose recurrences it runs step by step already, so none is a seam; it stays one block."""
+    seams = region_seams(root.op) or steps_apart(root.op)
+    return realize(root, seams) if seams else None
 
 
 def one_block(tile: TileOp) -> bool:
@@ -868,8 +870,8 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     # A piece that would run a recurrence in one block gets a grid as the lift gives one to any kernel.
     for node in [node for node in fragment.nodes.values() if isinstance(node.op, TileOp)]:
         node.op = node.op.with_io(fragment, node)
-        if one_block(node.op):
-            fragment.splice(gridded(node), consumed={node.id}, output=output_map(node))
+        if one_block(node.op) and (parted := gridded(node)) is not None:
+            fragment.splice(parted, consumed={node.id}, output=output_map(node))
     return fragment
 
 

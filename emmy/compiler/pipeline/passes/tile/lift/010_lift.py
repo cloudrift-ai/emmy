@@ -26,12 +26,12 @@ def rewrite(match: Match, root: Node, ctx=None):
     if not tile.own_buffers:
         return replace(tile, loop=loop, outputs={root.output.name: root.output})
     lifted = replace(tile, source=loop, loop=loop)
-    if one_block(lifted):
+    held = replace(root, op=lifted)
+    if one_block(lifted) and (parted := gridded(held)) is not None:
         # What the lowering lacks is a grid for the kernel that would hold the recurrence: the cut that gives it one
         # is the one arm.
-        held = replace(root, op=lifted)
         match.output = output_map(held)
-        return gridded(held)
+        return parted
     # A buffer of the kernel's own: a state it carries between launches (``TileOp.states``), which the classic
     # schedule realizes as a buffer the kernel owns, or one it stores and loads in one launch. The node gains that
     # port here, a splice where every other lift is a rebind — which threads the loop op in as the tile's

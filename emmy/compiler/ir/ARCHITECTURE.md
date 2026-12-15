@@ -496,7 +496,9 @@ a layout, and a layout follows the kernel that reads the value. The seed is hand
 order, and every reader finds a cell by what the step does with it, never by its place. The store of a step
 is the last statement of its scope: every other read of the state there is of a step before, and stands ahead of it. A
 recurrence the kernel does not run step by step runs its steps in a nest of its own, ahead of the rest, and every call
-of it reads the state there, a call at the step's own coordinates too: one nest stores each state. The steps of a
+of it reads the state there, a call at the step's own coordinates too: one nest stores each state. A nest stands
+behind every store of a buffer it reads, and of a buffer its state's seed reads, at any remove (`_seeds_ahead`): a
+recurrence run ahead may read a value the kernel keeps, and that value another. The steps of a
 nest run outermost by the normal form's own rule for a loop a nest reads its own store back along
 (`canonicalize_free_axis_order`, which reads `Body::reads_back`). The seed comes back beside it. A kernel that runs the
 steps itself stores the seed in the state's own buffer, in a slot ahead of the first step (`seeded`): a step loads the
