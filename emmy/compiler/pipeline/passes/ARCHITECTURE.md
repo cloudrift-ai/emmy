@@ -119,8 +119,9 @@ last ones; the step is then taken at the state's last step again, so it reads no
 stores a state nothing reads. Any other recurrence runs its steps in a nest of its own, ahead of what reads it. A
 recurrence inside a step carries the outer step among its cells.
 
-Every recurrence the kernel does not carry between launches is a seam (`PLACE@s_<12 hex>`, the recurrence's name), and
-so is a seed the kernel computes: whether one is cut is the placement fork's, by evidence. Cut out, the recurrence is
+A recurrence the kernel runs ahead of what reads it, or in the loop that reads it back, is a seam (`PLACE@s_<12 hex>`,
+the recurrence's name), and so is a seed the kernel computes: whether one is cut is the placement fork's, by evidence.
+Cut out, the recurrence is
 the kernel of its own steps, which stores every step, or the last alone where nothing reads another; the rest reads
 the stored steps back, and the seed before the first. That cut starts as every cut does (`_stored_pieces`): its
 workspaces take the cut's one layout rule below, laid out as the kernel that reads them walks them, and a state and
@@ -170,8 +171,9 @@ called and whatever program they were fused in.
 
 Every subroutine is a seam (`cuttable_seams`) but six kinds: one with no parameter that folds nothing is a scalar the
 kernel computes in passing (a one-row kernel's statistic has no parameter either, and is a seam stored in one cell); one
-that only loads copies global memory; a recurrence and its seed are the kernel's state; one that calls a recurrence
-runs inside the step, after the step before it; a pointwise value the kernel only stores is the value of an output,
+that only loads copies global memory; a recurrence and its seed are seams only as the paragraph above on recurrences
+says; one that calls a recurrence runs inside the step, after the step before it; a pointwise value the kernel only
+stores is the value of an output,
 which a cut would store and copy; and one the kernel only copies to its outputs is the kernel itself: every store
 writes it at the coordinates it is computed at, and converts it at most by storing it. That last cut is no decision,
 and a stored decision whose piece is its parent would price itself without end, which the tune DB refuses to store.
@@ -225,15 +227,16 @@ fragment's rows and columns.
 
 **An output region is the second kind of seam.** A kernel can hand some of its outputs to a piece of their own, with
 what only they read: no workspace is written. Outputs belong to one region where their stores share a statement outside
-a call, or call the same pointwise subroutine, directly or through another pointwise one. A reduction or a scalar two
-stores call does not join them: each piece computes it, or a cut beside the regions stores it for both. A region is
+a call, or call the same pointwise subroutine, directly or through another pointwise one, or reach the same recurrence,
+through any reduction: each piece would run every step of it again. Any other reduction or scalar two stores call does
+not join them: each piece computes it, or a cut beside the regions stores it for both. A region is
 spelled `PLACE@store.<n>`, `n` the place of its first output among the roles the kernel's exact identity names
 (`canonical_buffers`), and a kernel with one region offers none. The number follows no buffer name and no store order: a
 cut piece's outputs are workspaces named after its parent, so one piece reached from two targets stores them in another
 order from each, and one name has to mean one cut on both. The regions belong to the decision (`region_seams`): cut
 beside subroutines, they are the regions of the body once those subroutines are stored, so storing a value two stores
 share can separate their outputs. Of exactly two regions, cutting either leaves the same two pieces, so the pass offers
-one arm, the first region's. A kernel that holds a recurrence offers no region. A piece's grid follows `TileOp`'s
+one arm, the first region's. A piece's grid follows `TileOp`'s
 `promoted_sweep`; separating stores whose axes differ can expose the `(m, n)` pair that a contraction's schedule needs.
 A piece stored over a buffer another kernel writes (`Tensor.alias`) keeps that buffer as an input, though its body never
 loads it: the edge is what orders the piece after the buffer's producer and keeps the producer read.
@@ -903,9 +906,10 @@ The region holds them all, and the join reads each stored edge as what it comput
 steps is a call of the recurrence at that step, or at its last where the store kept the last alone; a
 buffer a recurrence's step or seed reads from a member is the member's value, inline in the step; a recurrence that
 feeds another is called from the other's step. The merged kernel holds every recurrence of the region and no store of
-a state. Storing is the cut's work at the lift (above): which recurrences become kernels of their own steps follows
-from how the merged kernel reads them, and which of a step's other values are stored is `030_cut`'s fork, decided by
-evidence. A step that holds its producer inline recomputes a value that reads no state once per cell of the state
+a state. Storing is `030_cut`'s fork, decided by evidence: which recurrences become kernels of their own steps, and
+which of a step's other values are stored. A kernel that would run a recurrence in one block, with no grid, is the one
+exception: the lift cuts its recurrences out, an arm of one (`gridded`). A step that holds its producer inline
+recomputes a value that reads no state once per cell of the state
 until a cut stores it, so a fused arm of such a kernel is slow by construction and the seams are what make it fast.
 
 ## Kernel boundaries after maximal fusion
@@ -923,8 +927,7 @@ that canonical input:
   subroutines that read no state: such a value is the same at whichever step reads it, so its kernel computes every
   step's cells ahead, the step among the workspace's coordinates where the value reads it, and the kernel that keeps the
   state reads them back. A value that reads the state runs inside the step and is no seam. A workspace spans its
-  subroutine's parameters, in the order the loops around its first call bind what its arguments read, and nothing
-  else. A pointwise
+  subroutine's parameters, laid out by the cut's one layout rule (above), and nothing else. A pointwise
   subroutine's workspace keeps the dtype the value is computed at, including any explicit rounding in the producer. A
   downstream output encode cannot choose that earlier operand's precision: a BF16 operand feeding an FP8 output remains
   BF16 at the cut. An operand decoded from codes the kernel itself quantized is stored as its codes, at the storage

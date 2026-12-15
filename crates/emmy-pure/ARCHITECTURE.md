@@ -60,7 +60,9 @@ and a view are values: they compare by what they hold.
   term read along a block of a partition counts for the block's coordinate (`Fold::block_start`): it is evaluated at
   `start + trip`, so the nest is ordered as it would be were the start written into every index. A map's value
   counts for what its step is evaluated over, never for the coordinates of an operand it only carries to a store, so
-  two stores of other extents that share one value sweep side by side.
+  two stores of other extents that share one value sweep side by side. Sibling loops that store stand in the order of
+  the kernel's stores (`in_store_order`), the order of the kernel the term was lifted from, where a store of a buffer
+  stands ahead of what loads it; a loop that stores nothing keeps its place.
 - `range.rs` — `Fold::scheduled`: the tree as the schedule addresses it and a kernel tier lowers it. A tier reads
   a term's range itself, so every term keeps its range. A range starts at the greatest of its starts and ends at
   the least of its ends. A block of a split (an axis whose window is a partition) leaves from the start some end

@@ -1567,8 +1567,9 @@ enumerator spells each family exactly once, site-local, where a row becomes stor
 
 **`PLACE`** (STR structural fork, `fuse`, `cut` or `keep`) — the kernel placement of a seam: a subroutine of the
 kernel's outlined body, addressed by its content (`PLACE@s_<12 hex>`), or an output region (`PLACE@store.<n>`), decided
-before classic sites exist. The maximal fused kernel and every cut are siblings (`passes/ARCHITECTURE.md`). A value of
-a step is a seam whose one arm is `keep`: the kernel computes it once a step into a buffer of its own. A cut is
+before classic sites exist. The maximal fused kernel and every cut are siblings (`passes/ARCHITECTURE.md`). A value no
+piece can compute ahead of the steps it reads (a value of a step, or a value that reads a recurrence the kernel runs
+itself) is a seam whose one arm is `keep`: the kernel computes it once into a buffer of its own. A cut is
 consumed by the graph splice and therefore is not stamped on either fresh kernel; exact routing replay reads it from
 the structural decision trace. A pinned cut decides the one fork its pins name; the pieces it leaves are kernels of
 their own names, re-enter placement and take their own fork, which a kernel pin naming them
@@ -1644,15 +1645,17 @@ retired `ring` flag compiled byte-identically with and without it), and `smem` /
 never spelled. See `lowering/kernel/ARCHITECTURE.md`.
 
 `STAGE` names where a site keeps a value it reads more than once. A staged operand is one such value; the state a
-kernel carries across the steps of a loop is another. A carrying kernel has one more `STAGE` site, at the route of its
-carrying fold (bare when it is the row's only `STAGE` site), with three values:
+kernel carries across the steps of a loop is another. A carrying kernel has one more `STAGE` site, at its state's
+route `map.1/scan` (bare when it is the row's only `STAGE` site); a kernel that runs its states' steps itself has one
+at the route of each of its own buffers, `map.<n>/scan` (`ir/schedule/ARCHITECTURE.md`). A carrying kernel's site
+takes three values:
 
 - empty — the state lives in global memory and each step is one ordered launch.
 - `d1/smem` — the state lives in two shared buffers, each row padded by one column, and the steps run inside one
   launch. The schedule offers it only when the state reads prove CTA ownership, both buffers fit the card's shared
   memory, and the row runs a one-dimensional cooperative thread tile. `lowering/materialize/035_shared_carry` realizes it,
   and rejects the row where the lowered kernel cannot hold the layout. A store that does not read the step — the
-  state a rolled scan ends with — is written once under either storage. Shared storage is not a rule: with few
+  state a recurrence ends with — is written once under either storage. Shared storage is not a rule: with few
   independent batches and a large per-step grid it serializes the card (2 CTAs doing every row: 163 ms against
   2.8 ms for ordered launches on a V100), so evidence decides.
 - `d1/reg` — persistent register storage for a matrix recurrence whose rows are independent across warps. The chunk
@@ -1756,8 +1759,8 @@ of algebraic rewrites they may apply are documented there too.
 | `frontend/decomposition/` | Rewrite frontend ops (`LinearOp`, `MatmulOp`, `SdpaOp`, layout ops, fused `rms_norm` / `layer_norm` / `softmax`) into tensor-IR primitives + layout-only `IndexMapOp`s, broadcast-explicit via `_broadcast.broadcast_to`. |
 | `frontend/optimization/`  | `compose_indexmaps`: collapse chains of single-source / single-consumer `IndexMapOp` into one coord_map, so trivial layout kernels don't block fusion. |
 | `loop/lowering/`           | `lower_*` rules wrap each surviving tensor primitive in a single-op `LoopOp`; an additive scan writes its accumulator after every ordered scan-axis update. |
-| `loop/fusion/`            | `merge_loop_ops` first rolls every unrolled recurrence its regions hold into one kernel that carries its state (`passes/ARCHITECTURE.md`), then maximally splices each Loop region without consulting Tile IR or schedule support. Non-reconvergent consumers become ports of one multi-output `LoopOp`; one shared splicer worklist deduplicates their common producers. Only semantic splice legality stops a merge. `type_loads` then writes on every load of a fused kernel, and of the subroutines it keeps, the type of the buffer it reads, so the body says how wide each value is. |
-| `tile/{lift,cut,schedule}/` | `010_lift` forms each kernel through `lift_kernel`, its recurrences included (each a loop of the term, or the kernel's serial axis where the kernel is the steps of its states and nothing else; cutting one out is a choice of `030_cut`), the formation cut and split pieces share: it re-fuses free axes a fused reshape split (`p → f/Q, q → f%Q`, kept only when every access folds clean), so split and unsplit spellings of one contraction converge to one kernel identity, then converts the complete inner loop nest to a canonically factored Fold tree; `020_twisted` rewrites the exp family; `030_cut` reaches a fixpoint over stored-edge cuts, constant layouts, then cross-CTA splits; `040_schedule` schedules each stored tree. |
+| `loop/fusion/`            | `merge_loop_ops` decides every region of the Loop subgraph, then joins each into one kernel without consulting Tile IR or schedule support: each loop's stored value is a subroutine and each read of it a call (`assembly.joined`), and the normal form writes an unrolled recurrence as one recurrence (`passes/ARCHITECTURE.md`). Non-reconvergent consumers become ports of one multi-output `LoopOp`. Only semantic splice legality stops a merge. `type_loads` then writes on every load of a fused kernel, and of the subroutines it keeps, the type of the buffer it reads, so the body says how wide each value is. |
+| `tile/{lift,cut,schedule}/` | `010_lift` forms each kernel through `lift_kernel`, its recurrences included (each a loop of the term, or the kernel's serial axis where the kernel is the steps of its states and nothing else; cutting one out is a choice of `030_cut`, but for a kernel that would run it in one block, which the lift cuts), the formation cut and split pieces share: it re-fuses free axes a fused reshape split (`p → f/Q, q → f%Q`, kept only when every access folds clean), so split and unsplit spellings of one contraction converge to one kernel identity, then converts the complete inner loop nest to a canonically factored Fold tree; `020_twisted` rewrites the exp family; `030_cut` reaches a fixpoint over stored-edge cuts, constant layouts, then cross-CTA splits; `040_schedule` schedules each stored tree. |
 | `lowering/kernel/`        | `010_materialize` lowers the selected schedule through `_factor.factorize`, followed by the Kernel IR peepholes. See [`passes/lowering/kernel/ARCHITECTURE.md`](passes/lowering/kernel/ARCHITECTURE.md). |
 | `lowering/cuda/`          | `delegate_zero_init` (first) moves an atomic accumulator's per-launch zero-init off the runtime memset and into a dataflow-predecessor kernel as a `ZeroPrologue` stmt (every thread of the grid writes a stride of zero words ahead of the kernel's own work; stream order guarantees happen-before) — one CUDA-graph MEMSET node saved per site; the capture's first launch and symbolic-shaped accumulators keep their memset, and the slab planner starts the buffer's live interval at the delegating launch (`CudaOp.zero_prologues`). `lower_kernelop` then compiles the kernel to PTX with the Kernel IR to PTX compiler (`ir/kernel/ptx.py`, the `emmy-ptx` crate) and mutates the node's op to `CudaOp` in place; a refusal of the compiler is an error. |
 

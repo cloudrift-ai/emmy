@@ -62,8 +62,9 @@ so the materializer declines the row as a rejecting skip, like `UnbindableProjec
 next row, and when no row keeps the store, the `LoweringError` names the kernel and the output. A register
 materialization returns before this check: its state port has no store by design, and `_drop_private_ports` removes it.
 
-For a register materialization, `factorize` emits the same Fold tree as C fragments through `_register`.
-The ordered axis becomes a `Loop` inside the CTA, enclosed by FP32 state declarations. Equal fragment
+For a register materialization, `010_materialize` calls `resident_walk` (`_resident.py`) instead of `factorize`: it
+emits the carrying kernel's Fold tree as register fragments. The ordered axis becomes a `Loop` inside the CTA,
+enclosed by FP32 state declarations. Equal fragment
 expressions share results. The schedule proves row ownership before lowering; the emitter uses the atom's
 geometry with existing `FragmentApply`, `MmaSyncPtx`, `FragmentPromote`, and `RegStore` nodes. `FragmentRepack`
 supplies C→A and C→B conversion, with every warp lane participating. Loads clamp padded coordinates, stores guard
@@ -859,8 +860,8 @@ per-cell path. Each shared row is padded by one column, so column-strided reads 
 The resource check includes both state buffers and the reduction's existing shared scratch. Evidence picks between
 shared and global storage; ownership, supported geometry and the card's shared-memory limit decide only legality.
 
-A store that does not read the step is the state a rolled scan ends with (`loop/fusion/_recurrence`): every
-step would write the same cells, and only the last step's are read. Both storages write it once. The ordered launches
+A store that does not read the step is the state a recurrence ends with: every step would write the same cells, and
+only the last step's are read. Both storages write it once. The ordered launches
 store it behind the last launch (`036_keep_last_store`). The shared layout stores it from its buffer after the loop
 over the steps, and declines a store that is not the state itself at the state's data type. With no snapshot left to
 store each step, the whole-CTA copy has only the two buffers to keep in agreement, and the buffer a step writes

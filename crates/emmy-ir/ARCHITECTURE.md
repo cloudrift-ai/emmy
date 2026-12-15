@@ -1,15 +1,15 @@
 # The statement and expression vocabulary
 
 `emmy-ir` implements what `emmy/compiler/ir/stmt` and `emmy/compiler/ir/expression.py` export: the expression types
-and their text, the forty-five statement types, `Body`, the body text, the statement protocol, value numbering,
+and their text, the statement types, `Body`, the body text, the statement protocol, value numbering,
 identity and body normalization. Pure Rust, no Python in it, so `cargo test -p emmy-ir` runs it alone, and the tests
 of the normalization steps sit beside the steps there. The extension beside it, `emmy-ir-py`, is the `emmy.emmy_ir`
 module those two Python packages re-export from (and `ir/pure`, from the `emmy-pure` crate beside this one, which
 holds the pure terms over this vocabulary: `crates/emmy-pure/ARCHITECTURE.md`); `make setup` builds it into the package
 like the runtime extension.
-It exports the driver, `normalize_body`, the step that expands a call (`expand_calls`), the steps a pass calls on its
-own (`one_operation_per_definition`, `simplify_body`, `prepare_body`) and the lambda normalization
-(`normalize_lambda_body`: `fragment_order`, then `canonical_values`), no other step. Design: `ir/ARCHITECTURE.md` owns what a
+It exports the entry points of the normal form and the steps a pass calls on its own, which
+`tests/architecture/test_layering.py` lists (`_STEPS`), and no other step; the lambda normalization among them
+(`normalize_lambda_body`) is `fragment_order`, then `canonical_values`. Design: `ir/ARCHITECTURE.md` owns what a
 statement, a body and the normal form ARE; this file says how the crate holds them.
 
 ## Layout
@@ -142,8 +142,7 @@ line.
 roles and the digest; `congruence.rs` the congruent carried states (`congruent_states`), numbered with every grouped
 state keyed by its group until the groups hold; `advance.rs` the proof that bodies are one step taken again and
 again (`prove`), over the numbering with coordinate integers apart (`value_numbers_apart`), which no kernel identity
-reads; the digest over that numbering with those integers left out (`digest_apart`, `identity_apart`) is the key a
-body shares with the same computation at other offsets. Statements are keyed by their position in the body they sit
+reads. Statements are keyed by their position in the body they sit
 in (a `StmtRef`), so a body that holds one statement object twice numbers it twice and nothing is copied first; digest
 material is a `Key` tree hashed with BLAKE3 (`Number`, 128 bits), and every order among ties is by `Key`'s total
 order. A value carries its parameters to every statement that reads it, so a `Param` is shared, not copied, and keeps a
@@ -219,8 +218,9 @@ kernel body's also put a condition its test decides in the place of the side it 
 side that test the same thing (a register tile's row of guarded stores) into one. The canonical
 steps make equal bodies one body: sibling reduce loops over one axis merged into one loop, the
 sibling order, the operand order its ranks spell, and the sequential names. An identity reads a Loop IR body, so
-`normalize_body` runs both until they settle. No identity reads a kernel body, so a `KernelOp` takes the optimizing
-steps alone, through `optimize_body`, at construction: its statements stand in the order and under the names the pass
+the normal form of the operations (`operations`) runs both until they settle. No identity reads a kernel body, so a
+`KernelOp` takes the optimizing steps alone, through `optimize_body`, at construction: its statements stand in the order
+and under the names the pass
 that built them wrote, and its loops stay the loops its schedule wrote, which is what a listing shows and what the
 CUDA compiler schedules. The merge is the step that shows the difference: four rows' reduce loops are one body in Loop
 IR, and as one kernel loop four times the size they ran at half the speed on an A100. Motion can put two bindings of
@@ -263,9 +263,10 @@ of two over a dividend the ranges prove non-negative as a shift and a mask, the 
 
 ## Memos
 
-What a process remembers across bodies is four `memo::Memo`s, the normal forms and the optimized forms
-(`normal_forms`, `optimized_forms` in the normalization driver) and the identities and the keys apart (`identities`,
-`apart_identities` in `identity.rs`), each bounded by the weight its entries hold between them: an entry weighs the
+What a process remembers across bodies is five `memo::Memo`s: the normal forms, the forms of the operations, the
+written-out forms and the optimized forms (`normal_forms`, `operation_forms`, `written_forms`, `optimized_forms` in the
+normalization driver) and the identities (`identities` in `identity.rs`), each bounded by the weight its entries hold
+between them: an entry weighs the
 statements of the bodies it holds, `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of
 statements and a bound by entry count let a process that lowers many goldens hold gigabytes of normal forms. The
 caches are `quick_cache`'s: evicting by its one policy (S3-FIFO), sharded so no lock is held across a computation, and
@@ -285,7 +286,7 @@ object keeps its one wrapper. A purge of their dead entries walks the whole tabl
 inserts as the last left entries alive, never fewer than 1,024: an insert costs a constant share of the walks. (A
 purge due whenever the size was a multiple of 1,024 walked the table on every insert that reused a dead object's
 address, which a body made and dropped in a loop does every time: building one body took milliseconds once a few
-hundred thousand were alive.) `memo::clear_all` empties the four memos, and the extension's `clear_memos` does that
+hundred thousand were alive.) `memo::clear_all` empties the five memos, and the extension's `clear_memos` does that
 and purges the wrapper tables of what only the memos kept alive. Nothing but time is lost, and only where a body comes
 back: the test suite calls it after every test, since a memo filled to its bound keeps its bodies and their statement
 wrappers in the worker to the end of the session.
@@ -299,8 +300,9 @@ before its dtype; sibling loops sort by a digest of their extent; a commutative 
 loads and the copies that widen them, then computed values with the deeper cone first, then by value. Changing a rule
 moves identities: a restamp decision.
 The order permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
-turn spells by; so `normalize_uncached` runs its rounds until one whole round leaves the body alone, and refuses a body
-that does not settle in eight. For that to settle, a number must not read what the order decides: the numbering keys a
+turn spells by; so the normal form of the operations (`operations`) runs its rounds until one whole round leaves the
+body alone, and refuses a body that does not settle in eight. For that to settle, a number must not read what the
+order decides: the numbering keys a
 chain of one associative commutative operation as one node over every term (`Chains::Flat`), so the two associations
 the term order can give a sum number alike; the exact identity is keyed the same way. The clustered identity keeps the
 chain (`Chains::Kept`): it spells every FMA-class tree as a chain of one representative, and the shape of that chain is

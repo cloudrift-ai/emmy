@@ -240,10 +240,10 @@ lightweight value objects (`ElementwiseImpl`, not `ElementwiseOp`) so the surrou
 
 `ir/stmt/` is the vocabulary all three IRs share, so the rest of the compiler uses it through one package and nothing
 else: no submodule path, no private name. The package exports the statement types, `Body` and `OutputSpec`,
-`normalize_body` and `canonicalize_identity`, a few functions over statements (`free_names`, `exposed_defines`,
+`canonicalize_identity`, a few functions over statements (`free_names`, `exposed_defines`,
 `ordering_constraints`, `dtype_promote`, `reduce_strength`, `check_types`, `check_input`),
-the text form (`pretty_body`, `parse_body`), three normalization steps a caller may run on its own
-(`one_operation_per_definition`, `simplify_body`, `prepare_body`), the lambda normalization (`normalize_lambda_body`),
+the text form (`pretty_body`, `parse_body`), the entry points of normalization and the steps a caller may run on its
+own (`_STEPS` in `tests/architecture/test_layering.py` lists them),
 the two statement types fusion's body assembly in `ir/loop/`
 builds a region with (`Call`, `Subroutine`), and the names of a statement type's fields (`fields_of`). The statement
 types, `Body`, the protocol, the text, the value numbering and the normalization are implemented in Rust — the
@@ -804,8 +804,8 @@ every identity digest, and answers to no knob, pin or evidence; nothing under `i
 them. Every function in the module runs inside `normalize_body`. A body → body transform that something decides — a
 knob the search sets, a pin, a pass stage — is a pipeline pass and lives in the pass file owning that decision, even
 when another pass could reuse it from here. A pass may call a normalization step; normalization never calls a pass.
-`tests/architecture/test_layering.py` holds the module to one exported entry point, to no transform that no
-normalization step calls, and `ir/` to no pipeline import.
+`tests/architecture/test_layering.py` holds the module to the entry points and steps it lists (`_STEPS`), to no
+transform that no normalization step calls, and `ir/` to no pipeline import.
 
 `BodyOp.__post_init__`, the base `LoopOp` and `KernelOp` share, gives the body its form. A `LoopOp` takes
 `normalize_body`, so every constructed `LoopOp` (including intermediate fusion results) is canonicalized before
@@ -903,11 +903,12 @@ in the step its reads are the step's own, and where its call names the recurrenc
 gated delta rule holds one: the value each chunk computes beside its state, which the state's step and the output
 both read. No cut takes a value of a step, so the cut reads the kernel with each computed where it is read
 (`steps_written_out`), and so does the storing kernel of a recurrence (`stored_in_place`). A kernel may keep one
-instead (`kept_kernel` in the cut's module): the value is stored once a step into a buffer the kernel owns, at the
-head of the loop that is the step of its recurrence and over the cells no loop around that one binds, and every call
-of it, the one in the recurrence's step too, loads the buffer. That kernel stores and loads one buffer within a
-step, so the order of its sibling loops matters: the term's lowering keeps the loops that store in the order of the
-kernel's stores, which is the order of the kernel the term was lifted from (`Fold.lower`).
+instead (`kept_kernel` in the cut's module; the passes `ARCHITECTURE.md` says which values a kernel keeps): the value is
+stored once a step into a buffer the kernel owns, at the head of the loop that is the step of its recurrence and over
+the cells no loop around that one binds, and every call of it, the one in the recurrence's step too, loads the buffer.
+That kernel stores and loads one buffer within a step, so the order of its sibling loops matters: the term's lowering
+keeps the loops that store in the order of the kernel's stores, which is the order of the kernel the term was lifted
+from (`Fold.lower`).
 
 **How a value is made a subroutine** (`outline_value`). The subroutine is the value with everything it
 reads, down to the loads and to the calls of other subroutines. A value is a subroutine only where it is a value of
@@ -959,11 +960,11 @@ The arguments are simplified first, so an index through a few reshapes does not 
 the sharing is the normal form's: placement keeps one of every equal value, and the merge of sibling reduce loops
 makes independent reductions that walk one range one loop. Two projections against one operand are then one reduction
 with two accumulators, which is the loop the Tile lift forms one fold from. So the lift reads a kernel written out,
-and so do the pass that cuts a recurrence out of a step, the roll's proof of a step, the host runner and the
-structural features. A `LoopOp` read so is a `WrittenOut`: the same kernel, whose body is formed written out, so a
-reader that rewrites it gets a kernel written out back. No graph node and no stored file holds one. A statement keeps
-the place it has among the others: a call that stands after a store reads the buffer as the store left it. A call of
-a recurrence stays (its steps are a loop), and the calls its body and its seed hold are expanded.
+and so do the roll's proof of a step, the host runner and the structural features. A `LoopOp` read so is a
+`WrittenOut`: the same kernel, whose body is formed written out, so a reader that rewrites it gets a kernel written
+out back. No graph node and no stored file holds one. A statement keeps the place it has among the others: a call that
+stands after a store reads the buffer as the store left it. A call of a recurrence stays (its steps are a loop), and the
+calls its body and its seed hold are expanded.
 
 **Identity.** A Tile kernel is lifted from the written-out body, so its term holds no call but a recurrence's, and its
 identity, the key of measured evidence, is the lowering of that term: the rule moves no Tile kernel's identity. A
@@ -1104,10 +1105,11 @@ writes the chain out, and the answer is the roll, never a smaller region.
   its buffer, as the guard a scatter's lowering writes keeps it. A copy another statement reads stays in the body
   whatever the select does, so copies merge only where the select alone reads two of them: the merge then takes more
   out of the body than it adds. A branch that is another body, reads another buffer or calls another subroutine stays
-  a branch, and so does the first chunk of a loop that carries a state: it reads the zero the state starts from,
-  folded in. The merge has one cost. A value of the chunk that stood outside the loop over the coordinate reads the
-  coordinate's quotient once merged, and placement cannot hoist what reads it: where the chunk is the quotient of the
-  row, a sum each chunk computed once is computed at every row of the chunk.
+  a branch. The first chunk of a loop that carries a state reads the zero the state starts from, folded in, so no
+  stride pairs it with the others; it joins them where their body at its place, with the seed written in, is one
+  kernel with it (`placed`). The merge has one cost. A value of the chunk that stood outside the loop over the
+  coordinate reads the coordinate's quotient once merged, and placement cannot hoist what reads it: where the chunk is
+  the quotient of the row, a sum each chunk computed once is computed at every row of the chunk.
 - the seed reading — a read of a recurrence at a cell no earlier step defined is a call of its seed. It runs on the
   recurrence's storing kernel when the recurrence's subroutine is made canonical. A step that keeps the state as it
   stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines one row a step;
@@ -1115,7 +1117,7 @@ writes the chain out, and the answer is the roll, never a smaller region.
   forward substitution reads its coefficients from the row it is about to define, so they are no part of its state
   and the step is affine in what is. Which copy of the value a kernel reads is where its bytes come from, and that is
   a lowering's to say: a kernel that keeps its state in shared memory serves such a read from the state it holds
-  (`lowering/kernel/035_shared_carry`).
+  (`lowering/materialize/035_shared_carry`).
 - `merge_sibling_reduce_loops` — unify the axes of sibling reduce loops that are one loop, then merge matching Loops
   before descending into their children. Two loops match when they walk one extent and one range. A parent merge
   therefore exposes child reductions to the same walk. Two sibling reduce loops that walk alike are one loop on
@@ -1183,9 +1185,7 @@ writes the chain out, and the answer is the roll, never a smaller region.
   stands — ahead of its update the step before, behind it the updated value — so the online softmax's rescale reads the
   old maximum beside the new one. A scope whose bindings and reads wait on each other has no reading, and normalization
   refuses it.
-- The driver repeats whole rounds until one leaves the body alone, takes the least by text of forms the rounds
-  alternate between (the crate's `ARCHITECTURE.md` says which bodies do that), and refuses a body that does neither
-  in eight.
+- The driver repeats whole rounds until one leaves the body alone, and refuses a body that does not settle in eight.
   Inside a round, the steps that feed each other run to their own fixed point where they sit: a value placed outside
   its loop can expose a sibling merge, two reads placement made one can leave a predicate constant, and a merge
   exposes values to place, so the merge, the expression simplification and placement run until the first two leave
@@ -1238,12 +1238,9 @@ placement computes once.
 `value_numbers_apart` is the same numbering with the integer of every affine coordinate expression taken apart: an
 index `a + 64` is the form `a`, shared as a parameter is, and the integer 64, a parameter of its own at every place
 one is written; a loop's static extent is a parameter of the loop. An offset inside a reduction then never reaches a
-number. No kernel identity reads this mode. `Body.identity_apart` is the digest over it with those integers left out
-and the buffers keyed by use, as the identity keys them: the key a body shares with the same computation at other
-offsets, bounds and extents. The roll finds the candidates for the copies of a step by it; nothing is keyed by it and
-nothing stores it. `numbering::prove` reads the same mode for the copies of an unrolled step: their scope trees are
-one tree once those integers are left out, every integer moves by one amount per step, and the first copy with its
-integers moved to step `j` has copy `j`'s tree with every integer keyed by its value. Two bodies that read other
+number. No kernel identity reads this mode. `numbering::prove` reads it for the copies of an unrolled step: their scope
+trees are one tree once those integers are left out, every integer moves by one amount per step, and the first copy with
+its integers moved to step `j` has copy `j`'s tree with every integer keyed by its value. Two bodies that read other
 buffers, or hold another number of statements, are told apart as they stand, before anything is numbered: most bodies
 that are no step say so that way. `Proved::at` is the step at a step number, or at the step a coordinate expression
 reads: the axis of the loop that walks, or the quotient of a coordinate less the step the walk starts from. There a
@@ -1339,12 +1336,12 @@ uses the statement module through its exported interface. The splicer chooses gr
 in a validated `LoopOp`. Every legal fusion region is still built whole. The worklist (`Splicer`) is left with one
 job: it outlines the value a recurrence's storing kernel stores, which `recurrence` forms the recurrence from.
 
-Before dependency reconstruction, `splice_graph` finds output equivalence clusters: single-owner copy chains ending
+Before the join, `splice_graph` finds output equivalence clusters: single-owner copy chains ending
 at a terminal graph output, with the same dtype and element count and an exact symbolic proof that the source and
 destination coordinates are related by a reshape and axis permutation. Equal element count alone is insufficient;
 slices, broadcasts, and conversions remain ordinary edges. The proof compares each source coordinate with one
 mixed-radix digit of the destination's dense flat address, then composes those inverse layouts across the chain. The
-splicer retargets the computed source's `Write` through that inverse and removes the copy roots from reconstruction.
+splicer retargets the computed source's `Write` through that inverse and removes the copy roots from the join.
 This preserves the producer's loop geometry through terminal reshape/transpose chains without enumerating the output
 domain. A leading dimension both shapes share as the same symbol (the token axis of a serving prefill program) has
 no dense flat address to digitize; the proof strips it, proves the static trailing shapes, and the retarget carries
@@ -1352,12 +1349,11 @@ the source's leading index through unchanged. Without that the symbolic prefill 
 ordinary edges, and the fused half took a different form from its static twins — projections recomputed under
 every per-column statistic.
 
-A `Write` that observes an `Accum` inside that accumulator's own reduce scope is an ordered prefix output. The
-splicer refuses that shape whether it is the merged root or a producer edge: dependency reconstruction would freshen
-the reduce loop and move the `Write` after it, changing every prefix value into the final reduction. No Loop pass
-writes it: a running sum is a recurrence over its own axis, its step the sum one step back plus the element
-(`025_lower_scan`), which the splicer inlines and calls as any recurrence. Only the Tile lift writes the observed
-form, for a running sum the kernel calls at its own steps alone (`running_sums`).
+A `Write` that observes an `Accum` inside that accumulator's own reduce scope is an ordered prefix output. The join
+refuses that shape whether it is the merged root or a producer edge: no merged body keeps its order, and every prefix
+value would become the final reduction. No Loop pass writes it: a running sum is a recurrence over its own axis, its
+step the sum one step back plus the element (`025_lower_scan`), which the join calls as any recurrence. Only the Tile
+lift writes the observed form, for a running sum the kernel calls at its own steps alone (`running_sums`).
 
 Before splicing, `loop/lowering/090_spell_store_rounding` turns a public store that narrows an `Accum` into an ordinary
 typed `copy` statement. A decomposition may route that accumulator through one transient, shape-only buffer before a
@@ -1372,8 +1368,8 @@ for each statement of the kernel and of the subroutines it reaches. A subroutine
 once per cell, and a chain of such subroutines doubles a link, a recurrence left unrolled, DeepSeek-V4's 20-iteration
 Sinkhorn chain being the live case. Such a region is written out at no budget, and the first statement past the bound
 raises, which the join reports as `UnfusableStmt`. Fusion never catches it: its regions are decided before any is
-joined, so a region that multiplies is a recurrence for the merge rule to roll (`loop/fusion/_recurrence`), not a region
-to shrink: shrinking made the kernel set depend on the order the producers were visited in. This is a termination
+joined, so a region that multiplies is a recurrence the roll did not find, a compiler bug to fix, not a region to
+shrink: shrinking made the kernel set depend on the order the producers were visited in. This is a termination
 bound, not a fusion-quality gate: placement still owns every cut on a merge that CAN be built.
 
 Each splice memoizes `Expression.free_vars()` by expression identity while placing dependencies. Sigma expressions
