@@ -10,9 +10,9 @@ second kind of seam: the outputs one piece takes, with what only they read. No b
 Each body that comes back forms a kernel like any other, which keeps the subroutines the rule names: it is lifted
 once, from its own body, and a further cut of it is the same rewrite of that body.
 
-A cut is evidence's choice but for one case: a recurrence, or a seed, the lift cannot hold in the kernel yet
-(:func:`forced`). That cut has no other arm, so it is no decision. The lift takes it before it lifts
-(:func:`realize_forced`), and each such cut says what the lift lacks.
+A cut is evidence's choice but for one case: a kernel that would run a recurrence in one block, with no grid
+(:func:`one_block`). The lift parts it into its output regions, or cuts its recurrences out (:func:`gridded`). That
+cut has no other arm, so it is no decision.
 """
 
 from __future__ import annotations
@@ -165,9 +165,9 @@ def _held_coordinates(body: Body) -> dict[Subroutine, dict[int, int]]:
 
 
 def seam_token(parent: TileOp, spelling: str) -> str:
-    """The token the workspace a cut of ``parent`` at the seam ``spelling`` writes carries,
-    ``<root>__place_<token>``: the parent's structural identity and the seam's ``PLACE`` key, digested, so the
-    workspaces of two cuts in one graph never share a buffer name."""
+    """The token the buffer a decision on ``parent`` at the seam ``spelling`` writes carries: a cut's workspace
+    ``<root>__place_<token>_0``, a kept value's ``<root>__kept_<token>``. It is the parent's exact identity and
+    the seam's ``PLACE`` key, digested, so the buffers of two decisions in one graph never share a name."""
     return digest(parent.identity_key(structural=False) or "", spelling)[:10]
 
 
@@ -626,6 +626,19 @@ def full_projection_seams(tile: TileOp, seams) -> tuple[Seam, ...]:
     )
     chosen = (*reductions, *region_seams(tile, tuple(seam.target for seam in reductions)))
     return chosen if len(chosen) > 1 else ()
+
+
+def kernel_seams(tile: TileOp) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Every seam of ``tile``'s kernel with the values its ``PLACE`` key takes, the one list of them: each seam a cut
+    takes (:func:`cuttable_seams`, an output region among them), ``fuse`` or ``cut``; each value the kernel can keep
+    (:func:`kept_seams`), ``fuse`` or ``keep``; each subroutine and output region a cut may join
+    (:func:`join_pairs`), ``fuse`` or ``cut``. A decision of several seams is a set of these keys, no key of its own."""
+    seams = cuttable_seams(tile)
+    return (
+        *((seam.spelling, ("fuse", "cut")) for seam in seams),
+        *((seam.spelling, ("fuse", "keep")) for seam in kept_seams(tile)),
+        *((joined_spelling(producer, region), ("fuse", "cut")) for producer, region in join_pairs(tile, seams)),
+    )
 
 
 def joined_spelling(producer: Seam, region: Seam) -> str:

@@ -214,8 +214,10 @@ class Op(Wire):
         function with its rendered-source digest: past rendering, body / io / knobs are all
         realized into the artifact and the flags have nothing left to fold. The same kernel
         reached via different rewrite paths produces the same key — ``source`` is never part
-        of it, and neither is the dialect tag: every stage of one rewrite chain keys off the
-        same Loop-IR content."""
+        of it, and neither is the dialect tag. Two stages of one rewrite chain need not agree:
+        a tile keys off the Loop IR its term lowers to, which may differ from its Loop kernel's
+        body (a twist derives another reduction), so the kernel a chain realizes is named by
+        its tile (``wire.kernel_identity``)."""
         if with_io:
             identity = self._typed_identity_clustered if structural else self._typed_identity_exact
         else:

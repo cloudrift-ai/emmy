@@ -86,8 +86,8 @@ The passes `ARCHITECTURE.md` owns the design; `tests/compiler/passes/test_maxima
 
 ## Compiler Invariant: Normalization Carries No Knob
 
-Body normalization (the `normalize` module of the `emmy-ir` crate, behind the one entry point `normalize_body` the
-`ir/stmt` package exports) is the canonical form every Loop IR body takes at construction. It is two layers. The first
+Body normalization (the `normalize` module of the `emmy-ir` crate, behind the entry points the `ir/stmt` package
+exports) is the canonical form every Loop IR body takes at construction. It is two layers. The first
 is the written-out form: every call but a recurrence's expanded, then the normal form of the operations. The second is
 the rule for what is a subroutine: it reads the first layer once, and makes each value that is repeated work a
 subroutine. `normalize_body` is both. A reader that needs every operation (the Tile lift, the host runner, the proof of

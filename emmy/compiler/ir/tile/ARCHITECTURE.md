@@ -56,12 +56,12 @@ is a buffer the kernel keeps for itself, its store at the step and the cell ride
 (`TileOp.states` names the ones that are, each with its seed), and the step reads it through slabs like any other: a
 load of the state one step back, at any cell, so a contraction over the previous state (`Σ_k W[i,k] · S[c - 1,k,j]`) is
 an ordinary nested fold whose B is that slab. Nothing in the term says "state": the kernel's stores do. A per-step
-output is a store like any other, and the closed program opens the serial loop around the step, which is the Loop IR the
-roll wrote. A parallel loop the source spelled around the carrying one runs one recurrence per trip, so its coordinate
-joins the state's cell and the steps still stand outermost. A size-one dim, which the normal form pins to `0` in every
-index over the state, holds no cell: the lift drops that coordinate from the state's update and from every read of it,
-so a state's cell is its axes alone, and the step's affine reading and the split across the sequence count a read's
-coordinates against them.
+output is a store like any other, and the closed program opens the serial loop around the step, which is the loop of
+steps the storing kernel holds. A parallel loop the source spelled around the carrying one runs one recurrence per
+trip, so its coordinate joins the state's cell and the steps still stand outermost. A size-one dim, which the normal
+form pins to `0` in every index over the state, holds no cell: the lift drops that coordinate from the state's update
+and from every read of it, so a state's cell is its axes alone, and the step's affine reading and the split across the
+sequence count a read's coordinates against them.
 
 **A state's cells are read by what the step does with each, never by where a cell stands in the state's store**
 (`TileOp.state_roles`, the one rule in `state.state_cells`). The order of a store's coordinates is a layout, and a
@@ -133,15 +133,15 @@ folds it (`TileOp.contracts`). `Fold.block_start` is the one place that says whi
 lowering's nest order and the tile's shared coordinates (`batch_axes`) ask it. Re-lifting a stored kernel reuses the
 state ports it already owns. The state's port, added at the lift for the classic realization, disappears during
 materialization, and externally read snapshots remain global outputs. A state the term itself stores every step, beside
-its own store, at the step and the cell (the store the roll gives a rolled recurrence's state) has no port at all: that
-output holds every step, so the serial form reads it one step back (`stored_states`) and the shared-carry storage finds
-its state buffer there. Both preserve previous-state reads until the step has finished evaluating its outputs. The
-domain and choices are described in [`ir/schedule/ARCHITECTURE.md`](../schedule/ARCHITECTURE.md).
+its own store, at the step and the cell, has no port at all: that output holds every step, so the serial form reads
+it one step back (`stored_states`) and the shared-carry storage finds its state buffer there. Both preserve
+previous-state reads until the step has finished evaluating its outputs. The domain and choices are described in
+[`ir/schedule/ARCHITECTURE.md`](../schedule/ARCHITECTURE.md).
 
 ## Total lift
 
-`pipeline/passes/tile/_fromloop.py` implements the only loop conversion. A Loop kernel keeps its subroutines, a
-reduction each, and the lift reads it with them written out and the normal form taken again (`written_out`,
+`pipeline/passes/tile/_fromloop.py` implements the only loop conversion. A Loop kernel keeps a subroutine where a value
+is repeated work, and the lift reads it with its subroutines written out and the normal form taken again (`written_out`,
 `ir/ARCHITECTURE.md`): a fold is formed from a reduce loop, and which reductions share a loop is settled by that normal
 form. Two projections against one operand are one loop with two accumulators there, and so one fold with two states.
 The term holds no call. On that body the conversion is:
@@ -257,15 +257,15 @@ A STATIC UNIT axis binds on neither ground and is promoted anyway: it spreads th
 replicates nothing whatever the term does, and it is the geometry a contraction's `(m, n)` pair is read off — sweeping
 one drops an elided matrix row and with it the fragment tier.
 
-That rule is `promoted_sweep`, and it has four readers. Construction applies it. The placement fork asks it of a
-CANDIDATE piece: where a kernel's stores ride axes with no axis in common, nothing promotes and the whole kernel keeps
+That rule is `promoted_sweep`, and construction is its one caller, so every kernel takes it, a cut's piece too. Where
+a kernel's stores ride axes with no axis in common, nothing promotes and the whole kernel keeps
 its one-axis grid, yet each store taken alone may promote its own — the NVFP4 encode, whose packed codes ride the
 feature axis and whose block scales ride one sixteenth of it. That is what cutting an output region gains
 (`tile/_subroutine.py`). The full-projection cut reads the refusal from the other side: a reduce this rule will
 not bind past is one that cut hands its own kernel, after which the piece reads a single stored value and its sweep
 binds. And a cut's PRODUCER piece is lifted from its own body like any kernel, so the rule decides its grid: a free
 axis per workspace dimension would bind the sweep a row statistic is invariant in and re-fold that statistic once per
-output cell. Stating the rule once keeps all four answers one rule rather than copies of it.
+output cell.
 
 Root ownership is asked twice, in two shapes, and the answers differ. `refused_roots` names the contraction roots the
 binder will not bind together, and the schedule projection refuses a prefix that schedules a second of them (an
@@ -390,9 +390,9 @@ Scoped lambda equivalence uses that normalized order. It therefore ignores SSA s
 without weakening buffer or axis identity. The emit-side same-score legality query uses this same mechanism rather
 than maintaining a second cone canonicalizer.
 
-`pipeline/passes/tile/_fromloop.py` exposes the total-lift entry used by the pass and golden replay. It peels
-the outer free axes, invokes the conversion, separates output specifications, checks the no-inner-loop invariant, and
-creates one zero-axis root `Fold` over the lifted cell.
+`lift_kernel` in `pipeline/passes/tile/_row.py` is the total-lift entry, which the pass and every cut piece take. It
+calls `_fromloop.lift_loop_op`, which peels the outer free axes, invokes the conversion, separates output
+specifications, checks the no-inner-loop invariant, and creates one zero-axis root `Fold` over the lifted cell.
 
 ## Algebraic rewrite
 
@@ -541,8 +541,8 @@ consumes the typed schedule, so neither layer defines schedule membership.
 
 The single `tile/cut/030_cut` pass reaches a fixpoint over kernel-set alternatives before scheduling: placement,
 transposed-constant layout, then cross-CTA reduction splitting. `PLACE` names a subroutine of the kernel's outlined
-body — the body the cut computes from the kernel written out, with every seam a call — or one of its
-output regions. The fused sibling keeps the kernel whole; a cut sibling rewrites the outlined body before the lift:
+body — the kernel's body with each reduction it reads once made a subroutine too, so every seam is a call — or one of
+its output regions. The fused sibling keeps the kernel whole; a cut sibling rewrites the outlined body before the lift:
 one piece computes the subroutine and writes it to a workspace over its parameters, and every call of it becomes an
 ordinary `Load`. Producer and consumer are fresh unmapped `TileOp`s, each lifted from its own body. Unpinned cuts
 re-enter placement before scheduling; any pinned cut carries the consumed placement decision on both pieces and

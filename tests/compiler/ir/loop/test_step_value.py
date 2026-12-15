@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.loop.assembly import cut_subroutines, definitions
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Call, Recur, expand_calls, parse_body
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
@@ -57,6 +57,15 @@ def test_a_value_of_a_step_is_refused_where_nothing_says_which_recurrence_it_rea
         parse_body(_WALK.replace("recur walk[a, b]", "recur walk[a]"))
     with pytest.raises(ValueError, match="reads a recurrence and names none"):
         expand_calls(parse_body(_WALK.replace(" recur walk[a, b]", "")))
+
+
+def test_a_value_of_a_step_read_in_two_loops_over_the_steps_has_no_one_place_to_be_stored() -> None:
+    """Stored, a value of a step is computed once a step at the head of the loop that is the step of its recurrence.
+    Read in a second loop over the steps too, its calls name two such loops, and storing it is refused by name."""
+    body = parse_body(_WALK + "for r in 0..3:\n  for i in 0..4:\n    w = call gain[a](r, i) recur walk[a, b]\n    other[r, i] = w\n")
+    (gain,) = [target for target in definitions(body) if target.open]
+    with pytest.raises(ValueError, match=f"the value of a step '{gain.name}' is stored where one loop of the kernel is the step"):
+        cut_subroutines(body, {gain: "kept"})
 
 
 def test_a_value_of_a_step_expands_to_a_read_of_the_recurrence_its_call_names() -> None:

@@ -35,6 +35,131 @@ use crate::numbering::{By, Proved, prove};
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
+// --- a choice of two plain values -----------------------------------------------------------------------------
+
+/// `body` with every select of two branches, the second taken when the first is not, written as `where` where what
+/// only one branch reads holds no load, no recurrence read and no call: one spelling for a choice between two plain
+/// values, which computes both and keeps one. A value only one branch reads is computed only where that branch's
+/// test holds, so a select that guards a load that way stays a select: a load outside its test may fall outside
+/// its buffer. A value both branches read, or something else reads too, is computed everywhere already. A test that
+/// reads a coordinate stays a select's: a value reads values, not coordinates.
+pub fn plain_selects_as_wheres(body: &Body) -> Body {
+    plain_selects_in(body, &HashSet::new())
+}
+
+/// [`plain_selects_as_wheres`] in a scope whose enclosing scopes define the values `outer`.
+fn plain_selects_in(body: &Body, outer: &HashSet<Name>) -> Body {
+    let stmts = body.stmts();
+    let defined: HashMap<Name, usize> = stmts
+        .iter()
+        .enumerate()
+        .flat_map(|(at, stmt)| stmt.defines().into_iter().map(move |name| (name, at)))
+        .collect();
+    // Who reads each name of this scope: a statement by its place, a select's branch by its place and branch.
+    let mut readers: HashMap<Name, HashSet<(usize, Option<usize>)>> = HashMap::new();
+    for (at, stmt) in stmts.iter().enumerate() {
+        match &**stmt {
+            Statement::Select(select) => {
+                for (branch, held) in select.branches.iter().enumerate() {
+                    readers
+                        .entry(held.value)
+                        .or_default()
+                        .insert((at, Some(branch)));
+                    for name in held.select.free_vars() {
+                        readers.entry(name).or_default().insert((at, None));
+                    }
+                }
+            }
+            _ => {
+                for name in free_names(stmt) {
+                    readers.entry(name).or_default().insert((at, None));
+                }
+            }
+        }
+    }
+    // What branch `branch` of the select at `at` alone reads, by place: each value all of whose readers are in it.
+    let alone = |at: usize, branch: usize, value: Name| -> Vec<usize> {
+        let mut held: HashSet<(usize, Option<usize>)> = HashSet::from([(at, Some(branch))]);
+        let mut places: Vec<usize> = Vec::new();
+        let mut frontier = vec![value];
+        while let Some(name) = frontier.pop() {
+            let Some(place) = defined.get(&name).copied() else {
+                continue;
+            };
+            if places.contains(&place) || !readers.get(&name).is_some_and(|by| by.is_subset(&held))
+            {
+                continue;
+            }
+            places.push(place);
+            held.insert((place, None));
+            frontier.extend(free_names(&stmts[place]));
+        }
+        places
+    };
+    let plain = |place: usize| matches!(&*stmts[place], Statement::Assign(_) | Statement::Let(_));
+    let values: HashSet<Name> = outer
+        .iter()
+        .copied()
+        .chain(defined.keys().copied())
+        .collect();
+    let out: Vec<Arc<Statement>> = stmts
+        .iter()
+        .enumerate()
+        .map(|(at, stmt)| {
+            let nested = stmt.nested();
+            if !nested.is_empty() {
+                return with_bodies(
+                    stmt,
+                    nested
+                        .iter()
+                        .map(|inner| plain_selects_in(inner, &values))
+                        .collect(),
+                );
+            }
+            match &**stmt {
+                Statement::Select(select)
+                    if select.branches.len() == 2
+                        && is_true(&select.branches[1].select)
+                        && select.branches[0]
+                            .select
+                            .free_vars()
+                            .iter()
+                            .all(|name| values.contains(name))
+                        && (0..2).all(|branch| {
+                            alone(at, branch, select.branches[branch].value)
+                                .into_iter()
+                                .all(plain)
+                        }) =>
+                {
+                    let [chosen, otherwise] = [&select.branches[0], &select.branches[1]];
+                    Arc::new(Statement::Assign(Assign {
+                        name: select.name,
+                        value: Expression::apply(
+                            Operation::Where,
+                            vec![
+                                chosen.select.clone(),
+                                Expression::var(chosen.value.as_ref()),
+                                Expression::var(otherwise.value.as_ref()),
+                            ],
+                        ),
+                        dtype: None,
+                    }))
+                }
+                _ => stmt.clone(),
+            }
+        })
+        .collect();
+    if out
+        .iter()
+        .zip(stmts)
+        .all(|(new, old)| Arc::ptr_eq(new, old))
+    {
+        body.clone()
+    } else {
+        Body::new(out)
+    }
+}
+
 // --- one select ---------------------------------------------------------------------------------------------
 
 fn is_true(expression: &Expression) -> bool {
@@ -922,6 +1047,48 @@ for s in 0..5:
         )
     }
 
+    #[test]
+    fn a_choice_of_two_plain_values_by_a_value_is_a_where_and_one_that_guards_a_load_stays_a_select()
+     {
+        // Two plain values under a test of a value: computing both and keeping one is the choice, spelled `where`.
+        let plain = normal(
+            "for i in 0..8:
+  x = load X[i]
+  t = x > 0.0
+  y = x * 2.0
+  z = x + 1.0
+  v = select:
+    y when t
+    z when true
+  out[i] = v",
+        );
+        assert!(!plain.contains("select"), "{plain}");
+        assert!(plain.contains("where("), "{plain}");
+        // A test of a coordinate stays a select's: a value reads values, not coordinates.
+        let coordinate = normal(
+            "for i in 0..8:
+  x = load X[i]
+  y = x * 2.0
+  z = x + 1.0
+  v = select:
+    y when i < 4
+    z when true
+  out[i] = v",
+        );
+        assert!(coordinate.contains("select"), "{coordinate}");
+        // A branch that loads only where its test holds: a load at `i - 1` falls outside its buffer at `i == 0`.
+        let guarded = normal(
+            "for i in 0..8:
+  x = load X[i]
+  v = select:
+    w when 1 <= i
+    x when true
+  w = load X[i - 1]
+  out[i] = v",
+        );
+        assert!(guarded.contains("select"), "{guarded}");
+    }
+
     fn normal(given: &str) -> String {
         let normal = crate::normalize::normalize_body(&body(given)).unwrap();
         let again = crate::normalize::normalize_uncached(&normal).unwrap();
@@ -1062,7 +1229,7 @@ for s in 0..5:
         // The one sum is read at the quotient of the joined coordinate, which every chunk's rows share: it is
         // repeated work, a subroutine over the four chunks.
         assert!(seen.contains("(p0 in 0..4) -> acc0:"), "{seen}");
-        assert!(seen.contains("load k[8 * p0 + a1]"), "{seen}");
+        assert!(seen.contains("load k[8 * p0 + a0]"), "{seen}");
         assert!(seen.contains("](a0 / 8)"), "{seen}");
         assert_eq!(normal(&chunks(&sums(""), "")), seen);
         // A test that compares the chunk's number, the coordinate's quotient, says the same ranges: one form.

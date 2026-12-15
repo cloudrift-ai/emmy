@@ -29,7 +29,6 @@ with the prior dropped — and, if nothing lowers the node, the same loud
 from __future__ import annotations
 
 import inspect
-from contextlib import contextmanager
 
 import pytest
 
@@ -40,8 +39,7 @@ from emmy.compiler.ir.kernel.ir import KernelOp, Smem
 from emmy.compiler.ir.tile.ir import TileOp
 from emmy.compiler.pipeline import FINAL_LOWERING_PASS, LoweringError
 from emmy.compiler.pipeline.pipeline import Pass, Pattern, Pipeline, Rule, RuleSkipped
-from emmy.compiler.pipeline.search.strategy import greedy as greedy_strategy
-from emmy.compiler.pipeline.search.strategy.greedy import GreedyStrategy, _raise_on_unlowered
+from emmy.compiler.pipeline.search.strategy.greedy import _raise_on_unlowered
 
 
 def _small_smem_ctx() -> Context:
@@ -148,28 +146,6 @@ def test_greedy_run_raises_lowering_error():
     assert "'y'" in msg
     # The reason is derived from KernelOp.validate via _validate_reason.
     assert "smem 16384 > max_dynamic_smem 2048" in msg
-
-
-def test_truncated_kernel_pipeline_registers_measured_composed_routes(monkeypatch):
-    """``compile --ir kernel`` still runs the placement pass, so its measured multi-cut route
-    must be registered even though the truncated pipeline does not lower through CUDA."""
-    routes = [(frozenset({("S_shape", "128")}), ("PLACE@s_0123456789ab", "PLACE@store.1"))]
-    registered = []
-
-    monkeypatch.setattr(greedy_strategy, "_measured_composed_routes", lambda _db: routes)
-
-    @contextmanager
-    def capture_composed_routes(value):
-        registered.append(value)
-        yield
-
-    monkeypatch.setattr(greedy_strategy, "composed_routes", capture_composed_routes)
-    monkeypatch.setattr(greedy_strategy.Run, "resolve", lambda _run, graph, _decide: (graph, []))
-    pipeline = Pipeline(passes=[Pass(name="tile/cut", rules=[], index=0), Pass(name="lowering/kernel", rules=[], index=1)])
-
-    GreedyStrategy(pipeline, db=object()).run(Graph(), ctx=_small_smem_ctx())
-
-    assert registered == [routes]
 
 
 # ---------------------------------------------------------------------------

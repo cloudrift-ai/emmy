@@ -143,11 +143,10 @@ def promoted_sweep(op, output_specs: tuple[OutputSpec, ...], *, free: tuple[Axis
     cell, so it replicates nothing whatever the term does, and it is the geometry a contraction's
     ``(m, n)`` pair is read off — sweeping it drops an elided matrix row.
 
-    Three readers, one rule. :meth:`TileOp.__post_init__` applies it. The cut pass asks it of a
-    candidate piece, to decide whether peeling an output off a multi-output kernel would give that
-    piece a grid pair the fused kernel cannot have. And the full-projection cut reads its refusal
-    from the other side: a reduce this will not bind past is one that cut hands its own kernel
-    (both in ``tile/_subroutine.py``).
+    One caller, :meth:`TileOp.__post_init__`, so every kernel takes it, a cut's piece too: an output
+    peeled off a multi-output kernel may promote a grid pair the fused kernel cannot have. The
+    full-projection cut reads its refusal from the other side: a reduce this will not bind past is
+    one that cut hands its own kernel (``tile/_subroutine.py``).
     """
     if not output_specs:
         return set()

@@ -343,16 +343,41 @@ def forked(fn: Callable, jobs: Sequence, workers: int, *, shared: object = None)
 
 
 def _copies_that_fit() -> int:
-    """How many forked copies of this process the available memory holds. A child shares the parent's pages until
-    it writes one, and over a long job Python's reference counts write most of them, so each child is counted at
-    the parent's private resident memory (file-backed pages, the shared libraries, stay shared)."""
+    """How many forked copies of this process the available memory holds: the machine's, or what the memory limit
+    of the control group the process runs in leaves, whichever is less (:func:`_room_in_cgroup`). A child shares the
+    parent's pages until it writes one, and over a long job Python's reference counts write most of them, so each
+    child is counted at the parent's private resident memory (file-backed pages, the shared libraries, stay
+    shared)."""
     try:
         meminfo = Path("/proc/meminfo").read_text()
         available = int(re.search(r"^MemAvailable:\s+(\d+) kB", meminfo, re.MULTILINE)[1]) * 1024
         _, resident, shared, *_ = (int(pages) * os.sysconf("SC_PAGE_SIZE") for pages in Path("/proc/self/statm").read_text().split())
     except (OSError, TypeError, ValueError):  # no /proc: not Linux
         return os.cpu_count() or 1
-    return max(1, available // max(resident - shared, 1))
+    room = _room_in_cgroup()
+    return max(1, (available if room is None else min(available, room)) // max(resident - shared, 1))
+
+
+def _room_in_cgroup(root: Path = Path("/sys/fs/cgroup"), membership: Path = Path("/proc/self/cgroup")) -> int | None:
+    """What the memory limits of this process's control group and of each group above it leave, the least of them
+    (cgroup v2's ``memory.max`` less ``memory.current``); ``None`` where no group sets one. A job under a limit (a
+    CI runner's service, a systemd scope) sees the whole machine's memory in ``/proc/meminfo``."""
+    try:
+        group = next(line[3:] for line in membership.read_text().splitlines() if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return None
+    room = None
+    for path in (root / group.lstrip("/"), *(root / group.lstrip("/")).parents):
+        try:
+            limit = (path / "memory.max").read_text().strip()
+            if limit != "max":
+                left = int(limit) - int((path / "memory.current").read_text())
+                room = left if room is None else min(room, left)
+        except (OSError, ValueError):
+            pass
+        if path == root:
+            break
+    return room
 
 
 #: The facts of a kernel an arm leaves that the pick reads of every arm — its derived body, its exact identity and

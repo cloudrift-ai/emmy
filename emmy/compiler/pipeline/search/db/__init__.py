@@ -23,9 +23,10 @@ Tables (the DDL is the reference):
 - A knob row is a text column (:func:`row_text`: the knobs as strings, keys sorted), which is also its key. A
   ``perf`` row's ``schedule`` is the in-kernel choices a leaf kernel was measured with (``WORK``, ``TILE``,
   ``STAGE``, ``RASTER``, the in-kernel half of ``REDUCE``), never a placement knob. A ``routing`` or ``taken``
-  row's ``arm`` is the kernel-set decision a cut arm spells: ``PLACE@seam = cut`` keys and the cross-CTA half of
-  ``REDUCE`` (``g2k``), alias-resolved (one key per seam actually cut), never an in-kernel knob; the fuse arm is
-  no decision.
+  row's ``arm`` is the kernel-set decision an arm spells (:func:`is_placement_knob`): ``PLACE@seam`` keys, each a
+  seam cut or a value kept (a joined key: a cut and an output region one piece takes), ``LAYOUT`` keys and the
+  cross-CTA half of ``REDUCE`` (``g2k``), alias-resolved (one key per seam the arm decides), never an in-kernel
+  knob; the fuse arm is no decision.
 - ``routing`` — one row per PIECE of one decision on one parent, in the fragment's order, and the ``source`` that
   stored it (``measured`` for a bench here, else the golden scope or file it was imported from). A decision has
   no measurement of its own: its price on a context is the sum of its children's best rows there,
@@ -772,12 +773,12 @@ class SearchDB:
             ),
         }
 
-    def decisions(self) -> list[tuple[str, dict]]:
-        """Every stored kernel-set decision as ``(the parent's exact identity, the arm)`` — what offers a composed
-        cut to a later compile of the parent kernel, without decoding any wire."""
-        return [
-            (parent, json.loads(arm)) for parent, arm in self._conn.execute("SELECT DISTINCT parent, arm FROM routing ORDER BY parent, arm")
-        ]
+    def decisions_on(self, parent: str) -> list[dict]:
+        """Every kernel-set decision stored on the kernel of exact identity ``parent``, each its arm: what offers a
+        composed arm (every seam it names cut, or every value kept) to a later compile of that kernel, without
+        decoding any wire."""
+        rows = self._conn.execute("SELECT DISTINCT arm FROM routing WHERE parent = ? ORDER BY arm", (parent,))
+        return [json.loads(arm) for (arm,) in rows]
 
     # ------------------------------------------------------------------
     # House-keeping

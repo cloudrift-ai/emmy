@@ -780,7 +780,7 @@ mod tests {
         );
         assert_eq!(seen.matches(") -> ").count(), 1, "{seen}");
         assert!(seen.contains("(p0 in 0..12) -> acc0:"), "{seen}");
-        assert!(seen.contains("load X[16 * p0, a1]"), "{seen}");
+        assert!(seen.contains("load X[16 * p0, a0]"), "{seen}");
         for moved in ["](a0 / 16)", "](a0 / 16 + 4)", "](a0 / 16 + 8)"] {
             assert!(seen.contains(moved), "{seen}");
         }

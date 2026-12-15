@@ -229,13 +229,14 @@ class Knob:
 
 # --- Site-scoped schedule keys ---------------------------------------------
 #
-# Node families carry ``@n<ordinal>`` and edge families carry ``@n<ordinal>.e<operand>``. Kernel
-# families remain bare. There is no family-wide classic spelling.
+# A node family's key carries its site's route (``TILE@map.1/twist.1/inner``), a ``STAGE`` key its
+# consumer's route or a state's (``STAGE@map.1/scan``); a bare node or edge family names the kernel's
+# one site of it. Kernel families remain bare.
 _SITE_FAMILIES = CLASSIC_FAMILIES
 
 
 def family_of(key: str) -> str:
-    """The knob family — the part before an ``@<scope>`` suffix (``TILE@n0`` → ``TILE``); the
+    """The knob family — the part before an ``@<scope>`` suffix (``TILE@map.1/inner`` → ``TILE``); the
     whole key when unsuffixed."""
     return key.split("@", 1)[0]
 
@@ -243,8 +244,8 @@ def family_of(key: str) -> str:
 def axis_of(key: str) -> str | None:
     """The generic ``@<scope>`` element of a knob key, or ``None`` when bare.
 
-    Classic schedules use an exact integer node scope. The historical function name remains internal to the
-    schema-agnostic feature machinery; it does not imply axis identity.
+    A classic schedule's scope is a site's route (``map.1/twist.1/inner``). The historical function name
+    remains internal to the schema-agnostic feature machinery; it does not imply axis identity.
     """
     return key.split("@", 1)[1] if "@" in key else None
 
@@ -466,7 +467,7 @@ def parse_knob_spec(raw: str) -> dict[str, str]:
     an empty KEY, or whitespace inside the value, which is two pins written without
     their comma) raises ``ValueError``. Case is canonicalized per key part: the family
     (before any ``@``) uppercases, while the exact site (after it) lowercases — so
-    ``tile@N0=…`` pins ``TILE@n0`` instead of being mangled to ``TILE@N0``."""
+    ``stage@MAP.1/SCAN=…`` pins ``STAGE@map.1/scan``, the route's own spelling."""
     out: dict[str, str] = {}
     for entry in (raw or "").split(","):
         entry = entry.strip()
@@ -551,8 +552,8 @@ def _pin_key(var: str) -> str:
 
 
 def knob_sort_key(name: str) -> tuple[int, str]:
-    """Sort key: native ``MOVE@element`` families first (by :data:`_FAMILY_ORDER`, then
-    element), then the codec knobs in :data:`KNOB_ORDER`, unknown knobs last (alpha)."""
+    """Sort key: scoped keys first (by family in :data:`_FAMILY_ORDER`, then scope), then the
+    codec knobs in :data:`KNOB_ORDER`, unknown knobs last (alpha)."""
     for i, prefix in enumerate(_FAMILY_ORDER):
         if name.startswith(prefix):
             return (i, name[len(prefix) :])
@@ -567,8 +568,8 @@ def tuning_knob_items(knobs: dict) -> list[tuple[str, str]]:
     ``TILE`` output-fragment knob is one column for both the scalar and warp tiers
     (the value self-describes), so there are no tier-foreign OFF knobs to hide.
 
-    Keys render as stored. Classic node choices and each edge choice's consumer already carry their exact integer node
-    suffix, so this view performs no aliasing or scope collapse."""
+    Keys render as stored. A scoped key already names its site by its route, so this view performs no aliasing or
+    scope collapse."""
     rendered: list[tuple[str, str]] = []
     for k, v in knobs.items():
         knob = get(k)

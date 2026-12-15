@@ -24,7 +24,6 @@ from emmy.compiler.ir.expression import Var, promoted_dtype
 from emmy.compiler.ir.pure.fold import (
     Fold,
 )
-from emmy.compiler.ir.pure.lam import Lambda
 from emmy.compiler.ir.schedule import PlacedTile, Reduce
 from emmy.compiler.ir.schedule.classic import (
     ReductionSchedule,
@@ -124,58 +123,6 @@ def edge_dtypes(edge, inputs, cache: dict[int, tuple] | None = None, scope: dict
         result = carried + tuple(env.get(name) for name in edge.exposes[len(carried) :])
     cache[key] = result
     return result
-
-
-def make_cone(cell: list, k_name: str, stat=None, sweep=()) -> Fold:
-    """Build a computed-A **cone** as a real node tree — the inline node its consuming operand edge
-    stores (there is no let table: sharing is the product contraction's channel arity). The
-    inverse of :func:`cone_seam`, kept beside it so the K-seam layout has one home.
-
-    The K seam is decided HERE, once, and lives ON the node: the maximal leading run of cone stmts
-    that never index the contraction axis is **row-invariant**, so it joins the per-row statistic
-    (``stat``, the :class:`Fold`, plus its scalar ``sweep``) in the cone's SOURCE node — one
-    projected reduce, exactly the RMSNorm shape; the k-varying remainder is the cone's ``body``, the
-    per-cell normalize. Everything downstream then READS that boundary (:func:`cone_seam`) instead of
-    re-scanning stmts: the scheduler sizes the stat smem rows off it, the materializer runs the
-    prologue once per tile row and the body per cell.
-
-    A producer NODE in ``cell`` is not a stmt of either side: it hangs off the cone's OPERANDS,
-    where ``cone_seam`` splits it by the same K seam — k-varying, so it is the per-cell producer
-    spliced ahead of its first use.
-
-    The cell's λ is CLOSED: every prologue value it reads — a statistic component the prologue
-    binds (softmax's ``m``, read by the per-cell ``exp(s − m)``) or a row-invariant def — passes
-    through as a further prologue RESULT, so the cell binds it positionally like any operand.
-    Nothing in a stored term captures; the seam between statistic and normalize is then a
-    positional edge like every other, and ``cone_seam``'s bridge is that edge's extra results."""
-    nodes = tuple(s for s in cell if isinstance(s, Fold))
-    cell = [s for s in cell if not isinstance(s, Fold)]
-    # A stmt READING a k-varying producer varies with k as surely as one that indexes it: the K
-    # seam is a dependency question, not only an index question. Without this, attention's
-    # ``exp(s − m)`` chain — which names the score rather than the KV axis — hoists into the
-    # row-invariant prologue, where the per-cell score it reads is not yet defined.
-    varying = {nm for n in nodes if k_name in n.free_axes for nm in n.exposes}
-    pro: list = []
-    rest = list(cell)
-    while rest and not refs_axis(rest[0], k_name) and not (set(rest[0].deps()) & varying):
-        pro.append(rest.pop(0))
-    pro_body = Body((*sweep, *pro))
-    pro_ops = () if stat is None else (stat,)
-    # The projection's result is its body's last definition — the value a consumer reads back.
-    pro_bound = tuple(name for edge in pro_ops for name in edge.exposes)
-    pro_results = next((stmt.defines()[-1:] for stmt in reversed(tuple(pro_body)) if stmt.defines()), ())
-    prologue = Fold(operands=pro_ops, lift=Lambda.closing(pro_bound, pro_body, pro_results))
-    cell_reads = Body(rest).ssa_uses
-    bound = (*(n for e in pro_ops for n in e.exposes), *(n for s in pro_body for n in s.defines()))
-    bridged = tuple(n for n in dict.fromkeys(bound) if n in cell_reads and n not in prologue.lift.results)
-    if bridged:
-        prologue = Fold(operands=pro_ops, lift=Lambda.closing(pro_bound, pro_body, (*prologue.lift.results, *bridged)))
-    src = (prologue,) if (pro or sweep or stat is not None) else ()
-    cell_body = Body(tuple(rest))
-    cell_ops = (*src, *nodes)
-    cell_bound = tuple(name for edge in cell_ops for name in edge.exposes)
-    cell_results = next((stmt.defines()[-1:] for stmt in reversed(tuple(cell_body)) if stmt.defines()), ())
-    return Fold(operands=cell_ops, lift=Lambda.closing(cell_bound, cell_body, cell_results))
 
 
 class Sched:
@@ -809,7 +756,6 @@ __all__ = [
     "chain_form",
     "chain_members",
     "kernel_roots",
-    "make_cone",
     "output_regions",
     "projection_regions",
     "projection_tail",
@@ -817,16 +763,6 @@ __all__ = [
     "sched_of",
     "tiled_edges",
 ]
-
-
-def refs_axis(s: Statement, name: str) -> bool:
-    """``s`` references axis ``name`` in any carried expression (deep) — ``Statement.expressions``: a ``Load`` /
-    ``Write`` index, a ``Select``'s branch predicates. Both spellings are coordinate reads, so both
-    make the stmt vary with the axis; a mask ``Select`` read as invariant would be hoisted out of
-    the per-cell body it predicates."""
-    if any(name in e.free_vars() for e in s.expressions()):
-        return True
-    return any(refs_axis(child, name) for b in s.nested() for child in b)
 
 
 def stmt_axis_names(stmts) -> set[str]:

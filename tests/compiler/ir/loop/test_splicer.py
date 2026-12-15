@@ -643,7 +643,8 @@ def test_chain_three_loops():
 
 
 def test_separate_roots_share_upstream_definition():
-    """Two terminal loops seed one worklist, so their common producer emits once."""
+    """Two terminal loops call their common producer's value, and share the loop they agree on, so it is computed
+    once."""
     producer = _loop(
         """
         for a0 in 0..4:
@@ -804,8 +805,8 @@ def test_multi_output_root_preserves_all_writes():
 
 def test_multi_output_splice_target():
     """A splice target with two outputs (output="out_0" and output="out_1") — distinct
-    splice edges read each output. The target's expression chain reconstructs
-    separately for each output via the standard worklist walk."""
+    splice edges read each output. The value each output stores is a
+    subroutine of its own, and each read is a call of it."""
     # Target: T0 = exp(x), T1 = neg(x). Two outputs.
     target = _loop(
         """

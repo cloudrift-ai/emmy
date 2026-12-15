@@ -173,7 +173,7 @@ def _chain_beside_a_sibling(stages: dict[str, LoopOp], widths: dict[str, int] | 
 
 def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
     """The maximal region contains a chain no splice can construct: each stage reads the last at
-    two affine maps, so stage 0 is demanded under two to the twelfth σs. The roller replaces the
+    two affine maps, so stage 0 is demanded under two to the twelfth σs. The roll replaces the
     chain by one recurrence, and it is one region and one kernel with everything else — the producer, the
     broadcast the first state reads, the plain sibling, the read of the last state the graph exports. Fusion
     never declines a region: leaving the chain unrolled and shrinking around it is what shattered DeepSeek-V4's
@@ -201,7 +201,7 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
         np.testing.assert_allclose(after[name], before[name])
 
 
-def test_a_chain_the_roller_does_not_roll_is_an_error_not_a_smaller_region():
+def test_a_chain_the_roll_does_not_find_is_an_error_not_a_smaller_region():
     """Every stage of this chain has a shape of its own, so no two are states of one recurrence
     and nothing rolls; the region the chain multiplies in raises where it is written out, at the bound.
     Nothing catches it — the kernel set is never a fall-through."""
@@ -649,7 +649,7 @@ m(torch.randn(16, 32), torch.randn(24, 32), torch.randn(24, 32))
 """,
     # sixty-four stages, long enough to trip any bound on a region's size; the pointwise stages are
     # seven different ops and every projection has a width of its own, so no two stages are steps of
-    # one recurrence the roller would carry
+    # one recurrence the roll would find
     "long_chain": """
 import torch, torch.nn as nn
 class M(nn.Module):

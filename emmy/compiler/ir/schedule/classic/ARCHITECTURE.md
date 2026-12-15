@@ -661,7 +661,9 @@ store(out, S)
 **Row.** A static loop over one matrix state, with maps and additive products, takes register storage:
 `WORK=w<M>x1`, `STAGE=d1/reg` at the state's route, which keeps the state in registers across all steps of one
 launch, and at the same route a `TILE` of an f16 atom with `f1x<N>` covering the state's columns. Any other
-recurrence is one launch per step over a state buffer, or `STAGE=d1/smem` where one CTA owns the whole state.
+recurrence a kernel carries is one launch per step over a state buffer, or `STAGE=d1/smem` where one CTA owns the whole
+state. A kernel that runs its steps itself runs them inside one launch, its own buffers in global memory or, under
+`STAGE=d1/smem`, in the shared memory of the block that owns them (`ir/schedule/ARCHITECTURE.md`).
 
 **Verdict: gap, and most of it is evidence.** The recurrence of a 27B-class layer (48 heads, head size 128), RTX 5090,
 256 rows: FlashInfer 38 to 87 depending on how the call is timed (80 the way vLLM calls it); Emmy partly tuned 2,310;
@@ -693,8 +695,8 @@ do. What the readout still pays is three f32 products on scalar code (60) and th
 (33).
 
 What is left to match the reference: the solve is a 63-step forward substitution in f32, not a blocked inverse on
-tensor cores, and the reference's one launch per head has no spelling, since warp groups with different roles inside
-one CTA do not exist beyond the load warp. Composing the substitution's steps as dense matrix products is not the
+tensor cores, and warp groups with different roles inside one CTA do not exist beyond the load warp. Composing the
+substitution's steps as dense matrix products is not the
 route: spelled so that its step is affine, 192 systems of 64 x 64 compose in 426 on an RTX 5090, where the recorded
 walk of the substitution runs 53. A blocked inverse has to keep each step's rank-one form. Two faults block the
 shorter routes. An inverse written as repeated squaring is rolled into a serial kernel whose compile takes 25 GB at

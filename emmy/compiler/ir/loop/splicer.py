@@ -67,11 +67,11 @@ def splice_loops(
     """Splice a DAG of ``LoopOp``s into one merged kernel.
 
     ``loops`` maps an opaque tag to each participating ``LoopOp``.
-    ``splice_edges`` identifies which Loads are inlined from another
-    registered loop: key ``(origin_tag, source_buf)`` → value
+    ``splice_edges`` identifies which Loads read another registered
+    loop: key ``(origin_tag, source_buf)`` → value
     ``(target_tag, target_output_buf)`` meaning "this loop's Load whose
     ``source`` is ``source_buf`` reads ``target_tag``'s Write whose
-    ``output`` is ``target_output_buf`` and should be inlined."
+    ``output`` is ``target_output_buf``, and becomes a call of its value."
     Non-splice Loads keep their original ``source`` buf names — buf
     identity is global, no remap needed. ``roots`` selects the observable
     Writes as ``(loop_tag, output_buffer)`` pairs. When omitted, every Write
@@ -92,7 +92,7 @@ def splice_loops(
         body = joined({tag: op.body for tag, op in loops.items()}, splice_edges, roots, close=close)
     except NotSupported as exc:
         # The join hit an unsupported pattern (σ-solve, a store that is no subroutine): it surfaces as None, and the
-        # debug log says which. A doomed statement is raised: fusion answers it with an error, the roller by declining.
+        # debug log says which. A region that cannot be one kernel is raised: a compiler bug, never a smaller region.
         if isinstance(exc, UnfusableStmt):
             raise
         logger.debug("splice_loops rejected pattern: %s: %s", type(exc).__name__, exc)
@@ -123,7 +123,7 @@ def splice_graph(graph, *, close: bool = True) -> tuple[LoopOp, list[str]] | Non
     Every graph output is a root, so separate terminal branches become one
     multi-output LoopOp. A single-owner chain of bijective layout copies
     ending at a root is an output equivalence cluster: its source Write is
-    retargeted through the chain before ordinary dependency reconstruction.
+    retargeted through the chain before the join.
     Returns ``(merged_op, external_buffer_ids)`` where the ids are the
     non-``LoopOp`` inputs in merged first-use order. Returns ``None`` if an
     output is not produced by a ``LoopOp`` or any splice edge hits an

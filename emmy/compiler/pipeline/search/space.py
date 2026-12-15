@@ -39,7 +39,8 @@ PLACE = Knob(
     hints=("fuse", "cut", "keep"),
     help=(
         "Where a subroutine is computed: in each reader (fuse), in a kernel of its own that stores a workspace (cut), "
-        "or, for a value of a step, once a step in the kernel that reads it (keep)."
+        "or, for a value of a step or one that reads a recurrence the kernel runs itself, by the kernel into a buffer "
+        "of its own that every reader loads (keep)."
     ),
 )
 

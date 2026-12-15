@@ -14,12 +14,14 @@ import numpy as np
 import pytest
 
 from emmy.compiler.graph import Graph, Tensor
+from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.loop.assembly import NotSupported, definitions, recurrence
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.stmt import Body, Load, Loop, Write
+from emmy.compiler.ir.stmt import Body, Load, Loop, Subroutine, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
@@ -426,6 +428,25 @@ def test_a_state_carried_inside_the_step_of_another_starts_from_its_seed_at_ever
         state = arrays["D"][c] * state + solved @ state
         want[c] = state
     np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-5)
+
+
+def test_a_state_stored_off_its_cell_is_no_recurrence() -> None:
+    """A recurrence is one value per step and cell, so its storing kernel stores the state at the step and the cell's
+    own coordinates. A store at any other position is no such value, and reading it as a recurrence is refused."""
+    body = parse_body(
+        """
+        for t in 0..3:
+            for i in 0..4:
+                p = load s[t - 1, i]
+                x = load a[t, i]
+                v = x * p
+                s[t, 2 * i] = v
+                out[t, i] = v
+        """
+    )
+    seed = Subroutine("seed", (Axis("i", 4),), Body((Load(("seed",), "s0", (Var("i"),)),)), "seed")
+    with pytest.raises(NotSupported, match="the state 's' is not stored one value per step and cell"):
+        recurrence(body, "s", seed)
 
 
 def test_a_carried_state_round_trips_the_wire() -> None:

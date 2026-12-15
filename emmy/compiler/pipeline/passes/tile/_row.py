@@ -141,14 +141,14 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None) -> TileOp:
     # reads agree on; the swapped term is lowered and lifted again, so the grid comes out of the same lift.
     paired = _paired_by_loads(tile)
     if paired is not tile:
-        body = paired.op.lower(bound=frozenset(), stores=paired.output_specs, axes=paired.axes)
-        # The lowered term stores its states; the lift reads a state off a recurrence.
-        body = as_recurrences(body, {spec.write.output: spec.seed for spec in paired.states})
         try:
+            body = paired.op.lower(bound=frozenset(), stores=paired.output_specs, axes=paired.axes)
+            # The lowered term stores its states; the lift reads a state off a recurrence.
+            body = as_recurrences(body, {spec.write.output: spec.seed for spec in paired.states})
             again = lift_loop_op(replace(loop, body=body))
             again.op.lower(bound=frozenset(), stores=again.output_specs, axes=again.axes)
         except ValueError:
-            pass
+            pass  # the pairing does not hold: the kernel keeps the lift it had
         else:
             loop, tile = replace(loop, body=body), again
     # A contraction that owns no free axis has no row for any tier to tile. Its row is a size-one
@@ -156,17 +156,20 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None) -> TileOp:
     # choice it had and gains the fragment ones beside them.
     # The row binds where the kernel it forms still stores every output: a store the row reaches in a region whose
     # term never reads it (a q norm's contraction beside a k norm's that reads flat workspaces) has no loop of the
-    # term binding it, and the kernel would lower without that store.
+    # term binding it, and the term's lowering refuses that store.
     for position in row_candidates(loop, tile, shapes):
         bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes))
-        if binds_the_row(bound, ROW_AXIS) and _stores(bound) == _stores(tile):
+        if binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
             return bound
     return _store_ordered(tile)
 
 
-def _stores(tile: TileOp) -> set[str]:
-    """The buffers ``tile``'s Loop-IR body writes."""
-    return {write.output for write in tile.loop_body.iter_of_type(Write)}
+def _stores(tile: TileOp) -> set[str] | None:
+    """The buffers ``tile``'s Loop-IR body writes; ``None`` where its term's lowering refuses a store."""
+    try:
+        return {write.output for write in tile.loop_body.iter_of_type(Write)}
+    except ValueError:
+        return None
 
 
 def lift_nest(body: Body, shapes: Mapping) -> TileOp:
