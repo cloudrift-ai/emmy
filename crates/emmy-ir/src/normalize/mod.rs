@@ -305,7 +305,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             // integer polyhedron, so none waits on its spelling. They read a body whose equal values are one: what a
             // value is read under is what every reader of it says, and a value written once per reader, as a
             // subroutine expanded at two calls writes it, would take each reader's spelling and stay two values.
-            next = merge_select_branches(&flatten_selects(&simplify_under_demand(&next)?)?)?;
+            next = plain_selects_as_wheres(&merge_select_branches(&flatten_selects(
+                &simplify_under_demand(&next)?,
+            )?)?);
         }
         stmts = next.clone();
         settled = Some(next);
