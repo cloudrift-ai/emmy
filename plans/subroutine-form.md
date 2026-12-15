@@ -1567,7 +1567,16 @@ against the code when it is built.
 - **6b.6, program 7 of the NVFP4 RTX 5090 recipe golden.** Keep's trial lift is about 8 s a value, so 19 values are
   not what killed its compile in 8 GB. The kernel-set pick forks one copy per arm, about 2 GB each, and capped them
   by the machine's free memory: under an 8 GB scope it saw 26 GB. The cap reads the control group's limit now. On a
-  64-core host with no limit the same compile holds 64 copies, 130 GB.
+  64-core host with no limit the same compile holds 64 copies, 130 GB. Its profile at main (871 s): expanding the
+  arms of the kernel-set forks on forked copies about 420 s (118 pools, 2,643 copies, 93 s of it forking), keep's
+  trial lifts 147 s (20 at 7.4 s), the crate writing kernels out 115 s.
+- **Also measured costs taken:** a stored kernel its sizes change nothing in is kept, so it is formed once on import
+  (PR 4's patch, 468 s to 335 s over a golden's identities); the reproduction gate's pools are counted once a
+  session on the xdist controller, not in every worker's collection.
+- **The documents** describe the join, the cut, recurrences and the normal form as they are (an Opus subagent,
+  checked against the code); the docstrings and test names it found stale are left to the finalization.
+- **Left to PR 6e:** a state's and an own buffer's storage keyed by content (`STAGE@s_<name>`). PR 6e gives each own
+  buffer a storage of its own, so the key is rebuilt there once, on the spelling it needs.
 - **The one-form gate is a test** (`test_normal_form_is_final.py`), checked green against main's code and files.
 - **Dead code removed:** five functions and a field.
 - **Open from this work:** F3, one spelling of a choice, is the user's: a `where` computes both sides, a select
