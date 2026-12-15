@@ -4,7 +4,7 @@ Written 2026-12-09 on `main` (60e7b7347), revised 2026-12-10, 2026-12-12, 2026-1
 Thirteen PRs, one after the other, in the order that needs the fewest workarounds between them. Any of them may re-key
 a kernel: nothing in the order protects a measured row, and the last PR records every hardware golden again.
 
-**To pick the work up, read "Checkpoint, 2026-12-14" first.** It holds the user's goals and rules, where every
+**To pick the work up, read "Checkpoint, 2026-12-15" first.** It holds the user's goals and rules, where every
 branch stands, and what comes next.
 
 | PR | What | State |
@@ -18,17 +18,18 @@ branch stands, and what comes next.
 | 5 | A chain of subroutines is a recurrence: the roll is a step of the normal form | merged (#1557) |
 | 5b | Fusion decides every region in one reading of the graph and joins each once. A recurrence's cells in the order of their content was built with it, is not contained, and moved into PR 6 | #1559, merged. Every gate passed at its head and every stored file was restamped from main's |
 | 6 | Scheduling and realization on the GPU | #1561, merged. 6.0 is measured. 6.1: the forced cut is the cut's own one arm. 6.1b: a stored value's layout follows one rule, no reader takes a state's cell by place, and a recurrence's cells stand by content. 6.4: a kernel runs a state it only reads a step back along one of its loops, and that state is a seam. 6.5, lean: a value of a step is kept in its kernel, as a third value of its seam's placement (`keep`). 6.6 moved to PR 6c |
-| 6c | A state's steps as a loop of the term at any depth: a recurrence runs inside a launch, beside the rest of its kernel | #1562, merged. Closed by its session: restamped, form gates and the full suite passed; ready once CI is green at its head, then the user's merge. The lift holds every recurrence; a batch is a grid axis; cutting a recurrence out is an arm, and the one arm where its kernel would have no grid |
-| 6d | FlashInfer's form by knobs: the grid and the cuts it needs, shared storage at depth, keep for a value a step reads, the schedule as pins | #1563, closed by its session: restamped, form gates and the full suite passed; ready once CI is green, then the user's merge. FlashInfer's schedule as pins builds without tensor cores; its section lists what does not |
-| 6b | Cleanup ahead of the tune, held to the user's seven goals: the form closed, each thing said once, the special cases general, then time and memory | in two PRs, on the user's word (2026-12-15: "Yes, finish the work in flight and finalize"): #1565 lands what is done (below, "Done on the branch so far"); the rest continues on a branch stacked on it. Its plan below is that session's draft |
-| 6e | The lowering FlashInfer's form needs: a tensor-core tile in a kernel that runs its recurrences itself, one storage for its own buffers, operand staging; the blocked inverse and warp roles sized first | not started; after 6b, before 7 |
+| 6c | A state's steps as a loop of the term at any depth: a recurrence runs inside a launch, beside the rest of its kernel | #1562, merged 2026-12-14. The lift holds every recurrence; a batch is a grid axis; cutting a recurrence out is an arm, and the one arm where its kernel would have no grid |
+| 6d | FlashInfer's form by knobs: the grid and the cuts it needs, shared storage at depth, keep for a value a step reads, the schedule as pins | #1563, merged 2026-12-15. A block a head at one chunk, states in shared memory, values kept; FlashInfer's schedule as pins builds without tensor cores; its section lists what does not |
+| 6b | Cleanup ahead of the tune, held to the user's seven goals: the form closed, each thing said once, the special cases general, then time and memory | in two PRs, on the user's word (2026-12-15: "Yes, finish the work in flight and finalize"). The first, #1565, merged 2026-12-15 (below, "Done on the branch so far"). The second is not started; its items are listed there. Its plan below is the cleanup session's draft |
+| 6e | The lowering FlashInfer's form needs: a tensor-core tile in a kernel that runs its recurrences itself, one storage for its own buffers, operand staging; the blocked inverse and warp roles sized first | not started; next, by the user's word: "After cleanup PR is ready proceed with realization PR". Beside 6b's second half, before 7 |
 | 7 | The one manual re-tune, re-record and refit: the hardware goldens, on every card | not started |
 
-## Checkpoint, 2026-12-14
+## Checkpoint, 2026-12-15
 
-Written when the user asked for "a clean checkpoint that we can use to continue this work", with PR 6c closed and
-PR 6d mid-way. Every branch is pushed, every PR's hand-over is folded into its section below, and no job is
-running.
+First written on 2026-12-14, when the user asked for "a clean checkpoint that we can use to continue this work", and
+brought up to date on 2026-12-15, when the user asked that the plan reflect the current state and the work that is
+left. PRs 1 to 6, 6c, 6d and the first half of 6b are merged; no PR of the stack is open but this plan's. Every PR's
+hand-over is folded into its section below.
 
 ### The user's goals
 
@@ -63,15 +64,21 @@ sets weeks of scope goes to the user.
   one-block rule, PR 6d's pick policy).
 - **The user merges.** A PR's session marks it ready when its gates pass and CI is green; nothing is merged without
   the user's word.
-- **No rented host remains.** The user shut berserk down (2026-12-13) and had every rented GCP host deleted with its
-  disk (2026-12-14: "Delete all rented VMs and their resources"). Heavy work goes to CI, or runs on the dev box under
-  its limits (8 GB, one job, two minutes); a step that needs a CPU host goes to the user first.
+- **Hosts are rented per PR on the user's word, and deleted when the work is done.** The user shut berserk down
+  (2026-12-13) and had every rented GCP host deleted with its disk (2026-12-14: "Delete all rented VMs and their
+  resources"). Since then: PR 6d's CPU host, rented on "Rent a gcloud VM for 6d work if needed, shut it down when
+  done" and deleted with its disk when 6d closed; the cleanup's `emmy-cleanup-cpu`, rented on "Feel free to rent a
+  CPU host on GCP", which stops by itself about 2026-12-18; and for PR 6e: "Let agent rent whatever GPUs needed on
+  cloudrift and GCP. On local 5090 only quick experiments and tests." Every host gets a run limit and is deleted with
+  its disk when its work is done. CloudRift rentals are personal ones only. If auto mode in a PR's session refuses a
+  rental, the orchestrating session creates it on the user's word. The dev box (8 GB, one job, two minutes) is for
+  quick experiments and tests.
 - **"Forget about nightly for now"**: the nightly's time limit is set aside.
 - **Models.** The Fable usage limit ran out on 2026-12-14 and resets 2026-12-19; the sessions run on Opus 5.5 since.
-  The user wants the hardest compiler work on Fable, except PR 6b: "Let Opus handle the cleanup" (2026-12-15), so
-  the cleanup does not wait for the reset, the form changes of 6b.2 included. An Opus session stops after about two
-  hours on a fault that resists, or before a hand-pinned schedule, a case named for one shape or a deep bisection,
-  and sends it up as a fork.
+  The user: "Let Opus handle the cleanup" (6b), and for 6e "Opus is fine, helper agents are fine". So no PR waits for
+  the reset, and a session may use helper agents. An Opus session stops after about two hours on a fault that
+  resists, or before a hand-pinned schedule, a case named for one shape or a deep bisection, and sends it up as a
+  fork.
 
 ### Where every branch stands
 
@@ -79,9 +86,10 @@ sets weeks of scope goes to the user.
 | --- | --- | --- | --- |
 | 6 | merged | main `0875f49fd` | merged 2026-12-14 |
 | 6c | merged | main `133bc9d1f` | merged 2026-12-14 |
-| 6d | `feature/recurrence-grid` | main merged in, then restamped | #1563, based on main: closed by its session, ready once CI is green; the user merges |
-| 6b | `feature/subroutine-cleanup` | | started 2026-12-15; its plan below is a draft |
-| 6e | none | | after 6b |
+| 6d | merged | main `886c92e80` | merged 2026-12-15 |
+| 6b, first half | merged | main `384e8b60c` | #1565, merged 2026-12-15 |
+| 6b, second half | none yet | | its items are in the 6b section ("Done on the branch so far"); the cleanup session builds it on main |
+| 6e | none yet | | next; it starts from main |
 | 7 | none | | |
 
 Main moves under the stack: a bot fills measurements in the goldens and refreshes the test durations. Look at
@@ -90,14 +98,17 @@ moves onto main with `git rebase --onto origin/main <the merged PR's head>`, nev
 
 ### What comes next, in order
 
-1. **#1562:** the user merges it. Then #1563 moves onto main as above and its base becomes main.
-2. **PR 6d, the rest** (its section has the steps, their sizes and the first file of each): shared storage at depth
-   under a sweep width; keep for a value a recurrence's step reads; FlashInfer's schedule written as pins, mostly a
-   list of what does not build; register storage at depth only if it comes cheap. Then its one restamp, the form
-   gates, the full suite, CI, ready. The restamp and the full suite each took about an hour on a 64-core host; with
-   no host, ask the user.
-3. **PR 6b** in the user's cleanup session, from its section below. It starts when PR 6d is ready.
-4. **PR 7**, the tune, record and refit.
+1. **PR 6e, the lowering** (its section): a tensor-core tile in a kernel that runs its recurrences itself, one storage
+   for a kernel's own buffers with a storage keyed by content, operand staging, the FP4 group scale as a keep seam;
+   the blocked inverse, warp roles and register storage at depth sized and taken to the user before anything is built.
+   It starts from main, on Opus, renting the cards it needs.
+2. **PR 6b, the second half**, in the user's cleanup session, beside 6e: goal 4's schedule sites, K4 (the subroutine
+   at 100 times its cells), the larger merges (one lift of a Loop kernel, one realization of a recurrence, one
+   ownership reading), the small pairs, and F1 last (sibling nests merged by content, a change of the form). F1 moves
+   what 6e's kernels look like where nests run side by side (`_batched`), so 6e reads it before building on it.
+   Whichever of the two lands second rebases.
+3. **PR 7**, the tune, record and refit, after both. It removes PR 6d's pick policy if the reproduction gate holds
+   without it.
 
 ### Where the notes are
 
@@ -106,8 +117,10 @@ outside the repository: `~/.config/Claude/side-session-notes/local_815fa991-ac41
 carries what the hand-overs hold. The folder also has what the plan does not: the form-gate scripts (`pr6-host/` and
 `pr6c-host/`: the restamp from main's files, one form per kernel, stored bodies final, the order switches, five hash
 seeds; PR 5b's `pr5b-host/form_check.py` and `corpus_form.py`), the cells-read count (`cells-read/`, with its README
-and every output), the stage 6.0 report and tables, the 6c start notes and the map of the serial axis's readers. PR
-6b turns the form gates into tests.
+and every output), the stage 6.0 report and tables, the 6c start notes and the map of the serial axis's readers, the
+6d hand-over (`pr6d-flashinfer-form-handover.md`: golden program 7's numbers, what FlashInfer's schedule lacks,
+sized), and the cleanup's inventory (`pr6b-inventory/`, one report per area). PR 6b turns the form gates into
+tests; the one-form gate is one already (`test_normal_form_is_final.py`).
 
 ## The shape
 
@@ -255,8 +268,8 @@ What is left between PRs is unfinished, not provisional:
   suite on a CPU host with no card, the linter. The few checks that need a card run on the dev box's RTX 5090 in
   small named batches, and the PR body says what did not run on a card. PRs 1 to 6d change hardware goldens and
   still run no whole reproduction gate and no refit: both are PR 7's, as #1539 left them. Each PR body says so. The
-  host was berserk (128 cores) until the user shut it down on 2026-12-13, then two rented 64-core GCP hosts until the
-  user had them deleted on 2026-12-14; none is left (Checkpoint).
+  host was berserk (128 cores) until the user shut it down on 2026-12-13; since then each PR rents a 64-core GCP host
+  on the user's word and deletes it when done (Checkpoint).
 - **The test audit.** The PR reads the tests it touched and removes the outdated and the low-utility ones. Outdated:
   it tests code the PR removed, or pins a text, a name or an order the PR changed on purpose. Low-utility: another
   test or a check of the PR already reports its failure, or it pins how a thing is spelled and not what it computes,
@@ -1681,8 +1694,8 @@ switches, the cells-read count). Goal 4's two counts and goal 5's one-walk test 
 - **Three stacked PRs, on PR 6d's branch or on main**, because only the first re-keys: the form's open points (6b.2,
   6b.3); one mechanism each and the special cases (6b.4, 6b.5), where a restamp must change nothing; time, memory and
   the gates as tests (6b.6, 6b.7).
-- **No host is left** (Checkpoint). The count, the restamp, the suite and the other cards' lane each need a CPU host;
-  ask the user.
+- **A CPU host of its own,** `emmy-cleanup-cpu`, on the user's word ("Feel free to rent a CPU host on GCP"); it stops
+  by itself about 2026-12-18, and the cleanup session deletes it when the phase is done.
 
 ### Held to
 
@@ -1715,10 +1728,12 @@ PR 6e builds them. Its 6b.3 items stay here where the fix is a general rule or a
 ## PR 6e: the lowering FlashInfer's form needs
 
 Added by the user on 2026-12-15, after PR 6d was merged, to the question whether a lowering phase comes between the
-cleanup and the re-record: "Yes, after cleanup". It comes after PR 6b and before PR 7. It re-keys no kernel: it adds
-what a schedule can realize. It could land after the record, but then the Gated DeltaNet kernels would need a second
-tune and the placement prior a second refit; before it, the record measures a real one-kernel arm. The user wants
-this kind of work on Fable (its usage limit resets 2026-12-19).
+cleanup and the re-record: "Yes, after cleanup". Then, when 6b was split: "After cleanup PR is ready proceed with
+realization PR. Let agent rent whatever GPUs needed on cloudrift and GCP. On local 5090 only quick experiments and
+tests", and "Opus is fine, helper agents are fine". So it starts from main now that 6b's first half (#1565) is
+merged, runs beside 6b's second half, and comes before PR 7. It re-keys no kernel: it adds what a schedule can
+realize. It could land after the record, but then the Gated DeltaNet kernels would need a second tune and the
+placement prior a second refit; before it, the record measures a real one-kernel arm.
 
 **What it builds,** from PR 6d's list of what FlashInfer's schedule lacks, in order:
 1. **A tensor-core tile in a kernel that runs its recurrences itself** (`_swept_root_refusal` refuses it today). A
@@ -1732,10 +1747,16 @@ this kind of work on Fable (its usage limit resets 2026-12-19).
    algorithm, and the goals leave a choice between algorithms to no compiler); warp groups with different roles at
    once; register storage at depth.
 
-**Read first** (PR 6d's findings, not chased): the FP4 codes of program 7's kept arms (2 to 3 codes beyond one,
-reached by pins only). Golden program 7 no longer compiling in the dev box's 8 GB at the default pick (killed at 40
-minutes, was 1,131 s; likely keep's trial lift of each of its 19 values at every visit of the placement fork) is PR
-6b's (6b.6); read whether it is still there.
+**Read first.**
+- **From PR 6b:** a state's and an own buffer's storage keyed by content (`STAGE@s_<name>`) is left to this PR, which
+  gives each own buffer a storage of its own (item 2), so the key is built once, on the spelling it needs. F1 of 6b's
+  second half (sibling nests merged by content) changes the nests `_batched` finds the batch in; read where it stands
+  before building on the batch.
+- **Golden program 7's compile** fits the dev box's 8 GB again: the kernel-set pick capped its forked copies by the
+  machine's free memory, and reads the control group's limit now (6b.6). On a 64-core host with no limit it takes
+  871 s and about 130 GB, most of it expanding the arms of the kernel-set forks; a card host for it needs that much
+  memory, or a cap on the workers.
+- **From PR 6d, not chased:** the FP4 codes of program 7's kept arms (2 to 3 codes beyond one, reached by pins only).
 
 Done when: golden program 7's Gated DeltaNet kernel runs as one kernel under a FlashInfer-style schedule written as
 pins, correct on the RTX 5090, with its time set beside FlashInfer's; or this section says what still does not build
@@ -1826,11 +1847,11 @@ and pass the reproduction gate, and the stale list is empty.
   may be slower than its golden says.
 - **Main is slower until PR 6b.** From PR 4, CI's test job takes about 60 minutes against 35, and the nightly
   `goldens` step does not finish inside its 230 minutes. The user accepted it (2026-12-12).
-- **No CPU host is left for the heavy gates** (2026-12-14). The restamp, the full suite, the other cards' lane and the
-  cells-read count each took minutes to an hour on a 64-core host, and do not fit the dev box's limits. Each PR from
-  6d on asks the user for a host, or leans on CI.
-- **The hardest stages run on Opus until the Fable limit resets** (2026-12-19). The user wants the hardest compiler
-  work on Fable; an Opus session sends a fault that resists up as a fork rather than digging on.
+- **The heavy gates need a rented host.** The restamp, the full suite, the other cards' lane and the cells-read count
+  each take minutes to an hour on a 64-core host and do not fit the dev box's limits. Each PR rents one on the
+  user's word and deletes it when done; a host left running costs money every hour (Checkpoint).
+- **The hardest stages run on Opus** (the user: "Opus is fine, helper agents are fine"). An Opus session sends a
+  fault that resists up as a fork rather than digging on.
 - **The normal form may not settle.** The rule for what stays reads the loop order, and writing a call out can change
   it. The select merge, the rule and the roll join one fixed point. `test_normal_form_is_final` and the test that one
   kernel has one form hold it.
