@@ -563,16 +563,21 @@ written first so the programs, the pack and the goldens move once. Every single-
 its rows. What changes under them is where a request's cache and state live.
 
 **The request memory.** The device memory that today holds the window's cache, the drafter's cache, the Gated DeltaNet
-state and a verify step's per-row states becomes one allocation, made at load. An admitted request takes one *region*
-of it, sized at admission: its positions (prompt, output budget and a verify step's reach of `2K`), rounded up to the
+state and a verify step's per-row states becomes one allocation, made at load. An admitted request takes one *region* of
+it, sized at admission: its positions (prompt, output budget and a verify step's reach of `2K`), rounded up to the
 window step of 4,096, times the bytes a position takes in every attention layer and the drafter, and then its state
 blocks (below). The regions are host bookkeeping, first fit over the free runs and coalesced on return, so one request
 can still take the whole window, and positions and state trade memory as they do in vLLM's cache for hybrid models.
-Rounding to the window step keeps every step inside its own region, since the runtime rounds the positions a step
-reads up to 4,096 and a region is never shorter. At `--max-num-seqs 1` the allocation is today's footprint with a
-drafter, the window and one drafting request's blocks, so the single-request cells keep their memory at rest. Above
-one it takes device memory up to `--gpu-memory-utilization` after the programs load, vLLM's flag with vLLM's meaning,
-and the server refuses to start if that cannot hold the window and one request's blocks.
+Rounding to the window step keeps a single-request step inside its own region, since the runtime rounds the positions a
+step reads up to 4,096 and a region is never shorter; a batched step's rows bound their own reads (below). A region is
+zeroed at admission, cache and blocks alike: its memory may have held another request's FP32 state, about one byte in
+200 of which reads as an FP8 NaN, and attention's mask is additive, so one NaN key past a row's position makes the row
+NaN, as does a NaN value under a zero weight. Today the cache only ever holds saturated values, which is why a single
+request needs no clearing. Zeroing a 7,680-token region of the 27B moves 272 MiB, about 0.2 ms, and the whole window
+about 6 ms (estimated at 1.5 TB/s). At `--max-num-seqs 1` the allocation is today's footprint with a drafter, the window
+and one drafting request's blocks, so the single-request cells keep their memory at rest. Above one it takes device
+memory up to `--gpu-memory-utilization` after the programs load, vLLM's flag with vLLM's meaning, and the server refuses
+to start if that cannot hold the window and one request's blocks.
 
 The sizes, from the checkpoints' configs (FP8 cache, a drafter at `K = 2`):
 
@@ -585,16 +590,15 @@ The sizes, from the checkpoints' configs (FP8 cache, a drafter at `K = 2`):
 
 **One page per request.** Every program reaches a request's cache and state through one-page tables, the paged buffer
 the compiler already has: the kernel takes the page's base once in its preamble and addresses it flat, so a
-single-request launch keeps every transport it has over the flat buffer except TMA. Neither golden has an attention
-row that stages the cache through TMA; 12 of the 27B's 47 attention rows and 15 of Qwen3.6's 51 use cp.async, which
-one page keeps for the cache and several pages would take from it. A kernel's identity holds no paging, so nothing
-re-keys. One compiler change is needed: a symbolic extent never counts as one page today, so the windowed cache would
-lose cp.async; its paging declaration carries the bound the runtime caps the window at, the context, and a page that
-holds the bound counts as one. The state's extent is static and needs no change, but a GDN kernel that stages the old
-state through TMA loses that schedule; 10 of the 27B's 25 GDN rows and one of Qwen3.6's 5 use TMA for some operand,
-and lowering with the state paged says which of them read the state through it. The host writes every table entry with
-the step's inputs (a few hundred entries a row on the 27B), so nothing in a kernel or a captured graph changes with
-the request.
+single-request launch keeps every transport it has over the flat buffer except TMA. Neither golden has an attention row
+that stages the cache through TMA; 12 of the 27B's 47 attention rows and 15 of Qwen3.6's 51 use cp.async, which one page
+keeps for the cache and several pages would take from it. A kernel's identity holds no paging, so nothing re-keys. One
+compiler change is needed: a symbolic extent never counts as one page today, so the windowed cache would lose cp.async;
+its paging declaration carries the bound the runtime caps the window at, the context, and a page that holds the bound
+counts as one. The state's extent is static and needs no change, but a GDN kernel that stages the old state through TMA
+loses that schedule; 10 of the 27B's 25 GDN rows and one of Qwen3.6's 5 use TMA for some operand, and lowering with the
+state paged says which of them read the state through it. The host writes every table entry with the step's inputs (a
+few hundred entries a row on the 27B), so nothing in a kernel or a captured graph changes with the request.
 
 **State blocks, and no carry.** Each Gated DeltaNet program reads the state and history from one block and writes the
 next ones into another, and between steps the host says which block is current. A request owns a block more than the
@@ -602,9 +606,9 @@ rows of its widest step: two undrafted, `K + 2` with a drafter. A verify step wr
 its own, and the block after the last accepted row becomes current, which is vLLM's layout with one block more. The
 programs already write the next state apart from the one they read, so no kernel changes. The carry programs and their
 copy go away, single-request steps included, and so do the per-row states a verify step keeps in scratch today. A
-request zeroes its current block at admission. One block and a carry copy would save a block of memory per undrafted
-request at the cost of copying every state each step: about 9 GiB of traffic, near 5 ms, per 32-row step on the 27B
-(estimated).
+request's zeroed region gives its first current block the zero state. One block and a carry copy would save a block of
+memory per undrafted request at the cost of copying every state each step: about 9 GiB of traffic, near 5 ms, per 32-row
+step on the 27B (estimated).
 
 **A step is one of two kinds,** chosen by the scheduler between steps:
 
@@ -613,12 +617,24 @@ request at the cost of copying every state each step: about 9 GiB of traffic, ne
 2. *A batched step:* one row for each of up to `B` requests, each row its own request, token and position. A row is a
    decoding request's next token, or a token of a prompt's tail that no chunk takes, which today runs as a step of its
    own. A step of one row is today's decode or verify step, unchanged. A wider one runs at the narrowest batch width
-   that holds its rows; the rows past them use a reserved scratch region and block, and nothing reads their outputs.
-   Its window is its widest row's, and a graph is captured per width and window, as one is per window today.
+   that holds its requests; the padded requests past them use a reserved scratch region and block, nothing reads their
+   outputs, and a nonfinite padded row fails nothing. Its window is its widest row's, and a graph is captured per width
+   and window, as one is per window today.
 
-**Batch widths** are fixed at preparation, as the chunk widths are: 8 and 32 to start, the bar's two concurrencies,
-beside today's one-row and verify programs. Each width is a set of programs and golden rows, so a width is added only
-where padding is measured to cost. Per width:
+With a drafter, a batched step is a verify step: every request takes `K + 1` rows. A request at positive temperature
+drafts nothing, so it fills its first row and pads the rest; its padded rows write its region's cache past its position,
+as rejected rows do, and their states into the reserved block, so it still owns two blocks. The host samples from its
+first row and the accept count is zero for it. One mixed step reads the weights once a turn; a separate one-row step for
+the sampling requests would read them twice, about 20 ms more a turn on the 27B, against `K` padded rows a sampling
+request, about 0.3 ms (estimated).
+
+**Batch widths** are fixed at preparation, as the chunk widths are: 8 and 16 to start, beside today's one-row and verify
+programs. A padded request costs about what a real one does, and by the memory table at most 15 drafting requests run at
+once on the 27B and about 10 on Qwen3.6, so 16 holds every drafting batch either model can run, and a width of 32 would
+compute 17 padded requests a step at the bar's 32 (on the 27B about 20 ms a token at 256 tokens, against 15.2). Width
+16's 48 verify rows also fit the 64-row `pre` and `post`, where 32's 96 would not. A width of 32 is added only if
+milestone 21 or 23 measures a need for undrafted requests, of which about 27 fit on the 27B at 256 tokens and about 18
+on Qwen3.6. Each width is a set of programs and golden rows. Per width:
 
 - *The trunk's attention `pre` and `post` are reused:* they are row-wise, and run at the narrowest width the pack
   already holds that fits the rows (16 or 64 rows on the 27B, 4 or 64 on Qwen3.6), padded as the plugin pads. The
@@ -626,27 +642,35 @@ where padding is measured to cost. Per width:
 - *A Gated DeltaNet layer over `B` requests is new,* one native program per width: the layer whole, as the plugin's
   program is, each row reading and writing its own blocks. The plugin has no such program: at concurrency it runs its
   layer once per request, which reads the layer's weights once per request.
-- *Rotary and attention over `B` regions are new:* each row has its own position and its own cache page, the cache
-  seen as `[rows, context, kv_heads, head_dim]` with one row a page. One launch reads `B` pages, so it is offered no
+- *Rotary and attention over `B` regions are new:* each row has its own position and its own cache page, the cache seen
+  as `[rows, context, kv_heads, head_dim]` with one row a page. One launch reads `B` pages, so it is offered no
   cp.async: gmem-direct reads, until the PTX compiler resolves a page once per CTA where each CTA holds one row. The
-  same holds for the batched GDN state reads. That compiler change is made only if milestone 21 measures these reads
-  as the gap. A launch per row of today's one-row program keeps cp.async but costs `B` launches a layer, and is not
-  pursued.
+  same holds for the batched GDN state reads. That compiler change is made only if milestone 21 measures these reads as
+  the gap. A launch per row of today's one-row program keeps cp.async but costs `B` launches a layer, and is not
+  pursued. The step's window is its widest row's, so a shorter request's region can end before it: the rest of the
+  window is the next region, another request's blocks or past the allocation. The program therefore clamps each row's
+  key and value index to the row's own position, a step input it already takes for the mask; every read stays in rows
+  that row wrote, whatever the schedule, and the mask drops the clamped keys. A schedule that skips key blocks past a
+  row's position spends nothing there; one that does not re-reads the row's last block, so a short request pays the
+  longest one's loop. Batching only rows whose regions cover the window would instead split every mixed-length step in
+  two and read the weights twice.
 - *Native's row-wise programs at `B` rows are new:* final norm, head, greedy selection, and on Qwen3.6 the router, the
   expert program and the combine.
 
-**Qwen3.6's experts.** A batched launch lists `k` picks a row, 64 at 8 rows and 256 at 32, against a budget of 128
-experts a layer. The slots and resident experts follow today's rule, the largest list a paging launch names, capped by
-the budget. A width whose step reaches more experts than the slots hold should stage, as a wide chunk does: every
-expert off the device copied in bulk, 57 GB/s on the copy engine, against the pager's copies, which are kernels that
-read host memory at 10 to 19 GB/s. Two measurements bound a step's copies: 7 ms in today's one-request verify step,
-and 345 ms when a step stages, 156 experts a layer. Where each width falls is measured in milestone 21 and fixed in
-the pack, as the chunks' staging is. The slots, the pager and the staging memory stay one set: chunks and batched
-steps run one after another, and a chunk leaves the slots as the last batched step left them. A step that stages costs
-its copies whatever it computes, so on Qwen3.6 a prefill chunk and a wide batched step each cost about 0.35 s.
+**Qwen3.6's experts.** A batched verify launch lists `k` picks a row, 192 at width 8 and 384 at 16, against a budget of
+128 experts a layer. Padded rows route like real ones, so their picks would add copies; the router gives a row past the
+step's count the layer's first `k` experts, which are resident. The slots and resident experts follow today's rule, the
+largest list a paging launch names, capped by the budget. A width whose step reaches more experts than the slots hold
+should stage, as a wide chunk does: every expert off the device copied in bulk, 57 GB/s on the copy engine, against the
+pager's copies, which are kernels that read host memory at 10 to 19 GB/s. Two measurements bound a step's copies: 7 ms
+in today's one-request verify step, and 345 ms when a step stages, 156 experts a layer. Where each width falls is
+measured in milestone 21 and fixed in the pack, as the chunks' staging is. The slots, the pager and the staging memory
+stay one set: chunks and batched steps run one after another, and a chunk leaves the slots as the last batched step left
+them. A step that stages costs its copies whatever it computes, so on Qwen3.6 a prefill chunk and a wide batched step
+each cost about 0.35 s.
 
-**Device memory at 8 and 32 requests.** The allocation's size is arithmetic; the headroom is measured. Requests take
-256 output tokens and draft, as the protocol does.
+**Device memory at 8 and 32 requests.** The allocation's size is arithmetic; the headroom is measured. Requests take 256
+output tokens and draft, as the protocol does.
 
 | | Qwen3.8-27B | Qwen3.6-35B-A3B |
 | --- | --- | --- |
@@ -658,82 +682,88 @@ its copies whatever it computes, so on Qwen3.6 a prefill chunk and a wide batche
 | 8 requests, 256 / 7,680 | 5.7 / 6.7 GiB: fits | 2.3 / 2.6 GiB: fits the allocation, not stock's memory |
 | 32 requests, 256 / 7,680 | 22.7 / 27.0 GiB: 15 / 13 run at once | 9.1 / 10.5 GiB: about 10 / 9 run at once |
 
-On the 27B, 8 drafting requests fit only because state and positions share one allocation: as a separate pool beside
-the window, 8 requests' blocks (4.6 GiB) would not fit under stock's memory. On Qwen3.6 the allocation is not the
-limit: the card is already full, and 1.5 GiB above stock's columns at concurrency before any request is added. Each
-expert a layer taken off the card frees about 127 MiB. Each program also keeps a scratch slab of its own today,
-although the programs run one at a time; one slab for all of them would free memory on both models, by an amount not
-yet measured.
+On the 27B, 8 drafting requests fit only because state and positions share one allocation: as a separate pool beside the
+window, 8 requests' blocks (4.6 GiB) would not fit under stock's memory. On Qwen3.6 the allocation is not the limit: the
+card is already full, and 1.5 GiB above stock's columns at concurrency before any request is added. Each expert a layer
+taken off the card frees about 127 MiB. Each program also keeps a scratch slab of its own today, although the programs
+run one at a time; one slab for all of them would free memory on both models, by an amount not yet measured.
 
 **The scheduler** lives in `emmy-server`, between steps. It accepts up to `--max-num-seqs` requests and answers busy
 above that, as it does above one today. Of the accepted ones, as many run as the request memory holds, admitted in
 arrival order; a request that does not fit waits, and the requests behind it wait too, so none starves. Each turn it
-runs either one prefill chunk, for the oldest running request with a whole chunk of prompt left, or one batched step
-for every other running request, alternating while both kinds wait. A request streams its tokens as its rows return,
-and retires at its end of sequence, its budget or its client's disconnect, which frees its region and blocks. The
-runtime's `Generator` splits accordingly: what is one per pack (programs, pager, tables, the request memory) stays,
-and what is one per request today (position, prompt, the last selection, drafts, sampling counter, image rows, its
-region and current block) becomes a request record the scheduler hands to each step. A pack with images runs one image
-request's prompt, its tail included, to its end before the next tower runs, since the tower writes one image's rows.
+runs either one prefill chunk, for the oldest running request with a whole chunk of prompt left, or one batched step for
+every other running request, alternating while both kinds wait. A request streams its tokens as its rows return, and
+retires at its end of sequence, its budget or its client's disconnect, which frees its region and blocks. The runtime's
+`Generator` splits accordingly: what is one per pack (programs, pager, tables, the request memory) stays, and what is
+one per request today (position, prompt, the last selection, drafts, sampling counter, image rows, its region and
+current block) becomes a request record the scheduler hands to each step. A pack with images runs one image request's
+prompt, its tail included, to its end before the next tower runs, since the tower writes one image's rows.
 
-**Selection, sampling and the drafter.** Greedy selection runs on the device at `B` rows and the host reads `B`
-tokens. At positive temperature the host downloads each such row's logits, 32 MB for 32 rows, and sorts the rows on
-its cores in parallel; a compiled sampler beside greedy selection, fed each row's draw from the host's counter, comes
-only if milestone 23 measures the host as the bottleneck. A batched verify step runs `B (K + 1)` rows, the attention
-folding each request's rows beside its group as the single-request verify step does; the accept and pick programs work
-per request, and the drafter's later steps run one row a request at its own position. By the estimates below drafting
-pays at concurrency on both models, so the batched verify step is the expected form, not a fallback.
+**Selection, sampling and the drafter.** Greedy selection runs on the device at `B` rows and the host reads `B` tokens.
+At positive temperature the host downloads each such row's logits, 32 MB for 32 rows, and sorts the rows on its cores in
+parallel; a compiled sampler beside greedy selection, fed each row's draw from the host's counter, comes only if
+milestone 23 measures the host as the bottleneck. A batched verify step runs `B (K + 1)` rows, the attention folding
+each request's rows beside its group as the single-request verify step does; the accept and pick programs work per
+request, and the drafter's later steps run one row a request at its own position. By the estimates below drafting pays
+at concurrency on both models, so the batched verify step is the expected form, not a fallback.
 
-**Cost, by estimate.** Nothing here is measured at concurrency. The protocol's cells run 4 x concurrency requests at
-256 prompt tokens and 2 x concurrency at 7,680, 256 output tokens each, and the bar holds per-request TPOT and total
-output tokens a second. Prefill runs one request at a time, so every request costs its whole prompt: on the 27B its
-measured first token, 0.044 s at 256 tokens and 1.42 s at 7,680 (2026-11-19), and on Qwen3.6 0.351 s and 3.15 s
-(2026-12-14). A drafted 27B step of one request is about 20 ms (8.02 ms a token at 2.52 tokens a step); each further
-row adds about 0.15 ms (from the 256-row chunk) and each further request about 0.4 ms of state traffic (four blocks
-read or written): 26 ms at 8 requests, 32 ms at 32 with 15 running, about 4 ms more at 7,680 tokens for the cache
-reads. Output tokens a second are all output over prefill plus decode steps. TPOT spreads the prefill over the decode
-at 256 tokens; at 7,680 a running request's step alternates with a waiting prompt's chunk for most of the cell, so its
-TPOT is a step and a chunk (about 47 ms) over 2.52 tokens. Qwen3.6's step `S` is unmeasured, between a one-request
-verify step (about 23 ms, 7 ms of it copies) and a step that stages (about 0.35 s); a 32-row step reaches most experts,
-so 0.35 s is the likely value there, and about 10 requests run at once at 256 tokens, 9 at 7,680.
+**Cost, by estimate.** Nothing here is measured at concurrency. The protocol's cells run 4 x concurrency requests at 256
+prompt tokens and 2 x concurrency at 7,680, 256 output tokens each, the concurrency in flight; the bar holds per-request
+TPOT and total output tokens a second. The estimate steps the scheduler above through each cell: one prompt prefills at
+a time, a request is admitted only when its region fits, so a waiting one does not prefill, and a chunk and a batched
+step alternate while both wait. On the 27B a prompt costs its measured first token, 0.044 s at 256 tokens and 1.42 s at
+7,680 (2026-11-19), in chunks of 256 rows. A drafted step of one request is about 20 ms (8.02 ms a token at 2.52 tokens
+a step), and each further request of the width, padded or not, adds about 0.85 ms: 0.15 ms a row (from the 256-row
+chunk) and 0.4 ms of state traffic. That is 26 ms at width 8 and 33 ms at 16, about 4 ms more at 7,680 tokens. On
+Qwen3.6 a prompt costs 0.351 s and 3.15 s (2026-12-14); a step at width 16 stages, about 0.35 s, and the step at width
+8, `S`, is unmeasured, between a one-request verify step (about 23 ms) and a staged one. At 32 requests 15 / 13 run at
+once on the 27B and 10 / 9 on Qwen3.6, by the memory table.
 
 | estimate, against the bar | 27B, 8 | 27B, 32 | Qwen3.6, 8 | Qwen3.6, 32 |
 | --- | --- | --- | --- | --- |
-| TPOT, 256 tokens | 11.7 / 13.8 ms, met | 15.3 / 15.2 ms, at the bar | met if `S` <= 0.16 s | 153 / 117.9 ms at `S` = 0.35 s, missed |
-| output, 256 tokens | 680 / 504, met | 980 / 713, met | met if `S` <= 0.2 s | 65 / 95.9, missed |
-| TPOT, 7,680 tokens | 31 / 29.0 ms, missed | 34 / 36.3 ms, at the bar | (`S` + 0.35 s) / 2.52 >= 139 / 145.5 ms, at the bar | 280 / 195.8 ms, missed |
-| output, 7,680 tokens | 142 / 184, missed | 149 / 187, missed | met if `S` <= 0.27 s | 36 / 39.9, missed |
+| TPOT, 256 tokens | 11.4 / 13.8 ms, met | 15.2 / 15.2 ms, at the bar | met if `S` <= 0.18 s | 146 / 117.9 ms, missed |
+| output, 256 tokens | 673 / 504, met | 930 / 713, met | met if `S` <= 0.2 s | 68 / 95.9, missed |
+| TPOT, 7,680 tokens | 28.1 / 29.0 ms, at the bar | 30.1 / 36.3 ms, met | met if `S` <= 0.2 s | 168 / 195.8 ms, met |
+| output, 7,680 tokens | 104 / 184, missed | 109 / 187, missed | met if `S` <= 0.2 s | 46 / 39.9, met |
 
-The 27B's 7,680-token output cells miss on prefill alone: at 1.42 s a prompt no schedule passes 256 / 1.42 = 180
-tokens a second. The levers, each a rough gain:
+Width 32 in place of 16 would cost the 27B's 32-request cells at 256 tokens their bar: 20.3 ms and 706 a second. Two
+things make the misses. While a prompt prefills, every chunk is followed by a step of the running requests, however few
+they are, so a 7,680-token cell runs about as many steps as chunks. And no schedule passes 256 output tokens a prompt
+over its prefill, 180 a second on the 27B at 1.42 s. The levers, each a rough gain:
 
-- *A chunk's rows sharing a step with the running requests' verify rows,* one program a layer over both, so a
-  layer's weights and Qwen3.6's staged experts are read once for both. The decode steps that today alternate with
-  chunks then cost their rows alone, about 0.85 ms a request on the 27B instead of a whole step. The 27B's 7,680
-  output cells go from about 145 to about 170 tokens a second (still short) and its TPOT there to about 21 ms; Qwen3.6's 7,680-token
-  cells at 32 to about 64 tokens a second and about 150 ms, both met. Little gain at 256 tokens, where a prompt is one
-  chunk.
-- *A faster 27B prefill chunk.* With chunks shared, the 7,680-token output cells need a first token near 1.25 s, 12%
-  under 1.42 s (milestone 9 measured 1.32 s on another card). The chunk is mostly its Gated DeltaNet layers, which
-  the subroutine-form kernel work is changing; its effect on the chunk is not measured.
-- *More Qwen3.6 requests running,* memory moved off its experts: all 32 at 256 tokens give about 174 tokens a second,
-  met, but the TPOT stays at a staged step over 2.52 tokens, about 139 ms. Staging only the experts not resident
-  (128 a layer, not 156) takes the step to about 0.28 s and that TPOT to about 110 ms, at the bar.
+- *A chunk's rows sharing a step with the running requests' verify rows,* one program a layer over both, so a layer's
+  weights and Qwen3.6's staged experts are read once for both. The running requests then cost their rows alone, about
+  0.85 ms a request of the width on the 27B, instead of a step of their own. The 27B's 7,680-token cells go to about 20
+  ms and 142 a second at 8 requests, 21 ms and 153 at 32: TPOT met, output still missed. Qwen3.6's 8-request 7,680-token
+  cells are then met up to `S` = 0.35 s. Little gain at 256 tokens, where a prompt is one chunk.
+- *A faster 27B prefill.* With shared steps, the 7,680-token output cells need a first token near 1.0 s (185 and 205 a
+  second), 30% under 1.42 s; milestone 9 measured 1.32 s on another card. The chunk is mostly its Gated DeltaNet layers,
+  which the subroutine-form kernel work is changing; its effect on the chunk is not measured.
+- *More Qwen3.6 requests running,* memory moved off its experts, and staging only the experts not resident (128 a layer,
+  not 156, a step of about 0.28 s): all 32 running with shared steps give about 126 ms and 235 a second at 256 tokens,
+  output met and TPOT still 7% over.
 
-So with both 27B levers its eight cells are met or at the bar, by estimate. Qwen3.6's 8-request cells turn on a step
-nobody has measured, and its 32-request TPOT at 256 tokens is expected to miss even with every lever.
+So the 27B's eight cells are met by estimate with shared steps and a first token near 1.0 s at 7,680 tokens, and the
+prefill is the larger gap. Qwen3.6's 8-request cells turn on a step nobody has measured, its 32-request 7,680-token
+cells are met because requests past the memory wait rather than prefill, and its 32-request TPOT at 256 tokens misses
+with every lever.
 
-**A chunk's rows sharing a step with verify rows** are in scope, after the scheduler: the estimates above need them on
-both models at 7,680 tokens. They add programs, one per chunk width and batch width, and change nothing below them:
-the request memory, the one-page tables and the state blocks already serve rows of several requests in one step.
+**A chunk's rows sharing a step with verify rows** are in scope, after the scheduler: the 27B needs them at 7,680
+tokens, and Qwen3.6 needs them there if `S` is above 0.2 s. They add programs, one per chunk width and batch width, and
+change nothing below them: the request memory, the one-page tables and the state blocks already serve rows of several
+requests in one step.
 
-**What stays out:** prefix reuse, preemption, moving a waiting request's region to host memory, and more than one
-image a prompt.
+**What stays out:** prefix reuse, preemption, moving a waiting request's region to host memory, and more than one image
+a prompt.
 
 **Gates,** each on the recipe's card: one request through a region gives today's tokens and log-probabilities, bit for
-bit, and today's memory at rest; an admit-and-retire sequence returns device memory to its baseline; every request of
-a batch generates the tokens of its solo run; the full window still serves at concurrency one; and the single-request
-cells do not move.
+bit, and today's memory at rest, also in a region that held another request's state; an admit-and-retire sequence
+returns device memory to its baseline; the full window still serves at concurrency one; and the single-request cells do
+not move. A batched step runs other kernels than the solo run, with another order of reduction, so a batch is held to
+agreement, not identity: teacher-forced on its solo run's tokens, each request's log-probabilities within 0.01 nats at
+the median and 0.1 at the 99th percentile (proposed; the owner sets the bound), and a generated token differs only where
+the solo run's top two are within that bound. The batches mix prompt lengths, so a short request runs beside a long one,
+which the bar's uniform cells never do.
 
 ## Native HTTP launcher
 
