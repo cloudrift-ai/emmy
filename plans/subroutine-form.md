@@ -1582,6 +1582,13 @@ against the code when it is built.
 - **The user's answers (2026-12-15, later):** F1, sibling nests merged by content, comes after the smaller items,
   last in this phase. F3: a choice between two plain values is a `where`; a select stays only where a branch holds
   statements of its own (2,530 selects and 330 `where` values in the stored kernels, 66 kernels with both).
+- **F3 built, as the user chose and the form allows.** A select of two branches becomes `where` where its test reads
+  values and what only one branch reads holds no load, recurrence read or call. A select that guards a load stays:
+  a `where` reads both sides everywhere, and the normal form sees no buffer shape to tell a load in bounds. A select
+  on a coordinate stays: an assigned value reads values only. So a select is the guarded or the coordinate choice,
+  `where` the plain choice of a value.
+- **The gates at the loop-renumbering commit** (`bb5173e04`): one form on all 627 golden and 271 corpus kernels, the
+  same 724 kernels listed; 126 subroutines stand over more cells (152 at main).
 - **Open from this work:** K4: a parameter
   `given` should take in part off another (`p2 + 32` beside `128 * p2 + p3 + 4096`) stands 100 times its cells in
   the whole-model kernels.
