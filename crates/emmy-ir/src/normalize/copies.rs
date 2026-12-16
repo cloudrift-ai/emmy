@@ -172,8 +172,13 @@ pub(super) fn slice(
         }))),
         _ => Some(stmt.clone()),
     });
-    // The copies are compared as the normal form spells them: simplified, each sum in its one spelling.
-    canonicalize_expressions(&simplify_body(&cut)?, &[], true)
+    compared(&cut)
+}
+
+/// The kernel of a copy as the copies are compared: simplified, each sum in its one spelling, as the normal form
+/// has them.
+pub(super) fn compared(copy: &Body) -> Result<Body> {
+    canonicalize_expressions(&simplify_body(copy)?, &[], true)
 }
 
 /// The place of a copy in the family it is one of, while the one body is spelled: no body holds the name.

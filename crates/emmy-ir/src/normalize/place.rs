@@ -461,7 +461,14 @@ impl Placer<'_> {
                 body: cone.clone(),
                 ..l.clone()
             }));
-            let marks = self.taint.get(&name).cloned().unwrap_or_default();
+            // What the reduction itself reads, not what the others of the loop do.
+            let marks: Marks = (cone.iter_stmts().iter())
+                .filter(|member| !matches!(***member, Statement::Accum(_)))
+                .flat_map(|member| member.defines())
+                .filter_map(|held| self.taint.get(&held))
+                .flatten()
+                .copied()
+                .collect();
             let target = self.target(depth, &free_names(&alone).into_iter().collect(), &marks);
             if target < where_ {
                 // The loop it leaves keeps the statements both read, and may come to stand in a loop beside this
@@ -1228,6 +1235,29 @@ mod tests {
             stmt_text(&inner(&out.stmts()[1]).stmts()[0]),
             "current = load B[0]"
         );
+    }
+
+    /// One of two reductions of a loop reads a buffer the body stores, so it stays inside the loop of the store. The
+    /// other reads none, and leaves for the scope that binds what it reads.
+    #[test]
+    fn a_reduction_leaves_a_loop_whose_other_reads_what_the_body_stores() {
+        let out = text(&placed(
+            "
+for t in 0..8:
+  for i in 0..2:
+    for k in 0..2:
+      a = load w[i, k]
+      b = load s[1 <= t ? t - 1 : 0, k]
+      c = load x[t, k]
+      m = a * b
+      p <- add(p, m) over k
+      q <- add(q, c) over k
+    v = p + q
+    s[t, i] = v
+",
+        ));
+        let (apart, inner) = (out.find("q <- add"), out.find("for i in"));
+        assert!(apart.is_some() && apart < inner, "{out}");
     }
 
     #[test]

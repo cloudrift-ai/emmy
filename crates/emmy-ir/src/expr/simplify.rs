@@ -222,7 +222,8 @@ pub(super) fn simplify_binary(
         | Operation::GreaterEqual
         | Operation::Equal => {
             if let (Some(la), Some(lb)) = (left.range(ctx), right.range(ctx)) {
-                if let Some(decided) = static_cmp(op, la, lb) {
+                let apart = || static_cmp(op, difference(&left, &right, ctx)?, Interval::new(0, 0));
+                if let Some(decided) = static_cmp(op, la, lb).or_else(apart) {
                     return Ok(Expression::int(decided as i64));
                 }
                 if let Some((low, high)) = met(op, la, lb) {
@@ -405,6 +406,32 @@ fn signed_terms(e: &Expression, sign: i64, out: &mut Vec<(i64, Expression)>) {
         }
         _ => out.push((sign, e.clone())),
     }
+}
+
+/// The range of `left - right`, what both read counted once: `i + 2` is never below `i + 1`, though each takes values
+/// the other does.
+fn difference(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Option<Interval> {
+    let mut terms = Vec::new();
+    signed_terms(left, 1, &mut terms);
+    signed_terms(right, -1, &mut terms);
+    let mut sum: Vec<(i64, Expression)> = Vec::with_capacity(terms.len());
+    for (by, term) in terms {
+        match sum.iter_mut().find(|(_, held)| *held == term) {
+            Some(held) => held.0 = held.0.checked_add(by)?,
+            None => sum.push((by, term)),
+        }
+    }
+    sum.into_iter()
+        .filter(|(by, _)| *by != 0)
+        .try_fold(Interval::new(0, 0), |sum, (by, term)| {
+            let range = term.range(ctx)?;
+            let [one, other] = [range.lo, range.hi].map(|end| end.checked_mul(by.into()));
+            let (one, other) = (one?, other?);
+            Some(Interval::new(
+                sum.lo.checked_add(one.min(other))?,
+                sum.hi.checked_add(one.max(other))?,
+            ))
+        })
 }
 
 /// Two terms of a sum that are digits of one value, as the one term they make, with `x` proven non-negative where a
@@ -936,6 +963,16 @@ mod tests {
         // A bound that leaves two values stays a bound, and one that leaves none is decided.
         assert_eq!(under_eight("6 <= i"), "6 <= i");
         assert_eq!(under_eight("8 <= i"), "0");
+    }
+
+    #[test]
+    fn what_both_sides_of_a_test_read_says_nothing_of_which_is_the_larger() {
+        assert_eq!(under_eight("i + 2 < i + 1"), "0");
+        assert_eq!(under_eight("i / 2 + i < i / 2 + i + 1"), "1");
+        assert_eq!(under_eight("2 * i == i + i + 1"), "0");
+        assert_eq!(under_eight("i < 2 * i + 1"), "1");
+        // At zero the two are one value.
+        assert_eq!(under_eight("i < 2 * i"), "i < 2 * i");
     }
 
     #[test]
