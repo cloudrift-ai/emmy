@@ -12,8 +12,10 @@
 //! A pure value takes the simpler spelling at once: where nothing reads it, what it holds is nobody's. A load reads
 //! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer, and a
 //! fold that walks a range makes the trips, so its bounds drop one only where the walk is proved inside the axis.
-//! A read of a recurrence (a call of it, or the recurrence reading itself) drops one where the unguarded arguments are
-//! proved inside its parameters' loops; of a buffer, or another subroutine, a body knows no shape, and its guards stay.
+//! A read of a recurrence (a call of it, or the recurrence reading itself) is inside where its arguments are inside its
+//! parameters' loops. Of a buffer a body knows no shape but what the index says itself: it reads inside the buffer at
+//! every point, so every place between two it takes is one. A guard that stays is read under the conditions all the
+//! same, inside its test and the side it takes.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,8 +23,9 @@ use std::sync::Arc;
 use super::subroutines::RETURN;
 use super::{coordinates, inner_ctx, until_final, with_bodies};
 use crate::body::Body;
+use crate::elementwise::Operation;
 use crate::expr::{
-    Constraint, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
+    Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
 };
 use crate::field::Exprs;
 use crate::statement::*;
@@ -41,6 +44,24 @@ impl Facts {
     fn with(&self, condition: &Expression, ctx: &SimplifyCtx) -> Facts {
         let (held, rest) = IntegerPolyhedron::of(condition, &coordinates(ctx));
         self.and(&Facts { held, rest })
+    }
+
+    /// These facts and that `condition` does not hold, where it is one test: what fails of two says nothing of
+    /// either.
+    fn without(&self, condition: &Expression, ctx: &SimplifyCtx) -> Facts {
+        let mut out = self.clone();
+        if let Some(test) = Constraint::of(condition, &coordinates(ctx)) {
+            // A point that fails an equality lies to one side of it or to the other, where the ranges leave both.
+            let mut sides = test.failures();
+            sides.retain(|side| {
+                let range = side.sum.expression().range(ctx);
+                range.is_none_or(|range| range.hi >= 0)
+            });
+            if let [only] = &sides[..] {
+                out.held.constrain(only.clone());
+            }
+        }
+        out
     }
 
     /// These facts and `other`'s.
@@ -78,7 +99,8 @@ type Extents = HashMap<Name, Vec<Option<i64>>>;
 pub fn simplify_under_demand(body: &Body) -> Result<Body> {
     let mut extents = Extents::new();
     cell_extents(body, &mut Vec::new(), &mut extents);
-    scope(body, &Facts::default(), &SimplifyCtx::empty(), &extents)
+    let empty = SimplifyCtx::empty();
+    scope(body, &Facts::default(), &HashMap::new(), &empty, &extents)
 }
 
 /// The shape of every subroutine's storing kernel in `body`: the loops over its parameters.
@@ -148,6 +170,33 @@ fn assume(
             false => seen.simplify_as(ctx, class).map(Some),
         }
     })
+}
+
+/// The index `e` with the guard that keeps it inside its buffer, and everything the guard is made of read under
+/// `facts`: under `i < 2`, where `c` is `i < 3 ? i : 0`, the index `c < 2 ? c + 1 : 0` is `i < 2 ? i + 1 : 0`.
+fn guarded(e: &Expression, facts: &Facts, ctx: &SimplifyCtx) -> Result<Expression> {
+    fn compared(test: &Expression, facts: &Facts, ctx: &SimplifyCtx) -> Result<Expression> {
+        let Some((op, sides)) = test.operation() else {
+            return Ok(test.clone());
+        };
+        let sides = sides.iter().map(|side| match op {
+            Operation::LogicalAnd => compared(side, facts, ctx),
+            _ => assume(side, facts, ctx, ExprClass::Index),
+        });
+        Ok(Expression::apply(op, sides.collect::<Result<_>>()?))
+    }
+    let Expr::Ternary(test, yes, no) = &**e else {
+        return Ok(e.clone());
+    };
+    let kept = compared(test, facts, ctx)?;
+    let told = assume(&kept, facts, ctx, ExprClass::Value)?;
+    let read = |side: &Expression| assume(side, facts, ctx, ExprClass::Index);
+    let (yes, no) = match told.literal_value().map(|value| value.truthy()) {
+        Some(true) => (read(yes)?, no.clone()),
+        Some(false) => (yes.clone(), read(no)?),
+        None => return Ok(e.clone()),
+    };
+    Expression::new(Expr::Ternary(kept, yes, no)).simplify_as(ctx, ExprClass::Index)
 }
 
 /// `facts` with each test that is no constraint read under the others, so one a guard hides (`(p ? i : 0) < 4`
@@ -228,7 +277,15 @@ fn reads(stmt: &Statement, out: &mut Vec<Name>) {
     }
 }
 
-fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Result<Body> {
+/// `body`, read under the facts `outer`, with every value simplified under what it is read under: what the loop `body`
+/// is one of folds is read under `folded`.
+fn scope(
+    body: &Body,
+    outer: &Facts,
+    folded: &HashMap<Name, Facts>,
+    ctx: &SimplifyCtx,
+    extents: &Extents,
+) -> Result<Body> {
     // What each value of this scope is read under, beyond what the scope itself is: the facts every reader shares.
     let mut demand: HashMap<Name, Facts> = HashMap::new();
     let meet = |demand: &mut HashMap<Name, Facts>, name: Name, facts: &Facts| match demand
@@ -249,19 +306,18 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
     for stmt in body.stmts().iter().rev() {
         let read = match &**stmt {
             here if read_where_demanded(here) => shared(&demand, stmt),
+            Statement::Accum(accum) => folded.get(&accum.name).cloned(),
             Statement::Loop(l) if folds(l) => shared(&demand, stmt),
             _ => Some(nothing.clone()),
         };
         // A value nothing reads is read under nothing known: what it reads keeps what its other readers say.
         let Some(read) = read else { continue };
         if let Statement::Select(select) = &**stmt {
-            for (position, branch) in select.branches.iter().enumerate() {
-                let under = if position == 0 {
-                    read.with(&branch.select, ctx)
-                } else {
-                    read.clone()
-                };
-                meet(&mut demand, branch.value, &under);
+            // A branch is read where its test holds and the tests ahead of it do not.
+            let mut left = read.clone();
+            for branch in select.branches.iter() {
+                meet(&mut demand, branch.value, &left.with(&branch.select, ctx));
+                left = left.without(&branch.select, ctx);
                 for name in branch.select.free_vars() {
                     meet(&mut demand, name, &read);
                 }
@@ -277,8 +333,7 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
 
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
-        let folded = matches!(&**stmt, Statement::Loop(l) if folds(l));
-        let pure = folded || read_where_demanded(stmt);
+        let pure = matches!(&**stmt, Statement::Loop(l) if folds(l)) || read_where_demanded(stmt);
         let own = if pure {
             shared(&demand, stmt).unwrap_or_default()
         } else {
@@ -292,10 +347,15 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
         let nested = stmt.nested();
         if !nested.is_empty() {
             let inner = inner_ctx(ctx, &stmt);
-            let below = if folded { &facts } else { outer };
+            // Each value a loop folds is read where its own readers read it, so two reductions one loop holds tell
+            // each other nothing.
+            let unread = || nothing.clone();
+            let folded: HashMap<Name, Facts> = (gives(&stmt).into_iter())
+                .map(|name| (name, demand.get(&name).cloned().unwrap_or_else(unread)))
+                .collect();
             let bodies: Result<Vec<Body>> = nested
                 .iter()
-                .map(|child| scope(child, below, &inner, extents))
+                .map(|child| scope(child, outer, &folded, &inner, extents))
                 .collect();
             stmt = with_bodies(&stmt, bodies?);
         }
@@ -313,15 +373,10 @@ fn under(
     ctx: &SimplifyCtx,
     extents: &Extents,
 ) -> Result<Arc<Statement>> {
+    let shape = |buffer: &Name| extents.get(buffer).cloned().unwrap_or_default();
     let (held_index, cells): (&Exprs, Vec<Option<i64>>) = match &**stmt {
-        Statement::Load(load) => match extents.get(&load.input) {
-            Some(cells) => (&load.index, cells.clone()),
-            None => return Ok(stmt.clone()),
-        },
-        Statement::Recur(recur) => match extents.get(&Name::from(RETURN)) {
-            Some(cells) => (&recur.args, cells.clone()),
-            None => return Ok(stmt.clone()),
-        },
+        Statement::Load(load) => (&load.index, shape(&load.input)),
+        Statement::Recur(recur) => (&recur.args, shape(&Name::from(RETURN))),
         Statement::Call(call) if call.target.is_recurrence() => (
             &call.args,
             call.target
@@ -351,17 +406,27 @@ fn under(
     let mut index = held_index.to_vec();
     let mut changed = false;
     for (position, held) in held_index.iter().enumerate() {
-        let seen = assume(held, facts, ctx, ExprClass::Index)?;
-        let Some(extent) = cells.get(position).copied().flatten() else {
-            continue;
+        // Every value the index takes is a place of the buffer, and so is every one between two of them.
+        let inside = |seen: &Expression| {
+            let Some(reach) = seen.range(ctx) else {
+                return false;
+            };
+            let known = cells.get(position).copied().flatten();
+            let spans = |lo: i128, hi: i128| lo <= reach.lo && reach.hi <= hi;
+            known.is_some_and(|extent| spans(0, i128::from(extent) - 1))
+                || held
+                    .exact_range(ctx)
+                    .is_some_and(|taken| spans(taken.lo, taken.hi))
         };
-        if seen != *held
-            && seen
-                .range(ctx)
-                .is_some_and(|reach| reach.lo >= 0 && reach.hi < i128::from(extent))
-        {
-            index[position] = seen;
-            changed = true;
+        for seen in [
+            assume(held, facts, ctx, ExprClass::Index)?,
+            guarded(held, facts, ctx)?,
+        ] {
+            if seen != *held && inside(&seen) {
+                index[position] = seen;
+                changed = true;
+                break;
+            }
         }
     }
     Ok(if !changed {
@@ -504,17 +569,72 @@ for s in 0..5:
         assert!(seen.contains("t = a"), "{seen}");
     }
 
+    /// Nothing says how many cells `row` holds, but the guarded index takes the first and the last of those the bare
+    /// one takes.
     #[test]
-    fn a_guard_stays_on_a_buffer_whose_shape_the_body_does_not_state() {
+    fn a_guard_goes_where_the_index_reaches_as_far_with_it() {
+        let kernel = |guarded: &str| {
+            seen(&format!(
+                "
+for s in 0..5:
+  for j in 0..8:
+    x = load row[{guarded}]
+    z = load col[s]
+    v = select:
+      x when j < s + 4
+      z when true
+    out[s, j] = v
+"
+            ))
+        };
+        let kept = kernel("j < s + 4 ? j : 0");
+        assert!(kept.contains("load row[j]"), "{kept}");
+        // The last cell the guarded one takes is the sixth: the bare one would read past it.
+        let past = kernel("j < s + 4 && j < 6 ? j : 0");
+        assert!(past.contains("load row[j < 6 ? j : 0]"), "{past}");
+    }
+
+    /// A branch is read where the tests ahead of it fail, and a guard that stays is made of what those leave.
+    #[test]
+    fn a_branch_is_read_where_the_tests_ahead_of_it_do_not_hold() {
         let seen = seen(
-            &SCATTER
-                .replace("near = recur(s - 1, ", "near = load other[s, ")
-                .replace(": 0 : 0)\n", ": 0 : 0]\n"),
+            "
+for i in 0..8:
+  a = load A[(i < 3 ? i : 0) < 2 ? (i < 3 ? i : 0) + 1 : 0]
+  b = load B[i]
+  c = load C[i]
+  t = i < 2 ? c : b
+  u = b + t
+  v = select:
+    a when i < 2
+    u when true
+  out[i] = v
+",
         );
-        assert!(
-            seen.contains("near = load other[s, s + 2, (i < s + 3"),
-            "{seen}"
+        assert!(seen.contains("load A[i < 2 ? i + 1 : 0]"), "{seen}");
+        assert!(seen.contains("t = b"), "{seen}");
+    }
+
+    /// Two reductions one loop holds are read in two branches: what one is read under says nothing of the other.
+    #[test]
+    fn two_reductions_of_one_loop_are_read_each_where_its_own_reader_is() {
+        let seen = seen(
+            "
+for i in 0..8:
+  for k in 0..4:
+    x = load X[k]
+    y = load Y[k]
+    p = i < 2 ? x : y
+    q = i < 2 ? y : x
+    a <- add(a, p) over k
+    b <- add(b, q) over k
+  v = select:
+    a when i < 2
+    b when true
+  out[i] = v
+",
         );
+        assert!(seen.contains("p = x") && seen.contains("q = x"), "{seen}");
     }
 
     /// A call of a subroutine that is no recurrence keeps the guards of its arguments wherever its value is read: the

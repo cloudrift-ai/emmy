@@ -1051,6 +1051,13 @@ impl Steps<'_> {
                     "the chain that ends in {last} derives no state again when it is written out"
                 )));
             }
+            // A step that computes nothing of the state before it moves it: a window that goes on by one value. Such
+            // a state is a choice among values that are there already, whatever step it is read at.
+            if bodies[..states.len()].iter().all(moves_its_state) {
+                return Ok(Err(format!(
+                    "a step of the chain that ends in {last} only moves its state"
+                )));
+            }
             // The first of the proved steps stands `ahead` steps into the walk.
             let step = Expression::binary(
                 Operation::Subtract,
@@ -1098,6 +1105,28 @@ fn reads_its_own_cell(step: &Body) -> bool {
     stmts.iter().all(|stmt| match &**stmt {
         Statement::Load(load) if load.input == Name::from(BACK) => load.index == *cell,
         _ => true,
+    })
+}
+
+/// Whether `step`, the kernel that stores a state, computes nothing of the state before it: what it reads of it goes
+/// through choices and copies alone.
+fn moves_its_state(step: &Body) -> bool {
+    let mut moved: HashSet<Name> = HashSet::new();
+    step.iter_stmts().iter().all(|stmt| {
+        let reads = match &**stmt {
+            Statement::Load(load) => load.input == Name::from(BACK),
+            _ => stmt.deps().iter().any(|name| moved.contains(name)),
+        };
+        if !reads {
+            return true;
+        }
+        moved.extend(stmt.defines());
+        match &**stmt {
+            Statement::Load(_) | Statement::Select(_) | Statement::Write(_) => true,
+            Statement::Assign(assign) => assign.value.as_var().is_some(),
+            // A loop says what its statements say.
+            _ => !stmt.nested().is_empty(),
+        }
     })
 }
 
@@ -1781,6 +1810,41 @@ for t in 0..3:
             let again = normalize_body(&written_out(&normal).unwrap()).unwrap();
             assert!(again == normal, "{}\n{}", text(&normal), text(&again));
         }
+    }
+
+    /// A window of three values that takes one more at each step and drops its first. Each state is a choice among
+    /// values that are there already, so the chain is none.
+    #[test]
+    fn a_chain_whose_steps_only_move_the_state_is_no_recurrence() {
+        let mut text = "sub s0(p in 0..3) -> z:\n  z = load A[p]\n".to_string();
+        for step in 1..5 {
+            let before = step - 1;
+            let given = if step == 1 { "A" } else { "A, X" };
+            text.push_str(&format!(
+                "sub s{step}(p in 0..3) -> v:
+  a = call s{before}[{given}](p < 2 ? p + 1 : 0)
+  b = load X[{before}]
+  v = select:
+    a when p < 2
+    b when true
+"
+            ));
+        }
+        text.push_str("for i in 0..3:\n  v = call s4[A, X](i)\n  out[i] = v");
+        let given = body(&text);
+        let (_, refused) = roll_chains(&given).unwrap();
+        assert!(
+            refused
+                .iter()
+                .any(|why| why.contains("only moves its state")),
+            "{refused:?}"
+        );
+        let normal = crate::normalize::testing::text(&normalize_body(&given).unwrap());
+        assert!(!normal.contains("recur("), "{normal}");
+        assert!(
+            normal.contains("load X[i + 1]") || normal.contains("load X[a0 + 1]"),
+            "{normal}"
+        );
     }
 
     /// A forward substitution over the rows of a five by five matrix, a row a step: row `r` takes the rows before

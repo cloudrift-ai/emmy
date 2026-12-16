@@ -172,7 +172,7 @@ impl Constraint {
 
     /// The bounds an integer point that fails the constraint holds one of: a sum that is not at least zero is at
     /// most minus one, and one that is not zero is below zero or above it.
-    fn failures(&self) -> Vec<Constraint> {
+    pub fn failures(&self) -> Vec<Constraint> {
         let past = |sum: Affine| {
             let mut sum = sum;
             sum.constant -= 1;
