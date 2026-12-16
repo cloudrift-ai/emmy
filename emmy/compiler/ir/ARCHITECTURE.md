@@ -808,18 +808,22 @@ and again rolled into one recurrence (the roll, below), the copies of one comput
 made that computation (the merge of copies, below), every call but a recurrence's expanded (`expand_calls`), then the
 normal form of the operations: every exact simplification, every value once at the shallowest scope that can hold it,
 sibling reduce loops over one range merged, the nests of the stores over the loops they share, the canonical order and
-names. The second is the rule for what is a subroutine, which reads the first once and makes each value that is
-repeated work a subroutine. `normalize_body` is both; `written_out` is the first alone. The form is read off the
-computation alone: the subroutines a body was given are written out before the rule reads it, so they decide nothing,
-and one kernel has one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was:
-the rule names values and never respells one, so each layer reads once. What a value is read under is read only once
-equal values are one, so a value two readers share and the same value written once per reader are one kernel.
+names. The second is the rule for what is a subroutine, which reads the first and makes each value that is repeated
+work a subroutine. Where those values hold a chain, it is rolled and the rule reads the kernel with it.
+`normalize_body` is both; `written_out` is the first alone. The form is read off the computation alone: the subroutines
+a body was given are written out before the rule reads it, so they decide nothing, and one kernel has one form whatever
+it was joined from. Written out and formed again, a kernel is the kernel it was: the rule names values and never
+respells one, so the rule finds the same ones again. What a value is read under is read only once equal values are one,
+so a value two readers share and the same value written once per reader are one kernel.
 
 **The roll: a chain of values that are one step is one recurrence.** A Python loop leaves the tracer unrolled: the
 value step `j` computes reads the value step `j - 1` computed. Joined, each is a subroutine that calls the one before,
 and written out the chain doubles at every link a step reads at more than one cell. So the roll is the first step of
 the written-out form, and reads the body as it is given. The roll and the merge of copies right after it are the two
-places where what the join gives is read.
+places where what the join gives is read. A body may also be given with its repeated work named nowhere. So the normal
+form rolls the chains among the values the rule for what is a subroutine names as well, until none is left: a chain is
+one recurrence whether or not the join named its values. The written-out form alone does not: the lift takes it of
+kernels whose states it has put in buffers, and they gain no recurrence by it.
 - **The values** are the subroutines the body reaches and the values it stores, each over its cells. The states of a
   chain are values alike but for their integers, each reaching the one before, one after another or every second one
   (a row step, then a column step). Of two readings that take as much of the body, the one of more steps is taken.
@@ -864,7 +868,7 @@ What each step outputs is stacked, so its copies meet in a select over the step,
 term a tap, so its copies meet in the sum. Both are the family the roll's proof is for, bodies with every integer
 moved by one amount from each to the next, and both take that proof: the branches of a select become one branch
 (`merge_select_branches`, below), the terms of a sum one reduction (`merge_terms`, below).
-- **Read as the join gives it** (`merge_copies`), right after the roll, in the root and in every subroutine it
+- **Read as the join gives it** (`merge_given_copies`), right after the roll, in the root and in every subroutine it
   reaches. Written out, the copies of a short loop need not look alike: the step is a number in each, and each folds
   its tests in its own way. A causal convolution reads three values of its history at the first step and two at the
   next. Ahead of the writing out, a value two copies reach is read as a buffer at the cell each names, so the step is
@@ -877,7 +881,11 @@ moved by one amount from each to the next, and both take that proof: the branche
 - **Copies stacked one at a time are one family.** A sum that is a term of another sum gives it its terms, a select
   that is a branch of another its branches, where one call reads it. A value several calls read stays the value it
   is: written out at each, a chain of sums doubles at every link.
-- **And again in the operations,** where the copies meet only once the body is written out, whoever wrote them.
+- **And again once the body is written out** (`merge_copies`), where the copies meet only then, whoever wrote them.
+- **Who reads a copy is asked of the kernel.** A merge takes out of the kernel the copies one statement alone reads.
+  Another subroutine may call the same value, or load what this one loads. Written out, every reader is in sight. As
+  the join gives it, a value another body may read counts as read there too. The operations taken after the rule made
+  its subroutines merge no copies: each body would be asked alone.
 - **It follows from the computation.** What two copies share is told by its content, and a body read back holds the
   merged form, so it stays as it is. A chunk of two steps and one of three have one set of subroutines. A test that
   every step passes, or none, still folds, so their texts may differ in that.
@@ -1137,13 +1145,14 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   coordinate reads the coordinate's quotient once merged, and placement cannot hoist what reads it: where the chunk is
   the quotient of the row, a sum each chunk computed once is computed at every row of the chunk.
 - `merge_terms` — the terms of a sum that are one body at a stride are one reduction over their place: four taps of a
-  convolution are a sum over the taps. The terms are taken in the order of their integers, so the order they were added
-  in decides nothing. A term whose tests folded at an end of the window is no copy by the proof. It joins where it is
-  what the reduction beside it computes one trip past its end or ahead of its start, and so does a reduction of that
-  body from there on. A term twice is `2 * x` and no loop. A term that reads the recurrence whose step holds the sum
-  stays a term, since the steps are in order and the trips of a reduction are not. Terms merge only where the sum alone
-  reads two of them, as the branches do. A reduction adds 32-bit floats, so a sum of integers or of 64-bit floats keeps
-  its terms, and a 16-bit sum still rounds once. The reduction adds in another order, as every schedule of one does.
+  convolution are a sum over the taps. The terms are taken in the order of their integers, so the order they were
+  added in decides nothing. A term whose tests folded at an end of the window is no copy by the proof. It joins where
+  it is what the reduction beside it computes one trip past its end or ahead of its start, and so does a reduction of
+  that body from there on. A term twice is `2 * x` and no loop. A term that reads the recurrence whose step holds the
+  sum stays a term, since the steps are in order and the trips of a reduction are not. So does a term another
+  statement reads: it is computed whatever the sum does. A reduction adds 32-bit floats, so a sum of integers or of
+  64-bit floats keeps its terms, and a 16-bit sum still rounds once. The reduction adds in another order, as every
+  schedule of one does.
 - the seed reading — a read of a recurrence at a cell no earlier step defined is a call of its seed. It runs on the
   recurrence's storing kernel when the recurrence's subroutine is made canonical. A step that keeps the state as it
   stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines one row a step;

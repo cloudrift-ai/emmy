@@ -168,14 +168,14 @@ once to learn the order on state rolled back, once in it, so a parameter or buff
 index the content gives it. Two loads of one buffer that tie on rank order the normal form by their names, and the
 identity stays the same whatever the buffers are called.
 
-The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies: `written_out`, a
-chain of values that are one step rolled into a recurrence, every call but a recurrence's expanded and the normal
-form of the operations taken (`operations`, which is private), and the rule for what is a subroutine
-(`normalize/repeated.rs`), read off that; `normalize_body` is both, each read once. The rule names values and
-respells none, so the kept form written out is the kernel the rule read. The operations layer keeps that true by
-its order: each round places its values, so equal values are one, and only then reads what a value is read under
-(`simplify_under_demand`). A value written once per reader, as a subroutine expanded at two calls writes it, would
-otherwise take each reader's spelling and stay two values.
+The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies: `written_out`, a chain of
+values that are one step rolled into a recurrence, every call but a recurrence's expanded, the normal form of the
+operations taken (`operations`, which is private) and the copies of one computation merged, and the rule for what is a
+subroutine (`normalize/repeated.rs`), read off that; `normalize_body` is both, with a chain among the values the rule
+names rolled and the rule read again. The rule names values and respells none, so the kept form written out is the
+kernel the rule read. The operations layer keeps that true by its order: each round places its values, so equal values
+are one, and only then reads what a value is read under (`simplify_under_demand`). A value written once per reader, as
+a subroutine expanded at two calls writes it, would otherwise take each reader's spelling and stay two values.
 
 `normalize/roll.rs` is the roll (`roll_chains`): the values of the body as given, the chains among those alike but
 for their integers, each step written out between two states and held to the step proof, and the recurrence written
@@ -193,8 +193,9 @@ does not have. It returns why it left each chain, which the error of a chain tha
 `normalize/copies.rs` is what the two other families of the step proof share: the branches of a select
 (`normalize/selects.rs`) and the terms of a sum (`normalize/sums.rs`). A statement under loops is a `Site`. Its copies
 are cut out of the body as kernels (`slice`), read with what two of them share as buffers (`Apart`), and the one body
-they are is written back at the site (`Site::with`). `merge_copies` runs the two rules on the body as the join gives
-it, between the roll and the writing out, and the operations run them on the body written out.
+they are is written back at the site (`Site::with`). `merge_given_copies` runs the two rules on the body as the join
+gives it, between the roll and the writing out, and `merge_copies` on the body written out. Both ask who reads a copy
+of the whole kernel, so the operations, which take one body at a time, merge none.
 
 `normalize/cells.rs` drops a recurrence's cell of one value (`drop_single_cells`), right after the roll: the
 parameter, its argument in every call and in every read a step back, and the cell of the seed. A recurrence is not

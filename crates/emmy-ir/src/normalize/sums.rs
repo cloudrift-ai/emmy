@@ -6,6 +6,7 @@
 //!
 //! - Terms that each stand alone are taken in the order of their offsets, and those the step proof holds for are one
 //!   reduction. A term twice is twice that term, and no loop.
+//! - A term another statement reads too stays a term: it is computed whatever the sum does.
 //! - A term that is the body of a reduction beside it, at the place past either end of its range, is one more trip of
 //!   it, though the proof did not pair the two: what a term tests folds at the ends of a window. So is a reduction
 //!   of that body from there on.
@@ -47,10 +48,13 @@ pub(super) fn terms(assign: &Assign) -> Option<AffineTerms> {
     (values.count() > 1).then_some(form)
 }
 
-/// `body` with the terms of each sum that are one body at a stride one reduction.
-pub(super) fn merge_terms(body: &Body) -> Result<Body> {
+/// `body` with the terms of each sum that are one body at a stride one reduction. The values `elsewhere` have a reader
+/// outside `body` too.
+pub(super) fn merge_terms(body: &Body, elsewhere: &HashSet<Name>) -> Result<Body> {
     let sum = |stmt: &Statement| matches!(stmt, Statement::Assign(sum) if terms(sum).is_some());
-    merged_at_each(body, &sum, &merged_at)
+    merged_at_each(body, &sum, &|root, site, read| {
+        merged_at(root, site, elsewhere, read)
+    })
 }
 
 /// What the rule asks of the values of a body ahead of cutting any out.
@@ -66,7 +70,7 @@ struct Read {
 }
 
 impl Read {
-    fn of(body: &Body) -> Read {
+    fn of(body: &Body, elsewhere: &HashSet<Name>) -> Read {
         let mut buffers: HashMap<Name, BTreeSet<Name>> = HashMap::new();
         let mut folds = HashSet::new();
         body.walk(&mut |here| {
@@ -96,15 +100,15 @@ impl Read {
         });
         Read {
             types: value_types(body),
-            counts: read_counts(body, &HashSet::new()),
+            counts: read_counts(body, elsewhere),
             buffers,
             folds,
         }
     }
 }
 
-/// One term of a sum cut out of its body: what the order of the terms reads of it ([`told`]), its name, and the
-/// kernel that stores it.
+/// One term of a sum cut out of its body: what the order of the terms reads of it ([`told`]), its name, and the kernel
+/// that stores it.
 struct Term {
     told: (Number, Vec<i64>),
     name: Name,
@@ -112,8 +116,13 @@ struct Term {
 }
 
 /// `root` with two or more terms of the sum at `site` one reduction, or `None` where no two are.
-fn merged_at(root: &Body, site: &Site, read: &mut Option<Read>) -> Result<Option<Body>> {
-    let read = read.get_or_insert_with(|| Read::of(root));
+fn merged_at(
+    root: &Body,
+    site: &Site,
+    elsewhere: &HashSet<Name>,
+    read: &mut Option<Read>,
+) -> Result<Option<Body>> {
+    let read = read.get_or_insert_with(|| Read::of(root, elsewhere));
     let Statement::Assign(sum) = &*site.stmt else {
         return Ok(None);
     };
@@ -127,11 +136,11 @@ fn merged_at(root: &Body, site: &Site, read: &mut Option<Read>) -> Result<Option
     let form = terms(sum).expect("a site of the rule is a sum");
     // Terms are one body only where they read the same buffers, or one is a reduction and the other a trip of it, which
     // reads some of them where a test has folded: no other pair is cut out. A term that reads no buffer is arithmetic
-    // on coordinates, and holds no data to add up.
+    // on coordinates, and holds no data to add up. One another statement reads is computed whatever the sum does.
     let reads = |name: &Name| read.buffers.get(name).filter(|held| !held.is_empty());
     let named: Vec<(f64, Name)> = (form.terms.iter())
         .filter_map(|(by, term)| Some((*by, *term.as_var()?)))
-        .filter(|(_, name)| reads(name).is_some())
+        .filter(|(_, name)| reads(name).is_some() && read.counts.get(name) == Some(&1))
         .collect();
     let holds = |(by, fold): &(f64, Name), other: &Name| {
         *by == 1.0
@@ -177,12 +186,6 @@ fn merged_at(root: &Body, site: &Site, read: &mut Option<Read>) -> Result<Option
     else {
         return Ok(None);
     };
-    // The merge takes out of the body the terms the sum alone reads. A term another statement reads stays, so a
-    // reduction over fewer than two of the others would add a loop and take nothing away.
-    let alone = |name: &&Name| read.counts.get(*name) == Some(&1);
-    if members.iter().filter(alone).count() < 2 {
-        return Ok(None);
-    }
     Ok(Some(with_total(
         root,
         site,
@@ -384,6 +387,83 @@ mod tests {
 
     fn normal(source: &str) -> String {
         text(&normalize_body(&body(source)).unwrap())
+    }
+
+    /// `given` in one reading is final: its normal form reads back as itself.
+    fn final_form(given: &str) -> String {
+        let once = normal(given);
+        assert_eq!(normal(&once), once, "{given}");
+        once
+    }
+
+    /// Rows of `exp(X)` combined one by one with `op`, the last `kept` results stored.
+    fn combined(op: char, rows: &[usize], kept: usize) -> String {
+        let mut lines = vec!["for j in 0..5:".to_owned()];
+        let mut results: Vec<String> = Vec::new();
+        for (at, row) in rows.iter().enumerate() {
+            lines.push(format!("  x{at} = load X[{row}, j]\n  y{at} = exp(x{at})"));
+            results.push(match results.last() {
+                None => format!("y{at}"),
+                Some(last) => {
+                    lines.push(format!("  s{at} = {last} {op} y{at}"));
+                    format!("s{at}")
+                }
+            });
+        }
+        for (at, result) in results[rows.len() - kept..].iter().enumerate() {
+            lines.push(format!("  out{at}[j] = {result}"));
+        }
+        lines.join("\n")
+    }
+
+    /// Who reads a row decides whether it is a subroutine, a term of a reduction or a step of a recurrence. Each is
+    /// asked where every reader of it is in sight, so one reading answers it.
+    #[test]
+    fn a_body_that_reads_a_row_twice_is_final_after_one_reading() {
+        let rows = |count: usize| {
+            (0..3usize.pow(count as u32))
+                .map(move |n| (0..count).map(|at| n / 3usize.pow(at as u32) % 3).collect())
+        };
+        for op in ['+', '-', '*'] {
+            for given in rows(2).chain(rows(3)).collect::<Vec<Vec<usize>>>() {
+                for kept in 1..=given.len() {
+                    final_form(&combined(op, &given, kept));
+                }
+            }
+        }
+        // A sum whose second reading found a reduction, and whose third found a recurrence.
+        for given in [[0, 1, 0, 0], [0, 1, 2, 1], [0, 0, 0, 0]] {
+            for kept in 1..=4 {
+                final_form(&combined('+', &given, kept));
+            }
+        }
+    }
+
+    #[test]
+    fn a_term_another_statement_reads_stays_a_term() {
+        // Row 1 stands between rows 0 and 5, and is stored too: the other two are the reduction.
+        let given = combined('+', &[0, 1, 5], 1) + "\n  own[j] = y1";
+        let seen = final_form(&given);
+        assert_eq!(seen.matches("load X[5 * ").count(), 1, "{seen}");
+        assert_eq!(seen.matches("load X[1, ").count(), 1, "{seen}");
+    }
+
+    #[test]
+    fn a_row_read_twice_by_one_sum_counts_twice_whoever_names_it() {
+        let called = "sub row(r in 0..4, p in 0..5) -> y:
+  x = load X[r, p]
+  y = exp(x)
+for j in 0..5:
+  y0 = call row[X](0, j)
+  s0 = y0 + y0
+  y1 = call row[X](1, j)
+  s1 = s0 + y1
+  y2 = call row[X](2, j)
+  s2 = s1 + y2
+  out0[j] = s2";
+        let seen = final_form(called);
+        assert_eq!(seen, normal(&combined('+', &[0, 0, 1, 2], 1)));
+        assert!(seen.contains("2 * "), "{seen}");
     }
 
     /// A row of nine places convolved with four taps, `padded` of them past its end at either side, the terms added

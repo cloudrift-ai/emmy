@@ -762,7 +762,21 @@ pub fn affine_terms(e: &Expression, class: ExprClass) -> AffineTerms {
         float: false,
     };
     collect(e, 1.0, class, &mut out);
+    out.terms = like_terms(out.terms);
     out
+}
+
+/// `terms`, each once: like terms merge, and a coefficient that cancels drops its term.
+fn like_terms(terms: Vec<(f64, Expression)>) -> Vec<(f64, Expression)> {
+    let mut merged: Vec<(f64, Expression)> = Vec::with_capacity(terms.len());
+    for (coefficient, term) in terms {
+        match merged.iter_mut().find(|(_, t)| *t == term) {
+            Some(entry) => entry.0 += coefficient,
+            None => merged.push((coefficient, term)),
+        }
+    }
+    merged.retain(|(c, _)| *c != 0.0);
+    merged
 }
 
 /// The sum an affine form spells, its terms the added ahead of the subtracted and by `rank` among each: the one
@@ -786,15 +800,7 @@ pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression 
             Expression::float(value)
         }
     };
-    // Like terms merge; a coefficient that cancels drops its term.
-    let mut merged: Vec<(f64, Expression)> = Vec::new();
-    for (coefficient, term) in terms {
-        match merged.iter_mut().find(|(_, t)| *t == term) {
-            Some(entry) => entry.0 += coefficient,
-            None => merged.push((coefficient, term)),
-        }
-    }
-    merged.retain(|(c, _)| *c != 0.0);
+    let mut merged = like_terms(terms);
     // What the sum adds ahead of what it subtracts, so it opens with a negation only when it adds nothing. The terms
     // of each by rank: two of them are two operands, so no coefficient is left to order by.
     merged.sort_by_cached_key(|(c, term)| (*c < 0.0, ranked(term, rank)));

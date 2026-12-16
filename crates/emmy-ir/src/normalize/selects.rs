@@ -517,8 +517,11 @@ fn same_cell(
 /// from a multiple of the width: successive values (`1 == c`, `2 == c`), or the chunks of a concatenation
 /// (`t < 8`, `t < 16`), where the body is at the quotient. The step proof decides which of them are one body with
 /// every integer moving by one amount from each to the next, and a branch that is another body stays a branch.
-pub fn merge_select_branches(body: &Body) -> Result<Body> {
-    merged_at_each(body, &is_select, &merged_at)
+/// The values `elsewhere` have a reader outside `body` too.
+pub(super) fn merge_select_branches(body: &Body, elsewhere: &HashSet<Name>) -> Result<Body> {
+    merged_at_each(body, &is_select, &|root, site, reads| {
+        merged_at(root, site, elsewhere, reads)
+    })
 }
 
 /// The runs of branches that may be copies of one body, each in the order of its ranges: branches side by side
@@ -556,6 +559,7 @@ fn runs(reach: &[Reach]) -> Vec<Vec<(usize, Span)>> {
 fn merged_at(
     root: &Body,
     site: &Site,
+    elsewhere: &HashSet<Name>,
     reads: &mut Option<HashMap<Name, usize>>,
 ) -> Result<Option<Body>> {
     let Statement::Select(chosen) = &*site.stmt else {
@@ -603,7 +607,7 @@ fn merged_at(
             let copies = &run[first..last];
             // The merge takes out of the body the copies the select alone reads. A copy another statement reads
             // stays, so merging fewer than two of the others would add the one body and take none away.
-            let reads = reads.get_or_insert_with(|| read_counts(root, &HashSet::new()));
+            let reads = reads.get_or_insert_with(|| read_counts(root, elsewhere));
             let alone = |(position, _): &&(usize, Span)| {
                 reads.get(&chosen.branches[*position].value) == Some(&1)
             };

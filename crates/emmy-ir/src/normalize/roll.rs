@@ -5,11 +5,13 @@
 //! link a step reads at more than one cell. So the roll runs ahead of the writing out, on the body as it is given.
 //!
 //! It reads a body's values: the subroutines it reaches and the values it stores, each over its cells
-//! ([`stored_subroutine`]). The states of a chain are values that are alike but for their integers, each reaching
-//! the one before. A step is what lies between two of them: what the later one reaches and the earlier one does
-//! not. It is written out, with its reads of the state before left as loads of one buffer, so how the step was cut
-//! into subroutines decides nothing. What the state before reaches too is no part of the step, and the step reads
-//! it by the calls it has: a value every step shares, computed over all of them at once.
+//! ([`stored_subroutine`]). A body given with its repeated work named nowhere is read again once the rule for what is
+//! a subroutine has named it ([`normalize_uncached`](super::normalize_uncached)), so a chain is one recurrence either
+//! way. The states of a chain are values that are alike but for their integers, each reaching the one before. A step
+//! is what lies between two of them: what the later one reaches and the earlier one does not. It is written out, with
+//! its reads of the state before left as loads of one buffer, so how the step was cut into subroutines decides
+//! nothing. What the state before reaches too is no part of the step, and the step reads it by the calls it has: a
+//! value every step shares, computed over all of them at once.
 //!
 //! The steps are held to the proof that they are one body at a stride ([`prove`]). Where it holds they are one
 //! recurrence: the step with its place in the walk as a parameter, each such load a read of itself one step back,
@@ -1646,6 +1648,71 @@ mod tests {
     use super::roll_chains;
     use crate::normalize::testing::*;
     use crate::normalize::{normalize_body, written_out};
+
+    /// The states of a chain are its values whether the body names them or not.
+    #[test]
+    fn a_chain_is_one_recurrence_whether_or_not_its_values_are_named() {
+        let named = "sub y0(p in 0..5) -> v:
+  x = load X[0, p]
+  v = exp(x)
+sub s1(p in 0..5) -> v:
+  a = call y0[X](p)
+  x = load X[1, p]
+  b = exp(x)
+  v = a * b
+for t in 0..3:
+  for j in 0..5:
+    y0 = call y0[X](j)
+    s1 = call s1[X](j)
+    x2 = load X[2, j]
+    y2 = exp(x2)
+    s2 = s1 * y2
+    v = select:
+      y0 when 0 == t
+      s1 when 1 == t
+      s2 when true
+    out[t, j] = v";
+        let plain = "for t in 0..3:
+  for j in 0..5:
+    x0 = load X[0, j]
+    y0 = exp(x0)
+    x1 = load X[1, j]
+    y1 = exp(x1)
+    s1 = y0 * y1
+    x2 = load X[2, j]
+    y2 = exp(x2)
+    s2 = s1 * y2
+    v = select:
+      y0 when 0 == t
+      s1 when 1 == t
+      s2 when true
+    out[t, j] = v";
+        let once = normalize_body(&body(plain)).unwrap();
+        let seen = text(&once);
+        assert_eq!(seen.matches(" seed ").count(), 1, "{seen}");
+        assert_eq!(text(&normalize_body(&body(&seen)).unwrap()), seen);
+        assert_eq!(text(&normalize_body(&body(named)).unwrap()), seen);
+    }
+
+    /// A state held in a buffer makes `b`, `b + u` and `b + 2 * u` a chain. The kernel written out is what the lift
+    /// made of it, so only its normal form rolls one.
+    #[test]
+    fn a_body_written_out_gains_no_recurrence() {
+        let held = body(
+            "for t in 1..3:
+  for i in 0..4:
+    back = load state[t - 1, i]
+    x = load a[t, i]
+    u = x * back
+    b = load b[t, i]
+    s = u + b
+    o = s + u
+    state[t, i] = s
+    out[t, i] = o",
+        );
+        let seen = text(&crate::normalize::written_out(&held).unwrap());
+        assert!(!seen.contains("call "), "{seen}");
+    }
 
     /// A state over four by four cells, each step a product of the state before with a matrix of the step: the
     /// state is read at other cells than the one a step stores, so written out every step derives the one before.
