@@ -120,22 +120,22 @@ recurrence inside a step carries the outer step among its cells.
 
 A recurrence the kernel runs ahead of what reads it, or in the loop that reads it back, is a seam (`PLACE@s_<12 hex>`,
 the recurrence's name), and so is a seed the kernel computes: whether one is cut is the placement fork's, by evidence.
-Cut out, the recurrence is
-the kernel of its own steps, which stores every step, or the last alone where nothing reads another; the rest reads
-the stored steps back, and the seed before the first. Its workspaces take the cut's one layout rule below, laid out as the kernel that reads them walks them, and a state and
-its seed are stored at their own type. A piece's step holds what it reads of the kernel's other values in place, as
-fusion wrote it, and `030_cut` offers each of them back. A chain that starts from the state of another recurrence is a
-recurrence in the kernel that holds both, so a cut leaves no chain to roll. An inner recurrence that reads the outer
-state does not roll. A running sum is a recurrence over its own axis (`025_lower_scan`), so it fuses as any other; the
-lift reads one the kernel calls only at its own steps back as an ordered reduction (`running_sums`), the scan it has
-always scheduled, and keeps one another recurrence reads a recurrence. The runner launches one kernel's steps to
-completion before the next kernel's first, so two pieces that read the state could not interleave step by step:
-`030_cut` cuts out of a kernel that carries a state between launches only a cone that reads no state, which a kernel
-ahead of the loop computes for every step (below). Where the state lives is the row's `STAGE` at the state's route
-(`map.1/scan`), a site of the same schedule. Register storage realizes the ordered axis inside a CTA when every state
-read stays within its warp's rows. Shared storage does when the complete state belongs to one CTA per independent batch
-and fits the card's shared-memory limit; kernel lowering realizes it, keeping the scheduled reduction order and
-requested snapshots while moving the ordered axis into the CTA. Global storage, one launch per step, is the third value.
+Cut out, the recurrence is the kernel of its own steps, which stores every step, or the last alone where nothing reads
+another; the rest reads the stored steps back, and the seed before the first. Its workspaces take the cut's one layout
+rule below, laid out as the kernel that reads them walks them, and a state and its seed are stored at their own type. A
+piece's step holds what it reads of the kernel's other values in place, as fusion wrote it, and `030_cut` offers each of
+them back. A chain that starts from the state of another recurrence is a recurrence in the kernel that holds both, so a
+cut leaves no chain to roll. An inner recurrence that reads the outer state does not roll. A running sum is a recurrence
+over its own axis (`025_lower_scan`), so it fuses as any other; the lift reads one the kernel calls only at its own
+steps back as an ordered reduction (`running_sums`), the scan it has always scheduled, and keeps one another recurrence
+reads a recurrence. The runner launches one kernel's steps to completion before the next kernel's first, so two pieces
+that read the state could not interleave step by step: `030_cut` cuts out of a kernel that carries a state between
+launches only a cone that reads no state, which a kernel ahead of the loop computes for every step (below). Where the
+state lives is the row's `STAGE` at the state's route (`map.1/scan`), a site of the same schedule. Register storage
+realizes the ordered axis inside a CTA when every state read stays within its warp's rows. Shared storage does when the
+complete state belongs to one CTA per independent batch and fits the card's shared-memory limit; kernel lowering
+realizes it, keeping the scheduled reduction order and requested snapshots while moving the ordered axis into the CTA.
+Global storage, one launch per step, is the third value.
 
 `020_twisted` first applies the general exp-family Fold rewrite described at the boundary below. The single `030_cut`
 pass runs to a fixpoint over three ordered domains: the placement of the kernel's subroutines, the layout of a
