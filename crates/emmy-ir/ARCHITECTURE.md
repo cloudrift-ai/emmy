@@ -231,9 +231,9 @@ per content and buffer binding; a body's text does not say which of its subrouti
 `canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is the crate's
 because the normal form runs it: no knob, pin or evidence reaches it. Under the numbering with integers apart the
 order reads an integer taken apart as one mark first, whatever it is, so the copies of one step lay their sides alike;
-the integer added to a choice between coordinates (`c ? i : 0`) is taken apart as an affine form's is. The proof tells
-a place by its expression node, so it first gives every place a node of its own (`Statement::copy_expressions`, which
-keeps an equal expression as another object).
+the integer added to a choice between coordinates (`c ? i : 0`) or to a loaded value (`k + 1`) is taken apart as an
+affine form's is. The proof tells a place by its expression node, so it first gives every place a node of its own
+(`Statement::copy_expressions`, which keeps an equal expression as another object).
 
 ## Kernel IR bodies
 

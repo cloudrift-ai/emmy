@@ -533,10 +533,12 @@ impl Context<'_> {
 
     /// `e` as a term and the integer added to it, zero where none is written.
     fn added(e: &Expression) -> (&Expression, i64) {
-        match e.operation() {
-            Some((Operation::Add, [term, added])) | Some((Operation::Add, [added, term])) => {
-                added.int_literal().map_or((e, 0), |added| (term, added))
-            }
+        let Some((Operation::Add, [one, other])) = e.operation() else {
+            return (e, 0);
+        };
+        match (one.int_literal(), other.int_literal()) {
+            (_, Some(added)) => (one, added),
+            (Some(added), _) => (other, added),
             _ => (e, 0),
         }
     }
