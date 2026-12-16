@@ -444,14 +444,12 @@ def pytest_collection_modifyitems(config, items):
             if marker in item.keywords:
                 item.add_marker(skip)
 
-    # The tests that wait for the stored goldens: a whole function does not run, an exact node must fail.
+    # The tests that wait for the stored goldens do not run.
     for item in items:
         if held := stale_goldens.FUNCTIONS.get(item.nodeid.partition("[")[0]):
             reason = f"holds a stored golden or candidate file to {held}: waits for the restamp"
             # First among the item's marks: pytest reads one xfail, and a node may carry one of its own.
             item.add_marker(pytest.mark.xfail(reason=reason, run=False), append=False)
-        elif reason := stale_goldens.NODE_IDS.get(item.nodeid):
-            item.add_marker(pytest.mark.xfail(reason=reason, strict=True))
 
     # Pin every CUDA-touching item to an xdist_group so each chain lands
     # on one worker and runs sequentially — ``cuda`` for in-process device

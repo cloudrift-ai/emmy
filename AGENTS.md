@@ -208,8 +208,8 @@ compiler, and does not run until that PR restamps the files and empties the list
 measurements is paused for as long. While a function is listed, its files may be stale and `make test` does not say so.
 What still catches a wrong kernel is never listed: the realization corpus, and the form gates
 (`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`), which hold every kernel a fresh lowering of the
-goldens' programs writes to one final form and read no stored kernel. The gates carry the `goldens` marker, so run them
-(`pytest -m goldens` on that file) before a change to normalization or fusion.
+goldens' programs writes to one final form and read no stored kernel. `make test` holds the RTX 5090's programs to that;
+run every gate (`pytest -m goldens` on that file) before a change to normalization or fusion.
 
 When running a large subset (e.g. `tests/compiler/`), pass the same `-n auto --dist=loadgroup` flags `make test` uses to
 parallelize (add `-p no:randomly` for a stable order):
