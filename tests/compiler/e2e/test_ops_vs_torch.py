@@ -33,6 +33,7 @@ from emmy.compiler.ir.frontend.ir import (
     UnsqueezeOp,
 )
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, GatherOp, ReduceOp, ScanOp, ScatterOp
+from emmy.compiler.trace.torch import trace_module
 
 rng = np.random.default_rng(42)
 
@@ -291,6 +292,22 @@ def _matmul():
     return g, {"a": a, "b": b}, _torch_to_np(torch.from_numpy(a) @ torch.from_numpy(b))
 
 
+def _traced_product(fn, *shapes):
+    """``fn`` traced over one normal input per shape."""
+
+    class Product(torch.nn.Module):
+        def forward(self, *operands):
+            return fn(*operands)
+
+    def build():
+        operands = [_normal(*shape) for shape in shapes]
+        tensors = tuple(torch.from_numpy(operand) for operand in operands)
+        graph = trace_module(Product(), tensors)
+        return graph, dict(zip(graph.inputs, operands, strict=True)), _torch_to_np(fn(*tensors))
+
+    return build
+
+
 def _matmul_with_bias():
     a, b, bias = _normal(4, 8), _normal(8, 3), _normal(3)
     nodes = [_in("a", (4, 8)), _in("b", (8, 3)), _in("bias", (3,)), (MatmulOp(has_bias=True), ["a", "b", "bias"], "c", (4, 3))]
@@ -405,6 +422,17 @@ CASES = [
     Case("index_copy_past_the_end", _index_copy_past_the_end, 1e-6, 1e-6),
     Case("matmul", _matmul, 5e-5, 2e-6),
     Case("matmul_with_bias", _matmul_with_bias, 5e-5, 2e-6),
+    # A one-dimensional operand has no row (left) or column (right) axis, so the product has none either.
+    Case("matrix_vector", _traced_product(lambda x, v: x @ v, (4, 8), (8,)), 5e-5, 2e-6),
+    Case("matrix_vector_scaled", _traced_product(lambda x, v, u: (x @ v) * u, (4, 8), (8,), (4,)), 5e-5, 2e-6),
+    Case("matrix_row", _traced_product(lambda x, w: x @ w[2], (4, 8), (8, 8)), 5e-5, 2e-6),
+    Case("matrix_column", _traced_product(lambda x, w: x @ w[:, 2], (4, 8), (8, 8)), 5e-5, 2e-6),
+    Case("matrix_kept_column", _traced_product(lambda x, w: x @ w[:, 2:3], (4, 8), (8, 8)), 5e-5, 2e-6),
+    Case("batched_matrix_vector", _traced_product(lambda x, v: x @ v, (2, 2, 8), (8,)), 5e-5, 2e-6),
+    Case("vector_matrix", _traced_product(lambda v, w: v @ w, (8,), (8, 3)), 5e-5, 2e-6),
+    Case("vector_matrix_scaled", _traced_product(lambda v, w, u: (v @ w) * u, (8,), (8, 3), (3,)), 5e-5, 2e-6),
+    Case("vector_batched_matrix", _traced_product(lambda v, w: v @ w, (8,), (2, 8, 3)), 5e-5, 2e-6),
+    Case("vector_vector", _traced_product(lambda v, w: v @ w[2], (8,), (8, 8)), 5e-5, 2e-6),
     Case("linear", _linear, 1e-4, 2e-6),
     Case("linear_with_bias", _linear_with_bias, 1e-4, 2e-6),
     Case("sdpa", _sdpa((1, 2, 4, 8)), 5e-5, 2e-6),
