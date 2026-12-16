@@ -778,6 +778,14 @@ impl SimplifyCtx {
         out
     }
 
+    /// The names `narrowed` leaves one value where this context leaves more, each with that value.
+    pub(super) fn pinned_in(&self, narrowed: &SimplifyCtx) -> HashMap<Name, Expression> {
+        (narrowed.ranges.iter())
+            .filter(|(name, range)| range.lo == range.hi && self.ranges.get(name) != Some(range))
+            .filter_map(|(name, range)| Some((*name, Expression::int(range.lo.try_into().ok()?))))
+            .collect()
+    }
+
     /// The ranges where the test `cond` holds, or fails: each name the test compares with a value of known range is
     /// held to the side the test says. `None` where no value is left to a name, so the side is never reached. A
     /// test that bounds no name (a disjunction that holds, a comparison of two expressions) leaves the ranges as
@@ -815,7 +823,13 @@ impl SimplifyCtx {
                         (Operation::LessEqual, false) => Operation::Greater,
                         (Operation::Greater, false) => Operation::LessEqual,
                         (Operation::GreaterEqual, false) => Operation::Less,
-                        (Operation::Equal, false) | (Operation::NotEqual, true) => continue,
+                        // What is not the first value of a range, or not the last, is past it.
+                        (Operation::Equal, false) | (Operation::NotEqual, true) => match bound {
+                            _ if bound.lo != bound.hi => continue,
+                            _ if bound.lo == held.lo => Operation::Greater,
+                            _ if bound.hi == held.hi => Operation::Less,
+                            _ => continue,
+                        },
                         (Operation::NotEqual, false) => Operation::Equal,
                         _ => relation,
                     };
@@ -963,6 +977,24 @@ mod tests {
         // A bound that leaves two values stays a bound, and one that leaves none is decided.
         assert_eq!(under_eight("6 <= i"), "6 <= i");
         assert_eq!(under_eight("8 <= i"), "0");
+    }
+
+    #[test]
+    fn each_side_of_a_ternary_is_read_under_its_test() {
+        // One value over the whole range, however many cases spell it.
+        let below_three = SimplifyCtx::empty().extend("a", Interval::new(0, 2), None);
+        let choice = crate::expr::parse("a < 2 ? 0 : a - 2").unwrap();
+        assert_eq!(choice.simplify(&below_three).unwrap().to_string(), "0");
+        // A test the outer one decides, on either side of it, and a remainder in one block.
+        assert_eq!(under_eight("i < 3 ? i < 5 ? i : 9 : 0"), "i < 3 ? i : 0");
+        assert_eq!(
+            under_eight("i < 3 ? 0 : i < 2 ? 9 : i % 8"),
+            "i < 3 ? 0 : i"
+        );
+        assert_eq!(under_eight("0 == i ? 5 : i < 1 ? 9 : i"), "0 == i ? 5 : i");
+        // At the one value that takes it, a side is what the other side gives there.
+        assert_eq!(under_eight("i < 7 ? i : 7"), "i");
+        assert_eq!(under_eight("i < 7 ? i + 1 : 0"), "i < 7 ? i + 1 : 0");
     }
 
     #[test]

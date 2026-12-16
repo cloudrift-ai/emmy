@@ -21,10 +21,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::canonical::{compared_integers, with_stand_ins};
-use super::copies::{Apart, PLACE, Site, compared, is_copy, merged_at_each, slice, stands_alone};
+use super::copies::{
+    Apart, PLACE, Site, is_copy, merged_at_each, read_at, replaced, slice, stands_alone, taken_off,
+};
 use super::definitions::fresh;
 use super::demand::read_under;
-use super::{coordinates, inner_ctx, read_counts, with_bodies};
+use super::{coordinates, expanded, inner_ctx, read_counts, with_bodies};
 use crate::body::{Body, free_names};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
@@ -569,8 +571,117 @@ fn runs(reach: &[Reach]) -> Vec<Vec<(usize, Span)>> {
 }
 
 /// `root` with one run of copies among the branches of `site`'s select merged, or `None` where it holds none.
-/// `reads` holds how often each name of `root` is read, once it was counted.
+/// `reads` holds how often each name of `root` is read, once it was counted. A copy that is a choice itself stands in
+/// the select as its own branches ([`flatten_selects`]), so the select is read by its copies too ([`by_span`]).
 fn merged_at(
+    root: &Body,
+    site: &Site,
+    elsewhere: &HashSet<Name>,
+    reads: &mut Option<HashMap<Name, usize>>,
+) -> Result<Option<Body>> {
+    if let Some(merged) = merged_branches(root, site, elsewhere, reads)? {
+        return Ok(Some(merged));
+    }
+    let Statement::Select(chosen) = &*site.stmt else {
+        return Ok(None);
+    };
+    let mut tested: Vec<Name> = Vec::new();
+    for name in (chosen.branches.iter()).flat_map(|branch| branch.select.free_vars()) {
+        if site.ctx.ranges.contains_key(&name) && !tested.contains(&name) {
+            tested.push(name);
+        }
+    }
+    for coordinate in tested {
+        if let Some((root, site)) = by_span(root, site, chosen, coordinate)
+            && let Some(merged) = merged_branches(&root, &site, elsewhere, &mut None)?
+        {
+            return Ok(Some(merged));
+        }
+    }
+    Ok(None)
+}
+
+/// `root` and `site` with the branches of the site's select `chosen` that take one range of `coordinate`, each but
+/// the last under a test of something else too, one branch that binds a select of them: `a when 0 == c && i < 3`,
+/// `b when 0 == c` is `0 == c` of `a when i < 3`, `b`. `None` where no two branches do.
+fn by_span(root: &Body, site: &Site, chosen: &Select, coordinate: Name) -> Option<(Body, Site)> {
+    let ctx = &site.ctx;
+    let of_it = |e: &Expression| e.free_vars().into_iter().eq([coordinate]);
+    // The branches a test of the coordinate alone decides, and the one no test does, which takes what they leave.
+    let plain = |branch: &&SelectBranch| {
+        is_true(&branch.select) || of_it(&branch.select) && bounded(&branch.select, ctx).is_some()
+    };
+    let alone: Vec<SelectBranch> = chosen.branches.iter().filter(plain).cloned().collect();
+    let mut spans = reach(&alone, ctx).0.into_iter().map(|reach| reach.span);
+    let mut taken: HashSet<Name> = super::calls::names(root);
+    let (mut inner, mut branches) = (Vec::new(), Vec::new());
+    // The branches since the last one decided so.
+    let mut under: Vec<SelectBranch> = Vec::new();
+    for branch in chosen.branches.iter() {
+        if !plain(&branch) {
+            under.push(branch.clone());
+            continue;
+        }
+        // What each of them tests beside the range this branch takes, for as many as take it.
+        let last = is_true(&branch.select);
+        let span = spans.next().flatten();
+        let beside = |of: &SelectBranch| {
+            let (bounds, rest): (Vec<_>, Vec<_>) =
+                (of.select.chain(Operation::LogicalAnd).into_iter()).partition(of_it);
+            let all = |tests: Vec<Expression>| {
+                (tests.into_iter()).reduce(|a, b| Expression::binary(Operation::LogicalAnd, a, b))
+            };
+            let within = match all(bounds) {
+                Some(bounds) => bounded(&bounds, ctx) == span,
+                None => last,
+            };
+            let select = all(rest).filter(|_| within && span.is_some())?;
+            Some(SelectBranch {
+                value: of.value,
+                select,
+            })
+        };
+        let mut held: Vec<SelectBranch> = under.iter().rev().map_while(beside).collect();
+        under.truncate(under.len() - held.len());
+        branches.append(&mut under);
+        let mut branch = branch.clone();
+        if !held.is_empty() {
+            held.reverse();
+            held.push(SelectBranch {
+                value: branch.value,
+                select: Expression::literal(Num::Bool(true), LitType::Bool),
+            });
+            branch.value = fresh(&chosen.name, &mut taken);
+            inner.push(Arc::new(Statement::Select(Select {
+                name: branch.value,
+                branches: held.into(),
+            })));
+        }
+        branches.push(branch);
+    }
+    if inner.is_empty() {
+        return None;
+    }
+    branches.append(&mut under);
+    let stmt = Arc::new(Statement::Select(Select {
+        name: chosen.name,
+        branches: branches.into(),
+    }));
+    let mut path = site.path.clone();
+    *path.last_mut()? += inner.len();
+    inner.push(stmt.clone());
+    let root = replaced(root, &site.path, inner);
+    let site = Site {
+        path,
+        axes: site.axes.clone(),
+        ctx: ctx.clone(),
+        stmt,
+    };
+    Some((root, site))
+}
+
+/// [`merged_at`], a branch at a time.
+fn merged_branches(
     root: &Body,
     site: &Site,
     elsewhere: &HashSet<Name>,
@@ -681,29 +792,33 @@ fn covered(
     (beside, other): (usize, Span),
 ) -> Result<Option<Body>> {
     let value = |position: usize| Expression::var(&chosen.branches[position].value);
-    let place = Expression::var(PLACE);
-    let anywhere = HashMap::from([(one.coordinate, place.clone())]);
-    let mut ctx = site.ctx.clone();
-    ctx.ranges
-        .insert(Name::from(PLACE), ctx.ranges[&one.coordinate]);
-    let mine = slice(root, site, &value(at), &anywhere)?;
-    let mine = read_under(&mine, &lies_in(&place, one.lo, one.hi), &ctx)?;
+    let coordinate = Expression::var(&one.coordinate);
+    let mine = slice(root, site, &value(at), &HashMap::new())?;
+    let mine = read_under(&mine, &lies_in(&coordinate, one.lo, one.hi), &site.ctx)?;
     let theirs = slice(root, site, &value(beside), &within_span(&other))?;
     let apart = Apart::of(vec![mine, theirs])?;
     let [mine, theirs] = &apart.copies[..] else {
         return Ok(None);
     };
-    let there = |span: &Span| {
-        let at = within_span(span)[&span.coordinate].clone();
-        let at = HashMap::from([(Name::from(PLACE), at)]);
-        compared(&mine.map_each(&mut |stmt| Statement::substitute(stmt, &at)))
+    // Written out, a copy has names of its own: the store says which of them the coordinate is.
+    let (_, _, store) = taken_off(mine)?;
+    let place = site.axes.iter().position(|axis| *axis == one.coordinate);
+    let Some(named) = place.and_then(|place| store.index[place].as_var().copied()) else {
+        return Ok(None);
     };
-    let (here, there) = (there(&one)?, there(&other)?);
-    if !stands_alone(&here)? || !stands_alone(theirs)? || !is_copy(&there, theirs, &[&here])? {
+    let there = |span: &Span| {
+        let here = Span {
+            coordinate: named,
+            ..*span
+        };
+        expanded(&read_at(mine, &within_span(&here)))
+    };
+    let (here, there, theirs) = (there(&one)?, there(&other)?, expanded(theirs)?);
+    if !stands_alone(&here)? || !stands_alone(&theirs)? || !is_copy(&there, &theirs, &[&here])? {
         return Ok(None);
     }
+    let mine = read_at(mine, &HashMap::from([(named, Expression::var(PLACE))]));
     let (lo, hi) = (one.lo.min(other.lo), one.hi.max(other.hi));
-    let coordinate = Expression::var(&one.coordinate);
     let test = lies_in(&coordinate, lo, hi).simplify(&site.ctx)?;
     // A point the two leave to another branch computes the body too: it stands at the first value they take.
     let step = match is_true(&test) {
@@ -715,7 +830,7 @@ fn covered(
         )),
     };
     let select = |value| one_branch(chosen, &[at, beside], value, &test, &site.ctx);
-    site.with(root, &apart.called(mine), &step, &select)
+    site.with(root, &apart.called(&mine), &step, &select)
         .map(Some)
 }
 
@@ -878,6 +993,51 @@ for c in 0..5:
         // The edge is read where the others are and the others at the edge, whichever of the two is written out whole.
         let guarded = EDGE.replace("c + k", "(c < 3 ? c : 0) + k");
         assert_eq!(normal(&guarded), whole);
+    }
+
+    #[test]
+    fn copies_that_are_choices_are_merged_where_their_branches_stand_in_the_select() {
+        // Each step of `k` is a choice by `i` too. The last step's branches hold no test of `k`: nothing else is left.
+        let step = |k: usize| {
+            format!(
+                "
+    a{k} = load A[i + {k}]
+    e{k} = exp(a{k})
+    b{k} = load B[i + {k}]
+    n{k} = sin(b{k})
+"
+            )
+        };
+        let flat = format!(
+            "
+for i in 0..8:
+  for k in 0..3:
+{}{}{}    v = select:
+      e0 when 0 == k && i < 2
+      n0 when 0 == k
+      e1 when 1 == k && i < 2
+      n1 when 1 == k
+      e2 when i < 2
+      n2 when true
+    out[i, k] = v
+",
+            step(0),
+            step(1),
+            step(2)
+        );
+        let one = "
+for i in 0..8:
+  for k in 0..3:
+    a = load A[i + k]
+    e = exp(a)
+    b = load B[i + k]
+    n = sin(b)
+    v = select:
+      e when i < 2
+      n when true
+    out[i, k] = v
+";
+        assert_eq!(normal(&flat), normal(one));
     }
 
     #[test]

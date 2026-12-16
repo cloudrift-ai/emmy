@@ -144,18 +144,10 @@ pub(super) fn slice(
         last.insert(0, super::assign(&named, value.clone(), None));
     }
     /// The scope `body` on the way to the site: what the statements that lead on read, then those statements.
-    fn along(
-        body: &Body,
-        path: &[usize],
-        last: Vec<Arc<Statement>>,
-        sigma: &HashMap<Name, Expression>,
-    ) -> Result<Body> {
+    fn along(body: &Body, path: &[usize], last: Vec<Arc<Statement>>) -> Result<Body> {
         let lead = match &*body.stmts()[path[0]] {
             Statement::Loop(l) if path.len() > 1 => {
-                let mut inner = along(&l.body, &path[1..], last, sigma)?;
-                if sigma.contains_key(&l.axis.name) {
-                    inner = inner.map_each(&mut |stmt| Statement::substitute(stmt, sigma));
-                }
+                let inner = along(&l.body, &path[1..], last)?;
                 vec![with_bodies(&body.stmts()[path[0]], vec![inner])]
             }
             _ => last,
@@ -164,15 +156,29 @@ pub(super) fn slice(
         let cone = body.slice(0, path[0]).cone(&read)?;
         Ok(cone.concat(&lead))
     }
-    // The store keeps the coordinates as they are: it says which loops stand around the copy.
-    let cut = along(root, &site.path, last, sigma)?.map_stmts(&mut |stmt| match &**stmt {
-        Statement::Write(store) => Some(Arc::new(Statement::Write(Write {
-            index: at.clone(),
-            ..store.clone()
-        }))),
-        _ => Some(stmt.clone()),
-    });
-    compared(&cut)
+    compared(&read_at(&along(root, &site.path, last)?, sigma))
+}
+
+/// `kernel`, the kernel of a copy, with the coordinates of `sigma` read as the expressions it gives inside their
+/// loops. The store keeps them as they are: it says which loops stand around the copy.
+pub(super) fn read_at(kernel: &Body, sigma: &HashMap<Name, Expression>) -> Body {
+    fn inside(body: &Body, sigma: &HashMap<Name, Expression>, read: bool) -> Body {
+        body.map_each(&mut |stmt| match &**stmt {
+            Statement::Write(_) => stmt.clone(),
+            Statement::Loop(l) => {
+                let shell = with_bodies(stmt, vec![Body::empty()]);
+                let shell = match read {
+                    true => Statement::substitute(&shell, sigma),
+                    false => shell,
+                };
+                let read = read || sigma.contains_key(&l.axis.name);
+                with_bodies(&shell, vec![inside(&l.body, sigma, read)])
+            }
+            _ if read => Statement::substitute(stmt, sigma),
+            _ => stmt.clone(),
+        })
+    }
+    inside(kernel, sigma, false)
 }
 
 /// The kernel of a copy as the copies are compared: simplified, each sum in its one spelling, as the normal form
@@ -211,21 +217,23 @@ impl Site {
         let mut stmts: Vec<Arc<Statement>> =
             (flat.iter().map(|stmt| Statement::substitute(stmt, &here))).collect();
         stmts.push(stmt(store.values[0]));
-        fn replaced(root: &Body, path: &[usize], by: Vec<Arc<Statement>>) -> Body {
-            let at = path[0];
-            let mut stmts = root.stmts()[..at].to_vec();
-            match path.len() {
-                1 => stmts.extend(by),
-                _ => {
-                    let inner = replaced(&root.stmts()[at].nested()[0], &path[1..], by);
-                    stmts.push(with_bodies(&root.stmts()[at], vec![inner]));
-                }
-            }
-            stmts.extend(root.stmts()[at + 1..].iter().cloned());
-            Body::new(stmts)
-        }
         Ok(replaced(root, &self.path, stmts))
     }
+}
+
+/// `root` with the statements `by` in the place of the one at `path`.
+pub(super) fn replaced(root: &Body, path: &[usize], by: Vec<Arc<Statement>>) -> Body {
+    let at = path[0];
+    let mut stmts = root.stmts()[..at].to_vec();
+    match path.len() {
+        1 => stmts.extend(by),
+        _ => {
+            let inner = replaced(&root.stmts()[at].nested()[0], &path[1..], by);
+            stmts.push(with_bodies(&root.stmts()[at], vec![inner]));
+        }
+    }
+    stmts.extend(root.stmts()[at + 1..].iter().cloned());
+    Body::new(stmts)
 }
 
 /// `kernel`, the kernel of a copy, with the loops around its store taken off ([`unnest`]).

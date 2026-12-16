@@ -1522,8 +1522,8 @@ impl Expression {
                 if cond.is_falsy() {
                     return if_false.simplify_as(ctx, class);
                 }
-                // The first branch is read where the test holds: what the test pins to a number is that number
-                // there.
+                // Each side is read where its test holds or fails: what that pins to a number is that number there,
+                // and the ranges it leaves decide the tests and the remainders of the side.
                 let mut held = if_true.clone();
                 for conjunct in cond.chain(Operation::LogicalAnd) {
                     if let Some((Operation::Equal, [left, right])) = conjunct.operation() {
@@ -1534,10 +1534,23 @@ impl Expression {
                         }
                     }
                 }
-                let a = held.simplify_as(ctx, class)?;
-                let b = if_false.simplify_as(ctx, class)?;
+                let reached = (ctx.assuming(&cond, true), ctx.assuming(&cond, false));
+                let (here, there) = match reached {
+                    (Some(here), Some(there)) => (here, there),
+                    (None, _) => return if_false.simplify_as(ctx, class),
+                    (_, None) => return held.simplify_as(ctx, class),
+                };
+                let (pins, left) = (ctx.pinned_in(&here), ctx.pinned_in(&there));
+                let a = held.substitute(&pins).simplify_as(&here, class)?;
+                let b = if_false.substitute(&left).simplify_as(&there, class)?;
                 if a == b {
                     return Ok(a);
+                }
+                // At the one value that takes a side, the other side may be what that one is.
+                for (one, at, other) in [(&a, &left, &b), (&b, &pins, &a)] {
+                    if !at.is_empty() && one.substitute(at).simplify_as(ctx, class)? == *other {
+                        return Ok(one.clone());
+                    }
                 }
                 if [(&cond, if_true), (&a, if_true), (&b, if_false)]
                     .iter()
