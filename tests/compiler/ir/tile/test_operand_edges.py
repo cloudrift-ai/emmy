@@ -173,7 +173,7 @@ def test_a_sweep_drops_pure_members_not_read_by_its_stores() -> None:
         for n in 0..256:
             first = load x[n]
             a[n] = first
-        for m in 0..256:
+        for m in 0..128:
             unused = load dead[m]
             for k in 0..256:
                 value = load y[m, k]

@@ -9,6 +9,7 @@ import torch
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.stmt import Write, parse_body
@@ -59,14 +60,16 @@ def _held(got, want: torch.Tensor) -> None:
 
 
 def test_a_state_steps_over_the_cells_the_loops_around_its_step_loop_do_not_bind() -> None:
-    """The batch is a loop around the loop the output reads the state back along, and every read of the state is at
-    that loop's batch. So a round of the batch loop runs the step of its own batch alone: the batch is a grid axis
-    every store of the kernel rides, the state's too, and the state's step sweeps its two other cells."""
+    """The batch and the column the step does not mix are loops around the loop the output reads the state back
+    along, and every read of the state is at that batch and column. So a round of the two runs the step of its own
+    cells alone: both are grid axes every store of the kernel rides, the state's too, and the state's step sweeps the
+    cell it mixes."""
     walk = _walk(graph_from_code(_KEPT)[0])
-    (batch,) = walk.op.place.free
     (state,) = walk.op.states
-    assert batch.extent.as_static() == 2 and batch.name in {index.name for index in state.write.index}
-    assert len(state.sweep) == 2 and batch.name not in {axis.name for axis in state.sweep}
+    around = {axis.name for axis in walk.op.place.free}
+    assert sorted(axis.extent.as_static() for axis in walk.op.place.free)[0] == 2
+    assert len(around) == 2 and around <= {index.name for index in state.write.index if isinstance(index, Var)}
+    assert len(state.sweep) == 1 and not around & {axis.name for axis in state.sweep}
 
 
 def test_a_value_of_a_step_is_a_seam_the_kernel_keeps_and_no_cut_takes() -> None:
