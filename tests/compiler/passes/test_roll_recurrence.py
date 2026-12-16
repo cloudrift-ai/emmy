@@ -199,7 +199,8 @@ def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_
     """An output region counts a recurrence as computed in common, through any reduction: the chunks' outputs read the
     state through a product and the last state is its last step, so the two are one region, and the doubled values,
     which read none of it, are another. Cut there, one piece runs the steps and the other runs none, and both compute
-    what the program does. With the recurrence cut as well, each output is a region of its own."""
+    what the program does, as the kernel itself does: the seed and the last state are stored over the same cells, one
+    ahead of the steps and one behind them. With the recurrence cut as well, each output is a region of its own."""
     graph, _, (module, _, _) = graph_from_code(_BESIDE)
     lifted = _lifted(graph)
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
@@ -212,11 +213,12 @@ def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_
     cut = realize(node, regions[:1])
     pieces = [piece.op for piece in cut.nodes.values() if isinstance(piece.op, TileOp)]
     assert sorted(bool(piece.own_buffers) for piece in pieces) == [False, True], "the steps run in one piece alone"
-    arrays = _run(cut, _inputs(lifted))
+    given = _inputs(lifted)
+    reference = module(*(torch.from_numpy(given[name]) for name in ("q", "k", "v", "g")))
     renamed = output_map(node)
-    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g")))
-    for name, want in zip(lifted.outputs, reference, strict=True):
-        np.testing.assert_allclose(arrays[renamed[name]].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+    for arrays, names in ((_run(lifted, given), lifted.outputs), (_run(cut, given), [renamed[name] for name in lifted.outputs])):
+        for name, want in zip(names, reference, strict=True):
+            np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
 
 
 def _steps_on_the_gpu(code: str, pins: dict, inputs: tuple[str, ...] = ("q", "k", "v", "g")) -> tuple[CudaOp, KernelOp]:

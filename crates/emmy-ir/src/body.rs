@@ -1309,10 +1309,11 @@ fn read_dependencies(
 }
 
 /// The statements and loops of each scope of `body` in the order of the kernel's `stores`, a store of a buffer ahead of
-/// what loads it. What holds a store stands by the first one it holds. What loads a buffer the kernel stores itself, or
-/// reads what does, stands right ahead of the first store that reads it, so behind the ones it loads. Everything else
-/// stays ahead. A store is told by its buffer and where it stores: a kernel may store one buffer from two of its loops,
-/// a state's seed ahead of its steps.
+/// what loads it. What holds a store stands by the first one it holds, and a loop runs once for each run of its stores
+/// that none beside it parts ([`by_runs`]). What loads a buffer the kernel stores itself, or reads what does, stands
+/// right ahead of the first store that reads it, so behind the ones it loads. Everything else stays ahead. A store is
+/// told by its buffer and where it stores: a kernel may store one buffer from two of its loops, a state's seed ahead of
+/// its steps.
 pub fn in_store_order(body: &Body, stores: &[&Statement]) -> Body {
     let store_at = |stmt: &Statement| {
         match stmt {
@@ -1329,13 +1330,10 @@ pub fn in_store_order(body: &Body, stores: &[&Statement]) -> Body {
     };
     let mut late: HashSet<Name> = HashSet::new();
     let mut items: Vec<(Option<usize>, bool, &Arc<Statement>)> = Vec::new();
-    for stmt in body.stmts() {
+    let parted = by_runs(body, &store_at);
+    for stmt in parted.as_deref().unwrap_or(body.stmts()) {
         let held = Body::new(vec![stmt.clone()]);
-        let first = held
-            .iter_stmts()
-            .iter()
-            .filter_map(|inner| store_at(inner))
-            .min();
+        let first = positions(stmt, &store_at).first().copied();
         let loads = held.buffers().0.iter().any(stored)
             || free_names(stmt).iter().any(|name| late.contains(name));
         if loads {
@@ -1374,6 +1372,63 @@ pub fn in_store_order(body: &Body, stores: &[&Statement]) -> Body {
     Body::new(ranked.into_iter().map(|(_, stmt)| stmt).collect())
 }
 
+/// Where each store `stmt` holds stands among the kernel's, as `store_at` says, in order.
+fn positions(stmt: &Arc<Statement>, store_at: &dyn Fn(&Statement) -> Option<usize>) -> Vec<usize> {
+    let held = Body::new(vec![stmt.clone()]);
+    let held = held.iter_stmts();
+    let mut found: Vec<usize> = held.iter().filter_map(|inner| store_at(inner)).collect();
+    found.sort();
+    found
+}
+
+/// The statements of `body` with a loop that holds stores on both sides of one beside it taken once for each run of
+/// them: a state's seed and what reads its last step share a loop over its cells, and the steps stand between the
+/// two. `None` where no loop does.
+fn by_runs(
+    body: &Body,
+    store_at: &dyn Fn(&Statement) -> Option<usize>,
+) -> Option<Vec<Arc<Statement>>> {
+    let all: Vec<Vec<usize>> = body
+        .stmts()
+        .iter()
+        .map(|stmt| positions(stmt, store_at))
+        .collect();
+    let mut parted = false;
+    let mut out = Vec::new();
+    for (at, stmt) in body.stmts().iter().enumerate() {
+        let between = |low: usize, high: usize| {
+            let mut others = all.iter().enumerate().filter(|(other, _)| *other != at);
+            others.any(|(_, held)| held.iter().any(|store| low < *store && *store < high))
+        };
+        let runs: Vec<&[usize]> = all[at]
+            .chunk_by(|low, high| !between(*low, *high))
+            .collect();
+        if runs.len() < 2 || !matches!(&**stmt, Statement::Loop(l) if !l.is_reduce()) {
+            out.push(stmt.clone());
+            continue;
+        }
+        parted = true;
+        for run in runs {
+            let of_run =
+                Body::new(vec![stmt.clone()]).map_stmts(&mut |inner| match store_at(inner)
+                    .is_some_and(|store| !run.contains(&store))
+                {
+                    true => None,
+                    false => Some(inner.clone()),
+                });
+            out.extend(
+                of_run
+                    .pruned(&[])
+                    .expect("no statement kept reads one dropped")
+                    .stmts()
+                    .iter()
+                    .cloned(),
+            );
+        }
+    }
+    parted.then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1381,6 +1436,46 @@ mod tests {
     use crate::normalize::testing::{accum_names, body, indented, inner, strs};
     use crate::statement::Assign;
     use crate::text::parse_body;
+
+    /// The seed of a state and what reads its last step share a loop over its cells; the steps stand between the two.
+    #[test]
+    fn a_loop_whose_stores_another_one_parts_runs_once_for_each_run_of_them() {
+        let kernel = body(
+            "
+      for c in 0..8:
+        a0 = load x[c]
+        s[0, c] = a0
+        a1 = load s[0, c]
+        o[c] = a1
+      for t in 0..4:
+        for d in 0..8:
+          b0 = load s[t % 2, d]
+          b1 = negative(b0)
+          s[(t + 1) % 2, d] = b1
+    ",
+        );
+        let (seed, last) = (&kernel.writes()[0], &kernel.writes()[1]);
+        let step = &kernel.writes()[2];
+        let (ordered, want) = (
+            in_store_order(&kernel, &[seed, step, last]),
+            "
+      for c in 0..8:
+        a0 = load x[c]
+        s[0, c] = a0
+      for t in 0..4:
+        for d in 0..8:
+          b0 = load s[t % 2, d]
+          b1 = negative(b0)
+          s[(t + 1) % 2, d] = b1
+      for c in 0..8:
+        a1 = load s[0, c]
+        o[c] = a1
+    ",
+        );
+        assert_eq!(ordered, body(want));
+        assert_eq!(in_store_order(&ordered, &[seed, step, last]), ordered);
+        assert_eq!(in_store_order(&kernel, &[seed, last, step]), kernel);
+    }
 
     fn names(list: &[&str]) -> HashSet<Name> {
         list.iter().map(|name| Name::from(*name)).collect()
