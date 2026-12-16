@@ -111,14 +111,23 @@ def _golden_of(path: Path) -> GoldenFile:
     return document_of(_RECORDS_DIR / path.name)
 
 
-@pytest.mark.parametrize("path", [pytest.param(path, id=path.name, marks=golden_lane(path)) for path in candidate_paths()])
-def test_a_candidate_file_holds_candidates_of_its_hardware_goldens_groups(path: Path) -> None:
-    """A candidate file carries its hardware golden's programs, kernels and decisions; every row is a measured or
-    proposed schedule of one of the golden's groups that the golden does not hold; no group holds more than the
-    most."""
+def _file_parameters():
+    return [pytest.param(path, id=path.name, marks=golden_lane(path)) for path in candidate_paths()]
+
+
+@pytest.mark.parametrize("path", _file_parameters())
+def test_a_candidate_file_carries_its_hardware_goldens_tables(path: Path) -> None:
+    """A candidate file is its hardware golden's card, programs, kernels and decisions, with rows of its own."""
     document, golden = GoldenFile.load(path), _golden_of(path)
     assert (document.gpu_name, document.compute_cap) == (golden.gpu_name, golden.compute_cap)
     assert (document.programs, document.kernels, document.routing) == (golden.programs, golden.kernels, golden.routing)
+
+
+@pytest.mark.parametrize("path", _file_parameters())
+def test_a_candidate_files_rows_are_candidates_of_its_goldens_groups(path: Path) -> None:
+    """Every row of a candidate file is a measured or proposed schedule of one of its golden's groups that the golden
+    does not hold; no group holds more than the most."""
+    document, golden = GoldenFile.load(path), _golden_of(path)
     groups = golden_groups(golden)
     for key, rows in _groups(document).items():
         key = key if key in groups else (key[0], "{}", key[2])  # a golden row that records no sizes counts at every size

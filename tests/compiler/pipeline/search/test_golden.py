@@ -3,10 +3,10 @@
 Every hardware golden and every maintained recipe's model golden is held to the fresh lowering of its own traced
 programs: a restamp (``emmy golden restamp``, the one rewrite a stale golden gets) must leave the file unchanged.
 One node per traced program, so the work scatters over the workers instead of queueing behind the widest file, and a
-failure names the kernels, decisions and rows the compiler now disagrees with. There is no list of expected failures:
-a stale golden is red until the restamp rewrites it, which needs no card (``tests/stale_goldens.py`` holds the nodes a
-stack of PRs in flight re-keyed until its last PR restamps). The import — the file's tables into a DB, row for row —
-files every measured row.
+failure names the kernels, decisions and rows the compiler now disagrees with. A stale golden is red until the restamp
+rewrites it, which needs no card; while a stack of PRs re-keys kernels, its last PR restamps and
+``tests/stale_goldens.py`` lists what waits for it. The import — the file's tables into a DB, row for row — files
+every measured row.
 """
 
 from contextlib import nullcontext

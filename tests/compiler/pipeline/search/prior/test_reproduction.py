@@ -43,6 +43,7 @@ import pytest
 
 from emmy import config
 from emmy.compiler.pipeline.search.golden.repository import hardware_golden_paths
+from tests import stale_goldens
 from tests.compiler.helpers import golden_lane
 
 #: The fraction of a slice's pools whose recorded decision the shipped prior must re-decide, in either space: every
@@ -319,13 +320,20 @@ def _slices(count: int) -> int:
     return -(-count // SLICE)
 
 
+def gate_runs(config: pytest.Config) -> bool:
+    """Whether this session runs the gate: its marker is selected, and the gate does not wait for the stored goldens
+    (``tests/stale_goldens.py``)."""
+    waits = any(name.endswith("::test_the_shipped_priors_reproduce_the_goldens") for name in stale_goldens.FUNCTIONS)
+    return "goldens" in (config.getoption("-m") or "") and not waits
+
+
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
-    """The gate's slices, counted only where the ``goldens`` marker is selected: the count builds every hardware
-    golden's pools, a minute and a half of every worker's collection, and off that lane every node is skipped anyway.
-    There it is one node, which the root ``conftest.py`` skips with the marker's own reason."""
+    """The gate's slices, counted only where the gate runs (:func:`gate_runs`): the count builds every hardware
+    golden's pools, a minute and a half of every worker's collection. Elsewhere it is one node, which the root
+    ``conftest.py`` skips with the marker's own reason, or holds as an expected failure."""
     if metafunc.definition.name != "test_the_shipped_priors_reproduce_the_goldens":
         return
-    if "goldens" in (metafunc.config.getoption("-m") or ""):
+    if gate_runs(metafunc.config):
         parameters = _parameters(metafunc.config)
     else:
         parameters = [pytest.param(None, None, None, id="every-hardware-golden", marks=pytest.mark.goldens)]

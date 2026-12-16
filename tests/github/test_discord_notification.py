@@ -174,6 +174,16 @@ def test_nightly_payload_keeps_what_a_failed_fill_committed():
     assert {"name": "Golden fill", "value": f"Failed; open the run for the failing step and logs. {fill}", "inline": False} in fields
 
 
+def test_a_paused_fill_is_not_a_failure():
+    environment = {**NIGHTLY_ENVIRONMENT, "FILL_RESULT": "skipped", "GOLDEN_FILL": "", "MODIFIED_MODELS": "[]"}
+
+    embed = discord_notification.build_payload(environment)["embeds"][0]
+
+    assert embed["title"] == "Nightly refresh completed"
+    assert "filled" not in embed["description"]
+    assert {"name": "Golden fill", "value": "Skipped.", "inline": False} in embed["fields"]
+
+
 def test_nightly_cancellation_is_not_a_failure():
     environment = {**NIGHTLY_ENVIRONMENT, "DISCOVER_RESULT": "cancelled", "MODIFIED_MODELS": ""}
 
