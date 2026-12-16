@@ -14,8 +14,7 @@
 //! fold that walks a range makes the trips, so its bounds drop one only where the walk is proved inside the axis.
 //! A read of a recurrence (a call of it, or the recurrence reading itself) is inside where its arguments are inside its
 //! parameters' loops. Of a buffer a body knows no shape but what the index says itself: it reads inside the buffer at
-//! every point, so every place between two it takes is one. A guard that stays is read under the conditions all the
-//! same, inside its test and the side it takes.
+//! every point, so every place between two it takes is one.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,7 +22,6 @@ use std::sync::Arc;
 use super::subroutines::RETURN;
 use super::{coordinates, inner_ctx, until_final, with_bodies};
 use crate::body::Body;
-use crate::elementwise::Operation;
 use crate::expr::{
     Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
 };
@@ -199,33 +197,6 @@ pub(super) fn read_under(body: &Body, test: &Expression, ctx: &SimplifyCtx) -> R
     scope(body, &Facts::default().with(test, ctx), ctx)
 }
 
-/// The index `e` with the guard that keeps it inside its buffer, and everything the guard is made of read under
-/// `facts`: under `i < 2`, where `c` is `i < 3 ? i : 0`, the index `c < 2 ? c + 1 : 0` is `i < 2 ? i + 1 : 0`.
-fn guarded(e: &Expression, facts: &Facts, ctx: &SimplifyCtx) -> Result<Expression> {
-    fn compared(test: &Expression, facts: &Facts, ctx: &SimplifyCtx) -> Result<Expression> {
-        let Some((op, sides)) = test.operation() else {
-            return Ok(test.clone());
-        };
-        let sides = sides.iter().map(|side| match op {
-            Operation::LogicalAnd => compared(side, facts, ctx),
-            _ => assume(side, facts, ctx, ExprClass::Index),
-        });
-        Ok(Expression::apply(op, sides.collect::<Result<_>>()?))
-    }
-    let Expr::Ternary(test, yes, no) = &**e else {
-        return Ok(e.clone());
-    };
-    let kept = compared(test, facts, ctx)?;
-    let told = assume(&kept, facts, ctx, ExprClass::Value)?;
-    let read = |side: &Expression| assume(side, facts, ctx, ExprClass::Index);
-    let (yes, no) = match told.literal_value().map(|value| value.truthy()) {
-        Some(true) => (read(yes)?, no.clone()),
-        Some(false) => (yes.clone(), read(no)?),
-        None => return Ok(e.clone()),
-    };
-    Expression::new(Expr::Ternary(kept, yes, no)).simplify_as(ctx, ExprClass::Index)
-}
-
 /// `facts` with each test that is no constraint read under the others, so one a guard hides (`(p ? i : 0) < 4`
 /// beside `p`) is the constraint it is once the guard is gone (`i < 4`).
 fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {
@@ -358,6 +329,13 @@ fn scope(
         }
     }
 
+    let walked: Vec<Name> = (body.stmts().iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Accum(accum) => Some(accum.axes.iter().copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         let pure = matches!(&**stmt, Statement::Loop(l) if folds(l)) || read_where_demanded(stmt);
@@ -369,7 +347,7 @@ fn scope(
         let facts = outer.and(&own);
         let mut stmt = stmt.clone();
         if facts != Facts::default() && pure {
-            stmt = under(&stmt, &closed(&facts, ctx)?, ctx, extents)?;
+            stmt = under(&stmt, &closed(&facts, ctx)?, &walked, ctx, extents)?;
         }
         let nested = stmt.nested();
         if !nested.is_empty() {
@@ -393,10 +371,14 @@ fn scope(
 
 /// `stmt` with its own expressions read under `facts`: a pure value whatever they give; an index — a load's, or the
 /// arguments of a read of a subroutine, which its storing kernel reads from memory — only where the new index is
-/// proved inside the buffer, or inside the subroutine's parameters.
+/// proved inside the buffer, or inside the subroutine's parameters. Where nothing says how long the buffer is, the
+/// guard leaves the index of a read inside the reduction that walks one of the axes `walked` it tests: it is that
+/// read's own. A guard of a coordinate the whole value is read at is the value's place, which the reads beside this
+/// one keep: one that left a remainder's index, which is inside wherever it is taken, would part them.
 fn under(
     stmt: &Arc<Statement>,
     facts: &Facts,
+    walked: &[Name],
     ctx: &SimplifyCtx,
     extents: &Extents,
 ) -> Result<Arc<Statement>> {
@@ -440,20 +422,15 @@ fn under(
             };
             let known = cells.get(position).copied().flatten();
             let spans = |lo: i128, hi: i128| lo <= reach.lo && reach.hi <= hi;
+            let clamps = |test: &Expression| test.free_vars().iter().any(|v| walked.contains(v));
             known.is_some_and(|extent| spans(0, i128::from(extent) - 1))
-                || held
-                    .exact_range(ctx)
-                    .is_some_and(|taken| spans(taken.lo, taken.hi))
+                || matches!(&**held, Expr::Ternary(test, ..) if clamps(test))
+                    && (held.exact_range(ctx)).is_some_and(|taken| spans(taken.lo, taken.hi))
         };
-        for seen in [
-            assume(held, facts, ctx, ExprClass::Index)?,
-            guarded(held, facts, ctx)?,
-        ] {
-            if seen != *held && inside(&seen) {
-                index[position] = seen;
-                changed = true;
-                break;
-            }
+        let seen = assume(held, facts, ctx, ExprClass::Index)?;
+        if seen != *held && inside(&seen) {
+            index[position] = seen;
+            changed = true;
         }
     }
     Ok(if !changed {
@@ -610,7 +587,8 @@ for s in 0..5:
     v = select:
       x when j < s + 4
       z when true
-    out[s, j] = v
+    acc <- add(acc, v) over j
+  out[s] = acc
 "
             ))
         };
@@ -621,13 +599,33 @@ for s in 0..5:
         assert!(past.contains("load row[j < 6 ? j : 0]"), "{past}");
     }
 
-    /// A branch is read where the tests ahead of it fail, and a guard that stays is made of what those leave.
+    /// Both reads are at the place `i` guarded: the remainder is inside its buffer without the guard, and the other
+    /// read is not.
+    #[test]
+    fn a_guard_of_the_place_a_value_is_read_at_stays() {
+        let source = "
+for i in 0..8:
+  x = load row[(i < 4 ? i : 0) % 2]
+  y = load col[i < 4 ? i : 0]
+  z = load other[i]
+  w = x * y
+  v = select:
+    w when i < 4
+    z when true
+  out[i] = v
+";
+        let seen = seen(source);
+        assert!(seen.contains("load row[(i < 4 ? i : 0) % 2]"), "{seen}");
+        assert!(seen.contains("load col[i < 4 ? i : 0]"), "{seen}");
+    }
+
+    /// A branch is read where the tests ahead of it fail.
     #[test]
     fn a_branch_is_read_where_the_tests_ahead_of_it_do_not_hold() {
         let seen = seen(
             "
 for i in 0..8:
-  a = load A[(i < 3 ? i : 0) < 2 ? (i < 3 ? i : 0) + 1 : 0]
+  a = load A[i]
   b = load B[i]
   c = load C[i]
   t = i < 2 ? c : b
@@ -638,7 +636,6 @@ for i in 0..8:
   out[i] = v
 ",
         );
-        assert!(seen.contains("load A[i < 2 ? i + 1 : 0]"), "{seen}");
         assert!(seen.contains("t = b"), "{seen}");
     }
 
