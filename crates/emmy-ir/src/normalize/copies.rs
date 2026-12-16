@@ -439,21 +439,31 @@ pub(super) fn merge_copies(body: &Body) -> Result<Body> {
 }
 
 /// `body` with its copies merged, in it and in every subroutine it reaches, each after the ones it reads. `counts`
-/// are the calls the kernel holds of each subroutine, none where it is written out.
+/// are the calls the kernel holds of each subroutine, none where it is written out. The sums and the selects are
+/// opened first, in all of them: a part of a sum is read in the one sum it is part of, not merged ahead of the rest.
 fn merged_in_each(body: &Body, counts: &HashMap<Name, usize>) -> Result<Body> {
+    let body = match counts.is_empty() {
+        true => body.clone(),
+        false => in_each(body, &|kernel| opened(kernel, counts))?,
+    };
+    in_each(&body, &|kernel| merged(kernel, counts))
+}
+
+/// `body` and the kernel of every subroutine it reaches, each after the ones it reads, as `rule` makes them.
+fn in_each(body: &Body, rule: &dyn Fn(&Body) -> Result<Body>) -> Result<Body> {
     let reached = body.map_reached(&mut |sub: Arc<Subroutine>| {
         let kernel = nest(&sub, RETURN);
-        let merged = merged(&kernel, counts)?;
-        if merged.ptr_eq(&kernel) {
+        let made = rule(&kernel)?;
+        if made.ptr_eq(&kernel) {
             return Ok(sub);
         }
-        let (body, axes, result) = stored(&merged, Name::from(RETURN))?;
+        let (body, axes, result) = stored(&made, Name::from(RETURN))?;
         let axes = (axes.into_iter().zip(sub.axes.iter()))
             .map(|(bound, given)| bound.unwrap_or_else(|| given.clone()))
             .collect();
         Subroutine::new(sub.name, axes, body, result, sub.seed.clone())
     })?;
-    merged(&reached, counts)
+    rule(&reached)
 }
 
 /// The values of `kernel` another body of the kernel may read too, where `counts` are the calls it holds of each
@@ -488,12 +498,11 @@ fn read_elsewhere(kernel: &Body, counts: &HashMap<Name, usize>) -> HashSet<Name>
 
 /// `kernel` with the copies that meet in its own selects and sums merged.
 fn merged(kernel: &Body, counts: &HashMap<Name, usize>) -> Result<Body> {
-    let opened = opened(kernel, counts)?;
-    let opened = one_region_per_sum(&opened);
-    let elsewhere = read_elsewhere(&opened, counts);
-    let merged = merge_terms(&merge_select_branches(&opened, &elsewhere)?, &elsewhere)?;
-    // What was opened alone says nothing: the value it stands for is written out where the copies are.
-    Ok(match merged.ptr_eq(&opened) {
+    let one = one_region_per_sum(kernel);
+    let elsewhere = read_elsewhere(&one, counts);
+    let merged = merge_terms(&merge_select_branches(&one, &elsewhere)?, &elsewhere)?;
+    // What was joined alone says nothing: the writing out joins a sum again.
+    Ok(match merged.ptr_eq(&one) {
         true => kernel.clone(),
         false => merged,
     })
@@ -663,6 +672,46 @@ sub out{t}(i in 0..8) -> v:
         }
         for steps in [3, 5, 6] {
             assert_eq!(form(steps), first);
+        }
+    }
+
+    #[test]
+    fn the_parts_a_sum_is_added_in_decide_nothing() {
+        // A row of four taps, added one at a time in the order `taps`. Each sum so far is a subroutine, as a trace
+        // leaves it.
+        let form = |taps: &[usize]| {
+            let mut given = String::new();
+            for k in 0..4 {
+                given += &format!(
+                    "sub tap{k}(t in 0..5, c in 0..8) -> p:
+  w = load W[c, {k}]
+  x = load X[t + {k} < 3 ? 0 : t + {k} - 3, c]
+  h = load H[t + {k} < 3 ? t + {k} : 0, c]
+  v = select:
+    h when t + {k} < 3
+    x when true
+  p = w * v\n"
+                );
+            }
+            let mut sum = format!("tap{}[W, X, H]", taps[0]);
+            for (at, k) in taps[1..].iter().enumerate() {
+                given += &format!(
+                    "sub sum{at}(t in 0..5, c in 0..8) -> s:
+  a = call {sum}(t, c)
+  b = call tap{k}[W, X, H](t, c)
+  s = a + b\n"
+                );
+                sum = format!("sum{at}[W, X, H]");
+            }
+            given += &format!(
+                "for t in 0..5:\n  for c in 0..8:\n    v = call {sum}(t, c)\n    out[t, c] = v"
+            );
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        let first = form(&[0, 1, 2, 3]);
+        assert_eq!(first.matches("load W").count(), 1, "{first}");
+        for taps in permutations(&[0, 1, 2, 3]) {
+            assert_eq!(form(&taps), first, "{taps:?}");
         }
     }
 }

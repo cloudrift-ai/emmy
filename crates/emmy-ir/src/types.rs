@@ -64,28 +64,30 @@ pub fn promoted<E>(
 }
 
 /// The type of each value `body` defines, at any depth: the one its statement says, else the one its operands give it
-/// together. A reduction that says none and picks no value of those it folds adds at f32.
+/// together. A reduction that says none and picks no value of those it folds adds at f32. A value whose operands do
+/// not all say their types has none here: a load says its buffer's once the loops are joined.
 pub fn value_types(body: &Body) -> HashMap<Name, DType> {
-    fn read(body: &Body, made: &mut HashMap<usize, DType>) -> HashMap<Name, DType> {
+    fn read(body: &Body, made: &mut HashMap<usize, Option<DType>>) -> HashMap<Name, DType> {
         let mut types: HashMap<Name, DType> = HashMap::new();
         body.walk(&mut |here| {
             let stmt = here.stmt();
-            let mut of = |name: &Name| Ok::<_, std::convert::Infallible>(types.get(name).copied());
+            let of = |value: &Expression| type_under(value, &types);
             let dtype = match &**stmt {
                 _ if stmt.dtype().is_some() => stmt.dtype().copied(),
-                Statement::Call(call) => Some(returned(&call.target.0, made)),
-                Statement::Assign(assign) => promoted(&assign.value, &mut of).ok(),
-                Statement::Let(held) => promoted(&held.value, &mut of).ok(),
+                Statement::Call(call) => returned(&call.target.0, made),
+                Statement::Assign(assign) => of(&assign.value),
+                Statement::Let(held) => of(&held.value),
                 // A combine that picks one of the values it folds stays at their type.
                 Statement::Accum(accum) if accum.op.info().is_some_and(|op| op.selecting) => {
-                    promoted(&accum.value, &mut of).ok()
+                    of(&accum.value)
                 }
+                Statement::Accum(_) => Some(DType::F32),
                 Statement::Select(select) => {
                     let held = select.branches.iter();
-                    let held: Vec<DType> = held
-                        .map(|branch| types.get(&branch.value).copied().unwrap_or(DType::F32))
+                    let held: Option<Vec<DType>> = held
+                        .map(|branch| types.get(&branch.value).copied())
                         .collect();
-                    Some(promote(Some(Operation::Add), &held))
+                    held.map(|held| promote(Some(Operation::Add), &held))
                 }
                 _ => None,
             };
@@ -96,22 +98,30 @@ pub fn value_types(body: &Body) -> HashMap<Name, DType> {
         types
     }
     /// The type of what `sub` returns, read once: a recurrence starts from its seed and has its type.
-    fn returned(sub: &std::sync::Arc<Subroutine>, made: &mut HashMap<usize, DType>) -> DType {
+    fn returned(
+        sub: &std::sync::Arc<Subroutine>,
+        made: &mut HashMap<usize, Option<DType>>,
+    ) -> Option<DType> {
         let key = std::sync::Arc::as_ptr(sub) as usize;
         if let Some(found) = made.get(&key) {
             return *found;
         }
         let dtype = match &sub.seed {
             Some(seed) => returned(seed, made),
-            None => read(&sub.body, made)
-                .get(&sub.result)
-                .copied()
-                .unwrap_or(DType::F32),
+            None => read(&sub.body, made).get(&sub.result).copied(),
         };
         made.insert(key, dtype);
         dtype
     }
     read(body, &mut HashMap::new())
+}
+
+/// The type `value` computes at where its names have the types `types`; `None` where one of them has none there.
+pub(crate) fn type_under(value: &Expression, types: &HashMap<Name, DType>) -> Option<DType> {
+    promoted(value, &mut |name| {
+        types.get(name).map(|dtype| Some(*dtype)).ok_or(())
+    })
+    .ok()
 }
 
 /// Check that `body` is typed in full. `buffers` gives the element dtype of the buffers the body reads and writes by

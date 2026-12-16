@@ -10,6 +10,7 @@ use crate::body::Body;
 use crate::dtype::DType;
 use crate::expr::{Expr, Expression, LitType};
 use crate::statement::*;
+use crate::types::{type_under, value_types};
 
 // --- folds ----------------------------------------------------------------------------------------------
 
@@ -31,61 +32,66 @@ fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> {
     None
 }
 
-/// A typed integer zero added to a value of its own type is that value: the sum is that wide already, so the `Let`
-/// decides nothing. Where the value declares no type (a load that does not say its buffer's, an untyped sum) the
-/// width of the `Let` is what makes the sum that wide, and the sum stays as written.
-pub fn fold_typed_zeros(body: &Body) -> Body {
-    // What each name declares, and the names bound to a typed zero. A name two statements define says nothing.
-    let mut declared: HashMap<Name, Option<DType>> = HashMap::new();
-    let mut zeros: HashSet<Name> = HashSet::new();
-    let declare =
-        |declared: &mut HashMap<Name, Option<DType>>, name: Name, dtype: Option<DType>| {
-            declared
-                .entry(name)
-                .and_modify(|held| *held = None)
-                .or_insert(dtype);
-        };
+/// An operation on its neutral value is its other operand, and the larger of a value and itself is the value: `0.0 + x`,
+/// `1.0 * x`, `max(-inf, x)`, `max(x, x)`. The type must stay what it is. A float literal makes an operation over
+/// integers a float one, and a typed constant gives it its width, so an operation another type comes of stays as
+/// written. So does one over a value whose type nothing says (a load ahead of the join).
+pub fn fold_neutral_operands(body: &Body) -> Body {
+    // The names bound to a constant: one with a type of its own is not spelled into its readers.
+    let mut constants: HashMap<Name, f64> = HashMap::new();
     for stmt in body.iter_stmts() {
-        match &*stmt {
-            Statement::Load(load) => {
-                for name in load.names.iter() {
-                    declare(&mut declared, *name, load.dtype);
-                }
-            }
-            Statement::Assign(assign) => declare(&mut declared, assign.name, assign.dtype),
-            Statement::Let(let_) => {
-                declare(&mut declared, let_.name, let_.dtype);
-                if let Expr::Literal(lit) = &*let_.value
-                    && lit.value.int() == Some(0)
-                    && let_.dtype.is_some_and(DType::is_integer)
-                {
-                    zeros.insert(let_.name);
-                }
-            }
-            other => {
-                for name in other.defines() {
-                    declare(&mut declared, name, None);
-                }
-            }
+        if let Statement::Let(let_) = &*stmt
+            && let Expr::Literal(lit) = &*let_.value
+        {
+            constants.insert(let_.name, lit.value.as_f64());
         }
     }
-    if zeros.is_empty() {
+    let literal = |e: &Expression| match &**e {
+        Expr::Literal(lit) => Some(lit.value.as_f64()),
+        Expr::Var(name) => constants.get(name).copied(),
+        _ => None,
+    };
+    let kept = |e: &Expression| -> Option<Expression> {
+        let (op, [one, other]) = e.operation()? else {
+            return None;
+        };
+        let neutral =
+            |e: &Expression| literal(e).is_some_and(|value| op.info().neutral == Some(value));
+        match () {
+            _ if op.info().selecting && one == other => Some(one.clone()),
+            _ if neutral(one) => Some(other.clone()),
+            _ if neutral(other) => Some(one.clone()),
+            _ => None,
+        }
+    };
+    fn any(e: &Expression, kept: &dyn Fn(&Expression) -> Option<Expression>) -> bool {
+        kept(e).is_some() || e.children().iter().any(|child| any(child, kept))
+    }
+    let folds =
+        |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Assign(a) if any(&a.value, &kept));
+    if !body.iter_stmts().iter().any(folds) {
         return body.clone();
     }
-    let of = |name: &Name| declared.get(name).copied().flatten();
-    body.map_stmts(&mut |stmt| {
-        if let Statement::Assign(sum) = &**stmt
-            && sum.dtype.is_none()
-            && let Some((crate::elementwise::Operation::Add, [left, right])) = sum.value.operation()
-            && let (Some(left), Some(right)) = (left.as_var(), right.as_var())
-        {
-            for (value, zero) in [(left, right), (right, left)] {
-                if zeros.contains(zero) && of(zero).is_some() && of(zero) == of(value) {
-                    return Some(assign(&sum.name, Expression::var(value), None));
-                }
-            }
+    let types = value_types(body);
+    fn fold(
+        e: &Expression,
+        kept: &dyn Fn(&Expression) -> Option<Expression>,
+        types: &HashMap<Name, DType>,
+    ) -> Expression {
+        let e = e.map_children(&mut |child| fold(child, kept, types));
+        let dtype = |e: &Expression| type_under(e, types);
+        match kept(&e) {
+            Some(value) if dtype(&value).is_some() && dtype(&value) == dtype(&e) => value,
+            _ => e,
         }
-        Some(stmt.clone())
+    }
+    body.map_stmts(&mut |stmt| {
+        Some(match &**stmt {
+            Statement::Assign(a) if folds(stmt) => {
+                assign(&a.name, fold(&a.value, &kept, &types), a.dtype)
+            }
+            _ => stmt.clone(),
+        })
     })
 }
 
@@ -402,6 +408,31 @@ for i in 0..4:
             "{}",
             sum("i64 ", "3")
         );
+    }
+
+    #[test]
+    fn an_operation_on_its_neutral_value_is_its_other_operand() {
+        let seen = |dtype: &str, value: &str| {
+            text(&normalize_body(&body(&format!(
+                "for j in 0..8:\n  {dtype}x = load X[j]\n  m = {value}\n  v = exp(m)\n  out[j] = v"
+            )))
+            .unwrap())
+        };
+        let plain = seen("f32 ", "x");
+        for value in [
+            "0.0 + x",
+            "1.0 * x",
+            "maximum(x, x)",
+            "minimum(x, x)",
+            "maximum(-inf, x)",
+        ] {
+            assert_eq!(seen("f32 ", value), plain, "{value}");
+        }
+        assert!(seen("f32 ", "maximum(0.0, x)").contains("maximum("));
+        // A float literal makes an operation over integers a float one, and one over a value of no type says nothing.
+        for dtype in ["i32 ", ""] {
+            assert!(seen(dtype, "1.0 * x").contains("1.0 * "), "{dtype}");
+        }
     }
 
     #[test]

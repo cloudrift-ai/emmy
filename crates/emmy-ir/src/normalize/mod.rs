@@ -238,16 +238,15 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         stmts = drop_size_one_reduce_axes(&stmts);
     }
     stmts = fold_trivial_selects(&stmts);
-    stmts = fold_typed_zeros(&stmts);
     stmts = inline_literals(&stmts);
     stmts = drop_unread_values(&stmts);
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
-            merge_sibling_reduce_loops(&canonical_ranges(stmts)?)?
+            merge_sibling_reduce_loops(&canonical_directions(&canonical_ranges(stmts)?)?)?
         } else {
             stmts.clone()
         };
-        let read = fold_literal_wheres(&inline_literals(&merged));
+        let read = fold_neutral_operands(&fold_literal_wheres(&inline_literals(&merged)));
         let simplified = fold_neutral_reductions(&simplify_body(&read)?);
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
