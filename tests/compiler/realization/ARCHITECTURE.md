@@ -157,9 +157,9 @@ declared gap are skipped, because a schedule that never realizes has nothing to 
 assembles that code for the declared card on any box: ptxas assembles any target it supports, with no card. A ptxas
 that does not take the target skips the node (`helpers.assembles` asks it once per card): CUDA 13's no longer takes
 `sm_70`, so a Volta case is built where an older toolkit is installed, as on the V100 hosts. CI has no toolkit: it
-points `CUDA_HOME` at the assembler in the triton wheel torch installs, which takes every declared card. `correct` runs
-only when the live capability **equals** the declared one — a pinned schedule is a claim about one capability, never
-about a merely newer card — and lowers on the live card, as a deploy there does.
+installs NVIDIA's wheel of the CUDA 12.9 assembler, which takes every declared card. `correct` runs only when the live
+capability **equals** the declared one — a pinned schedule is a claim about one capability, never about a merely newer
+card — and lowers on the live card, as a deploy there does.
 
 The reference for `correct` is the kernel's traced ops (the target's `origins`) run on the numpy backend, the slice
 `emmy run` benchmarks against (`GoldenFile.reference_program`); a kernel with no exact frontend twin compares against
