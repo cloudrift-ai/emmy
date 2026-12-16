@@ -118,3 +118,18 @@ for d in 0..4:
     got = _run(text, {"s": (2, 4), "out": (4,)}, {"x": X})
     np.testing.assert_allclose(got["s"], np.stack([X[0], X[0][::-1] + X[1]]), rtol=1e-6)
     np.testing.assert_array_equal(got["out"], X[2])
+
+
+def test_a_buffer_stored_and_read_at_two_loaded_offsets_is_stored_first() -> None:
+    text = """
+i32 k = load at[0]
+i32 m = load at[1]
+for i in 0..8:
+    a = load x[i]
+    b[k + i] = a
+for j in 0..8:
+    v = load b[m + j]
+    out[j] = v
+"""
+    got = _run(text, {"b": (16,), "out": (8,)}, {"x": X[:, 0], "at": np.array([0, 3], dtype=np.int32)})
+    np.testing.assert_array_equal(got["out"][:5], X[3:, 0])
