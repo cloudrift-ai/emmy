@@ -222,8 +222,8 @@ class LinearOp(Op):
 
     def infer_output_shape(self, input_shapes: list[tuple]) -> tuple:
         x_shape = input_shapes[0]
-        w_shape = input_shapes[1]  # (out_features, in_features)
-        return tuple(x_shape[:-1]) + (w_shape[-2],)
+        w_shape = input_shapes[1]  # (out_features, in_features), or (in_features,)
+        return tuple(x_shape[:-1]) + tuple(w_shape[:-1])
 
     def forward(self, *inputs):
         x, w = inputs[0], inputs[1]

@@ -646,6 +646,16 @@ def test_linear_decomposes():
     assert not any(isinstance(n.op, LinearOp) for n in result.nodes.values())
 
 
+def test_linear_does_not_transpose_a_one_dimensional_weight():
+    g = Graph()
+    g.add_node(op=InputOp(), inputs=[], output=Tensor("x", (2, 8)), node_id="x")
+    g.add_node(op=ConstantOp(name="w"), inputs=[], output=Tensor("w", (8,)), node_id="w")
+    g.add_node(op=LinearOp(), inputs=["x", "w"], output=Tensor("out", (2,)), node_id="out")
+    g.inputs, g.outputs = ["x"], ["out"]
+    result = _apply(g, "040_linear.py")
+    assert not any(isinstance(n.op, LinearOp | TransposeOp) for n in result.nodes.values())
+
+
 def test_linear_correctness():
     g = _make_linear_graph()
     x = rng.standard_normal((2, 8)).astype(np.float32)
