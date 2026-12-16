@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import zip_longest
+
 from emmy.compiler.dim import Dim
 from emmy.compiler.ir.expression import placeholder
 from emmy.compiler.ir.tensor.ir import IndexMapOp, IndexSource
@@ -10,51 +12,26 @@ from emmy.compiler.ir.tensor.ir import IndexMapOp, IndexSource
 def matmul_unsqueeze(a_shape: tuple, b_shape: tuple) -> tuple[IndexMapOp, IndexMapOp, tuple, int]:
     """Build IndexMapOps that unsqueeze A and B for broadcast-compatible matmul.
 
-    A(..., M, K) → A(..., M, K, 1)   — trailing size-1 dim
-    B(..., K, N) → B(..., 1, K, N)   — size-1 dim before K
+    A(..., M, K) → A(..., M, K, 1)   — trailing size-1 dim where B has an N
+    B(..., K, N) → B(..., 1, K, N)   — size-1 dim before K where A has an M
 
-    When A and B have different ndim, the shorter is left-padded with
-    size-1 dims (NumPy right-alignment) before the unsqueeze.
+    A one-dimensional A has no M and a one-dimensional B no N, so the product
+    has no such axis either. The batch dims right-align, as in NumPy.
 
     Returns (a_indexmap, b_indexmap, broadcast_shape, k_axis).
     """
-    # Left-pad the shorter shape with 1s so both have the same ndim.
-    ndim_max = max(len(a_shape), len(b_shape))
-    a_padded = (1,) * (ndim_max - len(a_shape)) + tuple(a_shape)
-    b_padded = (1,) * (ndim_max - len(b_shape)) + tuple(b_shape)
+    a_shape, b_shape = tuple(a_shape), tuple(b_shape)
+    m_unit = (1,) * (len(a_shape) > 1)
+    n_unit = (1,) * (len(b_shape) > 1)
 
-    a_pad_count = ndim_max - len(a_shape)
-    b_pad_count = ndim_max - len(b_shape)
+    a_out_shape = a_shape + n_unit
+    a_coord_map = tuple(placeholder(d) for d in range(len(a_shape)))
+    a_unsq = IndexMapOp(out_shape=a_out_shape, sources=(IndexSource(input_idx=0, coord_map=a_coord_map),))
 
-    # A: add trailing dim.  A_padded(..., M, K) → (..., M, K, 1)
-    a_out_shape = a_padded + (1,)
-    # coord_map maps each of A's original dims from the padded output.
-    # Padded dims map to Literal(0); original dims map to placeholder(pad + d).
-    a_coord_map = []
-    for d in range(len(a_shape)):
-        a_coord_map.append(placeholder(a_pad_count + d))
-    a_unsq = IndexMapOp(
-        out_shape=a_out_shape,
-        sources=(IndexSource(input_idx=0, coord_map=tuple(a_coord_map)),),
-    )
-
-    # B: insert size-1 before last two dims.
-    # B_padded(..., K, N) → (..., 1, K, N)
-    b_out_shape = b_padded[:-2] + (1,) + b_padded[-2:]
-    # coord_map for B: maps each of B's original dims from the padded+unsqueezed output.
-    # The insertion point in the padded shape is at position ndim_max - 2.
-    b_coord_map = []
-    out_d = b_pad_count  # start after the padded-1 dims
-    insert_pos_in_orig = len(b_shape) - 2
-    for inp_d in range(len(b_shape)):
-        if inp_d == insert_pos_in_orig:
-            out_d += 1  # skip the inserted size-1 dim
-        b_coord_map.append(placeholder(out_d))
-        out_d += 1
-    b_unsq = IndexMapOp(
-        out_shape=b_out_shape,
-        sources=(IndexSource(input_idx=0, coord_map=tuple(b_coord_map)),),
-    )
+    b_out_shape = b_shape[:-2] + m_unit + b_shape[-2:]
+    b_batch = len(b_shape[:-2])
+    b_coord_map = tuple(placeholder(d if d < b_batch else d + len(m_unit)) for d in range(len(b_shape)))
+    b_unsq = IndexMapOp(out_shape=b_out_shape, sources=(IndexSource(input_idx=0, coord_map=b_coord_map),))
 
     # Broadcast shape: max of each dim (they should be compatible now:
     # non-matching dims are size-1 from padding or unsqueeze).
@@ -75,6 +52,7 @@ def matmul_unsqueeze(a_shape: tuple, b_shape: tuple) -> tuple[IndexMapOp, IndexM
             return a
         return b
 
-    mul_shape = tuple(_max_dim(a, b) for a, b in zip(a_out_shape, b_out_shape, strict=True))
+    right_aligned = zip_longest(reversed(a_out_shape), reversed(b_out_shape), fillvalue=1)
+    mul_shape = tuple(_max_dim(a, b) for a, b in right_aligned)[::-1]
 
-    return a_unsq, b_unsq, mul_shape, -2
+    return a_unsq, b_unsq, mul_shape, -1 - len(n_unit)

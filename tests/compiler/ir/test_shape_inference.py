@@ -89,6 +89,12 @@ def test_matmul_standard():
     assert MatmulOp().infer_output_shape([(8, 16), (16, 32)]) == (8, 32)
 
 
+def test_matmul_one_dimensional_operand_has_no_row_or_column():
+    assert MatmulOp().infer_output_shape([(2, 8, 16), (16,)]) == (2, 8)
+    assert MatmulOp().infer_output_shape([(16,), (2, 16, 32)]) == (2, 32)
+    assert MatmulOp().infer_output_shape([(16,), (16,)]) == ()
+
+
 def test_sdpa_uses_v_last_dim():
     q = (1, 28, 8, 64)
     k = (1, 4, 8, 64)

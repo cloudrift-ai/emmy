@@ -186,7 +186,8 @@ def execute_loop_op_cpp(
     # ``float*`` parameters via the buffer protocol. Ensure C-contiguous
     # float32 so the buffer matches the parameter type.
     coerced = [np.ascontiguousarray(input_arrays[n], dtype=np.float32) for n in bufs]
-    fn(*coerced, *outputs)
+    # A scalar output has no axis to take a buffer over; its one-dimensional view does.
+    fn(*coerced, *(np.atleast_1d(out) for out in outputs))
     return outputs[0] if len(outputs) == 1 else outputs
 
 
