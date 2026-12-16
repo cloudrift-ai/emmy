@@ -106,9 +106,9 @@ itself (`peeled_steps`): each state's steps are a loop of the term, ordered beca
 stored at the round before (`Loop.reads_back`), and the state a buffer of the kernel's own whose first slot holds the
 seed (`seeded`), so a step loads the slot at its own coordinate and stores the next one. Such a buffer, and a value the
 kernel keeps, is one of the kernel's own buffers (`TileOp.own_buffers`): the node owns it as a port and its launch
-keeps it live. The nests such a kernel holds share the loops the normal form gives them (`merge_sibling_nests`, `ir/
-ARCHITECTURE.md`). A batch every nest has is their outermost loop, so it is a grid axis, and every grid axis of the
-kernel is bound around the whole term: a round of the batch holds every nest, in order.
+keeps it live. The nests such a kernel holds share the loops the normal form gives them (`merge_sibling_nests`, which
+the IR `ARCHITECTURE.md` describes). A batch every nest has is their outermost loop, so it is a grid axis, and every
+grid axis of the kernel is bound around the whole term: a round of the batch holds every nest, in order.
 
 A kernel runs a recurrence step by step in one of three ways: a call of it stands at a step of its own, outside every
 reduction; every call reads one step at one cell, and the step runs where it is read; or every call reads it steps back
@@ -833,10 +833,11 @@ evidence, not a schedule view or shape matcher, and it widens the catalog rather
 choices stay beside the fragment ones the bound row makes reachable. Decode attention is the standing case — one query
 row per head, whose score would otherwise be re-contracted once per output channel.
 
-Which loops the regions of a kernel share is the normal form's answer (`merge_sibling_nests`), so the grid, the hoisting
-and the sweeps of the lift all follow from what the regions read and store. In the GDN decode recurrence on an
-`[H, K, V]` state, the output `o[h, v]` and the new state both read `S[h, ·, v]`, so they share `h` and `v` and the state
-store sweeps `k`. An output over `(h // 3, h % 3, v)` beside the state over `(h, k, v)` shares the two digits of `h`.
+Which loops the regions of a kernel share is the normal form's answer (`merge_sibling_nests`), so the grid, the
+hoisting and the sweeps of the lift all follow from what the regions read and store. In the GDN decode recurrence on an
+`[H, K, V]` state, the output `o[h, v]` and the new state both read `S[h, ·, v]`, so they share `h` and `v` and the
+state store sweeps `k`. An output over `(h // 3, h % 3, v)` beside the state over `(h, k, v)` shares the two digits of
+`h`.
 
 A piece is first formed from its closed nest, where `Fold.lower` picks the loop order and the grid follows it. The
 lift orients a single-product contraction with a computed operand by that order: two slabs orient by layout, while a

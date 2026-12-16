@@ -18,7 +18,8 @@ The modules stand in a tower: each imports only the ones below it (`field`, `sta
 each other's types), from the interned names and the expression tree at the bottom, through the operation table, the
 dtypes, the axes, the field types, the statement declarations and `Body`, the protocol, the text, the ordering
 constraints and the value numbering, to `normalize/` (the driver `normalize_body` and the steps, one module per step,
-every tie-break in `ties.rs`) and `identity.rs`. Every file imports what it uses by name; no child module takes its parent's imports.
+every tie-break in `ties.rs`) and `identity.rs`. Every file imports what it uses by name; no child module takes its
+parent's imports.
 
 ## Data
 
@@ -213,7 +214,7 @@ the loops they share, `cut` giving each coordinate its digits, `Shared` saying w
 which nests stand in one loop.
 
 `normalize/repeated.rs` is the rule: the values of the written-out body in groups, each the values that are one
-subroutine, and each group asked whether it is repeated work (`Reads::repeated`). A group that is the subroutine of a
+subroutine, and each group asked whether it is repeated work (`repeated`). A group that is the subroutine of a
 repeated one over other buffers is a call of it too. Beside the rule stands the kernel the cut reads, with every
 reduction a call as its reader takes it (`reductions_outlined`). `normalize/outline.rs` makes a value a subroutine, in
 two layers as well: `value_subroutine`, the value over the bare coordinates it reads, and `outline_values`, the

@@ -704,7 +704,8 @@ bool-stamped values use the same semantics. Integer complement is not inferred f
 it has a typed consumer.
 
 No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion
-rules live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load`, `Assign`, `Accum` and `Write` its dtype by promotion.
+rules live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load`, `Assign`, `Accum` and
+`Write` its dtype by promotion.
 `explicit_conversions` then makes every operation take its operands at the dtype it computes at: natively at f16
 where the target has the operation there (`target.native_f16_ops`) and every operand is f16, over integers where
 every operand is one, else in f32 with the result converted once. A value read at another dtype gets a definition
@@ -1008,8 +1009,8 @@ which is what a written-out kernel's identity reads.
 
 A chain of subroutines each read at cells no other path reaches is as many subroutines as it has links, and written
 out it doubles a link. Such a chain is a recurrence the roll did not find. The expansion counts what it writes of each
-nest and stops at 256 statements for each statement of the kernel and its subroutines, with an error that says so: no budget
-writes the chain out, and the answer is the roll, never a smaller region.
+nest and stops at 256 statements for each statement of the kernel and its subroutines, with an error that says so: no
+budget writes the chain out, and the answer is the roll, never a smaller region.
 
 - `topological_sort` — stable Kahn reorder so SSA defs precede their uses
   within each body (fixes splicer-produced use-before-def).
