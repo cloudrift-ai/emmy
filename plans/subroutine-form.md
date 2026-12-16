@@ -144,6 +144,19 @@ Gone: `extent_digest`, `sibling_spelling` as an order, and every comparison of a
 stays open by nature: two things of one shape where a size is compared with a constant of the program (`n` beside 16).
 The gate says whether a real program has it.
 
+What the second prototype found here (2026-12-16, branch `claude/form-search-fac8cb`):
+
+- **The buffers have an order too, and it read the sizes.** Which buffer a subroutine binds first, and with it which
+  operand of a product stands first, followed a hash of where each is read. Ranked by the body without its extents, one
+  product of two matrices has one form at 30 sizes, where it had two. This is the order of operands left open above.
+- **Two values alike in everything but the buffer they read** stand in the order of what they read. Their ties fell to
+  the source order, and a few in a thousand programs changed form when respelled.
+- **A symmetric value has one order of its arguments.** `sum_k X[a, k] * X[b, k]` is one value whichever row is named
+  first, so a call states such arguments by rank, as a product states its operands. Asked of the subroutine itself: its
+  number stays the same with the two parameters exchanged.
+- **The cell of a recurrence has no loop order.** Its coordinates are parameters, so a value that reads a part of the cell
+  is repeated by the rest, whichever the cell names first. This makes 13 programs longer by one subroutine each.
+
 **9.1 Sibling nests over one range are one nest, by content** (F1). The step belongs to the written-out form, beside the
 merge of sibling reduce loops, so a body takes it however it was joined. Fusion's join then only puts the root nests
 side by side.
@@ -161,6 +174,19 @@ side by side.
   outermost. Ties go to step loops, then to content matches, then to storage order. One thing overrides the count: a
   cell the step mixes, where it reads its state at another value of that cell, stands inside the step loop. A batch
   the state is apart along may stand outside it, and that is what keeps such a kernel many independent blocks.
+- *One loop can be a step of one nest and a mixed cell of another.* Found in the review of PR 9 by random kernels run
+  before and after: 130 of 7,931 gave a wrong answer, none did before PR 9. "Inside the step loop" is therefore asked
+  per nest and not per loop: each nest puts its own step loop ahead of the cells it mixes, and nests that read each
+  other's stores put the steps they share ahead of every loop one of them lacks. These orders hold between loops, and
+  the count decides only between loops no such order ties. A match that would close a circle of them is not made.
+- *A kernel stores each cell once, and a load of a buffer it stores reads what it stores there.* So a body is a set of
+  definitions: what each nest reads says which goes first, and the order of the text says nothing. No fused kernel of
+  the 506 golden programs stores a buffer in two places or loads one it stores; the storing kernels of states keep the
+  contract. Two stores not provably apart are an error. (An earlier version of this rule kept the order of the text.)
+- *The steps of a state run outside the cells they mix, in the text a storing kernel is given too.* A kernel runs the
+  steps in its own loops only where no loop around the step loop binds a cell the state mixes.
+- *A state of two steps* reads its earlier step at a constant. That is a load of an earlier step like any other, and
+  one nest the merge cannot order keeps its own loops without keeping the whole body from merging.
 - *Equal extents* are taken last, when the content matches of all nests are settled. Each nest, in the order of 9.0,
   gives each coordinate it has left to the first free coordinate of equal extent of the nest joined so far, in the
   order that nest results in. A digit takes no match by extent: it is a part of a coordinate, and a chunk of 2 tokens
@@ -183,6 +209,14 @@ cells are stored twice. So the written-out form holds a slot for every step, and
 storage made on its result. The digits of `t / 2` and `t % 2` in a state's index, which cut nothing where the steps
 are odd, then no longer reach 9.1 or 9.2.
 
+Decided in the review of PR 9 (2026-12-16): the term, its ports and the goldens keep a slot for every step. Two slots
+are computed where a term becomes Kernel IR, and by the check that the state fits in shared memory. The CPU generator
+and the host runner keep every slot.
+
+**A kernel that keeps a value of a step offers no split of its state.** The split never worked there. The probe loads
+the kept value, which no kernel of the split stores (run on the small kept kernel of the tests at `8a7fc6298`). The
+load also hides that the kept value reads the state, so the step is not known to be affine in it.
+
 Gone: `_sharing_loops`, `_paired_by_loads`, `_batched`, `_inner_batched`, `_rounds`, `_sunk`, `_grouped`, `_apart`,
 `_fuse_sibling_producers`, `_splice_pieces`, and the `close` flag of `joined`. A cut writes each piece as one body from
 the parent.
@@ -191,6 +225,11 @@ the parent.
 order, and its result is not always final. Instead, one walk (extent, range, step) at a time in the order of 9.0: each
 loop of the walk gets the number of loops of that walk on its longest chain of dependences, through any statement, and
 the loops of one number are one loop. The merged loops count as one for the next walk.
+
+The number belongs to each reduction, not to each loop. A loop that folds several reductions otherwise stands where the
+first of them does, and one that an earlier loop could fold stays where the source wrote it: one kernel in two orders had
+two final forms. The second prototype of 9.2 shows it and needs it (commit `7936883e3`: five programs are not final
+without it). All reductions that can move do so at once. One at a time, what they share is copied for each.
 
 **9.2 A subroutine's box follows from what its sites read** (F4, K4). Every coordinate a site's arguments read is cut
 into digits by the divisors the sites of that computation use. An argument is then a sum of multiples of digits and an
@@ -222,6 +261,41 @@ What the prototype of 9.5 found here:
   two weights: the gate's is read twice and is a subroutine, the up's stood inline. The rule that works: a value is a
   call where the same computation over the same box is already repeated work. Counting the readers of all buffers
   together does not work: it makes subroutines of single products, and 122 of 700 programs grew.
+
+A second prototype (2026-12-16, commit `529b1a389` of the local branch `claude/form-search-fac8cb`) builds the rule of
+this section, and it holds. The two readings and both comparisons of cells are gone. All 700 programs lower, all are
+final, none changes its kernel count, and they take 41397 lines where the prototype of 9.5 takes 41738. The chunks of 64
+and 256 tokens go from 51 / 362 and 55 / 365 to 46 / 339 and 51 / 357. What it settles:
+
+- **Digits read in one proportion by every index are one parameter,** and a digit that stands right under another is
+  one with it where one of the two is never read without the other. A digit two others stand under joins neither.
+- **A parameter steps in the finest cells read:** `2 * j` and `2 * j + 1` are two cells of one parameter. In steps of
+  the coarsest read they are two subroutines, and the programs take 45310 lines.
+- **Whether a site takes a digit's full range is not asked.** Where it was, a site one row shorter read in another way.
+- **A clamp is a coordinate of its own.** It is where the value is read, so the caller passes it, and the divisors it is
+  read with cut it like any other. One clamp is none: where the value itself makes the clamp's test, the value is over
+  what the test reads. Computing every clamp in the body made eight programs longer, the worst by 41 lines, and counting
+  the clamps against the digits to choose was no rule.
+- **A quotient drops the digit below it** whatever the terms above are multiples of: `(24 * i + 4 * j + k) / 16` with `k`
+  below 4 is `(6 * i + j) / 4`. The simplifier learns this. Without it seven programs are not final.
+- **A value read at one place, or at places that move together, is a call of the value at any.** The last row beside all
+  rows, `X[j] * Y[j]` beside `X[i] * Y[j]`. The place is solved from the difference of the two values' indices, and equal
+  content proves it. A place outside the others' range widens the box. Looking for the place among the literals the
+  value spells does not work: row 0 of a flat table spells none.
+
+- **The two values are compared as the kernels that store them,** each in its normal form over the ranges it is read at,
+  and each read of the one must be a read of the other. A window at token 2 makes an equality of the test that is a bound
+  at any token, so a comparison of the indices alone never found it. **The cells they read are compared
+  too.** A value whose test never holds is zero at any place, so equal kernels say nothing of what it reads, and it was
+  moved to a place where the subroutine reads outside its buffer. Folding such tests first does not close this, as one
+  is always left, and counting the cells refuses good places.
+- **A read that says only a digit of a parameter agrees with the one that says it whole:** a head scaled by the norm of its
+  group is read at the head in one buffer and at the group in the other.
+
+With these, those of 9.0 and those at the end of PR 9b, all programs take 39588 lines at commit `0874ba458`, where main
+takes 47227. Take no commit of that branch before `c53da30a5`, and none of `feature/step-outputs-prototype`: they give
+wrong answers (9.5). Four A100 programs are longer than on main, by 2 lines each. A GDN chunk takes 232 lines at 2 and 3
+tokens, 321 at 64 and 325 at 256.
 
 `values_that_number_alike_under_other_tests_are_each_read_once` sums two taps of a padded row. Decided: the second tap
 is the first one step on, so the sum is one reduction over two taps (9.5) that reads the row's value once. The test
@@ -300,7 +374,11 @@ Each rule is needed by at least one way, as a run with that rule off shows:
 
 - **Terms of a sum that are one body at a stride are one reduction.** The proof is the one the selects take. A term
   whose tests folded joins where the proved body, at its place, is that term. A lone term that is one more trip of a
-  reduction joins it. Two equal terms are `2 * x` and no loop. A term that reads the recurrence's step stays in the step.
+  reduction joins it. A term that reads the recurrence's step stays in the step.
+  **Two equal terms are `2 * x` before any sum is read as a reduction.** The prototype looked at the first pair alone and
+  took terms out by name, so `y0 + y0 + y1` lost a row. That is a wrong answer without an error. No stored program has
+  such a sum, so the 700 programs, the spellings and the GDN chunks all passed. Random sums that read a row twice
+  found it, and a test like that belongs to this rule. PR 9's own version of the rule is right on 2800 such sums.
 - **Copies are found in sums as well as in selects,** ahead of the writing out, and what they share is known by its
   content, not by its object: a trace gives each reader a copy. A value several call is shared; a layout or a load is
   not, and is read through. A sum counts only where two of its terms have one shape. Without that limit every `x + y`
@@ -353,9 +431,9 @@ one computation, and the convolution, its activation and its norm are written on
 every token passes or none does still folds, so their texts may differ in that. A small corpus case holds it: a
 recurrence of a few steps whose output reads a short convolution of its input.
 
-PR 9 is done when: the gates pass, the two-size gate included; every corpus case builds; the output of a layout copy
-takes the same form inside a region and at a graph output, or the reason is written down
-(`_retarget_equivalent_output`).
+PR 9 is done when: the gates pass, the two-size gate included; 8,000 random kernels and 8,000 random recurrences have
+the same answers before and after, and none is refused; every corpus case builds; the output of a layout copy takes the
+same form inside a region and at a graph output, or the reason is written down (`_retarget_equivalent_output`).
 
 ## PR 9b: one form for every spelling
 
@@ -378,7 +456,62 @@ way that fails without it. What the design asks of them beyond the prototype:
 A short reduction costs nothing by itself: `118_unroll_by_size` writes a loop of four taps out in full. Whether the code
 is as fast as today's is measured in PR 14.
 
-Done when: the 21 spellings give one form at 2, 3, 4, 5 and 9 tokens and the right answer, as a test; the form gates
+Three more rules were found after the 22 spellings (2026-12-16, branch `claude/form-search-fac8cb`), and checked on 700
+programs and on random bodies run before and after:
+
+- **A loop that runs as far as a coordinate has come says so to its body:** in `for j in 0..i + 1`, `j < i + 1` holds.
+- **A sign moves outwards:** the sign of a factor is the product's, the sign of what a sum folds is the sum's. Both are
+  exact but for the sign of a zero, which a reduction already takes from its seed. The user decides if that is exact.
+- **A test of the place a value is read at goes on reading that place,** unless its readers decide it outright. The load
+  beside it keeps the place whatever its readers say, so a test that took what they say told two readers of one value
+  apart. A guard of nothing but the axis a reduction walks is that read's own, and no place. The other lines that were
+  tried do not work: with every guard that reads the walked axis left out, one program grows by 79 lines.
+- **An operation goes into a choice** where every branch but one is a literal or a value that is there already:
+  `exp(i < j ? -inf : x)` is `i < j ? 0 : exp(x)`. A literal its type rounds stays a value, and what the operation gives
+  of a literal has the type the operation computes at. Without both, f16 arithmetic gave other answers. The prototype
+  holds a second copy of the typing rule for this, about 80 lines; this PR keeps one of the two.
+- **A mask by coordinates is a select, however it is spelled.** A `where` whose test compares coordinates is the select by
+  that test, with the branch that holds at the first cell first. `masked_fill`, `torch.where` and both directions of a
+  comparison of two ranges are one form where they were three. One direction for every select does not work: 22 programs
+  are then not final. Open: `f16` masks, and a select written the other way round.
+- **The simplifier learns two facts of ranges.** `-i` has the range of `i`, turned, so a value read at `i` and at `7 - i` is
+  one subroutine. Where the ranges of two sides do not decide a test, the range of their difference does: `i + 1 < i + 1`
+  never holds.
+- **A cell of one value is no cell of a recurrence's state.** A walk whose states are joined by `cat` is the walk whose
+  states are stacked, and starts from the same buffer. Taking such cells out of every subroutine ahead of the roll does
+  not work: 13 programs grow, one of the Qwen3.6 layers by 145 lines.
+- **Where two values could be what a walk starts from, the later steps decide.** The first state of a running sum is
+  `y0 + y1`, and either could be the start. The proof must hold over all the steps.
+- **Repeated work is counted in computations, not in readers.** Follow the readers of a value until each ends in a
+  subroutine or in the kernel. Where all end in one, the value is computed once, whatever the number of statements that
+  read it: the input of a SiLU is no subroutine of its own. This is the largest step of the night, 40511 to 39605 lines
+  and 110 subroutines fewer, and it follows the goal "if something is computed once, no point in offering seam". It
+  changes the rule `AGENTS.md` states ("a value read more than once"), so that text changes with it.
+  - The cut: 508 of the 1230 cuts the goldens record could be compared, and one loses its seam. Three tests of the cut ask
+    for a seam on a value computed once, and change: one in `test_subroutine_seams`, one in `test_cut_forks`, one in
+    `test_cut_workspace_boundary_store`.
+  - **Open, for the user:** only values that hold a reduction are counted over several buffers together. A chain of
+    operations alike over two pairs of buffers is therefore written twice. The goals "nothing is spelled twice" and "no
+    seam on what is computed once" pull apart here.
+
+- **A walk is one recurrence at any number of steps,** also where only its last state is stored. Written out, such a walk
+  derives no state twice, so the roll left it flat and the number of steps changed the form. The body is read for chains
+  once more after it is written out, until none is left. Rolling the joined chains at once does not work: a sum of taps is
+  a chain of additions, and the spellings went from 2 forms to 7 (the search's own run, not repeated).
+- **A walk starts from the neutral value** where its first state is its step taken from it: 0 of a sum, 1 of a product,
+  minus infinity of a maximum. `cumsum` and the loop from the first row are then one form. An operation on its neutral
+  value is its other operand, and the larger of a value and itself is the value.
+- **A sum on its own becomes a reduction in the rounds, sums that read one another after the chains are rolled.** With all
+  of them after the chains, the guards of a window over 2 or 3 tokens are simplified apart first, and the taps unrolled
+  part from the other spellings. With all of them in the rounds, a running sum of `T` rows is `T` reductions.
+- **Clamps inside clamps are not joined yet.** Joining them is right, but a chunk of 3 tokens then grows from 263 to 329
+  lines: the rule that finds a value at another place reads a clamp of one test alone. It must read several first.
+
+The prototype adds 3500 lines to the crate without its tests (25121 on main, 28617 now). Take its rules, not its code:
+its switches per rule go, and the search for a digit of an index alone is 800 lines.
+
+Done when: the 21 spellings give one form at 2, 3, 4, 5 and 9 tokens and the right answer, as a test; random small kernels
+run before and after give one answer, rows read twice, walks and reads under tests among them, as a test; the form gates
 pass; no stored program grows without its reason written down; lowering is not slower than after PR 9 without a reason
 found by a profile.
 
