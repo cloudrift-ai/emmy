@@ -551,16 +551,14 @@ fn rolled_once(body: &Body, why: &mut Vec<String>) -> Result<Option<Body>> {
     // takes the most of the body first, and of two readings that end in one state the one of more states, then
     // the one that starts earlier. A chain is asked for its reading in that order, and so are the chains its
     // steps hold.
-    let spelled = |chain: &Chain| {
+    let held = |chain: &Chain| {
         let last = &all.values[*chain.states.last().unwrap()].sub;
-        crate::text::definition_text(last)
-            .map(|lines| lines.join("\n"))
-            .unwrap_or_default()
+        (last.number(), last.buffers.clone())
     };
     found.sort_by_cached_key(|chain| {
         (
             std::cmp::Reverse(chain.most()),
-            spelled(chain),
+            held(chain),
             std::cmp::Reverse(chain.states.len()),
             chain.states.clone(),
         )

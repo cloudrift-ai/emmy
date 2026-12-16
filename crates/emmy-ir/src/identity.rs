@@ -10,7 +10,7 @@ use crate::expr::{ExprClass, Expression};
 use crate::memo::{BODY_MEMO_WEIGHT, Memo};
 use crate::normalize::canonical::affine_terms;
 use crate::normalize::operations;
-use crate::numbering::{Chains, digest, hex};
+use crate::numbering::{Chains, digest};
 use crate::statement::{Accum, Assign, Statement};
 use crate::{Name, Result};
 
@@ -152,7 +152,7 @@ pub fn canonicalize_identity(
             if cluster { Chains::Kept } else { Chains::Flat },
         );
         Ok(Identity {
-            key: hex(tree),
+            key: tree.hex(),
             arguments,
         })
     })

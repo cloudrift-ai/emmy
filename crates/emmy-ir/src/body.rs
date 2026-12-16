@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::expr::{Expression, Num};
 use crate::field::{Axes, AxisRef, Names, Visitor};
-use crate::numbering::key::{Key, expression_key};
+use crate::numbering::{Key, Number, expression_key, subroutine_number};
 use crate::statement::{Load, Roles, Statement, StatementType};
 use crate::{Error, Name, Result, infallible, locked};
 
@@ -158,7 +158,7 @@ impl Visitor for Material {
         self.axes.push(ExactAxis(axis.clone()));
     }
     fn number(&mut self, value: Num) {
-        self.numbers.push(Key::num(value));
+        self.numbers.push(Key::Literal(value));
     }
     fn body(&mut self, _roles: Roles, body: &Body) {
         for stmt in body.stmts() {
@@ -1006,6 +1006,8 @@ pub struct Subroutine {
     /// The digest of its content where this is the canonical form of it, what a normal form calls: its definition
     /// with the buffers as placeholders.
     pub canonical: Option<Arc<str>>,
+    /// What the subroutine is, whatever its buffers are called ([`Subroutine::number`]).
+    pub(crate) number: OnceLock<Number>,
 }
 
 impl std::fmt::Debug for Subroutine {
@@ -1107,6 +1109,7 @@ impl Subroutine {
             buffers,
             open,
             canonical,
+            number: OnceLock::new(),
         }))
     }
 
@@ -1118,6 +1121,13 @@ impl Subroutine {
     /// Whether this is a value of a step: a subroutine with no seed that reads a recurrence a step back.
     pub fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// What this computes, as a number two subroutines share where they compute one thing: no name and no buffer's
+    /// spelling takes part, and a load's type, its buffer's fact, does not either.
+    pub fn number(&self) -> Number {
+        let number = || subroutine_number(self);
+        self.number.get_or_init(number).clone()
     }
 
     pub fn params(&self) -> Vec<Name> {
@@ -1148,6 +1158,11 @@ impl Subroutine {
             buffers,
             open: self.open,
             canonical: self.canonical.clone().filter(|_| distinct),
+            // Two buffers bound to one are another computation, and nothing else of a binding is.
+            number: match distinct {
+                true => self.number.clone(),
+                false => OnceLock::new(),
+            },
         });
         if renamed.canonical.is_some() {
             crate::normalize::subroutines::interned(renamed)
@@ -1194,6 +1209,7 @@ impl Subroutine {
                 buffers: self.buffers.clone(),
                 open: self.open,
                 canonical: None,
+                number: self.number.clone(),
             })
         };
         done.insert(key, untyped.clone());

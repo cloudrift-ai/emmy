@@ -264,10 +264,10 @@ mod tests {
         assert_eq!(
             normal,
             "for a0 in 0..8:
-  in0 = load S[a0]
-  in1 = load X[a0]
-  v0 = exp(in1)
-  v1 = 2.0 * in0 + 2.0 * v0 - in1
+  in0 = load X[a0]
+  v0 = exp(in0)
+  in1 = load S[a0]
+  v1 = 2.0 * in1 + 2.0 * v0 - in0
   v2 = rsqrt(v1)
   O[a0] = v2"
         );
@@ -342,9 +342,9 @@ mod tests {
         );
         assert_eq!(selected, chain);
         assert!(
-            selected.contains("v0 = in0 * in1\n")
-                && selected.contains("v1 = in1 < in0\n")
-                && selected.contains("v2 = v1 ? v0 : in0\n")
+            selected.contains("v0 = in1 < in0\n")
+                && selected.contains("v1 = in0 * in1\n")
+                && selected.contains("v2 = v0 ? v1 : in0\n")
                 && selected.contains("v3 = exp(v2)\n"),
             "{selected}"
         );
@@ -407,8 +407,8 @@ mod tests {
         );
         assert!(
             shared.contains("v0 = in0 + in1\n")
-                && shared.contains("v1 = in2 + v0\n")
-                && shared.contains("v2 = v0 - in3\n"),
+                && shared.contains("v1 = v0 - in2\n")
+                && shared.contains("v2 = in3 + v0\n"),
             "{shared}"
         );
         let twice = text(

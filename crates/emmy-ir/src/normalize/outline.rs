@@ -26,7 +26,7 @@ use crate::body::{Body, Subroutine};
 use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter, SubroutineRef};
-use crate::numbering::{Chains, Key, Number, Param, spelled_key, value_numbers};
+use crate::numbering::{Chains, Key, Number, Param, expression_key, spelled_key, value_numbers};
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
 
@@ -173,7 +173,7 @@ impl Site {
                 buffers
             };
             // Two the body does not tell apart either stand in the order of what this site passes for them.
-            let passed = |place: &usize| self.params[*place].text();
+            let passed = |place: &usize| expression_key(&self.params[*place], &mut |_| None);
             order.sort_by(|left, right| {
                 roles[*left]
                     .cmp(&roles[*right])
@@ -1004,9 +1004,10 @@ fn planned(found: Vec<Option<Site>>) -> Result<Option<Vec<Part>>> {
     for (_, mut indices) in alike {
         // The sites of one subroutine are read in the order of what they pass, not the order the kernel holds them
         // in: the cone is the first one's, and a parameter the others give in part is read off the first that has it.
-        let passed = |index: &usize| -> Vec<String> {
+        let passed = |index: &usize| -> Vec<Key> {
             let site = found[*index].iter().flat_map(|site| site.params.iter());
-            site.map(|parameter| parameter.text()).collect()
+            site.map(|parameter| expression_key(parameter, &mut |_| None))
+                .collect()
         };
         indices.sort_by_cached_key(passed);
         let Some(whole) = part_of(&found, &indices)? else {
@@ -1486,7 +1487,7 @@ mod tests {
             kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
                 && kept.contains("load B[8 * p0 + p1 + 3]")
                 || kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
-                    && kept.contains("load B[8 * p1 + p0 + 3]"),
+                    && kept.contains("load B[p0 + 8 * p1 + 3]"),
             "{kept}"
         );
     }
@@ -1510,7 +1511,7 @@ mod tests {
         );
         assert!(
             kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
-                && kept.contains("load X[8 * p1 + p0, a0]")
+                && kept.contains("load X[p0 + 8 * p1, a0]")
                 || kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
                     && kept.contains("load X[8 * p0 + p1, a0]"),
             "{kept}"

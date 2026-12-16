@@ -1229,7 +1229,7 @@ for s in 0..5:
         // The one sum is read at the quotient of the joined coordinate, which every chunk's rows share: it is
         // repeated work, a subroutine over the four chunks.
         assert!(seen.contains("(p0 in 0..4) -> acc0:"), "{seen}");
-        assert!(seen.contains("load k[8 * p0 + a0]"), "{seen}");
+        assert!(seen.contains("load k[a0 + 8 * p0]"), "{seen}");
         assert!(seen.contains("](a0 / 8)"), "{seen}");
         assert_eq!(normal(&chunks(&sums(""), "")), seen);
         // A test that compares the chunk's number, the coordinate's quotient, says the same ranges: one form.

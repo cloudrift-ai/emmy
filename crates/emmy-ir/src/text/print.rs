@@ -266,17 +266,6 @@ pub fn body_text(body: &Body) -> Result<String> {
     Ok(out.join("\n"))
 }
 
-/// The text of `target`'s definition, after those of its seed and of the subroutines its body calls.
-pub fn definitions_text(target: &Arc<Subroutine>) -> Result<String> {
-    let mut found: Vec<Arc<Subroutine>> = Vec::new();
-    defined(target, &mut found)?;
-    let mut out = Vec::new();
-    for sub in &found {
-        definition(sub, &mut out)?;
-    }
-    Ok(out.join("\n"))
-}
-
 /// One statement's text, with the subroutines its calls name ahead of it.
 pub fn statement_text(stmt: &Arc<Statement>) -> Result<String> {
     body_text(&Body::new(vec![stmt.clone()]))
@@ -286,11 +275,6 @@ pub fn statement_text(stmt: &Arc<Statement>) -> Result<String> {
 /// backtick), which is as structural.
 pub fn structural_text(stmt: &Arc<Statement>) -> String {
     statement_text(stmt).unwrap_or_else(|_| format!("{stmt:?}"))
-}
-
-/// A body's text as digest material (`structural_text` over a body).
-pub fn structural_body_text(body: &Body) -> String {
-    body_text(body).unwrap_or_else(|_| format!("{body:?}"))
 }
 
 fn definition(sub: &Subroutine, out: &mut Vec<String>) -> Result<()> {

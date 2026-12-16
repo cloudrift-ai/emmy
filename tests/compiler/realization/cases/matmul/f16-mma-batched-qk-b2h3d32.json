@@ -17,9 +17,9 @@
     "    for a2 in 0..128:",
     "      for a3 in 0..128:",
     "        for a4 in 0..32:",
-    "          f16 in0 = load k[a0, a1, a3, a4]",
-    "          f16 in1 = load q[a0, a1, a2, a4]",
-    "          f32 v0 = in1 * in0",
+    "          f16 in0 = load q[a0, a1, a2, a4]",
+    "          f16 in1 = load k[a0, a1, a3, a4]",
+    "          f32 v0 = in0 * in1",
     "          acc0 <- add(acc0, v0) over a4",
     "        c[a0, a1, a2, a3] = acc0"
    ]},"inputs":["q","k"],"outputs":[["c","f32",[2,3,128,128]]]}

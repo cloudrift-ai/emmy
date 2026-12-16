@@ -148,6 +148,7 @@ fn with_content_in(
         buffers: given.buffers.clone(),
         open: given.open,
         canonical: None,
+        number: OnceLock::new(),
     });
     let read = match contents.get(&given.name) {
         Some(content) => with_content(&read, content.clone()),
@@ -168,6 +169,7 @@ pub fn with_content(sub: &Subroutine, content: Arc<str>) -> Arc<Subroutine> {
         buffers: sub.buffers.clone(),
         open: sub.open,
         canonical: Some(content),
+        number: sub.number.clone(),
     }))
 }
 

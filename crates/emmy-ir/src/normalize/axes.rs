@@ -8,7 +8,7 @@ use super::{assign, canonicalize_expressions, substituted, with_bodies};
 use crate::body::{Body, free_ssa};
 use crate::expr::{Expr, Expression, affine_form};
 use crate::field::AxisRef;
-use crate::numbering::{Chains, Key, digest};
+use crate::numbering::{Chains, Key, descriptor, digest};
 use crate::order::is_protocol;
 use crate::statement::*;
 use crate::{Name, Result};
@@ -366,28 +366,15 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
         } else if let Some(agreed) = agreed_storage_order(terminal, chain) {
             agreed
         } else {
-            let axis_metadata = |l: &Loop| -> Result<Key> {
-                let mut mapping: HashMap<Name, Name> =
-                    HashMap::from([(l.axis.name, Name::from("__axis__"))]);
-                for (depth, source) in l.axis.sources().iter().enumerate() {
-                    mapping
-                        .entry(source.name)
-                        .or_insert_with(|| format!("__parent{depth}__").into());
-                }
-                let renamed = Statement::rename(&Arc::new(Statement::Loop(l.clone())), &mapping);
-                let Statement::Loop(renamed) = &*renamed else {
-                    return Ok(Key::None);
-                };
-                Ok(Key::tuple([
-                    Key::text(crate::axis::spell_axis(&renamed.axis, None)?),
-                    Key::Bool(renamed.unroll),
-                    Key::Bool(renamed.seed),
-                ]))
-            };
             let metadata: HashMap<Name, Key> = chain
                 .iter()
-                .map(|l| Ok((l.axis.name, axis_metadata(l)?)))
-                .collect::<Result<_>>()?;
+                .map(|l| {
+                    (
+                        l.axis.name,
+                        descriptor(&l.axis, &Statement::Loop(l.clone())),
+                    )
+                })
+                .collect();
             let mut source_counts: HashMap<Name, usize> = HashMap::new();
             for l in chain {
                 if let Some(source) = l.axis.source_axis() {

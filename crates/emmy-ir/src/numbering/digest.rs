@@ -38,7 +38,7 @@ pub fn scope_tree(numbering: &Numbering, body: &Body, effects: &mut Effects) -> 
     for (index, sources) in order.iter().enumerate() {
         let mut preceding: Vec<Key> = sources
             .iter()
-            .map(|source| Key::Num(members[*source]))
+            .map(|source| Key::Num(members[*source].clone()))
             .collect();
         preceding.sort();
         members.push(member_tree(numbering, &body.at(index), preceding, effects));
@@ -88,7 +88,9 @@ fn member_tree(
         None => {
             let (number, params) = numbering.numbers[ordinal]
                 .as_ref()
-                .map_or((Key::None, Vec::new()), |(n, p)| (Key::Num(*n), p.clone()));
+                .map_or((Key::None, Vec::new()), |(n, p)| {
+                    (Key::Num(n.clone()), p.clone())
+                });
             hash_parts([
                 Key::tag(Tag::Stmt),
                 number,
@@ -119,7 +121,7 @@ pub fn scope_tree_apart(
     for (index, sources) in order.iter().enumerate() {
         let mut preceding: Vec<Key> = sources
             .iter()
-            .map(|source| Key::Num(members[*source].0))
+            .map(|source| Key::Num(members[*source].0.clone()))
             .collect();
         preceding.sort();
         let here = body.at(index);
@@ -162,7 +164,7 @@ pub fn scope_tree_apart(
             }
             None => {
                 let (number, params) = match &numbering.numbers[ordinal] {
-                    Some((number, params)) => (Key::Num(*number), keyed(params, &mut own)),
+                    Some((number, params)) => (Key::Num(number.clone()), keyed(params, &mut own)),
                     None => (Key::None, Key::Tuple(Vec::new())),
                 };
                 hash_parts([Key::tag(Tag::Stmt), number, params, Key::Tuple(preceding)])
@@ -170,7 +172,7 @@ pub fn scope_tree_apart(
         };
         members.push((number, own));
     }
-    members.sort_by_key(|member| member.0);
+    members.sort_by(|a, b| a.0.cmp(&b.0));
     let mut numbers = Vec::with_capacity(members.len());
     for (number, own) in members {
         numbers.push(Key::Num(number));
@@ -190,7 +192,7 @@ fn downstream(numbering: &Numbering) -> HashMap<Name, Vec<Key>> {
     }
     let number = |stmt: usize| -> Key {
         match &numbering.numbers[stmt] {
-            Some((number, _)) => Key::Num(*number),
+            Some((number, _)) => Key::Num(number.clone()),
             None => numbering.blocks[stmt]
                 .as_ref()
                 .map_or(Key::None, |(header, _)| header.clone()),

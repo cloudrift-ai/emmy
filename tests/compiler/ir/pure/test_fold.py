@@ -463,8 +463,8 @@ def test_a_componentwise_merge_is_one_accum_per_state() -> None:
     lift = Lambda.closing(("k", "y"), body, ("a0", "a1"))
     fold = Fold(operands=(slab("y", "y", "m", "k"),), lift=lift, init=init, base=combine)
     stmts = fold.merge(("acc0__p", "acc1__p"))
-    assert [(s.name, s.op.name, str(s.value)) for s in stmts] == [("acc0", "add", "acc0__p"), ("acc1", "maximum", "acc1__p")]
-    assert [s.op.identity for s in stmts] == [0.0, -1e30], "the seed the identity placement will emit"
+    assert {(s.name, s.op.name, str(s.value)) for s in stmts} == {("acc0", "add", "acc0__p"), ("acc1", "maximum", "acc1__p")}
+    assert {s.name: s.op.identity for s in stmts} == {"acc0": 0.0, "acc1": -1e30}, "the seed the identity placement will emit"
     assert fold.as_reduction().ops is not None and not fold.as_reduction().twisted
 
 

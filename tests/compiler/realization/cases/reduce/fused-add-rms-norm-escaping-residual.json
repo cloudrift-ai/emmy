@@ -30,8 +30,8 @@
     "    v5 = v3 * v4",
     "    f32 in0 = load w[a2]",
     "    v6 = in0 * v5",
-    "    h[a0, a2] = v4",
-    "    n[a0, a2] = v6"
+    "    n[a0, a2] = v6",
+    "    h[a0, a2] = v4"
    ]},"inputs":["r","x","w"],"outputs":[["h","f32",[8,256]],["n","f32",[8,256]]]}
   ]},"formed":true,"traced":0,"origins":["h","n"]}
  ],

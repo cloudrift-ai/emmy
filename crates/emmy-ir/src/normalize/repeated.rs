@@ -464,7 +464,7 @@ fn heads<'a>(
                 here.stmt()
                     .defines()
                     .into_iter()
-                    .map(|name| (name, *number)),
+                    .map(|name| (name, number.clone())),
             );
         }
     });
@@ -474,7 +474,7 @@ fn heads<'a>(
     for (index, (name, _)) in values.iter().enumerate() {
         match number_of
             .get(name)
-            .map(|number| *group_of.entry(*number).or_insert(groups.len()))
+            .map(|number| *group_of.entry(number.clone()).or_insert(groups.len()))
         {
             Some(group) if group < groups.len() => groups[group].push(index),
             _ => groups.push(vec![index]),
@@ -1166,7 +1166,7 @@ for m in 0..32:
         assert!(seen.contains("(p0 in 0..4, p1 in 0..8) -> acc0:"), "{seen}");
         assert!(seen.contains("load A[8 * p0 + p1, "), "{seen}");
         assert!(
-            seen.contains("](a0 / 8, a0 % 8)") && seen.contains("](a1, a2)"),
+            seen.contains("](a2 / 8, a2 % 8)") && seen.contains("](a0, a1)"),
             "{seen}"
         );
     }

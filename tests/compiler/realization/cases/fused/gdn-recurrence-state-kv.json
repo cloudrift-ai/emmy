@@ -38,7 +38,7 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["g","s","k","v","beta","q"],"outputs":["add","sum_2"],"nodes":[
+  {"loop_ir":{"inputs":["s","g","k","beta","v","q"],"outputs":["add","sum_2"],"nodes":[
    {"id":"beta","op":"input","outputs":[["beta","f32",[4,1]]]},
    {"id":"g","op":"input","outputs":[["g","f32",[4,1]]]},
    {"id":"k","op":"input","outputs":[["k","f32",[4,32]]]},
@@ -46,38 +46,38 @@
    {"id":"s","op":"input","outputs":[["s","f32",[4,32,32]]]},
    {"id":"v","op":"input","outputs":[["v","f32",[4,32]]]},
    {"id":"add","op":"loop","attrs":{"body":[
-    "sub s_b99001c5ca55(p0 in 0..4, p1 in 0..32, p2 in 0..32) -> v0:",
-    "  f32 in0 = load g[p0, 0]",
-    "  f32 in1 = load s[p0, p1, p2]",
-    "  v0 = in1 * in0",
-    "sub s_904bfb1aaec0(p0 in 0..4, p1 in 0..32) -> v3:",
+    "sub s_f8807758d665(p0 in 0..32, p1 in 0..32, p2 in 0..4) -> v0:",
+    "  f32 in0 = load g[p2, 0]",
+    "  f32 in1 = load s[p2, p1, p0]",
+    "  v0 = in0 * in1",
+    "sub s_90e51db9d80c(p0 in 0..4, p1 in 0..32) -> v3:",
     "  for a0 in 0..32:",
-    "    v0 = call s_b99001c5ca55[g, s](p0, a0, p1)",
+    "    v0 = call s_f8807758d665[g, s](p1, a0, p0)",
     "    f32 in0 = load k[p0, a0]",
     "    v1 = in0 * v0",
     "    acc0 <- add(acc0, v1) over a0",
-    "  f32 in1 = load beta[p0, 0]",
-    "  f32 in2 = load v[p0, p1]",
-    "  v2 = in2 - acc0",
-    "  v3 = in1 * v2",
-    "sub s_73a250bcb216(p0 in 0..32, p1 in 0..32, p2 in 0..4) -> v3:",
-    "  v0 = call s_904bfb1aaec0[g, s, k, beta, v](p2, p1)",
-    "  v1 = call s_b99001c5ca55[g, s](p2, p0, p1)",
+    "  f32 in1 = load v[p0, p1]",
+    "  v2 = in1 - acc0",
+    "  f32 in2 = load beta[p0, 0]",
+    "  v3 = in2 * v2",
+    "sub s_821f4f0936fb(p0 in 0..32, p1 in 0..32, p2 in 0..4) -> v3:",
+    "  v0 = call s_90e51db9d80c[g, s, k, v, beta](p2, p1)",
+    "  v1 = call s_f8807758d665[g, s](p1, p0, p2)",
     "  f32 in0 = load k[p2, p0]",
     "  v2 = in0 * v0",
     "  v3 = v2 + v1",
     "for a0 in 0..4:",
     "  for a1 in 0..32:",
     "    for a2 in 0..32:",
-    "      v0 = call s_73a250bcb216[g, s, k, beta, v](a2, a1, a0)",
+    "      v0 = call s_821f4f0936fb[g, s, k, v, beta](a2, a1, a0)",
     "      f32 in0 = load q[a0, a2]",
     "      v1 = in0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
-    "    sum_2[a0, a1] = acc0",
     "    for a3 in 0..32:",
-    "      v2 = call s_73a250bcb216[g, s, k, beta, v](a1, a3, a0)",
-    "      add[a0, a1, a3] = v2"
-   ]},"inputs":["g","s","k","v","beta","q"],"outputs":[["add","f32",[4,32,32]],["sum_2","f32",[4,32]]]}
+    "      v2 = call s_821f4f0936fb[g, s, k, v, beta](a1, a3, a0)",
+    "      add[a0, a1, a3] = v2",
+    "    sum_2[a0, a1] = acc0"
+   ]},"inputs":["s","g","k","beta","v","q"],"outputs":[["add","f32",[4,32,32]],["sum_2","f32",[4,32]]]}
   ]},"formed":true,"traced":0,"origins":["add","beta_bc","mul","mul_1","mul_2","mul_3","mul_4","sub","sum_1","sum_1_keepdim","sum_2","sum_2_keepdim","unsqueeze","unsqueeze_1","unsqueeze_1_bc","unsqueeze_2","unsqueeze_2_bc","unsqueeze_3","unsqueeze_3_bc","unsqueeze_4","unsqueeze_4_bc","unsqueeze_bc"]}
  ],
  "rows": [

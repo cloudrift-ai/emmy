@@ -1206,17 +1206,19 @@ writes the chain out, and the answer is the roll, never a smaller region.
   proven nonnegative indices, positive constant quotient chains collapse to one divisor, and `/` and `//` share that
   spelling. Unsupported expressions compare structurally after these rewrites.
 - The canonical order comes from the value numbering. Within a scope, blocks without a side effect come first, then
-  leaves, then blocks with one, each group by statement type; ties break by the value — a leaf by its number and its
-  coordinates spelled by binding depth, a block by the hash of its scope tree — with every buffer spelled by the role
-  the body gives it (`values.roles`: the rank of its cell of use), so renaming buffers moves nothing unless it renames
-  two the body cannot tell apart, which then order by name. Dependency and effect constraints
+  values, then every store, alone or in a block; ties break by the value — a leaf by its number and its coordinates
+  spelled by binding depth, a block by its scope tree — with every buffer spelled by the role the body gives it
+  (`values.roles`: the rank of its cell of use), so renaming buffers moves nothing unless it renames two the body cannot
+  tell apart, which then order by name. Two values compare by their shape, every size, offset, multiple and constant
+  left blank, and by those numbers only where the shapes tie, so a kernel at two sizes is in one order
+  (`test_a_kernel_has_the_same_form_at_two_sizes`). Dependency and effect constraints
   (`order.ordering_constraints`) bound the order; a heap-based Kahn sort takes the least-priority ready statement.
   Names are then given sequentially, a commutative operation lists its operands by value and then by those names, and
   a final axis unification restores shared reduction dimensions without merging dependent loops. The order is final
   on its own output because nothing it sorts by reads what it decides: a statement's shape and a block's spelled
   subtree read a sum's coefficients sorted and the block's children already ordered, and no number reads a name or
-the order of a sum's terms. The affine form lists its terms from the largest coefficient to the smallest, and terms of
-one coefficient by the order above.
+  the order of a sum's terms. The affine form lists the terms it adds ahead of those it subtracts, each by the order
+  above.
 
 ### Value numbering — `emmy-ir`'s `numbering/values.rs`
 

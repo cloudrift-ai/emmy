@@ -428,7 +428,7 @@ def test_shared_storage_stores_a_scan_s_last_state_once_and_copies_only_the_row_
     (closing,) = (loop for loop in statements(kernel, Loop) if loop.axis.name == "_carry_last")
     assert [store.output for store in closing.body.iter() if isinstance(store, Write)] == ["out"]
     (copy,) = (loop for loop in statements(kernel, Loop) if loop.axis.name == "_carry_copy")
-    assert tuple(map(str, copy.range)) == (f"40 * {step.name} + thread_idx.x + 1360", f"40 * {step.name} + 1400")
+    assert tuple(map(str, copy.range)) == (f"thread_idx.x + 40 * {step.name} + 1360", f"40 * {step.name} + 1400")
 
 
 @requires_cuda

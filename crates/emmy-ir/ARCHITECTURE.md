@@ -144,9 +144,19 @@ state keyed by its group until the groups hold; `advance.rs` the proof that bodi
 again (`prove`), over the numbering with coordinate integers apart (`value_numbers_apart`), which no kernel identity
 reads. Statements are keyed by their position in the body they sit
 in (a `StmtRef`), so a body that holds one statement object twice numbers it twice and nothing is copied first; digest
-material is a `Key` tree hashed with BLAKE3 (`Number`, 128 bits), and every order among ties is by `Key`'s total
-order. A value carries its parameters to every statement that reads it, so a `Param` is shared, not copied, and keeps a
-fingerprint; inside a key it hashes, compares and orders as the key it holds. The operands of a commutative operation that share a number take the order whose layout key is least under a
+material is a `Key` tree hashed with BLAKE3 (`Number`, 128 bits), and every order is by `Key`'s total order. A value
+carries its parameters to every statement that reads it, so a `Param` is shared, not copied, and keeps a fingerprint;
+inside a key it hashes, compares and orders as the key it holds.
+
+**The order reads no size.** Identity is a hash of everything a value is, sizes included; an order is never by a hash.
+Two keys compare by their shape first, which is all they are with every literal left blank (an extent, an offset, a
+multiple, a constant: `Key::Literal`), and then by those literals, as numbers, in the order the shape holds them. A
+`Number` keeps the key it was made of and is compared by it, and passes over what two numbers share by the hash of the
+key or of its shape. So the same program at another size has its statements, operands, parameters and loops in the
+same order. A call is numbered by what its subroutine computes, never by its name, which is a hash. One case stays open
+by nature: two things of one shape where a size is compared with a constant of the program.
+
+The operands of a commutative operation that share a number take the order whose layout key is least under a
 bounded search: every order is tried while the groups allow at most 7! of them, generated in place, and a larger
 operation (an unrolled window sum over eight or more shifted reads, which the full search never finished) takes the
 order built position by position: canonical and independent of the input order like the full search's, but not always
@@ -299,12 +309,11 @@ wrappers in the worker to the end of the session.
 
 The canonical order decides what the digest leaves open, and the lift of a body into terms reads that order: sibling
 regions are addressed by position in every recorded cut decision, and a product's operand order is its orientation
-where neither operand owns an output axis. `normalize/ties.rs` states each rule with its reason: siblings a scope may
-place either way sort by statement type name, then by their fields in declaration order with names abstracted and a
-one-element tuple after longer ones, so every store follows the values it reads and an `Assign`'s operation decides
-before its dtype; sibling loops sort by a digest of their extent; a commutative operation lists accumulators, then
-loads and the copies that widen them, then computed values with the deeper cone first, then by value. Changing a rule
-moves identities: a restamp decision.
+where neither operand owns an output axis. `normalize/ties.rs` states the two rules that stand ahead of the value, each
+with its reason: among siblings a scope may place either way, the blocks that store nothing, then the values, then the
+stores; among the operands of a commutative operation, the accumulators, then the loads and the copies that widen them,
+then the computed values with the deeper cone first. Then both go by value. Changing a rule moves identities: a restamp
+decision.
 The order permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
 turn spells by; so the normal form of the operations (`operations`) runs its rounds until one whole round leaves the
 body alone, and refuses a body that does not settle in eight. For that to settle, a number must not read what the
