@@ -244,6 +244,15 @@ fn content_key(body: &Body) -> Key {
     Key::Num(digest(body, None, Chains::Flat).0)
 }
 
+/// `terminal` in the loops `order`, outermost first, its expressions spelled as these loops order them: how it was
+/// spelled under the loops it had says nothing.
+pub(crate) fn nest_over(terminal: &Body, order: &[Loop]) -> Result<Body> {
+    let nest = (order.iter().rev()).fold(terminal.clone(), |body, held| {
+        loop_over(held.axis.clone(), body, held)
+    });
+    canonicalize_expressions(&nest, &[], true)
+}
+
 /// The loops of `chain`, a nest's free loops or some of them, in order, outermost first, read off `terminal`, the
 /// nest with every statement in its innermost loop.
 fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
@@ -354,13 +363,8 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
                 );
                 swapped == *terminal
             };
-            let candidate = |order: &[Loop]| -> Key {
-                let mut result = terminal.clone();
-                for l in order.iter().rev() {
-                    result = loop_over(l.axis.clone(), result, l);
-                }
-                content_key(&result)
-            };
+            let candidate =
+                |order: &[Loop]| nest_over(terminal, order).map(|nest| content_key(&nest));
             let per_group: Vec<Vec<Vec<Loop>>> = groups
                 .values()
                 .map(|group| orders_modulo_transpositions(group, &interchangeable))
@@ -368,7 +372,7 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
             if per_group.iter().all(|orders| orders.len() == 1) {
                 return Ok(per_group.into_iter().flatten().flatten().collect());
             }
-            let mut best: Option<(Key, Vec<Loop>)> = None;
+            let mut keyed: Vec<Result<(Key, Vec<Loop>)>> = Vec::new();
             fn product(
                 groups: &[Vec<Vec<Loop>>],
                 chosen: &mut Vec<Loop>,
@@ -386,11 +390,12 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
                 }
             }
             product(&per_group, &mut Vec::new(), &mut |order| {
-                let key = candidate(order);
-                if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
-                    best = Some((key, order.to_vec()));
-                }
+                keyed.push(candidate(order).map(|key| (key, order.to_vec())));
             });
+            let keyed = keyed.into_iter().collect::<Result<Vec<_>>>()?;
+            let best = keyed
+                .into_iter()
+                .min_by(|(one, _), (other, _)| one.cmp(other));
             best.map_or_else(Vec::new, |(_, order)| order)
         },
     )

@@ -25,7 +25,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::axes::{loop_over, storage_order};
+use super::axes::{loop_over, nest_over, storage_order};
 use super::canonical::{AffineTerms, affine_node, affine_terms};
 use super::{extend_simplify_ctx, operations, until_final};
 use crate::axis::{Axis, Dim};
@@ -225,9 +225,7 @@ impl Nest {
             let name = around.held.axis.name;
             order.iter().position(|held| held.axis.name == name)
         });
-        let alone = order.iter().rev().fold(flat.clone(), |body, held| {
-            loop_over(held.axis.clone(), body, held)
-        });
+        let alone = nest_over(&flat, &order)?;
         let stored = flat.buffers().1.clone();
         Ok(((digest(&alone, None, Chains::Flat).0, stored), self))
     }
@@ -2535,5 +2533,27 @@ for i in 0..8:
   y = load b[m + i]
   out[i] = y";
         assert_eq!(merged(joined).matches("for ").count(), 1);
+    }
+
+    /// The order the nests are taken in follows what each computes. The loops the body had around a nest spelled its
+    /// indices, so a key that read the spelling would let two nests change places from round to round.
+    #[test]
+    fn a_nest_is_one_key_whatever_its_indices_are_written_like() {
+        let key = |stored: &str| {
+            let source = body(&format!(
+                "k = load K[0]
+for i in 0..4:
+  for j in 0..2:
+    x = load X[i, j]
+    b[{stored}] = x"
+            ));
+            let (mut loops, mut above, mut nests) = (Vec::new(), Vec::new(), Vec::new());
+            let whole = HashSet::new();
+            gather(&source, &whole, &mut loops, &mut above, &mut 0, &mut nests).unwrap();
+            nests.remove(0).in_storage_order().unwrap().0
+        };
+        assert_eq!(key("k + i + 4 * j"), key("k + 4 * j + i"));
+        assert_eq!(key("k < i ? i + 4 * j : 0"), key("k < i ? 4 * j + i : 0"));
+        assert_ne!(key("k + i + 4 * j"), key("k + 2 * i + j"));
     }
 }
