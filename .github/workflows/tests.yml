@@ -61,9 +61,14 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-models-v1
 
+      # The corpus assembles every kernel where it finds a ptxas, and skips that where it finds none: the runner has no
+      # CUDA toolkit, and the triton wheel torch installs carries the assembler.
       - name: Run tests
         timeout-minutes: 90
-        run: make test
+        run: |
+          export CUDA_HOME=$(echo "$PWD"/venv/lib/python3*/site-packages/triton/backends/nvidia)
+          "$CUDA_HOME/bin/ptxas" --version
+          make test
 
   package:
     name: PyPI package dry run

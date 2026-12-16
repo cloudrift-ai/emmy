@@ -6,9 +6,9 @@ the form, and no size of the program: one computation is one kernel in every pro
 kernel with other extents.
 
 The gates hold every kernel a fresh lowering of the repository goldens' traced programs writes. They read no stored
-kernel, so they say the same of a golden that waits for a restamp. They carry the ``goldens`` marker: every program is
-lowered under five hash seeds. The realization corpus, which every change keeps current, is held by its stored kernels
-on the default lane."""
+kernel, so they say the same of a golden that waits for a restamp. The default lane holds the RTX 5090's programs to one
+final form; the ``goldens`` lane holds every program, and lowers each under five hash seeds and at two sizes. The
+realization corpus, which every change keeps current, is held by its stored kernels on the default lane."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.search.golden import GoldenFile
 from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR, document_of, repository_golden_paths
 from emmy.compiler.specialize import specialize_program
+from tests.compiler.helpers import golden_lane
 from tests.compiler.realization import helpers as corpus
 
 
@@ -47,11 +48,14 @@ def _kernels(program: Graph) -> dict[str, str]:
     return {node_id: str(node.op.body) for node_id, node in fused.nodes.items() if isinstance(node.op, LoopOp)}
 
 
-def _programs() -> dict[str, tuple[Path, int]]:
-    """Every traced program the repository goldens store, by its text: the first file that holds it, and its index."""
+def _programs(every: bool = True) -> dict[str, tuple[Path, int]]:
+    """Every traced program the repository goldens store, or those of the files the default lane reads, by its text: the
+    first file that holds it, and its index."""
     programs: dict[str, tuple[Path, int]] = {}
     with repository_golden_paths() as paths:
         for path in paths:
+            if not every and golden_lane(path):
+                continue
             for index, program in enumerate(GoldenFile.load(path).programs):
                 programs.setdefault(json.dumps(program, sort_keys=True), (path, index))
     return programs
@@ -63,13 +67,20 @@ def _label(path: Path, index: int) -> str:
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
-    """One node per program where the ``goldens`` marker is selected; elsewhere one node the root ``conftest.py``
-    skips, so a collection of the default lane reads no golden here."""
+    """One node per program: every one where the ``goldens`` marker is selected, else those of the files the default lane
+    reads."""
     if "index" not in metafunc.fixturenames:
         return
     selected = "goldens" in (metafunc.config.getoption("-m") or "")
-    programs = _programs().values() if selected else [(None, None)]
-    metafunc.parametrize(("path", "index"), [pytest.param(*at, id=_label(*at) if selected else "every-program") for at in programs])
+    marks = (pytest.mark.goldens,) if selected else ()
+    programs = _programs(every=selected).values()
+    metafunc.parametrize(("path", "index"), [pytest.param(*at, id=_label(*at), marks=marks) for at in programs])
+
+
+def test_every_kernel_of_a_golden_program_has_one_final_form(path: Path, index: int) -> None:
+    kernels = _kernels(document_of(path).program(index))
+    assert kernels
+    assert [name for name, text in kernels.items() if not _one_form(text)] == []
 
 
 _LOWER = """
@@ -81,20 +92,16 @@ print(json.dumps(_kernels(document_of(Path(sys.argv[1])).program(int(sys.argv[2]
 
 
 @pytest.mark.goldens
-def test_every_kernel_of_a_golden_program_has_one_final_form(path: Path, index: int) -> None:
-    """The program lowers to the same kernels, by their text, in five interpreters with five hash seeds, and each is
-    final and the kernel's one form."""
+def test_a_golden_program_lowers_alike_under_every_hash_seed(path: Path, index: int) -> None:
+    """The program lowers to the same kernels, by their text, in five interpreters with five hash seeds."""
     lowered = []
     for seed in range(1, 6):
         env = {**os.environ, "PYTHONHASHSEED": str(seed)}
         run = subprocess.run([sys.executable, "-c", _LOWER, str(path), str(index)], capture_output=True, text=True, env=env)
         assert run.returncode == 0, run.stderr[-2000:]
         lowered.append(json.loads(run.stdout))
-    kernels = lowered[0]
-    assert kernels
-    assert [name for name, text in kernels.items() if any(other.get(name) != text for other in lowered[1:])] == []
-    assert all(other.keys() == kernels.keys() for other in lowered[1:])
-    assert [name for name, text in kernels.items() if not _one_form(text)] == []
+    names = set().union(*lowered)
+    assert [name for name in sorted(names) if len({kernels.get(name) for kernels in lowered}) > 1] == []
 
 
 _NUMBER = re.compile(r"(?<!\w)\d+(?:\.\d+)?(?:e[+-]?\d+)?")
@@ -123,9 +130,10 @@ def _at_two_sizes():
         numbers = [int(number) for number in re.findall(r"(?<![\w.])\d+(?![\w.])", text)]
         layer = layers[re.sub(r"(?<![\w.])\d+(?![\w.])", "#", text)]
         for other, held in layer:
-            moved = {(min(pair), max(pair)) for pair in zip(numbers, held, strict=True) if len(set(pair)) == 2}
-            ratios = {large / small if small > 1 else 0 for small, large in moved}
-            if len(ratios) == 1 and (ratio := ratios.pop()).is_integer() and ratio and int(ratio).bit_count() == 1:
+            # Every number that moves moves one way: a pair that trades one width for another is two shapes.
+            moved = {(min(pair), max(pair), pair[0] < pair[1]) for pair in zip(numbers, held, strict=True) if pair[0] != pair[1]}
+            ratios = {(large / small if small > 1 else 0, grows) for small, large, grows in moved}
+            if len(ratios) == 1 and (ratio := ratios.pop()[0]).is_integer() and ratio and int(ratio).bit_count() == 1:
                 yield (
                     f"{_label(path, index)} and {_label(*programs[other])}",
                     program,
@@ -138,19 +146,20 @@ def _at_two_sizes():
 @pytest.mark.goldens
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,  # a gate that finds no pair, or whose lowering fails, is red
     reason="the normal form reads sizes: at another size many kernels order their statements, operands or parameters another "
     "way, and a few keep another value as a subroutine",
 )
 def test_a_kernel_has_the_same_form_at_two_sizes() -> None:
     """Between two sizes of a program, only the numbers of its kernels move."""
-    pairs = 0
+    pairs = list(_at_two_sizes())
+    if not pairs:
+        raise ValueError("no golden program stands at two sizes")
     moved = []
-    for label, small, large in _at_two_sizes():
-        pairs += 1
+    for label, small, large in pairs:
         ours, theirs = ({name: _sizeless(text) for name, text in _kernels(program).items()} for program in (small, large))
         moved += [f"{label}: {name}" for name in ours.keys() | theirs.keys() if ours.get(name) != theirs.get(name)]
-    assert pairs
-    assert not moved, f"{len(moved)} kernels of {pairs} programs take another form at another size:\n  " + "\n  ".join(sorted(moved))
+    assert not moved, f"{len(moved)} kernels of {len(pairs)} programs take another form at another size:\n  " + "\n  ".join(sorted(moved))
 
 
 def test_every_corpus_kernel_is_stored_in_its_one_final_form() -> None:

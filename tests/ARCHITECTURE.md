@@ -335,18 +335,19 @@ The one list of expected failures is `tests/stale_goldens.py`, for a stack of PR
 once, in its last PR. `FUNCTIONS` names whole test functions, each with what it holds a stored golden or candidate file
 to: the fresh lowering, its one final form, its import, the pieces its cuts mint, or the priors. The root `conftest.py`
 marks every node of one an expected failure that does not run: a strict one that ran would fail wherever no PR has
-re-keyed the file yet, and these tests are most of the suite's time. `NODE_IDS` names single nodes by their exact id, strict: such a node runs, and one
-that comes back green fails until its id is removed. `tests/test_stale_goldens.py` fails on a name that matches no
-collected test. Only a test that reads a stored file belongs there, and a part of one that does not depend on the
-compiler is split off and stays live.
+re-keyed the file yet, and these tests are most of the suite's time. `tests/test_stale_goldens.py` fails on a name that
+matches no collected test. Only a test that reads a stored file belongs there, and a part of one that does not depend on
+the compiler is split off and stays live. A live test that reads a stored file names a kernel by its place or its row,
+never by its `k_` name, which moves with the normal form while the file stays as it is.
 
-The form gates (`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`, `goldens` marker) need no stored
-kernel, so a stale file does not silence them. They lower each distinct traced program of the repository goldens and
-hold every Loop IR kernel to one final form: read back from its text, and written out and formed again, it is itself,
-and five hash seeds give the same text. One more test holds a program at two sizes to the same form with only its
-numbers moved: a symbolic program bound twice, or one layer the goldens hold traced at two widths a power of two
-apart (at another ratio a divisor may have an exact reciprocal at one size alone). It is a strict expected failure: the
-normal form still reads sizes.
+The form gates (`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`) need no stored kernel, so a stale
+file does not silence them. They lower each distinct traced program of the repository goldens and hold every Loop IR
+kernel to one final form: read back from its text, and written out and formed again, it is itself. The default lane
+holds the RTX 5090's programs to it, the `goldens` lane every program, and there five hash seeds must give the same
+text too. One more test on that lane holds a program at two sizes to the same form with only its numbers moved: a
+symbolic program bound twice, or one layer the goldens hold traced at two widths a power of two apart (at another ratio
+a divisor may have an exact reciprocal at one size alone). It is a strict expected failure: the normal form still reads
+sizes.
 
 A golden file and a corpus case store inputs only — no kernel identity, no `S_*` stamp — so a change to how
 identity is computed turns no golden red. What it does turn red is the pinned-identity test in

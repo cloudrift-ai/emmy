@@ -16,9 +16,10 @@ from pathlib import Path
 import pytest
 
 from emmy.compiler.pipeline.search import golden
-from emmy.compiler.pipeline.search.golden import GoldenFile, restamp, scope_digest
+from emmy.compiler.pipeline.search.golden import GoldenFile, inventory, restamp, scope_digest
 from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR, document_of, repository_golden_paths
 from tests.compiler.helpers import golden_lane
+from tests.compiler.realization import helpers as corpus
 
 
 def _golden_id(path: Path) -> str:
@@ -251,20 +252,13 @@ def test_repository_goldens_are_hardware_goldens_and_maintained_recipes(tmp_path
         assert recipes == {"kept"} and any(path.parent == _RECORDS_DIR for path in paths)
 
 
-@pytest.mark.parametrize("path", _file_parameters())
-def test_every_kernel_forms_from_its_own_program(path: Path) -> None:
-    """Every kernel a golden stores — a target and every piece a decision minted — is the kernel the compiler forms
-    from its own stored program through the whole pipeline, not only through the tile lift its identity is computed
-    by. The fresh-lowering test holds the stored body to the kernel the layer compile forms; this holds that body,
-    compiled alone, to the same kernel — what lets a row measured on a kernel alone (``emmy run --kernel``) file under
-    the identity the layer compile looks up. A pass that forms a piece differently from its own program turns it red,
-    naming the kernels."""
+def _formed_differently(document: GoldenFile) -> list[str]:
+    """The kernels of ``document`` the compiler forms another kernel from, given each one's own stored program alone."""
     from emmy.compiler import pipeline
     from emmy.compiler.ir.tile import TileOp
     from emmy.compiler.pipeline import Pipeline
     from emmy.compiler.pipeline.pipeline import Run
 
-    document = document_of(path)
     stored = document.identities()
     compile_alone = Pipeline.build([*pipeline.LOOP_PASSES, "tile/lift"])
     differ = []
@@ -275,7 +269,25 @@ def test_every_kernel_forms_from_its_own_program(path: Path) -> None:
         [node] = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
         if node.op.with_io(graph, node).identity_key(structural=False, with_io=True) != stored[kernel.ref]:
             differ.append(kernel.name)
+    return differ
+
+
+@pytest.mark.parametrize("path", _file_parameters())
+def test_every_kernel_forms_from_its_own_program(path: Path) -> None:
+    """Every kernel a golden stores — a target and every piece a decision minted — is the kernel the compiler forms
+    from its own stored program through the whole pipeline, not only through the tile lift its identity is computed
+    by. The fresh-lowering test holds the stored body to the kernel the layer compile forms; this holds that body,
+    compiled alone, to the same kernel — what lets a row measured on a kernel alone (``emmy run --kernel``) file under
+    the identity the layer compile looks up. A pass that forms a piece differently from its own program turns it red,
+    naming the kernels."""
+    differ = _formed_differently(document_of(path))
     assert not differ, f"{len(differ)} kernels form another kernel from their own program: {differ}"
+
+
+def test_every_corpus_kernel_forms_from_its_own_program() -> None:
+    """The same of the realization corpus, which every change keeps current: it holds while the goldens wait for a
+    restamp."""
+    assert {path.name: differ for path in corpus.case_files() if (differ := _formed_differently(GoldenFile.load(path)))} == {}
 
 
 def test_scope_digest_follows_the_cards_rows_only(tmp_path, monkeypatch) -> None:
@@ -323,9 +335,6 @@ def test_a_piece_a_new_program_lowers_to_whole_becomes_its_target() -> None:
     from emmy.compiler.graph import Graph
     from emmy.compiler.pipeline.search.golden.working import _append
 
-    document = GoldenFile.load(_RECORDS_DIR / "h100_sm90.json")
-    index = next(i for i, kernel in enumerate(document.kernels) if kernel.name == "k_bd48bb693056")
-    document.kernels[index] = piece = replace(document.kernels[index], traced=None)
     program = {
         "inputs": ["x0", "x1"],
         "outputs": ["linear"],
@@ -335,7 +344,11 @@ def test_a_piece_a_new_program_lowers_to_whole_becomes_its_target() -> None:
             {"id": "linear", "op": "torch.linear", "inputs": ["x0", "x1"], "outputs": [["linear", "f16", [512, 1024]]]},
         ],
     }
+    document = GoldenFile.load(_RECORDS_DIR / "h100_sm90.json")
     ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name)
+    [linear] = inventory(Graph.from_wire(program), ctx).targets()
+    index = next(i for i, kernel in enumerate(document.kernels) if kernel.exact_identity == linear.exact_identity)
+    document.kernels[index] = piece = replace(document.kernels[index], traced=None)
     assert _append(Graph.from_wire(program), ctx=ctx, document=document) == 0, "the program's kernel is the stored piece"
     target = document.kernel(piece.ref)
     assert target.traced is not None and target.name == piece.name
