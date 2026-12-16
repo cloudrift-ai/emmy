@@ -30,11 +30,8 @@ from emmy.compiler.ir.loop.assembly import (
     NotSupported,
     cut_subroutines,
     definitions,
-    in_steps,
-    read_at_one_cell,
-    recurrence_calls,
+    own_steps,
     recurrences,
-    stepped_back,
     storing,
     storing_value,
     typed,
@@ -319,11 +316,10 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     that calls a recurrence runs inside the step, after the step before it, so its own kernel would run every step
     ahead of the first. One the kernel only copies to its outputs is the kernel itself (:func:`_only_copied`).
 
-    A recurrence is a seam where the kernel is not the kernel of its steps already: one it runs among its other
-    statements, ahead of what reads it or in the loop that reads it back (``in_steps``). Uncut, its steps are a loop
-    of the kernel's term and its state a buffer of the kernel's own. Cut, it is the kernel of its own steps, which
-    stores every one, or the last where nothing reads another, and what read it reads that workspace. Its seed is a
-    seam like any subroutine: a seed the kernel computes, cut, is a buffer the state starts from."""
+    A recurrence is a seam where the kernel is not the kernel of its steps already (``own_steps``). Uncut, its steps
+    are a loop of the kernel's term and its state a buffer of the kernel's own. Cut, it is the kernel of its own steps,
+    which stores every one, or the last where nothing reads another, and what read it reads that workspace. Its seed is
+    a seam like any subroutine: a seed the kernel computes, cut, is a buffer the state starts from."""
     if tile.loop is None:
         return ()
     body = outlined(tile)
@@ -344,11 +340,8 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
     # Read as the lift reads the kernel, where every call of a recurrence stands in the kernel's own statements. The
     # outlined kernel holds the same recurrences in the same order, each over the subroutines it keeps.
     written = steps_written_out(tile.loop.body)
-    calls = recurrence_calls(written)
-    stepped = in_steps(written)
-    for read, target in zip(recurrences(written), carried, strict=True):
-        if read not in stepped or (read in calls and stepped_back(written, read, calls[read]) is not None):
-            offered.append(target)
+    own = own_steps(written)
+    offered.extend(target for read, target in zip(recurrences(written), carried, strict=True) if read not in own)
     return (*_spelled(tile, offered), *region_seams(tile))
 
 
@@ -438,10 +431,6 @@ def kept_kernel(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[LoopOp, tupl
     pieces, rest = cut_subroutines(body, kept, orders)
     ahead = (stmt for target in definitions(body) if kept.get(target) in pieces for stmt in pieces[kept[target]])
     reading = written_out(typed(Body((*ahead, *rest)), {tensor.name: tensor.dtype for tensor in tensors}))
-    calls = recurrence_calls(reading)
-    if stepped := [found.name for found in calls if set(kept.values()) & set(found.buffers) and read_at_one_cell(found, calls[found])]:
-        # Its step would run where a kept value reads it, inside the store of the buffer the step loads.
-        raise ValueError(f"the recurrence {stepped[0]!r} runs its step where a kept value is stored")
     outputs = {**tile.loop.outputs, **{tensor.name: tensor for tensor in tensors}}
     return replace(tile.loop, body=reading, outputs=outputs), tuple(tensors)
 

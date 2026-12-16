@@ -48,9 +48,10 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
     # request is a bug — the materializer only lowers single-launch kernels.
     if tile.schedule is not None and tile.schedule.kernel.state.transport == "reg":
         return _resident(match, root, tile)
-    from emmy.compiler.pipeline.passes.tile._fromloop import serial_form  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, serial_form  # noqa: PLC0415
 
-    tile = serial_form(tile, root.id)
+    tile = in_two_slots(serial_form(tile, root.id))
+    node, root = root, replace(root, outputs=tuple(tile.outputs.get(tensor.name, tensor) for tensor in root.outputs))
     # The schedule addressed the kernel with each range left on its term (``TileOp.scheduled``), and every tier
     # reads a range itself: as the bounds of its loop, or as the chunks it walks and the mask of the block a bound cuts.
     tile = tile.scheduled()
@@ -72,7 +73,9 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
         written = {name for stmt in body.iter() for name in stmt.external_writes()}
         if unwritten := [t.name for t in root.outputs if t.name not in written]:
             raise RuleSkipped(f"kernel {tile.name!r} declares outputs no statement writes: {unwritten}", reject=True)
-        return kernel
+        if node.outputs == root.outputs:
+            return kernel
+        return _with_outputs(match, node, replace(kernel, source=node.op, knobs=node.op.knobs), root.outputs, "slots")
     except UnbindableProjection as exc:
         # The offered row has no multi-root binding (e.g. it tiles two contraction operands of a
         # projection whose outputs do not partition by root). The row stays OFFERED — the
@@ -101,9 +104,13 @@ def _drop_private_ports(match: Match, root: Node, kernel: KernelOp, suffix: str)
     ports = {name for name in ports if not match.graph.buffer_users(name)}
     if not ports:
         return kernel
+    return _with_outputs(match, root, kernel, tuple(t for t in root.outputs if t.name not in ports), suffix)
+
+
+def _with_outputs(match: Match, root: Node, kernel: KernelOp, outputs: tuple, suffix: str):
+    """The splice of ``kernel`` in the place of ``root``, the node's buffers ``outputs``."""
     from emmy.compiler.pipeline.passes.tile._split import input_fragment  # noqa: PLC0415
 
-    outputs = tuple(t for t in root.outputs if t.name not in ports)
     names = {t.name: t.name + "__" + suffix for t in outputs}
     fragment = input_fragment(root, match.graph.buffer)
     fragment.add_node(

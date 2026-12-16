@@ -8,6 +8,7 @@ cell whose body reads itself one step back (``recur``), any cell of it, with a s
 
 from __future__ import annotations
 
+from dataclasses import replace
 from textwrap import dedent
 
 import numpy as np
@@ -247,6 +248,40 @@ def test_a_state_the_term_stores_every_step_needs_no_port() -> None:
     arrays = _inputs()
     got = execute_loop_op_cpp(LoopOp(body=serial.loop_body), arrays, {"out": (STEPS, N, N)})
     np.testing.assert_allclose(np.asarray(got), _reference(arrays, stored="next"), rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("read", ["c", "1 <= c ? c - 1 : 0"])
+def test_a_kernel_that_reads_another_step_than_the_one_before_is_not_launched_once_a_step(read: str) -> None:
+    """An output mixes the state at the step the same loop stores, or at the first step where there is none before. A
+    launch a step finds in the state's buffer the step before alone, and the seed ahead of the first, so this kernel
+    runs its steps itself."""
+    from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, serial_form
+
+    seen = f"""
+        for c in 0..{STEPS}:
+            for i in 0..{N}:
+                for j in 0..{N}:
+                    for k in 0..{N}:
+                        w = load W[i, k]
+                        other = load S[{read}, k, j]
+                        p = multiply(w, other)
+                        mixed <- add(mixed, p)
+                    seen[c, i, j] = mixed
+        """
+    body = recurrent(dedent(_text("c, i, j", stored="next")) + dedent(seen), {"S": 0.0})
+    lifted = lift_loop_op(LoopOp(body=body))
+    assert lifted.own_buffers and not lifted.carries
+    (state,) = lifted.own_buffers
+    shapes = {"out": (STEPS, N, N), "seen": (STEPS, N, N), state: (STEPS + 1, N, N)}
+    bound = replace(lifted, outputs={name: Tensor(name, shape, "f32") for name, shape in shapes.items()})
+    serial = LoopOp(body=serial_form(bound, "seen").loop_body)
+
+    arrays = _inputs()
+    got = dict(zip(serial.outputs, execute_loop_op_cpp(serial, arrays, shapes), strict=True))
+    states = _reference(arrays, stored="next")
+    at = [c if read == "c" else max(c - 1, 0) for c in range(STEPS)]
+    np.testing.assert_allclose(got["out"], states, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(got["seen"], np.einsum("ik,ckj->cij", arrays["W"], states[at]), rtol=1e-5, atol=1e-6)
 
 
 def test_a_store_under_a_size_one_axis_is_still_the_states_own() -> None:

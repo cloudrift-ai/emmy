@@ -96,30 +96,33 @@ cones, the edges between them and the seams `030_cut` offers do not depend on ho
 (`test_total_lift.py` pins it). `010_lift` reads a kernel's recurrences from its storing kernel, and holds every
 kernel fusion makes: a recurrence inside the step of another, one a reader calls at a step of its choice, one that
 feeds another, a seed a producer computes. Where the kernel is the steps of its states and nothing else (one outermost
-loop is the steps of every state, each state holds floats and starts from a buffer or a number), the loop of the steps
-is the kernel's serial axis (`Placement.serial`) and its body the term, one step, with the store into the state among
-the kernel's stores. The classic schedule's fork realizes that kernel over a state buffer (`serial_form`): the state a
-buffer the node owns and keeps every step of, a load of the state a load of that buffer one launch back (the seed at
-the first), and the store into the state a store of its value at this step. The step's own algebra is untouched, so a
-contraction over the previous state is a contraction whose B slab is that buffer. Any other kernel runs its steps
-itself (`peeled_steps`): each state's steps are a loop of the term, ordered because the kernel loads there what it
-stored at the round before (`Loop.reads_back`), and the state a buffer of the kernel's own whose first slot holds the
-seed (`seeded`), so a step loads the slot at its own coordinate and stores the next one. Such a buffer, and a value the
-kernel keeps, is one of the kernel's own buffers (`TileOp.own_buffers`): the node owns it as a port and its launch
-keeps it live. The nests such a kernel holds share the loops the normal form gives them (`merge_sibling_nests`, which
-the IR `ARCHITECTURE.md` describes). A batch every nest has is their outermost loop, so it is a grid axis, and every
-grid axis of the kernel is bound around the whole term: a round of the batch holds every nest, in order.
+loop is the steps of every state, nothing reads a state at another step than the one before, each state holds floats and
+starts from a buffer or a number), the loop of the steps is the kernel's serial axis (`Placement.serial`) and its body
+the term, one step, with the store into the state among the kernel's stores. The classic schedule's fork realizes that
+kernel over a state buffer (`serial_form`): the state a buffer the node owns and keeps every step of, a load of the
+state a load of that buffer one launch back (the seed at the first), and the store into the state a store of its value
+at this step. The step's own algebra is untouched, so a contraction over the previous state is a contraction whose B
+slab is that buffer. Any other kernel runs its steps itself (`peeled_steps`): each state's steps are a loop of the term,
+ordered because the kernel loads there what it stored at the round before (`Loop.reads_back`), and the state a buffer of
+the kernel's own whose first slot holds the seed (`seeded`), so a step loads the slot at its own coordinate and stores
+the next one. The buffer has a slot for the seed and for every step in the term, its identity, the host runner and the
+CPU's kernel: a kernel stores each cell once. A state whose step loads no slot but its own and the one it stores, and
+which is read after the steps at the last step alone, needs two. Its Kernel IR keeps two, each step storing over the
+slot two steps back (`in_two_slots`, which reads that off the term where it is lowered and where shared memory is sized
+for it). Such a buffer, and a value the kernel keeps, is one of the kernel's own buffers (`TileOp.own_buffers`): the
+node owns it as a port and its launch keeps it live. The nests such a kernel holds share the loops the normal form gives
+them (`merge_sibling_nests`, which the IR `ARCHITECTURE.md` describes). A batch every nest has is their outermost loop,
+so it is a grid axis, and every grid axis of the kernel is bound around the whole term: a round of the batch holds every
+nest, in order.
 
-A kernel runs a recurrence step by step in one of three ways: a call of it stands at a step of its own, outside every
-reduction; every call reads one step at one cell, and the step runs where it is read; or every call reads it steps back
-along one loop of the kernel, at any cell, and the step runs in that loop after what reads it (the output of a chunk
-loop reads the state the chunk before left). The loop may run more steps than the state has, since nothing reads the
-last ones; the step is then taken at the state's last step again, so it reads nothing the recurrence does not, and
-stores a state nothing reads. Any other recurrence runs its steps in a nest of its own, ahead of what reads it. A
-recurrence inside a step carries the outer step among its cells.
+A kernel runs the steps of a recurrence in a nest of their own, and the nest merge puts that nest into the loop its
+readers share where there is one (the output of a chunk loop reads the state the chunk before left). The loop may run
+more steps than the state has, since nothing reads the last ones; the step is then taken at the state's last step again,
+so it reads nothing the recurrence does not, and stores a state nothing reads. A recurrence inside a step carries the
+outer step among its cells.
 
-A recurrence the kernel runs ahead of what reads it, or in the loop that reads it back, is a seam (`PLACE@s_<12 hex>`,
-the recurrence's name), and so is a seed the kernel computes: whether one is cut is the placement fork's, by evidence.
+A recurrence is a seam (`PLACE@s_<12 hex>`, the recurrence's name) unless the kernel is the kernel of its steps already
+(`own_steps`), and so is a seed the kernel computes: whether one is cut is the placement fork's, by evidence.
 Cut out, the recurrence is the kernel of its own steps, which stores every step, or the last alone where nothing reads
 another; the rest reads the stored steps back, and the seed before the first. Its workspaces take the cut's one layout
 rule below, laid out as the kernel that reads them walks them, and a state and its seed are stored at their own type. A
@@ -375,7 +378,9 @@ a probe or the step itself gives them, and a prefix carries the state across the
 the state from the rows above and writes the cells left of that row's diagonal, no one matrix does; a part's map
 differs from the identity on the rows it wrote, so the steps compose as those rows (`tile/_compose_walk.py`), one
 step a part to every depth, and no piece carries a state. Both read the step and nothing else, both spell the arm
-`g<n>k<p>` on the state's site, and evidence decides between the arm and the walk whole.
+`g<n>k<p>` on the state's site, and evidence decides between the arm and the walk whole. A kernel that keeps a value
+offers neither: a part of its steps would load the kept value from a buffer that only the whole kernel stores, and
+what stands there may be computed from the state, which the load does not show.
 
 **A one-option fork is still a fork.** Every pass returns its decision as a fork even when nothing competes — the
 lone unsplit arm, a pinned `PLACE` fuse, a fully forced schedule walk — and the engine records a one-option fork as

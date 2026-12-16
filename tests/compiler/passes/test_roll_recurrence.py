@@ -26,11 +26,11 @@ from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.kernel import KernelOp, Smem
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions, in_steps, stored_in_place
+from emmy.compiler.ir.loop.assembly import definitions, own_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Call, Load, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
+from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._split import state_ports
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_seams, output_map, realize, region_seams
@@ -565,9 +565,9 @@ def test_a_kernel_that_stores_a_state_and_reads_it_a_step_back_runs_it_step_by_s
     another cell. The kernel runs the recurrence step by step, so the lift cuts nothing out of it. A read at the
     step's own other cells, or at a step of the reader's choice, is of a state the kernel has not stored there."""
     body = parse_body(_STORING)
-    assert [target.name for target in in_steps(body)] == ["state"]
-    assert not in_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(a0, a4, a3)")))
-    assert not in_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(2, a4, a3)")))
+    assert [target.name for target in own_steps(body)] == ["state"]
+    assert not own_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(a0, a4, a3)")))
+    assert not own_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(2, a4, a3)")))
 
 
 def test_a_kernel_reads_the_state_of_a_recurrence_it_does_not_run_step_by_step() -> None:
@@ -664,22 +664,58 @@ def test_a_recurrence_whose_states_only_the_next_step_reads_is_read_at_its_last_
     np.testing.assert_allclose(got, reference, rtol=1e-4, atol=1e-5)
 
 
+def _state_shapes(graph) -> tuple[list[int], list[int]]:
+    """The shape of the one state of ``graph``'s one kernel: as its term holds it, and as its Kernel IR does."""
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    with pinned_knobs({"STAGE": ""}):
+        lowered, _ = compile_with_kernels(
+            graph.copy(), passes=[*TILE_PASSES, "lowering/materialize"], decide=uncut(), ctx=Context.from_target((12, 0))
+        )
+    found = []
+    for each in (_lifted(graph), lowered):
+        (port,) = (tensor for node in each.nodes.values() for tensor in node.outputs if "__state" in tensor.name)
+        found.append([dim.as_static() for dim in port.shape])
+    return found[0], found[1]
+
+
 def test_a_state_read_by_the_next_step_alone_keeps_two_slots() -> None:
-    """A step reads the slot of the step before, and the reader the last slot after the steps: the state's buffer
-    keeps two slots, each step storing over the slot two steps back."""
-    graph, _, _ = graph_from_code(_INVERSE.format(n=8))
-    lifted = _lifted(graph)
-    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
-    (port,) = (tensor for tensor in node.outputs if tensor.name not in lifted.outputs)
-    assert [dim.as_static() for dim in port.shape] == [2, 2, 8, 8], "two slots, then the batch and the cells"
+    """A step reads the slot of the step before, and the reader the last slot after the steps. The term holds a slot
+    for the seed and for every step, so it stores each cell once, and Kernel IR keeps two slots, each step storing
+    over the slot two steps back."""
+    term, kernel = _state_shapes(graph_from_code(_INVERSE.format(n=8))[0])
+    assert term == [8, 2, 8, 8] and kernel == [2, 2, 8, 8], "the slots, then the batch and the cells"
+
+
+def test_a_state_read_at_an_earlier_step_after_the_steps_keeps_every_slot() -> None:
+    text = """\
+sub zero(b in 0..2, i in 0..4) -> v0:
+  let f32 v0 = 0.0
+sub state(t in 0..5, b in 0..2, i in 0..4) -> v3 seed zero[]:
+  for k in 0..4:
+    v1 = recur(t - 1, b, k)
+    acc <- add(acc, v1) over k
+  in0 = load k[t, b, i]
+  v3 = in0 + acc
+for b in 0..2:
+  for i in 0..4:
+    v0 = call state[k](4, b, i)
+    v1 = call state[k](2, b, i)
+    v2 = v0 * v1
+    last[b, i] = v2
+"""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("k", (5, 2, 4), "f32"), node_id="k")
+    graph.add_node(LoopOp(body=parse_body(text)), ["k"], Tensor("last", (2, 4), "f32"), node_id="last")
+    graph.inputs, graph.outputs = ["k"], ["last"]
+    term, kernel = _state_shapes(graph)
+    assert term == kernel == [6, 2, 4]
 
 
 @pytest.mark.parametrize("read", ["a0", "a0 - 1"])
 def test_a_state_in_two_slots_is_read_in_its_step_by_the_nest_of_another_output(read: str) -> None:
     """What a step outputs is stored in a nest of its own, which reads the state at this step or the one before, at
     every cell. The two nests share the steps, so each read finds its slot before a later step stores over it."""
-    from emmy.compiler.graph import Graph, Tensor  # noqa: PLC0415
-
     text = f"""\
 sub zero(b in 0..2, p1 in 0..4, p2 in 0..4) -> v0:
   let f32 v0 = 0.0
@@ -710,10 +746,9 @@ for b in 0..2:
     outputs = {"last": Tensor("last", (2, 4, 4), "f32"), "kept": Tensor("kept", (5, 2, 4, 4), "f32")}
     graph.add_node(LoopOp(body=parse_body(text)), ["k", "q"], outputs=outputs.values(), node_id="last")
     graph.inputs, graph.outputs = ["k", "q"], list(outputs)
+    term, kernel = _state_shapes(graph)
+    assert term == [6, 2, 4, 4] and kernel == [2, 2, 4, 4], "the slots, then the batch and the cells"
     lifted = _lifted(graph)
-    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
-    (port,) = (tensor for tensor in node.outputs if tensor.name not in lifted.outputs)
-    assert [dim.as_static() for dim in port.shape] == [2, 2, 4, 4], "two slots, then the batch and the cells"
 
     rng = np.random.default_rng(0)
     given = {name: rng.random((5, 2, 4, 4), dtype=np.float32) for name in ("k", "q")}

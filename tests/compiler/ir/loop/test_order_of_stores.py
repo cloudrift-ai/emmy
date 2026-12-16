@@ -1,5 +1,5 @@
-"""The merge of sibling nests keeps what the body says goes first: each kernel here computes a wrong answer where its
-nests share the loops of their count alone."""
+"""The merge of sibling nests stores every cell ahead of what reads it: each kernel here computes a wrong answer where
+its nests share the loops of their count alone."""
 
 from __future__ import annotations
 
@@ -22,19 +22,52 @@ def _run(text: str, shapes: dict[str, tuple[int, ...]], inputs: dict[str, np.nda
     return dict(zip(loop.outputs, stored, strict=True))
 
 
-def test_a_cache_read_and_then_stored_in_place_is_read_first() -> None:
-    cache, fresh = X[:, 0], X[:, 1]
+def test_a_buffer_stored_and_read_is_stored_first_wherever_the_text_reads_it() -> None:
+    read, store = "for j in 0..8:\n    v = load b[j]\n    out[j] = v\n", "for k in 0..8:\n    w = load x[k]\n    b[7 - k] = w\n"
+    for text in (read + store, store + read):
+        got = _run(text, {"b": (8,), "out": (8,)}, {"x": X[:, 0]})
+        np.testing.assert_array_equal(got["out"], X[::-1, 0])
+
+
+def test_two_stores_that_may_fill_one_cell_are_an_error_that_names_the_buffer() -> None:
+    text = "for j in 0..8:\n    v = load x[j]\n    b[j] = v\nfor k in 0..8:\n    w = load y[k]\n    b[7 - k] = w\n"
+    with pytest.raises(ValueError, match="two statements store b"):
+        LoopOp(body=parse_body(text))
+
+
+def test_a_state_whose_step_mixes_its_cells_runs_its_steps_outside_them() -> None:
+    """One output reads the state a step back and another reads it at the step, each over the state's cells. The step
+    reads every cell of the step before, so no loop over the cells may stand around the steps."""
     text = """
-for j in 0..8:
-    old = load cache[j]
-    out[j] = old
-for k in 0..8:
-    v = load fresh[k]
-    cache[7 - k] = v
+sub zero(p0 in 0..4) -> z:
+  let z = 0.0
+sub walk(p0 in 0..3, p1 in 0..4) -> new seed zero[]:
+  for k in 0..4:
+    f32 w = load W[p1, k]
+    old = recur(p0 - 1, k)
+    q = old * w
+    c <- add(c, q) over k
+  f32 u = load U[p0, p1]
+  own = recur(p0 - 1, p1)
+  d = u + c
+  e = d - own
+  new = 0.4 * e
+for i in 0..4:
+  for t in 0..3:
+    before = call walk[W, U](t - 1, i)
+    o0[t, i] = before
+    here = call walk[W, U](t, i)
+    f32 g = load G[t, i]
+    scaled = here * g
+    o1[t, i] = scaled
 """
-    got = _run(text, {"cache": (8,), "out": (8,)}, {"fresh": fresh}, {"cache": cache})
-    np.testing.assert_array_equal(got["out"], cache)
-    np.testing.assert_array_equal(got["cache"], fresh[::-1])
+    u, g, w = X[:3], X[3:6], X[4:8]
+    state = np.zeros((4, 4))
+    for t in range(3):
+        state[t + 1] = 0.4 * (u[t] + w @ state[t] - state[t])
+    got = _run(text, {"o0": (3, 4), "o1": (3, 4)}, {"U": u, "G": g, "W": w})
+    np.testing.assert_allclose(got["o0"], state[:3], rtol=1e-5, atol=1e-7)
+    np.testing.assert_allclose(got["o1"], state[1:] * g, rtol=1e-5)
 
 
 def test_a_cell_one_state_mixes_is_the_step_of_another() -> None:

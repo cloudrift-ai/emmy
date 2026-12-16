@@ -10,12 +10,13 @@ epilogue — so the bilinear reading is canonical by construction. There is no r
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from itertools import count
 from math import prod
 from typing import NamedTuple
 
+from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F32
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
@@ -28,7 +29,7 @@ from emmy.compiler.ir.expression import (
     apply,
 )
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import fed, in_step, recurrence, recurrences, seeded, stored_in_place, storing_nests
+from emmy.compiler.ir.loop.assembly import fed, in_step, next_step, recurrence, recurrences, seeded, stored_in_place, storing_nests
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
 from emmy.compiler.ir.sigma import Sigma
@@ -845,6 +846,15 @@ def _in_floats(plain: Body, states: Collection[str]) -> bool:
     return all(load.dtype is None or load.dtype.np.kind == "f" for load in plain.loads if load.input in states)
 
 
+def _read_a_step_back(plain: Body, state: State) -> bool:
+    """Whether all that ``plain`` computes from ``state`` beside its own next step reads it one step back. A launch a
+    step finds the launch before there, and none of its own step, whose cells its blocks store side by side. The
+    state's own step is a step back by what a recurrence is; where the loop runs on past the last step, it computes
+    that one again, and nothing reads it."""
+    others = plain.map(lambda stmt: () if isinstance(stmt, Write) and stmt.output == state.name else stmt).pruned(())
+    return all(next_step(load.index[0]) == Var(state.step) for load in others.loads if load.input == state.name)
+
+
 def carried(tile: TileOp) -> tuple[Body, dict[str, State]]:
     """``tile``'s storing kernel (``TileOp.stored_body``) and its states, by name."""
     return tile.stored_body, {spec.write.output: State(spec.write, spec.seed) for spec in tile.states}
@@ -996,14 +1006,18 @@ def peeled_steps(body: Body) -> tuple[dict[str, State], list, list, list]:
     axes, the one among them that is the steps of those states, and what is left under them.
 
     A kernel is launched once a step where it is the steps of its states and nothing else: one outermost loop is the
-    steps of every state, and each state holds floats (``_in_floats``) and starts from a buffer or a number, which a
-    launch reads at any step (``read_whole``). That loop is the kernel's serial axis. Any other kernel runs its steps
+    steps of every state and reads none at another step than the one before (``_read_a_step_back``), and each state
+    holds floats (``_in_floats``) and starts from a buffer or a number, which a launch reads at any step
+    (``read_whole``). That loop is the kernel's serial axis. Any other kernel runs its steps
     itself, each a loop of what is left, among its other statements: a state is then a buffer of the kernel's own
     that holds its seed in its first slot (``seeded``), and the kernel carries nothing between launches."""
     plain, states = stored_form(body)
     free, serial, cell = _peel(plain, states)
     launched = (
-        serial and _in_floats(plain, states) and all(state.step == serial[0].name and read_whole(state.seed) for state in states.values())
+        serial
+        and _in_floats(plain, states)
+        and all(state.step == serial[0].name and read_whole(state.seed) for state in states.values())
+        and all(_read_a_step_back(plain, state) for state in states.values())
     )
     if states and not launched:
         summed, _ = running_sums(body)
@@ -1255,12 +1269,16 @@ def serial_form(tile: TileOp, prefix: str) -> TileOp:
 
 
 def _renamed(tile: TileOp, buffers: dict[str, str], source: TileOp) -> TileOp:
-    """``tile`` with each buffer of ``buffers`` under its new name, in every load of the term and every store: a
-    form of the kernel ``source``."""
+    """``tile`` with each buffer of ``buffers`` under its new name: a form of the kernel ``source``."""
+    return replace(_accessed(tile, lambda access: access.rename_buffers(buffers)), source=source)
+
+
+def _accessed(tile: TileOp, accessed: Callable[[Load | Write], Load | Write]) -> TileOp:
+    """``tile`` with every load of the term and every store as ``accessed`` gives it."""
     done: dict[int, Fold] = {}
 
     def named(stmt: Statement) -> Statement:
-        return stmt.replace(input=buffers[stmt.input]) if isinstance(stmt, Load) and stmt.input in buffers else stmt
+        return accessed(stmt) if isinstance(stmt, Load) else stmt
 
     def over(node: Fold) -> Fold:
         if id(node) not in done:
@@ -1271,8 +1289,47 @@ def _renamed(tile: TileOp, buffers: dict[str, str], source: TileOp) -> TileOp:
             done[id(node)] = node.replace(operands=operands, lift=lift) if changed else node
         return done[id(node)]
 
-    specs = tuple(replace(spec, write=spec.write.rename_buffers(buffers)) for spec in tile.output_specs)
-    return replace(tile, op=over(tile.op), output_specs=specs, source=source)
+    specs = tuple(replace(spec, write=accessed(spec.write)) for spec in tile.output_specs)
+    return replace(tile, op=over(tile.op), output_specs=specs)
+
+
+def in_two_slots(tile: TileOp) -> TileOp:
+    """``tile``, whose buffers have their node's names (:func:`serial_form`), with two slots for each state it runs
+    itself that needs no more: a step stores the slot after its own and loads either of the two, and every other load
+    is of the last slot, so a step stores over the slot two steps back, which nothing loads again. It stores one cell
+    many times, which no body of a kernel may: it is how the kernel's memory is laid out, taken where the term is
+    lowered to Kernel IR and where shared memory is sized for it."""
+    if tile.place.serial or tile.carries or not tile.own_buffers:
+        return tile
+    body = tile.stored_body
+    loops = [stmt for stmt in body.iter() if isinstance(stmt, Loop)]
+
+    def two(name: str) -> bool:
+        slots = tile.outputs[name].shape[0]
+        steps = [
+            (loop, Var(loop.axis.name))
+            for loop in loops
+            if any(write.output == name and write.index[0] == next_step(Var(loop.axis.name)) for write in Body(loop.body).writes)
+        ]
+        if len(steps) != 1 or not slots.is_static:
+            return False
+        ((loop, step),) = steps
+        last = Literal(slots.as_static() - 1, "int")
+        within = [load.index[0] for load in Body(loop.body).loads if load.input == name]
+        early = [load for load in body.loads if load.input == name and load.index[0] != last]
+        return len(early) == len(within) and all(at in (step, next_step(step)) for at in within)
+
+    found = {name for name in tile.own_buffers if two(name)}
+
+    def slot(access: Load | Write) -> Load | Write:
+        if (access.input if isinstance(access, Load) else access.output) not in found:
+            return access
+        at = access.index[0]
+        held = Literal(at.value % 2, "int") if isinstance(at, Literal) else BinaryExpression("%", at, Literal(2, "int"))
+        return access.replace(index=(held, *access.index[1:]))
+
+    shapes = {name: replace(tensor, shape=(Dim(2), *tensor.shape[1:])) for name, tensor in tile.outputs.items() if name in found}
+    return replace(_accessed(tile, slot), outputs={**tile.outputs, **shapes}) if found else tile
 
 
 def scheduled_form(tile: TileOp, prefix: str) -> TileOp:
@@ -1292,6 +1349,7 @@ __all__ = [
     "carries",
     "carrying_loops",
     "fold_from_loop",
+    "in_two_slots",
     "lift_body",
     "lift_loop_op",
     "node_ports",

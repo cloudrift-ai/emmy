@@ -1445,13 +1445,13 @@ mod tests {
       for c in 0..8:
         a0 = load x[c]
         s[0, c] = a0
-        a1 = load s[0, c]
+        a1 = load s[4, c]
         o[c] = a1
       for t in 0..4:
         for d in 0..8:
-          b0 = load s[t % 2, d]
+          b0 = load s[t, d]
           b1 = negative(b0)
-          s[(t + 1) % 2, d] = b1
+          s[t + 1, d] = b1
     ",
         );
         let (seed, last) = (&kernel.writes()[0], &kernel.writes()[1]);
@@ -1464,11 +1464,11 @@ mod tests {
         s[0, c] = a0
       for t in 0..4:
         for d in 0..8:
-          b0 = load s[t % 2, d]
+          b0 = load s[t, d]
           b1 = negative(b0)
-          s[(t + 1) % 2, d] = b1
+          s[t + 1, d] = b1
       for c in 0..8:
-        a1 = load s[0, c]
+        a1 = load s[4, c]
         o[c] = a1
     ",
         );

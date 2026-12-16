@@ -1092,40 +1092,15 @@ mod tests {
         assert_eq!(key(repeated), key(shared));
     }
 
-    /// Writes to the same buffer retain their order even when their operands are independent.
+    /// A read of a buffer the kernel stores reads what the kernel stores there, on whichever side of the write it is.
     #[test]
-    fn writes_to_one_buffer_keep_their_order() {
-        let prefix = [
-            "x = load X[element]",
-            "y = load Y[element]",
-            "absolute = abs(x)",
-            "exponential = exp(y)",
-        ];
-        let write_x = "output[element] = absolute";
-        let write_y = "output[element] = exponential";
-        assert_ne!(
-            key(&looped(
-                "element",
-                4,
-                &[&prefix[..], &[write_x, write_y]].concat()
-            )),
-            key(&looped(
-                "element",
-                4,
-                &[&prefix[..], &[write_y, write_x]].concat()
-            )),
+    fn a_read_of_a_stored_buffer_has_one_key_on_either_side_of_the_write() {
+        let write = "let replacement = 7.0\nB[] = replacement";
+        let read = "new = load B[]\nO[] = new";
+        assert_eq!(
+            key(&[write, read].join("\n")),
+            key(&[read, write].join("\n"))
         );
-    }
-
-    #[test]
-    fn a_read_keeps_its_place_across_a_write_to_its_buffer() {
-        let prefix = "old = load B[]\nlet replacement = 7.0\nP[] = old";
-        let write = "B[] = replacement";
-        let read = "new = load B[]";
-        let observe = "O[] = new";
-        let after_write = [prefix, write, read, observe].join("\n");
-        let before_write = [prefix, read, write, observe].join("\n");
-        assert_ne!(key(&after_write), key(&before_write));
     }
 
     /// Updates to one reduction state retain their execution order.

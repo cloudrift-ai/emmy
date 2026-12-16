@@ -12,11 +12,11 @@ from collections.abc import Collection
 from functools import partial
 from graphlib import TopologicalSorter
 
-from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, SimplifyCtx, TernaryExpression, Var, affine_form
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope
 from emmy.compiler.ir.stmt import (
+    Assign,
     Body,
     Call,
     Cond,
@@ -82,38 +82,23 @@ def fed(found: Collection[Subroutine]) -> set[Subroutine]:
     return {each for target in found for each in recurrences(target.body, target.seed.body)}
 
 
-def in_steps(body: Body) -> set[Subroutine]:
-    """The recurrences ``body`` runs step by step, and no other recurrence reads. One of three holds of its calls:
+def own_steps(body: Body) -> set[Subroutine]:
+    """The recurrences whose steps ``body`` walks itself, so a kernel of their steps would be ``body`` again. No other
+    recurrence reads such a one, and its calls name one step: one stands at that step and cells of its own
+    (``in_step``), outside every reduction, and every other reads one step back from there; or none does, and every
+    one reads one step back at one cell."""
 
-    - one stands at a step of its own (``in_step``), and every other reads a step back from there, at any cell;
-    - none does, and every one reads one step at one cell: the step runs where it is read (``read_at_one_cell``);
-    - none does, and every one reads steps back along one loop of ``body``, at any cell: the step runs in that loop,
-      after what reads it (``stepped_back``).
-
-    A read steps back is of one step back: the storing kernel holds a state one step back and no further. A step
-    runs where a call stands only outside every reduction of ``body``: a reduction holds no store. Any other
-    recurrence is run over its cells ahead of what reads it."""
-    calls = recurrence_calls(body)
-
-    def folded(call: Call) -> bool:
-        """Whether ``call`` stands in a reduction of ``body``."""
-        return any(loop.is_reduce for loop in _around(body, call) or ())
-
-    def one(target: Subroutine) -> bool:
-        runs = {call.args for call in calls[target] if in_step(target, call.args) == call.args}
-        if not runs:
-            if read_at_one_cell(target, calls[target]):
-                return not any(folded(call) for call in calls[target])
-            return stepped_back(body, target, calls[target]) is not None
-        step = next(iter(runs))[0]
-        plain = [call for call in calls[target] if call.args in runs]
+    def one(target: Subroutine, found: list[Call]) -> bool:
+        plain = [call for call in found if in_step(target, call.args) == call.args] or found
+        (at, *others) = {in_step(target, call.args) for call in plain}
         return (
-            len(runs) == 1
-            and not any(map(folded, plain))
-            and all(call.args in runs or _one_back(call.args[0]) == step for call in calls[target])
+            at is not None
+            and not others
+            and not any(loop.is_reduce for call in plain for loop in _around(body, call) or ())
+            and all(call.args == at or _one_back(call.args[0]) == at[0] for call in found)
         )
 
-    return {target for target in calls if one(target)} - fed(recurrences(body))
+    return {target for target, found in recurrence_calls(body).items() if one(target, found)} - fed(recurrences(body))
 
 
 def recurrence_calls(body: Body) -> dict[Subroutine, list[Call]]:
@@ -129,36 +114,6 @@ def _one_back(at: Expression) -> Expression | None:
     """The step ``at`` reads one step back from (``x`` of ``x - 1``), or ``None``."""
     back = isinstance(at, BinaryExpression) and at.op == "-" and at.right == Literal(1, "int")
     return at.left if back else None
-
-
-def read_at_one_cell(target: Subroutine, calls: Collection[Call]) -> bool:
-    """Whether every one of ``calls``, the calls of ``target``, reads one step of it, one step back, at one cell:
-    its step then runs where it is read."""
-    found = {in_step(target, call.args) for call in calls}
-    return None not in found and len(found) == 1 and all(_one_back(call.args[0]) is not None for call in calls)
-
-
-def stepped_back(body: Body, target: Subroutine, calls: Collection[Call]) -> tuple[Loop, dict[int, Var]] | None:
-    """The loop of ``body`` along which every one of ``calls``, the calls of ``target``, reads the recurrence one
-    step back, at more than one cell: each reads step ``x - 1`` of the loop's coordinate ``x``. The recurrence's step
-    then runs in that loop, after what reads it, over the cells no loop around it binds. A loop around it binds the
-    one cell every call reads at that loop's coordinate, returned by the cell's parameter: its other rounds run the
-    step of the other cells. ``None`` where the calls name no one such loop, the loop is a reduction (which reads
-    every step, in no order), an extent is not static, or a loop around it binds no cell of every call: its rounds
-    would each run every step again."""
-    if read_at_one_cell(target, calls):
-        return None
-    steps = {_one_back(call.args[0]) for call in calls}
-    if not all(isinstance(step, Var) for step in steps):
-        return None
-    along = {step.name for step in steps}
-    loops = [stmt for stmt in body.iter() if isinstance(stmt, Loop) and stmt.axis.name in along]
-    if len(along) != 1 or len(loops) != 1 or loops[0].is_reduce:
-        return None
-    if not loops[0].axis.extent.is_static or not target.axes[0].extent.is_static:
-        return None
-    bound = cells_around(body, loops[0], calls, range(1, len(target.axes)))
-    return None if bound is None else (loops[0], bound)
 
 
 def cells_around(body: Body, inner: Loop, calls: Collection[Call], places: Collection[int]) -> dict[int, Var] | None:
@@ -339,21 +294,21 @@ def cut_subroutines(
     first step reads its seed, which is a workspace too where ``cuts`` names it. A recurrence of ``last`` is read
     at its last step alone: its workspace has no step, and each step stores over the one before. A recurrence of
     ``in_place`` is its storing kernel: its workspace is its state, which its body reads one step back where it reads
-    itself. One ``body`` runs step by step (``in_steps``) has no piece: each call of it in its step (``in_step``) runs
-    the step where it stands and stores what it returns there, the loops around the call the piece's, and every other
-    call reads the workspace. Any other has its piece, and every call of it reads the workspace.
+    itself. Its piece runs as many rounds as the longest loop of ``body`` that reads the state one step back from its
+    own coordinate, so the two are one loop: nothing reads the state of the last round of such a loop, so the
+    recurrence may have a step less.
 
     A value of a step (``Subroutine.open``) of ``cuts`` has no piece either: it reads its recurrence a step back, so
     it cannot run ahead of the steps. It is stored in the loop of ``body`` that is the step of the recurrence its
     calls name, at the head of that loop, by one call that names the recurrence; every call of it, the one in the
     recurrence's own step too, reads the workspace."""
     orders = orders or {}
-    stepped = in_steps(body) & in_place
-    # A recurrence called at plain coordinates runs its steps there; one called only steps back, where it is read,
-    # or in the loop it is read back along.
-    plain = {stmt.target for stmt in body.iter() if isinstance(stmt, Call) and in_step(stmt.target, stmt.args) == stmt.args}
-    calls = recurrence_calls(body)
-    along = {target: found for target in stepped - plain if (found := stepped_back(body, target, calls[target])) is not None}
+    rounds: dict[Subroutine, int] = {}
+    for loop in body.loops:
+        if in_place and loop.axis.extent.is_static and not loop.is_reduce:
+            for stmt in Body((loop,)).iter_of_type(Call):
+                if stmt.target in in_place and _one_back(stmt.args[0]) == Var(loop.axis.name):
+                    rounds[stmt.target] = max(rounds.get(stmt.target, 0), loop.axis.extent.as_static())
 
     def held_at(target: Subroutine) -> tuple[int, str, Subroutine, dict[int, Var]]:
         """Where a value of a step of ``cuts`` is stored: its step parameter's place, the loop of ``body`` that
@@ -383,17 +338,6 @@ def cut_subroutines(
         if not isinstance(stmt, Call):
             return stmt
         workspace = cuts.get(stmt.target)
-        at = in_step(stmt.target, stmt.args)
-        # A step runs where the body itself calls it; a subroutine reads what is stored.
-        if own is None and stmt.target in stepped and at == stmt.args:
-            return (stmt.replace(target=reading[stmt.target]), Write(workspace, stored_at(stmt.target, at), (stmt.name,)))
-        if own is None and stmt.target in stepped - plain - set(along) and at is not None:
-            value = f"{stmt.name}__step"
-            return (
-                Call(value, reading[stmt.target], at),
-                Write(workspace, stored_at(stmt.target, at), (value,)),
-                Load((stmt.name,), workspace, stored_at(stmt.target, stmt.args)),
-            )
         if workspace is not None and stmt.target.seed is not None and stmt.target not in in_place:
             return stored_step(stmt, workspace)
         if workspace is not None:
@@ -428,32 +372,6 @@ def cut_subroutines(
         stmts = target.body.map(lambda stmt, own=target: read(stmt, own))
         reading[target] = Subroutine(target.name, target.axes, stmts, target.result, seed)
 
-    def step_along(target: Subroutine) -> tuple[Statement, ...]:
-        """The step of ``target`` stored at its loop's coordinate, over the cells no loop around that one binds: what
-        the loop's body reads steps back. The loop may run more steps than the recurrence has, since nothing reads
-        the last ones. There the step is taken at the recurrence's last step again, so it reads nothing the
-        recurrence does not."""
-        loop, bound = along[target]
-        workspace, steps = cuts[target], target.axes[0].extent.as_static()
-        step = Var(loop.axis.name)
-        cells = {
-            place: Axis(f"{workspace}__cell{place - 1}", axis.extent)
-            for place, axis in enumerate(target.axes)
-            if place and place not in bound
-        }
-        at = (step, *(bound.get(place) or Var(cells[place].name) for place in range(1, len(target.axes))))
-        taken = step
-        if loop.axis.extent.as_static() > steps:
-            taken = TernaryExpression(BinaryExpression("<", step, Literal(steps, "int")), step, Literal(steps - 1, "int"))
-        value = f"{workspace}__step"
-        stmts: tuple[Statement, ...] = (
-            Call(value, reading[target], (taken, *at[1:])),
-            Write(workspace, stored_at(target, at), (value,)),
-        )
-        for place in reversed([place for place in orders.get(target, range(len(target.axes))) if place in cells]):
-            stmts = (Loop(cells[place], stmts),)
-        return stmts
-
     def held_step(target: Subroutine) -> tuple[Statement, ...]:
         """The value of a step ``target`` at the step its loop is at, over the cells no loop around that one binds,
         stored in its workspace."""
@@ -474,35 +392,30 @@ def cut_subroutines(
             stmts = (Loop(cells[place], stmts),)
         return stmts
 
-    def placed(stmts: Body, first: dict[str, tuple[Statement, ...]], last: dict[str, tuple[Statement, ...]]) -> Body:
-        """``stmts`` with, in each loop ``first`` or ``last`` names, its statements at the head or the tail."""
+    def placed(stmts: Body, first: dict[str, tuple[Statement, ...]]) -> Body:
+        """``stmts`` with, in each loop ``first`` names, its statements at the head."""
         out = []
         for stmt in stmts:
             if nested := stmt.nested():
-                stmt = stmt.with_bodies(tuple(placed(child, first, last) for child in nested))
-            if isinstance(stmt, Loop) and (stmt.axis.name in first or stmt.axis.name in last):
-                stmt = stmt.with_bodies((Body((*first.get(stmt.axis.name, ()), *stmt.body, *last.get(stmt.axis.name, ()))),))
+                stmt = stmt.with_bodies(tuple(placed(child, first) for child in nested))
+            if isinstance(stmt, Loop) and stmt.axis.name in first:
+                stmt = stmt.with_bodies((Body((*first[stmt.axis.name], *stmt.body)),))
             out.append(stmt)
         return Body(tuple(out))
 
     rest = body.map(read)
     # A value of a step is stored at the head of its loop, ahead of everything that reads it, another such value among
-    # them. A state read back
-    # along a loop runs its step at the tail, after everything that reads the step before. Several may share a loop.
+    # them. Several may share a loop.
     first: dict[str, tuple[Statement, ...]] = {}
     for target in definitions(body):
         if target in held:
             first[held[target][1]] = (*first.get(held[target][1], ()), *held_step(target))
-    steps: dict[str, tuple[Statement, ...]] = {}
-    for target, (loop, _) in along.items():
-        steps[loop.axis.name] = (*steps.get(loop.axis.name, ()), *step_along(target))
-    if first or steps:
-        rest = placed(rest, first, steps)
-    rest = _stores_last(rest, {cuts[target] for target in stepped})
+    if first:
+        rest = placed(rest, first)
     own = {
-        workspace: storing_value(reading[target], workspace, orders.get(target), target in last)
+        workspace: storing_value(reading[target], workspace, orders.get(target), target in last, rounds.get(target, 0))
         for target, workspace in cuts.items()
-        if target in reading and target not in stepped and target not in held
+        if target in reading and target not in held
     }
     return own, rest
 
@@ -514,32 +427,24 @@ def workspace_cell(at: tuple, order: tuple[int | None, ...] | None = None, last:
     return tuple(Literal(0, "int") if position is None else at[position] for position in layout) or (Literal(0, "int"),)
 
 
-def storing_value(target: Subroutine, workspace: str, order: tuple[int | None, ...] | None = None, last: bool = False) -> Body:
+def storing_value(
+    target: Subroutine, workspace: str, order: tuple[int | None, ...] | None = None, last: bool = False, rounds: int = 0
+) -> Body:
     """The nest that stores the value of ``target`` over its parameters in ``workspace``, its loops and the
-    workspace's coordinates in ``order`` (:func:`workspace_cell`)."""
-    at, value = tuple(Var(axis.name) for axis in target.axes), f"{workspace}__value"
-    stmts: tuple[Statement, ...] = (Call(value, target, at), Write(workspace, workspace_cell(at, order, last), (value,)))
+    workspace's coordinates in ``order`` (:func:`workspace_cell`). Where ``rounds`` is more than the first parameter's
+    extent, its loop runs so many, and each round past the last takes the last again: it reads nothing the value does
+    not."""
+    axes, at, value = list(target.axes), tuple(Var(axis.name) for axis in target.axes), f"{workspace}__value"
+    taken = at
+    if axes and axes[0].extent.is_static and rounds > (steps := axes[0].extent.as_static()):
+        axes[0] = Axis(axes[0].name, rounds)
+        within = BinaryExpression("<", at[0], Literal(steps, "int"))
+        taken = (TernaryExpression(within, at[0], Literal(steps - 1, "int")), *at[1:])
+    stmts: tuple[Statement, ...] = (Call(value, target, taken), Write(workspace, workspace_cell(at, order, last), (value,)))
     for position in reversed(range(len(at)) if order is None else order):
         if position is not None:
-            stmts = (Loop(target.axes[position], stmts),)
+            stmts = (Loop(axes[position], stmts),)
     return Body(stmts)
-
-
-def _stores_last(body: Body, states: Collection[str]) -> Body:
-    """``body`` with each store of a state of ``states`` the last statements of its scope. A step is stored where
-    it runs, and every other read of the state in that scope is of a step before: it stands ahead of the store."""
-    if not states:
-        return body
-
-    def scope(stmts: Body) -> Body:
-        kept, stores = [], []
-        for stmt in stmts:
-            if nested := stmt.nested():
-                stmt = stmt.with_bodies(tuple(scope(child) for child in nested))
-            (stores if isinstance(stmt, Write) and stmt.output in states else kept).append(stmt)
-        return Body((*kept, *stores))
-
-    return scope(body)
 
 
 def in_step(target: Subroutine, args: tuple) -> tuple | None:
@@ -577,22 +482,42 @@ def nest_of(stmt: Statement) -> tuple[list[Loop], list[tuple[Statement, ...]]]:
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     """The storing kernel of ``body``, its nests over the loops they share, and the seeds (``storing_nests``)."""
     nests, seeds = storing_nests(body)
-    return (written_out(nests), seeds) if seeds else (nests, seeds)
+    return (_over_shared_loops(nests, seeds), seeds) if seeds else (nests, seeds)
+
+
+def _over_shared_loops(nests: Body, states: Collection[str]) -> Body:
+    """``nests`` written out, the loops two of them share one loop. The nest of a state's steps then stands in one loop
+    with what reads the state: a read of the cell its scope has just stored is the value stored there."""
+    shared = written_out(nests)
+
+    def scope(stmts: Body, stored: dict[tuple, str]) -> Body:
+        stored, out = dict(stored), []
+        for stmt in stmts:
+            if nested := stmt.nested():
+                stmt = stmt.with_bodies(tuple(scope(child, stored) for child in nested))
+            elif isinstance(stmt, Load) and (stmt.input, stmt.index) in stored:
+                stmt = Assign(stmt.name, Var(stored[stmt.input, stmt.index]))
+            elif isinstance(stmt, Write) and stmt.output in states:
+                stored[stmt.output, stmt.index] = stmt.value
+            out.append(stmt)
+        return Body(tuple(out))
+
+    read = scope(shared, {})
+    return shared if read == shared else written_out(read)
 
 
 def storing_nests(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     """``body``, a kernel written out (``written_out``), with each recurrence as its storage says. It is read as it
     is given: a reader that rewrote the written-out kernel keeps its spelling. Every recurrence ``body`` reaches is read
     from a state of its own, named as the recurrence (a second one of that name, over other buffers, with its number
-    after the name): the recurrence's body runs where ``body`` calls it at plain
-    coordinates and stores the state there, and every other call, and every read of the recurrence in its own body,
-    reads the state, one step back from the step it is at. A recurrence ``body`` does not run step by step
-    (``in_steps``) — one inside the step of another, one a seed reads, one read at a step of the reader's choice —
-    runs its steps ahead of the rest, over its cells. The state's seed (``Subroutine.seed``) is what a read finds
-    before the first step: the second value, by state, each reading the states of the recurrences it calls, over the
-    state's cells in the order the state is stored at. A state is stored at its step, then at its cells in the order
-    the kernel's walk reaches them (``walk_orders``), which is no order of the recurrence's parameters. A value
-    of a step is computed where it is read (``steps_written_out``): in the step it reads the state, like the step."""
+    after the name): the recurrence's steps are one nest over its steps and cells that stores the state, and every
+    call, and every read of the recurrence in its own body, reads the state. The nests are given in no order: each
+    stands behind what it reads once they are over the loops they share. The state's seed (``Subroutine.seed``) is
+    what a read finds before the first step: the second value, by state, each reading the states of the recurrences it
+    calls, over the state's cells in the order the state is stored at. A state is stored at its step, then at its cells
+    in the order the kernel's walk reaches them (``walk_orders``), which is no order of the recurrence's parameters. A
+    value of a step is computed where it is read (``steps_written_out``): in the step it reads the state, like the
+    step."""
     body = steps_written_out(body)
     # Two recurrences of one content over other buffers share a name: each has a state of its own all the same.
     cuts: dict[Subroutine, str] = {}
@@ -606,7 +531,7 @@ def storing_nests(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     orders = {target: (0, *(position for position in order if position)) for target, order in walk_orders(body, tuple(cuts)).items()}
     ahead, rest = cut_subroutines(body, cuts, orders, in_place=in_place)
     # Each nest is expanded alone, among its own loops; the normal form of the whole then shares what two nests hold.
-    nests = _behind_what_it_reads({name: expand_calls(piece) for name, piece in ahead.items()}, expand_calls(rest))
+    nests = Body((*(stmt for piece in ahead.values() for stmt in expand_calls(piece)), *expand_calls(rest)))
 
     def over_states(target: Subroutine) -> Subroutine:
         """The seed of ``target`` reading the states, over the state's cells in the order the store keeps them."""
@@ -621,128 +546,42 @@ def storing_nests(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     return nests, seeds
 
 
-def _behind_what_it_reads(ahead: dict[str, Body], rest: Body) -> Body:
-    """The nests ``ahead``, each the steps of the state it is named for, then ``rest``, each behind what it reads. Steps
-    may read a buffer ``rest`` stores, a value the kernel keeps: its nest then stands ahead of them."""
-    kept = dict.fromkeys(write.output for write in rest.writes)
-    placed: set[str] = set()
-    out: list[Statement] = []
-
-    def place(name: str) -> None:
-        """The steps of ``name``, behind the steps and the kept values they read, at any depth."""
-        placed.add(name)
-        read, needed = [load.input for load in ahead[name].loads], []
-        for buffer in read:
-            if buffer in placed or buffer in needed:
-                continue
-            if buffer in ahead:
-                place(buffer)
-            elif buffer in kept:
-                needed.append(buffer)
-                read.extend(load.input for load in storing(rest, (buffer,)).loads)
-        needed = [buffer for buffer in needed if buffer not in placed]
-        placed.update(needed)
-        out.extend(storing(rest, needed))
-        out.extend(ahead[name])
-
-    for name in ahead:
-        if name not in placed:
-            place(name)
-    left = [name for name in kept if name not in placed]
-    return Body((*out, *(rest if len(left) == len(kept) else storing(rest, left))))
-
-
 def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tuple]]:
     """The storing kernel of the states ``seeds`` names (its ``storing_nests``) with each state's seed stored in the
     state's own buffer, written out, and the extents of each buffer. The buffer has one slot ahead of the first
     step, which holds the seed: the slot of step ``k + 1`` holds the state after step ``k``. So a step loads the slot
     at its own coordinate and stores the next one, and no read is of a step before the first. The seed is stored over
-    the state's cells in the order its store keeps them, ahead of the first nest that touches the state: a state the
-    seed reads has its steps in a nest of their own ahead of that one.
+    the state's cells in the order its store keeps them.
 
     A kernel reads its states this way where it runs their steps itself, among its other statements: the host runner,
     and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
-    may be more than the recurrence has; a state nothing reads outside its steps but at the last keeps two slots, a
-    step storing over the slot two steps back (:func:`_two_slots`). That is a decision on storage, and it is taken
-    last: which reads stand inside the step loop is settled only once the kernel is written out, and no step of the
-    normal form may part or join nests over a buffer whose slots are stored twice."""
+    may be more than the recurrence has."""
     extents: dict[str, tuple] = {}
     for write, scope in BodyAnalysis.from_body(nests).writes:
         if write.output in seeds:
             # A state of one step is stored at ``0``, under no loop of its own.
             steps = next((axis.extent for axis in scope.enclosing if write.index[0] == Var(axis.name)), 1)
             extents[write.output] = (steps + 1, *(axis.extent for axis in seeds[write.output].axes))
-    fills: dict[str, list[Statement]] = {}
+    stmts: list[Statement] = []
     for name, seed in seeds.items():
         at = tuple(Var(axis.name) for axis in seed.axes)
         fill: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
         for axis in reversed(seed.axes):
             fill = (Loop(axis, fill),)
         # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
-        fills[name] = [stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill))]
-
-    stmts: list[Statement] = []
-    for stmt in nests:
-        held = Body((stmt,))
-        for name in sorted(fills.keys() & ({load.input for load in held.loads} | {write.output for write in held.writes})):
-            stmts.extend(fills.pop(name))
-        stmts.append(stmt)
+        stmts += [stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill))]
+    stmts += nests
 
     def slot(stmt: Statement) -> Statement:
         """A read or a store of a state at the slot that holds its step: one past it."""
         if (isinstance(stmt, Load) and stmt.input in seeds) or (isinstance(stmt, Write) and stmt.output in seeds):
-            return stmt.replace(index=(_next(stmt.index[0]), *stmt.index[1:]))
+            return stmt.replace(index=(next_step(stmt.index[0]), *stmt.index[1:]))
         return stmt
 
-    slotted = written_out(Body(tuple(stmts)).map(slot))
-    two = _two_slots(slotted, {name: extents[name][0] for name in seeds if name in extents})
-    if not two:
-        return slotted, extents
-
-    def ring(stmt: Statement) -> Statement:
-        """A read or a store of a state that keeps two slots, at the step's slot of the two."""
-        buffer = stmt.input if isinstance(stmt, Load) else stmt.output if isinstance(stmt, Write) else None
-        if buffer not in two:
-            return stmt
-        at = stmt.index[0]
-        held = Literal(at.value % 2, "int") if isinstance(at, Literal) else BinaryExpression("%", at, Literal(2, "int"))
-        return stmt.replace(index=(held, *stmt.index[1:]))
-
-    return slotted.map(ring), {name: (Dim(2), *extent[1:]) if name in two else extent for name, extent in extents.items()}
+    return _over_shared_loops(Body(tuple(stmts)).map(slot), seeds), extents
 
 
-def _two_slots(body: Body, slots: dict[str, Dim]) -> set[str]:
-    """The states of ``body`` (stored at their slots, ``slots`` many of each) that need two slots alone: each step
-    reads the state at its own slot or the one it stores, and every other read is of the last slot, after the steps.
-    A step then stores over the slot two steps back, which nothing reads again."""
-    analysis = BodyAnalysis.from_body(body)
-    steps: dict[str, str] = {}
-    for write, scope in analysis.writes:
-        if write.output in slots:
-            names = {axis.name for axis in scope.enclosing}
-            at = write.index[0].free_vars() & names
-            if len(at) == 1:
-                steps.setdefault(write.output, next(iter(at)))
-    found = set()
-    for name, step in steps.items():
-        last = slots[name] - 1
-        own = (Var(step), _next(Var(step)))
-        if not last.is_static:
-            continue
-        reads = [
-            (load, analysis.scopes[load.names[0]])
-            for load in body.iter()
-            if isinstance(load, Load) and load.input == name and load.names and load.names[0] in analysis.scopes
-        ]
-        if all(
-            load.index[0] in own if step in {axis.name for axis in scope.enclosing} else load.index[0] == Literal(last.as_static(), "int")
-            for load, scope in reads
-        ):
-            found.add(name)
-    return found
-
-
-def _next(step: Expression) -> Expression:
+def next_step(step: Expression) -> Expression:
     """The step after ``step``, a number or a coordinate some steps on, as the normal form spells it."""
     found = affine_form(step, step.free_vars())
     anchor = None if found is None else found[0].simplify(SimplifyCtx.empty())

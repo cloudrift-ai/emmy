@@ -475,14 +475,7 @@ reads the recurrence at a step with a `Call` like any subroutine. A recurrence's
 Several states are one recurrence each, and a recurrence may be called from inside the step of another: its state starts
 from its seed at every call. A fused kernel holds every recurrence of its region: one a reader calls at any step, one
 called from another's step or seed, a seed a producer computes (`recurrences` lists them in dependency order). The Tile
-lift holds them all (`pipeline/passes/ARCHITECTURE.md`). A kernel runs a recurrence step by step where no other
-recurrence reads it and one of three holds of its calls (`in_steps`): one stands at a step of its own, outside every
-reduction, and the others read a step back from there; every one reads one step at one cell, and the step runs where it
-is read; or every one reads it steps back
-along one loop of the kernel, at any cell, and the step runs in that loop, after what reads it (`stepped_back`). There
-it runs over the cells no loop around that loop binds: a loop around it binds the one cell every call reads at that
-loop's coordinate, and its other rounds run the step of the other cells (`cells_around`). A loop around that binds
-no one cell of every call would run every step again each round, so such a recurrence is not run in the kernel.
+lift holds them all (`pipeline/passes/ARCHITECTURE.md`).
 
 Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`, which reads
 every other subroutine written out): the one writer of a subroutine's storing kernel, `cut_subroutines`, run in place,
@@ -491,15 +484,15 @@ that buffer one step back. The step is the buffer's first coordinate. The cells 
 reaches them (`walk_orders`, the layout every stored value has: each argument of the call by the innermost loop it
 reads, the slower ahead), which is no order of the recurrence's parameters: where a cell stands in a state's store is
 a layout, and a layout follows the kernel that reads the value. The seed is handed out over the cells in that same
-order, and every reader finds a cell by what the step does with it, never by its place. The store of a step is the
-last statement of its scope: every other read of the state there is of a step before, and stands ahead of it. A
-recurrence the kernel does not run step by step runs its steps in a nest of its own, ahead of the rest, and every call
-of it reads the state there, a call at the step's own coordinates too: one nest stores each state, behind the nests
-that store what its steps read (another state, a value the kernel keeps). The normal form places the nests
-(`merge_sibling_nests`, below), the steps of a state the loop its nests share. The seed comes back beside the body. A
-kernel that runs the steps itself stores the seed in the state's own buffer, ahead of every nest that touches the
-state and in a slot ahead of the first step (`seeded`, over the nests as `storing_nests` hands them out): a step loads
-the slot at its own coordinate and stores the next one, which is how the host runner and the lift read such a kernel.
+order, and every reader finds a cell by what the step does with it, never by its place. The steps of every recurrence
+are one nest of their own, the step outermost and the cells inside it, and every call of it reads the state there, a
+call at the step's own coordinates too. So the steps never stand inside a loop over cells they mix. The nests are
+given in no order (`storing_nests`): the normal form places each behind what it reads (`merge_sibling_nests`, below),
+and gives the steps of a state the loop its readers share. A read of the cell its scope has just stored is the value
+stored there. The seed comes back beside the body. A kernel that runs the steps itself stores the seed in the state's
+own buffer, in a slot ahead of the first step (`seeded`, over the nests as `storing_nests` hands them out): a step
+loads the slot at its own coordinate and stores the next one, which is how the host runner and the lift read such a
+kernel.
 Where a kernel is the steps of its states and nothing else, the Tile lift takes the loop of the step as the kernel's
 serial axis instead: the term is one step, the store into the state one of the kernel's stores, and a load of the
 state a slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes those steps as launches in order over a state
@@ -929,9 +922,9 @@ both read. No cut takes a value of a step, so the cut reads the kernel with each
 instead (`kept_kernel` in the cut's module; the passes `ARCHITECTURE.md` says which values a kernel keeps): the value is
 stored once a step into a buffer the kernel owns, at the head of the loop that is the step of its recurrence and over
 the cells no loop around that one binds, and every call of it, the one in the recurrence's step too, loads the buffer.
-That kernel stores and loads one buffer within a step, so the order of its sibling loops matters: the term's lowering
-keeps the loops that store in the order of the kernel's stores, which is the order of the kernel the term was lifted
-from (`Fold.lower`).
+That kernel stores and loads one buffer within a step. The normal form puts the store ahead of the loads, and the
+term's lowering keeps the loops that store in the order of the kernel's stores, which is the order of the kernel the
+term was lifted from (`Fold.lower`).
 
 **How a value is made a subroutine** (`normalize/outline.rs`). The subroutine is the value with everything it
 reads, down to the loads and to the calls of other subroutines. A value is a subroutine only where it is a value of
@@ -1186,15 +1179,15 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
     number: a state of two steps reads its one earlier step at 0. A load of an earlier step is legal in the step loop
     at any cell. A cell the step reads at another value of itself is one it mixes. The step loop is never cut into
     digits.
-  - **Where a nest stands.** The order of the body is the truth: no load passes a store of its buffer, and no store
-    another store of one cell. Which of two accesses goes first is read off the loops the body has around both: the
-    rounds that touch one cell come in the order of the first loop they differ in, and in one round the statements in
-    the order of the text. A recurrence's call loads what its body and its seed load. Nests that share their outer
+  - **Where a nest stands.** **A kernel stores each cell once, and a load of a buffer the kernel stores reads what the
+    kernel stores there.** So a body is a set of definitions, and the order of its text says nothing: a nest stands
+    behind every nest that stores what it loads, and a load of an earlier step anywhere in the step loop the two share.
+    A recurrence's call loads what its body and its seed load, up to the step it names. Nests that share their outer
     loop stand in one, as far as none waits on another through a statement outside it; the loop most of them are in is
     formed first.
-  - **What has no order but the body's.** Where a nest is a state and no coordinate is shown to be its steps (slots
-    its steps share in turn, `t % 2`), or the indices do not say which access goes first, the loop around it is kept
-    whole as one statement, and the other nests merge beside it.
+  - **What breaks the contract is an error** that names the buffer, never a body left as it stands: two stores of one
+    buffer whose indices are not provably apart (a state's seed and its steps are apart, in slots of their own), and a
+    value that reads the cell it is stored in, in whatever order the loops run.
 
   The merge runs between two runs of the other steps, since a merged loop makes equal values one and a placed value can
   free a loop, until neither changes the body.
