@@ -10,7 +10,8 @@
 //! it, however either is spelled. A test that is no constraint on coordinates is known by the conjunct it is.
 //!
 //! A pure value takes the simpler spelling at once: where nothing reads it, what it holds is nobody's. A load reads
-//! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer.
+//! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer, and a
+//! fold that walks a range makes the trips, so its bounds drop one only where the walk is proved inside the axis.
 //! A read of a recurrence (a call of it, or the recurrence reading itself) drops one where the unguarded arguments are
 //! proved inside its parameters' loops; of a buffer, or another subroutine, a body knows no shape, and its guards stay.
 
@@ -333,7 +334,18 @@ fn under(
             let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {
                 assume(expression, facts, ctx, class)
             })?;
-            return Ok(if seen.same(stmt) { stmt.clone() } else { seen });
+            let inside = match &*seen {
+                Statement::Loop(l) if l.range.is_some() => {
+                    let (walk, extent) = (l.walk().interval(ctx), l.axis.extent.as_static());
+                    walk.lo >= 0 && extent.is_some_and(|extent| walk.hi < i128::from(extent))
+                }
+                _ => true,
+            };
+            return Ok(if !inside || seen.same(stmt) {
+                stmt.clone()
+            } else {
+                seen
+            });
         }
     };
     let mut index = held_index.to_vec();
@@ -407,6 +419,29 @@ for s in 0..5:
         assert!(seen.contains("near = recur(s - 1, s + 2, j)"), "{seen}");
         assert!(seen.contains("row = recur(s - 1, s + 2, j)"), "{seen}");
         assert!(seen.contains("doubled when j < s + 2"), "{seen}");
+    }
+
+    /// Past the branch the sum is nobody's, but its trips still read the buffer.
+    #[test]
+    fn the_range_of_a_fold_keeps_the_guard_that_keeps_it_inside_its_axis() {
+        let kernel = |extent: usize| {
+            format!(
+                "
+for i in 0..8:
+  for k in 0..2 * (i < 2 ? i : 0) + 2 of {extent}:
+    x = load X[i, k]
+    c <- add(c, x) over k
+  y = load Y[i]
+  v = select:
+    c when i < 2
+    y when true
+  O[i] = v
+"
+            )
+        };
+        let (short, long) = (seen(&kernel(4)), seen(&kernel(16)));
+        assert!(short.contains("i < 2 ? i : 0"), "{short}");
+        assert!(!long.contains("i < 2 ? i : 0"), "{long}");
     }
 
     #[test]
