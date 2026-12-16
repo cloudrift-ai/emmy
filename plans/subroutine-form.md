@@ -9,6 +9,7 @@ is in git (`git show 80640f344:plans/subroutine-form.md`). This file holds what 
 | --- | --- | --- | --- |
 | 8 | The stored files wait for the last PR | nothing | no |
 | 9 | The form, closed: one nest for one range, a subroutine's box by content, no text kept for old files | 8 | yes |
+| 9b | One form for a computation, whatever way its source spells it | 9 | a few |
 | 10 | The small pairs: one implementation each, in the files PR 9 does not touch | 8, beside 9 | a few |
 | 11 | One lift and one realization of a recurrence | 9 | yes |
 | 12 | One reading of a kernel's decisions: every seam and every schedule site | 9; its last stage after 11 | keys only |
@@ -50,10 +51,10 @@ expected failures where needed, which the last PR recovers.
 Read in the code at `384e8b60c`, not taken from the PR bodies. Nothing here was run.
 
 **The order was wrong.**
-1. Merging sibling nests by content was last in the cleanup, while the tensor-core work was to start beside it, on top of
-   the code that merge deletes. Three places pair sibling nests today, each by its own rule: fusion by the axis's name
-   (`_sharing_loops`), the lift by a search over shared loads (`_paired_by_loads`), and the lift again for a kernel with
-   buffers of its own (`_batched` and its five helpers, about 240 lines). It goes first now.
+1. Merging sibling nests by content was last in the cleanup, while the tensor-core work was to start beside it, on top
+   of the code that merge deletes. Three places pair sibling nests today, each by its own rule: fusion by the axis's
+   name (`_sharing_loops`), the lift by a search over shared loads (`_paired_by_loads`), and the lift again for a
+   kernel with buffers of its own (`_batched` and its five helpers, about 240 lines). It goes first now.
 2. A recurrence has two realizations, each with its own shared-memory code (`_resident` and `_held` in
    `035_shared_carry`). The tensor-core tile would have been built on one of them. They become one first.
 
@@ -61,7 +62,9 @@ Read in the code at `384e8b60c`, not taken from the PR bodies. Nothing here was 
 3. **The size of a kernel decides its form.** `planned` in `normalize/outline.rs` splits a subroutine by how its sites
    read it only where the parts stand over fewer cells than the whole, and `outline_values` breaks a tie between two
    readings by cells too. So one program at two sizes can take two forms. `AGENTS.md` says no size decides what is a
-   subroutine, and the user's answer had no such condition.
+   subroutine, and the user's answer had no such condition. **Corrected by PR 8's measurement:** this is the small
+   part. Of 303 programs held at two sizes 129 keep their form, and with both comparisons out it is still 129. 166 hold
+   the same statements in another order: the canonical order compares hashes that hold the sizes (9.0).
 4. **The sites are grouped first fit, in the order of their printed text** (`read_alike`). The form then follows
    spelling.
 5. **The lift still takes a cut no evidence chose** (`one_block`, `gridded`), and the pick has a policy of its own for
@@ -106,42 +109,125 @@ to merged in about four hours. The stack's other PRs took 4 to 26 hours each. Si
 
 ## PR 8: the stored files wait for the last PR
 
-Small, and first. Every later PR re-keys kernels, and a restamp in each would rewrite the same 13 MB files on parallel
-branches.
+Merged as #1570. `tests/stale_goldens.py` lists the test functions that hold a stored golden or candidate file to the
+compiler; they do not run until PR 14. The form gates run on fresh lowerings. The nightly fill is paused. The nightly
+job that drops candidate rows the compiler no longer realizes keeps running (the user's decision): what it drops is in
+git.
 
-- `tests/stale_goldens.py` takes whole test functions beside exact node ids: those that hold a stored golden or
-  candidate file to the fresh lowering, to its one final form, to its import, or to the priors. They are expected
-  failures that do not run. By the recorded durations they are about 77% of the suite's test time (12,023 of 15,645 s),
-  so CI gets much shorter too.
-- The form gates above become one script-free test over the goldens' traced programs, in the `goldens` lane. It reads
-  no stored kernel.
-- The nightly job that fills golden measurements is paused. It rents cards to measure rows PR 14 measures again, and it
-  commits to the files PR 14 rewrites. #1538 (a nightly refit) waits for the same reason.
-
-Done when: CI is green with a deliberately re-keyed kernel, and red with a wrong answer in a corpus case.
+A review after the merge found what a follow-up PR fixes: CI never assembled a corpus kernel, since its runner has no
+`ptxas`, so "every case still builds in CI" was not true; tests that named a stored kernel by its `k_` name would go red
+at the first re-key; and no form gate ran on a pull request.
 
 ## PR 9: the form, closed
 
-One author, in this order. The orchestrator writes the rule of 9.1, 9.2 and 9.5 before the work starts.
+One author, in this order. The rules of 9.0, 9.1, 9.2 and 9.5 are the orchestrator's design note. Where the code shows a
+rule to be wrong, the author stops and says so; no special case goes in beside it.
 
-**9.1 Sibling nests over one range are one nest, by content** (F1). Two loops of two nests are one coordinate where the
-nests store or load one buffer at one position by them. That is what `_paired_by_loads` and `_batched` each look for in
-part. Nests that share no buffer pair by extent, in the canonical order. Two nests do not merge where one reads what the
-other stores at another coordinate. A coordinate some nest reads as a quotient is split into a group and a cell by the
-same step (today three functions do this split).
+**9.0 The order reads no size.** First, since every later step compares by the canonical order. A value's number and a
+scope's tree are hashes of everything the value is, sizes included, and the canonical order compares them as numbers:
+the order of a scope's statements (`ordered_within`), the operands of a product (`operand_ranks`), a subroutine's
+parameters (`Site::role`), a recurrence's cells (`cells::role`) and a nest's free loops (`content_key`). So each size
+deals the ties anew. A printed text does the same, by its `s_` names and by `1024` standing before `512`. A run supports
+it: the prototype of 9.5 compares the statements, operands, parameters and cells with every loop and parameter extent
+left out, each call by what it calls without its extents, and by the full hash only where that ties. The GDN chunks of 2
+and of 3 tokens then have the same subroutines over the same parameters in the same order. What still differs beside
+the extents is the order of the two operands in some products, not yet explained. The prototype leaves out extents
+alone, not offsets or multiples, and it did not touch a nest's free loops. The two-size gate is the author's to run.
+
+The rule: two things compare by their shape first, which is all they are with every integer that came from a size, an
+offset or a multiple left blank, and then by those integers in the order the shape holds them, as numbers. A call
+compares by the shape of what it calls, not by its name. Identity still hashes everything. The crate already numbers a
+body with its offsets and extents apart for the stride proof (`value_numbers_apart`, `scope_tree_apart`), though not
+its multiples. The order takes that reading, made to hold the multiples too, and no second one is written.
+
+Gone: `extent_digest`, `sibling_spelling` as an order, and every comparison of a hash that holds an integer. One case
+stays open by nature: two things of one shape where a size is compared with a constant of the program (`n` beside 16).
+The gate says whether a real program has it.
+
+**9.1 Sibling nests over one range are one nest, by content** (F1). The step belongs to the written-out form, beside the
+merge of sibling reduce loops, so a body takes it however it was joined. Fusion's join then only puts the root nests
+side by side.
+
+- *Which coordinates are one.* Two coordinates of two nests correspond where the nests touch one buffer at one position
+  by them, by the same expression. Correspondences are taken in three ranks: buffers one nest stores and the other
+  loads, then buffers both load or both store, then, for coordinates no shared buffer speaks of, equal extents in
+  storage order. In a rank they go in the size-free order of 9.0. One joins its two classes unless that puts two
+  coordinates of one nest together or two extents that differ.
+- *What is legal* is asked of a correspondence before it joins, not of the nest afterwards. A buffer one nest stores
+  and another loads must be read at the merged coordinates at every access, or the two nests stay apart at that loop.
+  A step loop (one a nest reads its own store back along) runs its trips in order, so there a load of the same or an
+  earlier step is legal too. Nothing else keeps two nests apart: no size, no count of reads saved.
+- *The nest that results.* Loops stand by how many nests have them, however they were matched, the most shared
+  outermost. Ties go to step loops, then to content matches, then to storage order. One thing overrides the count: a
+  cell the step mixes, where it reads its state at another value of that cell, stands inside the step loop. A batch
+  the state is apart along may stand outside it, and that is what keeps such a kernel many independent blocks.
+- *Equal extents* are taken last, when the content matches of all nests are settled. Each nest, in the order of 9.0,
+  gives each coordinate it has left to the first free coordinate of equal extent of the nest joined so far, in the
+  order that nest results in. A digit takes no match by extent: it is a part of a coordinate, and a chunk of 2 tokens
+  would match it where a chunk of 3 does not.
+- *A coordinate read as a quotient* is split into digits first, by the one function 9.2 uses, and for all nests
+  together: a divisor any nest reads a position by cuts every coordinate read there.
+
+The count over the golden programs and the corpus (2026-12-15): the two ranks by content never disagree with
+themselves. Equal extents did, in 10 of 519 golden bodies, when taken between two nests. Taken against the nest joined
+so far they cannot. Two other orders were tried on paper and are wrong. Step loops outermost: five kernels lose every
+parallel loop their nests share (`reduce/disjoint-output-sweeps-work-sm70` is the smallest). Content matches ahead of
+the count: in `fused/gdn-conv-cut-inside-contraction` two of seven nests share nothing with the rest. With the order
+above, 1379 pairs of stores share more loops than today, 1231 the same, 19 others and 28 fewer. The 28 are the loop
+over two or three tokens in six short GDN chunks of the A100: 18 where an output copies the state after each step, so
+its token is the step, and 10 where a token was matched to a digit by extent, which the rule no longer does.
+
+**A state's two slots are chosen after the nests are final.** Today `seeded` picks them by which reads share the step
+loop, and the body is written out again after that. A step that merges and parts nests must never see a buffer whose
+cells are stored twice. So the written-out form holds a slot for every step, and the two slots are a decision on
+storage made on its result. The digits of `t / 2` and `t % 2` in a state's index, which cut nothing where the steps
+are odd, then no longer reach 9.1 or 9.2.
 
 Gone: `_sharing_loops`, `_paired_by_loads`, `_batched`, `_inner_batched`, `_rounds`, `_sunk`, `_grouped`, `_apart`,
 `_fuse_sibling_producers`, `_splice_pieces`, and the `close` flag of `joined`. A cut writes each piece as one body from
 the parent.
 
-**9.2 A subroutine's box follows from what its sites read** (F4, K4). Every argument is cut into the digits of the
-coordinates it reads, by the divisors the sites use, and a parameter is one digit, or a run of digits no site reads
-apart. A parameter starts at the least value read, as a bound of its axis and not as an offset in the body. Sites that
-read in different ways are always different subroutines. No count of cells is compared anywhere.
+**Sibling reduce loops merge the same way every time.** `merge_sibling_reduce_loops` takes loops greedily in statement
+order, and its result is not always final. Instead, one walk (extent, range, step) at a time in the order of 9.0: each
+loop of the walk gets the number of loops of that walk on its longest chain of dependences, through any statement, and
+the loops of one number are one loop. The merged loops count as one for the next walk.
 
-Gone: `scaled`, `unscaled`, `given`, `recovered`, the two readings `outline_values` chooses between, and both
-comparisons of cells. The subroutine that stands over 100 times the cells its calls read goes with them, or is named
-with the reason.
+**9.2 A subroutine's box follows from what its sites read** (F4, K4). Every coordinate a site's arguments read is cut
+into digits by the divisors the sites of that computation use. An argument is then a sum of multiples of digits and an
+offset. A parameter is one digit, or a run of digits that every argument reads only together. What no divisor reaches
+(a clamp, a loaded index) is a digit of its own.
+
+- *A way of reading* is which parameters each argument is made of and by which multiples. It is computed from one site
+  alone, and sites of one way are one subroutine: an equality, never first fit, so the order of the sites decides
+  nothing. Sites that read in different ways are always different subroutines.
+- *The box* spans, per parameter, the least to the greatest value the sites of the way read. The least value is a bound
+  of the axis, not an offset in the body.
+- No count of cells is compared anywhere, and there is one reading of the parameters, not two to choose between.
+
+Gone: `scaled`, `unscaled`, `given`, `recovered`, `read_alike`, the two readings `outline_values` chooses between, and
+both comparisons of cells. The subroutine that stands over 100 times the cells its calls read goes with them, or is
+named with the reason.
+
+What the prototype of 9.5 found here:
+
+- **The offset belongs to the call, and it has to go before values are grouped.** The keys of step `t` and of step
+  `t + 1` are one computation read elsewhere. `heads` groups by a number that holds the offset, so the sites never meet.
+  Grouping them without their offsets, and comparing the sites so too, makes one subroutine of them.
+- **A test moves with its coordinate.** `t + k < 3` a step on is folded to `t + k < 2`. The sites are one only once a
+  test has its constants on one side. Only tests of coordinates are rewritten so: a test of a loaded value is not.
+- **Shifting the argument's own text does not work.** The parameters are then no longer recognized in each other, the
+  stream took five parameters instead of three, and the long chunks grew. The offset has to stand beside the argument,
+  as the digits and the offset above do.
+- **A value over other buffers is a call of a subroutine that exists.** The gate and the up projection are one sum over
+  two weights: the gate's is read twice and is a subroutine, the up's stood inline. The rule that works: a value is a
+  call where the same computation over the same box is already repeated work. Counting the readers of all buffers
+  together does not work: it makes subroutines of single products, and 122 of 700 programs grew.
+
+`values_that_number_alike_under_other_tests_are_each_read_once` sums two taps of a padded row. Decided: the second tap
+is the first one step on, so the sum is one reduction over two taps (9.5) that reads the row's value once. The test
+keeps its claim, that no subroutine stands there, and its comment gives this reason. The same two taps in two outputs,
+not summed, are one subroutine called twice, and two whose tests do not move with the reads stay apart: both are new
+tests. Two more tests of the crate look for parameters or loops by the names the old order gave, and fail.
 
 **9.3 Nothing is kept for old files.** Ties go by content, not by old Python text. The load's empty place goes. Every
 fixed point runs to its end or refuses. A store whose coordinate opens ahead of its term is placed, and `stored_body`
@@ -163,45 +249,138 @@ By then each copy's step is an integer, and its tests are folded. The causal con
 history and one new one at step 0, two and two at step 1, so the copies hold other loads and no proof pairs them. In the
 joined body the copies are the same code but for that number. The roll reads the state there, ahead of the folding.
 
-A prototype is on the local branch `feature/step-outputs-prototype` (`normalize/copies.rs`, about 320 lines, not
-pushed). It holds back what the copies share while they are compared, and then lets the existing rule merge them. Over
-the 700 distinct programs of the goldens, the recipes and the corpus:
+A prototype is on the local branch `feature/step-outputs-prototype`, not pushed. It is dirty on purpose, and each
+approach is a commit of its own. `normalize/copies.rs` holds back what the copies share while they are compared, and then
+lets the existing rule merge them. The later commits go on to the form the GDN should have, the findings of 9.0 and 9.2
+included. Over the 700 distinct programs of the goldens, the recipes and the corpus, subroutines / lines:
 
-| | main | prototype |
-| --- | --- | --- |
-| GDN chunk of 2 tokens, subroutines / lines | 44 / 363 | 31 / 260 |
-| GDN chunk of 3 tokens | 52 / 428 | 31 / 264 |
-| GDN chunk of 256 tokens | 73 / 570 | 58 / 440 |
-| GPTQ layer, 512 tokens | 90 / 811 | 86 / 724 |
-| Programs that changed, grew, failed | | 14, 0, 0 |
-| Programs not final on a second reading | 0 | 3 |
+| | main | copies merged | 9.0 and 9.2 too | any spelling too |
+| --- | --- | --- | --- | --- |
+| GDN chunk of 2 tokens | 44 / 363 | 31 / 260 | 31 / 237 | 31 / 237 |
+| GDN chunk of 3 tokens | 52 / 428 | 31 / 264 | 31 / 237 | 31 / 237 |
+| GDN chunk of 64 tokens | 58 / 445 | 58 / 445 | 51 / 362 | 51 / 362 |
+| GDN chunk of 256 tokens | 73 / 570 | 58 / 440 | 55 / 365 | 55 / 365 |
+| GPTQ layer, 512 tokens | 90 / 811 | 86 / 724 | 81 / 594 | 78 / 549 |
+| Lines of all programs | 47227 | 45700 | 41857 | 41738 |
+| Programs that changed, grew, failed | | 14, 0, 0 | 360, 4, 0 | 360, 4, 0 |
+| Programs not final on a second reading | 0 | 3 | 3 | 0 |
+| CPU seconds to lower all programs | 1034 | | 671 | 1167 |
 
-A small GDN chunk of 2, 3 and 5 steps matches PyTorch on the host. Nothing ran on a card, and the Python suite did not
-run.
+The four that grow are small and grow by two lines each. A small GDN chunk of 2, 3 and 5 steps matches PyTorch on the
+host, its state and its convolution history included; the long chunks were lowered and not run. The crate's tests pass
+but for the two that go by the old names (9.2). The convolution's Python tests pass but for
+`test_bf16_depthwise_conv1d_accumulates_at_f32_and_rounds_once`, which counts the nodes of the unrolled sum. The rest of
+the Python suite did not run, and nothing ran on a card.
 
-What it settles: `merge_select_branches` stays. Without it on the written-out body 18 programs grow: nine GDN chunks,
-and nine small recurrences whose steps are stacked. Copies that read no state were not looked at apart. What the design
-note still has to settle:
+**The form to reach.** A GDN chunk of any length is one Loop kernel, with each of these written once:
 
-- **Where the rule lives.** The prototype is a step of its own beside the roll. One reading for both, under the roll's
-  proof, would be smaller. Try that first.
-- **What it reads.** It finds the copies by the calls the join wrote, as the roll does. A body joined without those
-  calls would keep its copies apart, which the rule "the subroutines a body was given decide nothing" does not allow.
-- **The join of sibling reduce loops is not final.** The three programs are the GPTQ layer. Its first reading leaves two
-  loops of 128 side by side in a step, and the second makes them one. Main's own steps move the same body, so the fault
-  is not the prototype's. `merge_sibling_reduce_loops` takes loops greedily in statement order, which is the likely
-  cause and is not proven. It is fixed here, beside 9.1.
+- `stream(t)`: the history where `t < 3`, the projection of token `t - 3` elsewhere. The new history is this, read at
+  the last tokens.
+- `conv(t)`: one sum over the taps of `weight[k] * stream(t + k)`. Then its activation, its norm and its normalized
+  value, over all heads: the query, the key and the value are calls at another head.
+- The state step: the decayed state, the key and the correction, a recurrence over the steps, the seed the stored state.
+- The output of a step: the state at that step against the query.
 
-The five kernels of a long GDN chunk are another matter. Every chunk is one Loop kernel. The lift parts it, because it
-finds no grid (`one_block`, `gridded`), and PR 11 removes both.
+The weight decoders stay five subroutines that differ in their box and buffers alone. One subroutine for them needs a
+parameter with no extent, which is not asked for.
 
-Done when: the chunks of 2 and of 3 tokens have the same number of subroutines, with no select over the token between
-copies of one computation. A test that every token passes or none does still folds, so their texts may differ in that. A
-small corpus case holds it: a recurrence of a few steps whose output reads a short convolution of its input.
+**The form does not depend on how the source spells the computation.** One causal depthwise convolution was written in
+22 ways and lowered at 2, 3, 4, 5 and 9 tokens, alone and with GDN's activation and norm behind it. Before the rules
+below, 5 tokens gave 9 forms. Now 21 ways give one form at every length, and every answer matches PyTorch. The ways:
+the convolution padded on either side; a window summed, multiplied or stacked, time first or last, the weight first;
+the taps unrolled in order, reversed, shuffled, balanced, from a zero, in pairs, or with the last one apart; a token at
+a time; the tokens and the taps both unrolled; both flipped; the channels in halves; the history apart; a window that
+moves on by a token. (The history apart has no meaning below 4 tokens.)
+
+So `007_conv1d`, the decomposition that unrolls the taps, stays as it is. With it or with the one sum the prototype
+first wrote in its place, all 700 programs lower to the same text. What the loop over the taps costs or saves on a card
+is not measured.
+
+Each rule is needed by at least one way, as a run with that rule off shows:
+
+- **Terms of a sum that are one body at a stride are one reduction.** The proof is the one the selects take. A term
+  whose tests folded joins where the proved body, at its place, is that term. A lone term that is one more trip of a
+  reduction joins it. Two equal terms are `2 * x` and no loop. A term that reads the recurrence's step stays in the step.
+- **Copies are found in sums as well as in selects,** ahead of the writing out, and what they share is known by its
+  content, not by its object: a trace gives each reader a copy. A value several call is shared; a layout or a load is
+  not, and is read through. A sum counts only where two of its terms have one shape. Without that limit every `x + y`
+  is taken for copies, and the 64-token layers grow.
+- **A reduction walks its axis upward,** by the sign most of its reads have. A test says nothing about the direction.
+- **A branch that computes what another branch does, at that one's points, is that branch.**
+- **A chain whose step only moves its state is no recurrence.** Written out it is a choice, which the selects merge.
+- **An index guard has one direction** (`i < 3 ? a : b`, never `3 <= i ? b : a`), and no test that its other tests and
+  the ranges already say.
+- **A guard whose test holds another guard is unwound** only where it clamps the axis of the reduction right around the
+  read. A clamp of a coordinate the whole value is read at is the value's place, and stays.
+- **`1.0 * x` is `x`** where `x` is known to be a float.
+
+What does not work: writing the tests a value is read under into its index. Two readers of one value then no longer look
+alike: 17 long GDN layers grew, the worst by 241 lines, and 8 were not final.
+
+Not covered, by choice: a convolution split into a sum over the history and a sum over the new tokens, each padded with
+zeros. Making one of the two needs `a * x + a * y = a * (x + y)`, which rounds differently, so normalization may not do
+it. Not normalization's: the tracer has no `unfold`, no indexing by two tensors at once, no grouped `conv2d` and no
+`einsum("ctk,ck->ct")`.
+
+The prototype is not the design: its rules are some 700 lines in a file of their own, lowering all programs takes 1.7
+times what it took without them (about what `main` takes), and the fixed point is allowed 24 rounds.
+
+**Decided: two PRs.** PR 9 leaves `007_conv1d` as it is and takes the one rule of these the GDN needs to have its
+convolution once: the terms of a sum that are one body at a stride are one reduction. Any other rule comes along only
+where a gate of PR 9 fails without it on a stored program. The rest, with the spellings as its test, is PR 9b.
+
+What the prototype settles: `merge_select_branches` stays. Without it on the written-out body 18 programs grow: nine
+GDN chunks, and nine small recurrences whose steps are stacked. Copies that read no state were not looked at apart.
+
+The design note settles the rest:
+
+- **It reads the body as the join gives it, as the roll does.** The folded copies of a 2-token chunk do not hold what a
+  general step is: nothing in them says which test each folded. So no reading of the written-out body can find it. This
+  is the one place the form reads the calls it was given, and it is the roll's already. `AGENTS.md` says so for the
+  roll, and gains this. A body read back holds the merged form, so it is final.
+- **It is part of the roll.** The roll finds the states of a chain and proves their steps one body at a stride. What a
+  step computes beside its state is a second family over the same steps, and takes the same proof. A separate step with
+  a proof of its own does not go in.
+- **The GPTQ layer's second reading** was put down to the sibling reduce loops of 9.1. With the rules for spellings the
+  prototype reads it back as it is, and which of them does it is not known. The author checks.
+
+The kernels of a long GDN chunk are another matter: the lift makes 2, 2, 5 and 6 of the chunks of 2, 3, 64 and 256
+tokens. Every chunk is one Loop kernel. The lift parts it, because it finds no grid (`one_block`, `gridded`), and PR 11
+removes both.
+
+Done when: the chunks of 2 and of 3 tokens have the same subroutines, with no select over the token between copies of
+one computation, and the convolution, its activation and its norm are written once at every chunk length. A test that
+every token passes or none does still folds, so their texts may differ in that. A small corpus case holds it: a
+recurrence of a few steps whose output reads a short convolution of its input.
 
 PR 9 is done when: the gates pass, the two-size gate included; every corpus case builds; the output of a layout copy
 takes the same form inside a region and at a graph output, or the reason is written down
 (`_retarget_equivalent_output`).
+
+## PR 9b: one form for every spelling
+
+After PR 9, since it changes the same files. The goal is the user's: normalization gives one form for a computation
+whatever way its source spells it. The rules that the 22 spellings of the convolution needed are in 9.5, each with a
+way that fails without it. What the design asks of them beyond the prototype:
+
+- **Each rule is part of the step that owns its subject.** The terms of a sum, the branches of a select and the steps of
+  a chain are three families with one proof. An index guard belongs to the step that reads a value under its tests.
+  No file of its own, no switch per rule, no state held beside the walk.
+- **A reduction's direction is not a count of its reads.** A tie leaves the direction to the spelling, and how often a
+  read stands in the body is not part of the computation. Of the two directions, the one whose body stands first in the
+  order of 9.0.
+- **What is rolled does not depend on which terms are tried first.** The prototype tries pairs in the order of a hash
+  that holds the sizes. Terms of one shape are taken in the order of their offsets.
+- **The reduction's type is the sum's,** so a bf16 convolution still adds at f32 and rounds once.
+- **The fixed point runs to its end.** A rule that needs more rounds undoes what another did: that is looked for, and no
+  count is raised.
+
+A short reduction costs nothing by itself: `118_unroll_by_size` writes a loop of four taps out in full. Whether the code
+is as fast as today's is measured in PR 14.
+
+Done when: the 21 spellings give one form at 2, 3, 4, 5 and 9 tokens and the right answer, as a test; the form gates
+pass; no stored program grows without its reason written down; lowering is not slower than after PR 9 without a reason
+found by a profile.
 
 ## PR 10: the small pairs
 
@@ -221,9 +400,9 @@ becomes a schedule choice of that loop, offered where the loop is outermost. Sha
 kernel is lifted by one function, with one rule for its ports.
 
 Gone: `_resident`, `_launched`, `_parallel_copy` and `_untouched` in `035_shared_carry`, `036_keep_last_store`,
-`carried_program`, `shared_state`, `serial_form`, `stored_states`, `_in_floats`, `piece_prefix`, `one_block`, `gridded`,
-and five of the six spellings of the lift. A kernel with no grid is an ordinary arm. The pick's policy stays until PR 14,
-so the default pick still cuts where nothing is measured.
+`carried_program`, `shared_state`, `serial_form`, `stored_states`, `_in_floats`, `piece_prefix`, `one_block`,
+`gridded`, and five of the six spellings of the lift. A kernel with no grid is an ordinary arm. The pick's policy
+stays until PR 14, so the default pick still cuts where nothing is measured.
 
 The row copy `_parallel_copy` makes was worth its code on the solve. It is measured on a card before it goes: either it
 is a general rule of the one path, or it is dropped and the loss is in the PR body. Register storage stays as one more
@@ -328,7 +507,7 @@ checkout of its own on the CPU host. At most four write at once over all session
 | --- | --- | --- |
 | 1 | 1 | PR 8 |
 | 2 | 1 + 3 | PR 9, one author from start to end; PR 10, one agent a share |
-| 3 | 1 + 1 | PR 11; PR 12's seams, in `_subroutine.py`, `030_cut.py` and `search/` |
+| 3 | 1 + 1 + 1 | PR 9b; PR 11; PR 12's seams, in `_subroutine.py`, `030_cut.py` and `search/` |
 | 4 | 1 + 1 | PR 13, with a card; PR 12's keys, after PR 11 |
 | 5 | 1 a card | PR 14, the RTX 5090 first; then one more for the refit |
 
