@@ -21,6 +21,10 @@ pub type TryMapStmtFn<'a, E> =
 pub type TryMapFn<'a, E> =
     dyn FnMut(&Arc<Statement>) -> std::result::Result<Option<Vec<Arc<Statement>>>, E> + 'a;
 
+/// What [`Body::map_reached`] applies: a subroutine, reading what became of the ones it reads, to what it becomes.
+pub type ReachedFn<'a, E> =
+    dyn FnMut(Arc<Subroutine>) -> std::result::Result<Arc<Subroutine>, E> + 'a;
+
 /// One statement inside a body: the body that holds it directly and its position there. It holds the statement and
 /// only a weak reference to the body, so a body may keep references to its own statements without keeping itself
 /// alive.
@@ -464,6 +468,46 @@ impl Body {
     /// `try_map_stmts` with a function that cannot fail.
     pub fn map_stmts(&self, f: &mut dyn FnMut(&Arc<Statement>) -> Option<Arc<Statement>>) -> Body {
         infallible(self.try_map_stmts(&mut |stmt| Ok::<_, std::convert::Infallible>(f(stmt))))
+    }
+
+    /// This body with every subroutine it reaches what `over` makes of it: the ones its calls name, and through the
+    /// body and the seed of each the ones those read. `over` takes each once, after the ones it reads and reading
+    /// what became of them; a body or a subroutine nothing changed in is the object it was.
+    pub fn map_reached<E: From<Error>>(
+        &self,
+        over: &mut ReachedFn<'_, E>,
+    ) -> std::result::Result<Body, E> {
+        self.mapped(over, &mut HashMap::new())
+    }
+
+    /// [`Body::map_reached`] in a walk that has made `made` already, each by the object it was.
+    fn mapped<E: From<Error>>(
+        &self,
+        over: &mut ReachedFn<'_, E>,
+        made: &mut HashMap<usize, Arc<Subroutine>>,
+    ) -> std::result::Result<Body, E> {
+        fn reached<E: From<Error>>(
+            target: &Arc<Subroutine>,
+            over: &mut ReachedFn<'_, E>,
+            made: &mut HashMap<usize, Arc<Subroutine>>,
+        ) -> std::result::Result<Arc<Subroutine>, E> {
+            let key = Arc::as_ptr(target) as usize;
+            if let Some(found) = made.get(&key) {
+                return Ok(found.clone());
+            }
+            let seed = target.seed.as_ref();
+            let seed = seed.map(|seed| reached(seed, over, made)).transpose()?;
+            let body = target.body.mapped(over, made)?;
+            let found = over(target.with_parts(target.axes.clone(), body, seed)?)?;
+            made.insert(key, found.clone());
+            Ok(found)
+        }
+        self.try_map_stmts(&mut |stmt| match &**stmt {
+            Statement::Call(call) => call
+                .try_map_subroutines(stmt, &mut |target| reached(target, over, made))
+                .map(Some),
+            _ => Ok(Some(stmt.clone())),
+        })
     }
 
     // --- def-use readings -----------------------------------------------------------------------
@@ -1111,6 +1155,22 @@ impl Subroutine {
             canonical,
             number: OnceLock::new(),
         }))
+    }
+
+    /// This subroutine over `axes` with `body` and `seed` its own: itself where they are what it holds.
+    pub fn with_parts(
+        self: &Arc<Self>,
+        axes: Axes,
+        body: Body,
+        seed: Option<Arc<Subroutine>>,
+    ) -> Result<Arc<Subroutine>> {
+        let same = body.ptr_eq(&self.body)
+            && seed.as_ref().map(Arc::as_ptr) == self.seed.as_ref().map(Arc::as_ptr)
+            && Arc::ptr_eq(&axes, &self.axes);
+        if same {
+            return Ok(self.clone());
+        }
+        Subroutine::new(self.name, axes, body, self.result, seed)
     }
 
     /// Whether this is a recurrence: a subroutine with a seed, which its body reads one step back.

@@ -152,7 +152,8 @@ one place, with no search:
   head. One projection read at several columns is one subroutine over its own columns, called at each.
 - **Each reduction the kernel folds itself**, in its own statements and in the subroutines it keeps. A reduction read
   once is no repeated work, and it is a seam all the same: the boundary between two kernels. The cut makes it a
-  subroutine where it reads the kernel (`outlined`), by the step the normal form makes one with (`outline_value`).
+  subroutine where it reads the kernel (`outlined`), by the step the normal form makes one with: one entry of the
+  crate gives every reduction as a call (`reductions_outlined`).
   It is the value its reader takes: where a rounding is the reduction's one reader, the seam is the rounded
   reduction, as the normal form names it where that value is repeated work, so a reduction and its rounding are
   never two seams over the same cells.

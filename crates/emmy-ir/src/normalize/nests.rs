@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::axes::{loop_over, storage_order};
-use super::{extend_simplify_ctx, operations};
+use super::{extend_simplify_ctx, operations, until_final};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine, exposed_defines, free_names};
 use crate::elementwise::Operation;
@@ -34,15 +34,13 @@ use crate::{Error, Name, Result};
 
 /// The normal form of `body`'s operations over the loops its nests share ([`merge_sibling_nests`]).
 pub(crate) fn operations_over_shared_loops(body: &Body) -> Result<Body> {
-    let mut out = operations(body)?;
-    for _ in 0..8 {
-        let merged = merge_sibling_nests(&out)?;
-        if merged.ptr_eq(&out) {
-            return Ok(out);
+    until_final(operations(body)?, "the merge of sibling nests", |out| {
+        let merged = merge_sibling_nests(out)?;
+        match merged.ptr_eq(out) {
+            true => Ok(None),
+            false => operations(&merged).map(Some),
         }
-        out = operations(&merged)?;
-    }
-    super::unsettled(&out, "the merge of sibling nests")
+    })
 }
 
 /// `body` with the nests of its stores over the loops they share, the loops in their one order. `body` itself where

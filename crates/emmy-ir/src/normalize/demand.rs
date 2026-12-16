@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::subroutines::RETURN;
-use super::{coordinates, inner_ctx, with_bodies};
+use super::{coordinates, inner_ctx, until_final, with_bodies};
 use crate::body::Body;
 use crate::expr::{
     Constraint, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
@@ -140,22 +140,19 @@ fn assume(
         }
         expression.map_children(&mut |child| held(child, facts, ctx))
     }
-    let mut current = expression.clone();
-    for _ in 0..4 {
-        let seen = held(&current, facts, ctx);
-        if seen == current {
-            break;
+    until_final(expression.clone(), "a value under its tests", |current| {
+        let seen = held(current, facts, ctx);
+        match seen == *current {
+            true => Ok(None),
+            false => seen.simplify_as(ctx, class).map(Some),
         }
-        current = seen.simplify_as(ctx, class)?;
-    }
-    Ok(current)
+    })
 }
 
 /// `facts` with each test that is no constraint read under the others, so one a guard hides (`(p ? i : 0) < 4`
 /// beside `p`) is the constraint it is once the guard is gone (`i < 4`).
 fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {
-    let mut held = facts.clone();
-    for _ in 0..4 {
+    until_final(facts.clone(), "the tests read under one another", |held| {
         let mut next = Facts {
             held: held.held.clone(),
             rest: Vec::new(),
@@ -170,12 +167,8 @@ fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {
                 next = next.with(&seen, ctx);
             }
         }
-        held = next;
-        if !changed {
-            break;
-        }
-    }
-    Ok(held)
+        Ok(changed.then_some(next))
+    })
 }
 
 /// Whether `stmt` is a value read only where its readers read it: a load, a pure definition, or a read of a

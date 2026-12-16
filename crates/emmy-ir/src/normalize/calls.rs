@@ -11,7 +11,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{assign, canonical_subroutine, extend_simplify_ctx, inner_ctx, with_bodies};
+use super::seeds::read_before_first;
+use super::{
+    assign, canonical_subroutine, extend_simplify_ctx, inner_ctx, until_final, with_bodies,
+};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine, free_names, ordered_sibling_defs};
 use crate::expr::{Expression, SimplifyCtx};
@@ -19,10 +22,6 @@ use crate::field::{Exprs, SubroutineRef};
 use crate::order::topological_sort;
 use crate::statement::{Call, Statement, StatementType};
 use crate::{Error, Name, Result};
-
-/// How many times a recurrence's body is expanded and formed again before the step gives up: forming a recurrence
-/// reads its seed by a call where no earlier step defined the cell, which is one more call to expand.
-const ROUNDS: usize = 8;
 
 /// How many statements one nest of a body written out may hold for each statement of the kernel and of the
 /// subroutines it reaches. Nests side by side share nothing until they are merged, so each is counted alone. A subroutine read at several cells is written out once per cell, and a chain of such subroutines once per
@@ -109,6 +108,7 @@ fn expands(body: &Body, steps: bool, seen: &mut HashSet<usize>) -> bool {
         .any(|here| match &**here.stmt() {
             Statement::Call(call) => {
                 !kept(&call.target, steps)
+                    || read_before_first(call).is_some()
                     || (seen.insert(object(&call.target.0))
                         && (expands(&call.target.body, steps, seen)
                             || call
@@ -238,9 +238,11 @@ impl Expansion {
             }
             with_bodies(stmt, bodies)
         } else if let Statement::Call(call) = &**stmt {
+            let seed = read_before_first(call);
+            let call = seed.as_ref().unwrap_or(call);
             if kept(&call.target, self.steps) {
                 let target = self.subroutine(&call.target.0)?;
-                match Arc::ptr_eq(&target, &call.target.0) {
+                match seed.is_none() && Arc::ptr_eq(&target, &call.target.0) {
                     true => stmt.clone(),
                     false => Arc::new(Statement::Call(Call {
                         target: SubroutineRef(target),
@@ -331,7 +333,8 @@ impl Expansion {
     }
 
     /// `sub`, a subroutine whose call stays or a seed, with the calls of its body expanded; a recurrence is formed
-    /// again, its seed expanded like any body, and expanded again while forming it leaves a call.
+    /// again, its seed expanded like any body, and expanded again while forming it leaves a call: it reads its seed by
+    /// one where no earlier step defined the cell.
     fn subroutine(&mut self, sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         let key = object(sub);
         if let Some(known) = self.done.get(&key) {
@@ -343,33 +346,20 @@ impl Expansion {
             .as_ref()
             .map(|seed| self.subroutine(seed))
             .transpose()?;
-        let reseeded = seed
-            .iter()
-            .zip(&sub.seed)
-            .any(|(new, old)| !Arc::ptr_eq(new, old));
-        let mut out = sub.clone();
-        for round in 0.. {
+        let mut reseeded = seed.filter(|new| !sub.seed.iter().any(|old| Arc::ptr_eq(new, old)));
+        let out = until_final(sub.clone(), "the expansion of a recurrence", |out| {
             let body = self.body(&out.body, &out.axes)?;
-            if body.ptr_eq(&out.body) && !(round == 0 && reseeded) {
-                break;
+            let seed = reseeded.take();
+            if body.ptr_eq(&out.body) && seed.is_none() {
+                return Ok(None);
             }
-            if round == ROUNDS {
-                return Err(Error::Value(format!(
-                    "the recurrence {} still holds a call after {ROUNDS} expansions",
-                    out.name
-                )));
+            let seed = seed.or_else(|| out.seed.clone());
+            let formed = Subroutine::new(out.name, out.axes.clone(), body, out.result, seed)?;
+            match formed.is_recurrence() {
+                true => canonical_subroutine(&formed).map(Some),
+                false => Ok(Some(formed)),
             }
-            let seed = if round == 0 {
-                seed.clone()
-            } else {
-                out.seed.clone()
-            };
-            out = Subroutine::new(out.name, out.axes.clone(), body, out.result, seed)?;
-            if !out.is_recurrence() {
-                break;
-            }
-            out = canonical_subroutine(&out)?;
-        }
+        })?;
         self.done.insert(key, out.clone());
         Ok(out)
     }

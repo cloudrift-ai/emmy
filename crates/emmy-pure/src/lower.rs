@@ -295,15 +295,9 @@ impl Lowering<'_> {
     fn assemble(&self, nest: usize, path: &[Name]) -> Result<Body> {
         let here = &self.nests[nest];
         let mut items = self.lists[here.paths[path]].clone();
-        let start = match path.last() {
-            Some(last) => here
-                .opened
-                .iter()
-                .position(|n| n == last)
-                .map_or(here.opened.len(), |i| i + 1),
-            None => 0,
-        };
-        for name in &here.opened[start..] {
+        // A term stands under loops in the order they open. A store's own coordinates stand inside its term's loops,
+        // one that opens ahead of them included.
+        for name in here.opened.iter().filter(|name| !path.contains(name)) {
             let mut deeper = path.to_vec();
             deeper.push(*name);
             if here.paths.contains_key(&deeper) {
@@ -369,21 +363,6 @@ impl Lowering<'_> {
             }
             let mut path = node.to_vec();
             path.extend(opened.iter().filter(|n| extra.contains(n)).copied());
-            // `assemble` reaches a path only through loops opened later than the one before, so a store whose
-            // coordinate opens ahead of the term's own would be stored nowhere.
-            let at = |name: &Name| opened.iter().position(|o| o == name);
-            if path
-                .windows(2)
-                .any(|pair| match (at(&pair[0]), at(&pair[1])) {
-                    (Some(outer), Some(inner)) => inner <= outer,
-                    _ => false,
-                })
-            {
-                return Err(Error::Value(format!(
-                    "a store over {path:?} opens a coordinate ahead of the term it stores, which no loop of the term \
-                     encloses"
-                )));
-            }
             let list = self.sink(nest, &path);
             self.lists[list].push(stmt);
         }

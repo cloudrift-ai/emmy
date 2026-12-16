@@ -29,7 +29,6 @@ use super::{
 use crate::body::{Body, free_names};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
-use crate::field::SubroutineRef;
 use crate::identity::canonicalize_identity;
 use crate::numbering::{By, Proved, prove};
 use crate::statement::*;
@@ -716,7 +715,7 @@ pub(super) fn placed(proved: &Proved, step: i64, copy: &Body) -> Result<bool> {
     };
     // One kernel over the same buffers, each in the same place: an identity tells a buffer by its use alone.
     let kernel = |body: &Body| -> Result<(String, Vec<Name>)> {
-        let identity = canonicalize_identity(&expand_calls(&seeded(body)?)?, false, None)?;
+        let identity = canonicalize_identity(&expand_calls(body)?, false, None)?;
         Ok((identity.key, identity.arguments))
     };
     // A body the step leaves no kernel (an extent below one) is no copy of anything.
@@ -724,28 +723,6 @@ pub(super) fn placed(proved: &Proved, step: i64, copy: &Body) -> Result<bool> {
         return Ok(false);
     };
     Ok(there == kernel(copy)?)
-}
-
-/// `body` with every call of a recurrence at a step before its first a call of its seed, at the call's cell.
-fn seeded(body: &Body) -> Result<Body> {
-    body.try_map_stmts(&mut |stmt| {
-        if let Statement::Call(call) = &**stmt
-            && let Some(seed) = &call.target.seed
-            && let Some(step) = call.args.first()
-            && step
-                .simplify(&SimplifyCtx::empty())?
-                .int_literal()
-                .is_some_and(|step| step < 0)
-        {
-            return Ok(Some(Arc::new(Statement::Call(Call {
-                name: call.name,
-                target: SubroutineRef(seed.clone()),
-                args: call.args[1..].to_vec().into(),
-                recur: None,
-            }))));
-        }
-        Ok(Some(stmt.clone()))
-    })
 }
 
 /// What `site`'s select reads through the branch that binds `value`, as a body of its own: the loops around the

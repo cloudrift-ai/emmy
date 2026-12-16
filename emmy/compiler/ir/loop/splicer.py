@@ -90,7 +90,7 @@ def splice_loops(
     try:
         body = joined({tag: op.body for tag, op in loops.items()}, splice_edges, roots)
     except NotSupported as exc:
-        # The join hit an unsupported pattern (σ-solve, a store that is no subroutine): it surfaces as None, and the
+        # The join hit an unsupported pattern (a store that is no subroutine): it surfaces as None, and the
         # debug log says which. A region that cannot be one kernel is raised: a compiler bug, never a smaller region.
         if isinstance(exc, UnfusableStmt):
             raise

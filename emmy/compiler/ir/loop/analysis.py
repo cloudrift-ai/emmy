@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import Expression
 from emmy.compiler.ir.stmt import Accum, Body, Cond, Loop, Statement, Write
 
 
@@ -39,14 +38,8 @@ class BodyAnalysis:
     - ``reduce_axes``: ``Accum`` name → its reduce ``Axis`` (the tail of
       the raw enclosing chain, stripped from ``scopes``). Only present
       for ``Accum`` defs.
-    - ``reduce_ranges``: ``Accum`` name → the range its reduce loop walks, over the coordinates around
-      that loop. Only present where the loop states one.
     - ``writes``: every ``Write`` stmt paired with the ``Scope`` it sits
       in — one entry per output, in body order.
-    - ``live_axes``: SSA name → axis names transitively reachable through
-      Expression subtrees (``Load.index``, ``SelectBranch.select``) while resolving
-      the stmt's dep chain. For an ``Accum``, the reduce axis is excluded
-      since it gets freshened at emission time.
     """
 
     body: Body
@@ -54,8 +47,6 @@ class BodyAnalysis:
     scopes: dict[str, Scope]
     reduce_axes: dict[str, Axis]
     writes: tuple[tuple[Write, Scope], ...]
-    live_axes: dict[str, frozenset[str]]
-    reduce_ranges: dict[str, tuple[Expression, Expression]] = field(default_factory=dict)
 
     @classmethod
     def from_body(cls, body: Body, enclosing: tuple[Axis, ...] = ()) -> BodyAnalysis:
@@ -64,13 +55,12 @@ class BodyAnalysis:
         defs: dict[str, Statement] = {}
         scopes: dict[str, Scope] = {}
         reduce_axes: dict[str, Axis] = {}
-        reduce_ranges: dict[str, tuple[Expression, Expression]] = {}
         writes: list[tuple[Write, Scope]] = []
 
-        def walk(stmts: Body, scope: Scope, walked: tuple[Expression, Expression] | None = None) -> None:
+        def walk(stmts: Body, scope: Scope) -> None:
             for s in stmts:
                 if isinstance(s, Loop):
-                    walk(s.body, scope.nest(s.axis), s.range)
+                    walk(s.body, scope.nest(s.axis))
                 elif isinstance(s, Cond):
                     walk(s.body, scope)
                     walk(s.else_body, scope)
@@ -81,8 +71,6 @@ class BodyAnalysis:
                     if scope.enclosing:
                         reduce_axes[s.name] = scope.enclosing[-1]
                         scopes[s.name] = Scope(enclosing=scope.enclosing[:-1])
-                        if walked is not None:
-                            reduce_ranges[s.name] = walked
                     else:
                         scopes[s.name] = scope
                 elif isinstance(s, Write):
@@ -95,17 +83,12 @@ class BodyAnalysis:
                         scopes[name] = scope
 
         walk(body, Scope(enclosing))
-        bound = body
-        for axis in reversed(enclosing):
-            bound = Body((Loop(axis, bound),))
         return BodyAnalysis(
             body=body,
             defs=defs,
             scopes=scopes,
             reduce_axes=reduce_axes,
             writes=tuple(writes),
-            live_axes=bound.axis_dependencies,
-            reduce_ranges=reduce_ranges,
         )
 
     def observes_running_accumulator(self, write: Write, scope: Scope) -> bool:

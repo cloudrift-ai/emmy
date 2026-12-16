@@ -7,8 +7,7 @@ from dataclasses import replace
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import Load, LoopOp, splice_graph
-from emmy.compiler.ir.loop.assembly import over_subroutines
-from emmy.compiler.ir.stmt import Body, Call, Statement, Subroutine
+from emmy.compiler.ir.stmt import Body, Statement
 
 
 def writes_in_place(node: Node) -> bool:
@@ -29,29 +28,18 @@ def live_outputs_of(graph: Graph, region: set[str]) -> tuple[str, ...]:
     return tuple(live)
 
 
-def typed(body: Body, types: dict, done: dict[Subroutine, Subroutine] | None = None) -> Body:
+def typed(body: Body, types: dict) -> Body:
     """``body`` with each load of a buffer of ``types`` that says no type saying that one, at any depth and in every
-    subroutine it calls."""
-    done = {} if done is None else done
-
-    def over(target: Subroutine) -> Subroutine:
-        if target not in done:
-            inner = typed(target.body, types, done)
-            seed = None if target.seed is None else over(target.seed)
-            same = inner == target.body and seed is target.seed
-            done[target] = target if same else Subroutine(target.name, target.axes, inner, target.result, seed)
-        return done[target]
+    subroutine it reaches."""
 
     def visit(stmt: Statement) -> Statement:
-        if isinstance(stmt, Load) and stmt.input in types:
-            if stmt.dtype not in (None, types[stmt.input]):
-                raise ValueError(f"the load of {stmt.input!r} says {stmt.dtype}, and its buffer is {types[stmt.input]}")
-            return stmt if stmt.dtype is not None else stmt.replace(dtype=types[stmt.input])
-        if isinstance(stmt, Call):
-            return over_subroutines(stmt, over)
-        return stmt
+        if not isinstance(stmt, Load) or stmt.input not in types:
+            return stmt
+        if stmt.dtype not in (None, types[stmt.input]):
+            raise ValueError(f"the load of {stmt.input!r} says {stmt.dtype}, and its buffer is {types[stmt.input]}")
+        return stmt if stmt.dtype is not None else stmt.replace(dtype=types[stmt.input])
 
-    return body.map(visit)
+    return body.map_reached(lambda target: target.with_body(target.body.map(visit))).map(visit)
 
 
 def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...]) -> LoopOp | None:

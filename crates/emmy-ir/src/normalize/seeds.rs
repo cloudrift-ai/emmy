@@ -1,4 +1,7 @@
-//! The seed step: a read of a recurrence at a cell no earlier step defined is a call of its seed.
+//! Where a recurrence is read at its seed: before its first step, and at a cell no earlier step defined. Both reads are
+//! calls of the seed.
+//!
+//! A call that names a step before the first one is a read of the seed wherever it stands ([`read_before_first`]).
 //!
 //! A state holds its seed until a step defines a cell, and a step that keeps the state as it stands wherever a test
 //! fails defines exactly the cells the test holds for. Where the test pins one coordinate of the cell to the step
@@ -38,6 +41,23 @@ pub(crate) fn read_recurrence_seeds(stored: &Body, seed: &Arc<Subroutine>) -> Re
         Some(found) => seeded_calls(stored, &found, seed, &SimplifyCtx::empty()),
         None => Ok(stored.clone()),
     }
+}
+
+/// `call`, where it calls a recurrence at a step before its first, as the call of the seed at the same cell.
+pub(crate) fn read_before_first(call: &Call) -> Option<Call> {
+    let seed = call.target.seed.as_ref()?;
+    let step = call
+        .args
+        .first()
+        .filter(|step| step.free_vars().is_empty())?;
+    let step = step.simplify(&SimplifyCtx::empty()).ok()?;
+    step.int_literal().filter(|step| *step < 0)?;
+    Some(Call {
+        name: call.name,
+        target: SubroutineRef(seed.clone()),
+        args: call.args[1..].to_vec().into(),
+        recur: None,
+    })
 }
 
 fn ahead(body: &Body) -> Option<Ahead> {
@@ -201,5 +221,15 @@ for s in 0..5:
         // The read of the cell as it stood is read by nothing now, and is gone: the three others stay.
         let (kept, seen) = recurs(&WALK.replace("old when true", "new when true"));
         assert_eq!(kept, 3, "{seen}");
+    }
+
+    #[test]
+    fn a_call_at_the_step_before_the_first_is_the_seed_at_the_cell() {
+        let at = |step: &str| {
+            let call = format!("v = call S[T]({step}, i, j)");
+            text(&normalize_body(&body(&WALK.replace("v = call S[T](s, i, j)", &call))).unwrap())
+        };
+        assert!(!at("0 - 1").contains("call"), "{}", at("0 - 1"));
+        assert!(at("0").contains("seed"), "{}", at("0"));
     }
 }

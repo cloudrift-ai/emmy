@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use super::affine_terms;
 use super::in_place::InPlace;
-use super::outline::{Site, Way, one_subroutine, outline_values, site};
-use super::{folded, inner_ctx, without_accum};
+use super::outline::{Site, Way, one_subroutine, outline_value, outline_values, site};
+use super::{canonical_subroutine, folded, inner_ctx, without_accum};
 use crate::axis::Axis;
 use crate::body::Body;
 use crate::dtype::DType;
@@ -38,6 +38,36 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
         return Ok(body.clone());
     }
     reading.back(&ruled)
+}
+
+/// `body`, a kernel in its normal form, with every reduction a subroutine: each one `body` or a subroutine it reaches
+/// folds itself, read once, becomes a call too. A reduction is made one as its reader takes it, with the rounding to a
+/// narrower type ([`narrows`]) where that is its one reader. It is the kernel a cut reads: each of its seams is a call.
+pub fn reductions_outlined(body: &Body) -> Result<Body> {
+    fn outlined(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Body> {
+        let (reading, types) = (Readers::of(body), said(body));
+        let mut made = body.clone();
+        for folded in body.defined_states() {
+            let taken = match reading.reader(*folded) {
+                Some((place, Some(name))) => match &*reading.stmts[place] {
+                    Statement::Assign(assign) if narrows(assign, &types) => name,
+                    _ => *folded,
+                },
+                _ => *folded,
+            };
+            if !roots.contains(&taken)
+                && let Some((kept, _)) = outline_value(&made, taken, around, roots)?
+            {
+                made = kept;
+            }
+        }
+        Ok(made)
+    }
+    let called = body.map_reached(&mut |target| {
+        let body = outlined(&target.body, &target.axes, &[target.result])?;
+        canonical_subroutine(&target.with_parts(target.axes.clone(), body, target.seed.clone())?)
+    })?;
+    outlined(&called, &[], &[])
 }
 
 /// Whether `stmt` computes a value: it folds, selects, applies an operation, or rounds a value to a narrower type.
@@ -702,6 +732,7 @@ fn placed(body: &Body) -> Result<Body> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Statement, reductions_outlined};
     use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
 
@@ -911,6 +942,37 @@ mod tests {
             seen[..kernel].contains("f16 v") && !seen[kernel..].contains("f16 "),
             "{seen}"
         );
+    }
+
+    #[test]
+    fn the_cut_reads_every_reduction_as_its_reader_takes_it() {
+        // One sum is read once, so the kernel holds it written out; the other is rounded by its one reader. The cut
+        // reads both as calls, the rounding the second one's last statement, and a scope that folds nothing as it is.
+        let body = body(
+            "for i in 0..4:
+  for k in 0..8:
+    x = load a[i, k]
+    s <- add(s, x) over k
+  o[i] = s
+  for k in 0..8:
+    y = load b[i, k]
+    t <- add(t, y) over k
+  bf16 r = t
+  q[i] = r",
+        );
+        let outlined = reductions_outlined(&normalize_body(&body).unwrap()).unwrap();
+        let mut results = Vec::new();
+        outlined
+            .map_reached(&mut |target| {
+                let last = target.body.definitions()[&target.result].clone();
+                results.push(matches!(*last, Statement::Assign(_)));
+                Ok::<_, crate::Error>(target)
+            })
+            .unwrap();
+        results.sort();
+        assert_eq!(results, [false, true]);
+        assert!(outlined.accums().is_empty());
+        assert!(reductions_outlined(&outlined).unwrap().ptr_eq(&outlined));
     }
 
     #[test]

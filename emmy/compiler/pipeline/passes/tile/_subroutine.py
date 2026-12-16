@@ -58,7 +58,7 @@ from emmy.compiler.ir.stmt import (
     canonical_subroutine,
     dtype_promote,
     expand_calls,
-    outline_value,
+    reductions_outlined,
     steps_written_out,
     written_out,
 )
@@ -174,7 +174,7 @@ def seam_token(parent: TileOp, spelling: str) -> str:
 
 def reduction(target: Subroutine) -> Accum | None:
     """The reduction ``target``'s value is, or ``None``: what it folds, or what it folds rounded as its reader takes it
-    (``_folded``)."""
+    (``reductions_outlined``)."""
     value = target.body.definitions[target.result]
     if isinstance(value, Assign) and isinstance(value.value, Var):
         value = target.body.definitions.get(value.value.name)
@@ -211,7 +211,7 @@ def _regions(body: Body) -> tuple[tuple[str, ...], ...]:
 def outlined(tile: TileOp) -> Body:
     """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. The subroutines are the
     kernel's own, and each reduction it reads once, which the kernel keeps written out, is made one here, as its
-    reader takes it (``_folded``)."""
+    reader takes it (``reductions_outlined``)."""
     # A value of a step is no seam: the cut reads the kernel with each computed where it is read.
     body = steps_written_out(tile.loop.body)
     return _outlined(body.exact_hash, body)
@@ -221,52 +221,7 @@ def outlined(tile: TileOp) -> Body:
 def _outlined(exact: int, body: Body) -> Body:
     # ``exact`` keys the memo beside the body: two bodies that differ in a size hint alone are equal, and each
     # keeps its own hint in the body outlined from it.
-    formed: dict[Subroutine, Subroutine] = {}
-
-    def place(stmts: Body, around: tuple, roots: tuple[str, ...]) -> Body:
-        """One place of the kernel: the subroutines it calls first, then each reduction it folds itself."""
-        stmts = stmts.map(lambda stmt: stmt.replace(target=over(stmt.target)) if isinstance(stmt, Call) else stmt)
-        for name in _folded(stmts):
-            if name not in roots and (found := outline_value(stmts, name, around, list(roots))) is not None:
-                stmts = found[0]
-        return stmts
-
-    def over(target: Subroutine) -> Subroutine:
-        if target not in formed:
-            inner = place(target.body, target.axes, (target.result,))
-            seed = None if target.seed is None else over(target.seed)
-            same = inner == target.body and seed is target.seed
-            formed[target] = target if same else canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result, seed))
-        return formed[target]
-
-    return _stored_as_codes(place(body, (), ()))
-
-
-def _folded(body: Body) -> list[str]:
-    """The value of each reduction ``body`` folds, at any depth, each after the ones its loop holds: the accumulator,
-    or its rounding where that is its one reader. A reduction's carrier is f32, and the rounding its source program
-    performed is part of the value its reader takes, so the two are one seam."""
-    found: list[str] = []
-    readers: dict[str, list[Statement]] = {}
-    for stmt in body.iter():
-        if not stmt.nested():
-            for name in Body((stmt,)).ssa_uses:
-                readers.setdefault(name, []).append(stmt)
-
-    def walk(stmts: Body) -> None:
-        for stmt in stmts:
-            for nested in stmt.nested():
-                walk(nested)
-            if isinstance(stmt, Accum) and stmt.name not in found:
-                found.append(stmt.name)
-
-    def taken(name: str) -> str:
-        read = [stmt for stmt in readers.get(name, ()) if not (isinstance(stmt, Accum) and stmt.name == name)]
-        rounds = len(read) == 1 and isinstance(read[0], Assign) and read[0].value == Var(name) and read[0].dtype is not None
-        return read[0].name if rounds and read[0].dtype.nbytes < 4 else name
-
-    walk(body)
-    return [taken(name) for name in found]
+    return _stored_as_codes(reductions_outlined(body))
 
 
 def _codes(target: Subroutine) -> Subroutine | None:
@@ -302,34 +257,24 @@ def _stored_as_codes(body: Body) -> Body:
     """``body`` with every value decoded from codes the kernel computes read through the subroutine of the codes: a
     cut stores the codes, the exact element the kernel's own quantize produced at its storage width, and each reader
     decodes them, so a contraction reads its operand as a stored tensor of that dtype."""
-    decoding = {target: found for target in definitions(body) if (found := _codes(target)) is not None}
-    if not decoding:
-        return body
-    rewritten: dict[Subroutine, Subroutine] = {}
+    decoding: dict[Subroutine, Subroutine] = {}
 
     def over(target: Subroutine) -> Subroutine:
-        found = rewritten.get(target)
-        if found is None:
-            inner = target.body.map(call)
-            seed = None if target.seed is None else over(target.seed)
-            same = inner == target.body and seed is target.seed
-            found = rewritten[target] = (
-                target if same else canonical_subroutine(Subroutine(target.name, target.axes, inner, target.result, seed))
-            )
-        return found
+        made = canonical_subroutine(target.with_body(target.body.map(call)))
+        if (found := _codes(made)) is not None:
+            decoding[made] = found
+        return made
 
     def call(stmt: Statement):
-        if not isinstance(stmt, Call):
-            return stmt
-        read = decoding.get(stmt.target)
+        read = decoding.get(stmt.target) if isinstance(stmt, Call) else None
         if read is None:
-            return (stmt.replace(target=over(stmt.target)),)
+            return stmt
         # The decode is computed where its value is read, from a call of the codes.
         rename = {name: f"{stmt.name}_{name}" for name in read.body.definitions}
         given = Sigma(dict(zip(read.params, stmt.args, strict=True)))
-        return (*(inner.rename(rename).substitute(given) for inner in read.body.map(call)), Assign(stmt.name, Var(rename[read.result])))
+        return (*(inner.rename(rename).substitute(given) for inner in read.body), Assign(stmt.name, Var(rename[read.result])))
 
-    return body.map(call)
+    return body.map_reached(over).map(call)
 
 
 def _stored_whole(body: Body) -> set[Subroutine]:
@@ -936,8 +881,7 @@ def _steps_read(body: Body) -> dict[Subroutine, set]:
     """The steps each recurrence ``body`` reaches is read at: by ``body`` and by every subroutine it reaches, the
     steps and the seeds of the recurrences among them. A read a recurrence makes of itself, a step back, is none."""
     steps: dict[Subroutine, set] = {}
-    seeds = (target.seed for target in recurrences(body))
-    for stmts in (body, *(target.body for target in (*definitions(body), *seeds))):
+    for stmts in (body, *(target.body for target in body.reached())):
         for stmt in stmts.iter():
             if isinstance(stmt, Call) and stmt.target.seed is not None:
                 steps.setdefault(stmt.target, set()).add(stmt.args[0])

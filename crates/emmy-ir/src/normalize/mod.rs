@@ -166,15 +166,14 @@ pub fn written_out(body: &Body) -> Result<Body> {
 /// writing out without the roll, which the roll reads a step with.
 pub(crate) fn expanded(body: &Body) -> Result<Body> {
     // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
-    let mut out = operations_over_shared_loops(&expand_calls(body)?)?;
-    for _ in 0..8 {
-        let expanded = expand_calls(&out)?;
-        if expanded.ptr_eq(&out) {
-            return Ok(out);
+    let first = operations_over_shared_loops(&expand_calls(body)?)?;
+    until_final(first, "the writing out of a body's calls", |out| {
+        let expanded = expand_calls(out)?;
+        match expanded.ptr_eq(out) {
+            true => Ok(None),
+            false => operations_over_shared_loops(&expanded).map(Some),
         }
-        out = operations_over_shared_loops(&expanded)?;
-    }
-    unsettled(&out, "the writing out of a body's calls")
+    })
 }
 
 /// `body`, a kernel in normal form, with the values of its steps computed where they are read
@@ -208,17 +207,12 @@ pub fn optimize_body(body: &Body) -> Result<Body> {
 
 /// The optimized form, computed afresh.
 pub fn optimize_uncached(body: &Body) -> Result<Body> {
-    let mut stmts = distinct_names(&topological_sort(body)?);
-    for _ in 0..8 {
-        let prepared = prepared(&stmts, false)?;
-        let folded = fold_conditions(&fold_trivial_selects(&prepared));
+    let first = distinct_names(&topological_sort(body)?);
+    until_final(first, "the optimized form", |stmts| {
+        let folded = fold_conditions(&fold_trivial_selects(&prepared(stmts, false)?));
         let next = one_operation_per_definition(&folded, &HashSet::new());
-        if next == stmts {
-            return Ok(next);
-        }
-        stmts = next;
-    }
-    unsettled(&stmts, "the optimized form")
+        Ok((next != *stmts).then_some(next))
+    })
 }
 
 /// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it once, and
@@ -239,24 +233,19 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     let body = &canonical_calls(body)?;
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
-    let mut stmts = rename_ssa_sequential(&topological_sort(body)?);
+    let first = rename_ssa_sequential(&topological_sort(body)?);
     // The split feeds the steps ahead of it, so the steps run again after a split that changed the body. The order
     // permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
     // turn spells by: the form is final when one whole round leaves the body alone.
-    for _ in 0..8 {
-        let prepared = prepare_body(&stmts)?;
+    until_final(first, "the normal form of the operations", |stmts| {
+        let prepared = prepare_body(stmts)?;
         let split = one_region_per_sum(&fold_trivial_selects(&prepared));
         if split != prepared {
-            stmts = split;
-            continue;
+            return Ok(Some(split));
         }
         let next = drop_unread_values(&canonical_order(&prepared)?);
-        if next == stmts {
-            return Ok(next);
-        }
-        stmts = next;
-    }
-    unsettled(&stmts, "the normal form of the operations")
+        Ok((next != *stmts).then_some(next))
+    })
 }
 
 /// The exact simplifications, then every value placed once; the three run until the first two leave a placed body
@@ -278,10 +267,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     stmts = fold_typed_zeros(&stmts);
     stmts = inline_literals(&stmts);
     stmts = drop_unread_values(&stmts);
-    let mut settled: Option<Body> = None;
-    for _ in 0..8 {
+    let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
-            merge_sibling_reduce_loops(&canonical_ranges(&stmts)?)?
+            merge_sibling_reduce_loops(&canonical_ranges(stmts)?)?
         } else {
             stmts.clone()
         };
@@ -289,8 +277,8 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         let simplified = fold_neutral_reductions(&simplify_body(&read)?);
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
-        if settled.as_ref() == Some(&simplified) {
-            return Ok(simplified);
+        if settled && simplified == *stmts {
+            return Ok(None);
         }
         let (groups, numbering) = congruent_states(&simplified);
         let placed_values = match &numbering {
@@ -308,19 +296,34 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
                 &simplify_under_demand(&next)?,
             )?)?);
         }
-        stmts = next.clone();
-        settled = Some(next);
-    }
-    unsettled(&stmts, "the merge, simplification and placement")
+        Ok(Some(next))
+    };
+    // A body is final once its values were placed, so the first round always places them.
+    let first = placed(&stmts, false)?.unwrap_or(stmts);
+    until_final(first, "the merge, simplification and placement", |stmts| {
+        placed(stmts, true)
+    })
 }
 
-/// The error of a fixed point that did not settle in eight rounds, with the body it reached.
-fn unsettled(stmts: &Body, steps: &str) -> Result<Body> {
-    let mut lines = Vec::new();
-    crate::text::body_lines(stmts, "  ", &mut lines)?;
+/// How many rounds a fixed point may take before it is taken for one that goes round for ever. It is no budget: the
+/// depth of what a body holds is what the rounds follow.
+const ROUNDS: usize = 256;
+
+/// `value` with `round` taken until it finds nothing more to do (`None`). An error where it never does, so no step
+/// stops on a value it would still change.
+pub(crate) fn until_final<T>(
+    mut value: T,
+    steps: &str,
+    mut round: impl FnMut(&T) -> Result<Option<T>>,
+) -> Result<T> {
+    for _ in 0..ROUNDS {
+        match round(&value)? {
+            None => return Ok(value),
+            Some(next) => value = next,
+        }
+    }
     Err(Error::Value(format!(
-        "{steps} did not settle in eight rounds:\n{}",
-        lines.join("\n")
+        "{steps} did not settle in {ROUNDS} rounds"
     )))
 }
 
@@ -417,9 +420,10 @@ pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
 use nests::operations_over_shared_loops;
-pub use outline::{outline_value, stored_subroutine, value_subroutine};
+pub use outline::{stored_subroutine, value_subroutine};
 pub use place::*;
 pub use ranges::*;
+pub use repeated::reductions_outlined;
 use repeated::repeated_work;
 use roll::roll_chains;
 pub use selects::*;
@@ -457,6 +461,23 @@ for i in 0..8:
   r = w * acc
   out[i] = r
 ";
+
+    #[test]
+    fn a_chain_deeper_than_any_number_of_rounds_settles() {
+        // Two values of a link are one only once the two they read are, so each link takes a round.
+        let mut lines = vec!["a0 = load X[i]".to_owned(), "b0 = load X[i]".to_owned()];
+        for link in 1..24 {
+            let before = link - 1;
+            lines.push(format!("a{link} = a{before} + b{before}"));
+            lines.push(format!("c{link} = exp(a{link})"));
+            lines.push(format!("b{link} = b{before} + a{before}"));
+        }
+        lines.push("out[i] = c23".to_owned());
+        let body = parse_body(&format!("for i in 0..8:\n  {}", lines.join("\n  "))).unwrap();
+        let seen = body_text(&normalize_body(&body).unwrap()).unwrap();
+        assert_eq!(seen.matches("load").count(), 1, "{seen}");
+        assert_eq!(seen.matches('+').count(), 0, "{seen}");
+    }
 
     #[test]
     fn a_value_two_readers_share_is_one_form_written_once_or_once_per_reader() {

@@ -909,7 +909,7 @@ That kernel stores and loads one buffer within a step, so the order of its sibli
 keeps the loops that store in the order of the kernel's stores, which is the order of the kernel the term was lifted
 from (`Fold.lower`).
 
-**How a value is made a subroutine** (`outline_value`). The subroutine is the value with everything it
+**How a value is made a subroutine** (`normalize/outline.rs`). The subroutine is the value with everything it
 reads, down to the loads and to the calls of other subroutines. A value is a subroutine only where it is a value of
 its coordinates: not under a condition, not an accumulator another statement reads while it runs or a later loop goes
 on folding, not a value that reads such an accumulator as far as its loop has run, and not one that reads a
@@ -952,7 +952,8 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
 
 Making a subroutine is two layers, as the normal form is. `value_subroutine` is the first alone: the value over the
 bare coordinates it reads, with no canonical parameters and no name. Fusion's join takes that layer, since the normal
-form writes its subroutines out at once and naming each loop of a region costs the region's normal form again.
+form writes its subroutines out at once and naming each loop of a region costs the region's normal form again. So does
+the forming of a recurrence from its storing kernel: the step is the value the kernel stores (`stored_subroutine`).
 
 **A reader that needs every operation reads the kernel written out** (`written_out`). It is no switch on the normal
 form: the reader takes the form one layer earlier. The expansion puts the subroutine's body in place of the call, at
@@ -1117,11 +1118,11 @@ writes the chain out, and the answer is the roll, never a smaller region.
 - the seed reading — a read of a recurrence at a cell no earlier step defined is a call of its seed. It runs on the
   recurrence's storing kernel when the recurrence's subroutine is made canonical. A step that keeps the state as it
   stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines one row a step;
-  a read at a row no earlier step reached is a call of the seed. A
-  forward substitution reads its coefficients from the row it is about to define, so they are no part of its state
-  and the step is affine in what is. Which copy of the value a kernel reads is where its bytes come from, and that is
-  a lowering's to say: a kernel that keeps its state in shared memory serves such a read from the state it holds
-  (`lowering/materialize/035_shared_carry`).
+  a read at a row no earlier step reached is a call of the seed. So is a read at the step before the first, wherever a
+  call names that step as a number. A forward substitution reads its coefficients from the row it is about to define,
+  so they are no part of its state and the step is affine in what is. Which copy of the value a kernel reads is where
+  its bytes come from, and that is a lowering's to say: a kernel that keeps its state in shared memory serves such a
+  read from the state it holds (`lowering/materialize/035_shared_carry`).
 - `merge_sibling_nests` — the nests of a kernel share the loops that are one coordinate. A nest is what one store
   computes, read alone: the free loops around the store, in storage order, and every statement it needs. The nests are
   taken in the order of what they compute. So the loops of a kernel follow from what its stores compute, never from how
@@ -1203,11 +1204,13 @@ writes the chain out, and the answer is the roll, never a smaller region.
   stands — ahead of its update the step before, behind it the updated value — so the online softmax's rescale reads the
   old maximum beside the new one. A scope whose bindings and reads wait on each other has no reading, and normalization
   refuses it.
-- The driver repeats whole rounds until one leaves the body alone, and refuses a body that does not settle in eight.
+- The driver repeats whole rounds until one leaves the body alone, and refuses a body that does not settle: every
+  fixed point of the module runs to its end (`until_final`), the bound of 256 rounds there for a step that undoes
+  another's work alone.
   Inside a round, the steps that feed each other run to their own fixed point where they sit: a value placed outside
   its loop can expose a sibling merge, two reads placement made one can leave a predicate constant, and a merge
   exposes values to place, so the merge, the expression simplification and placement run until the first two leave
-  a placed body alone, refused the same way after eight. The split feeds the steps ahead of it — a definition it
+  a placed body alone. The split feeds the steps ahead of it — a definition it
   makes can be placed, and a region it joins can leave a value unread — so a split that changed the body starts the
   round again. The order and the unread-value drop end a round: the drop reads by name, and a cut can splice one cone
   twice under the same names, so a value only its namesake's readers kept alive is unread only once the order has
@@ -1335,8 +1338,7 @@ contraction at all.
 
 ### `loop/splicer.py` — LoopOp merger
 
-The machinery `pipeline/passes/loop/fusion/010_merge_loop_ops.py` calls to splice a DAG of `LoopOp` nodes. `Sigma`
-(from `ir/sigma.py`) is the axis-substitution bookkeeping threaded through the merge.
+The machinery `pipeline/passes/loop/fusion/010_merge_loop_ops.py` calls to splice a DAG of `LoopOp` nodes.
 
 `splice_graph` resolves each internal Load through `Graph.producer(buffer)`, so primary and secondary output buffers
 use the same path. Every graph output supplies an explicit `(loop tag, Write.output)` root. The single-sink
@@ -1353,8 +1355,12 @@ read: the kernel's normal form says which subroutines stay. The Loop IR listing 
 
 Body analysis and the join are fusion's body assembly (`loop/assembly.py`). It consumes bodies and splice edges, and
 uses the statement module through its exported interface. The splicer chooses graph regions and wraps the joined body
-in a validated `LoopOp`. Every legal fusion region is still built whole. The worklist (`Splicer`) is left with one
-job: it outlines the value a recurrence's storing kernel stores, which `recurrence` forms the recurrence from.
+in a validated `LoopOp`. Every legal fusion region is still built whole.
+
+**One walk maps the subroutines a body reaches** (`Body.map_reached`, in the crate). It gives each of them, through
+calls and seeds, to a function once, after the ones it reads and reading what became of them. So the join, the types a
+region's loads take, a bound size and the cut's codes each say what they change in one scope's statements, and a body
+or a subroutine nothing changed in stays the object it was. `Body.reached` lists them in that order.
 
 Before the join, `splice_graph` finds output equivalence clusters: single-owner copy chains ending
 at a terminal graph output, with the same dtype and element count and an exact symbolic proof that the source and
@@ -1392,10 +1398,6 @@ joined, so a region that multiplies is a recurrence the roll did not find, a com
 shrink: shrinking made the kernel set depend on the order the producers were visited in. This is a termination
 bound, not a fusion-quality gate: placement still owns every cut on a merge that CAN be built.
 
-Each splice memoizes `Expression.free_vars()` by expression identity while placing dependencies. Sigma expressions
-remain live for the splice, and identity avoids both repeated coordinate-tree walks and the recursive structural hashing
-a global cache would require; the memo is discarded with the splicer.
-
 `Sigma` computes canonical expression text once for each initial substitution. Derived substitutions created by
 `extend` and `restrict` retain the applicable canonical entries from their parent, so dependency placement neither
 reformats deep coordinate trees nor retains duplicate canonical strings.
@@ -1409,16 +1411,6 @@ output array. One output returns an array; multiple outputs return a tuple in th
 order. Each Write's own scope determines its output shape, so independent sibling nests may reuse axis names with
 different extents. This powers `LoopOp.forward`, so post-fusion graphs run through the default `Backend.run` topo-walk
 like any pre-fusion graph.
-
-### `loop/builder.py` — body construction
-
-`BodyBuilder` constructs bodies for fusion without spelling out every `Loop(Axis(…))`
-nest. Construction is mutable — descent is a dict lookup per scope level and a prepend is an append to a
-reverse-ordered list — and the immutable body is materialized once by `finish()`. Rebuilding the tuple tree per
-insert is quadratic in program size and re-runs each level's `Loop` construction normalization per insert, which is
-invisible on small graphs and decisive on large ones. Fresh SSA names retain the lowest available deterministic
-suffix while a per-hint monotonic cursor ensures each occupied suffix is tested at most once; the used-name set
-remains authoritative when another hint claims a future suffix.
 
 ## `tile/`
 

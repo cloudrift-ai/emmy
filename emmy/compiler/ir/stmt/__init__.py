@@ -38,7 +38,7 @@ parse_body = _ir.parse_body
 pretty_body = _ir.pretty_body
 normalize_body = _ir.normalize_body
 expand_calls = _ir.expand_calls
-outline_value = _ir.outline_value
+reductions_outlined = _ir.reductions_outlined
 stored_subroutine = _ir.stored_subroutine
 written_out = _ir.written_out
 steps_written_out = _ir.steps_written_out
@@ -91,7 +91,7 @@ __all__ = [
     "free_names",
     "normalize_body",
     "expand_calls",
-    "outline_value",
+    "reductions_outlined",
     "stored_subroutine",
     "written_out",
     "steps_written_out",

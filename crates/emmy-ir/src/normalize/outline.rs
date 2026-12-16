@@ -813,7 +813,7 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
 }
 
 /// [`outline_values`] of one value.
-pub fn outline_value(
+pub(super) fn outline_value(
     body: &Body,
     name: Name,
     around: &[Arc<Axis>],
