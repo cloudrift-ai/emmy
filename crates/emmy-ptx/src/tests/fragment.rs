@@ -543,10 +543,11 @@ fn a_pair_of_codes_decodes_to_halves_by_its_byte() {
 
 /// A fragment stored to a buffer of several pages, its rows and columns both inside the paged dimension, lies in the
 /// page its index names: the table is read once and every element is stored inside that page. A fragment whose rows
-/// run along the paged dimension may cross a page, and is refused.
+/// run along the paged dimension, or past the extent of their own dimension into the paged one, may cross a page,
+/// and is refused, unless a guard on that dimension's index holds every row it stores inside the extent.
 #[test]
 fn a_fragment_inside_one_page_is_stored_through_its_page() {
-    let paged = |row_dim: i64| {
+    let paged = |row_dim: i64, rows: i64, guard: &str| {
         let mut interface = super::common::interface(HALVES);
         let output = interface
             .params
@@ -558,18 +559,18 @@ fn a_fragment_inside_one_page_is_stored_through_its_page() {
             size: 1,
             whole: false,
         });
-        output.shape = [4, 16, 8].map(Expression::int).to_vec();
+        output.shape = [4, rows, 8].map(Expression::int).to_vec();
         let body = format!(
             "{GRID}\n{}",
             super::common::indented(&format!(
                 "{FRAGMENTS}
-        RegStore(dst_buffer=o, dst_index=(r, 0, 0), frag=fc, shape=(16, 8, 16), row_dim={row_dim}, col_dim=2)
+        RegStore(dst_buffer=o, dst_index=(r, 0, 0), frag=fc, shape=(16, 8, 16), row_dim={row_dim}, col_dim=2{guard})
         "
             ))
         );
         lowered_in(&body, &interface, Target::Sm(80), EXACT)
     };
-    let module = paged(1).unwrap();
+    let module = paged(1, 16, "").unwrap();
     assert_eq!(
         count(&module, "ld.global.u64"),
         1,
@@ -577,5 +578,8 @@ fn a_fragment_inside_one_page_is_stored_through_its_page() {
         listing(&module)
     );
     assert_eq!(count(&module, "st.global.v2.f32"), 2);
-    assert!(paged(0).is_err());
+    assert!(paged(0, 16, "").is_err());
+    assert!(paged(1, 4, "").is_err());
+    assert!(paged(1, 4, ", m_guard=(0, 5)").is_err());
+    assert!(paged(1, 4, ", m_guard=(0, 4)").is_ok());
 }

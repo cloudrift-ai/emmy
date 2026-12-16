@@ -14,12 +14,15 @@ no rule for (``NotImplementedError``) is an error, as is every other refusal: it
 takes, or the compiler is wrong.
 """
 
+import math
 from dataclasses import replace
 
+from emmy.compiler.dim import as_static
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import is_f4_pair_table
 from emmy.compiler.ir.cuda import CudaOp, TmaDescMeta
+from emmy.compiler.ir.expression import Literal
 from emmy.compiler.ir.kernel import KernelOp, ptx
 from emmy.compiler.ir.kernel.interface import buffer_dtypes, kernel_interface
 from emmy.compiler.ir.kernel.ir import Grid, RegStore, TmaDescriptor, tile_is_static, tile_n_dim, tile_n_elements
@@ -120,14 +123,32 @@ def rewrite(match: Match, root: Node, ctx) -> CudaOp | None:
         # so any other stmt touching it (a TMA descriptor, a cp.async stage, a fragment store)
         # would need a base this ABI cannot give — unless one page spans the buffer, whose base
         # the code reads from the table once — and a zero-init would have to memset a slab that does not exist.
-        # A fragment store whose rows and columns lie inside the paged axis stores into the one page its index names.
+        # A fragment store whose rows and columns run along dimensions inside the paged axis, at their own strides,
+        # each side within its dimension's extent or guarded on that dimension's index below it, stores into the one
+        # page its index names; the code generator proves the extents from the index's ranges.
         names = {entry[0] for entry in paged}
         split = {n: axis for n, axis, _, whole in paged if not whole}
 
         def one_page(s):
             if not isinstance(s, RegStore) or s.dst_buffer not in split:
                 return False
-            return all(dim is not None and dim > split[s.dst_buffer] for dim in (s.row_dim, s.col_dim))
+            shape = tensors[s.dst_buffer].shape
+
+            def static(dims):
+                try:
+                    return math.prod(as_static(d) for d in dims)
+                except (TypeError, ValueError):
+                    return None
+
+            def inside(dim, size, ld, guard):
+                if dim is None or dim <= split[s.dst_buffer] or ld not in (0, static(shape[dim + 1 :])):
+                    return False
+                extent = static(shape[dim : dim + 1])
+                bound = guard[1].value if guard is not None and isinstance(guard[1], Literal) else None
+                guarded = bound is not None and extent is not None and guard[0] == s.dst_index[dim] and bound <= extent
+                return extent is None or extent >= size or guarded
+
+            return inside(s.row_dim, s.shape[0], s.ldm, s.m_guard) and inside(s.col_dim, s.shape[1], s.ldn, s.n_guard)
 
         staging = [s for s in kernel.body.iter() if not isinstance(s, (Load, Write)) and not one_page(s)]
         touched = {b for s in staging for b in (*s.external_reads(), *s.external_writes()) if b in split}

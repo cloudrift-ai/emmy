@@ -45,7 +45,7 @@ impl Layout {
 /// One request's part of the request memory.
 #[derive(Debug)]
 pub struct Region {
-    offset: usize,
+    pub(crate) offset: usize,
     bytes: usize,
     pub positions: usize,
     pub blocks: usize,

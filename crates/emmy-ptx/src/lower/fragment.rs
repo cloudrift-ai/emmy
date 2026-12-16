@@ -1024,13 +1024,54 @@ impl Lowerer {
                 "a fragment stored to a slab laid out as {mode}"
             )));
         };
-        // A buffer of several pages: a fragment whose rows and columns are both dimensions inside the paged one lies in
-        // the page its index names, read from the table once, and every element is stored inside that page, whose
+        // A buffer of several pages: a fragment whose rows and columns both run along dimensions inside the paged one,
+        // at those dimensions' own strides, and whose every row and column it stores stays inside its dimension's
+        // extent (by the index's range, or by a guard on that very index whose bound the extent holds), lies in the
+        // page its index names, read from the table once, and every element is stored inside that page, whose
         // strides along those dimensions are the buffer's.
         let (page, base) = match self.pages.get(&name) {
             Some((paging, _)) => {
-                let inside = |dim: Option<i64>| dim.is_some_and(|dim| dim > paging.axis as i64);
-                if !(inside(node.row_dim) && inside(node.col_dim)) {
+                let axis = paging.axis as i64;
+                let strides = (
+                    self.stride(name, node.row_dim)?.int_literal(),
+                    self.stride(name, node.col_dim)?.int_literal(),
+                );
+                let strided = |ld: i64, stride: Option<i64>| ld == 0 || stride == Some(ld);
+                let extents = self.extents.get(&name);
+                let most = |side: usize| spans.iter().map(|span| span[side].1).max();
+                let inside =
+                    |dim: Option<i64>,
+                     most: Option<i64>,
+                     guard: &Option<(Expression, Expression)>| {
+                        let (Some(dim), Some(most), Some(extents)) = (dim, most, extents) else {
+                            return false;
+                        };
+                        let at = usize::try_from(dim).ok();
+                        let (Some(at), Some(extent)) = (
+                            at.and_then(|at| node.dst_index.get(at)),
+                            at.and_then(|at| extents.get(at)),
+                        ) else {
+                            return false;
+                        };
+                        let (Some(range), Some(extent)) =
+                            (arithmetic(at).range(ctx), extent.range(ctx))
+                        else {
+                            return false;
+                        };
+                        let guarded = guard.as_ref().is_some_and(|(base, bound)| {
+                            base == at
+                                && bound.range(ctx).is_some_and(|bound| bound.hi <= extent.lo)
+                        });
+                        dim > axis
+                            && extents.len() == node.dst_index.len()
+                            && range.lo >= 0
+                            && (guarded || range.hi + i128::from(most) < extent.lo)
+                    };
+                if !(strided(node.ldm, strides.0)
+                    && strided(node.ldn, strides.1)
+                    && inside(node.row_dim, most(0), &node.m_guard)
+                    && inside(node.col_dim, most(1), &node.n_guard))
+                {
                     return Err(self.refuse(format_args!(
                         "a fragment stored to {name} may cross its pages"
                     )));

@@ -328,6 +328,8 @@ pub struct Generator {
     // The borrowers drop before the decode executor that owns the shared allocations, and all
     // before the pager's tables and slots and the pages they point at, and the request memory.
     tower: Option<Tower>,
+    // The region of the request whose image the tower's rows hold: one at a time.
+    image: Option<usize>,
     // The prefill chunk programs, widest first, each with its rows and its tables.
     prefill: Vec<(usize, Executor, Tables)>,
     verify: Option<(Executor, Tables)>,
@@ -928,6 +930,7 @@ impl Generator {
 
         Ok(Self {
             tower,
+            image: None,
             prefill,
             verify,
             executor,
@@ -993,6 +996,12 @@ impl Generator {
             .tower
             .as_ref()
             .context("the pack holds no vision tower")?;
+        // The tower writes its rows over the image of the request that holds them, which reads
+        // them at every step of its prefill: that request retires first.
+        ensure!(
+            self.image.is_none(),
+            "another request's image is still held: retire it first"
+        );
         let rows = Rows::image(prompt, image, tower.vision())?;
         let mut request = self.admit(prompt, sampling, budget)?;
         let encoded = self
@@ -1004,11 +1013,15 @@ impl Generator {
             return Err(error);
         }
         request.rows = Some(rows);
+        self.image = Some(request.region.offset);
         Ok(request)
     }
 
     /// Return `request`'s region to the request memory.
     pub fn retire(&mut self, request: Request) {
+        if self.image == Some(request.region.offset) {
+            self.image = None;
+        }
         self.memory.retire(request.region);
     }
 
