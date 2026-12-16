@@ -1144,13 +1144,13 @@ writes the chain out, and the answer is the roll, never a smaller region.
   coordinate reads the coordinate's quotient once merged, and placement cannot hoist what reads it: where the chunk is
   the quotient of the row, a sum each chunk computed once is computed at every row of the chunk.
 - `merge_terms` — the terms of a sum that are one body at a stride are one reduction over their place: four taps of a
-  convolution are a sum over the taps. The terms are taken in the order of their integers, so the order they were
-  added in decides nothing. A term whose tests folded at an end of the window is no copy by the proof. It joins where
-  it is what the reduction beside it computes one trip past its end or ahead of its start, and so does a reduction of
-  that body from there on. A term twice is `2 * x` and no loop. A term that reads the recurrence whose step holds the
-  sum stays a term, since the steps are in order and the trips of a reduction are not. Terms merge only where the sum
-  alone reads two of them, as the branches do. The reduction adds at the type the sum added at, and the sum still
-  rounds once. It adds in another order, as every schedule of a reduction does.
+  convolution are a sum over the taps. The terms are taken in the order of their integers, so the order they were added
+  in decides nothing. A term whose tests folded at an end of the window is no copy by the proof. It joins where it is
+  what the reduction beside it computes one trip past its end or ahead of its start, and so does a reduction of that
+  body from there on. A term twice is `2 * x` and no loop. A term that reads the recurrence whose step holds the sum
+  stays a term, since the steps are in order and the trips of a reduction are not. Terms merge only where the sum alone
+  reads two of them, as the branches do. A reduction adds 32-bit floats, so a sum of integers or of 64-bit floats keeps
+  its terms, and a 16-bit sum still rounds once. The reduction adds in another order, as every schedule of one does.
 - the seed reading — a read of a recurrence at a cell no earlier step defined is a call of its seed. It runs on the
   recurrence's storing kernel when the recurrence's subroutine is made canonical. A step that keeps the state as it
   stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines one row a step;

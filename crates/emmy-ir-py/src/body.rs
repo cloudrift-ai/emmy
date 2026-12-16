@@ -554,12 +554,12 @@ impl PyBody {
     /// This body with every subroutine it reaches, through calls and seeds, what `function` makes of it: called once
     /// for each, after the ones it reads (`Body::map_reached`).
     fn map_reached<'py>(
-        &self,
+        slf: &Bound<'py, Self>,
         py: Python<'py>,
         function: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyBody>> {
-        let mapped = self
-            .body
+        let body = &slf.get().body;
+        let mapped = body
             .map_reached(&mut |target| -> Result<_, Raised> {
                 let made = function.call1((PySubroutine::wrap(py, &target)?,))?;
                 Ok(made
@@ -570,7 +570,10 @@ impl PyBody {
                     .clone())
             })
             .map_err(|raised| raised.0)?;
-        PyBody::wrap(py, &mapped)
+        match mapped.ptr_eq(body) {
+            true => Ok(slf.clone()),
+            false => PyBody::wrap(py, &mapped),
+        }
     }
 
     /// Every subroutine the body reaches, through calls and seeds, each once and after the ones it reads.

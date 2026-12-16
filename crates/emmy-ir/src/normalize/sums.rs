@@ -10,10 +10,10 @@
 //!   it, though the proof did not pair the two: what a term tests folds at the ends of a window. So is a reduction
 //!   of that body from there on.
 //!
-//! The reduction adds at the type the sum adds at, and what the sum rounds to it still rounds to once. A term that
-//! reads the recurrence whose step holds the sum stays a term: a step is taken after the one before it, and the terms
-//! of a reduction in no order. Adding in another order is the one thing the step changes of a value, as every
-//! schedule of a reduction does.
+//! A reduction adds 32-bit floats, so the terms of a sum of integers or of 64-bit floats stay terms: it would not hold
+//! them. A 16-bit sum still rounds once, to the type it rounded to. A term that reads the recurrence whose step holds
+//! the sum stays a term: a step is taken after the one before it, and the terms of a reduction in no order. Adding in
+//! another order is the one thing the step changes of a value, as every schedule of a reduction does.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -53,6 +53,8 @@ pub(super) fn merge_terms(body: &Body) -> Result<Body> {
 
 /// What the rule asks of the values of a body ahead of cutting any out.
 struct Read {
+    /// The type of each value that has one.
+    types: HashMap<Name, DType>,
     /// How often each value is read.
     counts: HashMap<Name, usize>,
     /// The buffers each value is computed from.
@@ -82,6 +84,7 @@ impl Read {
             }
         });
         Read {
+            types: value_types(body),
             counts: read_counts(body, &HashSet::new()),
             buffers,
         }
@@ -102,6 +105,13 @@ fn merged_at(root: &Body, site: &Site, read: &mut Option<Read>) -> Result<Option
     let Statement::Assign(sum) = &*site.stmt else {
         return Ok(None);
     };
+    let dtype = match sum.dtype {
+        Some(dtype) => dtype,
+        None => promoted(&sum.value, &mut |name| Ok(read.types.get(name).copied()))?,
+    };
+    if dtype.is_integer() || dtype == DType::F64 {
+        return Ok(None);
+    }
     let form = terms(sum).expect("a site of the rule is a sum");
     // Terms are one body only where they read the same buffers, and a term a test has folded reads some of them: no
     // other pair is cut out. One that reads none is arithmetic on coordinates, and holds no data to add up.
@@ -162,7 +172,11 @@ fn merged_at(root: &Body, site: &Site, read: &mut Option<Read>) -> Result<Option
     Ok(Some(with_total(
         root,
         site,
-        sum,
+        &Assign {
+            // Two 16-bit values add to a 16-bit one, and a reduction of them is 32 bits wide.
+            dtype: sum.dtype.or((dtype == DType::F16).then_some(dtype)),
+            ..sum.clone()
+        },
         form,
         &members,
         &apart.called(&total),
@@ -335,16 +349,6 @@ fn with_total(
     members: &[Name],
     total: &Body,
 ) -> Result<Body> {
-    // The type the sum adds at, and the one it rounds to: two 16-bit values add to a 16-bit one.
-    let dtype = match sum.dtype {
-        Some(dtype) => dtype,
-        None => {
-            let types = value_types(root);
-            promoted(&sum.value, &mut |name| Ok(types.get(name).copied()))?
-        }
-    };
-    let wide = dtype.is_integer() || dtype == DType::F64;
-    let rounds = sum.dtype.is_none() && dtype == DType::F16;
     form.terms
         .retain(|(_, term)| !term.as_var().is_some_and(|name| members.contains(name)));
     form.float &= form.offset != 0.0 || form.terms.iter().any(|(by, _)| by.abs() != 1.0);
@@ -352,33 +356,11 @@ fn with_total(
         let mut form = form.clone();
         form.terms.push((1.0, Expression::var(&value)));
         Arc::new(Statement::Assign(Assign {
-            name: sum.name,
             value: affine_sum(form, &|name| Key::Str(*name)),
-            dtype: match rounds {
-                true => Some(dtype),
-                false => sum.dtype,
-            },
+            ..sum.clone()
         }))
     };
-    let total = match wide {
-        true => adding_at(total, dtype)?,
-        false => total.clone(),
-    };
-    site.with(root, &total, &Expression::int(0), &added)
-}
-
-/// `kernel`, which stores a reduction, with the reduction adding at `dtype`.
-fn adding_at(kernel: &Body, dtype: DType) -> Result<Body> {
-    let total = taken_off(kernel)?.2.values[0];
-    Ok(kernel.map_stmts(&mut |stmt| {
-        Some(match &**stmt {
-            Statement::Accum(accum) if accum.name == total => Arc::new(Statement::Accum(Accum {
-                dtype: Some(dtype),
-                ..accum.clone()
-            })),
-            _ => stmt.clone(),
-        })
-    }))
+    site.with(root, total, &Expression::int(0), &added)
 }
 
 #[cfg(test)]
@@ -494,9 +476,9 @@ for i in 0..8:
         assert_eq!(seen.matches("<- add(").count(), 1, "{seen}");
     }
 
-    /// The terms of an integer sum are added as integers: a reduction that names no type adds at 32-bit floats.
+    /// A reduction adds 32-bit floats, which hold no 32-bit integer in full.
     #[test]
-    fn a_sum_of_integers_is_a_reduction_over_integers() {
+    fn the_terms_of_an_integer_sum_stay_terms() {
         let seen = normal(
             "for i in 0..8:
   i32 a = load X[i]
@@ -505,7 +487,7 @@ for i in 0..8:
   v = a + b + c
   out[i] = v",
         );
-        assert!(seen.contains("i32 acc0 <- add("), "{seen}");
+        assert!(!seen.contains("<- add("), "{seen}");
     }
 
     #[test]
