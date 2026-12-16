@@ -6,8 +6,8 @@ from dataclasses import replace
 
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.loop import Load, LoopOp, splice_graph
-from emmy.compiler.ir.stmt import Body, Statement
+from emmy.compiler.ir.loop import LoopOp, splice_graph
+from emmy.compiler.ir.loop.assembly import typed
 
 
 def writes_in_place(node: Node) -> bool:
@@ -26,20 +26,6 @@ def live_outputs_of(graph: Graph, region: set[str]) -> tuple[str, ...]:
             if buf in graph.outputs or graph.buffer_users(buf) - region:
                 live.append(buf)
     return tuple(live)
-
-
-def typed(body: Body, types: dict) -> Body:
-    """``body`` with each load of a buffer of ``types`` that says no type saying that one, at any depth and in every
-    subroutine it reaches."""
-
-    def visit(stmt: Statement) -> Statement:
-        if not isinstance(stmt, Load) or stmt.input not in types:
-            return stmt
-        if stmt.dtype not in (None, types[stmt.input]):
-            raise ValueError(f"the load of {stmt.input!r} says {stmt.dtype}, and its buffer is {types[stmt.input]}")
-        return stmt if stmt.dtype is not None else stmt.replace(dtype=types[stmt.input])
-
-    return body.map_reached(lambda target: target.with_body(target.body.map(visit))).map(visit)
 
 
 def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...]) -> LoopOp | None:

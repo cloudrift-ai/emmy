@@ -190,6 +190,12 @@ recurrence holds at one step, and the two roll into one text whichever rolls fir
 across by the cells of more than one value (`across`): either side may stand over a cell of one value the other
 does not have. It returns why it left each chain, which the error of a chain that cannot be written out carries.
 
+`normalize/copies.rs` is what the two other families of the step proof share: the branches of a select
+(`normalize/selects.rs`) and the terms of a sum (`normalize/sums.rs`). A statement under loops is a `Site`. Its copies
+are cut out of the body as kernels (`slice`), read with what two of them share as buffers (`Apart`), and the one body
+they are is written back at the site (`Site::with`). `merge_copies` runs the two rules on the body as the join gives
+it, between the roll and the writing out, and the operations run them on the body written out.
+
 `normalize/cells.rs` drops a recurrence's cell of one value (`drop_single_cells`), right after the roll: the
 parameter, its argument in every call and in every read a step back, and the cell of the seed. A recurrence is not
 written out, so one the lowering wrote would keep the cell and one the roll formed never had it.

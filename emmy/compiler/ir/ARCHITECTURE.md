@@ -389,7 +389,7 @@ expressions among other things is read by a subclass of `Parser`, which takes ea
 | `PLACEHOLDER_PREFIX`, `placeholder`                                          | Convention for output-coord placeholders in coord maps.                  |
 | `affine_terms`, `affine_sum`, `affine_node`                                  | The crate's one affine form: a value's `(coefficient, operand)` terms, offset and whether a float literal fed it, the sum they spell, and whether a node is one of the form (a sum, a difference, a negation, a literal scale or a quotient by a literal). Every reader that takes a sum apart uses these; none carries a list of operation names. |
 | `IntegerPolyhedron`                                                          | The one reading of a condition: the integer points a conjunction of affine comparisons over loop coordinates holds at, built a constraint at a time (GLOSSARY). The normal form spells a condition from it, and every step or pass that asks what a condition says (a range, a pinned coordinate, whether a test follows or cannot hold) asks it; none matches a spelling. |
-| `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. |
+| `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. The rule is the crate's (`types.rs`), which the merge of a sum's terms asks too. |
 
 ## `frontend/ir.py`
 
@@ -705,8 +705,8 @@ historical f32 SSA convention, so Torch's `bitwise_not` spelling is a logical ze
 bool-stamped values use the same semantics. Integer complement is not inferred from that name and fails closed until
 it has a typed consumer.
 
-No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the promotion and
-conversion rules live. `stamp_types` gives each `Load`, `Assign`, `Accum` and `Write` its dtype by promotion.
+No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion
+rules live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load`, `Assign`, `Accum` and `Write` its dtype by promotion.
 `explicit_conversions` then makes every operation take its operands at the dtype it computes at: natively at f16
 where the target has the operation there (`target.native_f16_ops`) and every operand is f16, over integers where
 every operand is one, else in f32 with the result converted once. A value read at another dtype gets a definition
@@ -810,22 +810,23 @@ transform that no normalization step calls, and `ir/` to no pipeline import.
 validation. A `KernelOp` takes `optimize_body`, the optimizing steps of the normal form without its canonical order
 and names: no identity reads a kernel body, and its listing keeps the order and the names its passes wrote.
 
-**The normal form is two layers.** The first is the written-out form: a chain of values that are one step taken
-again and again rolled into one recurrence (the roll, below), every call but a recurrence's expanded
-(`expand_calls`), then the normal form of the operations: every exact simplification, every value once at the
-shallowest scope that can hold it, sibling reduce loops over one range merged, the nests of the stores over the loops
-they share, the canonical order and names. The
-second is the rule for what is a subroutine, which reads the first once and makes each value that is repeated work a
-subroutine. `normalize_body` is both; `written_out` is the first alone. The form is read off the computation alone:
-the subroutines a body was given are written out before the rule reads it, so they decide nothing, and one kernel has
-one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was: the rule names
-values and never respells one, so each layer reads once. What a value is read under is read only once equal values
-are one, so a value two readers share and the same value written once per reader are one kernel.
+**The normal form is two layers.** The first is the written-out form: a chain of values that are one step taken again
+and again rolled into one recurrence (the roll, below), the copies of one computation that meet in a select or a sum
+made that computation (the merge of copies, below), every call but a recurrence's expanded (`expand_calls`), then the
+normal form of the operations: every exact simplification, every value once at the shallowest scope that can hold it,
+sibling reduce loops over one range merged, the nests of the stores over the loops they share, the canonical order and
+names. The second is the rule for what is a subroutine, which reads the first once and makes each value that is
+repeated work a subroutine. `normalize_body` is both; `written_out` is the first alone. The form is read off the
+computation alone: the subroutines a body was given are written out before the rule reads it, so they decide nothing,
+and one kernel has one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was:
+the rule names values and never respells one, so each layer reads once. What a value is read under is read only once
+equal values are one, so a value two readers share and the same value written once per reader are one kernel.
 
 **The roll: a chain of values that are one step is one recurrence.** A Python loop leaves the tracer unrolled: the
 value step `j` computes reads the value step `j - 1` computed. Joined, each is a subroutine that calls the one before,
 and written out the chain doubles at every link a step reads at more than one cell. So the roll is the first step of
-the written-out form, and reads the body as it is given. It is the one place where what the join gives is read.
+the written-out form, and reads the body as it is given. The roll and the merge of copies right after it are the two
+places where what the join gives is read.
 - **The values** are the subroutines the body reaches and the values it stores, each over its cells. The states of a
   chain are values alike but for their integers, each reaching the one before, one after another or every second one
   (a row step, then a column step). Of two readings that take as much of the body, the one of more steps is taken.
@@ -864,6 +865,29 @@ the written-out form, and reads the body as it is given. It is the one place whe
   the seed, and then as written. The order is read off the step written out. No reader takes a cell by its place:
   the storing kernel lays a state out as the kernel walks it, and the passes that keep a state find the batch, the
   row and the column by what the step does with each cell.
+
+**Copies: a value every step or every tap computes is written once.** An unrolled loop leaves more than its states.
+What each step outputs is stacked, so its copies meet in a select over the step, and a convolution is a sum with one
+term a tap, so its copies meet in the sum. Both are the family the roll's proof is for, bodies with every integer
+moved by one amount from each to the next, and both take that proof: the branches of a select become one branch
+(`merge_select_branches`, below), the terms of a sum one reduction (`merge_terms`, below).
+- **Read as the join gives it** (`merge_copies`), right after the roll, in the root and in every subroutine it
+  reaches. Written out, the copies of a short loop need not look alike: the step is a number in each, and each folds
+  its tests in its own way. A causal convolution reads three values of its history at the first step and two at the
+  next. Ahead of the writing out, a value two copies reach is read as a buffer at the cell each names, so the step is
+  an index of it and no test has folded. What one copy alone reaches is written out for the comparison.
+- **A copy at an end is held to its reads too.** At the first step or past the last one, the body at that place may
+  fold to what the copy there folds to, and still not be it. Past the end of a masked reduction the mask leaves a
+  zero, as an empty term is a zero, while the reduction unfolded goes on to read a row its buffer does not have. So a
+  copy whose tests folded joins only where every read of the one body at its place lies in the part of the buffer
+  from its start to the last cell the copies read (`is_copy`).
+- **Copies stacked one at a time are one family.** A sum that is a term of another sum gives it its terms, a select
+  that is a branch of another its branches, where one call reads it. A value several calls read stays the value it
+  is: written out at each, a chain of sums doubles at every link.
+- **And again in the operations,** where the copies meet only once the body is written out, whoever wrote them.
+- **It follows from the computation.** What two copies share is told by its content, and a body read back holds the
+  merged form, so it stays as it is. A chunk of two steps and one of three have one set of subroutines. A test that
+  every step passes, or none, still folds, so their texts may differ in that.
 
 **A subroutine is a value that is repeated work.** A `Subroutine` is a read-only value with explicit coordinate
 parameters and captured input buffers; a symbolic dim an index names is no coordinate, so the definition reads it free,
@@ -925,6 +949,10 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   over the values it takes (`Expression::exact_range`, below). So a projection read at a padded token is the projection
   over the tokens. Where every coordinate it reads is read beside it too, it is computed in the body: a padded row
   beside the row shifted.
+- **An argument has one spelling.** It is the sum of its terms in one order before anything is asked of it, so
+  `a + 2 * b` and `2 * b + a` at two reads are one argument.
+- **A parameter runs the way it is read.** Its first read that is no test goes up with it. A test says nothing of the
+  direction: `3 <= x` is the difference `3 - x` against zero.
 - **The offset is the call's.** Each parameter is moved so that the first argument that reads it has no offset. A test
   moves with what it compares, so the keys of one step and of the next are one subroutine. A test of a loaded value
   is no argument. The step a parameter goes by is the call's too: the two columns `2 * j` and `2 * j + 1` of a pair
@@ -1115,6 +1143,14 @@ writes the chain out, and the answer is the roll, never a smaller region.
   kernel with it (`placed`). The merge has one cost. A value of the chunk that stood outside the loop over the
   coordinate reads the coordinate's quotient once merged, and placement cannot hoist what reads it: where the chunk is
   the quotient of the row, a sum each chunk computed once is computed at every row of the chunk.
+- `merge_terms` — the terms of a sum that are one body at a stride are one reduction over their place: four taps of a
+  convolution are a sum over the taps. The terms are taken in the order of their integers, so the order they were
+  added in decides nothing. A term whose tests folded at an end of the window is no copy by the proof. It joins where
+  it is what the reduction beside it computes one trip past its end or ahead of its start, and so does a reduction of
+  that body from there on. A term twice is `2 * x` and no loop. A term that reads the recurrence whose step holds the
+  sum stays a term, since the steps are in order and the trips of a reduction are not. Terms merge only where the sum
+  alone reads two of them, as the branches do. The reduction adds at the type the sum added at, and the sum still
+  rounds once. It adds in another order, as every schedule of a reduction does.
 - the seed reading — a read of a recurrence at a cell no earlier step defined is a call of its seed. It runs on the
   recurrence's storing kernel when the recurrence's subroutine is made canonical. A step that keeps the state as it
   stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines one row a step;

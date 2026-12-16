@@ -97,19 +97,19 @@
     "    f32 in0 = load w[a2]",
     "    v6 = in0 * v5",
     "    for a3 in 0..32:",
-    "      v7 = call s_821f4f0936fb[g, s, k, v, beta](a2, a3, a0)",
-    "      add[a0, a2, a3] = v7",
+    "      v7 = call s_821f4f0936fb[g, s, k, v, beta](a3, a2, a0)",
+    "      add[a0, a3, a2] = v7",
     "    mul_7[a0, a2] = v6"
    ]},"inputs":["s","g","k","beta","v","q","w"],"outputs":[["add","f32",[4,32,32]],["mul_7","f32",[4,32]]]}
   ]},"formed":true,"traced":0,"origins":["add","add_1","add_1_c1_bc","beta_bc","mean","mul","mul_1","mul_2","mul_3","mul_4","mul_5","mul_6","mul_7","rsqrt","rsqrt_bc","sub","sum_1","sum_1_keepdim","sum_2","sum_2_keepdim","unsqueeze","unsqueeze_1","unsqueeze_1_bc","unsqueeze_2","unsqueeze_2_bc","unsqueeze_3","unsqueeze_3_bc","unsqueeze_4","unsqueeze_4_bc","unsqueeze_bc","w_bc"]},
-  {"loop_ir":{"inputs":["s","g","k","beta","v","q"],"outputs":["add__place_abcbe3dc79_0","add"],"nodes":[
+  {"loop_ir":{"inputs":["s","g","k","beta","v","q"],"outputs":["add","add__place_abcbe3dc79_0"],"nodes":[
    {"id":"beta","op":"input","outputs":[["beta","f32",[4,1]]]},
    {"id":"g","op":"input","outputs":[["g","f32",[4,1]]]},
    {"id":"k","op":"input","outputs":[["k","f32",[4,32]]]},
    {"id":"q","op":"input","outputs":[["q","f32",[4,32]]]},
    {"id":"s","op":"input","outputs":[["s","f32",[4,32,32]]]},
    {"id":"v","op":"input","outputs":[["v","f32",[4,32]]]},
-   {"id":"add__place_abcbe3dc79_0","op":"loop","attrs":{"body":[
+   {"id":"add","op":"loop","attrs":{"body":[
     "sub s_f8807758d665(p0 in 0..32, p1 in 0..32, p2 in 0..4) -> v0:",
     "  f32 in0 = load g[p2, 0]",
     "  f32 in1 = load s[p2, p1, p0]",
@@ -138,10 +138,10 @@
     "      v1 = in0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
     "    for a3 in 0..32:",
-    "      v2 = call s_821f4f0936fb[g, s, k, v, beta](a1, a3, a0)",
-    "      add[a0, a1, a3] = v2",
+    "      v2 = call s_821f4f0936fb[g, s, k, v, beta](a3, a1, a0)",
+    "      add[a0, a3, a1] = v2",
     "    add__place_abcbe3dc79_0[a0, a1] = acc0"
-   ]},"inputs":["s","g","k","beta","v","q"],"outputs":[["add__place_abcbe3dc79_0","f32",[4,32]],["add","f32",[4,32,32]]]}
+   ]},"inputs":["s","g","k","beta","v","q"],"outputs":[["add","f32",[4,32,32]],["add__place_abcbe3dc79_0","f32",[4,32]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["add__place_57403a1e02_0","w"],"outputs":["mul_7"],"nodes":[
    {"id":"add__place_57403a1e02_0","op":"input","outputs":[["add__place_57403a1e02_0","f32",[4,32]]]},

@@ -30,6 +30,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::calls::object;
+use super::copies::computes;
 use super::expanded;
 use super::outline::stored_subroutine;
 use super::selects::placed;
@@ -90,14 +91,7 @@ impl Value {
     /// Whether it can be a state: a plain value that computes. A load, a constant and a copy compute nothing, and
     /// what they copy is the state where there is one.
     fn computes(&self) -> bool {
-        self.plain()
-            && self.sub.body.iter_stmts().iter().any(|stmt| match &**stmt {
-                Statement::Accum(_) | Statement::Select(_) => true,
-                Statement::Assign(assign) => {
-                    assign.value.as_var().is_none() && assign.value.as_literal().is_none()
-                }
-                _ => false,
-            })
+        self.plain() && computes(&self.sub)
     }
 
     fn cells(&self) -> Vec<&Dim> {
@@ -265,8 +259,6 @@ impl Values {
         })
     }
 
-    /// What lies between `before` and `at`: `at` and what it reaches that `before` neither is nor reaches. `None`
-    /// where `at` does not reach `before`.
     /// The type the values' loads of `buffer` say, where one says any.
     fn said(&self, buffer: Name) -> Option<DType> {
         self.values.iter().find_map(|value| {
@@ -289,6 +281,8 @@ impl Values {
         loads(&at) || self.reach[at].iter().any(loads)
     }
 
+    /// What lies between `before` and `at`: `at` and what it reaches that `before` neither is nor reaches. `None`
+    /// where `at` does not reach `before`.
     fn between(&self, at: usize, before: usize) -> Option<HashSet<usize>> {
         self.reach[at].contains(&before).then(|| {
             self.reach[at]
@@ -1487,7 +1481,6 @@ fn recurrence(
     })
 }
 
-/// The entries of `at`, a state's cell as its subroutine takes it, that are cells of its recurrence.
 /// Which of `cells` hold more than one value. A cell of one value is no cell of a recurrence the roll forms, and it
 /// is one of a value the join stores and of a recurrence the lowering wrote, so two of them are read cell for cell
 /// by the cells that tell one value from another.
@@ -1524,6 +1517,7 @@ fn state_read(
     }))
 }
 
+/// The entries of `at`, a state's cell as its subroutine takes it, that are cells of its recurrence.
 fn among(at: &Exprs, cells: &[bool]) -> impl Iterator<Item = Expression> {
     at.iter()
         .zip(cells)
@@ -1532,12 +1526,12 @@ fn among(at: &Exprs, cells: &[bool]) -> impl Iterator<Item = Expression> {
 }
 
 /// What a step's kernel stores to one buffer ([`stored`]): the statements, the axis of each index entry, the value.
-type Stored = (Body, Vec<Option<Arc<Axis>>>, Name);
+pub(super) type Stored = (Body, Vec<Option<Arc<Axis>>>, Name);
 
 /// What `walked`, the kernel of a step, stores to `output`: the statements it is computed with, the loops around
 /// its store taken off, the axis of each entry of the store's index and the name of the value. An entry of one
 /// position has no loop left, and so no axis.
-fn stored(walked: &Body, output: Name) -> Result<Stored> {
+pub(super) fn stored(walked: &Body, output: Name) -> Result<Stored> {
     // The kernel with that store alone, as the kernel that stores a subroutine is.
     let alone = walked
         .map_stmts(&mut |stmt| match &**stmt {

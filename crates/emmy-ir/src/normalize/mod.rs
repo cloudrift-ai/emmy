@@ -144,7 +144,7 @@ pub(crate) fn written_forms() -> &'static Memo<MemoKey, Body> {
 pub fn written_out(body: &Body) -> Result<Body> {
     written_forms().get_or_try_insert(&MemoKey(body.clone()), || {
         let (rolled, refused) = roll_chains(body)?;
-        let rolled = drop_single_cells(&rolled)?;
+        let rolled = drop_single_cells(&merge_copies(&rolled)?)?;
         // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
         let written = expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
             (Error::Value(message), false) => {
@@ -242,6 +242,11 @@ fn operations_uncached(body: &Body) -> Result<Body> {
         let split = one_region_per_sum(&fold_trivial_selects(&prepared));
         if split != prepared {
             return Ok(Some(split));
+        }
+        // A sum is one region by now, so the terms that are one body are all in one statement.
+        let merged = merge_terms(&prepared)?;
+        if !merged.ptr_eq(&prepared) {
+            return Ok(Some(merged));
         }
         let next = drop_unread_values(&canonical_order(&prepared)?);
         Ok((next != *stmts).then_some(next))
@@ -394,6 +399,7 @@ pub mod calls;
 pub mod canonical;
 mod cells;
 pub mod congruent;
+mod copies;
 pub mod definitions;
 pub mod demand;
 pub mod fold;
@@ -409,6 +415,7 @@ pub mod selects;
 pub mod siblings;
 pub mod simplify;
 pub mod subroutines;
+mod sums;
 pub mod ties;
 
 pub use axes::*;
@@ -416,6 +423,7 @@ pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 use cells::{drop_single_cells, order_cells};
 pub use congruent::*;
+use copies::merge_copies;
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
@@ -431,6 +439,7 @@ pub use siblings::*;
 pub use simplify::*;
 pub(crate) use subroutines::canonical_calls;
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
+use sums::merge_terms;
 
 #[cfg(test)]
 mod tests {

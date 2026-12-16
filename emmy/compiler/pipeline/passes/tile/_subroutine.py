@@ -37,6 +37,7 @@ from emmy.compiler.ir.loop.assembly import (
     stepped_back,
     storing,
     storing_value,
+    typed,
     walk_orders,
     workspace_cell,
 )
@@ -436,7 +437,7 @@ def kept_kernel(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[LoopOp, tupl
         tensors.append(Tensor(name=workspace, shape=tuple(target.axes[place].extent for place in orders[target]), dtype=dtype))
     pieces, rest = cut_subroutines(body, kept, orders)
     ahead = (stmt for target in definitions(body) if kept.get(target) in pieces for stmt in pieces[kept[target]])
-    reading = written_out(Body((*ahead, *rest)))
+    reading = written_out(typed(Body((*ahead, *rest)), {tensor.name: tensor.dtype for tensor in tensors}))
     calls = recurrence_calls(reading)
     if stepped := [found.name for found in calls if set(kept.values()) & set(found.buffers) and read_at_one_cell(found, calls[found])]:
         # Its step would run where a kept value reads it, inside the store of the buffer the step loads.
@@ -801,13 +802,15 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     # Each kernel is written as one body from the one the cut is of: the outputs it stores and the values it stores,
     # cut at every value another kernel stores. It forms a kernel like any other, which says for itself what stays a
     # subroutine in it, and is formed once: forming a kernel normalizes its body, the cost of a cut of a large kernel.
+    # A load of a workspace says its type, as every load of a kernel does.
+    types = {name: tensor.dtype for name, tensor in tensors.items()}
     pending = []
     for targets, outputs in kernels:
         values = (storing_value(target, workspaces[target], orders.get(target), target in last) for target in targets)
         whole = Body((*(stmt for value in values for stmt in value), *storing(body, outputs)))
         others = {target: workspace for target, workspace in workspaces.items() if target not in targets}
         _, piece = cut_subroutines(whole, others, orders, last=last)
-        pending.append((LoopOp(body=piece), tuple(workspaces[target] for target in targets), outputs))
+        pending.append((LoopOp(body=typed(piece, types)), tuple(workspaces[target] for target in targets), outputs))
     fragment = input_fragment(root, tile.inputs.__getitem__)
     while pending:
         unwritten = {workspace for _, own, _ in pending for workspace in own}

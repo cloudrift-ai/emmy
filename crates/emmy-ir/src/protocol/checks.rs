@@ -87,8 +87,9 @@ impl Call {
         stmt: &Arc<Statement>,
         over: Over<'_, E>,
     ) -> std::result::Result<Arc<Statement>, E> {
-        let target = over(&self.target.0)?;
+        // The recurrence a call names stands above the call, and so does the value of its step it calls.
         let recur = self.recur.as_ref().map(|held| over(&held.0)).transpose()?;
+        let target = over(&self.target.0)?;
         let same = Arc::ptr_eq(&target, &self.target.0)
             && self
                 .recur

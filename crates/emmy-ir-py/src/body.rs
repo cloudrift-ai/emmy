@@ -348,7 +348,7 @@ impl PyBody {
         let body = &slf.get().body;
         Ok((
             module.getattr("_body_from_text")?,
-            (body_text(body).py()?, contents_of(body)),
+            (body_text(body).py()?, contents_of(body)?),
         ))
     }
 
@@ -922,11 +922,12 @@ pub fn parse_body<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyBod
 /// body's text, which holds their statements and not that they are canonical.
 pub type Contents = Vec<(String, String)>;
 
-pub fn contents_of(body: &Body) -> Contents {
-    canonical_contents(body)
+pub fn contents_of(body: &Body) -> PyResult<Contents> {
+    Ok(canonical_contents(body)
+        .py()?
         .into_iter()
         .map(|(name, content)| (name.to_string(), content.to_string()))
-        .collect()
+        .collect())
 }
 
 /// `body`, read back from the text of a body whose canonical subroutines were `contents`, as that body.
@@ -1049,8 +1050,8 @@ pub fn written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>
     }
 }
 
-/// The statements and loops of each scope in the order of the kernel's `stores`, a store of a buffer ahead of what loads
-/// it (`emmy_ir::body::in_store_order`).
+/// The statements and loops of each scope in the order of the kernel's `stores`, a store of a buffer ahead of what
+/// loads it (`emmy_ir::body::in_store_order`).
 #[pyfunction]
 pub fn in_store_order<'py>(
     body: &Bound<'py, PyAny>,

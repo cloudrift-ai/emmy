@@ -74,8 +74,8 @@
     "      v1 = in0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
     "    for a3 in 0..32:",
-    "      v2 = call s_821f4f0936fb[g, s, k, v, beta](a1, a3, a0)",
-    "      add[a0, a1, a3] = v2",
+    "      v2 = call s_821f4f0936fb[g, s, k, v, beta](a3, a1, a0)",
+    "      add[a0, a3, a1] = v2",
     "    sum_2[a0, a1] = acc0"
    ]},"inputs":["s","g","k","beta","v","q"],"outputs":[["add","f32",[4,32,32]],["sum_2","f32",[4,32]]]}
   ]},"formed":true,"traced":0,"origins":["add","beta_bc","mul","mul_1","mul_2","mul_3","mul_4","sub","sum_1","sum_1_keepdim","sum_2","sum_2_keepdim","unsqueeze","unsqueeze_1","unsqueeze_1_bc","unsqueeze_2","unsqueeze_2_bc","unsqueeze_3","unsqueeze_3_bc","unsqueeze_4","unsqueeze_4_bc","unsqueeze_bc"]}

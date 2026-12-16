@@ -486,25 +486,9 @@ impl Body {
         over: &mut ReachedFn<'_, E>,
         made: &mut HashMap<usize, Arc<Subroutine>>,
     ) -> std::result::Result<Body, E> {
-        fn reached<E: From<Error>>(
-            target: &Arc<Subroutine>,
-            over: &mut ReachedFn<'_, E>,
-            made: &mut HashMap<usize, Arc<Subroutine>>,
-        ) -> std::result::Result<Arc<Subroutine>, E> {
-            let key = Arc::as_ptr(target) as usize;
-            if let Some(found) = made.get(&key) {
-                return Ok(found.clone());
-            }
-            let seed = target.seed.as_ref();
-            let seed = seed.map(|seed| reached(seed, over, made)).transpose()?;
-            let body = target.body.mapped(over, made)?;
-            let found = over(target.with_parts(target.axes.clone(), body, seed)?)?;
-            made.insert(key, found.clone());
-            Ok(found)
-        }
         self.try_map_stmts(&mut |stmt| match &**stmt {
             Statement::Call(call) => call
-                .try_map_subroutines(stmt, &mut |target| reached(target, over, made))
+                .try_map_subroutines(stmt, &mut |target| target.mapped(over, made))
                 .map(Some),
             _ => Ok(Some(stmt.clone())),
         })
@@ -1173,6 +1157,31 @@ impl Subroutine {
         Subroutine::new(self.name, axes, body, self.result, seed)
     }
 
+    /// [`Body::map_reached`] of this subroutine: of every one it reaches, and of itself after them.
+    pub fn map_reached<E: From<Error>>(
+        self: &Arc<Self>,
+        over: &mut ReachedFn<'_, E>,
+    ) -> std::result::Result<Arc<Subroutine>, E> {
+        self.mapped(over, &mut HashMap::new())
+    }
+
+    fn mapped<E: From<Error>>(
+        self: &Arc<Self>,
+        over: &mut ReachedFn<'_, E>,
+        made: &mut HashMap<usize, Arc<Subroutine>>,
+    ) -> std::result::Result<Arc<Subroutine>, E> {
+        let key = Arc::as_ptr(self) as usize;
+        if let Some(found) = made.get(&key) {
+            return Ok(found.clone());
+        }
+        let seed = self.seed.as_ref();
+        let seed = seed.map(|seed| seed.mapped(over, made)).transpose()?;
+        let body = self.body.mapped(over, made)?;
+        let found = over(self.with_parts(self.axes.clone(), body, seed)?)?;
+        made.insert(key, found.clone());
+        Ok(found)
+    }
+
     /// Whether this is a recurrence: a subroutine with a seed, which its body reads one step back.
     pub fn is_recurrence(&self) -> bool {
         self.seed.is_some()
@@ -1292,10 +1301,10 @@ fn read_dependencies(
 }
 
 /// The statements and loops of each scope of `body` in the order of the kernel's `stores`, a store of a buffer ahead of
-/// what loads it. What holds a store stands by the first one it holds. What loads a buffer the kernel stores itself, or reads what
-/// does, stands right ahead of the first store that reads it, so behind the ones it loads. Everything else stays
-/// ahead. A store is told by its buffer and where it stores: a kernel may store one buffer from two of its loops, a
-/// state's seed ahead of its steps.
+/// what loads it. What holds a store stands by the first one it holds. What loads a buffer the kernel stores itself, or
+/// reads what does, stands right ahead of the first store that reads it, so behind the ones it loads. Everything else
+/// stays ahead. A store is told by its buffer and where it stores: a kernel may store one buffer from two of its loops,
+/// a state's seed ahead of its steps.
 pub fn in_store_order(body: &Body, stores: &[&Statement]) -> Body {
     let store_at = |stmt: &Statement| {
         match stmt {

@@ -146,8 +146,8 @@ fn gather(
     Ok(())
 }
 
-/// What `store` needs of the statements `above`, then `store`. A reduce loop is cut to the reductions it needs: one that
-/// two nests share holds another's.
+/// What `store` needs of the statements `above`, then `store`. A reduce loop is cut to the reductions it needs: one
+/// that two nests share holds another's.
 fn needed(
     above: &[(usize, Arc<Statement>)],
     store: (usize, Arc<Statement>),
@@ -1271,9 +1271,9 @@ impl Tree {
         Ok(tree)
     }
 
-    /// The scope `around`, in the loops of the classes `inside`, holding `nests`. The nests whose next loop is one class
-    /// stand in one loop, as far as none waits on another through a statement outside it. Two that wait on each other,
-    /// two states each read by the other's step, stand in one loop or the kernel has no order.
+    /// The scope `around`, in the loops of the classes `inside`, holding `nests`. The nests whose next loop is one
+    /// class stand in one loop, as far as none waits on another through a statement outside it. Two that wait on each
+    /// other, two states each read by the other's step, stand in one loop or the kernel has no order.
     fn scope(
         &mut self,
         around: Option<usize>,
@@ -1430,8 +1430,8 @@ impl Tree {
         loops: &[Vec<Merged>],
         name_of: &dyn Fn(usize) -> Name,
     ) -> Body {
-        // What a nest that waits on nothing here reads is computed ahead of the stores: a load of a state's earlier step
-        // is one value with the load the step makes.
+        // What a nest that waits on nothing here reads is computed ahead of the stores: a load of a state's earlier
+        // step is one value with the load the step makes.
         let mut ahead: Vec<Arc<Statement>> = Vec::new();
         let mut out: Vec<Arc<Statement>> = Vec::new();
         for member in &self.scopes[&around] {
@@ -1665,8 +1665,8 @@ for w in 0..3:
         assert_eq!(merged(shared), shared);
     }
 
-    /// The step reads its state at every cell, so no cell runs its steps alone: the steps stay outside, though two other
-    /// nests have the cell.
+    /// The step reads its state at every cell, so no cell runs its steps alone: the steps stay outside, though two
+    /// other nests have the cell.
     #[test]
     fn a_cell_the_step_mixes_stands_inside_the_steps() {
         let kernel = "for t in 0..8:
@@ -1733,7 +1733,8 @@ for u in 0..8:
         assert_eq!(merged(shared), shared);
     }
 
-    /// As above, but at the first step the output reads what that step stores: the cells are stored in a loop ahead of it.
+    /// As above, but at the first step the output reads what that step stores: the cells are stored in a loop ahead of
+    /// it.
     #[test]
     fn a_load_of_this_step_waits_for_every_cell_it_reads() {
         let kernel = "for t in 0..8:

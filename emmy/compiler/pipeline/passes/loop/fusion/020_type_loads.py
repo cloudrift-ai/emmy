@@ -10,7 +10,8 @@ A load fusion turns into a call names no storage, and needs no type. A load that
 buffer's is an error: the two are one fact, and the kernel's body is where it is read.
 
 The loops of a region are typed where the region is joined (``_region.build_merged_region``), so a merged kernel is
-formed once, from loads that say their types. This rule types the loops no region took.
+formed once, from loads that say their types. This rule types the loops no region took, and a cut types the loads of
+its workspaces (``_subroutine.realize``).
 """
 
 from __future__ import annotations
@@ -19,8 +20,8 @@ from dataclasses import replace
 
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import typed
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.loop.fusion._region import typed
 
 PATTERN = [Pattern("root", LoopOp)]
 

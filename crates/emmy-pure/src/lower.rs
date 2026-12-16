@@ -895,7 +895,8 @@ impl Fold {
     }
 }
 
-/// `names` with each loop of a store's sweep inside the ones around it there, the first as given wherever no sweep says.
+/// `names` with each loop of a store's sweep inside the ones around it there, the first as given wherever no sweep
+/// says.
 fn in_sweep_order(mut names: Vec<Name>, stores: &[Store]) -> Vec<Name> {
     let mut out = Vec::with_capacity(names.len());
     while !names.is_empty() {

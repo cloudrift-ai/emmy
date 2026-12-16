@@ -110,10 +110,11 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
             };
             match &*member {
                 // The one update folds the value it started from — its base as renamed (the step's own running value,
-                // or the seed of a sibling accumulator updated later in the step) or its own bound seed. A seed that
-                // IS the op's neutral element (a sum's zero, a product's one) folds away here, whatever the operands'
+                // or the seed of a sibling accumulator updated later in the step) or its own bound seed. A seed that IS
+                // the op's neutral element (a sum's zero, a product's one) folds away here, whatever the operands'
                 // types: the one update is its value, at the accumulator's dtype. A clamped stand-in (a maximum's
-                // `-1e30`) keeps the one operation the loop ran, since a masked `-inf` meets it, not the neutral element.
+                // `-1e30`) keeps the one operation the loop ran, since a masked `-inf` meets it, not the neutral
+                // element.
                 Statement::Accum(a) => {
                     let Some(op) = a.op.known() else {
                         return Some(vec![stmt.clone()]);
@@ -173,74 +174,11 @@ pub(crate) fn output_storage_depth(stmts: &Body, axis: &Name) -> Option<usize> {
     }
 }
 
-/// The order every store agrees on for a chain of free loops, outermost first. A store orders the axes it carries
-/// by their index positions, and stores of different rank agree where they order every pair they both carry the
-/// same way. `None` where no store carries some pair together, two stores order a pair differently, or a store
-/// carries an axis with a stride.
-fn agreed_storage_order(stmts: &Body, chain: &[Loop]) -> Option<Vec<Loop>> {
-    let count = chain.len();
-    let mut ahead: Vec<Vec<Option<bool>>> = vec![vec![None; count]; count];
-    for write in stmts.writes() {
-        let Statement::Write(w) = &**write.stmt() else {
-            continue;
-        };
-        let mut carried: Vec<Option<usize>> = Vec::with_capacity(count);
-        for l in chain {
-            let axis = &l.axis.name;
-            let mut last = None;
-            for (position, expression) in w.index.iter().enumerate() {
-                if !expression.reads(*axis) {
-                    continue;
-                }
-                if let Some((_, coeffs)) = affine_form(expression, &|name| name == **axis)
-                    && coeffs.get(axis).copied().unwrap_or(0) != 1
-                {
-                    return None;
-                }
-                last = Some(position);
-            }
-            carried.push(last);
-        }
-        for one in 0..count {
-            for other in 0..count {
-                let (Some(here), Some(there)) = (carried[one], carried[other]) else {
-                    continue;
-                };
-                if one == other {
-                    continue;
-                }
-                if here == there || ahead[one][other].is_some_and(|known| known != (here < there)) {
-                    return None;
-                }
-                ahead[one][other] = Some(here < there);
-            }
-        }
-    }
-    let mut ranked: Vec<(usize, Loop)> = Vec::with_capacity(count);
-    for (one, l) in chain.iter().enumerate() {
-        let mut outer = 0;
-        for other in (0..count).filter(|other| *other != one) {
-            outer += usize::from(!ahead[one][other]?);
-        }
-        ranked.push((outer, l.clone()));
-    }
-    let ranks: HashSet<usize> = ranked.iter().map(|(rank, _)| *rank).collect();
-    if ranks.len() != count {
-        return None;
-    }
-    ranked.sort_by_key(|(rank, _)| *rank);
-    Some(ranked.into_iter().map(|(_, l)| l).collect())
-}
-
 pub(crate) fn loop_over(axis: AxisRef, body: Body, l: &Loop) -> Body {
     Body::new(vec![Arc::new(Statement::Loop(Loop {
         axis,
         body,
-        unroll: l.unroll,
-        seed: l.seed,
-        unrolled: l.unrolled,
-        range: l.range.clone(),
-        step: l.step.clone(),
+        ..l.clone()
     }))])
 }
 
@@ -324,8 +262,6 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
                 .collect();
             pairs.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
             pairs.into_iter().map(|(_, l)| l).collect()
-        } else if let Some(agreed) = agreed_storage_order(terminal, chain) {
-            agreed
         } else {
             let metadata: HashMap<Name, Key> = chain
                 .iter()
@@ -452,8 +388,7 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
 /// The free loops `chain` of one nest in storage order, outermost first, read off `terminal`, the nest with every
 /// statement in its innermost loop. A loop the nest reads its own store back along (`Body::reads_back`) stands outside
 /// the loops it does not. Each of the two groups takes row-major output storage order: by the depth the store carries
-/// each axis at, or, where stores of different rank carry them at different depths, by the order the stores agree on.
-/// Where the stores do not order it, by what the body does with each axis and then by the nest of the least identity:
+/// each axis at. Where the store does not order it, by what the body does with each axis and then by the nest of the least identity:
 /// both read off the body's digest, never off its text, which names values and orders statements as the round before
 /// left them.
 pub(crate) fn storage_order(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {

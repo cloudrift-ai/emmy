@@ -1,0 +1,595 @@
+//! Copies: bodies of one computation that may be one body at a stride.
+//!
+//! A trace leaves a loop of the source unrolled, and what the loop gives stands where its copies meet: a select over
+//! the step for what each step outputs, a sum over the taps for a convolution. The states of such a loop are the
+//! roll's ([`super::roll`]); the branches of a select ([`super::selects`]) and the terms of a sum ([`super::sums`])
+//! are two more families, and the step proof is the one that says of any of the three that it is one body.
+//!
+//! Written out whole, the copies of a short loop need not look alike: the step is a number in each, and a test of it
+//! folds in each its own way (a causal convolution reads three values of its history at the first step and two at the
+//! next). So the two rules read a body as the join gives it too, ahead of the writing out ([`merge_copies`]), and
+//! there a value two of the copies reach is read as a buffer at the cell each names ([`Apart`]): the step is an index
+//! of it, and nothing a test has folded.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use super::calls::{self, object};
+use super::roll::stored;
+use super::selects::merge_select_branches;
+use super::subroutines::{RETURN, nest, unnest};
+use super::sums::merge_terms;
+use super::{
+    assign, canonicalize_expressions, expand_calls, expanded, fresh, inner_ctx, one_region_per_sum,
+    simplify_body, with_bodies,
+};
+use crate::axis::Axis;
+use crate::body::{Body, Subroutine, free_names};
+use crate::expr::{Expression, SimplifyCtx};
+use crate::field::{Exprs, SubroutineRef};
+use crate::identity::canonicalize_identity;
+use crate::statement::*;
+use crate::{Error, Name, Result};
+
+/// The buffer a copy's value is stored to while the copies are compared: no body holds it.
+pub(super) const COPY: &str = "_copy";
+
+/// A statement under loops alone, where it stands: the place of each loop around it in the body that holds it and
+/// then its own, the axes of those loops from the outermost, and their ranges.
+pub(super) struct Site {
+    pub path: Vec<usize>,
+    pub axes: Vec<Name>,
+    pub ctx: SimplifyCtx,
+    pub stmt: Arc<Statement>,
+}
+
+/// Every statement of `body` under loops alone that `wanted` takes, in the order the body holds them.
+pub(super) fn sites(body: &Body, wanted: &dyn Fn(&Statement) -> bool) -> Vec<Site> {
+    fn walk(
+        body: &Body,
+        path: &mut Vec<usize>,
+        axes: &mut Vec<Name>,
+        ctx: &SimplifyCtx,
+        wanted: &dyn Fn(&Statement) -> bool,
+        out: &mut Vec<Site>,
+    ) {
+        for (position, stmt) in body.stmts().iter().enumerate() {
+            path.push(position);
+            match &**stmt {
+                Statement::Loop(l) => {
+                    axes.push(l.axis.name);
+                    walk(&l.body, path, axes, &inner_ctx(ctx, stmt), wanted, out);
+                    axes.pop();
+                }
+                _ if wanted(stmt) => out.push(Site {
+                    path: path.clone(),
+                    axes: axes.clone(),
+                    ctx: ctx.clone(),
+                    stmt: stmt.clone(),
+                }),
+                _ => {}
+            }
+            path.pop();
+        }
+    }
+    let mut out = Vec::new();
+    let empty = SimplifyCtx::empty();
+    walk(body, &mut vec![], &mut vec![], &empty, wanted, &mut out);
+    out
+}
+
+/// What the statement at `site` reads through `value`, as a body of its own: the loops around the statement, each
+/// holding what `value` is computed from and nothing else, around a store of it where the statement stands. The
+/// coordinates of `sigma` are the expressions it gives, and the body is simplified.
+pub(super) fn slice(
+    root: &Body,
+    site: &Site,
+    value: &Expression,
+    sigma: &HashMap<Name, Expression>,
+) -> Result<Body> {
+    let named = match value.as_var() {
+        Some(name) => *name,
+        None => Name::from("_value"),
+    };
+    let at: Exprs = site.axes.iter().map(|axis| Expression::var(axis)).collect();
+    let mut last = vec![Arc::new(Statement::Write(Write {
+        output: Name::from(COPY),
+        index: at.clone(),
+        values: Arc::from([named]),
+        value_dtype: None,
+        atomic: false,
+        swizzle: Name::from("NONE"),
+    }))];
+    if value.as_var().is_none() {
+        last.insert(0, super::assign(&named, value.clone(), None));
+    }
+    /// The scope `body` on the way to the site: what the statements that lead on read, then those statements.
+    fn along(
+        body: &Body,
+        path: &[usize],
+        last: Vec<Arc<Statement>>,
+        sigma: &HashMap<Name, Expression>,
+    ) -> Result<Body> {
+        let lead = match &*body.stmts()[path[0]] {
+            Statement::Loop(l) if path.len() > 1 => {
+                let mut inner = along(&l.body, &path[1..], last, sigma)?;
+                if sigma.contains_key(&l.axis.name) {
+                    inner = inner.map_each(&mut |stmt| Statement::substitute(stmt, sigma));
+                }
+                vec![with_bodies(&body.stmts()[path[0]], vec![inner])]
+            }
+            _ => last,
+        };
+        let read: Vec<Name> = lead.iter().flat_map(|stmt| free_names(stmt)).collect();
+        let cone = body.slice(0, path[0]).cone(&read)?;
+        Ok(cone.concat(&lead))
+    }
+    // The store keeps the coordinates as they are: it says which loops stand around the copy.
+    let cut = along(root, &site.path, last, sigma)?.map_stmts(&mut |stmt| match &**stmt {
+        Statement::Write(store) => Some(Arc::new(Statement::Write(Write {
+            index: at.clone(),
+            ..store.clone()
+        }))),
+        _ => Some(stmt.clone()),
+    });
+    // The copies are compared as the normal form spells them: simplified, each sum in its one spelling.
+    canonicalize_expressions(&simplify_body(&cut)?, &[], true)
+}
+
+/// The place of a copy in the family it is one of, while the one body is spelled: no body holds the name.
+pub(super) const PLACE: &str = "_place";
+
+impl Site {
+    /// `root` with `merged`, the kernel of what some of the copies at this site are one body of, written into the
+    /// statement's scope, and the statement `stmt` makes of the value it stores in the statement's place. The place
+    /// of a copy is `place`. The statements stand in the innermost scope under names of their own, and leave it
+    /// where every other value that can does.
+    pub fn with(
+        &self,
+        root: &Body,
+        merged: &Body,
+        place: &Expression,
+        stmt: &dyn Fn(Name) -> Arc<Statement>,
+    ) -> Result<Body> {
+        let mut taken: HashSet<Name> = root.ssa_uses().clone();
+        taken.extend(root.defined().iter().copied());
+        taken.extend(root.axis_names().iter().copied());
+        taken.extend(place.free_vars());
+        let own = merged.defined().iter().chain(merged.axis_names());
+        let rename: HashMap<Name, Name> =
+            own.map(|name| (*name, fresh(name, &mut taken))).collect();
+        let (mut flat, mut around) = (Vec::new(), Vec::new());
+        let merged = merged.map_each(&mut |stmt| Statement::rename(stmt, &rename));
+        let store = taken_off(&merged, &mut flat, &mut around)?;
+        // The loops around the statement are the ones around the copy's store, told by the index of the store.
+        let mut here: HashMap<Name, Expression> = (store.index.iter().zip(&self.axes))
+            .filter_map(|(at, axis)| Some((*at.as_var()?, Expression::var(axis))))
+            .collect();
+        here.insert(Name::from(PLACE), place.clone());
+        let mut stmts: Vec<Arc<Statement>> =
+            (flat.iter().map(|stmt| Statement::substitute(stmt, &here))).collect();
+        stmts.push(stmt(store.values[0]));
+        fn replaced(root: &Body, path: &[usize], by: Vec<Arc<Statement>>) -> Body {
+            let at = path[0];
+            let mut stmts = root.stmts()[..at].to_vec();
+            match path.len() {
+                1 => stmts.extend(by),
+                _ => {
+                    let inner = replaced(&root.stmts()[at].nested()[0], &path[1..], by);
+                    stmts.push(with_bodies(&root.stmts()[at], vec![inner]));
+                }
+            }
+            stmts.extend(root.stmts()[at + 1..].iter().cloned());
+            Body::new(stmts)
+        }
+        Ok(replaced(root, &self.path, stmts))
+    }
+}
+
+/// The store of `kernel`, the kernel of a copy, with the loops around it taken off: the statements in `flat`, the
+/// loops in `around`.
+pub(super) fn taken_off(
+    kernel: &Body,
+    flat: &mut Vec<Arc<Statement>>,
+    around: &mut Vec<Arc<Axis>>,
+) -> Result<Write> {
+    unnest(kernel, flat, around, &|name| name.as_ref() == COPY)?
+        .ok_or_else(|| Error::Value("the kernel of a copy lost its store".into()))
+}
+
+/// Whether `kernel`, the kernel of a copy, reads nothing but what it computes: a copy that reads a state of a loop
+/// around its statement is a value of that loop's round, and is not cut out of it.
+pub(super) fn stands_alone(kernel: &Body) -> Result<bool> {
+    let mut around = Vec::new();
+    taken_off(kernel, &mut Vec::new(), &mut around)?;
+    let folded = |axis: &Name| around.iter().any(|around| around.name == *axis);
+    Ok(kernel.free().is_empty()
+        && !(kernel.iter_stmts().iter()).any(
+            |stmt| matches!(&**stmt, Statement::Accum(accum) if accum.axes.iter().any(folded)),
+        ))
+}
+
+/// Whether `sub` computes: its body holds a reduction, a choice or an operation. A load, a constant, a copy and a
+/// conversion compute nothing, and what they read is read through them.
+pub(super) fn computes(sub: &Subroutine) -> bool {
+    sub.body.iter_stmts().iter().any(|stmt| match &**stmt {
+        Statement::Accum(_) | Statement::Select(_) => true,
+        Statement::Assign(assign) => {
+            assign.value.as_var().is_none() && assign.value.as_literal().is_none()
+        }
+        _ => false,
+    })
+}
+
+/// Copies as they are compared: each written out, but for the values two of them reach. Such a value is no one
+/// copy's, and a copy reads it as a buffer at the cell its call names. A recurrence stays a call, whichever copy
+/// reads it: what it starts from tells the first copy of a walk from the others ([`placed`](super::selects::placed)).
+pub(super) struct Apart {
+    pub copies: Vec<Body>,
+    shared: HashMap<Name, Arc<Subroutine>>,
+}
+
+impl Apart {
+    pub fn of(copies: Vec<Body>) -> Result<Apart> {
+        let called = |copy: &Body| {
+            (copy.iter_stmts().iter()).any(
+                |stmt| matches!(&**stmt, Statement::Call(call) if !call.target.is_recurrence()),
+            )
+        };
+        let mut apart = Apart {
+            copies: Vec::with_capacity(copies.len()),
+            shared: HashMap::new(),
+        };
+        if !copies.iter().any(called) {
+            apart.copies = copies;
+            return Ok(apart);
+        }
+        // How many copies reach each subroutine.
+        let mut reached: HashMap<usize, usize> = HashMap::new();
+        for copy in &copies {
+            copy.map_reached(&mut |sub| {
+                *reached.entry(object(&sub)).or_default() += 1;
+                Ok::<_, Error>(sub)
+            })?;
+        }
+        let mut done = HashMap::new();
+        for copy in &copies {
+            let read = apart.read(copy, &reached, &mut done)?;
+            apart.copies.push(expanded(&read)?);
+        }
+        Ok(apart)
+    }
+
+    /// `body` with each call of a value two copies reach a load of that value's buffer.
+    fn read(
+        &mut self,
+        body: &Body,
+        reached: &HashMap<usize, usize>,
+        done: &mut HashMap<usize, Arc<Subroutine>>,
+    ) -> Result<Body> {
+        body.try_map_stmts(&mut |stmt| {
+            let Statement::Call(call) = &**stmt else {
+                return Ok(Some(stmt.clone()));
+            };
+            let target = &call.target.0;
+            if target.is_recurrence() || target.is_open() {
+                return Ok(Some(stmt.clone()));
+            }
+            if reached[&object(target)] > 1 && computes(target) {
+                let held = self.shared.iter().find(|(_, sub)| Arc::ptr_eq(sub, target));
+                let buffer = match held {
+                    Some((buffer, _)) => *buffer,
+                    None => Name::new(&format!("_shared{}", self.shared.len())),
+                };
+                self.shared.insert(buffer, target.clone());
+                return Ok(Some(Arc::new(Statement::Load(Load {
+                    names: Arc::from([call.name]),
+                    input: buffer,
+                    index: call.args.clone(),
+                    dtype: None,
+                    carried: Name::from(""),
+                }))));
+            }
+            call.try_map_subroutines(stmt, &mut |sub| {
+                if let Some(found) = done.get(&object(sub)) {
+                    return Ok(found.clone());
+                }
+                let body = self.read(&sub.body, reached, done)?;
+                let found = sub.with_parts(sub.axes.clone(), body, None)?;
+                done.insert(object(sub), found.clone());
+                Ok(found)
+            })
+            .map(Some)
+        })
+    }
+
+    /// `body`, made of the copies, with each read of a value they share the call it was.
+    pub fn called(&self, body: &Body) -> Body {
+        read_by_calls(body, &self.shared)
+    }
+}
+
+/// `body` with each load of a buffer of `values` a call of the subroutine it holds, at the cell the load names.
+pub(super) fn read_by_calls(body: &Body, values: &HashMap<Name, Arc<Subroutine>>) -> Body {
+    body.map_stmts(&mut |stmt| {
+        Some(match &**stmt {
+            Statement::Load(load) if values.contains_key(&load.input) => {
+                Arc::new(Statement::Call(Call {
+                    name: load.names[0],
+                    target: SubroutineRef(values[&load.input].clone()),
+                    args: load.index.clone(),
+                    recur: None,
+                }))
+            }
+            _ => stmt.clone(),
+        })
+    })
+}
+
+/// Whether `copy` is the one body of the copies `known` at its place, `there`: the two are one kernel, and `there`
+/// reads inside its buffers. A copy at an edge holds less than the one body does there: what a test or a zero of its
+/// own folded away is gone from it, and the one body goes on reading it. So each read of `there` lies between the
+/// start of its buffer and a cell `copy` or one of `known` reads.
+pub(super) fn is_copy(there: &Body, copy: &Body, known: &[&Body]) -> Result<bool> {
+    if !one_kernel(there, copy)? {
+        return Ok(false);
+    }
+    let mut spelled: HashSet<(Name, usize, Expression)> = HashSet::new();
+    let mut last: HashMap<(Name, usize), i128> = HashMap::new();
+    for body in known.iter().chain([&copy]) {
+        for (buffer, position, index, ctx) in reads(body)? {
+            if let Some(range) = index.range(&ctx) {
+                let last = last.entry((buffer, position)).or_insert(range.hi);
+                *last = range.hi.max(*last);
+            }
+            spelled.insert((buffer, position, index));
+        }
+    }
+    // An axis of symbolic extent has no range: its index is inside where a copy spells it too.
+    Ok(reads(there)?
+        .into_iter()
+        .all(|(buffer, position, index, ctx)| match index.range(&ctx) {
+            Some(range) => {
+                let last = last.get(&(buffer, position));
+                range.lo >= 0 && last.is_some_and(|last| range.hi <= *last)
+            }
+            None => spelled.contains(&(buffer, position, index)),
+        }))
+}
+
+/// Each coordinate of each load of `kernel`: the buffer, which of its dimensions, the index and the ranges there.
+fn reads(kernel: &Body) -> Result<Vec<(Name, usize, Expression, SimplifyCtx)>> {
+    let mut read = Vec::new();
+    for site in sites(kernel, &|stmt| matches!(stmt, Statement::Load(_))) {
+        if let Statement::Load(load) = &*site.stmt {
+            for (position, index) in load.index.iter().enumerate() {
+                let index = index.simplify(&site.ctx)?;
+                read.push((load.input, position, index, site.ctx.clone()));
+            }
+        }
+    }
+    Ok(read)
+}
+
+/// Whether `one` and `other` are one kernel over the same buffers, each in the same place: an identity tells a
+/// buffer by its use alone. A body that is no kernel (an extent below one) is no copy of anything.
+fn one_kernel(one: &Body, other: &Body) -> Result<bool> {
+    let kernel = |body: &Body| -> Result<(String, Vec<Name>)> {
+        let identity = canonicalize_identity(&expand_calls(body)?, false, None)?;
+        Ok((identity.key, identity.arguments))
+    };
+    let Ok(one) = kernel(one) else {
+        return Ok(false);
+    };
+    Ok(one == kernel(other)?)
+}
+
+/// `body` with the copies that meet in a select or a sum one body, in it and in every subroutine it reaches, each
+/// after the ones it reads. A step of a recurrence was read whole when it was rolled.
+pub(super) fn merge_copies(body: &Body) -> Result<Body> {
+    let reached = body.map_reached(&mut |sub: Arc<Subroutine>| {
+        if sub.is_recurrence() || sub.is_open() {
+            return Ok(sub);
+        }
+        let kernel = nest(&sub, RETURN);
+        let merged = merged(&kernel)?;
+        if merged.ptr_eq(&kernel) {
+            return Ok(sub);
+        }
+        let (body, axes, result) = stored(&merged, Name::from(RETURN))?;
+        let axes = (axes.into_iter().zip(sub.axes.iter()))
+            .map(|(bound, given)| bound.unwrap_or_else(|| given.clone()))
+            .collect();
+        Subroutine::new(sub.name, axes, body, result, None)
+    })?;
+    merged(&reached)
+}
+
+/// `kernel` with the copies that meet in its own selects and sums merged.
+fn merged(kernel: &Body) -> Result<Body> {
+    let calls = kernel.of_types(&[StatementType::Call]).len();
+    if calls < 2 {
+        return Ok(kernel.clone());
+    }
+    let opened = one_region_per_sum(&opened(kernel)?);
+    let merged = merge_terms(&merge_select_branches(&opened)?)?;
+    // What was opened alone says nothing: the value it stands for is written out where the copies are.
+    Ok(match merged.ptr_eq(&opened) {
+        true => kernel.clone(),
+        false => merged,
+    })
+}
+
+/// `kernel` with each term of a sum that is a call of a sum the terms of that sum, and each branch of a select that
+/// is a call of a select the branches of that select: copies stacked one at a time are one family. A value called at
+/// several cells stays the value it is: written out at each, a chain of sums doubles at every link.
+fn opened(kernel: &Body) -> Result<Body> {
+    let mut current = kernel.clone();
+    loop {
+        let definitions = current.definitions().clone();
+        let called = |name: &Name| match definitions.get(name).map(|at| &**at.stmt()) {
+            Some(Statement::Call(call)) => Some(call.clone()),
+            _ => None,
+        };
+        let mut calls: HashMap<usize, usize> = HashMap::new();
+        for stmt in current.iter_stmts() {
+            if let Statement::Call(call) = &*stmt {
+                *calls.entry(object(&call.target.0)).or_default() += 1;
+            }
+        }
+        let mut open: HashSet<Name> = HashSet::new();
+        for stmt in current.iter_stmts() {
+            for name in members(&stmt) {
+                if let Some(call) = called(&name)
+                    && calls[&object(&call.target.0)] == 1
+                    && let Some(inner) = result_of(&call.target.0)
+                    && inner.ty() == stmt.ty()
+                    && !members(&inner).is_empty()
+                {
+                    open.insert(name);
+                }
+            }
+        }
+        if open.is_empty() {
+            return Ok(current);
+        }
+        let mut taken: HashSet<Name> = current.ssa_uses().clone();
+        taken.extend(current.defined().iter().copied());
+        taken.extend(current.axis_names().iter().copied());
+        let mut made = 0;
+        current = current.map(&mut |stmt| match &**stmt {
+            Statement::Call(call) if open.contains(&call.name) => {
+                let (mut stmts, result) = calls::opened(call, &mut taken, &mut made);
+                stmts.push(assign(&call.name, Expression::var(&result), None));
+                Some(stmts)
+            }
+            _ => Some(vec![stmt.clone()]),
+        });
+    }
+}
+
+/// The values `stmt` chooses among or adds up, where a copy may be one of them: none where it is neither a select nor
+/// a sum at the type its operands have.
+fn members(stmt: &Statement) -> Vec<Name> {
+    match stmt {
+        Statement::Select(select) => select.branches.iter().map(|branch| branch.value).collect(),
+        Statement::Assign(sum) => super::sums::terms(sum).map_or(vec![], |terms| {
+            terms
+                .terms
+                .iter()
+                .filter_map(|(_, term)| term.as_var().copied())
+                .collect()
+        }),
+        _ => vec![],
+    }
+}
+
+/// The statement that defines what `sub` returns, through the calls that pass a value on as it is.
+fn result_of(sub: &Arc<Subroutine>) -> Option<Arc<Statement>> {
+    let mut sub = sub.clone();
+    loop {
+        if sub.is_recurrence() || sub.is_open() {
+            return None;
+        }
+        let stmt = sub.body.definitions().get(&sub.result)?.stmt().clone();
+        match &*stmt {
+            Statement::Call(call) => sub = call.target.0.clone(),
+            Statement::Assign(sum) if sum.dtype.is_some() => return None,
+            _ => return Some(stmt),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::normalize::normalize_body;
+    use crate::normalize::testing::*;
+
+    /// `steps` steps of a state as a trace leaves them, each a subroutine: a step mixes the state's rows and adds the
+    /// convolution of its token, and the output of a step is the state after it times the convolution's activation.
+    /// The convolution reads three values of a history ahead of the first token.
+    fn chunk(steps: i64) -> String {
+        let mut lines = Vec::new();
+        let buffers = "[W, H, X]";
+        lines.push(format!(
+            "sub stream(t in 0..{}, c in 0..8) -> v:
+  h = load H[t < 3 ? t : 0, c]
+  x = load X[3 <= t ? t - 3 : 0, c]
+  v = select:
+    h when t < 3
+    x when true
+sub taps(t in 0..{steps}, c in 0..8) -> v:",
+            steps + 3
+        ));
+        for k in 0..4 {
+            lines.push(format!(
+                "  w{k} = load W[c, {k}]
+  x{k} = call stream[H, X](t + {k}, c)
+  p{k} = w{k} * x{k}"
+            ));
+        }
+        lines.push(
+            "  s = p0 + p1
+  r = s + p2
+  v = r + p3"
+                .to_owned(),
+        );
+        for t in 0..steps {
+            let before = match t {
+                0 => "old = load S[i]".to_owned(),
+                _ => format!("old = call state{}[S, A, W, H, X](i)", t - 1),
+            };
+            let row = |at: &str| {
+                before
+                    .replace("(i)", &format!("({at})"))
+                    .replace("[i]", &format!("[{at}]"))
+            };
+            lines.push(format!(
+                "sub state{t}(i in 0..8) -> v:
+  for j in 0..8:
+    {}
+    a = load A[i, j]
+    p = a * old
+    s <- add(s, p) over j
+  c = call taps{buffers}({t}, i)
+  v = s + c
+sub out{t}(i in 0..8) -> v:
+  n = call state{t}[S, A, W, H, X](i)
+  c = call taps{buffers}({t}, i)
+  e = silu(c)
+  v = n * e",
+                row("j")
+            ));
+        }
+        lines.push(format!("for t in 0..{steps}:\n  for i in 0..8:"));
+        for t in 0..steps {
+            lines.push(format!("    o{t} = call out{t}[S, A, W, H, X](i)"));
+        }
+        lines.push("    v = select:".to_owned());
+        for t in 0..steps - 1 {
+            lines.push(format!("      o{t} when {t} == t"));
+        }
+        lines.push(format!("      o{} when true\n    out[t, i] = v", steps - 1));
+        lines.join("\n")
+    }
+
+    #[test]
+    fn what_each_step_outputs_is_written_once_whatever_the_number_of_steps() {
+        // The lines of the form, each subroutine under one name: it is named after what it computes, its extents
+        // included, and those follow the number of steps.
+        let form = |steps: i64| {
+            let seen = text(&normalize_body(&body(&chunk(steps))).unwrap());
+            let spelled = seen.replace(&format!("in 0..{steps}"), "in 0..T");
+            let mut named = spelled.split("s_");
+            let first = named.next().unwrap_or_default().to_owned();
+            named.fold(first, |text, rest| text + "s" + &rest[12..])
+        };
+        let first = form(2);
+        for once in ["silu(", "load W", "load A", "load H", "load X", "= select:"] {
+            assert_eq!(first.matches(once).count(), 1, "{once}: {first}");
+        }
+        for steps in [3, 5, 6] {
+            assert_eq!(form(steps), first);
+        }
+    }
+}

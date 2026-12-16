@@ -140,12 +140,7 @@ impl Site {
 /// the body first reads those. Arguments that neither tells apart are the computation's to swap, one row read at two
 /// offsets: they stand in the order of what the site passes for them, so no order the kernel states them in is read.
 /// The offset is compared last and as a number, so a site some rows on has its arguments in the same order.
-fn by_role(
-    cone: &Body,
-    name: Name,
-    passed: &[Expression],
-    ranks: &HashMap<Name, usize>,
-) -> Vec<usize> {
+fn by_role(cone: &Body, name: Name, passed: &[Passed], ranks: &HashMap<Name, usize>) -> Vec<usize> {
     let count = passed.len();
     let mut order: Vec<usize> = (0..count).collect();
     if count < 2 {
@@ -181,7 +176,7 @@ fn by_role(
     // Roles are compared by what they hold, which is the same in every process: a name hashes by where it is kept,
     // and no order may follow that.
     order.sort_by_cached_key(|place| {
-        let form = affine_terms(&passed[*place], ExprClass::Index);
+        let form = affine_terms(&passed[*place].value, ExprClass::Index);
         let terms = form.terms.into_iter();
         let moved = sum_of(terms.map(|(by, term)| (by as i64, term)), 0);
         (
@@ -329,7 +324,15 @@ struct Abstraction<'a> {
     own: Vec<Name>,
     /// Whether a parameter is a whole expression over the outside, or each coordinate alone.
     whole: bool,
-    params: Vec<Expression>,
+    params: Vec<Passed>,
+}
+
+/// An expression of the coordinates outside a cone that the cone reads: an argument of it. `level` where tests alone
+/// read it, as part of the difference they hold against zero.
+#[derive(Clone)]
+pub(super) struct Passed {
+    pub(super) value: Expression,
+    pub(super) level: bool,
 }
 
 impl Abstraction<'_> {
@@ -337,28 +340,33 @@ impl Abstraction<'_> {
         self.outside.contains(name) && !self.own.contains(name)
     }
 
-    fn param(&mut self, expression: &Expression) -> Expression {
-        let position = self
-            .params
-            .iter()
-            .position(|held| held == expression)
-            .unwrap_or_else(|| {
-                self.params.push(expression.clone());
-                self.params.len() - 1
-            });
+    /// The argument `expression` is, in the one spelling of a sum: two places may hold one argument with its terms or
+    /// its tests in another order, as a coordinate of a subroutine's call is spelled anew and an index is not.
+    fn param(&mut self, expression: &Expression, level: bool) -> Expression {
+        let value = terms(expression, self.ctx).map_or_else(
+            |_| expression.clone(),
+            |(terms, offset)| sum_of(terms, offset),
+        );
+        let held = |held: &Passed| held.value == value;
+        let position = self.params.iter().position(held).unwrap_or_else(|| {
+            self.params.push(Passed { value, level });
+            self.params.len() - 1
+        });
+        self.params[position].level &= level;
         Expression::var(&argument(position))
     }
 
     /// `expression` with every maximal part that reads the outside coordinates alone an argument. In a sum that reads
     /// the cone's own names too, the terms that read the outside alone are one argument together. A test is no
     /// argument: the difference of what it compares is, so the test moves with its coordinates.
-    fn lift(&mut self, expression: &Expression) -> Expression {
+    /// `level` where `expression` is that difference.
+    fn lift(&mut self, expression: &Expression, level: bool) -> Expression {
         let free = expression.free_vars();
         if !free.iter().any(|name| self.outside(name)) {
             return expression.clone();
         }
         if matches!(**expression, Expr::Var(_)) {
-            return self.param(expression);
+            return self.param(expression, level);
         }
         let test = expression.operation().filter(|(op, _)| {
             op.is_comparison() || matches!(op, Operation::LogicalAnd | Operation::LogicalOr)
@@ -371,13 +379,13 @@ impl Abstraction<'_> {
                 .all(|name| self.outside(name) || self.own.contains(name))
         {
             let (op, difference) = levelled(op, left, right, self.ctx);
-            return Expression::binary(op, self.lift(&difference), Expression::int(0));
+            return Expression::binary(op, self.lift(&difference, true), Expression::int(0));
         }
         if !self.whole || !index || test.is_some() {
-            return expression.map_children(&mut |child| self.lift(child));
+            return expression.map_children(&mut |child| self.lift(child, false));
         }
         if free.iter().all(|name| self.outside(name)) {
-            return self.param(expression);
+            return self.param(expression, level);
         }
         if let Some((anchor, own)) = affine_form(expression, &|name| !self.outside(&name))
             && !own.is_empty()
@@ -385,7 +393,7 @@ impl Abstraction<'_> {
         {
             return own
                 .into_iter()
-                .fold(self.param(&anchor), |sum, (name, coefficient)| {
+                .fold(self.param(&anchor, level), |sum, (name, coefficient)| {
                     let term = match coefficient {
                         1 => Expression::var(&name),
                         other => Expression::binary(
@@ -397,7 +405,7 @@ impl Abstraction<'_> {
                     Expression::binary(Operation::Add, sum, term)
                 });
         }
-        expression.map_children(&mut |child| self.lift(child))
+        expression.map_children(&mut |child| self.lift(child, false))
     }
 
     /// `body`, a scope of the cone, with its reads of the outside parameters. A loop's own range is read outside it.
@@ -429,7 +437,7 @@ impl Abstraction<'_> {
 
 impl Rewriter for Abstraction<'_> {
     fn expression(&mut self, _roles: Roles, expression: &Expression) -> Expression {
-        self.lift(expression)
+        self.lift(expression, false)
     }
 }
 
@@ -441,7 +449,7 @@ fn opened(
     name: Name,
     around: &[Arc<Axis>],
     whole: bool,
-) -> Result<Option<(Body, Vec<Expression>, HashMap<Name, Arc<Axis>>, SimplifyCtx)>> {
+) -> Result<Option<(Body, Vec<Passed>, HashMap<Name, Arc<Axis>>, SimplifyCtx)>> {
     let Some((cone, loops)) = cone_of(body, name, around)? else {
         return Ok(None);
     };
@@ -481,7 +489,7 @@ pub(super) fn site(body: &Body, name: Name, around: &[Arc<Axis>]) -> Result<Opti
         .enumerate()
         .map(|(place, held)| (argument(*held), Expression::var(&argument(place))))
         .collect();
-    let passed: Vec<Expression> = order.iter().map(|held| passed[*held].clone()).collect();
+    let passed: Vec<Passed> = order.iter().map(|held| passed[*held].clone()).collect();
     let (arguments, parameters) = made_of(&passed, &axes, &ctx);
     Ok(Some(Site {
         name,
@@ -515,12 +523,12 @@ pub(super) fn terms(
     expression: &Expression,
     ctx: &SimplifyCtx,
 ) -> Result<(Vec<(i64, Expression)>, i64)> {
-    // In one spelling, every name of one rank, so two tests of one bound are one term: what the kernel written out
-    // would spell alike, and no more.
+    // In one spelling, the names by their text, so two tests of one bound are one term and so are two clamps of one
+    // sum, whatever order of the loops each was spelled under.
     let coordinate = |name: Name| ctx.ranges.contains_key(&name).then_some(0);
     let spelled = value_canonical(
         &expression.simplify(ctx)?,
-        &|_| unranked(),
+        &|name| Key::Str(*name),
         ExprClass::Index,
         Some(&coordinate),
     );
@@ -715,11 +723,12 @@ pub fn value_subroutine(
     let Some((cone, at, axes, _)) = opened(body, name, around, false)? else {
         return Ok(None);
     };
+    let at: Exprs = at.into_iter().map(|held| held.value).collect();
     // A bare coordinate stands over its own axis.
     let own = |held: &Expression| held.as_var().map(|name| axes[name].extent.clone());
     let extents: Vec<Dim> = at.iter().filter_map(own).collect();
     let target = subroutine(&cone, name, &extents, argument)?;
-    Ok(Some((target, at.into())))
+    Ok(Some((target, at)))
 }
 
 /// The value `body` stores to `output` as a subroutine over the cells it is stored at, and what else it reads. Its
@@ -853,7 +862,7 @@ fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
 
 #[cfg(test)]
 mod tests {
-    use super::{outline_value, value_subroutine};
+    use super::{outline_value, outline_values, value_subroutine};
     use crate::Name;
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
@@ -902,6 +911,32 @@ mod tests {
         assert!(kept.contains("v0 = call s_"), "{kept}");
         // What only the value read left with it.
         assert_eq!(kept.matches("load X[").count(), 1, "{kept}");
+    }
+
+    #[test]
+    fn an_argument_spelled_two_ways_is_one_argument() {
+        // The second value's call and its index spell one cell under two orders of the loops, the first's under one.
+        let given = body(
+            "sub f(p0 in 0..8) -> v0:
+  in0 = load X[p0]
+  v0 = exp(in0)
+for a1 in 0..8:
+  for a2 in 0..4:
+    g = call f[X](a1 + a2 < 3 ? 0 : a1 + a2 - 3)
+    y = load Y[a1 + a2 < 3 ? 0 : a1 + a2 - 3]
+    v = g * y
+    out[a1, a2] = v
+for a3 in 0..8:
+  for a10 in 0..4:
+    h = call f[X](a10 + a3 < 3 ? 0 : a10 + a3 - 3)
+    z = load Y[a3 + a10 < 3 ? 0 : a3 + a10 - 3]
+    w = h * z
+    two[a3, a10] = w",
+        );
+        let names = [Name::from("v"), Name::from("w")];
+        let outlined = outline_values(&given, &names, &[], &[], &|_| Ok(true)).unwrap();
+        let (_, made) = outlined.unwrap();
+        assert_eq!(made.len(), 1);
     }
 
     #[test]

@@ -21,7 +21,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::nests::{digits, spelled};
-use super::outline::{sum_of, terms};
+use super::outline::{Passed, sum_of, terms};
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::elementwise::Operation;
@@ -192,11 +192,11 @@ pub(super) fn levelled(
     }
 }
 
-/// `arguments`, expressions of the coordinates `axes`, over the parameters they are made of, and the parameters in
+/// `passed`, expressions of the coordinates `axes`, over the parameters they are made of, and the parameters in
 /// the order the arguments first read them. Two values whose arguments are one over their parameters are read the
 /// same way, each at its own place.
 pub(super) fn made_of(
-    arguments: &[Expression],
+    passed: &[Passed],
     axes: &HashMap<Name, Arc<Axis>>,
     ctx: &SimplifyCtx,
 ) -> (Vec<Expression>, Vec<Parameter>) {
@@ -205,7 +205,7 @@ pub(super) fn made_of(
         coordinates: Vec::new(),
         ctx: ctx.clone(),
     };
-    for name in arguments.iter().flat_map(Expression::free_vars) {
+    for name in passed.iter().flat_map(|held| held.value.free_vars()) {
         if reading.coordinates.iter().all(|held| held.name != name) {
             let own = || Span::Axis(axes[&name].extent.clone());
             let cells = ctx
@@ -219,9 +219,9 @@ pub(super) fn made_of(
             });
         }
     }
-    reading.arguments = arguments.iter().map(|held| reading.spelled(held)).collect();
+    reading.arguments = passed.iter().map(|held| held.value.clone()).collect();
     while reading.cut() || reading.closed() {}
-    reading.parameters()
+    reading.parameters(passed)
 }
 
 /// The span of `range`, where its ends are sizes a kernel has.
@@ -245,10 +245,12 @@ struct Reading {
     ctx: SimplifyCtx,
 }
 
-/// One sum the arguments read: the multiple of each coordinate, by its place, and the offset.
+/// One sum the arguments read: the multiple of each coordinate, by its place, and the offset. `level` where it is the
+/// difference a test holds against zero, which rises or falls with a coordinate as the test is spelled.
 struct Row {
     multiples: Vec<(usize, i64)>,
     offset: i64,
+    level: bool,
 }
 
 /// Digits the arguments read only together: the multiple of each in their sum, and the multiple of the sum in each
@@ -452,17 +454,17 @@ impl Reading {
     }
 
     /// `expression` with each sum of multiples of coordinates it reads, and the difference of the sides of each test,
-    /// a row of `rows`.
-    fn rows_of(&self, expression: &Expression, rows: &mut Vec<Row>) -> Expression {
+    /// a row of `rows`. `level` where `expression` is such a difference.
+    fn rows_of(&self, expression: &Expression, level: bool, rows: &mut Vec<Row>) -> Expression {
         if is_test(expression) {
             let Some((op, [left, right])) = expression.operation() else {
                 return expression.clone();
             };
             if !op.is_comparison() || is_test(left) || is_test(right) {
-                return expression.map_children(&mut |child| self.rows_of(child, rows));
+                return expression.map_children(&mut |child| self.rows_of(child, false, rows));
             }
             let (op, difference) = levelled(op, left, right, &self.ctx);
-            let held = self.rows_of(&self.spelled(&difference), rows);
+            let held = self.rows_of(&self.spelled(&difference), true, rows);
             return Expression::binary(op, held, Expression::int(0));
         }
         let form = affine_terms(expression, ExprClass::Index);
@@ -477,7 +479,7 @@ impl Reading {
                 Some(place) => multiples.push((place, scale)),
                 None => rest.push((
                     scale,
-                    term.map_children(&mut |child| self.rows_of(child, rows)),
+                    term.map_children(&mut |child| self.rows_of(child, false, rows)),
                 )),
             }
         }
@@ -487,13 +489,15 @@ impl Reading {
         rows.push(Row {
             multiples,
             offset: form.offset as i64,
+            level,
         });
         rest.push((1, Expression::var(&row_name(rows.len() - 1))));
         sum_of(rest, 0)
     }
 
     /// The parameters the rows are sums of multiples of, in the order the rows first read them, the one of the larger
-    /// multiple first.
+    /// multiple first. A parameter rises with the first row that reads it and is no test: the other way round, its
+    /// least value would be the last of a range, and the subroutine would hold how long the range is.
     fn runs(&self, rows: &[Row]) -> Vec<Run> {
         let mut runs: Vec<Run> = Vec::new();
         for (place, held) in self.coordinates.iter().enumerate() {
@@ -505,7 +509,8 @@ impl Reading {
                     .sum()
             };
             let column: Vec<i64> = rows.iter().map(multiple).collect();
-            let Some(first) = column.iter().find(|by| **by != 0) else {
+            let read = || column.iter().zip(rows).filter(|(by, _)| **by != 0);
+            let Some((first, _)) = read().find(|(_, row)| !row.level).or(read().next()) else {
                 continue;
             };
             let by = match held.span {
@@ -544,12 +549,13 @@ impl Reading {
 
     /// The arguments over their parameters, and the parameters, each moved so that its first row has no offset but
     /// what no parameter takes.
-    fn parameters(&self) -> (Vec<Expression>, Vec<Parameter>) {
+    fn parameters(&self, passed: &[Passed]) -> (Vec<Expression>, Vec<Parameter>) {
         let mut rows = Vec::new();
         let read: Vec<Expression> = self
             .arguments
             .iter()
-            .map(|argument| self.rows_of(argument, &mut rows))
+            .zip(passed)
+            .map(|(argument, passed)| self.rows_of(argument, passed.level, &mut rows))
             .collect();
         let runs = self.runs(&rows);
         let mut offsets: Vec<i64> = rows.iter().map(|row| row.offset).collect();

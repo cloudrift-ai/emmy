@@ -116,8 +116,8 @@
     "    f32 in0 = load w[a2]",
     "    v6 = in0 * v5",
     "    for a3 in 0..32:",
-    "      v7 = call s_3d94e45acbae[g, s, k, v, beta](a2, a3, a0)",
-    "      add_1[a0, a2, a3] = v7",
+    "      v7 = call s_3d94e45acbae[g, s, k, v, beta](a3, a2, a0)",
+    "      add_1[a0, a3, a2] = v7",
     "    mul_9[a0, a2] = v6"
    ]},"inputs":["s","g","k","beta","v","q","w"],"outputs":[["add_1","f32",[4,32,32]],["mul_9","f32",[4,32]]]}
   ]},"formed":true,"traced":0,"origins":["add","add_1","add_2","add_2_c1_bc","add_c1_bc","beta_bc","mean","mean_1","mul","mul_1","mul_2","mul_3","mul_4","mul_5","mul_6","mul_7","mul_8","mul_9","rsqrt","rsqrt_1","rsqrt_1_bc","rsqrt_bc","sub","sum_1","sum_1_keepdim","sum_2","sum_2_keepdim","unsqueeze","unsqueeze_1","unsqueeze_1_bc","unsqueeze_2","unsqueeze_2_bc","unsqueeze_3","unsqueeze_3_bc","unsqueeze_4","unsqueeze_4_bc","unsqueeze_bc","w_bc"]},
@@ -137,14 +137,14 @@
     "    add_1__place_dc54af1dac_0[a0, 0, a2] = v3"
    ]},"inputs":["k"],"outputs":[["add_1__place_dc54af1dac_0","f32",[4,1,32]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["add_1__place_296a47f03f_0","s","g","beta","v","q"],"outputs":["add_1__place_349fbf2f55_0","add_1"],"nodes":[
+  {"loop_ir":{"inputs":["add_1__place_296a47f03f_0","s","g","beta","v","q"],"outputs":["add_1","add_1__place_349fbf2f55_0"],"nodes":[
    {"id":"add_1__place_296a47f03f_0","op":"input","outputs":[["add_1__place_296a47f03f_0","f32",[4,1,32]]]},
    {"id":"beta","op":"input","outputs":[["beta","f32",[4,1]]]},
    {"id":"g","op":"input","outputs":[["g","f32",[4,1]]]},
    {"id":"q","op":"input","outputs":[["q","f32",[4,32]]]},
    {"id":"s","op":"input","outputs":[["s","f32",[4,32,32]]]},
    {"id":"v","op":"input","outputs":[["v","f32",[4,32]]]},
-   {"id":"add_1__place_349fbf2f55_0","op":"loop","attrs":{"body":[
+   {"id":"add_1","op":"loop","attrs":{"body":[
     "sub s_f8807758d665(p0 in 0..32, p1 in 0..32, p2 in 0..4) -> v0:",
     "  f32 in0 = load g[p2, 0]",
     "  f32 in1 = load s[p2, p1, p0]",
@@ -173,10 +173,10 @@
     "      v1 = in0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
     "    for a3 in 0..32:",
-    "      v2 = call s_70cd9fb80dd1[g, s, add_1__place_296a47f03f_0, v, beta](a1, a3, a0)",
-    "      add_1[a0, a1, a3] = v2",
+    "      v2 = call s_70cd9fb80dd1[g, s, add_1__place_296a47f03f_0, v, beta](a3, a1, a0)",
+    "      add_1[a0, a3, a1] = v2",
     "    add_1__place_349fbf2f55_0[a0, a1] = acc0"
-   ]},"inputs":["add_1__place_296a47f03f_0","s","g","beta","v","q"],"outputs":[["add_1__place_349fbf2f55_0","f32",[4,32]],["add_1","f32",[4,32,32]]]}
+   ]},"inputs":["add_1__place_296a47f03f_0","s","g","beta","v","q"],"outputs":[["add_1","f32",[4,32,32]],["add_1__place_349fbf2f55_0","f32",[4,32]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["add_1__place_d993320f99_0","w"],"outputs":["mul_9"],"nodes":[
    {"id":"add_1__place_d993320f99_0","op":"input","outputs":[["add_1__place_d993320f99_0","f32",[4,32]]]},

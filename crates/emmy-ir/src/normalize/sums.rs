@@ -1,0 +1,584 @@
+//! The sum step: the terms of a sum that are one body at a stride are one reduction over their place.
+//!
+//! A convolution over a short window leaves the tracer as a chain of additions, one term a tap, and a window summed in
+//! the source as one reduction. After this step both are the reduction, and a kernel that reads the convolution at
+//! several places says it once.
+//!
+//! - Terms that each stand alone are taken in the order of their offsets, and those the step proof holds for are one
+//!   reduction. A term twice is twice that term, and no loop.
+//! - A term that is the body of a reduction beside it, at the place past either end of its range, is one more trip of
+//!   it, though the proof did not pair the two: what a term tests folds at the ends of a window. So is a reduction
+//!   of that body from there on.
+//!
+//! The reduction adds at the type the sum adds at, and what the sum rounds to it still rounds to once. A term that
+//! reads the recurrence whose step holds the sum stays a term: a step is taken after the one before it, and the terms
+//! of a reduction in no order. Adding in another order is the one thing the step changes of a value, as every
+//! schedule of a reduction does.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use super::copies::{Apart, PLACE, Site, is_copy, sites, slice, stands_alone, taken_off};
+use super::{AffineTerms, affine_sum, affine_terms, drop_unread_values, read_counts};
+use crate::axis::{Axis, Dim};
+use crate::body::Body;
+use crate::dtype::DType;
+use crate::elementwise::{AffineRole, ElementwiseOp, Operation};
+use crate::expr::{ExprClass, Expression};
+use crate::numbering::{By, Key, Number, prove, told};
+use crate::statement::*;
+use crate::types::{promoted, value_types};
+use crate::{Name, Result};
+
+/// The terms `assign` adds up, where it is a sum of two values or more.
+pub(super) fn terms(assign: &Assign) -> Option<AffineTerms> {
+    let (op, _) = assign.value.operation()?;
+    let sums = matches!(
+        op.info().affine,
+        Some(AffineRole::Sum | AffineRole::Difference)
+    );
+    let form = sums.then(|| affine_terms(&assign.value, ExprClass::Value))?;
+    let values = form
+        .terms
+        .iter()
+        .filter(|(_, term)| term.as_var().is_some());
+    (values.count() > 1).then_some(form)
+}
+
+/// `body` with the terms of each sum that are one body at a stride one reduction.
+pub(super) fn merge_terms(body: &Body) -> Result<Body> {
+    // A body that stores nothing is a fragment whose values are all its reader's: none of them can go.
+    if body.writes().is_empty() {
+        return Ok(body.clone());
+    }
+    let sum = |stmt: &Statement| matches!(stmt, Statement::Assign(sum) if terms(sum).is_some());
+    let mut current = body.clone();
+    let mut found = sites(&current, &sum);
+    // The sums still to read are the last `left` of those found: a merge writes its reduction ahead of its sum.
+    let mut left = found.len();
+    let mut read: Option<Read> = None;
+    while left > 0 {
+        let facts = read.get_or_insert_with(|| Read::of(&current));
+        match merged_at(&current, &found[found.len() - left], facts)? {
+            Some(merged) => {
+                current = drop_unread_values(&merged);
+                found = sites(&current, &sum);
+                // A sum whose terms were all one reduction is no sum any more.
+                left = left.min(found.len());
+                read = None;
+            }
+            None => left -= 1,
+        }
+    }
+    Ok(current)
+}
+
+/// What the rule asks of the values of a body ahead of cutting any out.
+struct Read {
+    /// How often each value is read.
+    counts: HashMap<Name, usize>,
+    /// The buffers each value is computed from.
+    buffers: HashMap<Name, BTreeSet<Name>>,
+}
+
+impl Read {
+    fn of(body: &Body) -> Read {
+        let mut buffers: HashMap<Name, BTreeSet<Name>> = HashMap::new();
+        body.walk(&mut |here| {
+            let stmt = here.stmt();
+            let mut read = BTreeSet::new();
+            match &**stmt {
+                Statement::Load(load) => {
+                    read.insert(load.input);
+                }
+                Statement::Call(call) => {
+                    read.extend(call.target.buffers.iter().copied());
+                }
+                _ => {}
+            }
+            for name in stmt.deps() {
+                read.extend(buffers.get(&name).into_iter().flatten().copied());
+            }
+            for name in stmt.defines() {
+                buffers.entry(name).or_default().extend(read.iter());
+            }
+        });
+        Read {
+            counts: read_counts(body, &HashSet::new()),
+            buffers,
+        }
+    }
+}
+
+/// One term of a sum cut out of its body: what the order of the terms reads of it ([`told`]), its name, and the
+/// kernel that stores it.
+struct Term {
+    told: (Number, Vec<i64>),
+    name: Name,
+    kernel: Body,
+}
+
+/// `root` with two or more terms of the sum at `site` one reduction, or `None` where no two are.
+fn merged_at(root: &Body, site: &Site, read: &Read) -> Result<Option<Body>> {
+    let Statement::Assign(sum) = &*site.stmt else {
+        return Ok(None);
+    };
+    let form = terms(sum).expect("a site of the rule is a sum");
+    // Terms are one body only where they read the same buffers, and a term a test has folded reads some of them: no
+    // other pair is cut out. One that reads none is arithmetic on coordinates, and holds no data to add up.
+    let reads = |name: &Name| read.buffers.get(name).filter(|held| !held.is_empty());
+    let named: Vec<(f64, Name)> = (form.terms.iter())
+        .filter_map(|(by, term)| Some((*by, *term.as_var()?)))
+        .filter(|(_, name)| reads(name).is_some())
+        .collect();
+    let beside = |(_, name): &&(f64, Name)| {
+        let within = |other: &Name| {
+            let (ours, theirs) = (reads(name).unwrap(), reads(other).unwrap());
+            ours.is_subset(theirs) || theirs.is_subset(ours)
+        };
+        named
+            .iter()
+            .any(|(_, other)| other != name && within(other))
+    };
+    let named: Vec<(f64, Name)> = named.iter().filter(beside).copied().collect();
+    if named.len() < 2 {
+        return Ok(None);
+    }
+    let mut cut = Vec::with_capacity(named.len());
+    let mut names = Vec::with_capacity(named.len());
+    for (by, name) in &named {
+        let scaled = affine_sum(
+            AffineTerms {
+                terms: vec![(*by, Expression::var(name))],
+                offset: 0.0,
+                float: form.float && by.abs() != 1.0,
+            },
+            &|name| Key::Str(*name),
+        );
+        let kernel = slice(root, site, &scaled, &HashMap::new())?;
+        if reads_no_step(&kernel) && stands_alone(&kernel)? {
+            cut.push(kernel);
+            names.push(*name);
+        }
+    }
+    let apart = Apart::of(cut)?;
+    let mut found: Vec<Term> = (names.iter().zip(&apart.copies))
+        .map(|(name, kernel)| Term {
+            told: told(kernel),
+            name: *name,
+            kernel: kernel.clone(),
+        })
+        .collect();
+    found.sort_by(|one, other| one.told.cmp(&other.told));
+    let Some((members, total)) = one_more(&found)?.map_or_else(|| run(&found), |m| Ok(Some(m)))?
+    else {
+        return Ok(None);
+    };
+    // The merge takes out of the body the terms the sum alone reads. A term another statement reads stays, so a
+    // reduction over fewer than two of the others would add a loop and take nothing away.
+    let alone = |name: &&Name| read.counts.get(*name) == Some(&1);
+    if members.iter().filter(alone).count() < 2 {
+        return Ok(None);
+    }
+    Ok(Some(with_total(
+        root,
+        site,
+        sum,
+        form,
+        &members,
+        &apart.called(&total),
+    )?))
+}
+
+/// Whether `kernel`, a term cut out of its body, reads no step of a recurrence.
+fn reads_no_step(kernel: &Body) -> bool {
+    kernel.iter_stmts().iter().all(|stmt| match &**stmt {
+        Statement::Recur(_) => false,
+        Statement::Call(call) => !call.target.is_open(),
+        _ => true,
+    })
+}
+
+/// The terms of a sum that are one reduction, and the kernel that stores it.
+type Merged = (Vec<Name>, Body);
+
+/// The first run among `terms`, in their order, that the step proof holds for.
+fn run(terms: &[Term]) -> Result<Option<Merged>> {
+    for group in terms.chunk_by(|one, other| one.told.0 == other.told.0) {
+        for start in 0..group.len().saturating_sub(1) {
+            let kernels: Vec<Body> = (group[start..].iter())
+                .map(|term| term.kernel.clone())
+                .collect();
+            let Ok(proved) = prove(&kernels) else {
+                continue;
+            };
+            let Ok(moved) = proved.at(&By::Walk(Expression::var(PLACE)), proved.steps) else {
+                continue;
+            };
+            // Terms that do not move are one value twice, and a term that folds over more than the last is no
+            // body of one reduction: its range would follow the place.
+            let ranged = |body: &Body| {
+                let walks = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Loop(l) if l.range.is_some());
+                body.iter_stmts().iter().filter(|stmt| walks(stmt)).count()
+            };
+            if proved.moving().is_empty() || ranged(&moved) != ranged(&kernels[0]) {
+                continue;
+            }
+            let names = (group[start..start + proved.steps].iter())
+                .map(|term| term.name)
+                .collect();
+            return Ok(Some((names, reduced(&moved, proved.steps as i64)?)));
+        }
+    }
+    Ok(None)
+}
+
+/// `kernel` with the reduction of its value over the place it reads in the value's stead.
+fn reduced(kernel: &Body, trips: i64) -> Result<Body> {
+    let (mut flat, mut around) = (Vec::new(), Vec::new());
+    let store = taken_off(kernel, &mut flat, &mut around)?;
+    // The place is an axis now, and a family around this one has a place of its own.
+    let walk = Name::from("_tap");
+    let here = HashMap::from([(Name::from(PLACE), Expression::var(&walk))]);
+    let mut flat: Vec<Arc<Statement>> = flat
+        .iter()
+        .map(|stmt| Statement::substitute(stmt, &here))
+        .collect();
+    let total = Name::from("_total");
+    flat.push(Arc::new(Statement::Accum(Accum {
+        name: total,
+        value: Expression::var(&store.values[0]),
+        op: ElementwiseOp::Known(Operation::Add),
+        dtype: None,
+        axes: Arc::from([walk]),
+        base: None,
+    })));
+    let fold = looped(Axis::new(&walk, Dim::static_(trips), None), Body::new(flat));
+    let stored = Arc::new(Statement::Write(Write {
+        values: Arc::from([total]),
+        ..store
+    }));
+    Ok(around
+        .iter()
+        .rev()
+        .fold(Body::new(vec![fold, stored]), |inner, axis| {
+            Body::new(vec![looped(axis.clone(), inner)])
+        }))
+}
+
+fn looped(axis: Arc<Axis>, body: Body) -> Arc<Statement> {
+    Arc::new(Statement::Loop(Loop {
+        axis,
+        body,
+        unroll: false,
+        seed: true,
+        unrolled: false,
+        range: None,
+        step: None,
+    }))
+}
+
+/// The first two of `terms`, in their order, of which one is a reduction and the other what it would fold past its
+/// end, or ahead of its start.
+fn one_more(terms: &[Term]) -> Result<Option<Merged>> {
+    for fold in terms {
+        let Some(trips) = trips(&fold.kernel) else {
+            continue;
+        };
+        for other in terms {
+            if other.name == fold.name {
+                continue;
+            }
+            let names = || vec![fold.name, other.name];
+            let more = self::trips(&other.kernel).unwrap_or(1);
+            if is_copy(
+                &walked_on(&fold.kernel, trips, more),
+                &other.kernel,
+                &[&fold.kernel],
+            )? {
+                return Ok(Some((names(), walked_on(&fold.kernel, 0, trips + more))));
+            }
+            if more == 1
+                && is_copy(
+                    &walked_on(&fold.kernel, -1, 1),
+                    &other.kernel,
+                    &[&fold.kernel],
+                )?
+            {
+                return Ok(Some((names(), walked_on(&fold.kernel, -1, trips + 1))));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The loop of `kernel`, the kernel of a term, that folds the value it stores, where that is a sum over a range.
+fn fold_of(kernel: &Body) -> Option<Arc<Statement>> {
+    let mut flat = Vec::new();
+    let store = taken_off(kernel, &mut flat, &mut Vec::new()).ok()?;
+    flat.into_iter().find(|stmt| match &**stmt {
+        Statement::Loop(l) => {
+            l.range.is_none()
+                && l.body.stmts().iter().any(|inner| match &**inner {
+                    Statement::Accum(a) => {
+                        a.name == store.values[0]
+                            && a.base.is_none()
+                            && a.op.known() == Some(Operation::Add)
+                            && a.axes[..] == [l.axis.name]
+                    }
+                    _ => false,
+                })
+        }
+        _ => false,
+    })
+}
+
+/// How many trips the reduction `kernel` stores takes, where it stores one.
+fn trips(kernel: &Body) -> Option<i64> {
+    match &*fold_of(kernel)? {
+        Statement::Loop(l) => l.axis.extent.as_static().map(|trips| trips as i64),
+        _ => None,
+    }
+}
+
+/// `kernel`, the kernel of a term that is a reduction, its range `trips` long and from `from` on.
+fn walked_on(kernel: &Body, from: i64, trips: i64) -> Body {
+    let fold = fold_of(kernel).expect("the term is a reduction");
+    kernel.map_stmts(&mut |stmt| match &**stmt {
+        Statement::Loop(l) if fold.same(stmt) => {
+            let walk = l.axis.name;
+            let on = Expression::binary(
+                Operation::Add,
+                Expression::var(&walk),
+                Expression::int(from),
+            );
+            let sigma = HashMap::from([(walk, on)]);
+            let body = l.body.map_each(&mut |inner| match &**inner {
+                Statement::Accum(_) => inner.clone(),
+                _ => Statement::substitute(inner, &sigma),
+            });
+            Some(looped(Axis::new(&walk, Dim::static_(trips), None), body))
+        }
+        _ => Some(stmt.clone()),
+    })
+}
+
+/// `root` with the terms `members` of `sum`, the sum at `site`, the one value the kernel `total` stores.
+fn with_total(
+    root: &Body,
+    site: &Site,
+    sum: &Assign,
+    mut form: AffineTerms,
+    members: &[Name],
+    total: &Body,
+) -> Result<Body> {
+    // The type the sum adds at, and the one it rounds to: two 16-bit values add to a 16-bit one.
+    let dtype = match sum.dtype {
+        Some(dtype) => dtype,
+        None => {
+            let types = value_types(root);
+            promoted(&sum.value, &mut |name| Ok(types.get(name).copied()))?
+        }
+    };
+    let wide = dtype.is_integer() || dtype == DType::F64;
+    let rounds = sum.dtype.is_none() && dtype == DType::F16;
+    form.terms
+        .retain(|(_, term)| !term.as_var().is_some_and(|name| members.contains(name)));
+    form.float &= form.offset != 0.0 || form.terms.iter().any(|(by, _)| by.abs() != 1.0);
+    let added = |value: Name| {
+        let mut form = form.clone();
+        form.terms.push((1.0, Expression::var(&value)));
+        Arc::new(Statement::Assign(Assign {
+            name: sum.name,
+            value: affine_sum(form, &|name| Key::Str(*name)),
+            dtype: match rounds {
+                true => Some(dtype),
+                false => sum.dtype,
+            },
+        }))
+    };
+    let total = match wide {
+        true => adding_at(total, dtype)?,
+        false => total.clone(),
+    };
+    site.with(root, &total, &Expression::int(0), &added)
+}
+
+/// `kernel`, which stores a reduction, with the reduction adding at `dtype`.
+fn adding_at(kernel: &Body, dtype: DType) -> Result<Body> {
+    let total = taken_off(kernel, &mut Vec::new(), &mut Vec::new())?.values[0];
+    Ok(kernel.map_stmts(&mut |stmt| {
+        Some(match &**stmt {
+            Statement::Accum(accum) if accum.name == total => Arc::new(Statement::Accum(Accum {
+                dtype: Some(dtype),
+                ..accum.clone()
+            })),
+            _ => stmt.clone(),
+        })
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::normalize::normalize_body;
+    use crate::normalize::testing::*;
+
+    fn normal(source: &str) -> String {
+        text(&normalize_body(&body(source)).unwrap())
+    }
+
+    /// A row of nine places convolved with four taps, `padded` of them past its end at either side, the terms added
+    /// in the order of `taps`.
+    fn convolved(taps: &[usize], padded: i64) -> String {
+        let mut lines = vec![format!(
+            "for c in 0..16:\n  for t in 0..{}:",
+            6 + 2 * padded
+        )];
+        for k in taps {
+            let at = *k as i64 - padded;
+            lines.push(format!("    w{k} = load W[c, {k}]"));
+            lines.push(format!(
+                "    r{k} = load X[0 <= t + {at} && t + {at} < 9 ? t + {at} : 0, c]"
+            ));
+            lines.push("    none = 0.0".to_owned());
+            let tests: Vec<String> = [
+                (at < 0).then(|| format!("{} <= t", -at)),
+                (6 + 2 * padded + at > 9).then(|| format!("t < {}", 9 - at)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            match tests.is_empty() {
+                true => lines.push(format!("    x{k} = r{k}")),
+                false => lines.push(format!(
+                    "    x{k} = select:\n      r{k} when {}\n      none when true",
+                    tests.join(" && ")
+                )),
+            }
+            lines.push(format!("    p{k} = w{k} * x{k}"));
+        }
+        let terms: Vec<String> = taps.iter().map(|k| format!("p{k}")).collect();
+        lines.push(format!("    v = {}", terms.join(" + ")));
+        lines.push("    out[c, t] = v".to_owned());
+        lines.join("\n")
+    }
+
+    #[test]
+    fn a_short_convolution_is_one_reduction_over_its_taps() {
+        for padded in [0, 3] {
+            let seen = normal(&convolved(&[0, 1, 2, 3], padded));
+            assert_eq!(seen.matches("load W").count(), 1, "{seen}");
+            assert_eq!(seen.matches("in 0..4:").count(), 1, "{seen}");
+            assert_eq!(seen.matches("<- add(").count(), 1, "{seen}");
+        }
+    }
+
+    #[test]
+    fn the_order_the_terms_are_added_in_decides_nothing() {
+        let first = normal(&convolved(&[0, 1, 2, 3], 3));
+        for taps in permutations(&[0, 1, 2, 3]) {
+            assert_eq!(normal(&convolved(&taps, 3)), first, "{taps:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_written_out_is_the_window_the_source_folds() {
+        let folded = "for c in 0..16:
+  for t in 0..6:
+    for k in 0..4:
+      w = load W[c, k]
+      x = load X[t + k, c]
+      p = w * x
+      s <- add(s, p) over k
+    out[c, t] = s";
+        assert_eq!(normal(&convolved(&[0, 1, 2, 3], 0)), normal(folded));
+    }
+
+    #[test]
+    fn a_value_added_to_itself_is_twice_the_value() {
+        let seen = normal(
+            "for i in 0..8:
+  a = load X[i]
+  b = exp(a)
+  c = load X[i]
+  d = exp(c)
+  v = b + d
+  out[i] = v",
+        );
+        assert!(!seen.contains("<-"), "{seen}");
+        assert!(seen.contains("2 * "), "{seen}");
+    }
+
+    /// A step is taken after the one before it, so a sum of the state of two steps is no reduction.
+    #[test]
+    fn a_term_that_reads_the_step_stays_in_the_step() {
+        let seen = normal(
+            "sub start(i in 0..8) -> z:
+  z = load S[i]
+sub walk(t in 0..4, i in 0..8) -> v seed start[S]:
+  for k in 0..8:
+    old = recur(t - 1, k)
+    w = load W[i, k]
+    p = old * w
+    s <- add(s, p) over k
+  back = recur(t - 1, i)
+  x = load X[t, i]
+  v = s + back + x
+for i in 0..8:
+  v = call walk[S, W, X](3, i)
+  out[i] = v",
+        );
+        assert_eq!(seen.matches("<- add(").count(), 1, "{seen}");
+    }
+
+    /// The terms of an integer sum are added as integers: a reduction that names no type adds at 32-bit floats.
+    #[test]
+    fn a_sum_of_integers_is_a_reduction_over_integers() {
+        let seen = normal(
+            "for i in 0..8:
+  i32 a = load X[i]
+  i32 b = load X[i + 1]
+  i32 c = load X[i + 2]
+  v = a + b + c
+  out[i] = v",
+        );
+        assert!(seen.contains("i32 acc0 <- add("), "{seen}");
+    }
+
+    #[test]
+    fn a_term_that_is_zero_is_no_further_trip_of_a_masked_reduction() {
+        // Past its end the mask leaves nothing of the reduction but a zero, which is what the other term is. The
+        // reduction goes on reading its row there all the same, and the buffer ends with the last trip.
+        let seen = normal(
+            "
+sub masked(i in 0..4) -> s:
+  for j in 0..4:
+    for k in 0..4:
+      x = load X[j, k]
+      a <- add(a, x) over k
+    d = load D[i, j]
+    let bool no = false
+    let bool yes = true
+    above = select:
+      yes when i + 1 <= j
+      no when true
+    w = where(above, -inf, d)
+    m = exp(w)
+    p = a * m
+    s <- add(s, p) over j
+sub empty(i in 0..4) -> r:
+  for k in 0..4:
+    d = load D[i, k]
+    none = 0.0
+    z = d * none
+    r <- add(r, z) over k
+for i in 0..4:
+  s = call masked[X, D](i)
+  r = call empty[D](i)
+  v = s + r
+  out[i] = v
+",
+        );
+        assert!(!seen.contains("in 0..5"), "{seen}");
+    }
+}

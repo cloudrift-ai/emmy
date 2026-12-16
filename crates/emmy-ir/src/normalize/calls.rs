@@ -23,11 +23,12 @@ use crate::order::topological_sort;
 use crate::statement::{Call, Statement, StatementType};
 use crate::{Error, Name, Result};
 
-/// How many statements one nest of a body written out may hold for each statement of the kernel and of the
-/// subroutines it reaches. Nests side by side share nothing until they are merged, so each is counted alone. A subroutine read at several cells is written out once per cell, and a chain of such subroutines once per
-/// cell each link reaches: the count doubles a link. Such a chain is a recurrence the roll did not find, and no budget
-/// writes it out, so the first statement past the bound is an error. Whole layers take over a hundred copies of a
-/// statement, the tracer unrolling per-head work into copies that each derive the shared input again: hence 256.
+/// How many statements one nest of a body written out may hold for each statement of the kernel and of the subroutines
+/// it reaches. Nests side by side share nothing until they are merged, so each is counted alone. A subroutine read at
+/// several cells is written out once per cell, and a chain of such subroutines once per cell each link reaches: the
+/// count doubles a link. Such a chain is a recurrence the roll did not find, and no budget writes it out, so the first
+/// statement past the bound is an error. Whole layers take over a hundred copies of a statement, the tracer unrolling
+/// per-head work into copies that each derive the shared input again: hence 256.
 const WRITTEN_OUT_RATIO: usize = 256;
 
 /// `body` with every call of a subroutine expanded: the subroutine's body at the call's arguments. A call of a
@@ -312,7 +313,7 @@ impl Expansion {
                 call.target.name
             )));
         }
-        let (expanded, result) = expanded(call, taken, &mut self.made);
+        let (expanded, result) = opened(call, taken, &mut self.made);
         for moved in &expanded {
             self.statement(moved, false, scopes, written, taken, placed)?;
         }
@@ -388,7 +389,7 @@ fn bound_at(stmt: &Arc<Statement>, scopes: &[Scope], written: &HashSet<Name>) ->
 /// reads, each read of it is a call of that recurrence, and each value of a step the target calls is called naming
 /// it. `made` counts the names made so far: each new one is spelled with the next number, so a subroutine expanded a
 /// thousand times makes its names without a search.
-fn expanded(
+pub(super) fn opened(
     call: &Call,
     taken: &mut HashSet<Name>,
     made: &mut usize,

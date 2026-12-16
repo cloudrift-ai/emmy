@@ -21,18 +21,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::canonical::{compared_integers, with_stand_ins};
+use super::copies::{Apart, PLACE, Site, is_copy, sites, slice, stands_alone};
 use super::definitions::fresh;
-use super::{
-    canonicalize_expressions, coordinates, drop_unread_values, expand_calls, inner_ctx,
-    read_counts, simplify_body, with_bodies,
-};
+use super::{coordinates, drop_unread_values, inner_ctx, read_counts, with_bodies};
 use crate::body::{Body, free_names};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
-use crate::identity::canonicalize_identity;
 use crate::numbering::{By, Proved, prove};
 use crate::statement::*;
-use crate::{Error, Name, Result};
+use crate::{Name, Result};
 
 // --- a choice of two plain values -----------------------------------------------------------------------------
 
@@ -274,6 +271,11 @@ fn one_select(
 
 // --- what a branch takes ------------------------------------------------------------------------------------
 
+/// Whether `stmt` is a select.
+fn is_select(stmt: &Statement) -> bool {
+    matches!(stmt, Statement::Select(_))
+}
+
 /// The values of one coordinate from `lo` to `hi`, both included.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Span {
@@ -510,57 +512,6 @@ fn same_cell(
 
 // --- branches at a stride ------------------------------------------------------------------------------------
 
-/// The buffer a branch's value is stored to while it is proved: no body holds it.
-const BRANCH: &str = "_branch";
-
-/// A select under loops alone, where it stands: the place of each loop around it in the body that holds it and
-/// then its own, the axes of those loops from the outermost, and their ranges.
-struct Site {
-    path: Vec<usize>,
-    axes: Vec<Name>,
-    ctx: SimplifyCtx,
-    select: Select,
-}
-
-/// Every select of `body` under loops alone, in the order the body holds them.
-fn sites(body: &Body) -> Vec<Site> {
-    fn walk(
-        body: &Body,
-        path: &mut Vec<usize>,
-        axes: &mut Vec<Name>,
-        ctx: &SimplifyCtx,
-        out: &mut Vec<Site>,
-    ) {
-        for (position, stmt) in body.stmts().iter().enumerate() {
-            path.push(position);
-            match &**stmt {
-                Statement::Select(select) => out.push(Site {
-                    path: path.clone(),
-                    axes: axes.clone(),
-                    ctx: ctx.clone(),
-                    select: select.clone(),
-                }),
-                Statement::Loop(l) => {
-                    axes.push(l.axis.name);
-                    walk(&l.body, path, axes, &inner_ctx(ctx, stmt), out);
-                    axes.pop();
-                }
-                _ => {}
-            }
-            path.pop();
-        }
-    }
-    let mut out = Vec::new();
-    walk(
-        body,
-        &mut Vec::new(),
-        &mut Vec::new(),
-        &SimplifyCtx::empty(),
-        &mut out,
-    );
-    out
-}
-
 /// `body` with the branches of a select that are one body at a stride written once, as that body at the
 /// coordinate. The branches stand side by side and take successive ranges of one width of one coordinate, each
 /// from a multiple of the width: successive values (`1 == c`, `2 == c`), or the chunks of a concatenation
@@ -572,7 +523,7 @@ pub fn merge_select_branches(body: &Body) -> Result<Body> {
         return Ok(body.clone());
     }
     let mut current = drop_unread_values(body);
-    let mut found = sites(&current);
+    let mut found = sites(&current, &is_select);
     // How often each name is read, counted where a select first holds a run and again after a merge.
     let mut reads: Option<HashMap<Name, usize>> = None;
     // The selects still to read are the last `left` of those found. A merge writes its copy ahead of its select
@@ -583,7 +534,7 @@ pub fn merge_select_branches(body: &Body) -> Result<Body> {
         match merged_at(&current, &found[found.len() - left], &mut reads)? {
             Some(merged) => {
                 current = drop_unread_values(&merged);
-                found = sites(&current);
+                found = sites(&current, &is_select);
                 reads = None;
             }
             None => left -= 1,
@@ -629,9 +580,12 @@ fn merged_at(
     site: &Site,
     reads: &mut Option<HashMap<Name, usize>>,
 ) -> Result<Option<Body>> {
+    let Statement::Select(chosen) = &*site.stmt else {
+        return Ok(None);
+    };
     // A chunk's number is read where it is a coordinate and where it is a coordinate's quotient: the copies are
     // then ranges of that coordinate, as wide as the divisor.
-    let (mut reach, _, stood) = reach_through(&site.select.branches, &site.ctx);
+    let (mut reach, _, stood) = reach_through(&chosen.branches, &site.ctx);
     for reach in &mut reach {
         reach.span = reach
             .span
@@ -641,8 +595,18 @@ fn merged_at(
         let (coordinate, width) = (run[0].1.coordinate, run[0].1.width() as i64);
         let slices = run
             .iter()
-            .map(|(position, span)| slice(root, site, site.select.branches[*position].value, span))
+            .map(|(position, span)| {
+                let value = Expression::var(&chosen.branches[*position].value);
+                slice(root, site, &value, &within_span(span))
+            })
             .collect::<Result<Vec<Body>>>()?;
+        let apart = Apart::of(slices)?;
+        let slices = &apart.copies;
+        for slice in slices {
+            if !stands_alone(slice)? {
+                return Ok(None);
+            }
+        }
         // The copies from the first one that are one body at a stride, else those from the next one.
         for start in 0..run.len() - 1 {
             let Ok(proved) = prove(&slices[start..]) else {
@@ -663,7 +627,7 @@ fn merged_at(
             // stays, so merging fewer than two of the others would add the one body and take none away.
             let reads = reads.get_or_insert_with(|| read_counts(root, &HashSet::new()));
             let alone = |(position, _): &&(usize, Span)| {
-                reads.get(&site.select.branches[*position].value) == Some(&1)
+                reads.get(&chosen.branches[*position].value) == Some(&1)
             };
             if copies.iter().filter(alone).count() < 2 {
                 continue;
@@ -692,17 +656,39 @@ fn merged_at(
             if !is_true(&test) {
                 step = Expression::new(Expr::Ternary(test.clone(), step, Expression::int(0)));
             }
-            let Ok(moved) = proved.at(&By::Walk(step), last - start) else {
+            let place = Expression::var(PLACE);
+            let Ok(moved) = proved.at(&By::Walk(place), last - start) else {
                 continue;
             };
-            return Ok(Some(grafted(root, site, &moved, copies, test)?));
+            // The one branch takes the first copy's place.
+            let merged: Vec<usize> = copies.iter().map(|(position, _)| *position).collect();
+            let select = |value: Name| {
+                let mut branches = Vec::new();
+                for (position, branch) in chosen.branches.iter().enumerate() {
+                    if !merged.contains(&position) {
+                        branches.push(branch.clone());
+                    } else if merged.iter().all(|other| position <= *other) {
+                        branches.push(SelectBranch {
+                            value,
+                            select: test.clone(),
+                        });
+                    }
+                }
+                Arc::new(Statement::Select(Select {
+                    name: chosen.name,
+                    branches: reached(&branches, &site.ctx).into(),
+                }))
+            };
+            return site
+                .with(root, &apart.called(&moved), &step, &select)
+                .map(Some);
         }
     }
     Ok(None)
 }
 
-/// Whether `copy`, a branch's body, is the proved body at the step `step`: the two are one kernel there, with a
-/// recurrence read before its first step written as its seed.
+/// Whether `copy`, a branch's body, is the proved body at the step `step` ([`is_copy`]), with a recurrence read before
+/// its first step written as its seed.
 ///
 /// The first chunk of a walk reads what its state starts from. A trace writes a zero start as a number, and what
 /// reads it folds away, so the first chunk's body is shorter than the others' and no stride pairs it with them. The
@@ -710,166 +696,23 @@ fn merged_at(
 /// seed written in, the normal form folds it the same way. An edge the source writes another way is another kernel,
 /// and stays a branch.
 pub(super) fn placed(proved: &Proved, step: i64, copy: &Body) -> Result<bool> {
-    let Ok(there) = proved.at(&By::Step(step), 1) else {
-        return Ok(false);
-    };
-    // One kernel over the same buffers, each in the same place: an identity tells a buffer by its use alone.
-    let kernel = |body: &Body| -> Result<(String, Vec<Name>)> {
-        let identity = canonicalize_identity(&expand_calls(body)?, false, None)?;
-        Ok((identity.key, identity.arguments))
-    };
-    // A body the step leaves no kernel (an extent below one) is no copy of anything.
-    let Ok(there) = kernel(&there) else {
-        return Ok(false);
-    };
-    Ok(there == kernel(copy)?)
+    let at = |step: i64| proved.at(&By::Step(step), 1);
+    match (at(step), at(0), at(proved.steps as i64 - 1)) {
+        (Ok(there), Ok(first), Ok(last)) => is_copy(&there, copy, &[&first, &last]),
+        _ => Ok(false),
+    }
 }
 
-/// What `site`'s select reads through the branch that binds `value`, as a body of its own: the loops around the
-/// select, each holding what the value is computed from and nothing else, around a store of the value where the
-/// select stands. The coordinate is at the values of `span` (its place in a range of that width, past the start of
-/// the span), and the body is simplified.
-fn slice(root: &Body, site: &Site, value: Name, span: &Span) -> Result<Body> {
+/// The coordinate of `span` at the values of the span: its place in a range of that width, past the start of the
+/// span.
+fn within_span(span: &Span) -> HashMap<Name, Expression> {
     let place = Expression::binary(
         Operation::Remainder,
         Expression::var(&span.coordinate),
         Expression::int(span.width() as i64),
     );
     let pinned = Expression::binary(Operation::Add, place, Expression::int(span.lo as i64));
-    let sigma = HashMap::from([(span.coordinate, pinned)]);
-    let store = Arc::new(Statement::Write(Write {
-        output: Name::from(BRANCH),
-        index: site.axes.iter().map(|axis| Expression::var(axis)).collect(),
-        values: Arc::from([value]),
-        value_dtype: None,
-        atomic: false,
-        swizzle: Name::from("NONE"),
-    }));
-    /// The scope `body` on the way to the select: what the statement that leads on reads, then that statement.
-    fn along(
-        body: &Body,
-        path: &[usize],
-        store: &Arc<Statement>,
-        sigma: &HashMap<Name, Expression>,
-    ) -> Result<Body> {
-        let lead = match &*body.stmts()[path[0]] {
-            Statement::Loop(l) if path.len() > 1 => {
-                let mut inner = along(&l.body, &path[1..], store, sigma)?;
-                if sigma.contains_key(&l.axis.name) {
-                    inner = inner.map_each(&mut |stmt| Statement::substitute(stmt, sigma));
-                }
-                with_bodies(&body.stmts()[path[0]], vec![inner])
-            }
-            _ => store.clone(),
-        };
-        let mut stmts = body
-            .slice(0, path[0])
-            .cone(&free_names(&lead))?
-            .stmts()
-            .to_vec();
-        stmts.push(lead);
-        Ok(Body::new(stmts))
-    }
-    // The copies are compared as the normal form spells them: simplified, each sum in its one spelling.
-    canonicalize_expressions(
-        &simplify_body(&along(root, &site.path, &store, &sigma)?)?,
-        &[],
-        true,
-    )
-}
-
-/// `root` with the branches `copies` of `site`'s select one branch, under `test`, that binds `moved`'s value.
-/// `moved` is the first copy's body with its integers at the coordinate: its statements are written under names of
-/// their own, each scope's ahead of the statement that leads on to the select. A copy is cut out as the loops on the
-/// way to the select, each the last statement of its scope, so one that is anything else is an error.
-fn grafted(
-    root: &Body,
-    site: &Site,
-    moved: &Body,
-    copies: &[(usize, Span)],
-    test: Expression,
-) -> Result<Body> {
-    let coordinate = copies[0].1.coordinate;
-    let mut taken: HashSet<Name> = root.defined().iter().copied().collect();
-    let rename: HashMap<Name, Name> = moved
-        .defined()
-        .iter()
-        .map(|name| (*name, fresh(name, &mut taken)))
-        .collect();
-    let moved = moved.map_each(&mut |stmt| Statement::rename(stmt, &rename));
-
-    // The one branch takes the first copy's place.
-    let merged: HashSet<usize> = copies.iter().map(|(position, _)| *position).collect();
-    let select = |value: Name| {
-        let mut branches = Vec::new();
-        for (position, branch) in site.select.branches.iter().enumerate() {
-            if !merged.contains(&position) {
-                branches.push(branch.clone());
-            } else if merged.iter().all(|other| position <= *other) {
-                branches.push(SelectBranch {
-                    value,
-                    select: test.clone(),
-                });
-            }
-        }
-        Arc::new(Statement::Select(Select {
-            name: site.select.name,
-            branches: reached(&branches, &site.ctx).into(),
-        }))
-    };
-
-    /// `given`, a scope of the body on the way to the select, with the copy's statements of that scope ahead of
-    /// the statement that leads on. `held` holds the copy's statements from outside the loop over the coordinate:
-    /// they read the coordinate now, so they are written inside that loop. The select binds what the copy stores.
-    fn graft(
-        given: &Body,
-        path: &[usize],
-        moved: &Body,
-        coordinate: Name,
-        held: &mut Vec<Arc<Statement>>,
-        inside: bool,
-        select: &dyn Fn(Name) -> Arc<Statement>,
-    ) -> Result<Body> {
-        let lost =
-            || Error::Value("a merged copy does not follow the loops around its select".into());
-        let (lead, own) = moved.stmts().split_last().ok_or_else(lost)?;
-        let at = path[0];
-        held.extend(own.iter().cloned());
-        let mut stmts = given.stmts()[..at].to_vec();
-        if inside {
-            stmts.append(held);
-        }
-        stmts.push(match (&*given.stmts()[at], &**lead) {
-            (Statement::Loop(l), Statement::Loop(m)) if path.len() > 1 => {
-                let inside = inside || l.axis.name == coordinate;
-                let inner = graft(
-                    &l.body,
-                    &path[1..],
-                    &m.body,
-                    coordinate,
-                    held,
-                    inside,
-                    select,
-                )?;
-                with_bodies(&given.stmts()[at], vec![inner])
-            }
-            (Statement::Select(_), Statement::Write(store)) if path.len() == 1 => {
-                select(store.values[0])
-            }
-            _ => return Err(lost()),
-        });
-        stmts.extend(given.stmts()[at + 1..].iter().cloned());
-        Ok(Body::new(stmts))
-    }
-    graft(
-        root,
-        &site.path,
-        &moved,
-        coordinate,
-        &mut Vec::new(),
-        false,
-        &select,
-    )
+    HashMap::from([(span.coordinate, pinned)])
 }
 
 #[cfg(test)]

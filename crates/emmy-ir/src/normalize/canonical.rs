@@ -657,6 +657,7 @@ fn ranked(e: &Expression, rank: &dyn Fn(&Name) -> Key) -> Key {
 
 /// The terms of an affine tree, `coefficient * operand` each, and its literal offset. A quotient folds into a
 /// reciprocal scale only by a float literal whose reciprocal is exact (`affine_node`); any other stays a term.
+#[derive(Clone)]
 pub struct AffineTerms {
     pub terms: Vec<(f64, Expression)>,
     pub offset: f64,
@@ -764,8 +765,8 @@ pub fn affine_terms(e: &Expression, class: ExprClass) -> AffineTerms {
     out
 }
 
-/// The sum an affine form spells, its terms the added ahead of the subtracted and by `rank` among each: the one spelling of a sum in the normal form, and the one every reader that takes a sum apart and puts it
-/// back uses.
+/// The sum an affine form spells, its terms the added ahead of the subtracted and by `rank` among each: the one
+/// spelling of a sum in the normal form, and the one every reader that takes a sum apart and puts it back uses.
 pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression {
     let AffineTerms {
         terms,

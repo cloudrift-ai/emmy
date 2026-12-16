@@ -48,54 +48,32 @@ fn table() -> &'static Table {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The canonical subroutines formed in one walk, each by the object it was given as: the walk holds that object.
-type Formed = HashMap<usize, Arc<Subroutine>>;
-
 /// `body` with every call, at any depth, naming the canonical form of its subroutine.
 pub(crate) fn canonical_calls(body: &Body) -> Result<Body> {
-    canonical_calls_in(body, &mut Formed::new())
+    body.map_reached(&mut |sub| canonical(&sub))
 }
 
-/// [`canonical_calls`] in a walk that has formed `formed` already.
-fn canonical_calls_in(body: &Body, formed: &mut Formed) -> Result<Body> {
-    body.try_map_stmts(&mut |stmt| {
-        let Statement::Call(call) = &**stmt else {
-            return Ok(Some(stmt.clone()));
-        };
-        call.try_map_subroutines(stmt, &mut |sub| canonical_in(sub, formed))
-            .map(Some)
-    })
+/// The canonical form of `sub`: itself when it is one.
+pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+    match sub.canonical.is_some() {
+        true => Ok(sub.clone()),
+        false => sub.map_reached(&mut |sub| canonical(&sub)),
+    }
 }
 
 /// The content of every canonical subroutine `body` calls, at any depth, by name: what `body`'s text leaves out of
 /// them, and [`with_contents`] puts back.
-pub fn canonical_contents(body: &Body) -> Vec<(Name, Arc<str>)> {
-    fn called(body: &Body, seen: &mut Vec<usize>, out: &mut Vec<(Name, Arc<str>)>) {
-        for here in body.of_types(&[StatementType::Call]) {
-            if let Statement::Call(call) = &**here.stmt() {
-                for sub in call.subroutines() {
-                    held(sub, seen, out);
-                }
-            }
-        }
-    }
-    fn held(sub: &Arc<Subroutine>, seen: &mut Vec<usize>, out: &mut Vec<(Name, Arc<str>)>) {
-        let key = Arc::as_ptr(sub) as usize;
-        if seen.contains(&key) {
-            return;
-        }
-        seen.push(key);
-        if let Some(seed) = &sub.seed {
-            held(seed, seen, out);
-        }
-        called(&sub.body, seen, out);
-        if let Some(content) = &sub.canonical {
-            out.push((sub.name, content.clone()));
-        }
-    }
+pub fn canonical_contents(body: &Body) -> Result<Vec<(Name, Arc<str>)>> {
     let mut out = Vec::new();
-    called(body, &mut Vec::new(), &mut out);
-    out
+    body.map_reached(&mut |sub| {
+        out.extend(
+            sub.canonical
+                .iter()
+                .map(|content| (sub.name, content.clone())),
+        );
+        Ok::<_, Error>(sub)
+    })?;
+    Ok(out)
 }
 
 /// `body`, read back from the text of a body whose canonical subroutines had `contents`, with each of them the
@@ -104,58 +82,10 @@ pub fn canonical_contents(body: &Body) -> Vec<(Name, Arc<str>)> {
 /// longer agree by object with a call formed beside them.
 pub fn with_contents(body: &Body, contents: &[(Name, Arc<str>)]) -> Result<Body> {
     let contents: HashMap<Name, Arc<str>> = contents.iter().cloned().collect();
-    with_contents_in(body, &contents, &mut Formed::new())
-}
-
-fn with_contents_in(
-    body: &Body,
-    contents: &HashMap<Name, Arc<str>>,
-    formed: &mut Formed,
-) -> Result<Body> {
-    body.try_map_stmts(&mut |stmt| {
-        let Statement::Call(call) = &**stmt else {
-            return Ok(Some(stmt.clone()));
-        };
-        call.try_map_subroutines(stmt, &mut |sub| with_content_in(sub, contents, formed))
-            .map(Some)
+    body.map_reached(&mut |sub| {
+        let content = contents.get(&sub.name).filter(|_| sub.canonical.is_none());
+        Ok(content.map_or_else(|| sub.clone(), |held| with_content(&sub, held.clone())))
     })
-}
-
-/// `given` with the content `contents` names for it, its seed and the subroutines it calls first.
-fn with_content_in(
-    given: &Arc<Subroutine>,
-    contents: &HashMap<Name, Arc<str>>,
-    formed: &mut Formed,
-) -> Result<Arc<Subroutine>> {
-    if given.canonical.is_some() {
-        return Ok(given.clone());
-    }
-    let key = Arc::as_ptr(given) as usize;
-    if let Some(known) = formed.get(&key) {
-        return Ok(known.clone());
-    }
-    let seed = given
-        .seed
-        .as_ref()
-        .map(|seed| with_content_in(seed, contents, formed))
-        .transpose()?;
-    let read = Arc::new(Subroutine {
-        name: given.name,
-        axes: given.axes.clone(),
-        body: with_contents_in(&given.body, contents, formed)?,
-        result: given.result,
-        seed,
-        buffers: given.buffers.clone(),
-        open: given.open,
-        canonical: None,
-        number: OnceLock::new(),
-    });
-    let read = match contents.get(&given.name) {
-        Some(content) => with_content(&read, content.clone()),
-        None => read,
-    };
-    formed.insert(key, read.clone());
-    Ok(read)
 }
 
 /// `sub`, built again from the parts of a canonical subroutine of `content`, as the canonical object of it.
@@ -173,34 +103,11 @@ pub fn with_content(sub: &Subroutine, content: Arc<str>) -> Arc<Subroutine> {
     }))
 }
 
-/// The canonical form of `sub`: itself when it is one.
-pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-    canonical_in(sub, &mut Formed::new())
-}
-
-/// [`canonical_subroutine`] in a walk that has formed `formed` already. A subroutine is reached once by every call
-/// of it and every recurrence it seeds, at any depth, and it is formed once.
-fn canonical_in(given: &Arc<Subroutine>, formed: &mut Formed) -> Result<Arc<Subroutine>> {
-    if given.canonical.is_some() {
-        return Ok(given.clone());
+/// The canonical form of `sub`, every subroutine it reads canonical already.
+fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+    if sub.canonical.is_some() {
+        return Ok(sub.clone());
     }
-    let key = Arc::as_ptr(given) as usize;
-    if let Some(known) = formed.get(&key) {
-        return Ok(known.clone());
-    }
-    // The subroutines it calls and its seed are formed first.
-    let seed = given
-        .seed
-        .as_ref()
-        .map(|seed| canonical_in(seed, formed))
-        .transpose()?;
-    let sub = &Subroutine::new(
-        given.name,
-        given.axes.clone(),
-        canonical_calls_in(&given.body, formed)?,
-        given.result,
-        seed,
-    )?;
     // Formed over stand-ins, one per buffer in the order the identity of its storing kernel ranks them, and bound
     // back: one kernel offers the same seams whatever its buffers are called, and a recurrence, which stays in a
     // stored kernel, keeps one form.
@@ -227,10 +134,7 @@ fn canonical_in(given: &Arc<Subroutine>, formed: &mut Formed) -> Result<Arc<Subr
         .collect();
     let spelled = sub.with_buffers(sub.buffers.iter().map(|name| stand_ins[name]).collect());
     let canonical = self::formed(&spelled)?;
-    let canonical =
-        canonical.with_buffers(canonical.buffers.iter().map(|name| back[name]).collect());
-    formed.insert(key, canonical.clone());
-    Ok(canonical)
+    Ok(canonical.with_buffers(canonical.buffers.iter().map(|name| back[name]).collect()))
 }
 
 /// `sub`'s body under loops over its parameters, with one store of its result to `output` at them, as it stands.
@@ -506,7 +410,7 @@ for i in 0..4:
         assert!(kept.canonical.is_some(), "{}", text(&normal));
         let read = body(&text(&normal));
         assert!(called(&read).canonical.is_none());
-        let back = with_contents(&read, &canonical_contents(&normal)).unwrap();
+        let back = with_contents(&read, &canonical_contents(&normal).unwrap()).unwrap();
         assert!(Arc::ptr_eq(&called(&back), &kept));
     }
 }
