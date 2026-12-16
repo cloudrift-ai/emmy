@@ -430,34 +430,41 @@ fn one_kernel(one: &Body, other: &Body) -> Result<bool> {
     Ok(one == kernel(other)?)
 }
 
-/// Count in `counts` the calls `body` holds of each subroutine, by its content, and say whether one of them is of a
-/// subroutine that is no recurrence.
-fn count_calls(body: &Body, counts: &mut HashMap<Content, usize>) -> bool {
-    let mut named = false;
-    for stmt in body.iter_stmts() {
-        if let Statement::Call(call) = &*stmt {
-            *counts.entry(content(&call.target.0)).or_default() += 1;
-            named |= !call.target.is_recurrence();
-        }
+/// The subroutines `body` calls, one for each call.
+fn called(body: &Body) -> Vec<Arc<Subroutine>> {
+    (body.iter_stmts().iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Call(call) => Some(call.target.0.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How often each value is called by `calls`.
+fn counted(calls: &[Arc<Subroutine>]) -> HashMap<Content, usize> {
+    let mut counts = HashMap::new();
+    for sub in calls {
+        *counts.entry(content(sub)).or_default() += 1;
     }
-    named
+    counts
 }
 
 /// `body` with the copies that meet in a select or a sum one body, read as the join gives it: `body` itself where it
 /// calls nothing but recurrences, and the writing out has nothing to fold.
 pub(super) fn merge_given_copies(body: &Body) -> Result<Body> {
-    // How many calls of each subroutine the whole kernel holds: a copy one body reads once has another reader where
-    // another body calls it.
-    let mut counts = HashMap::new();
-    let mut named = count_calls(body, &mut counts);
+    // How many calls of each value the whole kernel holds: a copy one body reads once has another reader where
+    // another body calls it. The definitions keep their names while their bodies are merged.
+    let mut calls = called(body);
     body.map_reached(&mut |sub: Arc<Subroutine>| {
-        named |= count_calls(&sub.body, &mut counts);
+        calls.extend(called(&sub.body));
         Ok::<_, Error>(sub)
     })?;
-    match named {
-        true => merged_in_each(body, &counts),
-        false => Ok(body.clone()),
+    if calls.iter().all(|sub| sub.is_recurrence()) {
+        return Ok(body.clone());
     }
+    let counts = counted(&calls);
+    let counts = calls.iter().map(|sub| (sub.name, counts[&content(sub)]));
+    merged_in_each(body, &counts.collect())
 }
 
 /// `body`, a kernel written out, with the copies that meet in a select or a sum one body.
@@ -468,7 +475,7 @@ pub(super) fn merge_copies(body: &Body) -> Result<Body> {
 /// `body` with its copies merged, in it and in every subroutine it reaches, each after the ones it reads. `counts`
 /// are the calls the kernel holds of each subroutine, none where it is written out. The sums and the selects are
 /// opened first, in all of them: a part of a sum is read in the one sum it is part of, not merged ahead of the rest.
-fn merged_in_each(body: &Body, counts: &HashMap<Content, usize>) -> Result<Body> {
+fn merged_in_each(body: &Body, counts: &HashMap<Name, usize>) -> Result<Body> {
     let body = match counts.is_empty() {
         true => body.clone(),
         false => in_each(body, &|kernel| opened(kernel, counts))?,
@@ -497,12 +504,11 @@ fn in_each(body: &Body, rule: &dyn Fn(&Body) -> Result<Body>) -> Result<Body> {
 /// subroutine: a call of one another body calls, a call this body holds under another name too, and a value that
 /// computes nothing, which is no subroutine however many bodies read it. None where the kernel is written out, and one
 /// body holds every reader of a value.
-fn read_elsewhere(kernel: &Body, counts: &HashMap<Content, usize>) -> HashSet<Name> {
+fn read_elsewhere(kernel: &Body, counts: &HashMap<Name, usize>) -> HashSet<Name> {
     if counts.is_empty() {
         return HashSet::new();
     }
-    let mut here = HashMap::new();
-    count_calls(kernel, &mut here);
+    let here = counted(&called(kernel));
     let stmts = kernel.iter_stmts();
     // Two calls of one subroutine at one cell are one value under two names.
     let mut cells: HashMap<(Content, &Exprs), usize> = HashMap::new();
@@ -516,7 +522,7 @@ fn read_elsewhere(kernel: &Body, counts: &HashMap<Content, usize>) -> HashSet<Na
     let read = stmts.iter().filter(|stmt| match &***stmt {
         Statement::Call(call) => {
             let of = content(&call.target.0);
-            counts.get(&of) > here.get(&of) || cells[&(of, &call.args)] > 1
+            counts.get(&call.target.0.name) > here.get(&of) || cells[&(of, &call.args)] > 1
         }
         Statement::Load(_) => true,
         Statement::Assign(assign) => assign.value.as_var().is_some(),
@@ -526,7 +532,7 @@ fn read_elsewhere(kernel: &Body, counts: &HashMap<Content, usize>) -> HashSet<Na
 }
 
 /// `kernel` with the copies that meet in its own selects and sums merged.
-fn merged(kernel: &Body, counts: &HashMap<Content, usize>) -> Result<Body> {
+fn merged(kernel: &Body, counts: &HashMap<Name, usize>) -> Result<Body> {
     let one = one_region_per_sum(kernel);
     let elsewhere = read_elsewhere(&one, counts);
     let merged = merge_terms(&merge_select_branches(&one, &elsewhere)?, &elsewhere)?;
@@ -540,7 +546,7 @@ fn merged(kernel: &Body, counts: &HashMap<Content, usize>) -> Result<Body> {
 /// `kernel` with each term of a sum that is a call of a sum the terms of that sum, and each branch of a select that
 /// is a call of a select the branches of that select: copies stacked one at a time are one family. A value called at
 /// several places stays the value it is: written out at each, a chain of sums doubles at every link.
-fn opened(kernel: &Body, counts: &HashMap<Content, usize>) -> Result<Body> {
+fn opened(kernel: &Body, counts: &HashMap<Name, usize>) -> Result<Body> {
     let mut current = kernel.clone();
     loop {
         let definitions = current.definitions().clone();
@@ -554,7 +560,7 @@ fn opened(kernel: &Body, counts: &HashMap<Content, usize>) -> Result<Body> {
             for name in members(&stmt) {
                 if let Some(call) = called(&name)
                     && reads[&name] == 1
-                    && counts.get(&content(&call.target.0)) == Some(&1)
+                    && counts.get(&call.target.0.name) == Some(&1)
                     && let Some(inner) = result_of(&call.target.0)
                     && inner.ty() == stmt.ty()
                     && !members(&inner).is_empty()
