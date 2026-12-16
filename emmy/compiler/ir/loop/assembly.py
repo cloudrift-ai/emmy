@@ -241,11 +241,6 @@ def _around(body: Body, inner: Loop, path: tuple[Loop, ...] = ()) -> tuple[Loop,
     return None
 
 
-def seed_buffers(body: Body) -> set[str]:
-    """The buffers the seed of a recurrence ``body`` calls reads."""
-    return {name for target in definitions(body) if target.seed is not None for name in target.seed.buffers}
-
-
 def walk_orders(body: Body, targets: Collection[Subroutine]) -> dict[Subroutine, tuple[int, ...]]:
     """For each of ``targets``, the order its parameters index its stored value in: the order the parameters and
     loops around its first call bind the coordinates its arguments read, each argument by the innermost one it reads,
@@ -434,13 +429,8 @@ def cut_subroutines(
 
     held = {target: held_at(target) for target in cuts if target.open}
 
-    def ordered(target: Subroutine, at: tuple) -> tuple:
-        return tuple(at[position] for position in orders.get(target, range(len(at))) if position is not None)
-
     def stored_at(target: Subroutine, at: tuple) -> tuple:
-        # A recurrence kept at its last step has no step in its workspace; its cells keep the layout's order.
-        layout = tuple(position for position in orders.get(target, range(len(at))) if position != 0 or target not in last)
-        return tuple(Literal(0, "int") if position is None else at[position] for position in layout) or (Literal(0, "int"),)
+        return workspace_cell(at, orders.get(target), target in last)
 
     def read(stmt: Statement, own: Subroutine | None = None):
         if isinstance(stmt, Recur):
@@ -495,16 +485,6 @@ def cut_subroutines(
             return over_workspaces(seed)
         at = tuple(Var(axis.name) for axis in seed.axes)
         return Subroutine(f"{cuts[seed]}__seed", seed.axes, Body((Load(("seed",), cuts[seed], stored_at(seed, at)),)), "seed")
-
-    def piece(target: Subroutine, workspace: str) -> Body:
-        at = tuple(Var(axis.name) for axis in target.axes)
-        stmts: tuple[Statement, ...] = (
-            Call(target.result, over_workspaces(target), at),
-            Write(workspace, stored_at(target, at), (target.result,)),
-        )
-        for axis in reversed(ordered(target, target.axes)):
-            stmts = (Loop(axis, stmts),)
-        return Body(stmts)
 
     def step_along(target: Subroutine) -> tuple[Statement, ...]:
         """The step of ``target`` stored at its loop's coordinate, over the cells no loop around that one binds: what
@@ -575,8 +555,30 @@ def cut_subroutines(
     if first or steps:
         rest = placed(rest, first, steps)
     rest = _stores_last(rest, {cuts[target] for target in stepped})
-    own = {workspace: piece(target, workspace) for target, workspace in cuts.items() if target not in stepped and target not in held}
+    own = {
+        workspace: storing_value(over_workspaces(target), workspace, orders.get(target), target in last)
+        for target, workspace in cuts.items()
+        if target not in stepped and target not in held
+    }
     return own, rest
+
+
+def workspace_cell(at: tuple, order: tuple[int | None, ...] | None = None, last: bool = False) -> tuple:
+    """Where a workspace holds the value a subroutine has at ``at``: its coordinates in ``order``, as
+    :func:`cut_subroutines` reads one. With ``last`` the first, a recurrence's step, has no place in it."""
+    layout = (position for position in (range(len(at)) if order is None else order) if position != 0 or not last)
+    return tuple(Literal(0, "int") if position is None else at[position] for position in layout) or (Literal(0, "int"),)
+
+
+def storing_value(target: Subroutine, workspace: str, order: tuple[int | None, ...] | None = None, last: bool = False) -> Body:
+    """The nest that stores the value of ``target`` over its parameters in ``workspace``, its loops and the
+    workspace's coordinates in ``order`` (:func:`workspace_cell`)."""
+    at, value = tuple(Var(axis.name) for axis in target.axes), f"{workspace}__value"
+    stmts: tuple[Statement, ...] = (Call(value, target, at), Write(workspace, workspace_cell(at, order, last), (value,)))
+    for position in reversed(range(len(at)) if order is None else order):
+        if position is not None:
+            stmts = (Loop(target.axes[position], stmts),)
+    return Body(stmts)
 
 
 def _stores_last(body: Body, states: Collection[str]) -> Body:
@@ -810,20 +812,15 @@ def joined(
     loops: dict[str, Body],
     edges: dict[tuple[str, str], tuple[str, str]],
     roots: tuple[tuple[str, str], ...],
-    *,
-    close: bool = True,
 ) -> Body:
     """The loops of a region as one body. The value a loop stores is a subroutine over the cells it stores
     (``stored_subroutine``: the normal form writes it out at once, so it is given no canonical parameters and no
     name), and a load of a buffer another loop of the region stores is a call of it at the cell the load names.
     ``edges`` says which loads those are, ``(loop, buffer)`` to the loop and the output that stores it.
     ``roots`` are the stores the body keeps, ``(loop, output)``: each root loop stands in the body as it is, with
-    its reads of the other loops calls. Nothing is written out where it is read: what stays a subroutine is the
-    normal form's to say.
-
-    With ``close`` a recurrence of a loop reads the region's other loops by calls too, in its step and in its seed,
-    as a kernel that keeps no buffer between its loops must. Without, it loads the buffers ``roots`` keeps, and the
-    store of such a buffer stands ahead of every other root."""
+    its reads of the other loops calls, a recurrence's step and seed among them. Nothing is written out where it is
+    read and the roots stand side by side: what stays a subroutine, and which loops the roots share, are the normal
+    form's to say."""
     # Each loop names its values its own way, and the roots stand in one body: a loop's values are spelled apart.
     loops = {
         tag: Body(stmt.rename({name: f"{name}__{at}" for name in body.defined}) for stmt in body)
@@ -855,13 +852,10 @@ def joined(
         """``target``, a subroutine of loop ``tag``, reading the region's other loops by calls, at any depth."""
         key = (tag, target)
         if key not in over:
-            if target.seed is not None and not close:
-                over[key] = target
-            else:
-                body = target.body.map(lambda stmt: read(tag, stmt))
-                seed = None if target.seed is None else called(tag, target.seed)
-                same = body == target.body and seed is target.seed
-                over[key] = target if same else Subroutine(target.name, target.axes, body, target.result, seed)
+            body = target.body.map(lambda stmt: read(tag, stmt))
+            seed = None if target.seed is None else called(tag, target.seed)
+            same = body == target.body and seed is target.seed
+            over[key] = target if same else Subroutine(target.name, target.axes, body, target.result, seed)
         return over[key]
 
     def value(tag: str, output: str) -> tuple[Subroutine, tuple[Expression, ...]]:
@@ -883,29 +877,23 @@ def joined(
     for tag in TopologicalSorter({tag: reads[tag] for tag in loops if tag in reached}).static_order():
         member(tag)
 
-    seeds = {name for body in loops.values() for name in seed_buffers(body)}
     nests: list[Statement] = []
-    apart = 0
-    for ahead in (True, False):
-        for tag in dict.fromkeys(tag for tag, output in roots if (output in seeds) is ahead):
-            if tag not in loops:
-                raise NotSupported(f"root names unknown loop {tag!r}")
-            kept = tuple(output for root, output in roots if root == tag and (output in seeds) is ahead)
-            analysis = program.loops[tag]
-            for output in kept:
-                found = next(((write, scope) for write, scope in analysis.writes if write.output == output), None)
-                if found is None:
-                    raise NotSupported(f"root loop {tag!r} has no Write to {output!r}")
-                if analysis.observes_running_accumulator(*found):
-                    raise UnfusableStmt(
-                        f"root Write to {output!r} of loop {tag!r} observes running accumulator {found[0].value!r}; "
-                        "ordered loop cannot be spliced"
-                    )
-            nests.extend(storing(member(tag), kept))
-        if ahead:
-            # A buffer a recurrence loads is stored whole, in loops of its own, before any reader runs.
-            apart = len(nests)
-    return Body((*nests[:apart], *_sharing_loops(nests[apart:])))
+    for tag in dict.fromkeys(tag for tag, _ in roots):
+        if tag not in loops:
+            raise NotSupported(f"root names unknown loop {tag!r}")
+        kept = tuple(output for root, output in roots if root == tag)
+        analysis = program.loops[tag]
+        for output in kept:
+            found = next(((write, scope) for write, scope in analysis.writes if write.output == output), None)
+            if found is None:
+                raise NotSupported(f"root loop {tag!r} has no Write to {output!r}")
+            if analysis.observes_running_accumulator(*found):
+                raise UnfusableStmt(
+                    f"root Write to {output!r} of loop {tag!r} observes running accumulator {found[0].value!r}; "
+                    "ordered loop cannot be spliced"
+                )
+        nests.extend(storing(member(tag), kept))
+    return Body(tuple(nests))
 
 
 def _reached(reads: dict[str, set[str]], roots: Collection[str]) -> set[str]:
@@ -918,27 +906,6 @@ def _reached(reads: dict[str, set[str]], roots: Collection[str]) -> set[str]:
             found.add(tag)
             pending.extend(reads[tag])
     return found
-
-
-def _sharing_loops(stmts: Collection[Statement]) -> tuple[Statement, ...]:
-    """``stmts`` with the free loops over one axis one loop, at every depth: the roots of a region share the loops
-    they agree on, so what two of them read at one cell is one value there."""
-    out: list[Statement] = []
-    for stmt in stmts:
-        twin = None
-        if isinstance(stmt, Loop) and not stmt.is_reduce:
-            alike = (Loop, stmt.axis, stmt.range, stmt.step)
-            twin = next((at for at, held in enumerate(out) if (type(held), *_walk(held)) == alike and not held.is_reduce), None)
-        if twin is None:
-            out.append(stmt)
-        else:
-            out[twin] = out[twin].replace(body=Body(_sharing_loops((*out[twin].body, *stmt.body))))
-    return tuple(out)
-
-
-def _walk(stmt: Statement) -> tuple:
-    """How a loop walks: its axis, its range and its step; nothing for any other statement."""
-    return (stmt.axis, stmt.range, stmt.step) if isinstance(stmt, Loop) else ()
 
 
 def storing(body: Body, outputs: Collection[str]) -> Body:

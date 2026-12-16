@@ -16,19 +16,15 @@ from itertools import count
 from math import prod
 from typing import NamedTuple
 
-from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F32
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import (
     BinaryExpression,
     Expression,
-    Interval,
     Literal,
-    SimplifyCtx,
     TernaryExpression,
     Var,
-    affine_form,
     apply,
 )
 from emmy.compiler.ir.loop import LoopOp
@@ -936,19 +932,15 @@ def stored_states(loop: Loop, outer: tuple[Axis, ...], states: dict[str, State])
 def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statement]]:
     """Peel the outer loop chain into placement axes: the parallel loops, and among them the loop over a state's
     steps, which is the kernel's time (returned apart too). A loop whose rounds run in order (``Loop.reads_back``)
-    is no parallel loop: it stays a loop of what is left. In a kernel that runs its states itself, nests side by
-    side are one loop where they share a batch (``_batched``)."""
+    is no parallel loop: it stays a loop of what is left."""
     axes, time = [], []
     prefix: list[Statement] = []
     current = list(body)
-    own = {write.output for write in body.writes} & {load.input for load in body.loads}
     while True:
         index = 0
         while index < len(current) and isinstance(current[index], (Load, Assign, Init, Let, Select)):
             index += 1
         head, rest = current[:index], current[index:]
-        if not states and len(rest) > 1 and (batched := _batched(rest, own)) is not None:
-            rest = [batched]
         loop = rest[0] if len(rest) == 1 and isinstance(rest[0], Loop) else None
         # The steps of a state are the kernel's time only where they are its outermost loop: under a parallel loop
         # each of its rounds runs every step.
@@ -960,229 +952,6 @@ def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statem
         if stepped:
             time.append(loop.axis)
         current = list(loop.body)
-
-
-def _batched(stmts: list[Statement], own: set[str]) -> Loop | None:
-    """``stmts``, nests side by side, as one loop over a batch they share, or ``None``. A batch is a coordinate every
-    nest runs in parallel, a loop around every store of the nest, at which each nest stores and loads the kernel's
-    own buffers ``own`` (those it stores and loads again) and nowhere else: each takes the cells of the batch's
-    position, the same position of a buffer in every nest, at its own coordinate. Its rounds then touch apart cells
-    of every buffer, so the nests run one round of the batch after another, each round the nests in order. What
-    stands between the top of a nest and its batch loop stores nothing; inside the batch it runs once a round, and
-    so does every statement beside the nests, which touches no buffer of the kernel's own.
-
-    A nest may read a batch in groups: a loop over a coordinate that spells a head and its cells in one, whose reads
-    of the kernel's own buffers take the head as the coordinate over a group's size. Its loop is a loop over the
-    groups around a loop over a group's cells (:func:`_grouped`), and the loop over the groups can be the batch.
-
-    A kernel that runs its recurrences itself keeps each in a nest of its own beside the nests that read it: the
-    batch is what makes such a kernel a launch of many blocks."""
-    if not own or not all(isinstance(stmt, Loop) or not Body((stmt,)).writes for stmt in stmts):
-        return None
-
-    def access(stmt: Statement) -> list:
-        return [
-            inner
-            for inner in Body((stmt,)).iter()
-            if isinstance(inner, (Load, Write)) and (inner.input if isinstance(inner, Load) else inner.output) in own
-        ]
-
-    def spine(loop: Loop) -> list[Loop]:
-        """The loops of a nest a round of its batch may be: down from its top, each around every store."""
-        found = []
-        while not loop.is_reduce:
-            found.append(loop)
-            storing = [stmt for stmt in loop.body if Body((stmt,)).writes]
-            if len(storing) != 1 or not isinstance(storing[0], Loop):
-                break
-            loop = storing[0]
-        return found
-
-    def places(stmt: Statement, at_batch: Expression) -> frozenset:
-        """Where each access of an own buffer in ``stmt`` takes ``at_batch`` as a coordinate: by buffer and position."""
-        return frozenset(
-            (inner.input if isinstance(inner, Load) else inner.output, at)
-            for inner in access(stmt)
-            for at, index in enumerate(inner.index)
-            if index == at_batch
-        )
-
-    def options(nest: Loop) -> list[tuple[Loop, int, frozenset]]:
-        """Each loop of ``nest``'s spine a round may be, with the group it reads the batch in (``1``: by its own
-        coordinate) and where it does."""
-        found = []
-        for loop in spine(nest):
-            name, extent = loop.axis.name, loop.axis.extent
-            found.append((loop, 1, places(nest, Var(name))))
-            groups = {
-                index.right.value
-                for inner in access(nest)
-                for index in inner.index
-                if isinstance(index, BinaryExpression) and index.op == "/" and index.left == Var(name) and isinstance(index.right, Literal)
-            }
-            if extent.is_static and not loop.reads_back:
-                found.extend(
-                    (loop, group, places(nest, BinaryExpression("/", Var(name), Literal(group, "int"))))
-                    for group in sorted(groups)
-                    if group > 1 and extent.as_static() % group == 0
-                )
-        return found
-
-    # A loop of a nest that holds nests side by side holds their batch first: the chunk loop around a chunk's
-    # outputs and its state's step.
-    stmts = [_inner_batched(stmt, own) if isinstance(stmt, Loop) else stmt for stmt in stmts]
-    nests = [stmt for stmt in stmts if Body((stmt,)).writes]
-    if any(access(stmt) for stmt in stmts if not any(stmt is nest for nest in nests)):
-        return None
-    candidates = [options(nest) for nest in nests]
-    for first in candidates[0]:
-        chosen, taken = {0: first}, set(first[2])
-        while len(chosen) < len(nests) and taken:
-            grown = False
-            for at, choices in enumerate(candidates):
-                found = [choice for choice in choices if at not in chosen and choice[2] & taken]
-                if len(found) == 1:
-                    chosen[at] = found[0]
-                    taken |= found[0][2]
-                    grown = True
-            if not grown:
-                break
-        extents = {loop.axis.extent if group == 1 else Dim(loop.axis.extent.as_static() // group) for loop, group, _ in chosen.values()}
-        if len(chosen) < len(nests) or len(extents) != 1:
-            continue
-        split = {at: _grouped(nests[at], loop, group) for at, (loop, group, _) in chosen.items()}
-        # Every access of an own buffer at a batch position takes the batch of its nest, and every store keeps the
-        # rounds apart (:func:`_apart`).
-        legal = all(
-            all(
-                inner.index[at] == Var(outer.axis.name)
-                for inner in access(nest)
-                for buffer, at in taken
-                if (inner.input if isinstance(inner, Load) else inner.output) == buffer
-            )
-            and all(_apart(nest, write, outer.axis.name) for write in Body((nest,)).writes)
-            for nest, outer in split.values()
-        )
-        if not legal:
-            continue
-        grouped = {id(nests[at]): nest for at, (nest, _) in split.items()}
-        placed = [grouped.get(id(stmt), stmt) for stmt in stmts]
-        batched = _sunk(_rounds(placed, [nest for nest, _ in split.values()], dict(enumerate(outer for _, outer in split.values()))), own)
-        if batched is not None:
-            return batched
-    return None
-
-
-def _sunk(batched: Loop, own: set[str]) -> Loop | None:
-    """``batched`` with every value of a round that reads a buffer of the kernel's own computed again inside each loop
-    of the round that reads it, or ``None`` where a statement that is no loop reads one. A round's values stand ahead
-    of its stores in the term, and a store of the kernel's own buffer ahead of the loops that load it
-    (``in_store_order``): a value of the round that read one would read it before the round stored it, like the last
-    step of a state that a nest after the steps reads once a round."""
-    reading: dict[str, Statement] = {}
-    kept: list[Statement] = []
-    for stmt in batched.body:
-        uses = Body((stmt,)).ssa_uses
-        if isinstance(stmt, Loop):
-            needed = [value for name, value in reading.items() if name in _reached(uses, reading)]
-            kept.append(stmt.replace(body=Body((*dict.fromkeys(needed), *stmt.body))) if needed else stmt)
-        elif any(load.input in own for load in Body((stmt,)).loads) or uses & reading.keys():
-            if Body((stmt,)).writes:
-                return None
-            reading.update(dict.fromkeys(stmt.defines(), stmt))
-        else:
-            kept.append(stmt)
-    return batched.replace(body=Body(tuple(kept)))
-
-
-def _reached(uses: set[str], values: dict[str, Statement]) -> set[str]:
-    """The names of ``values`` that ``uses`` reaches, through the values that define them."""
-    found, frontier = set(), set(uses) & values.keys()
-    while frontier:
-        found |= frontier
-        frontier = {name for value in frontier for name in Body((values[value],)).ssa_uses} & values.keys() - found
-    return found
-
-
-def _grouped(nest: Loop, loop: Loop, group: int) -> tuple[Loop, Loop]:
-    """``nest`` with ``loop``, a loop of it, read in groups of ``group`` cells: a loop over the groups around a loop
-    over a group's cells, the coordinate ``group * outer + cell`` and every read of it by the group folded to the
-    outer coordinate. Returns the nest and the loop over the groups; a group of one is the loop itself."""
-    name = loop.axis.name
-    if group == 1:
-        return nest, loop
-    taken = {axis.name for stmt in Body((nest,)).iter() for axis in stmt.bound_axes()}
-    outer = Axis(next(f"{name}_{n}" for n in count() if f"{name}_{n}" not in taken), Dim(loop.axis.extent.as_static() // group))
-    ctx = SimplifyCtx(ranges={outer.name: Interval(0, outer.extent.as_static() - 1), name: Interval(0, group - 1)})
-    spread = Sigma({name: BinaryExpression("+", BinaryExpression("*", Literal(group, "int"), Var(outer.name)), Var(name))}, ctx)
-    cells = loop.replace(axis=Axis(name, Dim(group)), body=Body(tuple(stmt.rewrite({}, spread) for stmt in loop.body)))
-    groups = Loop(outer, Body((cells,)))
-
-    def within(stmt: Statement) -> Statement:
-        if stmt is loop:
-            return groups
-        if not stmt.nested():
-            return stmt
-        return stmt.with_bodies(tuple(Body(tuple(within(child) for child in body)) for body in stmt.nested()))
-
-    return within(nest), groups
-
-
-def _apart(nest: Loop, write: Write, batch: str) -> bool:
-    """Whether ``write``, a store of ``nest``, keeps two rounds of ``batch`` apart: an entry of its index is the
-    batch, or a coordinate the batch is the group of, ``c * batch`` and less than ``c`` more, by the loops of the
-    nest."""
-    ranges = {
-        axis.name: Interval(0, axis.extent.as_static() - 1)
-        for stmt in Body((nest,)).iter()
-        for axis in stmt.bound_axes()
-        if axis.extent.is_static
-    }
-    for index in write.index:
-        if index == Var(batch):
-            return True
-        found = affine_form(index, index.free_vars())
-        group = None if found is None else found[1].get(batch)
-        if isinstance(group, int) and group > 1:
-            if BinaryExpression("/", index, Literal(group, "int")).simplify(SimplifyCtx(ranges=ranges)) == Var(batch):
-                return True
-    return False
-
-
-def _inner_batched(loop: Loop, own: set[str]) -> Loop:
-    """``loop`` with the nests side by side in it, at any depth, each one loop over the batch they share
-    (``_batched``)."""
-    if loop.is_reduce:
-        return loop
-    stmts = [_inner_batched(stmt, own) if isinstance(stmt, Loop) else stmt for stmt in loop.body]
-    storing = [stmt for stmt in stmts if Body((stmt,)).writes]
-    if len(storing) > 1 and (batched := _batched(stmts, own)) is not None:
-        stmts = [batched]
-    return loop.with_bodies((Body(tuple(stmts)),))
-
-
-def _rounds(stmts: list[Statement], nests: list[Loop], chosen: dict[int, Loop]) -> Loop:
-    """``stmts`` as one loop over the batch ``chosen`` names a loop of each nest of: each nest without that loop, its
-    coordinate the batch's."""
-    batch = chosen[0].axis
-
-    def without(stmt: Statement, loop: Loop) -> tuple[Statement, ...]:
-        if stmt is loop:
-            return tuple(loop.body)
-        if not stmt.nested():
-            return (stmt,)
-        return (stmt.with_bodies(tuple(Body(tuple(inner for child in body for inner in without(child, loop))) for body in stmt.nested())),)
-
-    out: list[Statement] = []
-    for stmt in stmts:
-        at = next((at for at, nest in enumerate(nests) if nest is stmt), None)
-        if at is None:
-            out.append(stmt)
-            continue
-        loop = chosen[at]
-        name = loop.axis.name
-        out.extend(inner.rename(lambda each, name=name: batch.name if each == name else each) for inner in without(stmt, loop))
-    return Loop(batch, Body(tuple(out)))
 
 
 def _raw_loops(body: Body) -> list[Loop]:

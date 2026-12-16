@@ -36,7 +36,9 @@ from emmy.compiler.ir.loop.assembly import (
     recurrences,
     stepped_back,
     storing,
+    storing_value,
     walk_orders,
+    workspace_cell,
 )
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import (
@@ -64,7 +66,6 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
 from emmy.compiler.pipeline.knob import consume_kernel_row
-from emmy.compiler.pipeline.passes.loop.fusion._region import join
 from emmy.compiler.pipeline.passes.tile._fromloop import node_ports, read_whole
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 from emmy.compiler.pipeline.passes.tile._split import input_fragment, piece_prefix, state_ports
@@ -430,7 +431,7 @@ def one_block(tile: TileOp) -> bool:
     """Whether ``tile``'s kernel runs a recurrence itself with no grid axis: every cell of every step in one block.
     The lowering lacks a grid for such a kernel, so the lift cuts its recurrences out (``steps_apart``), each into the
     kernel of its own steps with a grid over its cells, as it cut them before a kernel ran its own steps. That cut has
-    one arm. A kernel whose nests share a batch has that batch for a grid (``_fromloop._batched``), and keeps both.
+    one arm. A kernel whose nests share a loop has that loop for a grid, and keeps both.
 
     Two rules keep a recurrence out of a kernel, each for its own reason: this one is the lowering's, a kernel with no
     grid has no arm that runs it in more than one block; ``greedy.recurrence_unmeasured`` is the evidence's, a
@@ -769,74 +770,43 @@ def _reads(kernel: LoopOp, buffers) -> list[str]:
     return [name for name in buffers if name in read]
 
 
-def _splice_pieces(fragment: Graph, members: set[str], workspaces: tuple[str, ...], parent: TileOp) -> None:
-    """Replace the piece nodes ``members`` with one piece: fusion's join of them (``_region.join``). The pieces of a
-    cut are joined, not written as one body: the join lays two members over one range into one nest, where their
-    statements side by side are two nests and a kernel built around one of them."""
-    # Re-cut pieces retain the parent's input ABI, independent of sibling traversal order.
-    joined = join(fragment, members, inputs=(*workspaces, *parent.inputs))
-    if joined is None:
-        raise ValueError(f"fusion cannot splice cut pieces: {sorted(members)}")
-    replacement, renamed = joined
-    fragment.splice(replacement, consumed=members, output=renamed)
-
-
-def _fuse_sibling_producers(fragment: Graph, workspaces: tuple[str, ...], parent: TileOp) -> None:
-    """Fuse the workspace producers that read the same workspaces into one kernel, through the fusion splicer: the
-    reader is outside each such region, and producers with different workspace dependencies stay apart for the same
-    reason. A producer nothing reads is dropped first: a chosen seam goes unread when another chosen seam's piece
-    reads none of it, and a buffer no launch reads is dead scratch the backend refuses."""
-    fragment.remove_orphans()
-    by_dependencies: dict[frozenset[str], set[str]] = {}
-    for buffer in workspaces:
-        if (node := fragment.producer(buffer)) is None:
-            continue  # dropped above
-        if any(tensor.dtype.logical_elems > 1 for tensor in node.outputs):
-            continue  # the Loop splicer cannot remove a packed tensor's storage relation
-        by_dependencies.setdefault(frozenset(set(node.inputs) & set(workspaces)), set()).add(node.id)
-    for members in by_dependencies.values():
-        if len(members) > 1:
-            _splice_pieces(fragment, members, workspaces, parent)
-
-
-def _stored_pieces(root: Node, body: Body, workspaces: dict[Subroutine, str], stored: dict, buffer, *, units=(), last=frozenset()):
-    """The start of every cut of ``root``'s kernel ``body``: a fragment with the kernel's inputs (``buffer`` gives
-    each its tensor) and one piece per subroutine of ``workspaces``, storing its value at the type ``stored`` gives
-    it; beside the rest of ``body``, which reads the workspaces, and the workspaces' tensors.
-
-    A workspace is laid out as the kernel that reads it walks it (:func:`workspace_orders`), whatever the order of the
-    subroutine's own parameters. A recurrence of ``last`` keeps its last step alone, so its workspace has no step.
-    A piece that reads another's workspace follows the node that writes it."""
-    if untyped := [target.name for target, dtype in stored.items() if dtype is None]:
-        raise ValueError(
-            f"the kernel {root.id!r} holds {untyped}, cut into kernels of their own, and no type says what their workspaces hold"
-        )
-    orders = workspace_orders(body, tuple(workspaces), units)
-    pieces, rest = cut_subroutines(body, workspaces, orders, last=last)
-    tensors = {}
-    for target, workspace in workspaces.items():
-        layout = (position for position in orders.get(target, range(len(target.axes))) if position != 0 or target not in last)
-        shape = tuple(Dim(1) if position is None else target.axes[position].extent for position in layout)
-        tensors[workspace] = Tensor(name=workspace, shape=shape or (Dim(1),), dtype=stored[target])
-    fragment = input_fragment(root, buffer)
-    # Each piece forms a kernel like any other, which says for itself what stays a subroutine in it. Each is formed
-    # once: forming a kernel normalizes its body, the cost of a cut of a large kernel.
-    pending = {workspace: LoopOp(body=piece) for workspace, piece in pieces.items()}
+def _kernels_of(body: Body, workspaces: dict[Subroutine, str], regions, joins, pieces: dict[str, Body], rest: Body):
+    """The kernels a cut of ``body`` into ``pieces`` and ``rest`` leaves, each the values it stores and the outputs: one
+    per output region, and one per set of values that read the same workspaces, which one kernel computes together.
+    A pair of ``joins``, a value and the first output of a region, puts the two in one kernel. A value nothing reads
+    is stored by none: a chosen seam goes unread where another chosen seam's piece reads none of it, and a buffer no
+    launch reads is dead scratch the backend refuses."""
+    names = set(workspaces.values())
+    reads = {workspace: _buffers(piece) & names for workspace, piece in pieces.items()}
+    pending, live = list(_buffers(rest) & names), set()
     while pending:
-        ready = {workspace: piece for workspace, piece in pending.items() if not set(_reads(piece, pending)) - {workspace}}
-        assert ready, "cut pieces read each other's workspaces in a cycle"
-        for workspace, piece in ready.items():
-            inputs = [*_reads(piece, tensors), *_reads(piece, root.inputs)]
-            fragment.add_node(op=piece, inputs=inputs, outputs=(tensors[workspace],), node_id=workspace)
-            del pending[workspace]
-    return fragment, rest, tensors
+        if (workspace := pending.pop()) not in live:
+            live.add(workspace)
+            pending.extend(reads[workspace])
+    together: dict[frozenset[str], list[Subroutine]] = {}
+    for target, workspace in workspaces.items():
+        if workspace in live:
+            together.setdefault(frozenset(reads[workspace]), []).append(target)
+    kernels = [(tuple(targets), ()) for targets in together.values()] + [((), outputs) for outputs in regions if outputs]
+    for target, output in joins:
+        value = next((kernel for kernel in kernels if target in kernel[0]), None)
+        region = next(kernel for kernel in kernels if output in kernel[1])
+        if value is not None and value is not region:
+            kernels = [kernel for kernel in kernels if kernel is not value and kernel is not region]
+            kernels.append((value[0] + region[0], value[1] + region[1]))
+    return kernels
+
+
+def _buffers(body: Body) -> set[str]:
+    """Every buffer ``body`` reads, the ones its subroutines read among them."""
+    return {load.input for load in body.loads} | {name for target in definitions(body) for name in target.buffers}
 
 
 def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     """The fragment that replaces ``root``'s kernel cut at ``seams``: one piece per subroutine, storing its
     workspace, one per output region, storing the kernel's own outputs, and the piece that keeps the rest. Several
-    seams are one composed decision. ``joins`` pairs a subroutine with an output region, both among ``seams``: their
-    two pieces are spliced into one.
+    seams are one composed decision. ``joins`` pairs a subroutine with an output region, both among ``seams``: one
+    kernel stores both.
 
     Every piece leaves its placement open, so it can decide the seams it still holds. A cut never erases an earlier
     cross-CTA decision: every piece inherits the parent's split receipt. Every kernel the cut leaves is a new kernel
@@ -861,23 +831,47 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
         and (extent := target.axes[0].extent).is_static
         and steps.get(target) == {Literal(int(extent.as_static()) - 1, "int")}
     )
-    fragment, rest, tensors = _stored_pieces(root, body, workspaces, stored, tile.inputs.__getitem__, units=units, last=last)
+    if untyped := [target.name for target, dtype in stored.items() if dtype is None]:
+        raise ValueError(
+            f"the kernel {root.id!r} holds {untyped}, cut into kernels of their own, and no type says what their workspaces hold"
+        )
+    # A workspace is laid out as the kernel that reads it walks it, whatever the order of the subroutine's own
+    # parameters.
+    orders = workspace_orders(body, tuple(workspaces), units)
+    tensors = {}
+    for target, workspace in workspaces.items():
+        shape = workspace_cell(tuple(axis.extent for axis in target.axes), orders.get(target), target in last)
+        tensors[workspace] = Tensor(
+            name=workspace, shape=tuple(Dim(1) if isinstance(extent, Literal) else extent for extent in shape), dtype=stored[target]
+        )
 
     # A port of the kernel's own buffers is no piece's to inherit: a piece that holds such a buffer takes a port of
     # its own below, once it is lifted.
     renamed = output_map(root)
     taken = [name for seam in owning for name in seam.outputs]
-    kept = tuple(name for name in renamed if name not in taken)
-    for outputs in (*(seam.outputs for seam in owning), kept):
-        if not outputs:
-            continue  # a composed decision may hand every output away: no piece keeps the rest
-        _add_kernel(fragment, root, LoopOp(body=storing(rest, outputs) if owning else rest), outputs, renamed, tuple(tensors))
+    regions = (*(seam.outputs for seam in owning), tuple(name for name in renamed if name not in taken))
+    joined = [(producer.target, region.outputs[0]) for producer, region in joins]
+    kernels = _kernels_of(body, workspaces, regions, joined, *cut_subroutines(body, workspaces, orders, last=last))
 
-    _fuse_sibling_producers(fragment, tuple(tensors), tile)
-    for producer, region in joins:
-        if (node := fragment.producer(workspaces[producer.target])) is None:
-            continue  # nothing read the workspace and its piece was dropped: the region's piece stands alone
-        _splice_pieces(fragment, {node.id, fragment.producer(renamed[region.outputs[0]]).id}, tuple(tensors), tile)
+    # Each kernel is written as one body from the one the cut is of: the outputs it stores and the values it stores,
+    # cut at every value another kernel stores. It forms a kernel like any other, which says for itself what stays a
+    # subroutine in it, and is formed once: forming a kernel normalizes its body, the cost of a cut of a large kernel.
+    pending = []
+    for targets, outputs in kernels:
+        values = (storing_value(target, workspaces[target], orders.get(target), target in last) for target in targets)
+        whole = Body((*(stmt for value in values for stmt in value), *storing(body, outputs)))
+        others = {target: workspace for target, workspace in workspaces.items() if target not in targets}
+        _, piece = cut_subroutines(whole, others, orders, last=last)
+        pending.append((LoopOp(body=piece), tuple(workspaces[target] for target in targets), outputs))
+    fragment = input_fragment(root, tile.inputs.__getitem__)
+    while pending:
+        unwritten = {workspace for _, own, _ in pending for workspace in own}
+        ready = [kernel for kernel in pending if not unwritten.difference(kernel[1]).intersection(kernel[0].inputs)]
+        if not ready:
+            raise ValueError(f"the pieces of the kernel {root.id!r} read each other's workspaces in a cycle")
+        for piece, own, outputs in ready:
+            _add_kernel(fragment, root, piece, outputs, renamed, tuple(tensors), own=tuple(tensors[name] for name in own))
+        pending = [kernel for kernel in pending if not any(kernel is each for each in ready)]
 
     _lift_pieces(fragment, tile)
     # A piece that would run a recurrence in one block gets a grid as the lift gives one to any kernel.
@@ -910,16 +904,17 @@ def _lift_pieces(fragment: Graph, tile: TileOp, **decided) -> None:
 
 def _add_kernel(fragment: Graph, root: Node, piece: LoopOp, outputs, renamed: dict[str, str], workspaces=(), own=()) -> None:
     """Add to ``fragment`` the kernel ``piece`` that stores ``outputs`` of ``root``'s buffers, under their temporary
-    names ``renamed``, with the buffers ``own`` it alone stores and loads. It reads the ``workspaces`` and the inputs
-    of ``root`` its body loads."""
+    names ``renamed``, and the buffers ``own`` beside them. It reads the ``workspaces`` and the inputs of ``root`` its
+    body loads."""
     by_name = dict(zip(root.buffer_names(), root.outputs, strict=True))
     ordered = tuple(name for name in root.buffer_names() if name in outputs)
     ports = tuple(replace(by_name[name], name=name if index == 0 else renamed[name]) for index, name in enumerate(ordered))
     # A buffer an output is stored over is an edge the body never loads; it stays an input.
-    inputs = [*_reads(piece, workspaces), *_reads(piece, root.inputs)]
+    inputs = [*_reads(piece, [name for name in workspaces if name not in piece.outputs]), *_reads(piece, root.inputs)]
     inputs += [port.alias for port in ports if port.alias in root.inputs and port.alias not in inputs]
     op = piece.rename_buffers({name: renamed[name] for name in ordered})
-    fragment.add_node(op=op, inputs=inputs, outputs=(*ports, *own), node_id=renamed[ordered[0]])
+    node_id = renamed[ordered[0]] if ordered else own[0].name
+    fragment.add_node(op=op, inputs=inputs, outputs=(*ports, *own), node_id=node_id)
     fragment.outputs.extend(renamed[name] for name in ordered)
 
 

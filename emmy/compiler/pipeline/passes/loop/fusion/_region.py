@@ -54,10 +54,8 @@ def typed(body: Body, types: dict, done: dict[Subroutine, Subroutine] | None = N
     return body.map(visit)
 
 
-def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...], *, close: bool = False) -> LoopOp | None:
-    """Join one maximal region into a kernel (``assembly.joined``). With ``close`` a recurrence of the region reads
-    what the region's other loops store by calls of their values, as a kernel that keeps no buffer between its loops
-    must; without, it loads the buffers ``live_outputs`` keeps."""
+def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...]) -> LoopOp | None:
+    """Join one maximal region into a kernel (``assembly.joined``)."""
     order = [nid for nid in graph.topological_order() if nid in region]
     sub = Graph()
     external: list[str] = []
@@ -83,7 +81,7 @@ def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str,
         sub.add_node(op, list(node.inputs), outputs=node.outputs, node_id=nid)
     sub.outputs = list(live_outputs)
 
-    result = splice_graph(sub, close=close)
+    result = splice_graph(sub)
     return result[0] if result is not None else None
 
 
@@ -116,18 +114,3 @@ def wrap_multi_output_fragment(graph: Graph, merged: LoopOp, live_outputs: tuple
     frag.add_node(merged, inputs, outputs=tensors, node_id=node_id)
     frag.outputs = list(new_buffers)
     return frag, rename
-
-
-def join(graph: Graph, region: set[str], *, close: bool = False, inputs: tuple[str, ...] = ()) -> tuple[Graph, dict[str, str]] | None:
-    """The one join: the fragment that replaces the nodes ``region`` of ``graph`` with one kernel, and the name each
-    of the region's live buffers takes in it; ``None`` where the splicer cannot build the kernel. Fusion joins every
-    region it decides this way, and a cut joins the pieces one kernel is to store.
-
-    ``inputs`` orders the kernel's inputs where its members do not: the names it reads among them, in that order."""
-    live = live_outputs_of(graph, region)
-    merged = build_merged_region(graph, region, live, close=close) if live else None
-    if merged is None:
-        return None
-    if inputs:
-        merged = replace(merged, inputs={name: merged.inputs[name] for name in inputs if name in merged.inputs})
-    return wrap_multi_output_fragment(graph, merged, live)

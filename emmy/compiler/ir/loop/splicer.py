@@ -20,9 +20,9 @@ by pairing the target's ``Write.index`` against the reader's index, and the
 call's arguments are the target's coordinates under σ. A narrowing store spells
 its rounding as an ordinary ``Assign`` conversion ahead of the Write
 (``loop/lowering/090_spell_store_rounding``), so the subroutine carries it with
-no special case here. Each root loop stands in the body as it is, and the roots
-share the free loops they agree on. Constructing the ``LoopOp`` gives the body
-its normal form, which says what stays a subroutine and writes the rest out.
+no special case here. The root loops stand side by side as they are.
+Constructing the ``LoopOp`` gives the body its normal form, which says what stays
+a subroutine, writes the rest out and merges the loops the roots share.
 """
 
 from __future__ import annotations
@@ -62,7 +62,6 @@ def splice_loops(
     splice_edges: dict[tuple[str, str], tuple[str, str]],
     *,
     roots: tuple[tuple[str, str], ...] | None = None,
-    close: bool = True,
 ) -> LoopOp | None:
     """Splice a DAG of ``LoopOp``s into one merged kernel.
 
@@ -89,7 +88,7 @@ def splice_loops(
     if not roots:
         return None
     try:
-        body = joined({tag: op.body for tag, op in loops.items()}, splice_edges, roots, close=close)
+        body = joined({tag: op.body for tag, op in loops.items()}, splice_edges, roots)
     except NotSupported as exc:
         # The join hit an unsupported pattern (σ-solve, a store that is no subroutine): it surfaces as None, and the
         # debug log says which. A region that cannot be one kernel is raised: a compiler bug, never a smaller region.
@@ -111,7 +110,7 @@ def splice_loops(
         return None
 
 
-def splice_graph(graph, *, close: bool = True) -> tuple[LoopOp, list[str]] | None:
+def splice_graph(graph) -> tuple[LoopOp, list[str]] | None:
     """Splice a subgraph of ``LoopOp`` nodes into one merged kernel.
 
     Each ``LoopOp`` node in ``graph`` becomes a registered loop tagged
@@ -160,7 +159,7 @@ def splice_graph(graph, *, close: bool = True) -> tuple[LoopOp, list[str]] | Non
             return None
         roots.append((root_node.id, output))
     splice_edges, external_order = _edges(graph, loops)
-    merged = splice_loops(loops=loops, splice_edges=splice_edges, roots=tuple(roots), close=close)
+    merged = splice_loops(loops=loops, splice_edges=splice_edges, roots=tuple(roots))
     if merged is None:
         return None
     return merged, external_order

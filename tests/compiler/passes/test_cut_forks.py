@@ -27,7 +27,6 @@ from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match,
 from emmy.compiler.pipeline.fork import Fork
 from emmy.compiler.pipeline.passes.tile._subroutine import (
     Seam,
-    _fuse_sibling_producers,
     cuttable_seams,
     join_pairs,
     joined_spelling,
@@ -343,34 +342,6 @@ def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_di
     (producer,) = _producers(fragment)
     common = math.gcd(4, second_divisor) if second_divisor > 1 else 1
     assert _shape(producer.output) == (-(-10 // common), 7)
-
-
-@pytest.mark.parametrize("live_dependents", [0, 1, 2])
-def test_sibling_producer_fusion_prunes_unused_later_group(live_dependents: int) -> None:
-    """Sibling fusion drops the producers nothing reads before it groups them, so a later group loses its unused
-    members and only the live ones fuse."""
-    graph = Graph()
-    _input(graph, "x", (4,), "f32")
-    for name, source in (("a", "x"), ("b", "x"), ("c", "a"), ("d", "a")):
-        body = parse_body(
-            f"""
-            for i in 0..4:
-                value = load {source}[i]
-                {name}[i] = value
-            """
-        )
-        graph.add_node(LoopOp(body=body), [source], Tensor(name, (4,), "f32"), node_id=name)
-    graph.inputs, graph.outputs = ["x"], ["a", "b", *("c", "d")[:live_dependents]]
-    before = graph.copy()
-    parent = graph.nodes["a"].op.with_io(graph, graph.nodes["a"])
-
-    _fuse_sibling_producers(graph, ("a", "b", "c", "d"), parent)
-
-    assert len([node for node in graph.nodes.values() if isinstance(node.op, LoopOp)]) == 1 + bool(live_dependents)
-    assert all(graph.producer(name) is None for name in ("c", "d")[live_dependents:])
-    inputs = {"x": np.array([-3.0, 0.5, 2.0, 7.0], dtype=np.float32)}
-    for got, want in zip(_host_outputs(graph, inputs), _host_outputs(before, inputs), strict=True):
-        np.testing.assert_array_equal(got, want)
 
 
 def _norm_residual_graph(m: int = 16) -> Graph:

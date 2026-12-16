@@ -851,8 +851,8 @@ class TileOp(Op):
         # and those loops wrap outside, in grid order. Under a serial axis every grid axis is bound here: the
         # steps enclose the state's cells, each a loop of its own, so a kernel a split of the sequence lifts from
         # this body has every cell for a grid axis as this one does. So is every grid axis of a kernel that stores
-        # and loads its own buffers: a round of its batch holds every nest, a value the round reads and does not
-        # vary along included (``_fromloop._batched``).
+        # and loads its own buffers: a round of the loops its nests share holds every nest, a value the round reads
+        # and does not vary along included.
         serial = tuple(self.place.serial)
         whole = bool(serial) or bool(self.own_buffers)
         glue = tuple(axis for axis in self.place.free if whole or axis.name not in self.op.free_axes)
