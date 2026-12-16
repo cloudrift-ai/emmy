@@ -10,7 +10,8 @@
 //! it, however either is spelled. A test that is no constraint on coordinates is known by the conjunct it is.
 //!
 //! A pure value takes the simpler spelling at once: where nothing reads it, what it holds is nobody's. A load reads
-//! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer.
+//! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer, and a
+//! fold that walks a range makes the trips, so its bounds drop one only where the walk is proved inside the axis.
 //! A read of a recurrence (a call of it, or the recurrence reading itself) drops one where the unguarded arguments are
 //! proved inside its parameters' loops; of a buffer, or another subroutine, a body knows no shape, and its guards stay.
 
@@ -18,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::subroutines::RETURN;
-use super::{coordinates, inner_ctx, with_bodies};
+use super::{coordinates, inner_ctx, until_final, with_bodies};
 use crate::body::Body;
 use crate::expr::{
     Constraint, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
@@ -140,22 +141,19 @@ fn assume(
         }
         expression.map_children(&mut |child| held(child, facts, ctx))
     }
-    let mut current = expression.clone();
-    for _ in 0..4 {
-        let seen = held(&current, facts, ctx);
-        if seen == current {
-            break;
+    until_final(expression.clone(), "a value under its tests", |current| {
+        let seen = held(current, facts, ctx);
+        match seen == *current {
+            true => Ok(None),
+            false => seen.simplify_as(ctx, class).map(Some),
         }
-        current = seen.simplify_as(ctx, class)?;
-    }
-    Ok(current)
+    })
 }
 
 /// `facts` with each test that is no constraint read under the others, so one a guard hides (`(p ? i : 0) < 4`
 /// beside `p`) is the constraint it is once the guard is gone (`i < 4`).
 fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {
-    let mut held = facts.clone();
-    for _ in 0..4 {
+    until_final(facts.clone(), "the tests read under one another", |held| {
         let mut next = Facts {
             held: held.held.clone(),
             rest: Vec::new(),
@@ -170,12 +168,8 @@ fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {
                 next = next.with(&seen, ctx);
             }
         }
-        held = next;
-        if !changed {
-            break;
-        }
-    }
-    Ok(held)
+        Ok(changed.then_some(next))
+    })
 }
 
 /// Whether `stmt` is a value read only where its readers read it: a load, a pure definition, or a read of a
@@ -340,7 +334,18 @@ fn under(
             let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {
                 assume(expression, facts, ctx, class)
             })?;
-            return Ok(if seen.same(stmt) { stmt.clone() } else { seen });
+            let inside = match &*seen {
+                Statement::Loop(l) if l.range.is_some() => {
+                    let (walk, extent) = (l.walk().interval(ctx), l.axis.extent.as_static());
+                    walk.lo >= 0 && extent.is_some_and(|extent| walk.hi < i128::from(extent))
+                }
+                _ => true,
+            };
+            return Ok(if !inside || seen.same(stmt) {
+                stmt.clone()
+            } else {
+                seen
+            });
         }
     };
     let mut index = held_index.to_vec();
@@ -414,6 +419,29 @@ for s in 0..5:
         assert!(seen.contains("near = recur(s - 1, s + 2, j)"), "{seen}");
         assert!(seen.contains("row = recur(s - 1, s + 2, j)"), "{seen}");
         assert!(seen.contains("doubled when j < s + 2"), "{seen}");
+    }
+
+    /// Past the branch the sum is nobody's, but its trips still read the buffer.
+    #[test]
+    fn the_range_of_a_fold_keeps_the_guard_that_keeps_it_inside_its_axis() {
+        let kernel = |extent: usize| {
+            format!(
+                "
+for i in 0..8:
+  for k in 0..2 * (i < 2 ? i : 0) + 2 of {extent}:
+    x = load X[i, k]
+    c <- add(c, x) over k
+  y = load Y[i]
+  v = select:
+    c when i < 2
+    y when true
+  O[i] = v
+"
+            )
+        };
+        let (short, long) = (seen(&kernel(4)), seen(&kernel(16)));
+        assert!(short.contains("i < 2 ? i : 0"), "{short}");
+        assert!(!long.contains("i < 2 ? i : 0"), "{long}");
     }
 
     #[test]

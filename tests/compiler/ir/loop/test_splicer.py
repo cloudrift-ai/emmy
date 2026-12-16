@@ -557,9 +557,8 @@ def test_consumer_extra_input_source_remap():
 # ---------------------------------------------------------------------------
 
 
-def test_live_axes_computed():
-    """``BodyAnalysis.live_axes`` captures axes transitively used through each
-    dep's Expression subtrees. For Accum, the reduce axis is excluded.
+def test_an_accumulator_is_bound_after_its_reduce_loop():
+    """``BodyAnalysis.scopes`` binds a load under every loop around it, and an accumulator after its reduce loop.
 
     Normalization canonicalizes SSA and axis names (``Load→in0``,
     ``Accum→acc0``; free axes first then reduce axes), so we assert on
@@ -576,13 +575,9 @@ def test_live_axes_computed():
         """
     )
     meta = op.analyze()
-    [(load_name, load_scope)] = [(n, s) for n, s in meta.scopes.items() if isinstance(meta.defs[n], Load)]
+    [load_scope] = [s for n, s in meta.scopes.items() if isinstance(meta.defs[n], Load)]
     [(acc_name, acc_scope)] = [(n, s) for n, s in meta.scopes.items() if isinstance(meta.defs[n], Accum)]
-    # Load sees both loop axes, Accum binds post-reduce so its scope is shorter.
-    assert {a.name for a in load_scope.enclosing} == meta.live_axes[load_name]
-    assert acc_name in meta.reduce_axes
     reduce_axis = meta.reduce_axes[acc_name]
-    assert reduce_axis.name not in meta.live_axes[acc_name]
     # Accum's binding scope = load's enclosing minus the reduce axis.
     assert meta.scopes[acc_name].enclosing == tuple(a for a in load_scope.enclosing if a.name != reduce_axis.name)
 

@@ -14,7 +14,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::axis::Axis;
 use crate::body::{Body, Subroutine, exposed_defines, free_names, loop_parts, unique};
 use crate::expr::{Builtin, Expr, ExprClass, Expression, Interval};
 use crate::field::{AxisRef, Rewriter, Visitor};
@@ -868,10 +867,6 @@ impl Statement {
     }
 }
 
-pub fn axis_named(axis: &Axis) -> &Name {
-    &axis.name
-}
-
 impl Body {
     /// This body with every external buffer renamed through `mapping`.
     pub fn rename_buffers(&self, mapping: &HashMap<Name, Name>) -> Body {
@@ -951,6 +946,7 @@ impl Body {
 
 #[cfg(test)]
 mod tests {
+    use crate::axis::Axis;
     use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
 

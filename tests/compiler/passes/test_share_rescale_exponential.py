@@ -109,19 +109,14 @@ def test_a_cooperative_merge_held_as_a_field_takes_one_exponential_at_f32(dtype,
     assert _exps(combine.combine_states) == 1
 
 
-def test_a_pair_whose_earlier_factor_is_read_before_the_later_one_is_left_alone() -> None:
-    advance = _ADVANCE.replace("    f32 dg_o = g_o - gn", "    f32 early = alpha * 2.0\n    f32 dg_o = g_o - gn")
-    assert _shared(advance) == list(parse_body(advance))
-
-
 def test_two_distances_below_another_pivot_are_no_pair() -> None:
     """Only distances below the maximum of the two sides they read are a pair: one of them is then ``0``."""
     advance = _ADVANCE.replace("gn = maximum(g, g_o)", "gn = maximum(g, h)")
     assert _shared(advance) == list(parse_body(advance))
 
 
-#: The order the normal form can give the pair: the later factor read before the earlier one's exponential, both
-#: distances ahead of it, so the block takes the earlier factor's place.
+#: The orders the normal form can give the pair: the one factor read before the other's exponential, with the other's
+#: distance ahead of that reader or behind it.
 _READ_FIRST = """
     f32 gn = maximum(g, g_o)
     f32 dg = g - gn
@@ -130,9 +125,10 @@ _READ_FIRST = """
     f32 early = beta * 2.0
     f32 alpha = exp(dg)
 """
+_DISTANCE_LAST = _ADVANCE.replace("    f32 dg_o = g_o - gn", "    f32 early = alpha * 2.0\n    f32 dg_o = g_o - gn")
 
 
-@pytest.mark.parametrize("advance", [_ADVANCE, _READ_FIRST], ids=["recipe-order", "read-first"])
+@pytest.mark.parametrize("advance", [_ADVANCE, _READ_FIRST, _DISTANCE_LAST], ids=["recipe-order", "read-first", "distance-last"])
 def test_the_factors_are_the_two_exponentials_bits_on_the_host(advance) -> None:
     """Every pair of pivots, the host's exponential and its NaN-propagating maximum: the same bits as two
     exponentials."""

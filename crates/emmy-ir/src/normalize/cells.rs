@@ -224,16 +224,11 @@ impl Reading {
                 self.subroutine(seed, &cells, None)
             })
             .transpose()?;
-        let same = whole(own, sub.axes.len())
-            && body.ptr_eq(&sub.body)
-            && (sub.seed.iter().zip(&seed)).all(|(held, new)| Arc::ptr_eq(held, new));
-        let found = match same {
-            true => sub.clone(),
-            false => {
-                let axes = picked(&sub.axes, own);
-                Subroutine::new(sub.name, axes.into(), body, sub.result, seed)?
-            }
+        let axes = match whole(own, sub.axes.len()) {
+            true => sub.axes.clone(),
+            false => picked(&sub.axes, own).into(),
         };
+        let found = sub.with_parts(axes, body, seed)?;
         self.done.insert(key, found.clone());
         Ok(found)
     }

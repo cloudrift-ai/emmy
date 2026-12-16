@@ -27,16 +27,16 @@
     "      v0 = call s_7e5bd2e9c234[x](a2)",
     "      bf16 in0 = load v[a0, a2, a1]",
     "      v1 = in0 * v0",
-    "      acc0 <- add(acc0, v1) over a2",
     "      bf16 in1 = load w[a0, a2, a1]",
     "      v2 = in1 * v0",
+    "      acc0 <- add(acc0, v1) over a2",
     "      acc1 <- add(acc1, v2) over a2",
-    "    bf16 v3 = acc1",
-    "    bf16 v4 = acc0",
-    "    bf16 v5 = relu(v3)",
-    "    bf16 v6 = relu(v4)",
-    "    relu[a0, a1] = v5",
-    "    relu_1[a0, a1] = v6"
+    "    bf16 v3 = acc0",
+    "    bf16 v4 = relu(v3)",
+    "    bf16 v5 = acc1",
+    "    bf16 v6 = relu(v5)",
+    "    relu[a0, a1] = v6",
+    "    relu_1[a0, a1] = v4"
    ]},"inputs":["x","w","v"],"outputs":[["relu","bf16",[4,16]],["relu_1","bf16",[4,16]]]}
   ]},"formed":true,"traced":0,"origins":["matmul","matmul_1","neg","relu","relu_1"]}
  ],

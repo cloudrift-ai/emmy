@@ -1,407 +1,172 @@
-//! Sibling reduce loops: reduce-axis names unified where load positions overlap, and loops over one axis merged.
+//! Sibling reduce loops: the loops of one scope that walk one range are one loop wherever none waits on another.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::with_bodies;
-use crate::axis::{Axis, Dim};
-use crate::body::{Body, Subroutine, free_names};
-use crate::expr::{Expression, SimplifyCtx, affine_form};
-use crate::numbering::{Key, Tag};
+use super::{distinct_names, with_bodies};
+use crate::body::Body;
+use crate::expr::Expression;
+use crate::numbering::{Key, expression_key};
 use crate::order::ordering_constraints;
 use crate::statement::*;
 use crate::{Name, Result};
 
-// --- sibling reduce loops ---------------------------------------------------------------------------------
-
-pub(crate) const REDUCE_AXIS_PLACEHOLDER: &str = "__reduce_axis__";
-
-/// The positions where a Load index within `body` walks the reduce axis, each keyed by how it walks the dimension.
-pub(crate) fn reduce_axis_source_positions(body: &Body, axis: &Name) -> Result<BTreeSet<Key>> {
-    let mut out = BTreeSet::new();
-    for here in body.loads() {
-        let Statement::Load(load) = &**here.stmt() else {
-            continue;
-        };
-        for (dim, e) in load.index.iter().enumerate() {
-            match affine_form(e, &|name| name == **axis) {
-                Some((anchor, coeffs)) => {
-                    let coeff = coeffs.get(axis).copied().unwrap_or(0);
-                    if coeff != 0 {
-                        out.insert(Key::tuple([
-                            Key::tag(Tag::Affine),
-                            Key::Str(load.input),
-                            Key::Int(dim as i64),
-                            Key::str(&anchor.text()),
-                            Key::Int(coeff),
-                        ]));
-                    }
-                }
-                None if e.reads(*axis) => {
-                    let spelled = e
-                        .substitute(&HashMap::from([(
-                            *axis,
-                            Expression::var(REDUCE_AXIS_PLACEHOLDER),
-                        )]))
-                        .simplify(&SimplifyCtx::empty())?;
-                    out.insert(Key::tuple([
-                        Key::tag(Tag::Composite),
-                        Key::Str(load.input),
-                        Key::Int(dim as i64),
-                        Key::str(&spelled.text()),
-                    ]));
-                }
-                None => {}
-            }
-        }
+/// `body` with the sibling reduce loops that are one loop merged, in every scope, parents before children.
+///
+/// A scope is read one walk at a time, a walk being the extent, the range and the step of a loop, in the order of
+/// [`walk_key`]. The loops of one walk stand at their place on the longest chain of dependences among them, through
+/// any statement, and the loops at one place are one loop ([`merged_at`]): none waits on another of its place, and
+/// what each waits on stands at an earlier one. A merged loop is one loop to the walks after it.
+pub fn merge_sibling_reduce_loops(body: &Body) -> Result<Body> {
+    if !repeats_a_walk(body) {
+        return Ok(body.clone());
     }
-    Ok(out)
+    // Two copies of one computation bind the same names for values of their own: told apart, a name two statements
+    // share is a dependence.
+    merged_under(&distinct_names(body), &mut Vec::new())
 }
 
-/// How deep in reductions each name in scope stands: an accumulation one deeper than the deepest value it reads, a
-/// call as deep as the result of what it calls, any other value as deep as the deepest it reads. `calls` keeps the
-/// depth of each subroutine met, by object.
-#[derive(Default)]
-struct Depths {
-    names: HashMap<Name, usize>,
-    calls: HashMap<usize, usize>,
-}
+/// How a loop walks its axis.
+type Walk = (
+    Expression,
+    Option<(Expression, Expression)>,
+    Option<Expression>,
+);
 
-impl Depths {
-    /// The names `stmt` defines, at any depth of it, each with its depth.
-    fn read(&mut self, stmt: &Statement) {
-        for body in stmt.nested() {
-            for child in body.stmts() {
-                self.read(child);
-            }
-        }
-        let defines = stmt.defines();
-        let deepest = stmt
-            .deps()
-            .iter()
-            .filter(|name| !defines.contains(name))
-            .filter_map(|name| self.names.get(name))
-            .max()
-            .copied()
-            .unwrap_or(0);
-        let own = match stmt {
-            Statement::Accum(_) => 1,
-            Statement::Call(call) => call
-                .subroutines()
-                .map(|sub| self.called(sub))
-                .max()
-                .unwrap_or(0),
-            _ => 0,
-        };
-        for name in defines {
-            self.names.insert(name, deepest + own);
-        }
-    }
-
-    fn called(&mut self, target: &Arc<Subroutine>) -> usize {
-        let key = Arc::as_ptr(target) as usize;
-        if let Some(depth) = self.calls.get(&key) {
-            return *depth;
-        }
-        let mut inner = Depths {
-            names: HashMap::new(),
-            calls: std::mem::take(&mut self.calls),
-        };
-        for stmt in target.body.stmts() {
-            inner.read(stmt);
-        }
-        let depth = inner.names.get(&target.result).copied().unwrap_or(0);
-        self.calls = inner.calls;
-        self.calls.insert(key, depth);
-        depth
+fn walk_of(stmt: &Statement) -> Option<Walk> {
+    match stmt {
+        Statement::Loop(l) if l.is_reduce() => Some((
+            l.axis.extent.expression.clone(),
+            l.range.clone(),
+            l.step.clone(),
+        )),
+        _ => None,
     }
 }
 
-/// One sibling reduce loop as the unification reads it.
-struct Reduce {
-    index: usize,
-    axis: Name,
-    /// How it walks its axis: the extent, the range and the step.
-    walk: (
-        Expression,
-        Option<(Expression, Expression)>,
-        Option<Expression>,
-    ),
-    positions: BTreeSet<Key>,
-    /// The reduction depths of its accumulations.
-    depths: BTreeSet<usize>,
+/// Whether two reduce loops of one scope of `body` walk alike.
+fn repeats_a_walk(body: &Body) -> bool {
+    let mut seen = HashSet::new();
+    body.stmts().iter().any(|stmt| {
+        walk_of(stmt).is_some_and(|walk| !seen.insert(walk))
+            || stmt.nested().iter().any(repeats_a_walk)
+    })
 }
 
-/// `here` on every scope of `body`, parents before children, each under the depths of the names around it.
-fn each_scope(
-    body: &Body,
-    depths: &mut Depths,
-    here: &dyn Fn(&Body, &mut Depths) -> Result<Body>,
-) -> Result<Body> {
-    here(body, depths)?.try_map_each(&mut |stmt| {
+/// The order of the walks of a scope inside the axes `around`: by what they are, an axis around the scope by how
+/// deep it stands.
+fn walk_key((extent, range, step): &Walk, around: &[Name]) -> Key {
+    let mut place = |e: &Expression| {
+        let at = around.iter().rposition(|axis| e.as_var() == Some(axis))?;
+        Some(Key::Int(at as i64))
+    };
+    let mut parts = vec![expression_key(extent, &mut place)];
+    for e in range
+        .iter()
+        .flat_map(|(start, end)| [start, end])
+        .chain(step)
+    {
+        parts.push(expression_key(e, &mut place));
+    }
+    Key::Tuple(parts)
+}
+
+fn merged_under(body: &Body, around: &mut Vec<Name>) -> Result<Body> {
+    let mut counts: HashMap<Walk, usize> = HashMap::new();
+    for walk in body.stmts().iter().filter_map(|stmt| walk_of(stmt)) {
+        *counts.entry(walk).or_default() += 1;
+    }
+    let mut walks: Vec<Walk> = counts
+        .into_iter()
+        .filter_map(|(walk, count)| (count > 1).then_some(walk))
+        .collect();
+    walks.sort_by_cached_key(|walk| walk_key(walk, around));
+    let mut merged = body.clone();
+    for walk in walks {
+        merged = merged_at(&merged, &walk)?;
+    }
+    merged.try_map_each(&mut |stmt| {
         let nested = stmt.nested();
         if nested.is_empty() {
             return Ok(stmt.clone());
         }
+        let depth = around.len();
+        around.extend(stmt.binds_axes());
         let bodies: Result<Vec<Body>> = nested
             .iter()
-            .map(|child| each_scope(child, depths, here))
+            .map(|child| merged_under(child, around))
             .collect();
+        around.truncate(depth);
         Ok(with_bodies(stmt, bodies?))
     })
 }
 
-/// Rename reduce-axis vars across the sibling reduce loops that are one loop, at every scope of `body`, so they share
-/// one axis name.
-pub fn unify_siblings(body: &Body) -> Result<Body> {
-    each_scope(body, &mut Depths::default(), &unify_siblings_here)
-}
-
-/// The sibling reduce loops of `body` that are one loop under one axis name. Two are one loop when they walk alike,
-/// one extent, one range and one step, and either their load positions overlap or they stand at one reduction depth:
-/// reductions at one depth read nothing of each other. `depths` holds the names around `body`, and takes its own.
-fn unify_siblings_here(body: &Body, depths: &mut Depths) -> Result<Body> {
-    let mut stmts: Vec<Arc<Statement>> = body.stmts().to_vec();
-    let mut entries: Vec<Reduce> = Vec::new();
-    for (index, s) in stmts.iter().enumerate() {
-        depths.read(s);
-        if let Statement::Loop(l) = &**s
-            && l.is_reduce()
-        {
-            entries.push(Reduce {
-                index,
-                axis: l.axis.name,
-                walk: (
-                    l.axis.extent.expression.clone(),
-                    l.range.clone(),
-                    l.step.clone(),
-                ),
-                positions: reduce_axis_source_positions(&l.body, &l.axis.name)?,
-                depths: l
-                    .body
-                    .stmts()
-                    .iter()
-                    .filter_map(|stmt| match &**stmt {
-                        Statement::Accum(accum) => depths.names.get(&accum.name).copied(),
-                        _ => None,
-                    })
-                    .collect(),
-            });
+/// `body` with its loops of `walk` that stand at one place merged. The place of a loop is the number of loops of the
+/// walk on the longest chain of dependences that ends in it.
+fn merged_at(body: &Body, walk: &Walk) -> Result<Body> {
+    let stmts = body.stmts();
+    let before = ordering_constraints(body, true);
+    let mut place = vec![0; stmts.len()];
+    let mut places: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for index in body.topological_permutation::<()>(&before, None)? {
+        place[index] = before[index]
+            .iter()
+            .map(|source| place[*source])
+            .max()
+            .unwrap_or(0);
+        if walk_of(&stmts[index]).as_ref() == Some(walk) {
+            place[index] += 1;
+            places.entry(place[index]).or_default().push(index);
         }
     }
-    if entries.len() < 2 {
-        return Ok(body.clone());
-    }
-    let mut parent: Vec<usize> = (0..entries.len()).collect();
-    fn find(parent: &mut [usize], mut x: usize) -> usize {
-        while parent[x] != x {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        x
-    }
-    for a in 0..entries.len() {
-        for b in a + 1..entries.len() {
-            if entries[a].walk != entries[b].walk {
-                continue;
-            }
-            if !entries[a].positions.is_disjoint(&entries[b].positions)
-                || !entries[a].depths.is_disjoint(&entries[b].depths)
-            {
-                let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-                if ra != rb {
-                    parent[ra.max(rb)] = ra.min(rb);
-                }
-            }
-        }
-    }
-    for k in 0..entries.len() {
-        let root = find(&mut parent, k);
-        let canonical = entries[root].axis;
-        let Reduce {
-            index, axis, walk, ..
-        } = &entries[k];
-        if canonical == *axis {
-            continue;
-        }
-        let Statement::Loop(l) = &*stmts[*index] else {
+    // The statement each one stands in afterwards: itself, or the first loop of its place.
+    let mut held: Vec<usize> = (0..stmts.len()).collect();
+    let mut out = stmts.to_vec();
+    for mut members in places.into_values() {
+        members.sort_unstable();
+        let Statement::Loop(first) = &*stmts[members[0]] else {
             continue;
         };
-        // A RENAME, binders and uses through one map, which is why it may pass through the very scopes it renames.
-        let new_axis = Arc::new(Axis {
-            name: canonical,
-            extent: Dim {
-                expression: walk.0.clone(),
-                hint: l.axis.extent.hint,
-            },
-            window: l.axis.window.clone(),
-        });
-        let mapping = HashMap::from([(l.axis.name, canonical)]);
-        let renamed = l.body.map_each(&mut |s| Statement::rename(s, &mapping));
-        stmts[*index] = Arc::new(Statement::Loop(Loop {
-            axis: new_axis,
-            body: renamed,
-            unroll: l.unroll,
-            seed: l.seed,
-            unrolled: l.unrolled,
-            range: l.range.clone(),
-            step: l.step.clone(),
+        let mut parts: Vec<Arc<Statement>> = Vec::new();
+        for member in members.iter().copied() {
+            held[member] = members[0];
+            let Statement::Loop(l) = &*stmts[member] else {
+                continue;
+            };
+            // The two axes change names, so a loop inside that is called as the merged one is stays apart from it.
+            let names = HashMap::from([
+                (l.axis.name, first.axis.name),
+                (first.axis.name, l.axis.name),
+            ]);
+            let renamed = l.body.map_each(&mut |stmt| Statement::rename(stmt, &names));
+            parts.extend(renamed.stmts().iter().cloned());
+        }
+        out[members[0]] = Arc::new(Statement::Loop(Loop {
+            body: first.body.rebuilt(parts),
+            ..first.clone()
         }));
     }
-    Ok(body.rebuilt(stmts))
-}
-
-/// `body` with each name in `clashing` renamed to one neither side spells.
-pub(crate) fn rename_apart(body: &Body, clashing: &HashSet<Name>, taken: &HashSet<Name>) -> Body {
-    let mut used: HashSet<Name> = body.definitions().keys().cloned().collect();
-    used.extend(body.ssa_uses().iter().cloned());
-    used.extend(taken.iter().cloned());
-    let mut mapping: HashMap<Name, Name> = HashMap::new();
-    let mut sorted: Vec<&Name> = clashing.iter().collect();
-    sorted.sort();
-    for name in sorted {
-        let fresh = (1..)
-            .map(|n| Name::from(format!("{name}__m{n}")))
-            .find(|candidate| !used.contains(candidate))
-            .unwrap_or(*name);
-        used.insert(fresh);
-        mapping.insert(*name, fresh);
-    }
-    body.map_each(&mut |s| Statement::rename(s, &mapping))
-}
-
-pub(crate) fn merge_sibling_reduce_loops_here(body: &Body) -> Body {
-    let items = body.stmts();
-    // Only two reduce loops over one axis can merge: a scope without such a pair is left alone before its ordering
-    // constraints are worked out.
-    let reduces: Vec<&Loop> = items
-        .iter()
-        .filter_map(|s| match &**s {
-            Statement::Loop(l) if l.is_reduce() => Some(l),
-            _ => None,
-        })
+    let kept: Vec<usize> = (0..stmts.len())
+        .filter(|index| held[*index] == *index)
         .collect();
-    let mergeable = |a: &Loop, b: &Loop| {
-        a.axis.name == b.axis.name
-            && a.axis.extent == b.axis.extent
-            && a.range == b.range
-            && a.step == b.step
-            && a.unroll == b.unroll
-            && a.seed == b.seed
-            && a.unrolled == b.unrolled
-    };
-    if !reduces
+    if kept.len() == stmts.len() {
+        return Ok(body.clone());
+    }
+    let mut incoming: Vec<HashSet<usize>> = vec![HashSet::new(); stmts.len()];
+    for (index, sources) in before.iter().enumerate() {
+        incoming[held[index]].extend(sources.iter().map(|source| held[*source]));
+    }
+    let at: HashMap<usize, usize> = kept
         .iter()
         .enumerate()
-        .any(|(i, a)| reduces[i + 1..].iter().any(|b| mergeable(a, b)))
-    {
-        return body.clone();
-    }
-    let before = ordering_constraints(body, true);
-    let by_name = ordering_constraints(body, false);
-    let mut out: Vec<Arc<Statement>> = Vec::new();
-    let mut consumed: HashSet<usize> = HashSet::new();
-    for (i, s) in items.iter().enumerate() {
-        if consumed.contains(&i) {
-            continue;
-        }
-        let Statement::Loop(first) = &**s else {
-            out.push(s.clone());
-            continue;
-        };
-        if !first.is_reduce() {
-            out.push(s.clone());
-            continue;
-        }
-        let mut merged = first.clone();
-        let mut absorbed = false;
-        let mut absorbed_from: HashSet<usize> = HashSet::new();
-        for j in i + 1..items.len() {
-            if consumed.contains(&j) {
-                continue;
-            }
-            let Statement::Loop(t) = &*items[j] else {
-                continue;
-            };
-            if !(t.is_reduce() && mergeable(t, &merged)) {
-                continue;
-            }
-            // ONE reading of what the incoming loop needs from around it: the names it reads and does not bind.
-            let reads: HashSet<Name> = free_names(&items[j]).into_iter().collect();
-            let merged_defs: HashSet<Name> = merged.body.definitions().keys().cloned().collect();
-            if !merged_defs.is_disjoint(&reads) {
-                continue;
-            }
-            let incoming = t.body.clone();
-            // What is left of the shared spellings is a COLLISION, not a dependence: rename the incoming copy apart,
-            // unless the loop still binds the name after it closes.
-            let clashing: HashSet<Name> = merged_defs
-                .intersection(&incoming.definitions().keys().cloned().collect())
-                .cloned()
-                .collect();
-            if !clashing.is_disjoint(&incoming.escaping_states()) {
-                continue;
-            }
-            // The statements between the loops that the incoming loop waits on — by a name, a buffer's version, an
-            // accumulator's or carried state, a protocol — directly or through each other, move above the first loop,
-            // where the merged loop reads them; one that waits on the first loop keeps the loops apart. The form must
-            // not depend on where a value started: a lowering may spell the second loop's scale between the loops and
-            // the placement step would sink it back there, so the merge moves it, not the other way round. The incoming
-            // loop's own NAME edges to the merged loops are the checks above: a shared spelling is a collision. Its
-            // other edges to them — a buffer one writes and the other reads — are dependences, and keep the loops apart.
-            let mut waits: BTreeSet<usize> = BTreeSet::new();
-            let mut pending: Vec<usize> = before[j]
-                .iter()
-                .copied()
-                .filter(|k| (*k != i && !absorbed_from.contains(k)) || !by_name[j].contains(k))
-                .collect();
-            let mut blocked = false;
-            while let Some(k) = pending.pop() {
-                if k == i || absorbed_from.contains(&k) {
-                    blocked = true;
-                    break;
-                }
-                if k > i && !consumed.contains(&k) && waits.insert(k) {
-                    pending.extend(before[k].iter().copied());
-                }
-            }
-            if blocked {
-                continue;
-            }
-            for &k in &waits {
-                out.push(items[k].clone());
-                consumed.insert(k);
-            }
-            let renamed = rename_apart(&incoming, &clashing, &merged_defs);
-            merged = Loop {
-                axis: merged.axis.clone(),
-                body: merged.body.concat(renamed.stmts()),
-                unroll: merged.unroll,
-                seed: merged.seed,
-                unrolled: merged.unrolled,
-                range: merged.range.clone(),
-                step: merged.step.clone(),
-            };
-            consumed.insert(j);
-            absorbed_from.insert(j);
-            absorbed = true;
-        }
-        out.push(if absorbed {
-            Arc::new(Statement::Loop(merged))
-        } else {
-            s.clone()
-        });
-    }
-    body.rebuilt(out)
-}
-
-/// Merge sibling reduce loops with one axis into one loop whose body is the concatenation; parents before children.
-pub fn merge_sibling_reduce_loops(body: &Body) -> Result<Body> {
-    each_scope(body, &mut Depths::default(), &|scope, depths| {
-        Ok(merge_sibling_reduce_loops_here(&unify_siblings_here(
-            scope, depths,
-        )?))
-    })
+        .map(|(at, index)| (*index, at))
+        .collect();
+    let incoming: Vec<HashSet<usize>> = kept
+        .iter()
+        .map(|index| incoming[*index].iter().map(|source| at[source]).collect())
+        .collect();
+    body.rebuilt(kept.iter().map(|index| out[*index].clone()).collect())
+        .topological_order(&incoming)
 }
 
 #[cfg(test)]
@@ -439,92 +204,83 @@ mod tests {
         )
     }
 
-    fn unified(text: &str) -> Body {
-        unify_siblings(&body(text)).unwrap()
-    }
-
     fn merged(text: &str) -> Body {
         merge_sibling_reduce_loops(&body(text)).unwrap()
     }
 
     #[test]
-    fn unify_groups_loops_with_shared_load_position() {
-        // Two reduce loops over different axis names, both indexing `x` at the same dimension, share one axis name.
-        let out = unified(&lines(&[
-            matmul_reduce("a2", 16, "Wg", "acc0"),
-            matmul_reduce("a3", 16, "Wu", "acc1"),
-        ]));
-        assert_eq!(loop_axes(&out), ["a2", "a2"]);
-    }
-
-    #[test]
-    fn unify_skips_when_extents_differ() {
-        // Overlap on (source, dimension) is necessary, not sufficient: different extents are different iteration
-        // spaces.
-        let out = unified(&lines(&[
+    fn loops_that_walk_differently_stay_apart() {
+        let out = merged(&lines(&[
             matmul_reduce("a2", 16, "Wg", "acc0"),
             matmul_reduce("a3", 32, "Wu", "acc1"),
         ]));
         assert_eq!(loop_axes(&out), ["a2", "a3"]);
     }
 
-    #[test]
-    fn unify_groups_loops_at_one_reduction_depth() {
-        // Two reductions that read nothing of each other and walk one range share the axis, whatever they load.
-        let out = unified(
-            "
-      for a2 in 0..16:
-        p = load A[a2]
-        acc0 <- add(acc0, p)
-      for a3 in 0..16:
-        q = load B[a3]
-        acc1 <- add(acc1, q)
-            ",
-        );
-        assert_eq!(loop_axes(&out), ["a2", "a2"]);
+    /// A loop over `axis` that folds `reads` times a load of `buffer` into `into`.
+    fn fold(axis: &str, extent: usize, buffer: &str, reads: &str, into: &str) -> String {
+        looped(
+            &format!("for {axis} in 0..{extent}:"),
+            &[
+                format!("l_{into} = load {buffer}[{axis}]"),
+                format!("m_{into} = multiply(l_{into}, {reads})"),
+                format!("{into} <- add({into}, m_{into})"),
+            ],
+        )
     }
 
     #[test]
-    fn unify_keeps_apart_a_deeper_reduction_with_no_shared_load_position() {
-        // The second reduction reads the first one's sum: another depth, and no load position in common.
-        let out = unified(
-            "
-      for a2 in 0..16:
-        p = load A[a2]
-        acc0 <- add(acc0, p)
-      s = rsqrt(acc0)
-      for a3 in 0..16:
-        q = load B[a3]
-        m = multiply(q, s)
-        acc1 <- add(acc1, m)
-            ",
-        );
-        assert_eq!(loop_axes(&out), ["a2", "a3"]);
+    fn loops_at_one_place_of_their_chains_are_one_loop_in_any_order() {
+        // Two chains of two loops, which read nothing of each other: the two first loops are one, and the two second.
+        let (a, b) = (fold("i", 8, "A", "s", "a"), fold("j", 8, "B", "a", "b"));
+        let (c, d) = (fold("k", 8, "C", "s", "c"), fold("l", 8, "D", "c", "d"));
+        let forms: HashSet<String> = [[&a, &b, &c, &d], [&c, &a, &d, &b], [&a, &c, &b, &d]]
+            .iter()
+            .map(|parts| {
+                let out = merged(&lines(&parts[..]));
+                assert_eq!(loop_axes(&out).len(), 2, "{}", text(&out));
+                normal(&format!("{}\nO[0] = b\nP[0] = d", lines(&parts[..])))
+            })
+            .collect();
+        assert_eq!(forms.len(), 1);
     }
 
-    /// A reduction over another extent: a loop that reads its sum `deep` stands one reduction deeper than one that
-    /// does not, so only their load positions can make the two one loop.
-    const DEEP: &str = "for z in 0..4:\n  w = load Z[z]\n  deep <- add(deep, w)";
+    #[test]
+    fn a_merged_loop_is_one_loop_to_the_walks_after_it() {
+        // Both pairs could be one loop, but not at once. The walk over 4 goes first: its one loop waits on the first
+        // loop over 8, and the second waits on it.
+        let parts = [
+            fold("i", 8, "A", "s", "a"),
+            fold("j", 4, "B", "a", "b"),
+            fold("k", 4, "C", "s", "c"),
+            fold("l", 8, "D", "c", "d"),
+        ];
+        let turned = [&parts[2], &parts[3], &parts[0], &parts[1]];
+        for out in [merged(&lines(&parts)), merged(&lines(&turned))] {
+            let extents: Vec<String> = out
+                .stmts()
+                .iter()
+                .filter_map(|stmt| walk_of(stmt).map(|walk| walk.0.text()))
+                .collect();
+            assert_eq!(extents, ["8", "4", "8"], "{}", text(&out));
+        }
+    }
 
     #[test]
-    fn unify_transitively_groups_three_loops() {
-        // A overlaps B on (x, 0) and B overlaps C on (y, 0), so all three take one name.
-        let out = unified(
-            "
-      for a in 0..8:
-        p = load x[a]
-        acc_a <- add(acc_a, p)
-      for b in 0..8:
-        q = load x[b]
-        r = load y[b]
-        s = multiply(q, r)
-        acc_b <- add(acc_b, s)
-      for c in 0..8:
-        t = load y[c]
-        acc_c <- add(acc_c, t)
-            ",
+    fn a_loop_inside_called_as_the_merged_axis_stays_apart_from_it() {
+        let inside = looped(
+            "for j in 0..8:",
+            &[
+                fold("i", 4, "B", "s", "b"),
+                "e = load E[j]".to_string(),
+                "n = multiply(b, e)".to_string(),
+                "c <- add(c, n)".to_string(),
+            ],
         );
-        assert_eq!(loop_axes(&out), ["a", "a", "a"]);
+        let out = merged(&lines(&[fold("i", 8, "A", "s", "a"), inside]));
+        assert_eq!(loop_axes(&out), ["i"]);
+        assert_eq!(loop_axes(&inner(&out.stmts()[0])), ["j"], "{}", text(&out));
+        assert!(text(&out).contains("load E[i]"), "{}", text(&out));
     }
 
     #[test]
@@ -797,44 +553,6 @@ mod tests {
         assert_eq!(loop_axes(&out).len(), 1);
     }
 
-    #[test]
-    fn unify_groups_loops_indexed_affinely_in_the_reduce_axis() {
-        // A blocked reduce reads its stream at `outer * B + inner`; the axis still walks that dimension.
-        let blocked: Vec<String> = ["i", "j"]
-            .iter()
-            .map(|name| {
-                looped(
-                    &format!("for {name} in 0..64:"),
-                    &[
-                        format!("v_{name} = load x[o * 64 + {name}]"),
-                        format!("acc_{name} <- add(acc_{name}, v_{name})"),
-                    ],
-                )
-            })
-            .collect();
-        let out = unified(&lines(&blocked));
-        assert_eq!(loop_axes(&out), ["i", "i"]);
-    }
-
-    #[test]
-    fn unify_keeps_apart_blocks_at_different_offsets() {
-        // `o * B + i` and `o * B + 32 + j` walk different halves of one dimension; the anchor is on the key.
-        let first = looped(
-            "for i in 0..32:",
-            &["v_i = load x[o * 64 + i]", "acc_i <- add(acc_i, v_i)"],
-        );
-        let second = looped(
-            "for j in 0..32:",
-            &[
-                "v_j = load x[o * 64 + 32 + j]",
-                "m_j = multiply(v_j, deep)",
-                "acc_j <- add(acc_j, m_j)",
-            ],
-        );
-        let out = unified(&lines(&[DEEP, &first, &second]));
-        assert_eq!(loop_axes(&out), ["z", "i", "j"]);
-    }
-
     /// A reduce loop `acc += W[k] * bits[index(k)]` reading one byte-packed stream `bits` through `index` of its
     /// axis, the shape a 4-bit activation is read in. `w_buffer` names the weight, so two instances compute
     /// distinct values.
@@ -853,30 +571,6 @@ mod tests {
     /// The byte holding logical element `k` of a stream packed two codes per byte in blocks of 16.
     fn two_codes_per_byte(k: &str) -> String {
         format!("{k} / 16 * 8 + {k} % 16 / 2")
-    }
-
-    #[test]
-    fn unify_groups_loops_indexed_through_one_composite_expression() {
-        // A packed stream is read through div and mod of the axis, which is not affine in it. Two siblings reading
-        // one stream through the same expression of their own axis walk the same dimension.
-        let out = unified(&lines(&[
-            packed_stream_reduce("i", &two_codes_per_byte, "W"),
-            packed_stream_reduce("j", &two_codes_per_byte, "W"),
-        ]));
-        assert_eq!(loop_axes(&out), ["i", "i"]);
-    }
-
-    #[test]
-    fn unify_keeps_apart_different_composite_expressions() {
-        // The composite key is the whole expression: `bits[k / 16]` and `bits[k % 16]` walk different things.
-        let deeper = packed_stream_reduce("j", &|k| format!("{k} % 16"), "Wu")
-            .replace("multiply(w_j, v_j)", "multiply(w_j, v_j) * deep");
-        let out = unified(&lines(&[
-            DEEP,
-            &packed_stream_reduce("i", &|k| format!("{k} / 16"), "Wg"),
-            &deeper,
-        ]));
-        assert_eq!(loop_axes(&out), ["z", "i", "j"]);
     }
 
     #[test]
@@ -997,13 +691,6 @@ mod tests {
             written_out(&Body::new(normalized.stmts().to_vec())).unwrap(),
             normalized
         );
-    }
-
-    #[test]
-    fn merge_collapses_three_alpha_equal_siblings() {
-        // Merging is pairwise, so a third copy folds into the pair already merged.
-        let out = merged(&lines(&[half("A"), half("B"), half("C")]));
-        assert_eq!(loop_axes(&out).len(), 1);
     }
 
     /// One inner fold of a blocked twisted carrier: re-derive the score over the block, weigh it against the block

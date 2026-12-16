@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import torch
@@ -9,11 +11,14 @@ import torch
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.stmt import Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._split import split_forks
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_kernel, kept_seams, owned_by_a_block
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda
@@ -59,14 +64,16 @@ def _held(got, want: torch.Tensor) -> None:
 
 
 def test_a_state_steps_over_the_cells_the_loops_around_its_step_loop_do_not_bind() -> None:
-    """The batch is a loop around the loop the output reads the state back along, and every read of the state is at
-    that loop's batch. So a round of the batch loop runs the step of its own batch alone: the batch is a grid axis
-    every store of the kernel rides, the state's too, and the state's step sweeps its two other cells."""
+    """The batch and the column the step does not mix are loops around the loop the output reads the state back
+    along, and every read of the state is at that batch and column. So a round of the two runs the step of its own
+    cells alone: both are grid axes every store of the kernel rides, the state's too, and the state's step sweeps the
+    cell it mixes."""
     walk = _walk(graph_from_code(_KEPT)[0])
-    (batch,) = walk.op.place.free
     (state,) = walk.op.states
-    assert batch.extent.as_static() == 2 and batch.name in {index.name for index in state.write.index}
-    assert len(state.sweep) == 2 and batch.name not in {axis.name for axis in state.sweep}
+    around = {axis.name for axis in walk.op.place.free}
+    assert sorted(axis.extent.as_static() for axis in walk.op.place.free)[0] == 2
+    assert len(around) == 2 and around <= {index.name for index in state.write.index if isinstance(index, Var)}
+    assert len(state.sweep) == 1 and not around & {axis.name for axis in state.sweep}
 
 
 def test_a_value_of_a_step_is_a_seam_the_kernel_keeps_and_no_cut_takes() -> None:
@@ -92,6 +99,16 @@ def test_the_kernel_that_keeps_a_value_stores_it_once_a_step_ahead_of_what_loads
     touched = [stmt for stmt in body.iter() if buffer in (getattr(stmt, "input", None), getattr(stmt, "output", None))]
     stores = [stmt for stmt in touched if isinstance(stmt, Write)]
     assert len(stores) == 1 and touched[0] is stores[0] and len(touched) == 3, "one store, then the output's load and the step's"
+
+
+def test_a_kernel_that_keeps_a_value_offers_no_split_of_its_state() -> None:
+    """A part of the steps is a kernel of its own, which would load the kept value from a buffer it does not store."""
+    walk = _walk(graph_from_code(_KEPT)[0])
+    (seam,) = kept_seams(walk.op)
+    loop, _ = kept_kernel(walk.op, {seam.target: "kept"})
+    kept = replace(walk, op=lift_loop_op(loop))
+    assert "g2k" in [value for fork in split_forks(None, walk) for value in fork.knobs.values()]
+    assert kept.op.carries and split_forks(None, kept) is None
 
 
 def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None:
@@ -262,14 +279,25 @@ def test_a_value_of_a_step_no_type_says_is_not_kept() -> None:
         kept_kernel(walk.op, {gain: "kept"})
 
 
-def test_a_value_of_a_step_is_not_kept_where_the_kernel_reads_its_state_through_it_alone() -> None:
-    """Kept, a value of a step is stored at the head of the step, reading the state a step back. Where the kernel
-    reads the state through that value alone, the step would run inside that store and load the buffer it stores,
-    so the value is no seam."""
-    walk, gain = _hand_walk("let f32 z = 0.0", "    out[t, i] = u")
-    assert not kept_seams(walk.op)
-    with pytest.raises(ValueError, match="runs its step where a kept value is stored"):
-        kept_kernel(walk.op, {gain: "kept"})
+@pytest.mark.parametrize("reads", ["    out[t, i] = u", _BOTH], ids=["through it alone", "beside it"])
+def test_a_kept_value_of_a_step_holds_what_the_step_computes(reads: str) -> None:
+    """Kept, a value of a step is stored once a step, behind the step before and ahead of its own, whether the kernel
+    reads the state through that value alone or beside it."""
+    pytest.importorskip("cppyy")
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+
+    walk, gain = _hand_walk("let f32 z = 0.5", reads)
+    assert kept_seams(walk.op)
+    loop, _ = kept_kernel(walk.op, {gain: "kept"})
+    a, b = np.random.default_rng(0).uniform(0.1, 1.0, size=(2, 3, 4)).astype(np.float32)
+    state, gains, states = np.full(4, 0.5), [], []
+    for t in range(3):
+        gains.append(a[t] * state)
+        state = gains[-1] + b[t]
+        states.append(state)
+    got = dict(zip(loop.outputs, execute_loop_op_cpp(loop, {"a": a, "b": b}, dict.fromkeys(loop.outputs, (3, 4))), strict=True))
+    np.testing.assert_allclose(got["kept"], gains, rtol=1e-5)
+    np.testing.assert_allclose(got["out"], np.add(gains, states) if reads is _BOTH else gains, rtol=1e-5)
 
 
 def test_one_list_holds_every_seam_a_kernel_offers_with_its_values() -> None:

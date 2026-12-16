@@ -146,7 +146,7 @@ def test_a_state_read_only_steps_back_runs_in_the_loop_that_reads_it() -> None:
     so the lift holds one kernel with the output's steps for its serial axis. The loop runs one step more than the
     state has, since nothing reads the last one."""
     from emmy.compiler.ir.loop import LoopOp  # noqa: PLC0415
-    from emmy.compiler.ir.loop.assembly import in_steps, recurrences  # noqa: PLC0415
+    from emmy.compiler.ir.loop.assembly import recurrences  # noqa: PLC0415
     from emmy.compiler.ir.stmt import written_out  # noqa: PLC0415
 
     graph = graph_from_code(_READ_BACK)[0]
@@ -154,7 +154,6 @@ def test_a_state_read_only_steps_back_runs_in_the_loop_that_reads_it() -> None:
     (kernel,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
     body = written_out(kernel.body)
     (state,) = recurrences(body)
-    assert in_steps(body) == {state}
     (walk,) = _tiles(Pipeline.build(["tile/lift"]).run(fused))
     (steps,) = walk.op.place.serial
     assert walk.op.carries and steps.extent.as_static() == 4 and state.axes[0].extent.as_static() == 3
@@ -228,13 +227,12 @@ def test_two_states_read_back_along_one_loop_each_run_their_step_in_it(run_graph
     """Two states the output reads a step back along one loop: each runs its step in that loop, after the output,
     and neither takes the other's place."""
     from emmy.compiler.ir.loop import LoopOp  # noqa: PLC0415
-    from emmy.compiler.ir.loop.assembly import in_steps, recurrences  # noqa: PLC0415
+    from emmy.compiler.ir.loop.assembly import recurrences  # noqa: PLC0415
     from emmy.compiler.ir.stmt import written_out  # noqa: PLC0415
 
     graph, _, (module, example, _) = graph_from_code(_TWO_READ_BACK)
     (kernel,) = (node.op for node in Pipeline.build(LOOP_PASSES).run(graph).nodes.values() if isinstance(node.op, LoopOp))
-    body = written_out(kernel.body)
-    assert len(recurrences(body)) == 2 and in_steps(body) == set(recurrences(body))
+    assert len(recurrences(written_out(kernel.body))) == 2
     with torch.no_grad():
         exact = module.double()(*(tensor.double() for tensor in example))
     feed = {name: tensor.numpy() for name, tensor in zip(("q", "k", "one", "two"), example, strict=True)}

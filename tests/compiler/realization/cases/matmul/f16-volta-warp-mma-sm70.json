@@ -15,9 +15,9 @@
     "for a0 in 0..1024:",
     "  for a1 in 0..12288:",
     "    for a2 in 0..3072:",
-    "      f16 in0 = load w[a1, a2]",
-    "      f16 in1 = load x[a0, a2]",
-    "      f32 v0 = in1 * in0",
+    "      f16 in0 = load x[a0, a2]",
+    "      f16 in1 = load w[a1, a2]",
+    "      f32 v0 = in0 * in1",
     "      acc0 <- add(acc0, v0) over a2",
     "    o[a0, a1] = acc0"
    ]},"inputs":["x","w"],"outputs":[["o","f16",[1024,12288]]]}

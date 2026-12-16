@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use emmy_ir::axis::Axis;
-use emmy_ir::body::{Body, free_names};
+use emmy_ir::body::{Body, free_names, in_store_order};
 use emmy_ir::expr::Expression;
 use emmy_ir::statement::{Cond, Loop, Statement};
 use emmy_ir::{Error, Name, Result};
@@ -292,59 +292,19 @@ impl Lowering<'_> {
         self.nests[nest].paths[path]
     }
 
-    /// The sibling loops of one level with those that store in the order of the kernel's stores: a loop stands by
-    /// the first of the stores it holds, and a loop that stores nothing keeps its place. The stores are in the order
-    /// of the kernel the term was lifted from, where a store of a buffer stands ahead of what loads it. A store is
-    /// told by its buffer and where it stores: a kernel may store one buffer from two of its loops, a state's seed
-    /// ahead of its steps.
-    fn in_store_order(&self, loops: Vec<Arc<Statement>>) -> Vec<Arc<Statement>> {
-        let first = |stmt: &Arc<Statement>| {
-            Body::new(vec![stmt.clone()])
-                .iter_stmts()
-                .into_iter()
-                .filter_map(|inner| match &*inner {
-                    Statement::Write(write) => self.stores.iter().position(|spec| {
-                        matches!(&*spec.write, Statement::Write(own)
-                            if own.output == write.output && own.index == write.index)
-                    }),
-                    _ => None,
-                })
-                .min()
-        };
-        let mut storing: Vec<(usize, usize)> = loops
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, stmt)| first(stmt).map(|store| (store, slot)))
-            .collect();
-        let slots: Vec<usize> = storing.iter().map(|&(_, slot)| slot).collect();
-        storing.sort();
-        let mut ordered = loops.clone();
-        for (&slot, &(_, from)) in slots.iter().zip(&storing) {
-            ordered[slot] = loops[from].clone();
-        }
-        ordered
-    }
-
     fn assemble(&self, nest: usize, path: &[Name]) -> Result<Body> {
         let here = &self.nests[nest];
-        let mut body = self.lists[here.paths[path]].clone();
-        let start = match path.last() {
-            Some(last) => here
-                .opened
-                .iter()
-                .position(|n| n == last)
-                .map_or(here.opened.len(), |i| i + 1),
-            None => 0,
-        };
-        let mut loops: Vec<Arc<Statement>> = Vec::new();
-        for name in &here.opened[start..] {
+        let mut items = self.lists[here.paths[path]].clone();
+        // A term stands under loops in the order they open. A store's own coordinates stand inside its term's loops,
+        // one that opens ahead of them included.
+        for name in here.opened.iter().filter(|name| !path.contains(name)) {
             let mut deeper = path.to_vec();
             deeper.push(*name);
             if here.paths.contains_key(&deeper) {
                 let axis = self
                     .coordinate(name)
                     .ok_or_else(|| Error::Value(format!("lower: no extent for {name}")))?;
-                loops.push(Arc::new(Statement::Loop(Loop {
+                items.push(Arc::new(Statement::Loop(Loop {
                     axis: axis.clone(),
                     body: self.assemble(nest, &deeper)?,
                     unroll: false,
@@ -355,8 +315,7 @@ impl Lowering<'_> {
                 })));
             }
         }
-        body.extend(self.in_store_order(loops));
-        Ok(Body::new(body).coalesce())
+        Ok(Body::new(items).coalesce())
     }
 
     /// The stores over what `term` defines as `kind`, right after it in `target`; `computed` selects the stores whose
@@ -404,21 +363,6 @@ impl Lowering<'_> {
             }
             let mut path = node.to_vec();
             path.extend(opened.iter().filter(|n| extra.contains(n)).copied());
-            // `assemble` reaches a path only through loops opened later than the one before, so a store whose
-            // coordinate opens ahead of the term's own would be stored nowhere.
-            let at = |name: &Name| opened.iter().position(|o| o == name);
-            if path
-                .windows(2)
-                .any(|pair| match (at(&pair[0]), at(&pair[1])) {
-                    (Some(outer), Some(inner)) => inner <= outer,
-                    _ => false,
-                })
-            {
-                return Err(Error::Value(format!(
-                    "a store over {path:?} opens a coordinate ahead of the term it stores, which no loop of the term \
-                     encloses"
-                )));
-            }
             let list = self.sink(nest, &path);
             self.lists[list].push(stmt);
         }
@@ -926,6 +870,7 @@ impl Fold {
                 declared.iter().position(|d| d == n).unwrap_or(0),
             )
         });
+        let opened = in_sweep_order(opened, &stores);
         let mut lowering = Lowering {
             coordinates,
             bound: bound.clone(),
@@ -945,8 +890,29 @@ impl Fold {
         };
         let root = lowering.new_nest(opened, bound);
         lowering.place(self, &Vec::new(), None, root)?;
-        lowering.assemble(root, &[])
+        let writes: Vec<&Statement> = stores.iter().map(|spec| &*spec.write).collect();
+        Ok(in_store_order(&lowering.assemble(root, &[])?, &writes))
     }
+}
+
+/// `names` with each loop of a store's sweep inside the ones around it there, the first as given wherever no sweep
+/// says.
+fn in_sweep_order(mut names: Vec<Name>, stores: &[Store]) -> Vec<Name> {
+    let mut out = Vec::with_capacity(names.len());
+    while !names.is_empty() {
+        let around = |name: &Name| {
+            stores.iter().any(|store| {
+                let sweep = store.sweep.iter().map(|axis| axis.name);
+                store.sweep.iter().any(|axis| axis.name == *name)
+                    && sweep
+                        .take_while(|axis| axis != name)
+                        .any(|axis| names.contains(&axis))
+            })
+        };
+        let next = names.iter().position(|name| !around(name)).unwrap_or(0);
+        out.push(names.remove(next));
+    }
+    out
 }
 
 fn writes_under(

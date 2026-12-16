@@ -1,9 +1,13 @@
 //! What the shared statement types answer beyond their fields: a reduction's seed, a
 //! sum's terms and its binary form, the literal a statement binds.
 
+use std::sync::Arc;
+
 use crate::Name;
-use crate::axis::Range;
+use crate::axis::{Axis, Range};
+use crate::body::{Body, Subroutine};
 use crate::expr::Expression;
+use crate::field::{Exprs, SubroutineRef};
 use crate::statement::*;
 
 /// The seeded accumulators a reduce loop declares in its enclosing scope: the `Accum` targets of its immediate body.
@@ -24,7 +28,45 @@ pub fn seeded_accumulators(stmt: &Statement) -> Vec<Name> {
         .collect()
 }
 
+impl Load {
+    /// The load of one cell of `input`, its type left to the buffer.
+    pub fn of(name: Name, input: Name, index: Exprs) -> Arc<Statement> {
+        Arc::new(Statement::Load(Load {
+            names: Arc::from([name]),
+            input,
+            index,
+            dtype: None,
+            carried: Name::from(""),
+        }))
+    }
+}
+
+impl Call {
+    /// The call of `target` at `args`, from outside every step.
+    pub fn of(name: Name, target: &Arc<Subroutine>, args: Exprs) -> Arc<Statement> {
+        Arc::new(Statement::Call(Call {
+            name,
+            target: SubroutineRef(target.clone()),
+            args,
+            recur: None,
+        }))
+    }
+}
+
 impl Loop {
+    /// The loop over the whole of `axis`.
+    pub fn over(axis: Arc<Axis>, body: Body) -> Arc<Statement> {
+        Arc::new(Statement::Loop(Loop {
+            axis,
+            body,
+            unroll: false,
+            seed: true,
+            unrolled: false,
+            range: None,
+            step: None,
+        }))
+    }
+
     /// Where the axis walks: its range, `0..extent` when the loop states none.
     pub fn walk(&self) -> Range {
         match &self.range {
@@ -70,9 +112,4 @@ impl Accum {
     pub fn init(&self) -> Expression {
         Expression::float(self.op.seed().unwrap_or(0.0))
     }
-}
-
-/// The axis a plain Loop IR coordinate expression names, when it is one variable.
-pub fn axis_of(expression: &Expression) -> Option<&Name> {
-    expression.as_var()
 }

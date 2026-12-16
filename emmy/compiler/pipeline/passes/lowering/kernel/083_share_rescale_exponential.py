@@ -31,7 +31,7 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.expression import Var, affine_terms, apply
 from emmy.compiler.ir.kernel import KernelOp
-from emmy.compiler.ir.stmt import Assign, Body, Statement, free_names
+from emmy.compiler.ir.stmt import Assign, Body, Statement
 from emmy.compiler.pipeline import Pattern, RuleSkipped
 from emmy.compiler.pipeline.search.space import FAST_EXP, precision_pin
 
@@ -126,17 +126,14 @@ def _share(stmts: list[Statement], *, typed: bool) -> list[Statement]:
         alpha, beta = stmts[first], stmts[late]
         if alpha.dtype != beta.dtype or any(f"{alpha.name}{suffix}" in writes for suffix in _FRESH):
             continue
-        # The block takes the earlier factor's place where both distances are ahead of it, else the later one's; the
-        # factor it moves is read by nothing in between. Its two names are fresh.
-        between = stmts[first + 1 : late]
-        if writes[dg_o][0] < first and not any(beta.name in free_names(stmt) for stmt in between):
-            at = first
-        elif not any(alpha.name in free_names(stmt) for stmt in between):
-            at = late
-        else:
-            continue
-        replaced[first] = replaced[late] = []
-        replaced[at] = _one_exponential(alpha, beta, dg, dg_o)
+        # The block takes the earlier factor's place. The later distance, which reads the pivots alone, moves ahead of
+        # it where it stands behind. The block's two names are fresh.
+        at = writes[dg_o][0]
+        moved = [stmts[at]] if at > first else []
+        if moved:
+            replaced[at] = []
+        replaced[late] = []
+        replaced[first] = [*moved, *_one_exponential(alpha, beta, dg, dg_o)]
     return [new for index, stmt in enumerate(stmts) for new in replaced.get(index, [stmt])]
 
 

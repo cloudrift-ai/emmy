@@ -46,6 +46,7 @@ from emmy.compiler.pipeline.fork import Fork, exact_schedule_leaf, iter_leaves
 from emmy.compiler.pipeline.knob import family_pins, kernel_pin, schedule_pin_fingerprint
 from emmy.compiler.pipeline.passes.tile._fromloop import (
     carried_program,
+    in_two_slots,
     own_shared_shapes,
     serial_form,
     shared_state,
@@ -103,8 +104,9 @@ def _shared_state_fits(tile: TileOp, ctx) -> bool:
     """Whether shared memory can keep the states of ``tile``, beside nothing else: the one state a serial kernel
     carries, where one CTA owns each state whole (:func:`carried_program`), in the two padded buffers the steps
     alternate between; or every buffer of a kernel that runs its states itself, at the cells one block holds
-    (:func:`own_shared_shapes`). What only the lowered kernel shows is the kernel lowering's to decline."""
-    if (shapes := own_shared_shapes(tile)) is not None:
+    (:func:`own_shared_shapes`), a state in two slots where it needs no more (:func:`in_two_slots`). What only the
+    lowered kernel shows is the kernel lowering's to decline."""
+    if (shapes := own_shared_shapes(in_two_slots(tile))) is not None:
         return sum(shared_state_bytes(shape, tile.outputs[name].dtype, copies=1) for name, shape in shapes.items()) <= ctx.max_dynamic_smem
     program = carried_program(tile)
     state = shared_state(tile, program) if program is not None else None

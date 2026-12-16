@@ -5,11 +5,13 @@
 //! link a step reads at more than one cell. So the roll runs ahead of the writing out, on the body as it is given.
 //!
 //! It reads a body's values: the subroutines it reaches and the values it stores, each over its cells
-//! ([`stored_subroutine`]). The states of a chain are values that are alike but for their integers, each reaching
-//! the one before. A step is what lies between two of them: what the later one reaches and the earlier one does
-//! not. It is written out, with its reads of the state before left as loads of one buffer, so how the step was cut
-//! into subroutines decides nothing. What the state before reaches too is no part of the step, and the step reads
-//! it by the calls it has: a value every step shares, computed over all of them at once.
+//! ([`stored_subroutine`]). A body given with its repeated work named nowhere is read again once the rule for what is
+//! a subroutine has named it ([`normalize_uncached`](super::normalize_uncached)), so a chain is one recurrence either
+//! way. The states of a chain are values that are alike but for their integers, each reaching the one before. A step
+//! is what lies between two of them: what the later one reaches and the earlier one does not. It is written out, with
+//! its reads of the state before left as loads of one buffer, so how the step was cut into subroutines decides
+//! nothing. What the state before reaches too is no part of the step, and the step reads it by the calls it has: a
+//! value every step shares, computed over all of them at once.
 //!
 //! The steps are held to the proof that they are one body at a stride ([`prove`]). Where it holds they are one
 //! recurrence: the step with its place in the walk as a parameter, each such load a read of itself one step back,
@@ -30,6 +32,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::calls::object;
+use super::copies::computes;
 use super::expanded;
 use super::outline::stored_subroutine;
 use super::selects::placed;
@@ -90,14 +93,7 @@ impl Value {
     /// Whether it can be a state: a plain value that computes. A load, a constant and a copy compute nothing, and
     /// what they copy is the state where there is one.
     fn computes(&self) -> bool {
-        self.plain()
-            && self.sub.body.iter_stmts().iter().any(|stmt| match &**stmt {
-                Statement::Accum(_) | Statement::Select(_) => true,
-                Statement::Assign(assign) => {
-                    assign.value.as_var().is_none() && assign.value.as_literal().is_none()
-                }
-                _ => false,
-            })
+        self.plain() && computes(&self.sub)
     }
 
     fn cells(&self) -> Vec<&Dim> {
@@ -265,8 +261,6 @@ impl Values {
         })
     }
 
-    /// What lies between `before` and `at`: `at` and what it reaches that `before` neither is nor reaches. `None`
-    /// where `at` does not reach `before`.
     /// The type the values' loads of `buffer` say, where one says any.
     fn said(&self, buffer: Name) -> Option<DType> {
         self.values.iter().find_map(|value| {
@@ -289,6 +283,8 @@ impl Values {
         loads(&at) || self.reach[at].iter().any(loads)
     }
 
+    /// What lies between `before` and `at`: `at` and what it reaches that `before` neither is nor reaches. `None`
+    /// where `at` does not reach `before`.
     fn between(&self, at: usize, before: usize) -> Option<HashSet<usize>> {
         self.reach[at].contains(&before).then(|| {
             self.reach[at]
@@ -551,16 +547,14 @@ fn rolled_once(body: &Body, why: &mut Vec<String>) -> Result<Option<Body>> {
     // takes the most of the body first, and of two readings that end in one state the one of more states, then
     // the one that starts earlier. A chain is asked for its reading in that order, and so are the chains its
     // steps hold.
-    let spelled = |chain: &Chain| {
+    let held = |chain: &Chain| {
         let last = &all.values[*chain.states.last().unwrap()].sub;
-        crate::text::definition_text(last)
-            .map(|lines| lines.join("\n"))
-            .unwrap_or_default()
+        (last.number(), last.buffers.clone())
     };
     found.sort_by_cached_key(|chain| {
         (
             std::cmp::Reverse(chain.most()),
-            spelled(chain),
+            held(chain),
             std::cmp::Reverse(chain.states.len()),
             chain.states.clone(),
         )
@@ -1164,13 +1158,7 @@ impl Reading<'_> {
                         }
                         _ => call.args.to_vec(),
                     };
-                    return Ok(Some(Arc::new(Statement::Load(Load {
-                        names: Arc::from([call.name]),
-                        input: *buffer,
-                        index: index.into(),
-                        dtype: None,
-                        carried: Name::from(""),
-                    }))));
+                    return Ok(Some(Load::of(call.name, *buffer, index.into())));
                 }
                 call.try_map_subroutines(stmt, &mut |target| self.over(target))
                     .map(Some)
@@ -1190,10 +1178,7 @@ impl Reading<'_> {
         let found = match &sub.seed {
             None => {
                 let inner = self.body(&sub.body)?;
-                match inner.ptr_eq(&sub.body) {
-                    true => sub.clone(),
-                    false => Subroutine::new(sub.name, sub.axes.clone(), inner, sub.result, None)?,
-                }
+                sub.with_parts(sub.axes.clone(), inner, None)?
             }
             Some(seed) => {
                 if reads(sub, self.state, self.buffer, &mut HashSet::new()) {
@@ -1204,23 +1189,15 @@ impl Reading<'_> {
                 }
                 let inner = self.body(&sub.body)?;
                 let start = self.over(seed)?;
-                let at: Exprs = start
-                    .axes
-                    .iter()
-                    .map(|axis| Expression::var(axis.name.as_ref()))
-                    .collect();
-                let stored = Body::new(vec![Arc::new(Statement::Load(Load {
-                    names: Arc::from([start.result]),
-                    input: seed_buffer(self.seeds.len()),
-                    index: at,
-                    dtype: None,
-                    carried: Name::from(""),
-                }))]);
+                let stored = Body::new(vec![Load::of(
+                    start.result,
+                    seed_buffer(self.seeds.len()),
+                    start.its_cell(),
+                )]);
                 self.seeds.push(start.clone());
                 self.held.push(sub.clone());
-                let stored =
-                    Subroutine::new(start.name, start.axes.clone(), stored, start.result, None)?;
-                Subroutine::new(sub.name, sub.axes.clone(), inner, sub.result, Some(stored))?
+                let stored = start.with_parts(start.axes.clone(), stored, None)?;
+                sub.with_parts(sub.axes.clone(), inner, Some(stored))?
             }
         };
         self.done.insert(object(sub), found.clone());
@@ -1311,31 +1288,15 @@ fn recurrence(
         body.map_stmts(&mut |stmt| {
             Some(match &**stmt {
                 Statement::Load(load) if calls.contains_key(&load.input) => {
-                    Arc::new(Statement::Call(Call {
-                        name: load.names[0],
-                        target: SubroutineRef(calls[&load.input].clone()),
-                        args: load.index.clone(),
-                        recur: None,
-                    }))
+                    Call::of(load.names[0], calls[&load.input], load.index.clone())
                 }
                 Statement::Load(load) if starts.contains_key(&load.input) => {
                     let mut args = vec![at.clone()];
                     args.extend(load.index.iter().cloned());
-                    Arc::new(Statement::Call(Call {
-                        name: load.names[0],
-                        target: SubroutineRef(starts[&load.input].clone()),
-                        args: args.into(),
-                        recur: None,
-                    }))
+                    Call::of(load.names[0], &starts[&load.input], args.into())
                 }
                 Statement::Call(call) if closed.contains_key(&object(&call.target.0)) => {
-                    let mut args = vec![call.args[0].clone(), at.clone()];
-                    args.extend(call.args[1..].iter().cloned());
-                    Arc::new(Statement::Call(Call {
-                        target: SubroutineRef(closed[&object(&call.target.0)].clone()),
-                        args: args.into(),
-                        ..call.clone()
-                    }))
+                    at_step(call, &closed[&object(&call.target.0)], at.clone())
                 }
                 _ => stmt.clone(),
             })
@@ -1431,12 +1392,7 @@ fn recurrence(
         let name = Name::from("seed");
         let read = match seed {
             Start::Value(_) if cells.iter().all(|cell| *cell) => None,
-            Start::Value(value) => Some(Arc::new(Statement::Call(Call {
-                name,
-                target: SubroutineRef(all.values[value].sub.clone()),
-                args: at,
-                recur: None,
-            }))),
+            Start::Value(value) => Some(Call::of(name, &all.values[value].sub, at)),
             Start::State(value, step) => {
                 let held = &all.values[value];
                 let theirs = several(&held.cells()[1..]);
@@ -1489,7 +1445,6 @@ fn recurrence(
     })
 }
 
-/// The entries of `at`, a state's cell as its subroutine takes it, that are cells of its recurrence.
 /// Which of `cells` hold more than one value. A cell of one value is no cell of a recurrence the roll forms, and it
 /// is one of a value the join stores and of a recurrence the lowering wrote, so two of them are read cell for cell
 /// by the cells that tell one value from another.
@@ -1518,14 +1473,21 @@ fn state_read(
 ) -> Arc<Statement> {
     let mut args = vec![Expression::int(step)];
     args.extend(at);
+    Call::of(name, recurrence, args.into())
+}
+
+/// `call`, the call of a recurrence a step holds, as the call of `over`, that recurrence over the steps, at `step`.
+fn at_step(call: &Call, over: &Arc<Subroutine>, step: Expression) -> Arc<Statement> {
+    let mut args = vec![call.args[0].clone(), step];
+    args.extend(call.args[1..].iter().cloned());
     Arc::new(Statement::Call(Call {
-        name,
-        target: SubroutineRef(recurrence.clone()),
+        target: SubroutineRef(over.clone()),
         args: args.into(),
-        recur: None,
+        ..call.clone()
     }))
 }
 
+/// The entries of `at`, a state's cell as its subroutine takes it, that are cells of its recurrence.
 fn among(at: &Exprs, cells: &[bool]) -> impl Iterator<Item = Expression> {
     at.iter()
         .zip(cells)
@@ -1534,12 +1496,12 @@ fn among(at: &Exprs, cells: &[bool]) -> impl Iterator<Item = Expression> {
 }
 
 /// What a step's kernel stores to one buffer ([`stored`]): the statements, the axis of each index entry, the value.
-type Stored = (Body, Vec<Option<Arc<Axis>>>, Name);
+pub(super) type Stored = (Body, Vec<Option<Arc<Axis>>>, Name);
 
 /// What `walked`, the kernel of a step, stores to `output`: the statements it is computed with, the loops around
 /// its store taken off, the axis of each entry of the store's index and the name of the value. An entry of one
 /// position has no loop left, and so no axis.
-fn stored(walked: &Body, output: Name) -> Result<Stored> {
+pub(super) fn stored(walked: &Body, output: Name) -> Result<Stored> {
     // The kernel with that store alone, as the kernel that stores a subroutine is.
     let alone = walked
         .map_stmts(&mut |stmt| match &**stmt {
@@ -1553,9 +1515,7 @@ fn stored(walked: &Body, output: Name) -> Result<Stored> {
             _ => Some(stmt.clone()),
         })
         .pruned(&[])?;
-    let (mut flat, mut around) = (Vec::new(), Vec::new());
-    let store = unnest(&alone, &mut flat, &mut around, &is_store)?
-        .ok_or_else(|| Error::Value(format!("the kernel of a step lost its store of {output}")))?;
+    let (flat, around, store) = unnest(&alone, &is_store)?;
     let mut axes = Vec::with_capacity(store.index.len());
     for cell in store.index.iter() {
         axes.push(match cell.as_var() {
@@ -1603,13 +1563,7 @@ fn retargeted(
             return Some(state_read(call.name, recurrence, *step, at));
         }
         let (over, step) = held.get(&target)?;
-        let mut args = vec![call.args[0].clone(), Expression::int(*step)];
-        args.extend(call.args[1..].iter().cloned());
-        Some(Arc::new(Statement::Call(Call {
-            target: SubroutineRef(over.clone()),
-            args: args.into(),
-            ..call.clone()
-        })))
+        Some(at_step(call, over, Expression::int(*step)))
     };
     // A recurrence that starts from a state of the chain starts from the recurrence at that state's step: its seed
     // is that read, as it is where the other chain rolled first.
@@ -1617,13 +1571,14 @@ fn retargeted(
         let Some(step) = steps.get(&object(seed)) else {
             return Ok(None);
         };
-        let at: Exprs = (seed.axes.iter())
-            .map(|axis| Expression::var(axis.name.as_ref()))
-            .collect();
-        let name = Name::from("seed");
-        let read = state_read(name, recurrence, *step, among(&at, cells));
-        let body = Body::new(vec![read]);
-        Subroutine::new(seed.name, seed.axes.clone(), body, name, None).map(Some)
+        let read = state_read(
+            seed.result,
+            recurrence,
+            *step,
+            among(&seed.its_cell(), cells),
+        );
+        seed.with_parts(seed.axes.clone(), Body::new(vec![read]), None)
+            .map(Some)
     };
     type Seeded<'a> = &'a dyn Fn(&Arc<Subroutine>) -> Result<Option<Arc<Subroutine>>>;
     fn over(
@@ -1642,15 +1597,7 @@ fn retargeted(
                 None => over(seed, read, start, done),
             })
             .transpose()?;
-        let same = inner.ptr_eq(&sub.body)
-            && seed
-                .iter()
-                .zip(&sub.seed)
-                .all(|(new, old)| Arc::ptr_eq(new, old));
-        let found = match same {
-            true => sub.clone(),
-            false => Subroutine::new(sub.name, sub.axes.clone(), inner, sub.result, seed)?,
-        };
+        let found = sub.with_parts(sub.axes.clone(), inner, seed)?;
         done.insert(object(sub), found.clone());
         Ok(found)
     }
@@ -1685,15 +1632,8 @@ fn retargeted(
             return Some(vec![stmt.clone()]);
         };
         let name = Name::new(&format!("{}__rolled", write.values[0]));
-        let mut args = vec![Expression::int(*step)];
-        args.extend(among(cell, cells));
         Some(vec![
-            Arc::new(Statement::Call(Call {
-                name,
-                target: SubroutineRef(recurrence.clone()),
-                args: args.into(),
-                recur: None,
-            })),
+            state_read(name, recurrence, *step, among(cell, cells)),
             Arc::new(Statement::Write(Write {
                 values: Arc::from([name]),
                 ..write.clone()
@@ -1708,6 +1648,71 @@ mod tests {
     use super::roll_chains;
     use crate::normalize::testing::*;
     use crate::normalize::{normalize_body, written_out};
+
+    /// The states of a chain are its values whether the body names them or not.
+    #[test]
+    fn a_chain_is_one_recurrence_whether_or_not_its_values_are_named() {
+        let named = "sub y0(p in 0..5) -> v:
+  x = load X[0, p]
+  v = exp(x)
+sub s1(p in 0..5) -> v:
+  a = call y0[X](p)
+  x = load X[1, p]
+  b = exp(x)
+  v = a * b
+for t in 0..3:
+  for j in 0..5:
+    y0 = call y0[X](j)
+    s1 = call s1[X](j)
+    x2 = load X[2, j]
+    y2 = exp(x2)
+    s2 = s1 * y2
+    v = select:
+      y0 when 0 == t
+      s1 when 1 == t
+      s2 when true
+    out[t, j] = v";
+        let plain = "for t in 0..3:
+  for j in 0..5:
+    x0 = load X[0, j]
+    y0 = exp(x0)
+    x1 = load X[1, j]
+    y1 = exp(x1)
+    s1 = y0 * y1
+    x2 = load X[2, j]
+    y2 = exp(x2)
+    s2 = s1 * y2
+    v = select:
+      y0 when 0 == t
+      s1 when 1 == t
+      s2 when true
+    out[t, j] = v";
+        let once = normalize_body(&body(plain)).unwrap();
+        let seen = text(&once);
+        assert_eq!(seen.matches(" seed ").count(), 1, "{seen}");
+        assert_eq!(text(&normalize_body(&body(&seen)).unwrap()), seen);
+        assert_eq!(text(&normalize_body(&body(named)).unwrap()), seen);
+    }
+
+    /// A state held in a buffer makes `b`, `b + u` and `b + 2 * u` a chain. The kernel written out is what the lift
+    /// made of it, so only its normal form rolls one.
+    #[test]
+    fn a_body_written_out_gains_no_recurrence() {
+        let held = body(
+            "for t in 1..3:
+  for i in 0..4:
+    back = load state[t - 1, i]
+    x = load a[t, i]
+    u = x * back
+    b = load b[t, i]
+    s = u + b
+    o = s + u
+    state[t, i] = s
+    out[t, i] = o",
+        );
+        let seen = text(&crate::normalize::written_out(&held).unwrap());
+        assert!(!seen.contains("call "), "{seen}");
+    }
 
     /// A state over four by four cells, each step a product of the state before with a matrix of the step: the
     /// state is read at other cells than the one a step stores, so written out every step derives the one before.

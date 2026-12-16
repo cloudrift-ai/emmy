@@ -4,12 +4,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{assign, canonicalize_expressions, substituted, with_bodies};
+use super::{assign, canonicalize_expressions, substituted};
 use crate::body::{Body, free_ssa};
 use crate::expr::{Expr, Expression, affine_form};
 use crate::field::AxisRef;
-use crate::numbering::{Chains, Key, digest};
-use crate::order::is_protocol;
+use crate::numbering::{Chains, Key, descriptor, digest};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -111,10 +110,11 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
             };
             match &*member {
                 // The one update folds the value it started from — its base as renamed (the step's own running value,
-                // or the seed of a sibling accumulator updated later in the step) or its own bound seed. A seed that
-                // IS the op's neutral element (a sum's zero, a product's one) folds away here, whatever the operands'
+                // or the seed of a sibling accumulator updated later in the step) or its own bound seed. A seed that IS
+                // the op's neutral element (a sum's zero, a product's one) folds away here, whatever the operands'
                 // types: the one update is its value, at the accumulator's dtype. A clamped stand-in (a maximum's
-                // `-1e30`) keeps the one operation the loop ran, since a masked `-inf` meets it, not the neutral element.
+                // `-1e30`) keeps the one operation the loop ran, since a masked `-inf` meets it, not the neutral
+                // element.
                 Statement::Accum(a) => {
                     let Some(op) = a.op.known() else {
                         return Some(vec![stmt.clone()]);
@@ -174,74 +174,11 @@ pub(crate) fn output_storage_depth(stmts: &Body, axis: &Name) -> Option<usize> {
     }
 }
 
-/// The order every store agrees on for a chain of free loops, outermost first. A store orders the axes it carries
-/// by their index positions, and stores of different rank agree where they order every pair they both carry the
-/// same way. `None` where no store carries some pair together, two stores order a pair differently, or a store
-/// carries an axis with a stride.
-fn agreed_storage_order(stmts: &Body, chain: &[Loop]) -> Option<Vec<Loop>> {
-    let count = chain.len();
-    let mut ahead: Vec<Vec<Option<bool>>> = vec![vec![None; count]; count];
-    for write in stmts.writes() {
-        let Statement::Write(w) = &**write.stmt() else {
-            continue;
-        };
-        let mut carried: Vec<Option<usize>> = Vec::with_capacity(count);
-        for l in chain {
-            let axis = &l.axis.name;
-            let mut last = None;
-            for (position, expression) in w.index.iter().enumerate() {
-                if !expression.reads(*axis) {
-                    continue;
-                }
-                if let Some((_, coeffs)) = affine_form(expression, &|name| name == **axis)
-                    && coeffs.get(axis).copied().unwrap_or(0) != 1
-                {
-                    return None;
-                }
-                last = Some(position);
-            }
-            carried.push(last);
-        }
-        for one in 0..count {
-            for other in 0..count {
-                let (Some(here), Some(there)) = (carried[one], carried[other]) else {
-                    continue;
-                };
-                if one == other {
-                    continue;
-                }
-                if here == there || ahead[one][other].is_some_and(|known| known != (here < there)) {
-                    return None;
-                }
-                ahead[one][other] = Some(here < there);
-            }
-        }
-    }
-    let mut ranked: Vec<(usize, Loop)> = Vec::with_capacity(count);
-    for (one, l) in chain.iter().enumerate() {
-        let mut outer = 0;
-        for other in (0..count).filter(|other| *other != one) {
-            outer += usize::from(!ahead[one][other]?);
-        }
-        ranked.push((outer, l.clone()));
-    }
-    let ranks: HashSet<usize> = ranked.iter().map(|(rank, _)| *rank).collect();
-    if ranks.len() != count {
-        return None;
-    }
-    ranked.sort_by_key(|(rank, _)| *rank);
-    Some(ranked.into_iter().map(|(_, l)| l).collect())
-}
-
 pub(crate) fn loop_over(axis: AxisRef, body: Body, l: &Loop) -> Body {
     Body::new(vec![Arc::new(Statement::Loop(Loop {
         axis,
         body,
-        unroll: l.unroll,
-        seed: l.seed,
-        unrolled: l.unrolled,
-        range: l.range.clone(),
-        step: l.step.clone(),
+        ..l.clone()
     }))])
 }
 
@@ -307,42 +244,13 @@ fn content_key(body: &Body) -> Key {
     Key::Num(digest(body, None, Chains::Flat).0)
 }
 
-/// Sort each outer free-loop chain. A loop the nest reads its own store back along (`Body::reads_back`) stands
-/// outside the loops it does not. Each of the two groups takes row-major output storage
-/// order: by the depth every store carries each axis at,
-/// or, where stores of different rank carry them at different depths, by the order the stores agree on. Where the
-/// stores do not order it, by what the body does with each axis and then by the nest of the least identity: both
-/// read off the body's digest, never off its text, which names values and orders statements as the round before
-/// left them. A nest that stands beside other statements (a
-/// scalar the kernel loads ahead of it) is ordered as one that stands alone: what stands beside a nest says nothing
-/// of its order, and a kernel written out again would otherwise keep the order its nest took while it stood alone.
-pub fn canonicalize_free_axis_order(body: &Body) -> Result<Body> {
-    if body.len() == 1 {
-        return ordered_nest(body);
-    }
-    let stmts = body
-        .stmts()
-        .iter()
-        .map(|stmt| Ok(ordered_nest(&Body::new(vec![stmt.clone()]))?.stmts()[0].clone()))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(body.rebuilt(stmts))
-}
-
-/// Whether `stmt` stands wherever its readers do: a value, or a block with no effect (a reduction). Placement holds
-/// each at the shallowest scope that binds what it reads, so where one stands between the loops of a nest follows
-/// the order of the loops, and says nothing of it.
-fn free_to_move(stmt: &Arc<Statement>) -> bool {
-    match stmt.nested().is_empty() {
-        true => stmt.is_pure() || matches!(**stmt, Statement::Call(_)),
-        false => {
-            !stmt.has_side_effects()
-                && !stmt
-                    .nested()
-                    .iter()
-                    .flat_map(|child| child.iter_stmts())
-                    .any(|member| is_protocol(&member))
-        }
-    }
+/// `terminal` in the loops `order`, outermost first, its expressions spelled as these loops order them: how it was
+/// spelled under the loops it had says nothing.
+pub(crate) fn nest_over(terminal: &Body, order: &[Loop]) -> Result<Body> {
+    let nest = (order.iter().rev()).fold(terminal.clone(), |body, held| {
+        loop_over(held.axis.clone(), body, held)
+    });
+    canonicalize_expressions(&nest, &[], true)
 }
 
 /// The loops of `chain`, a nest's free loops or some of them, in order, outermost first, read off `terminal`, the
@@ -363,39 +271,48 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
                 .collect();
             pairs.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
             pairs.into_iter().map(|(_, l)| l).collect()
-        } else if let Some(agreed) = agreed_storage_order(terminal, chain) {
-            agreed
         } else {
-            let axis_metadata = |l: &Loop| -> Result<Key> {
-                let mut mapping: HashMap<Name, Name> =
-                    HashMap::from([(l.axis.name, Name::from("__axis__"))]);
-                for (depth, source) in l.axis.sources().iter().enumerate() {
-                    mapping
-                        .entry(source.name)
-                        .or_insert_with(|| format!("__parent{depth}__").into());
-                }
-                let renamed = Statement::rename(&Arc::new(Statement::Loop(l.clone())), &mapping);
-                let Statement::Loop(renamed) = &*renamed else {
-                    return Ok(Key::None);
-                };
-                Ok(Key::tuple([
-                    Key::text(crate::axis::spell_axis(&renamed.axis, None)?),
-                    Key::Bool(renamed.unroll),
-                    Key::Bool(renamed.seed),
-                ]))
-            };
             let metadata: HashMap<Name, Key> = chain
                 .iter()
-                .map(|l| Ok((l.axis.name, axis_metadata(l)?)))
-                .collect::<Result<_>>()?;
+                .map(|l| {
+                    (
+                        l.axis.name,
+                        descriptor(&l.axis, &Statement::Loop(l.clone())),
+                    )
+                })
+                .collect();
             let mut source_counts: HashMap<Name, usize> = HashMap::new();
             for l in chain {
                 if let Some(source) = l.axis.source_axis() {
                     *source_counts.entry(source.name).or_default() += 1;
                 }
             }
+            // A coordinate carried by a consistent output position has a fixed row-major role; an unresolved one stays
+            // outside the known output suffix, then its structural role breaks ties.
+            let place = |l: &Loop, depth: &Option<usize>| {
+                let source_arity = l.axis.source_axis().map_or(1, |source| {
+                    source_counts.get(&source.name).copied().unwrap_or(1)
+                });
+                let storage_order = match depth {
+                    None => Key::tuple([Key::Int(0), Key::Int(0)]),
+                    Some(d) => Key::tuple([Key::Int(1), Key::Int(-(*d as i64))]),
+                };
+                Key::tuple([
+                    storage_order,
+                    metadata[&l.axis.name].clone(),
+                    Key::Int(source_arity as i64),
+                ])
+            };
+            let places: Vec<Key> = (chain.iter().zip(&depths))
+                .map(|(l, depth)| place(l, depth))
+                .collect();
             let mut role_of: HashMap<Name, Key> = HashMap::new();
-            for (focus, depth) in chain.iter().zip(&depths) {
+            for (focus, place) in chain.iter().zip(&places) {
+                // What the nest computes over a loop is read only where its place does not tell it from the others.
+                if places.iter().filter(|other| *other == place).count() == 1 {
+                    role_of.insert(focus.axis.name, place.clone());
+                    continue;
+                }
                 let mapping: HashMap<Name, Name> = chain
                     .iter()
                     .map(|l| {
@@ -415,23 +332,7 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
                     &[Name::from("__self__"), Name::from("__other__")],
                     true,
                 )?;
-                let source_arity = focus.axis.source_axis().map_or(1, |source| {
-                    source_counts.get(&source.name).copied().unwrap_or(1)
-                });
-                // A coordinate carried by a consistent output position has a fixed row-major role; an unresolved one
-                // stays outside the known output suffix, then its structural role breaks ties.
-                let storage_order = match depth {
-                    None => Key::tuple([Key::Int(0), Key::Int(0)]),
-                    Some(d) => Key::tuple([Key::Int(1), Key::Int(-(*d as i64))]),
-                };
-                let role = Key::tuple([
-                    storage_order,
-                    Key::tuple([
-                        metadata[&focus.axis.name].clone(),
-                        Key::Int(source_arity as i64),
-                        content_key(&focused),
-                    ]),
-                ]);
+                let role = Key::tuple([place.clone(), content_key(&focused)]);
                 role_of.insert(focus.axis.name, role);
             }
             let mut groups: BTreeMap<Key, Vec<Loop>> = BTreeMap::new();
@@ -462,18 +363,16 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
                 );
                 swapped == *terminal
             };
-            let candidate = |order: &[Loop]| -> Key {
-                let mut result = terminal.clone();
-                for l in order.iter().rev() {
-                    result = loop_over(l.axis.clone(), result, l);
-                }
-                content_key(&result)
-            };
+            let candidate =
+                |order: &[Loop]| nest_over(terminal, order).map(|nest| content_key(&nest));
             let per_group: Vec<Vec<Vec<Loop>>> = groups
                 .values()
                 .map(|group| orders_modulo_transpositions(group, &interchangeable))
                 .collect();
-            let mut best: Option<(Key, Vec<Loop>)> = None;
+            if per_group.iter().all(|orders| orders.len() == 1) {
+                return Ok(per_group.into_iter().flatten().flatten().collect());
+            }
+            let mut keyed: Vec<Result<(Key, Vec<Loop>)>> = Vec::new();
             fn product(
                 groups: &[Vec<Vec<Loop>>],
                 chosen: &mut Vec<Loop>,
@@ -491,85 +390,31 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
                 }
             }
             product(&per_group, &mut Vec::new(), &mut |order| {
-                let key = candidate(order);
-                if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
-                    best = Some((key, order.to_vec()));
-                }
+                keyed.push(candidate(order).map(|key| (key, order.to_vec())));
             });
+            let keyed = keyed.into_iter().collect::<Result<Vec<_>>>()?;
+            let best = keyed
+                .into_iter()
+                .min_by(|(one, _), (other, _)| one.cmp(other));
             best.map_or_else(Vec::new, |(_, order)| order)
         },
     )
 }
 
-/// [`canonicalize_free_axis_order`] of a body of one statement. The nest is its free loops one inside the other,
-/// through what placement holds between them: a value of the outer loop alone stands ahead of the inner one, and a
-/// nest that arrives so is the nest that arrives with every statement in its innermost loop.
-fn ordered_nest(body: &Body) -> Result<Body> {
-    let ordered_within = |stmt: &Arc<Statement>| -> Result<Arc<Statement>> {
-        let nested = stmt.nested();
-        let bodies = nested
-            .iter()
-            .map(canonicalize_free_axis_order)
-            .collect::<Result<Vec<_>>>()?;
-        Ok(
-            match bodies.iter().zip(&nested).all(|(new, old)| new.ptr_eq(old)) {
-                true => stmt.clone(),
-                false => with_bodies(stmt, bodies),
-            },
-        )
-    };
-    let mut chain: Vec<Loop> = Vec::new();
-    // The scope that holds each loop of the chain, and what stands ahead of the loop in it.
-    let mut scopes: Vec<(Body, Vec<Arc<Statement>>)> = Vec::new();
-    let mut current = body.clone();
-    while let Some((last, before)) = current.stmts().split_last()
-        && let Statement::Loop(l) = &**last
-        && !l.is_reduce()
-        && before.iter().all(free_to_move)
-    {
-        let before = before.iter().map(ordered_within).collect::<Result<_>>()?;
-        chain.push(l.clone());
-        scopes.push((current.clone(), before));
-        current = l.body.clone();
-    }
-    let innermost = current
-        .stmts()
-        .iter()
-        .map(ordered_within)
-        .collect::<Result<Vec<_>>>()?;
-    // The nest with every statement in its innermost loop: what its order is read off.
-    let terminal = Body::new(
-        scopes
-            .iter()
-            .flat_map(|(_, before)| before)
-            .chain(&innermost)
-            .cloned()
-            .collect(),
-    );
-    // A loop the nest reads its own store back along stands outside the loops it does not.
+/// The free loops `chain` of one nest in storage order, outermost first, read off `terminal`, the nest with every
+/// statement in its innermost loop. A loop the nest reads its own store back along (`Body::reads_back`) stands outside
+/// the loops it does not. Each of the two groups takes row-major output storage order: by the depth the store carries
+/// each axis at. Where the store does not order it, by what the body does with each axis and then by the nest of the least identity:
+/// both read off the body's digest, never off its text, which names values and orders statements as the round before
+/// left them.
+pub(crate) fn storage_order(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
     let (back, free): (Vec<Loop>, Vec<Loop>) = chain
         .iter()
         .cloned()
         .partition(|l| terminal.reads_back(&l.axis.name));
-    let mut sorted = ordered_chain(&terminal, &back)?;
-    sorted.extend(ordered_chain(&terminal, &free)?);
-    // A nest that stands in its order keeps what placement holds between its loops where it is.
-    if sorted.iter().zip(&chain).all(|(a, b)| a.same(b)) {
-        let mut result = current.rebuilt(innermost);
-        for (l, (scope, before)) in chain.iter().zip(&scopes).rev() {
-            let looped = match result.ptr_eq(&l.body) {
-                true => scope.stmts()[before.len()].clone(),
-                false => loop_over(l.axis.clone(), result, l).stmts()[0].clone(),
-            };
-            result = scope.rebuilt(before.iter().cloned().chain([looped]).collect());
-        }
-        return Ok(result);
-    }
-    let mut result = terminal;
-    for l in sorted.iter().rev() {
-        result = loop_over(l.axis.clone(), result, l);
-    }
-    Ok(result)
+    let mut sorted = ordered_chain(terminal, &back)?;
+    sorted.extend(ordered_chain(terminal, &free)?);
+    Ok(sorted)
 }
 
 #[cfg(test)]

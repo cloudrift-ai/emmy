@@ -19,17 +19,22 @@ import torch
 
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.context import Context
+from emmy.compiler.dtype import F32
+from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.kernel import KernelOp, Smem
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import definitions, in_steps, stored_in_place
+from emmy.compiler.ir.loop.assembly import definitions, own_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Call, Load, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
+from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._split import state_ports
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_seams, output_map, realize, region_seams
+from emmy.compiler.tensor import Tensor
 from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, requires_cuda, statements, text, uncut
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
 
@@ -199,7 +204,8 @@ def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_
     """An output region counts a recurrence as computed in common, through any reduction: the chunks' outputs read the
     state through a product and the last state is its last step, so the two are one region, and the doubled values,
     which read none of it, are another. Cut there, one piece runs the steps and the other runs none, and both compute
-    what the program does. With the recurrence cut as well, each output is a region of its own."""
+    what the program does, as the kernel itself does: the seed and the last state are stored over the same cells, one
+    ahead of the steps and one behind them. With the recurrence cut as well, each output is a region of its own."""
     graph, _, (module, _, _) = graph_from_code(_BESIDE)
     lifted = _lifted(graph)
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
@@ -212,11 +218,12 @@ def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_
     cut = realize(node, regions[:1])
     pieces = [piece.op for piece in cut.nodes.values() if isinstance(piece.op, TileOp)]
     assert sorted(bool(piece.own_buffers) for piece in pieces) == [False, True], "the steps run in one piece alone"
-    arrays = _run(cut, _inputs(lifted))
+    given = _inputs(lifted)
+    reference = module(*(torch.from_numpy(given[name]) for name in ("q", "k", "v", "g")))
     renamed = output_map(node)
-    reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g")))
-    for name, want in zip(lifted.outputs, reference, strict=True):
-        np.testing.assert_allclose(arrays[renamed[name]].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
+    for arrays, names in ((_run(lifted, given), lifted.outputs), (_run(cut, given), [renamed[name] for name in lifted.outputs])):
+        for name, want in zip(names, reference, strict=True):
+            np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
 
 
 def _steps_on_the_gpu(code: str, pins: dict, inputs: tuple[str, ...] = ("q", "k", "v", "g")) -> tuple[CudaOp, KernelOp]:
@@ -558,9 +565,9 @@ def test_a_kernel_that_stores_a_state_and_reads_it_a_step_back_runs_it_step_by_s
     another cell. The kernel runs the recurrence step by step, so the lift cuts nothing out of it. A read at the
     step's own other cells, or at a step of the reader's choice, is of a state the kernel has not stored there."""
     body = parse_body(_STORING)
-    assert [target.name for target in in_steps(body)] == ["state"]
-    assert not in_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(a0, a4, a3)")))
-    assert not in_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(2, a4, a3)")))
+    assert [target.name for target in own_steps(body)] == ["state"]
+    assert not own_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(a0, a4, a3)")))
+    assert not own_steps(parse_body(_STORING.replace("(a0 - 1, a4, a3)", "(2, a4, a3)")))
 
 
 def test_a_kernel_reads_the_state_of_a_recurrence_it_does_not_run_step_by_step() -> None:
@@ -657,14 +664,101 @@ def test_a_recurrence_whose_states_only_the_next_step_reads_is_read_at_its_last_
     np.testing.assert_allclose(got, reference, rtol=1e-4, atol=1e-5)
 
 
+def _state_shapes(graph) -> tuple[list[int], list[int]]:
+    """The shape of the one state of ``graph``'s one kernel: as its term holds it, and as its Kernel IR does."""
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    with pinned_knobs({"STAGE": ""}):
+        lowered, _ = compile_with_kernels(
+            graph.copy(), passes=[*TILE_PASSES, "lowering/materialize"], decide=uncut(), ctx=Context.from_target((12, 0))
+        )
+    found = []
+    for each in (_lifted(graph), lowered):
+        (port,) = (tensor for node in each.nodes.values() for tensor in node.outputs if "__state" in tensor.name)
+        found.append([dim.as_static() for dim in port.shape])
+    return found[0], found[1]
+
+
 def test_a_state_read_by_the_next_step_alone_keeps_two_slots() -> None:
-    """A step reads the slot of the step before, and the reader the last slot after the steps: the state's buffer
-    keeps two slots, each step storing over the slot two steps back."""
-    graph, _, _ = graph_from_code(_INVERSE.format(n=8))
+    """A step reads the slot of the step before, and the reader the last slot after the steps. The term holds a slot
+    for the seed and for every step, so it stores each cell once, and Kernel IR keeps two slots, each step storing
+    over the slot two steps back."""
+    term, kernel = _state_shapes(graph_from_code(_INVERSE.format(n=8))[0])
+    assert term == [8, 2, 8, 8] and kernel == [2, 2, 8, 8], "the slots, then the batch and the cells"
+
+
+def test_a_state_read_at_an_earlier_step_after_the_steps_keeps_every_slot() -> None:
+    text = """\
+sub zero(b in 0..2, i in 0..4) -> v0:
+  let f32 v0 = 0.0
+sub state(t in 0..5, b in 0..2, i in 0..4) -> v3 seed zero[]:
+  for k in 0..4:
+    v1 = recur(t - 1, b, k)
+    acc <- add(acc, v1) over k
+  in0 = load k[t, b, i]
+  v3 = in0 + acc
+for b in 0..2:
+  for i in 0..4:
+    v0 = call state[k](4, b, i)
+    v1 = call state[k](2, b, i)
+    v2 = v0 * v1
+    last[b, i] = v2
+"""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("k", (5, 2, 4), "f32"), node_id="k")
+    graph.add_node(LoopOp(body=parse_body(text)), ["k"], Tensor("last", (2, 4), "f32"), node_id="last")
+    graph.inputs, graph.outputs = ["k"], ["last"]
+    term, kernel = _state_shapes(graph)
+    assert term == kernel == [6, 2, 4]
+
+
+@pytest.mark.parametrize("read", ["a0", "a0 - 1"])
+def test_a_state_in_two_slots_is_read_in_its_step_by_the_nest_of_another_output(read: str) -> None:
+    """What a step outputs is stored in a nest of its own, which reads the state at this step or the one before, at
+    every cell. The two nests share the steps, so each read finds its slot before a later step stores over it."""
+    text = f"""\
+sub zero(b in 0..2, p1 in 0..4, p2 in 0..4) -> v0:
+  let f32 v0 = 0.0
+sub state(p0 in 0..5, b in 0..2, p1 in 0..4, p2 in 0..4) -> v3 seed zero[]:
+  in0 = load k[p0, b, p1, p2]
+  v1 = recur(p0 - 1, b, p2, p1)
+  v2 = v1 * 0.5
+  v3 = in0 + v2
+for b in 0..2:
+  for a1 in 0..4:
+    for a2 in 0..4:
+      v0 = call state[k](4, b, a1, a2)
+      last[b, a1, a2] = v0
+for b in 0..2:
+  for a0 in 0..5:
+    for a1 in 0..4:
+      for a3 in 0..4:
+        for a4 in 0..4:
+          v1 = call state[k]({read}, b, a4, a3)
+          in0 = load q[a0, b, a1, a4]
+          v2 = in0 * v1
+          acc0 <- add(acc0, v2) over a4
+        kept[a0, b, a1, a3] = acc0
+"""
+    graph = Graph()
+    for name in ("k", "q"):
+        graph.add_node(InputOp(), [], Tensor(name, (5, 2, 4, 4), "f32"), node_id=name)
+    outputs = {"last": Tensor("last", (2, 4, 4), "f32"), "kept": Tensor("kept", (5, 2, 4, 4), "f32")}
+    graph.add_node(LoopOp(body=parse_body(text)), ["k", "q"], outputs=outputs.values(), node_id="last")
+    graph.inputs, graph.outputs = ["k", "q"], list(outputs)
+    term, kernel = _state_shapes(graph)
+    assert term == [6, 2, 4, 4] and kernel == [2, 2, 4, 4], "the slots, then the batch and the cells"
     lifted = _lifted(graph)
-    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
-    (port,) = (tensor for tensor in node.outputs if tensor.name not in lifted.outputs)
-    assert [dim.as_static() for dim in port.shape] == [2, 2, 8, 8], "two slots, then the batch and the cells"
+
+    rng = np.random.default_rng(0)
+    given = {name: rng.random((5, 2, 4, 4), dtype=np.float32) for name in ("k", "q")}
+    states = [np.zeros((2, 4, 4), dtype=np.float32)]
+    for added in given["k"]:
+        states.append(states[-1].transpose(0, 2, 1) * 0.5 + added)
+    reads = states[1:] if read == "a0" else states[:-1]
+    got = _run(lifted, given)
+    np.testing.assert_allclose(got["last"], states[-1], rtol=1e-5)
+    np.testing.assert_allclose(got["kept"], np.einsum("sbik,sbkj->sbij", given["q"], np.stack(reads)), rtol=1e-5)
 
 
 @requires_cuda
@@ -929,6 +1023,87 @@ def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -
     (out,) = kept.outputs
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "beta")))
     np.testing.assert_allclose(_run(kept, arrays)[out].reshape(reference.shape), reference.numpy(), rtol=1e-4, atol=1e-5)
+
+
+#: A state whose step mixes its cells, and its last step stored.
+_MIXED_STATE = """
+sub start(b in 0..2, c in 0..8) -> z:
+  z = load S[b, c]
+sub walk(t in 0..4, b in 0..2, c in 0..8) -> v seed start[S]:
+  for k in 0..8:
+    old = recur(t - 1, b, k)
+    w = load W[c, k]
+    p = old * w
+    s <- add(s, p) over k
+  x = load X[t, b, c]
+  v = s + x
+for b in 0..2:
+  for c in 0..8:
+    v = call walk[W, X, S](3, b, c)
+    out[b, c] = v
+"""
+
+
+@pytest.mark.parametrize(
+    ("beside", "shape"),
+    [
+        ("for i in 0..5:\n  for j in 0..7:\n    y = load Y[i, j]\n    e = exp(y)\n    two[i, j] = e", (5, 7)),
+        ("for a in 0..2:\n  for j in 0..7:\n    y = load Y[a, j]\n    e = exp(y)\n    two[a, j] = e", (2, 7)),
+        ("for a in 0..2:\n  for d in 0..8:\n    u = call walk[W, X, S](3, 1 - a, 7 - d)\n    e = exp(u)\n    two[d, a] = e", (8, 2)),
+    ],
+    ids=["another computation", "the batch alone", "the state turned round"],
+)
+def test_a_kernel_whose_nests_share_no_loop_with_its_state_lifts_and_compiles(beside: str, shape: tuple[int, ...]) -> None:
+    """The normal form leaves a nest apart where it shares no loop of the state's cells. The lift parts the outputs or
+    cuts the steps out where that leaves no grid, and what it makes computes what the kernel does."""
+    rng = np.random.default_rng(0)
+    shapes = {"S": (2, 8), "W": (8, 8), "X": (4, 2, 8), "Y": shape}
+    given = {name: (rng.standard_normal(held) * 0.3).astype(np.float32) for name, held in shapes.items()}
+    body, outputs = parse_body(_MIXED_STATE + beside), {"out": (2, 8), "two": shape}
+
+    def graph() -> Graph:
+        made = Graph()
+        for name, held in shapes.items():
+            made.add_node(op=InputOp(), inputs=[], output=Tensor(name, held, F32), node_id=name)
+        stored = tuple(Tensor(name, held, F32) for name, held in outputs.items())
+        made.add_node(op=LoopOp(body=normalize_body(body)), inputs=list(shapes), outputs=stored, node_id="out")
+        made.inputs, made.outputs = list(shapes), list(outputs)
+        return made
+
+    got = _run(Pipeline.build(["tile/lift"]).run(graph()), given)
+    for name, want in zip(outputs, execute_loop_op_cpp(LoopOp(body=body), given, outputs), strict=True):
+        np.testing.assert_allclose(got[name].reshape(outputs[name]), np.asarray(want).reshape(outputs[name]), rtol=1e-5)
+    for decide in (uncut(), None):
+        _, kernels = compile_with_kernels(graph(), decide=decide, ctx=Context.from_target((8, 9)))
+        assert kernels
+
+
+@pytest.mark.parametrize(("at", "reached"), [("t", (1, 0)), ("t + 1", (1, 1)), ("4 * t + j", (4, 0))])
+def test_a_buffer_stored_over_a_symbolic_extent_reaches_its_last_cell(at: str, reached: tuple[int, int]) -> None:
+    """The node owns a buffer of as many cells as the kernel's stores reach, whatever the extent is."""
+    read = at.replace("j", "k")
+    kernel = LoopOp(
+        body=parse_body(
+            f"""
+for t in 0..n:
+  for j in 0..4:
+    x = load X[t, j]
+    e = exp(x)
+    own[{at}] = e
+  for j in 0..4:
+    for k in 0..4:
+      y = load own[{read}]
+      w = load W[j, k]
+      p = y * w
+      a <- add(a, p) over k
+    out[t, j] = a
+"""
+        )
+    )
+    (port,) = state_ports(lift_loop_op(kernel), "kernel")
+    (cells,) = port.shape
+    for n in (1, 3, 8):
+        assert cells.expression.eval({"n": n}) == reached[0] * n + reached[1]
 
 
 @requires_cuda

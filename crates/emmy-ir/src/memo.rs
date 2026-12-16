@@ -1,15 +1,18 @@
 //! The memos: what a process remembers across bodies. Five caches, the normal forms, the forms of the operations, the
-//! written-out forms and the optimized forms (`normalize::normal_forms`, `operation_forms`, `written_forms`,
-//! `optimized_forms`) and the identities (`identity::identities`), each bounded by the statements its entries hold
+//! written-out forms and the optimized forms (a `Forms` each, beside the function that takes the form) and the identities (`identity::identities`), each bounded by the statements its entries hold
 //! between them and keyed by a body's exact form (`body::MemoKey`), never its text. The caches are `quick_cache`'s:
 //! sharded, locked per shard and never across a computation (a second asker of a key waits for the first's value
 //! instead of computing it again), evicting by its one policy (S3-FIFO: a probation queue ahead of the main one and a
 //! ghost list of what left, so an entry met once does not push out one met many times).
 
 use std::hash::Hash;
+use std::sync::OnceLock;
 
 use quick_cache::Weighter;
 use quick_cache::sync::Cache;
+
+use crate::Result;
+use crate::body::{Body, MemoKey};
 
 /// How many statements each body-keyed memo keeps, each body weighing its statement count: a cut's arms
 /// lower the same pieces again and again, and a whole-layer body is thousands of statements, so the bound is on what
@@ -34,11 +37,49 @@ impl<K, V> Weighter<K, V> for Weigh<K, V> {
 /// Empty every memo of bodies: the four forms and the identities. What only a memo
 /// kept alive is freed, and a body met again is computed again: a memo holds nothing its key does not compute.
 pub fn clear_all() {
-    crate::normalize::normal_forms().clear();
-    crate::normalize::operation_forms().clear();
-    crate::normalize::written_forms().clear();
-    crate::normalize::optimized_forms().clear();
+    use crate::normalize::{NORMAL_FORMS, OPERATION_FORMS, OPTIMIZED_FORMS, WRITTEN_FORMS};
+    for forms in [
+        &NORMAL_FORMS,
+        &OPERATION_FORMS,
+        &WRITTEN_FORMS,
+        &OPTIMIZED_FORMS,
+    ] {
+        forms.memo().clear();
+    }
     crate::identity::identities().clear();
+}
+
+/// One form of the bodies met in this process, by their exact form; an entry weighs the statements of both.
+pub struct Forms {
+    memo: OnceLock<Memo<MemoKey, Body>>,
+    /// Whether a form is its own, and is kept under itself too.
+    own: bool,
+}
+
+impl Forms {
+    pub(crate) const fn new(own: bool) -> Forms {
+        let memo = OnceLock::new();
+        Forms { memo, own }
+    }
+
+    pub fn memo(&self) -> &Memo<MemoKey, Body> {
+        self.memo.get_or_init(|| {
+            Memo::weighted(BODY_MEMO_WEIGHT, |key, form| {
+                (key.0.statement_count() + form.statement_count()) as u64
+            })
+        })
+    }
+
+    /// The form of `body`: the one kept, else the one `take` gives.
+    pub(crate) fn of(&self, body: &Body, take: impl FnOnce(&Body) -> Result<Body>) -> Result<Body> {
+        self.memo().get_or_try_insert(&MemoKey(body.clone()), || {
+            let form = take(body)?;
+            if self.own && !form.ptr_eq(body) {
+                self.memo().insert(MemoKey(form.clone()), form.clone());
+            }
+            Ok(form)
+        })
+    }
 }
 
 /// A bounded cache: at most `capacity` of weight, each entry weighing what `weigh` says of it.
@@ -58,8 +99,8 @@ impl<K: Eq + Hash + Clone, V: Clone> Memo<K, V> {
     pub fn get_or_try_insert<E>(
         &self,
         key: &K,
-        compute: impl FnOnce() -> Result<V, E>,
-    ) -> Result<V, E> {
+        compute: impl FnOnce() -> std::result::Result<V, E>,
+    ) -> std::result::Result<V, E> {
         self.cache.get_or_insert_with(key, compute)
     }
 

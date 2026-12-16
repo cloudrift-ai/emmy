@@ -355,7 +355,7 @@ impl PyStatement {
             STATEMENT_FROM_TEXT.get(slf.py())?.clone(),
             (
                 statement_text(stmt).py()?,
-                contents_of(&Body::new(vec![stmt.clone()])),
+                contents_of(&Body::new(vec![stmt.clone()]))?,
             ),
         ))
     }

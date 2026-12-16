@@ -47,7 +47,7 @@ it stored at the round before (`Loop.reads_back`), and the state is one of the k
 (`TileOp.own_buffers`: the buffers it stores and loads again, a value it keeps among them), whose first slot holds the
 seed. Nothing in the term says "state": a store and a load of the buffer, a slot apart, do. The nests the kernel holds
 side by side, each recurrence's beside the ones that read it, are one loop over a batch they share where there is one,
-and that batch is a grid axis (`_fromloop._batched`).
+and that batch is a grid axis (the normal form's nest merge).
 
 A kernel that is the steps of its states and nothing else **carries a state** from launch to launch
 (`TileOp.carries`). Its term is ONE STEP, an ordinary term, and the loop that carries the state is the kernel's serial

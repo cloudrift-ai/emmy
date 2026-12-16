@@ -1322,6 +1322,10 @@ impl Expression {
                     .unwrap_or_else(|| builtin.hardware_range())
             }),
             Expr::Literal(lit) => lit.value.int().map(|v| Interval::new(v as i128, v as i128)),
+            Expr::Apply(ElementwiseOp::Known(Operation::Negative), args) => {
+                let of = args[0].spanned(ctx, exact)?;
+                Some(Interval::new(of.hi.checked_neg()?, of.lo.checked_neg()?))
+            }
             Expr::Apply(ElementwiseOp::Known(op), args) if args.len() == 2 => {
                 let (la, lb) = (args[0].spanned(ctx, exact), args[1].spanned(ctx, exact));
                 let logical = matches!(
@@ -2104,6 +2108,8 @@ mod tests {
         // A branch no value reaches adds nothing, and a branch of no known range leaves none.
         assert_eq!(range("a < 9 ? a : 100"), Some(Interval::new(0, 7)));
         assert_eq!(range("a < 4 ? c : 0"), None);
+        // A row read from its end.
+        assert_eq!(range("-(a + 2) + 9"), Some(Interval::new(0, 7)));
     }
 
     #[test]

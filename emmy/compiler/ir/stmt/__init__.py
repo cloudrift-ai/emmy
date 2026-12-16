@@ -38,19 +38,17 @@ parse_body = _ir.parse_body
 pretty_body = _ir.pretty_body
 normalize_body = _ir.normalize_body
 expand_calls = _ir.expand_calls
-outline_value = _ir.outline_value
+reductions_outlined = _ir.reductions_outlined
 stored_subroutine = _ir.stored_subroutine
 written_out = _ir.written_out
 steps_written_out = _ir.steps_written_out
+in_store_order = _ir.in_store_order
 canonical_subroutine = _ir.canonical_subroutine
 optimize_body = _ir.optimize_body
 check_types = _ir.check_types
 check_input = _ir.check_input
-reduce_strength = _ir.reduce_strength
-one_operation_per_definition = _ir.one_operation_per_definition
 normalize_lambda_body = _ir.normalize_lambda_body
 simplify_body = _ir.simplify_body
-prepare_body = _ir.prepare_body
 free_names = _ir.free_names
 exposed_defines = _ir.exposed_defines
 ordering_constraints = _ir.ordering_constraints
@@ -86,22 +84,20 @@ __all__ = [
     "dtype_promote",
     "exposed_defines",
     "fields_of",
-    "one_operation_per_definition",
     "free_names",
     "normalize_body",
     "expand_calls",
-    "outline_value",
+    "reductions_outlined",
     "stored_subroutine",
     "written_out",
     "steps_written_out",
+    "in_store_order",
     "canonical_subroutine",
     "normalize_lambda_body",
     "optimize_body",
     "check_types",
     "check_input",
-    "reduce_strength",
     "ordering_constraints",
-    "prepare_body",
     "parse_body",
     "pretty_body",
     "simplify_body",
