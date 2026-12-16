@@ -14,7 +14,7 @@ pytest.importorskip("cppyy")
 X = np.random.default_rng(0).uniform(0.1, 1.0, size=(8, 4)).astype(np.float32)
 
 
-def _run(text: str, shapes: dict[str, tuple[int, ...]], inputs: dict[str, np.ndarray], initial: dict | None = None) -> dict[str, np.ndarray]:
+def _run(text: str, shapes: dict[str, tuple[int, ...]], inputs: dict[str, np.ndarray], initial: dict | None = None) -> dict:
     from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 
     loop = LoopOp(body=parse_body(text))
