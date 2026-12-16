@@ -467,15 +467,13 @@ impl Context<'_> {
                 if let Some(key) = self.offset_apart(e, params) {
                     return Some(key);
                 }
-                if let Some((term, offset)) = Context::term_apart(e) {
-                    // An integer coordinate with no affine form is a term of its own, its parts keyed one by one,
-                    // and the integer added to it is apart as an affine form's is: zero where none is written.
+                if let (term, offset) = Context::added(e)
+                    && Context::is_choice(term)
+                {
+                    // An integer coordinate with no affine form is a term of its own, its parts keyed one by one.
                     let at = Some(Arc::as_ptr(&term.0) as usize);
                     let term = self.abstract_under(term, at, params, ops, touched);
-                    params.push(self.site(Arc::as_ptr(&e.0) as usize, false, offset));
-                    let integer =
-                        Key::tuple([Key::tag(Tag::Coordinate), Key::Int(params.len() as i64 - 1)]);
-                    return Some(Key::tuple([Key::str("apart"), term, integer]));
+                    return Some(self.with_added(term, e, offset, params));
                 }
                 // No affine form: its parts are keyed one by one, each with its own integer apart.
                 if !matches!(&**e, Expr::Var(_) | Expr::Literal(_) | Expr::Builtin(_)) {
@@ -503,25 +501,52 @@ impl Context<'_> {
         })
     }
 
-    /// An integer coordinate expression with no affine form as its term and the integer added to it: a choice
-    /// between coordinates (`c ? i : 0`) or a digit of one (`i % 8`, `i / 8`), alone or under a sum with one
-    /// integer. `None` for any other expression.
-    fn term_apart(e: &Expression) -> Option<(&Expression, i64)> {
-        let integer = |e: &Expression| match &**e {
-            Expr::Literal(lit) => lit.value.int(),
-            _ => None,
-        };
-        let choice = |e: &Expression| match e.operation() {
-            Some((Operation::Remainder | Operation::Divide, [_, by])) => integer(by).is_some(),
-            _ => matches!(&**e, Expr::Ternary(..)),
-        };
+    /// An entry of an index or an argument of a call: [`Context::abstract_`], with the integer a loaded value adds
+    /// apart as a coordinate's is.
+    fn entry(
+        &mut self,
+        e: &Expression,
+        params: &mut Vec<Param>,
+        ops: &mut Vec<Value>,
+        touched: &mut Vec<Name>,
+    ) -> Key {
+        if !self.apart || self.coordinate_only(e) {
+            return self.abstract_(e, params, ops, touched);
+        }
+        let (term, offset) = Context::added(e);
+        let term = self.abstract_(term, params, ops, touched);
+        self.with_added(term, e, offset, params)
+    }
+
+    /// The key of `e`, the `term` with `offset` added, the integer apart.
+    fn with_added(
+        &mut self,
+        term: Key,
+        e: &Expression,
+        offset: i64,
+        params: &mut Vec<Param>,
+    ) -> Key {
+        params.push(self.site(Arc::as_ptr(&e.0) as usize, false, offset));
+        let integer = Key::tuple([Key::tag(Tag::Coordinate), Key::Int(params.len() as i64 - 1)]);
+        Key::tuple([Key::str("apart"), term, integer])
+    }
+
+    /// `e` as a term and the integer added to it, zero where none is written.
+    fn added(e: &Expression) -> (&Expression, i64) {
         match e.operation() {
-            Some((Operation::Add, [term, added])) | Some((Operation::Add, [added, term]))
-                if choice(term) && integer(added).is_some() =>
-            {
-                Some((term, integer(added)?))
+            Some((Operation::Add, [term, added])) | Some((Operation::Add, [added, term])) => {
+                added.int_literal().map_or((e, 0), |added| (term, added))
             }
-            _ => choice(e).then_some((e, 0)),
+            _ => (e, 0),
+        }
+    }
+
+    /// Whether `e`, an integer coordinate expression, is a choice between coordinates (`c ? i : 0`) or a digit of one
+    /// (`i % 8`, `i / 8`), which have no affine form.
+    fn is_choice(e: &Expression) -> bool {
+        match e.operation() {
+            Some((Operation::Remainder | Operation::Divide, [_, by])) => by.int_literal().is_some(),
+            _ => matches!(&**e, Expr::Ternary(..)),
         }
     }
 
@@ -869,7 +894,7 @@ impl Context<'_> {
                     let index: Vec<Key> = s
                         .index
                         .iter()
-                        .map(|e| self.abstract_(e, &mut params, &mut ops, &mut touched))
+                        .map(|e| self.entry(e, &mut params, &mut ops, &mut touched))
                         .collect();
                     let buffer = if self.env.contains_key(&s.input) {
                         self.operand(&s.input, &mut ops, &mut touched)
@@ -961,7 +986,7 @@ impl Context<'_> {
                     let args: Vec<Key> = s
                         .args
                         .iter()
-                        .map(|e| self.abstract_(e, &mut params, &mut ops, &mut touched))
+                        .map(|e| self.entry(e, &mut params, &mut ops, &mut touched))
                         .collect();
                     let payload = Key::tuple([target, recur, Key::Tuple(args)]);
                     let value = self.compose(Tag::Call, payload, ops, &params, &[]);
@@ -971,7 +996,7 @@ impl Context<'_> {
                     let index: Vec<Key> = s
                         .index
                         .iter()
-                        .map(|e| self.abstract_(e, &mut params, &mut ops, &mut touched))
+                        .map(|e| self.entry(e, &mut params, &mut ops, &mut touched))
                         .collect();
                     let values: Vec<Key> = s
                         .values

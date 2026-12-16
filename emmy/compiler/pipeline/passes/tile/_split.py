@@ -599,9 +599,8 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
         assert isinstance(anchor, Literal) and all(by > 0 for by in terms.values()), (
             f"TileOp {tile.name!r}: no extent bounds the store of one of its own buffers at {index}"
         )
-        if list(terms.values()) == [1]:
-            return tile.axis_of(*terms).extent + int(anchor.value)
-        return Dim(int(anchor.value) + 1 + sum(by * (tile.axis_of(name).extent.as_static() - 1) for name, by in terms.items()))
+        ends = (by * tile.axis_of(name).extent for name, by in terms.items())
+        return sum(ends, Dim(1 + int(anchor.value) - sum(terms.values())))
 
     ports = []
     for name in tile.own_buffers:

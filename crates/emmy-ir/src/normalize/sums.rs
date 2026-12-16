@@ -187,8 +187,8 @@ fn merged_at(root: &Body, site: &Site, read: &mut Option<Read>) -> Result<Option
         root,
         site,
         &Assign {
-            // Two 16-bit values add to a 16-bit one, and a reduction of them is 32 bits wide.
-            dtype: sum.dtype.or((dtype == DType::F16).then_some(dtype)),
+            // The reduction adds at f32, and the sum rounds once to its own type: the one it says, or its terms'.
+            dtype: sum.dtype.or((dtype != DType::F32).then_some(dtype)),
             ..sum.clone()
         },
         form,
@@ -502,6 +502,58 @@ for i in 0..8:
   out[i] = v",
         );
         assert!(!seen.contains("<- add("), "{seen}");
+    }
+
+    /// A window of three taps written out, its loads of type `load` and its sum of type `sum`, from `first` on.
+    fn window(load: &str, sum: &str, at: &str, first: usize) -> String {
+        let of = |tap: usize| match first + tap {
+            0 => at.to_owned(),
+            offset => format!("{at} + {offset}"),
+        };
+        normal(&format!(
+            "for i in 0..8:
+  i32 k = load I[i]
+  {load} a = load X[{}]
+  {load} b = load X[{}]
+  {load} c = load X[{}]
+  {sum}v = a + b + c
+  r = exp(v)
+  out[i, k] = r",
+            of(0),
+            of(1),
+            of(2)
+        ))
+    }
+
+    /// The reduction adds at f32 and the sum rounds once to its own type. Two f16 values add at f16 where nothing is
+    /// said, and two bf16 values at f32.
+    #[test]
+    fn a_sum_of_a_narrower_type_rounds_once() {
+        for (load, sum, rounded) in [
+            ("f16", "", Some("f16")),
+            ("f16", "f16 ", Some("f16")),
+            ("bf16", "bf16 ", Some("bf16")),
+            ("bf16", "", None),
+        ] {
+            let seen = window(load, sum, "i", 0);
+            assert_eq!(seen.matches("in 0..3:").count(), 1, "{seen}");
+            let rounding = |ty: &str| seen.contains(&format!("{ty} v0 = acc0"));
+            for ty in ["f16", "bf16"] {
+                assert_eq!(rounding(&format!("  {ty}")), rounded == Some(ty), "{seen}");
+            }
+        }
+    }
+
+    /// The place a loaded value gives is a place as a coordinate's is: the tap at it is one of the window's.
+    #[test]
+    fn a_window_at_a_loaded_place_is_one_reduction_at_every_offset() {
+        for at in ["i", "k", "i + k"] {
+            for first in [0, 1] {
+                let seen = window("f32", "f32 ", at, first);
+                assert_eq!(seen.matches("load X").count(), 1, "{seen}");
+                assert_eq!(seen.matches("in 0..3:").count(), 1, "{seen}");
+            }
+        }
     }
 
     #[test]

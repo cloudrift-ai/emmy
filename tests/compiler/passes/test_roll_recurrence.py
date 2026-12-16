@@ -19,6 +19,8 @@ import torch
 
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.context import Context
+from emmy.compiler.dtype import F32
+from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.expression import Var
@@ -29,7 +31,10 @@ from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import Call, Load, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._split import state_ports
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_seams, output_map, realize, region_seams
+from emmy.compiler.tensor import Tensor
 from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, requires_cuda, statements, text, uncut
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
 
@@ -983,6 +988,87 @@ def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -
     (out,) = kept.outputs
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "beta")))
     np.testing.assert_allclose(_run(kept, arrays)[out].reshape(reference.shape), reference.numpy(), rtol=1e-4, atol=1e-5)
+
+
+#: A state whose step mixes its cells, and its last step stored.
+_MIXED_STATE = """
+sub start(b in 0..2, c in 0..8) -> z:
+  z = load S[b, c]
+sub walk(t in 0..4, b in 0..2, c in 0..8) -> v seed start[S]:
+  for k in 0..8:
+    old = recur(t - 1, b, k)
+    w = load W[c, k]
+    p = old * w
+    s <- add(s, p) over k
+  x = load X[t, b, c]
+  v = s + x
+for b in 0..2:
+  for c in 0..8:
+    v = call walk[W, X, S](3, b, c)
+    out[b, c] = v
+"""
+
+
+@pytest.mark.parametrize(
+    ("beside", "shape"),
+    [
+        ("for i in 0..5:\n  for j in 0..7:\n    y = load Y[i, j]\n    e = exp(y)\n    two[i, j] = e", (5, 7)),
+        ("for a in 0..2:\n  for j in 0..7:\n    y = load Y[a, j]\n    e = exp(y)\n    two[a, j] = e", (2, 7)),
+        ("for a in 0..2:\n  for d in 0..8:\n    u = call walk[W, X, S](3, 1 - a, 7 - d)\n    e = exp(u)\n    two[d, a] = e", (8, 2)),
+    ],
+    ids=["another computation", "the batch alone", "the state turned round"],
+)
+def test_a_kernel_whose_nests_share_no_loop_with_its_state_lifts_and_compiles(beside: str, shape: tuple[int, ...]) -> None:
+    """The normal form leaves a nest apart where it shares no loop of the state's cells. The lift parts the outputs or
+    cuts the steps out where that leaves no grid, and what it makes computes what the kernel does."""
+    rng = np.random.default_rng(0)
+    shapes = {"S": (2, 8), "W": (8, 8), "X": (4, 2, 8), "Y": shape}
+    given = {name: (rng.standard_normal(held) * 0.3).astype(np.float32) for name, held in shapes.items()}
+    body, outputs = parse_body(_MIXED_STATE + beside), {"out": (2, 8), "two": shape}
+
+    def graph() -> Graph:
+        made = Graph()
+        for name, held in shapes.items():
+            made.add_node(op=InputOp(), inputs=[], output=Tensor(name, held, F32), node_id=name)
+        stored = tuple(Tensor(name, held, F32) for name, held in outputs.items())
+        made.add_node(op=LoopOp(body=normalize_body(body)), inputs=list(shapes), outputs=stored, node_id="out")
+        made.inputs, made.outputs = list(shapes), list(outputs)
+        return made
+
+    got = _run(Pipeline.build(["tile/lift"]).run(graph()), given)
+    for name, want in zip(outputs, execute_loop_op_cpp(LoopOp(body=body), given, outputs), strict=True):
+        np.testing.assert_allclose(got[name].reshape(outputs[name]), np.asarray(want).reshape(outputs[name]), rtol=1e-5)
+    for decide in (uncut(), None):
+        _, kernels = compile_with_kernels(graph(), decide=decide, ctx=Context.from_target((8, 9)))
+        assert kernels
+
+
+@pytest.mark.parametrize(("at", "reached"), [("t", (1, 0)), ("t + 1", (1, 1)), ("4 * t + j", (4, 0))])
+def test_a_buffer_stored_over_a_symbolic_extent_reaches_its_last_cell(at: str, reached: tuple[int, int]) -> None:
+    """The node owns a buffer of as many cells as the kernel's stores reach, whatever the extent is."""
+    read = at.replace("j", "k")
+    kernel = LoopOp(
+        body=parse_body(
+            f"""
+for t in 0..n:
+  for j in 0..4:
+    x = load X[t, j]
+    e = exp(x)
+    own[{at}] = e
+  for j in 0..4:
+    for k in 0..4:
+      y = load own[{read}]
+      w = load W[j, k]
+      p = y * w
+      a <- add(a, p) over k
+    out[t, j] = a
+"""
+        )
+    )
+    (port,) = state_ports(lift_loop_op(kernel), "kernel")
+    (cells,) = port.shape
+    for n in (1, 3, 8):
+        assert cells.expression.eval({"n": n}) == reached[0] * n + reached[1]
 
 
 @requires_cuda
