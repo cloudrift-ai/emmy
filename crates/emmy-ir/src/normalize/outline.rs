@@ -140,7 +140,13 @@ impl Site {
 /// the body first reads those. Arguments that neither tells apart are the computation's to swap, one row read at two
 /// offsets: they stand in the order of what the site passes for them, so no order the kernel states them in is read.
 /// The offset is compared last and as a number, so a site some rows on has its arguments in the same order.
-fn by_role(cone: &Body, name: Name, passed: &[Passed], ranks: &HashMap<Name, usize>) -> Vec<usize> {
+fn by_role(
+    cone: &Body,
+    name: Name,
+    passed: &[Passed],
+    ranks: &HashMap<Name, usize>,
+    known: &mut ArgumentRoles,
+) -> Vec<usize> {
     let count = passed.len();
     let mut order: Vec<usize> = (0..count).collect();
     if count < 2 {
@@ -156,6 +162,11 @@ fn by_role(cone: &Body, name: Name, passed: &[Passed], ranks: &HashMap<Name, usi
             .collect();
         numbered(&substituted(cone, &stands), name, &singled, &|_| Key::None)
     };
+    // The copies of one value state their arguments in one order more often than not, and then the roles are the same.
+    let arguments: Vec<Name> = (0..count).map(argument).collect();
+    let roles = known
+        .entry(numbered(cone, name, &arguments, &|_| Key::None))
+        .or_insert_with(|| (0..count).map(role).collect());
     let indexed = |place: usize| {
         let name = argument(place);
         let mut buffers: Vec<usize> = cone
@@ -180,7 +191,7 @@ fn by_role(cone: &Body, name: Name, passed: &[Passed], ranks: &HashMap<Name, usi
         let terms = form.terms.into_iter();
         let moved = sum_of(terms.map(|(by, term)| (by as i64, term)), 0);
         (
-            role(*place),
+            roles[*place].clone(),
             indexed(*place),
             expression_key(&moved, &mut |_| None),
             form.offset as i64,
@@ -243,6 +254,10 @@ type Cone = (Body, Vec<Arc<Statement>>);
 
 /// What tells a value from another computation ([`numbered`]).
 pub(super) type Content = (Number, Vec<Param>);
+
+/// The roles of the arguments of each value ([`by_role`]), by the number of the value over them in the order it states
+/// them.
+type ArgumentRoles = HashMap<Option<Content>, Vec<Option<Content>>>;
 
 /// A body with some of its values calls, and each subroutine made with the values that are calls of it.
 type Outlined = (Body, Vec<(Arc<Subroutine>, Vec<Name>)>);
@@ -474,28 +489,47 @@ fn opened(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<
     Ok(Some((cone, abstraction.params, axes, ctx)))
 }
 
-/// The value `name` of `body`, which stands under the coordinates `around`, as a site; `None` where it is no
-/// subroutine ([`outline_values`]).
-pub(super) fn site(body: &Body, name: Name, around: &[Arc<Axis>]) -> Result<Option<Site>> {
-    let Some((cone, passed, axes, ctx)) = opened(body, name, around, true)? else {
-        return Ok(None);
-    };
-    let ranks = body.buffers().0.iter().copied().zip(0..).collect();
-    let order = by_role(&cone, name, &passed, &ranks);
-    let places: HashMap<Name, Expression> = order
-        .iter()
-        .enumerate()
-        .map(|(place, held)| (argument(*held), Expression::var(&argument(place))))
-        .collect();
-    let passed: Vec<Passed> = order.iter().map(|held| passed[*held].clone()).collect();
-    let (arguments, parameters) = made_of(&passed, &axes, &ctx);
-    Ok(Some(Site {
-        name,
-        cone: substituted(&cone, &places),
-        arguments,
-        parameters,
-        ctx,
-    }))
+/// The values of one body, each as a site.
+pub(super) struct Sites<'a> {
+    body: &'a Body,
+    /// The coordinates the body stands under.
+    around: &'a [Arc<Axis>],
+    /// The order the body first reads its buffers in.
+    ranks: HashMap<Name, usize>,
+    roles: ArgumentRoles,
+}
+
+impl<'a> Sites<'a> {
+    pub(super) fn of(body: &'a Body, around: &'a [Arc<Axis>]) -> Sites<'a> {
+        Sites {
+            body,
+            around,
+            ranks: body.buffers().0.iter().copied().zip(0..).collect(),
+            roles: HashMap::new(),
+        }
+    }
+
+    /// The value `name` as a site; `None` where it is no subroutine ([`outline_values`]).
+    pub(super) fn at(&mut self, name: Name) -> Result<Option<Site>> {
+        let Some((cone, passed, axes, ctx)) = opened(self.body, name, self.around, true)? else {
+            return Ok(None);
+        };
+        let order = by_role(&cone, name, &passed, &self.ranks, &mut self.roles);
+        let places: HashMap<Name, Expression> = order
+            .iter()
+            .enumerate()
+            .map(|(place, held)| (argument(*held), Expression::var(&argument(place))))
+            .collect();
+        let passed: Vec<Passed> = order.iter().map(|held| passed[*held].clone()).collect();
+        let (arguments, parameters) = made_of(&passed, &axes, &ctx);
+        Ok(Some(Site {
+            name,
+            cone: substituted(&cone, &places),
+            arguments,
+            parameters,
+            ctx,
+        }))
+    }
 }
 
 /// The subroutine of `cone` over parameters of `extents`, each named by `named`, called after its value and not yet
@@ -648,7 +682,7 @@ pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Ex
 /// `body`. [`value_subroutine`] is the layer under this one, the making alone.
 ///
 /// `kept` says whether the values that would be calls of one subroutine are to be: the rule asks whether they are
-/// repeated work between them, and a value that is not stays where it is.
+/// repeated work between them or a subroutine it has made, and a value that is neither stays where it is.
 ///
 /// `None` where no value is made a subroutine: the first stands under a condition, it is an accumulator another
 /// statement reads while it runs or a later loop goes on folding, it reads such an accumulator as far as its loop
@@ -658,11 +692,12 @@ pub(super) fn outline_values(
     names: &[Name],
     around: &[Arc<Axis>],
     roots: &[Name],
-    kept: &dyn Fn(&[Name]) -> Result<bool>,
+    kept: &dyn Fn(&[Name], &Arc<Subroutine>) -> bool,
 ) -> Result<Option<Outlined>> {
     let mut sites = Vec::with_capacity(names.len());
+    let mut reading = Sites::of(body, around);
     for name in names {
-        match site(body, *name, around)? {
+        match reading.at(*name)? {
             Some(site) => sites.push(site),
             None if sites.is_empty() => return Ok(None),
             None => {}
@@ -683,10 +718,10 @@ pub(super) fn outline_values(
     let mut made = Vec::with_capacity(ways.len());
     for (_, sites) in &ways {
         let values: Vec<Name> = sites.iter().map(|site| site.name).collect();
-        if !kept(&values)? {
+        let (target, passed) = one_subroutine(sites)?;
+        if !kept(&values, &target) {
             continue;
         }
-        let (target, passed) = one_subroutine(sites)?;
         for (name, args) in values.iter().zip(passed) {
             let call = Call::of(*name, &target, args);
             rewritten = called(&rewritten, *name, call);
@@ -821,7 +856,7 @@ pub(super) fn outline_value(
     around: &[Arc<Axis>],
     roots: &[Name],
 ) -> Result<Option<(Body, Arc<Subroutine>)>> {
-    Ok(outline_values(body, &[name], around, roots, &|_| Ok(true))?
+    Ok(outline_values(body, &[name], around, roots, &|_, _| true)?
         .and_then(|(kept, made)| Some((kept, made.into_iter().next()?.0))))
 }
 
@@ -927,7 +962,7 @@ for a3 in 0..8:
     two[a3, a10] = w",
         );
         let names = [Name::from("v"), Name::from("w")];
-        let outlined = outline_values(&given, &names, &[], &[], &|_| Ok(true)).unwrap();
+        let outlined = outline_values(&given, &names, &[], &[], &|_, _| true).unwrap();
         let (_, made) = outlined.unwrap();
         assert_eq!(made.len(), 1);
     }

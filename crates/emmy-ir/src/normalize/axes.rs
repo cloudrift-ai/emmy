@@ -278,8 +278,32 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
                     *source_counts.entry(source.name).or_default() += 1;
                 }
             }
+            // A coordinate carried by a consistent output position has a fixed row-major role; an unresolved one stays
+            // outside the known output suffix, then its structural role breaks ties.
+            let place = |l: &Loop, depth: &Option<usize>| {
+                let source_arity = l.axis.source_axis().map_or(1, |source| {
+                    source_counts.get(&source.name).copied().unwrap_or(1)
+                });
+                let storage_order = match depth {
+                    None => Key::tuple([Key::Int(0), Key::Int(0)]),
+                    Some(d) => Key::tuple([Key::Int(1), Key::Int(-(*d as i64))]),
+                };
+                Key::tuple([
+                    storage_order,
+                    metadata[&l.axis.name].clone(),
+                    Key::Int(source_arity as i64),
+                ])
+            };
+            let places: Vec<Key> = (chain.iter().zip(&depths))
+                .map(|(l, depth)| place(l, depth))
+                .collect();
             let mut role_of: HashMap<Name, Key> = HashMap::new();
-            for (focus, depth) in chain.iter().zip(&depths) {
+            for (focus, place) in chain.iter().zip(&places) {
+                // What the nest computes over a loop is read only where its place does not tell it from the others.
+                if places.iter().filter(|other| *other == place).count() == 1 {
+                    role_of.insert(focus.axis.name, place.clone());
+                    continue;
+                }
                 let mapping: HashMap<Name, Name> = chain
                     .iter()
                     .map(|l| {
@@ -299,23 +323,7 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
                     &[Name::from("__self__"), Name::from("__other__")],
                     true,
                 )?;
-                let source_arity = focus.axis.source_axis().map_or(1, |source| {
-                    source_counts.get(&source.name).copied().unwrap_or(1)
-                });
-                // A coordinate carried by a consistent output position has a fixed row-major role; an unresolved one
-                // stays outside the known output suffix, then its structural role breaks ties.
-                let storage_order = match depth {
-                    None => Key::tuple([Key::Int(0), Key::Int(0)]),
-                    Some(d) => Key::tuple([Key::Int(1), Key::Int(-(*d as i64))]),
-                };
-                let role = Key::tuple([
-                    storage_order,
-                    Key::tuple([
-                        metadata[&focus.axis.name].clone(),
-                        Key::Int(source_arity as i64),
-                        content_key(&focused),
-                    ]),
-                ]);
+                let role = Key::tuple([place.clone(), content_key(&focused)]);
                 role_of.insert(focus.axis.name, role);
             }
             let mut groups: BTreeMap<Key, Vec<Loop>> = BTreeMap::new();
@@ -357,6 +365,9 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
                 .values()
                 .map(|group| orders_modulo_transpositions(group, &interchangeable))
                 .collect();
+            if per_group.iter().all(|orders| orders.len() == 1) {
+                return Ok(per_group.into_iter().flatten().flatten().collect());
+            }
             let mut best: Option<(Key, Vec<Loop>)> = None;
             fn product(
                 groups: &[Vec<Vec<Loop>>],

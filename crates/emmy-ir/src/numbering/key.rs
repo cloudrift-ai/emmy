@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::Name;
 use crate::closed_set;
@@ -32,14 +32,15 @@ pub enum Key {
     Param(Param),
 }
 
-/// What something is, as one number: the hash of its key, and beside it the hash of the key's shape. Two numbers are
-/// equal by their hashes and ordered by the keys they hold, so no order follows a hash.
+/// What something is, as one number: the hash of its key. Two numbers are equal by their hashes and ordered by the keys
+/// they hold, so no order follows a hash.
 #[derive(Clone)]
 pub struct Number(Arc<Hashed>);
 
 struct Hashed {
     exact: u128,
-    shape: u128,
+    /// The hash of the key's shape, taken the first time the number is ordered.
+    shape: OnceLock<u128>,
     key: Key,
 }
 
@@ -47,6 +48,23 @@ impl Number {
     /// The number's hash as hex: the identity it spells.
     pub fn hex(&self) -> String {
         format!("{:032x}", self.0.exact)
+    }
+
+    /// The hash of the key's shape. The numbers the key holds take theirs first, as deep as values read one another,
+    /// one by one and not one inside the other.
+    fn shape(&self) -> u128 {
+        let mut waiting = vec![self];
+        while let Some(number) = waiting.last() {
+            let before = waiting.len();
+            if number.0.shape.get().is_none() {
+                number.0.key.unshaped(&mut waiting);
+            }
+            if waiting.len() == before {
+                let number = waiting.pop().unwrap();
+                number.0.shape.get_or_init(|| number.0.key.hashed(true));
+            }
+        }
+        *self.0.shape.get().unwrap()
     }
 }
 
@@ -168,7 +186,7 @@ impl Key {
             }
             Key::Num(number) => {
                 let hash = if shape {
-                    number.0.shape
+                    number.shape()
                 } else {
                     number.0.exact
                 };
@@ -211,28 +229,37 @@ impl Key {
         out.extend_from_slice(text.as_bytes());
     }
 
-    /// The key's number. Each hash is the first sixteen bytes of the BLAKE3 hash of its bytes, little-endian. The
-    /// bytes are gathered in one buffer and hashed at once, which costs far less than feeding the hasher a primitive
-    /// at a time.
-    pub fn number(self) -> Number {
+    /// The numbers this key holds whose shape has no hash yet, onto `out`.
+    fn unshaped<'a>(&'a self, out: &mut Vec<&'a Number>) {
+        match self.peeled() {
+            Key::Num(number) if number.0.shape.get().is_none() => out.push(number),
+            Key::Tuple(parts) => parts.iter().for_each(|part| part.unshaped(out)),
+            _ => {}
+        }
+    }
+
+    /// The first sixteen bytes of the BLAKE3 hash of the key's bytes ([`Key::write`]), little-endian. The bytes are
+    /// gathered in one buffer and hashed at once, which costs far less than feeding the hasher a primitive at a time.
+    fn hashed(&self, shape: bool) -> u128 {
         thread_local! {
             static BYTES: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
-        let hash = |shape: bool| {
-            let digest = BYTES.with(|bytes| {
-                let mut bytes = bytes.borrow_mut();
-                bytes.clear();
-                self.write(shape, &mut bytes);
-                blake3::hash(&bytes)
-            });
-            let mut head = [0u8; 16];
-            head.copy_from_slice(&digest.as_bytes()[..16]);
-            u128::from_le_bytes(head)
-        };
-        let (exact, shape) = (hash(false), hash(true));
+        let digest = BYTES.with(|bytes| {
+            let mut bytes = bytes.borrow_mut();
+            bytes.clear();
+            self.write(shape, &mut bytes);
+            blake3::hash(&bytes)
+        });
+        let mut head = [0u8; 16];
+        head.copy_from_slice(&digest.as_bytes()[..16]);
+        u128::from_le_bytes(head)
+    }
+
+    /// The key's number.
+    pub fn number(self) -> Number {
         Number(Arc::new(Hashed {
-            exact,
-            shape,
+            exact: self.hashed(false),
+            shape: OnceLock::new(),
             key: self,
         }))
     }
@@ -260,7 +287,7 @@ impl Key {
                 (Key::Num(a), Key::Num(b)) => {
                     let alike = match literals {
                         true => a.0.exact == b.0.exact,
-                        false => a.0.shape == b.0.shape,
+                        false => a.shape() == b.shape(),
                     };
                     if !alike {
                         left.push(Ok((&a.0.key, &b.0.key)));

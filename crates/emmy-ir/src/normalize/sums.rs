@@ -59,11 +59,14 @@ struct Read {
     counts: HashMap<Name, usize>,
     /// The buffers each value is computed from.
     buffers: HashMap<Name, BTreeSet<Name>>,
+    /// The values that may be a reduction: the ones a loop folds, and those a call or a copy passes on.
+    folds: HashSet<Name>,
 }
 
 impl Read {
     fn of(body: &Body) -> Read {
         let mut buffers: HashMap<Name, BTreeSet<Name>> = HashMap::new();
+        let mut folds = HashSet::new();
         body.walk(&mut |here| {
             let stmt = here.stmt();
             let mut read = BTreeSet::new();
@@ -79,6 +82,12 @@ impl Read {
             for name in stmt.deps() {
                 read.extend(buffers.get(&name).into_iter().flatten().copied());
             }
+            let fold = match &**stmt {
+                Statement::Accum(_) | Statement::Call(_) => true,
+                Statement::Assign(copy) => copy.value.as_var().is_some(),
+                _ => false,
+            };
+            folds.extend(stmt.defines().into_iter().filter(|_| fold));
             for name in stmt.defines() {
                 buffers.entry(name).or_default().extend(read.iter());
             }
@@ -87,6 +96,7 @@ impl Read {
             types: value_types(body),
             counts: read_counts(body, &HashSet::new()),
             buffers,
+            folds,
         }
     }
 }
@@ -113,21 +123,23 @@ fn merged_at(root: &Body, site: &Site, read: &mut Option<Read>) -> Result<Option
         return Ok(None);
     }
     let form = terms(sum).expect("a site of the rule is a sum");
-    // Terms are one body only where they read the same buffers, and a term a test has folded reads some of them: no
-    // other pair is cut out. One that reads none is arithmetic on coordinates, and holds no data to add up.
+    // Terms are one body only where they read the same buffers, or one is a reduction and the other a trip of it, which
+    // reads some of them where a test has folded: no other pair is cut out. A term that reads no buffer is arithmetic
+    // on coordinates, and holds no data to add up.
     let reads = |name: &Name| read.buffers.get(name).filter(|held| !held.is_empty());
     let named: Vec<(f64, Name)> = (form.terms.iter())
         .filter_map(|(by, term)| Some((*by, *term.as_var()?)))
         .filter(|(_, name)| reads(name).is_some())
         .collect();
-    let beside = |(_, name): &&(f64, Name)| {
-        let within = |other: &Name| {
-            let (ours, theirs) = (reads(name).unwrap(), reads(other).unwrap());
-            ours.is_subset(theirs) || theirs.is_subset(ours)
-        };
-        named
-            .iter()
-            .any(|(_, other)| other != name && within(other))
+    let holds = |(by, fold): &(f64, Name), other: &Name| {
+        *by == 1.0
+            && read.folds.contains(fold)
+            && reads(other).unwrap().is_subset(reads(fold).unwrap())
+    };
+    let beside = |one: &&(f64, Name)| {
+        (named.iter().filter(|other| other.1 != one.1)).any(|other| {
+            reads(&one.1) == reads(&other.1) || holds(one, &other.1) || holds(other, &one.1)
+        })
     };
     let named: Vec<(f64, Name)> = named.iter().filter(beside).copied().collect();
     if named.len() < 2 {
