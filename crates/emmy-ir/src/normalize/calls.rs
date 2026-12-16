@@ -24,8 +24,8 @@ use crate::{Error, Name, Result};
 /// reads its seed by a call where no earlier step defined the cell, which is one more call to expand.
 const ROUNDS: usize = 8;
 
-/// How many statements a body written out may hold for each statement of the kernel and of the subroutines it
-/// reaches. A subroutine read at several cells is written out once per cell, and a chain of such subroutines once per
+/// How many statements one nest of a body written out may hold for each statement of the kernel and of the
+/// subroutines it reaches. Nests side by side share nothing until they are merged, so each is counted alone. A subroutine read at several cells is written out once per cell, and a chain of such subroutines once per
 /// cell each link reaches: the count doubles a link. Such a chain is a recurrence the roll did not find, and no budget
 /// writes it out, so the first statement past the bound is an error. Whole layers take over a hundred copies of a
 /// statement, the tracer unrolling per-head work into copies that each derive the shared input again: hence 256.
@@ -138,7 +138,7 @@ struct Expansion {
     opened: usize,
     /// How many names the expanded bodies were given.
     made: usize,
-    /// The statements written out so far, and the most the expansion may write ([`WRITTEN_OUT_RATIO`]).
+    /// The statements written out so far in the nest at hand, and the most one may take ([`WRITTEN_OUT_RATIO`]).
     written: usize,
     bound: usize,
 }
@@ -169,7 +169,9 @@ impl Expansion {
         });
         let mut scopes = vec![self.scope_of(HashSet::new(), false, ctx)];
         let written: HashSet<Name> = body.buffers().1.iter().copied().collect();
+        let outer = self.written;
         let (stmts, _) = self.scope(body, &mut scopes, &written, &mut names(body))?;
+        self.written = outer;
         Ok(body.rebuilt(stmts))
     }
 
@@ -213,6 +215,9 @@ impl Expansion {
         placed: &mut Placed,
     ) -> Result<()> {
         let depth = scopes.len() - 1;
+        if depth == 0 && stays {
+            self.written = 0;
+        }
         let mut place = |stmt: Arc<Statement>, to: usize| match to == depth {
             true => placed.0.push(stmt),
             false => placed.1.push((to, stmt)),

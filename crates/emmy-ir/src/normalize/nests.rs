@@ -1596,25 +1596,436 @@ fn in_order(waits: &[BTreeSet<usize>]) -> std::result::Result<Vec<usize>, String
 }
 
 #[cfg(test)]
-mod scratch {
+mod tests {
     use super::*;
-    use crate::text::{body_text, parse_body};
+    use crate::normalize::testing::{body, text};
+
+    /// The normal form of the operations of `source`, its nests over the loops they share.
+    fn merged(source: &str) -> String {
+        text(&operations_over_shared_loops(&body(source)).unwrap())
+    }
+
+    /// Three nests have the batch and one the steps, so the batch is outermost: each cell of it runs its own steps, and
+    /// the kernel is as many independent blocks. Steps outermost would leave it none.
     #[test]
-    fn scratch() {
-        let Ok(path) = std::env::var("SCRATCH") else {
-            return;
-        };
-        let text = std::fs::read_to_string(path).unwrap();
-        let mut body = operations(&parse_body(&text).unwrap()).unwrap();
-        for round in 0..5 {
-            println!("--- {round}\n{}", body_text(&body).unwrap());
-            let merged = merge_sibling_nests(&body).unwrap();
-            if merged.ptr_eq(&body) {
-                println!("stands");
-                return;
-            }
-            println!("+++ merged\n{}", body_text(&merged).unwrap());
-            body = operations(&merged).unwrap();
+    fn a_batch_the_state_is_apart_along_stands_outside_its_steps() {
+        let kernel = "for t in 0..8:
+  for b in 0..4:
+    old = load s[1 <= t ? t - 1 : 0, b]
+    new = load x[b, t]
+    sum = old + new
+    s[t, b] = sum
+for c in 0..4:
+  last = load s[7, c]
+  out[c] = last
+for d in 0..4:
+  for i in 0..16:
+    v = load y[d, i]
+    copy[d, i] = v";
+        let shared = "for a0 in 0..4:
+  for a1 in 0..8:
+    in0 = load s[1 <= a1 ? a1 - 1 : 0, a0]
+    in1 = load x[a0, a1]
+    v0 = in0 + in1
+    s[a1, a0] = v0
+  in2 = load s[7, a0]
+  for a2 in 0..16:
+    in3 = load y[a0, a2]
+    copy[a0, a2] = in3
+  out[a0] = in2";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// Every nest walks the tokens, which are the steps of the state, so they are the one loop all share.
+    #[test]
+    fn the_steps_every_nest_has_stand_outermost() {
+        let kernel = "for t in 0..3:
+  for b in 0..4:
+    old = load s[1 <= t ? t - 1 : 0, b]
+    new = load x[t, b]
+    sum = old + new
+    s[t, b] = sum
+for u in 0..3:
+  for c in 0..4:
+    now = load s[u, c]
+    out[u, c] = now
+for w in 0..3:
+  v = load y[w]
+  gate[w] = v";
+        let shared = "for a0 in 0..3:
+  in0 = load y[a0]
+  for a1 in 0..4:
+    in1 = load s[1 <= a0 ? a0 - 1 : 0, a1]
+    in2 = load x[a0, a1]
+    v0 = in1 + in2
+    s[a0, a1] = v0
+    in3 = load s[a0, a1]
+    out[a0, a1] = in3
+  gate[a0] = in0";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// The step reads its state at every cell, so no cell runs its steps alone: the steps stay outside, though two other
+    /// nests have the cell.
+    #[test]
+    fn a_cell_the_step_mixes_stands_inside_the_steps() {
+        let kernel = "for t in 0..8:
+  for i in 0..4:
+    for j in 0..4:
+      old = load s[1 <= t ? t - 1 : 0, j]
+      k = load m[i, j]
+      p = old * k
+      acc <- add(acc, p) over j
+    s[t, i] = acc
+for c in 0..4:
+  last = load s[7, c]
+  out[c] = last
+for d in 0..4:
+  v = load y[d]
+  copy[d] = v";
+        let shared = "for a0 in 0..8:
+  for a1 in 0..4:
+    for a2 in 0..4:
+      in0 = load s[1 <= a0 ? a0 - 1 : 0, a2]
+      in1 = load m[a1, a2]
+      v0 = in0 * in1
+      acc0 <- add(acc0, v0) over a2
+    s[a0, a1] = acc0
+for a3 in 0..4:
+  in2 = load s[7, a3]
+  in3 = load y[a3]
+  out[a3] = in2
+  copy[a3] = in3";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// The output reads every cell of the state the step before stored. All of them are stored once the step loop is at
+    /// this step, so the output stands in the loop over the cells beside the step.
+    #[test]
+    fn a_load_of_an_earlier_step_shares_the_steps_whatever_its_cell() {
+        let kernel = "for t in 0..8:
+  for i in 0..4:
+    old = load s[t, i]
+    new = load x[t, i]
+    sum = old + new
+    s[t + 1, i] = sum
+for u in 0..8:
+  for c in 0..4:
+    for j in 0..4:
+      past = load s[u, j]
+      acc <- add(acc, past) over j
+    v = load x[u, c]
+    r = v * acc
+    out[u, c] = r";
+        let shared = "for a0 in 0..8:
+  for a1 in 0..4:
+    for a2 in 0..4:
+      in0 = load s[a0, a2]
+      acc0 <- add(acc0, in0) over a2
+    in1 = load s[a0, a1]
+    in2 = load x[a0, a1]
+    v0 = acc0 * in2
+    v1 = in1 + in2
+    s[a0 + 1, a1] = v1
+    out[a0, a1] = v0";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// As above, but at the first step the output reads what that step stores: the cells are stored in a loop ahead of it.
+    #[test]
+    fn a_load_of_this_step_waits_for_every_cell_it_reads() {
+        let kernel = "for t in 0..8:
+  for i in 0..4:
+    old = load s[1 <= t ? t - 1 : 0, i]
+    new = load x[t, i]
+    sum = old + new
+    s[t, i] = sum
+for u in 0..8:
+  for c in 0..4:
+    for j in 0..4:
+      past = load s[1 <= u ? u - 1 : 0, j]
+      acc <- add(acc, past) over j
+    v = load x[u, c]
+    r = v * acc
+    out[u, c] = r";
+        let shared = "for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load s[1 <= a0 ? a0 - 1 : 0, a1]
+    in1 = load x[a0, a1]
+    v0 = in0 + in1
+    s[a0, a1] = v0
+  for a2 in 0..4:
+    in2 = load s[1 <= a0 ? a0 - 1 : 0, a2]
+    acc0 <- add(acc0, in2) over a2
+  for a3 in 0..4:
+    in3 = load x[a0, a3]
+    v1 = acc0 * in3
+    out[a0, a3] = v1";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// One nest reads `h / 3`, the other walks `g` and `j` of `3 * g + j`.
+    #[test]
+    fn a_quotient_is_read_by_the_digits_another_nest_walks() {
+        let kernel = "for h in 0..12:
+  for v in 0..5:
+    a = load x[h / 3, v]
+    b = load y[h, v]
+    c = a * b
+    o[h, v] = c
+for g in 0..4:
+  for j in 0..3:
+    for w in 0..5:
+      d = load y[3 * g + j, w]
+      p[g, j, w] = d";
+        let shared = "for a0 in 0..4:
+  for a1 in 0..3:
+    for a2 in 0..5:
+      in0 = load x[a0, a2]
+      in1 = load y[3 * a0 + a1, a2]
+      v0 = in0 * in1
+      o[3 * a0 + a1, a2] = v0
+      p[a0, a1, a2] = in1";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// The last nest reads the sum of every cell the first stores, so it shares no loop with it.
+    #[test]
+    fn a_nest_that_waits_on_a_statement_between_stands_behind_it() {
+        let kernel = "for i in 0..8:
+  v = load x[i]
+  w = exp(v)
+  a[i] = w
+for j in 0..8:
+  e = load a[j]
+  acc <- add(acc, e) over j
+total[0] = acc
+for k in 0..8:
+  t = load total[0]
+  f = load a[k]
+  r = f * t
+  out[k] = r";
+        let shared = "for a0 in 0..8:
+  in0 = load x[a0]
+  v0 = exp(in0)
+  a[a0] = v0
+for a1 in 0..8:
+  in1 = load a[a1]
+  acc0 <- add(acc0, in1) over a1
+total[0] = acc0
+in2 = load total[0]
+for a2 in 0..8:
+  in3 = load a[a2]
+  v1 = in2 * in3
+  out[a2] = v1";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// A slot does not say which step stored what a load reads.
+    #[test]
+    fn a_state_whose_slots_its_steps_share_in_turn_is_left_as_it_stands() {
+        let kernel = "for t in 0..8:
+  for b in 0..4:
+    old = load s[t % 2, b]
+    new = load x[b, t]
+    sum = old + new
+    s[(t + 1) % 2, b] = sum
+for c in 0..4:
+  last = load s[0, c]
+  out[c] = last";
+        let shared = "for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load s[a0 % 2, a1]
+    in1 = load x[a1, a0]
+    v0 = in0 + in1
+    s[(a0 + 1) % 2, a1] = v0
+for a2 in 0..4:
+  in2 = load s[0, a2]
+  out[a2] = in2";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// Another nest reads `u / 4` and runs the steps beside the state.
+    #[test]
+    fn a_loop_over_steps_is_not_cut_into_digits() {
+        let kernel = "for t in 0..8:
+  old = load s[1 <= t ? t - 1 : 0]
+  new = load x[t]
+  sum = old + new
+  s[t] = sum
+for u in 0..8:
+  v = load y[u / 4]
+  w = load s[u]
+  r = v * w
+  out[u] = r";
+        let shared = "for a0 in 0..8:
+  in0 = load s[1 <= a0 ? a0 - 1 : 0]
+  in1 = load y[a0 / 4]
+  in2 = load x[a0]
+  v0 = in0 + in2
+  s[a0] = v0
+  in3 = load s[a0]
+  v1 = in3 * in1
+  out[a0] = v1";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// The step reads cell `2 * (i % 4) + 1`, which is past `i` at some cells and behind it at others.
+    #[test]
+    fn a_cell_read_at_another_value_of_itself_is_mixed_not_a_step() {
+        let kernel = "for t in 0..8:
+  for i in 0..8:
+    old = load s[1 <= t ? t - 1 : 0, 2 * (i % 4) + 1]
+    new = load x[t, i]
+    sum = old + new
+    s[t, i] = sum
+for c in 0..8:
+  last = load s[7, c]
+  out[c] = last";
+        let shared = "for a0 in 0..8:
+  for a1 in 0..8:
+    in0 = load s[1 <= a0 ? a0 - 1 : 0, 2 * (a1 % 4) + 1]
+    in1 = load x[a0, a1]
+    v0 = in0 + in1
+    s[a0, a1] = v0
+for a2 in 0..8:
+  in2 = load s[7, a2]
+  out[a2] = in2";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// The step loads a value that another nest computes from the step before: the two run in one loop over the steps.
+    #[test]
+    fn a_state_is_read_back_through_another_nest() {
+        let kernel = "for t in 0..8:
+  for i in 0..4:
+    old = load s[1 <= t ? t - 1 : 0, i]
+    g = exp(old)
+    kept[t, i] = g
+for t2 in 0..8:
+  for i2 in 0..4:
+    k = load kept[t2, i2]
+    new = load x[t2, i2]
+    sum = k + new
+    s[t2, i2] = sum
+for c in 0..4:
+  last = load s[7, c]
+  out[c] = last";
+        let shared = "for a0 in 0..4:
+  for a1 in 0..8:
+    in0 = load s[1 <= a1 ? a1 - 1 : 0, a0]
+    v0 = exp(in0)
+    in1 = load x[a1, a0]
+    kept[a1, a0] = v0
+    in2 = load kept[a1, a0]
+    v1 = in2 + in1
+    s[a1, a0] = v1
+  in3 = load s[7, a0]
+  out[a0] = in3";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// The call reads `kept` in every step, so its nest stands behind the one that stores every step of it, though the
+    /// text has it ahead.
+    #[test]
+    fn a_recurrence_stands_behind_the_stores_its_body_reads() {
+        let kernel = "sub first(p0 in 0..4) -> v:
+  v = load start[p0]
+sub steps(p0 in 0..8, p1 in 0..4) -> r seed first[start]:
+  q = recur(p0 - 1, p1)
+  w = load kept[p0, p1]
+  r = q + w
+for c in 0..4:
+  e = call steps[kept, start](7, c)
+  out[c] = e
+for t in 0..8:
+  for i in 0..4:
+    a = load x[t, i]
+    g = exp(a)
+    kept[t, i] = g";
+        let shared = "sub s_73adf200b735(p0 in 0..4) -> in0:
+  in0 = load start[p0]
+sub s_ff058b487f04(p0 in 0..8, p1 in 0..4) -> v1 seed s_73adf200b735[start]:
+  in0 = load kept[p0, p1]
+  v0 = recur(p0 - 1, p1)
+  v1 = in0 + v0
+for a0 in 0..4:
+  for a1 in 0..8:
+    in0 = load x[a1, a0]
+    v0 = exp(in0)
+    kept[a1, a0] = v0
+  v1 = call s_ff058b487f04[kept, start](7, a0)
+  out[a0] = v1";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// In storage order, each takes the first free loop of its extent.
+    #[test]
+    fn loops_no_buffer_speaks_of_are_one_by_their_extent() {
+        let kernel = "for a in 0..4:
+  for b in 0..8:
+    v = load x[b, a]
+    o[a, b] = v
+for c in 0..8:
+  for d in 0..4:
+    w = load y[c, d]
+    p[c, d] = w";
+        let shared = "for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load y[a0, a1]
+    in1 = load x[a0, a1]
+    p[a0, a1] = in0
+    o[a1, a0] = in1";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// What one nest stores and the other loads says which loop is which, though all have one extent.
+    #[test]
+    fn a_buffer_stored_and_loaded_the_other_way_round_swaps_the_loops() {
+        let kernel = "for a in 0..8:
+  for b in 0..8:
+    v = load x[a, b]
+    o[a, b] = v
+for c in 0..8:
+  for d in 0..8:
+    w = load o[d, c]
+    u = exp(w)
+    p[c, d] = u";
+        let shared = "for a0 in 0..8:
+  for a1 in 0..8:
+    in0 = load x[a1, a0]
+    o[a1, a0] = in0
+    in1 = load o[a1, a0]
+    v0 = exp(in1)
+    p[a0, a1] = v0";
+        assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// The nests are ordered by what they compute, so no order of the text decides the loops.
+    #[test]
+    fn the_order_the_nests_are_given_in_decides_nothing() {
+        let nests = [
+            "for a in 0..4:\n  for b in 0..8:\n    v = load x[b, a]\n    o[a, b] = v",
+            "for c in 0..8:\n  for d in 0..4:\n    w = load y[c, d]\n    p[c, d] = w",
+            "for e in 0..8:\n  u = load z[e]\n  r = exp(u)\n  q[e] = r",
+        ];
+        let first = merged(&nests.join("\n"));
+        for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            assert_eq!(merged(&order.map(|at| nests[at]).join("\n")), first);
         }
     }
 }

@@ -469,6 +469,30 @@ def test_a_split_sum_reads_the_maximum_of_the_whole_row(monkeypatch) -> None:
     assert [extents[fold.axis] for fold in folds(tile.op) if fold.axis is not None] == [128, 512]
 
 
+def test_a_split_sum_over_the_maximum_of_the_whole_row_computes_the_sum(monkeypatch) -> None:
+    """The maximum of a row lies in one of its four parts, so a part that took its own would sum other exponents."""
+    import numpy as np
+
+    from emmy.commands.trace import graph_from_code
+    from emmy.compiler.backend.numpy import NumpyBackend
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.pipeline import LOOP_PASSES
+
+    code = "x = torch.randn(4, 512, dtype=torch.float16); (x - x.max(-1, keepdim=True).values).exp().sum(-1)"
+    monkeypatch.setenv("EMMY_REDUCE", "g4k")
+    graph = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph_from_code(code)[0], ctx=_CTX)
+    kernels = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
+    assert len(kernels) == 2, "the partial sums, and their sum"
+    for node in kernels:
+        node.op = LoopOp(body=node.op.loop_body)
+    x = np.random.default_rng(0).standard_normal((4, 512)).astype(np.float16)
+    backend = NumpyBackend()
+    (got,) = backend.run(backend.compile(graph), input_data={graph.inputs[0]: x})[0].outputs.values()
+    wide = x.astype(np.float32)
+    want = np.exp(wide - wide.max(-1, keepdims=True)).sum(-1)
+    np.testing.assert_allclose(got.reshape(4), want, rtol=5e-3)
+
+
 def test_a_split_piece_computes_a_per_chunk_statistic_once_a_block(monkeypatch) -> None:
     """A block that lies inside one chunk reads the chunk by the block's coordinate alone in the form a tier takes,
     so the tier computes the chunk's statistic once a block. Read at ``(length * block + k) / chunk`` it moved with

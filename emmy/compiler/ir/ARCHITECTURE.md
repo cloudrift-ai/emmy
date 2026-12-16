@@ -496,11 +496,9 @@ a layout, and a layout follows the kernel that reads the value. The seed is hand
 order, and every reader finds a cell by what the step does with it, never by its place. The store of a step
 is the last statement of its scope: every other read of the state there is of a step before, and stands ahead of it. A
 recurrence the kernel does not run step by step runs its steps in a nest of its own, ahead of the rest, and every call
-of it reads the state there, a call at the step's own coordinates too: one nest stores each state. A nest stands
-behind every store of a buffer it reads, and of a buffer its state's seed reads, at any remove (`_seeds_ahead`): a
-recurrence run ahead may read a value the kernel keeps, and that value another. The steps of a
-nest run outermost by the normal form's own rule for a loop a nest reads its own store back along
-(`canonicalize_free_axis_order`, which reads `Body::reads_back`). The seed comes back beside it. A kernel that runs the
+of it reads the state there, a call at the step's own coordinates too: one nest stores each state. The normal form
+places the nests and the seed (`merge_sibling_nests`, below): what loads a buffer the kernel stores stands behind its
+store, and the steps of a state are the loop its nests share. The seed comes back beside the body. A kernel that runs the
 steps itself stores the seed in the state's own buffer, in a slot ahead of the first step (`seeded`): a step loads the
 slot at its own coordinate and stores the next one, which is how the host runner and the lift read such a kernel. Where
 a kernel is the steps of its states and nothing else, the Tile lift takes the loop of the step as the kernel's serial
@@ -815,7 +813,8 @@ and names: no identity reads a kernel body, and its listing keeps the order and 
 **The normal form is two layers.** The first is the written-out form: a chain of values that are one step taken
 again and again rolled into one recurrence (the roll, below), every call but a recurrence's expanded
 (`expand_calls`), then the normal form of the operations: every exact simplification, every value once at the
-shallowest scope that can hold it, sibling reduce loops over one range merged, the canonical order and names. The
+shallowest scope that can hold it, sibling reduce loops over one range merged, the nests of the stores over the loops
+they share, the canonical order and names. The
 second is the rule for what is a subroutine, which reads the first once and makes each value that is repeated work a
 subroutine. `normalize_body` is both; `written_out` is the first alone. The form is read off the computation alone:
 the subroutines a body was given are written out before the rule reads it, so they decide nothing, and one kernel has
@@ -957,8 +956,9 @@ the call's arguments, under names of its own. Each statement of the body stands 
 that binds every coordinate it reads, and no further out than a condition. A subroutine is expanded once per demand:
 a second call at the same arguments reads the value of the first, since a layer reads one producer along many paths.
 The arguments are simplified first, so an index through a few reshapes does not double at each level. The rest of
-the sharing is the normal form's: placement keeps one of every equal value, and the merge of sibling reduce loops
-makes independent reductions that walk one range one loop. Two projections against one operand are then one reduction
+the sharing is the normal form's: placement keeps one of every equal value, the merge of sibling nests gives the stores
+one set of loops, and the merge of sibling reduce loops makes independent reductions that walk one range one loop. Two
+projections against one operand are then one reduction
 with two accumulators, which is the loop the Tile lift forms one fold from. So the lift reads a kernel written out,
 and so do the roll's proof of a step, the host runner and the structural features. A `LoopOp` read so is a
 `WrittenOut`: the same kernel, whose body is formed written out, so a reader that rewrites it gets a kernel written
@@ -976,8 +976,8 @@ canonical subroutine is spelled by the subroutine's name, the digest of its cont
 which is what a written-out kernel's identity reads.
 
 A chain of subroutines each read at cells no other path reaches is as many subroutines as it has links, and written
-out it doubles a link. Such a chain is a recurrence the roll did not find. The expansion counts what it writes and
-stops at 256 statements for each statement of the kernel and its subroutines, with an error that says so: no budget
+out it doubles a link. Such a chain is a recurrence the roll did not find. The expansion counts what it writes of each
+nest and stops at 256 statements for each statement of the kernel and its subroutines, with an error that says so: no budget
 writes the chain out, and the answer is the roll, never a smaller region.
 
 - `topological_sort` — stable Kahn reorder so SSA defs precede their uses
@@ -986,7 +986,7 @@ writes the chain out, and the answer is the roll, never a smaller region.
 - `drop_size_one_reduce_axes` — collapse a canonical extent-1 reduction to its single monoid update. This includes
   decode-softmax values that fusion hoists into the enclosing scope; copy-alias elimination then removes the identity
   update before total reduction lifting.
-- `canonicalize_free_axis_order` — sort outer free Loops by their row-major position in boundary writes, so output
+- `storage_order` — the free loops of one nest by their row-major position in its boundary writes, so output
   storage geometry rather than axis spelling decides the nest. When the writes cannot totally order the chain (no
   store carries a pair of axes together, or two stores order a pair differently, as a value stored in two layouts
   does), what the body does with each axis decides, and then the nest of the least identity. Both are read off the
@@ -1118,6 +1118,34 @@ writes the chain out, and the answer is the roll, never a smaller region.
   and the step is affine in what is. Which copy of the value a kernel reads is where its bytes come from, and that is
   a lowering's to say: a kernel that keeps its state in shared memory serves such a read from the state it holds
   (`lowering/materialize/035_shared_carry`).
+- `merge_sibling_nests` — the nests of a kernel share the loops that are one coordinate. A nest is what one store
+  computes, read alone: the free loops around the store, in storage order, and every statement it needs. The nests are
+  taken in the order of what they compute. So the loops of a kernel follow from what its stores compute, never from how
+  it was joined: fusion puts the bodies of a region side by side, a cut writes each piece as its stores alone, and
+  neither matches a loop.
+  - **Which coordinates are one** is read off the buffers the nests touch. Two coordinates correspond where one nest
+    stores and the other loads a buffer at one position by the same expression of them; then where both load or both
+    store it so. What is left goes by extent: each nest in turn gives each coordinate the first free one of equal extent
+    of the nest joined so far.
+  - **What is legal is asked first.** A buffer one nest stores and another touches is touched at the merged coordinate at
+    every access, else the two coordinates are never one, whatever else speaks for them.
+  - **Digits.** A coordinate one nest reads by a quotient and another by its parts (`h / 3` beside `3 * g + j`) is
+    compared by its digits, cut by every divisor any nest reads it by. Digits every nest reads together are one loop.
+  - **The order.** The coordinate the most nests have stands outermost, so a batch every nest shares spreads the whole
+    kernel. Ties go to the steps of a state, then to what the buffers match, then to storage order.
+  - **The steps of a state** run in order. A state is a buffer a nest reads back itself, or through a nest that reads it
+    (a step that reads a value the kernel keeps, which reads the state). Its steps are the coordinate every such read
+    takes at an earlier value, shown by ranges, branch by branch of a clamp like `1 <= t ? t - 1 : 0`. A load of an
+    earlier step is legal in the step loop at any cell. A cell the step reads at another value of itself stands inside
+    the step loop, whatever the count says: no cell runs its steps alone. The step loop is never cut into digits. Where
+    no coordinate is shown to be the steps (`t % 2`), the body is left as it stands.
+  - **Where a nest stands.** What loads a buffer the kernel stores stands behind its store, wherever the text has it: a
+    buffer a kernel stores holds what the kernel stored. A recurrence's call loads what its body and its seed load. Nests
+    that share their outer loop stand in one, as far as none waits on another through a statement outside it. Stores that
+    wait on each other at one step have no order, and normalization refuses the body.
+
+  The merge runs between two runs of the other steps, since a merged loop makes equal values one and a placed value can
+  free a loop, until neither changes the body.
 - `merge_sibling_reduce_loops` — the reduce loops of one scope that walk alike (one extent, one range, one step) are
   one loop wherever none waits on another. A scope is read one walk at a time, in the size-free order of the walks.
   Each loop of the walk stands at its place: how many loops of the walk the longest chain of dependences that ends in

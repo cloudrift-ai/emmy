@@ -106,10 +106,9 @@ itself (`peeled_steps`): each state's steps are a loop of the term, ordered beca
 stored at the round before (`Loop.reads_back`), and the state a buffer of the kernel's own whose first slot holds the
 seed (`seeded`), so a step loads the slot at its own coordinate and stores the next one. Such a buffer, and a value the
 kernel keeps, is one of the kernel's own buffers (`TileOp.own_buffers`): the node owns it as a port and its launch
-keeps it live. The nests such a kernel holds side by side are one loop over a batch they share where there is one
-(`_batched`): a coordinate every nest runs in parallel, around every store of the nest, at which each nest stores and
-loads the kernel's own buffers and nowhere else. The batch is a grid axis, and every grid axis of the kernel is bound
-around the whole term, so a round of the batch holds every nest, in order.
+keeps it live. The nests such a kernel holds share the loops the normal form gives them (`merge_sibling_nests`, `ir/
+ARCHITECTURE.md`). A batch every nest has is their outermost loop, so it is a grid axis, and every grid axis of the
+kernel is bound around the whole term: a round of the batch holds every nest, in order.
 
 A kernel runs a recurrence step by step in one of three ways: a call of it stands at a step of its own, outside every
 reduction; every call reads one step at one cell, and the step runs where it is read; or every call reads it steps back
@@ -123,8 +122,7 @@ A recurrence the kernel runs ahead of what reads it, or in the loop that reads i
 the recurrence's name), and so is a seed the kernel computes: whether one is cut is the placement fork's, by evidence.
 Cut out, the recurrence is
 the kernel of its own steps, which stores every step, or the last alone where nothing reads another; the rest reads
-the stored steps back, and the seed before the first. That cut starts as every cut does (`_stored_pieces`): its
-workspaces take the cut's one layout rule below, laid out as the kernel that reads them walks them, and a state and
+the stored steps back, and the seed before the first. Its workspaces take the cut's one layout rule below, laid out as the kernel that reads them walks them, and a state and
 its seed are stored at their own type. A piece's step holds what it reads of the kernel's other values in place, as
 fusion wrote it, and `030_cut` offers each of them back. A chain that starts from the state of another recurrence is a
 recurrence in the kernel that holds both, so a cut leaves no chain to roll. An inner recurrence that reads the outer
@@ -834,21 +832,10 @@ evidence, not a schedule view or shape matcher, and it widens the catalog rather
 choices stay beside the fragment ones the bound row makes reachable. Decode attention is the standing case — one query
 row per head, whose score would otherwise be re-contracted once per output channel.
 
-Loop fusion merges loops of equal extent position by position, so two independent output regions of one kernel can
-share a grid coordinate that means different things to them. `_row` then re-spells one region's outer coordinates (the
-grid coordinates it reads and the ones its stores sweep) as the expressions another region reads a shared input at,
-when that makes more of their reads of shared inputs name the same element and breaks no read that already does, and
-lowers and lifts the kernel again, so the grid, the hoisting and the sweep come out of the same lift
-(`_paired_by_loads`). It applies to every kernel the lift forms and decides nothing: no fork, no knob. In the GDN decode
-recurrence on an `[H, K, V]` state, the output `o[h, v]` and the new state fuse with `o`'s `v` on the state's `k`, and
-each cell of the state's sweep over `v` folds its own column's correction again; re-spelled, both regions read
-`S[h, ·, v]` in one cell and the state store sweeps `k`. With K ≠ V fusion pairs no loop, and the rule still gives the
-state the `(h, v)` grid. A joined piece can pair regions with different loop shapes: `o` over `(h // 3, h % 3, v)` beside
-the state over `(h, k, v)` re-spells the state's `h` as `3·g + j`. A read that already coincides is never broken: a QKV
-projection whose q column and token are both 4096 long reads `hidden[t, ·]` alike in every region and keeps its
-spelling. Fused QKV projections whose regions each swept their own token coordinate share one after the rule. A kernel
-that carries a state is lifted again with each state a recurrence: the lowered term only stores a state, and the lift
-reads a state off a recurrence.
+Which loops the regions of a kernel share is the normal form's answer (`merge_sibling_nests`), so the grid, the hoisting
+and the sweeps of the lift all follow from what the regions read and store. In the GDN decode recurrence on an
+`[H, K, V]` state, the output `o[h, v]` and the new state both read `S[h, ·, v]`, so they share `h` and `v` and the state
+store sweeps `k`. An output over `(h // 3, h % 3, v)` beside the state over `(h, k, v)` shares the two digits of `h`.
 
 A piece is first formed from its closed nest, where `Fold.lower` picks the loop order and the grid follows it. The
 lift orients a single-product contraction with a computed operand by that order: two slabs orient by layout, while a
@@ -921,7 +908,8 @@ Maximal Loop fusion remains canonical. Tile lowering may expose three kinds of g
 that canonical input:
 
 - **`030_cut`** offers the maximal fused kernel and every seam of its Loop body, each as its own arm (see the placement
-  discussion above). A cut writes one workspace per subroutine and replaces every call of it with a load. A value that
+  discussion above). A cut writes one workspace per subroutine and replaces every call of it with a load: each kernel is
+  written from the parent's body as one body of the stores it makes, which the normal form gives its loops. A value that
   is another one read at other coordinates (RoPE's rotate-half channels beside the plain projection) is a call of that
   one and stores nothing: it reads the other's workspace at the address it computes, so each weight is read once. A
   channel that reads a coordinate only as `i // d` where another reads it plainly (GQA's k beside q) is a subroutine of

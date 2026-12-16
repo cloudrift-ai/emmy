@@ -198,10 +198,14 @@ written out, so one the lowering wrote would keep the cell and one the roll form
 under names of its own, each statement at the outermost loop around the call that binds what it reads. A subroutine
 is expanded once per demand: a second call at the same arguments, simplified under the loops around it, reads the
 value of the first for as long as the scope that holds it is open, since a layer reads one producer along many
-paths. A body that would grow past 256 statements for each statement it has is refused: a chain of subroutines each
-read at several cells, which only a recurrence holds. Placement and the merge of sibling reduce loops then share
-what two expanded bodies have in common. That merge (`normalize/siblings.rs`) takes the reduce loops of a scope one
-walk at a time (extent, range and step) and makes the loops at one place of their chain of dependences one loop.
+paths. A nest that would grow past 256 statements for each statement the body has is refused: a chain of subroutines
+each read at several cells, which only a recurrence holds. The bound is one nest's, since the nests beside it are work
+of their own. Placement and the merges of sibling loops then share what two expanded bodies have in common. The merge
+of reduce loops (`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step) and makes
+the loops at one place of their chain of dependences one loop. The merge of nests (`normalize/nests.rs`) is the step
+between two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over
+the loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree`
+which nests stand in one loop.
 
 `normalize/repeated.rs` is the rule: the values of the written-out body grouped by their numbers, each group asked
 whether it is repeated work (`Reads::repeated`), and the same question asked of the values the outline would make one

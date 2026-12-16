@@ -667,6 +667,58 @@ def test_a_state_read_by_the_next_step_alone_keeps_two_slots() -> None:
     assert [dim.as_static() for dim in port.shape] == [2, 2, 8, 8], "two slots, then the batch and the cells"
 
 
+@pytest.mark.parametrize("read", ["a0", "a0 - 1"])
+def test_a_state_in_two_slots_is_read_in_its_step_by_the_nest_of_another_output(read: str) -> None:
+    """What a step outputs is stored in a nest of its own, which reads the state at this step or the one before, at
+    every cell. The two nests share the steps, so each read finds its slot before a later step stores over it."""
+    from emmy.compiler.graph import Graph, Tensor  # noqa: PLC0415
+
+    text = f"""\
+sub zero(b in 0..2, p1 in 0..4, p2 in 0..4) -> v0:
+  let f32 v0 = 0.0
+sub state(p0 in 0..5, b in 0..2, p1 in 0..4, p2 in 0..4) -> v3 seed zero[]:
+  in0 = load k[p0, b, p1, p2]
+  v1 = recur(p0 - 1, b, p2, p1)
+  v2 = v1 * 0.5
+  v3 = in0 + v2
+for b in 0..2:
+  for a1 in 0..4:
+    for a2 in 0..4:
+      v0 = call state[k](4, b, a1, a2)
+      last[b, a1, a2] = v0
+for b in 0..2:
+  for a0 in 0..5:
+    for a1 in 0..4:
+      for a3 in 0..4:
+        for a4 in 0..4:
+          v1 = call state[k]({read}, b, a4, a3)
+          in0 = load q[a0, b, a1, a4]
+          v2 = in0 * v1
+          acc0 <- add(acc0, v2) over a4
+        kept[a0, b, a1, a3] = acc0
+"""
+    graph = Graph()
+    for name in ("k", "q"):
+        graph.add_node(InputOp(), [], Tensor(name, (5, 2, 4, 4), "f32"), node_id=name)
+    outputs = {"last": Tensor("last", (2, 4, 4), "f32"), "kept": Tensor("kept", (5, 2, 4, 4), "f32")}
+    graph.add_node(LoopOp(body=parse_body(text)), ["k", "q"], outputs=outputs.values(), node_id="last")
+    graph.inputs, graph.outputs = ["k", "q"], list(outputs)
+    lifted = _lifted(graph)
+    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    (port,) = (tensor for tensor in node.outputs if tensor.name not in lifted.outputs)
+    assert [dim.as_static() for dim in port.shape] == [2, 2, 4, 4], "two slots, then the batch and the cells"
+
+    rng = np.random.default_rng(0)
+    given = {name: rng.random((5, 2, 4, 4), dtype=np.float32) for name in ("k", "q")}
+    states = [np.zeros((2, 4, 4), dtype=np.float32)]
+    for added in given["k"]:
+        states.append(states[-1].transpose(0, 2, 1) * 0.5 + added)
+    reads = states[1:] if read == "a0" else states[:-1]
+    got = _run(lifted, given)
+    np.testing.assert_allclose(got["last"], states[-1], rtol=1e-5)
+    np.testing.assert_allclose(got["kept"], np.einsum("sbik,sbkj->sbij", given["q"], np.stack(reads)), rtol=1e-5)
+
+
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_state_in_two_slots_matches_eager_on_the_gpu() -> None:
