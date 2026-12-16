@@ -1237,8 +1237,7 @@ def peeled_steps(body: Body) -> tuple[dict[str, State], list, list, list]:
         serial and _in_floats(plain, states) and all(state.step == serial[0].name and read_whole(state.seed) for state in states.values())
     )
     if states and not launched:
-        # The normal form places what the seeds brought in: a value of no loop ahead of every loop.
-        plain = written_out(seeded(plain, {name: state.seed for name, state in states.items()})[0])
+        plain, _ = seeded(plain, {name: state.seed for name, state in states.items()})
         states = {}
         free, serial, cell = _peel(plain, states)
     return states, free, serial, cell

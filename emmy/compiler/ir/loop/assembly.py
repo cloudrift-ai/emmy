@@ -711,15 +711,17 @@ def _seeds_ahead(stmts: tuple[Statement, ...], seeds: dict[str, Subroutine]) -> 
 
 def seeded(body: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tuple]]:
     """``body``, a storing kernel of the states ``seeds`` names (``stored_in_place``), with each state's seed stored in
-    the state's own buffer, and the extents of each buffer. The buffer has one slot ahead of the first step, which
-    holds the seed: the slot of step ``k + 1`` holds the state after step ``k``. So a step loads the slot at its own
-    coordinate and stores the next one, and no read is of a step before the first. The seed is stored ahead of the
-    first statement that stores or reads the state, over the state's cells in the order its store keeps them.
+    the state's own buffer, written out, and the extents of each buffer. The buffer has one slot ahead of the first
+    step, which holds the seed: the slot of step ``k + 1`` holds the state after step ``k``. So a step loads the slot
+    at its own coordinate and stores the next one, and no read is of a step before the first. The seed is stored ahead
+    of the first statement that stores or reads the state, over the state's cells in the order its store keeps them.
 
     A kernel reads its states this way where it runs their steps itself, among its other statements: the host runner,
     and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
     may be more than the recurrence has; a state nothing reads outside its steps but at the last keeps two slots, a
-    step storing over the slot two steps back (:func:`_two_slots`)."""
+    step storing over the slot two steps back (:func:`_two_slots`). That is a decision on storage, and it is taken
+    last: which reads stand inside the step loop is settled only once the kernel is written out, and no step of the
+    normal form may part or join nests over a buffer whose slots are stored twice."""
     extents: dict[str, tuple] = {}
     for write, scope in BodyAnalysis.from_body(body).writes:
         if write.output in seeds:
@@ -742,7 +744,7 @@ def seeded(body: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tu
             return stmt.replace(index=(_next(stmt.index[0]), *stmt.index[1:]))
         return stmt
 
-    slotted = Body(tuple(stmts)).map(slot)
+    slotted = written_out(Body(tuple(stmts)).map(slot))
     two = _two_slots(slotted, {name: extents[name][0] for name in seeds if name in extents})
     if not two:
         return slotted, extents
