@@ -117,15 +117,16 @@ def _sizeless(text: str) -> str:
 
 def _at_two_sizes():
     """The repository goldens' traced programs at two sizes, each a label and the program twice. A program with
-    symbolic dimensions is bound at twice and at four times its hints. A static one is paired with a program of the
-    same layer traced at another width: the two texts differ in their numbers alone, each by one power of two. At
-    another ratio the operations may differ with the size: a divisor is its reciprocal only where that is exact."""
+    symbolic dimensions is bound at 13 and at 26 times its hints, which is the size of no tensor: where the tokens are
+    as many as a weight's rows, one subroutine can read both. A static one is paired with a program of the same layer
+    traced at another width: the two texts differ in their numbers alone, each by one power of two. At another ratio
+    the operations may differ with the size: a divisor is its reciprocal only where that is exact."""
     layers: dict[str, list[tuple[str, list[int]]]] = defaultdict(list)
     programs = _programs()
     for text, (path, index) in programs.items():
         program = document_of(path).program(index)
         if hints := program.symbolic_hints():
-            yield _label(path, index), *(specialize_program(program, {name: by * hint for name, hint in hints.items()}) for by in (2, 4))
+            yield _label(path, index), *(specialize_program(program, {name: by * hint for name, hint in hints.items()}) for by in (13, 26))
             continue
         numbers = [int(number) for number in re.findall(r"(?<![\w.])\d+(?![\w.])", text)]
         layer = layers[re.sub(r"(?<![\w.])\d+(?![\w.])", "#", text)]
@@ -144,12 +145,6 @@ def _at_two_sizes():
 
 
 @pytest.mark.goldens
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,  # a gate that finds no pair, or whose lowering fails, is red
-    reason="the normal form reads sizes: at another size many kernels order their statements, operands or parameters another "
-    "way, and a few keep another value as a subroutine",
-)
 def test_a_kernel_has_the_same_form_at_two_sizes() -> None:
     """Between two sizes of a program, only the numbers of its kernels move."""
     pairs = list(_at_two_sizes())

@@ -915,30 +915,34 @@ its coordinates: not under a condition, not an accumulator another statement rea
 on folding, not a value that reads such an accumulator as far as its loop has run, and not one that reads a
 recurrence a step back by `Recur`: the rule reads such a read as a load of the recurrence's nest, and makes the value
 of a step there. Its parameters are what it reads of the coordinates bound outside it:
-- **Expressions, not coordinates.** A parameter is a whole expression of the outside coordinates (`h / 2`, a column
-  `2 * c + 1`), never a test. Values of one computation at other expressions are then one subroutine, called at each.
-  Where bare coordinates give fewer cells (a value that reads one coordinate through two expressions), the
-  parameters are the coordinates. Ahead of the cells comes how many values a reading leaves where they are, as no
-  repeated work on their own: a reading that makes each value a subroutine of its own names nothing where the
-  other makes them one.
-- **Sites are told one computation by their numbers.** Each value's statements, the expressions made parameters, are
-  numbered as the normal form numbers equal values; two sites of one number are one subroutine.
-- **The order of the parameters is their roles'.** A parameter's role is the number of the value with that parameter
+- **Digits, not coordinates.** What a value reads is its arguments: the whole expressions of the outside coordinates it
+  holds. Every coordinate they read is cut into digits by the divisors they read it by (`h / 3` beside `h` is the
+  head's group and its place in the group). An argument is then a sum of multiples of digits and an offset. A parameter
+  is one digit, or the digits every argument reads only together: a flat index of rows and columns is one parameter
+  until something reads its row. A coordinate that no divisor cuts into whole digits is read as it is, since a box over
+  its digits would hold cells no loop walks.
+- **An expression with no affine form** (a clamp) is a digit of its own where it reads a coordinate nothing else reads,
+  over the values it takes (`Expression::exact_range`, below). So a projection read at a padded token is the projection
+  over the tokens. Where every coordinate it reads is read beside it too, it is computed in the body: a padded row
+  beside the row shifted.
+- **The offset is the call's.** Each parameter is moved so that the first argument that reads it has no offset. A test
+  moves with what it compares, so the keys of one step and of the next are one subroutine. A test of a loaded value
+  is no argument. The step a parameter goes by is the call's too: the two columns `2 * j` and `2 * j + 1` of a pair
+  are the columns, read in one way.
+- **One way of reading is one subroutine.** The computation, its arguments over the parameters, and nothing else tell
+  two values apart, and all of it is read off one value alone: no order of the values, no size and no count of cells
+  decides it. Values that are read in other ways are always other subroutines.
+- **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
+  greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where the calls read one part
+  of each multiple and nothing between (the first three rows of every 64), the multiple is one side of the box and the
+  part another, so the box holds no row between the parts. A side counts its steps from the least, as the loops of the
+  kernel that stores the subroutine do: the body has the least and the step, and a call takes them off.
+- **The order of the parameters is their roles'.** An argument's role is the number of the value with that argument
   singled out and every buffer left unnamed. The order the kernel states them in follows where its statements stand,
-  which differs between two sites. Roles are compared by what they hold, never by a hash. Parameters of one role are
-  told apart by the buffers they index.
-- **A parameter is as small as its sites allow.** One every site reads as the same multiple plus the same offset is
-  what is multiplied (`16 * (k / 16)` is a value over `k / 16`). One the others give is computed in the body: a flat
-  index beside its row and column, `m / 8` beside `m / 4`, and one whose coordinates another parameter gives back
-  (`p` beside `128 * p + a`, with `a` under 128, is the index divided by 128; a padded row beside the row shifted).
-  One given in part keeps the terms of its sum the others do not give, where those span fewer cells at every site:
-  `128 * (h / 3) + c` beside `h` is the column `c`, and a site that writes the index whole beside its quotient
-  (`m` beside `m / 128`) is left the remainder. Each spans what its sites read of it: one past the largest value
-  its expression takes, its range where that is exact (`Expression::exact_range`, below), which a clamp's is.
-- **Two parameters are one value where the normal form spells them alike.** What the body computes for a site comes
-  back as that site's own text when the kernel is written out, so nothing is held equal that the first layer does
-  not spell alike, and no parameter starts at the least value its sites take: which sites are one subroutine would
-  then decide its body.
+  which differs between two sites. Roles are compared by what they hold, never by a hash. Arguments of one role are
+  told apart by the buffers they index, then by what they are but for their offsets, then by the offsets: two rows half
+  a head apart stand in one order however many heads on they are read. The parameters stand in the order the arguments
+  read them.
 - **The body is the normal form of one scope.** Every parameter is bound around the whole body, so the body is the
   normal form of the one scope that binds them all. It is read off the subroutine's storing kernel, where placement
   holds a value in the loop of the last parameter it reads; taken as it stands there, which values stood together

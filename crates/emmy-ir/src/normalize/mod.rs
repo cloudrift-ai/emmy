@@ -385,6 +385,7 @@ fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement
     }))
 }
 
+mod arguments;
 pub mod axes;
 pub mod calls;
 pub mod canonical;

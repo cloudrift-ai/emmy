@@ -295,7 +295,7 @@ pub(super) fn rebuild_product(factors: &[Expression], k: i64) -> Expression {
     out
 }
 
-pub(super) fn gcd(mut a: i64, mut b: i64) -> i64 {
+pub(crate) fn gcd(mut a: i64, mut b: i64) -> i64 {
     while b != 0 {
         (a, b) = (b, a % b);
     }
