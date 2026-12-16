@@ -156,12 +156,12 @@ def _nightly_summary(environment: Mapping[str, str]) -> tuple[str, str, int, lis
         title = "Nightly refresh cancelled"
         description = "The nightly refresh was cancelled before every job completed."
         color = CANCELLED_COLOR
-    elif all(result == "success" for result in results.values()):
+    elif all(result in {"success", "skipped"} for result in results.values()):
         title = "Nightly refresh completed"
+        filled = ", the hardware goldens filled" if results["FILL"] == "success" else ""
         description = (
             "CPU test durations and the recipe lifecycle were refreshed on main; "
-            "the compiler gaps were listed, every card's goldens held, the hardware goldens filled "
-            "and the candidate files pruned."
+            f"the compiler gaps were listed, every card's goldens held{filled} and the candidate files pruned."
         )
         color = SUCCESS_COLOR
     else:
