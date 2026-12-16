@@ -157,7 +157,7 @@ pub fn written_out(body: &Body) -> Result<Body> {
         let ordered = order_cells(&written)?;
         match ordered.ptr_eq(&written) {
             true => Ok(written),
-            false => operations(&ordered),
+            false => operations_over_shared_loops(&ordered),
         }
     })
 }
@@ -166,13 +166,13 @@ pub fn written_out(body: &Body) -> Result<Body> {
 /// writing out without the roll, which the roll reads a step with.
 pub(crate) fn expanded(body: &Body) -> Result<Body> {
     // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
-    let mut out = operations(&expand_calls(body)?)?;
+    let mut out = operations_over_shared_loops(&expand_calls(body)?)?;
     for _ in 0..8 {
         let expanded = expand_calls(&out)?;
         if expanded.ptr_eq(&out) {
             return Ok(out);
         }
-        out = operations(&expanded)?;
+        out = operations_over_shared_loops(&expanded)?;
     }
     unsettled(&out, "the writing out of a body's calls")
 }
@@ -273,7 +273,6 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     if canonical_loops {
         stmts = drop_size_one_free_axes(&stmts);
         stmts = drop_size_one_reduce_axes(&stmts);
-        stmts = canonicalize_free_axis_order(&stmts)?;
     }
     stmts = fold_trivial_selects(&stmts);
     stmts = fold_typed_zeros(&stmts);
@@ -395,6 +394,7 @@ pub mod definitions;
 pub mod demand;
 pub mod fold;
 mod in_place;
+pub mod nests;
 pub mod outline;
 pub mod place;
 pub mod ranges;
@@ -415,6 +415,7 @@ pub use congruent::*;
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
+use nests::operations_over_shared_loops;
 pub use outline::{outline_value, stored_subroutine, value_subroutine};
 pub use place::*;
 pub use ranges::*;

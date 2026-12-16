@@ -52,7 +52,7 @@ from emmy.compiler.ir.schedule.views import (
     NodeId,
     contraction_facts,
 )
-from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write, written_out
+from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write, in_store_order, written_out
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
 from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, refused_roots
@@ -211,69 +211,38 @@ def guarded_store(stmt: Statement) -> Write | None:
     return None
 
 
-def _sweep_specs(loop: Loop, outer: tuple) -> tuple[list, list[OutputSpec]] | None:
-    """One write-only output ``Loop`` (nests included) as ``(pure prefix, sweep specs)`` under the
-    ``outer`` axis path — ``None`` when a non-pure member other than a store or nested output loop
-    remains past the pure prefix. Specs come back in stream order — the store and nest positions
-    the source spelled, writes and nested loops interleaved as they stood — every path prefixed
-    with this loop's axis. The PATH is the one fact reconstitution cannot re-derive: a write's
-    index names its coordinates but not the loop nest's order, so the spec stores exactly what
-    extraction destroyed. A nested loop that rejoins a pure prefix ends the run, so a store or
-    nest ahead of it stays an impure member and the split declines — conservative, and the
-    round-trip gate would refuse the spelling anyway."""
-    path = (*outer, loop.axis)
-    inner = list(loop.body)
-    tail: list[OutputSpec] = []
-    while inner:
-        last = inner[-1]
-        if isinstance(last, Write):
-            tail.insert(0, OutputSpec(write=inner.pop(), sweep=path))
-            continue
-        if guarded_store(last) is not None:
-            tail.insert(0, OutputSpec(write=guarded_store(inner.pop()), sweep=path, when=last.cond))
-            continue
-        if isinstance(last, Loop) and not last.is_reduce:
-            nested = _sweep_specs(inner.pop(), path)
-            if nested is None:
-                return None
-            prefix, group = nested
-            tail[0:0] = group
-            if prefix:
-                inner.extend(prefix)  # a rejoined prefix is pure, so it also ends the store run
-                break
-            continue
-        break
-    return (inner, tail) if tail and all(s.pure for s in inner) else None
+def _parted(stmts, path: tuple = ()) -> tuple[list[Statement], list[OutputSpec]] | None:
+    """The pure statements of one scope and its stores in order, each store with the ``path`` of the output loops it
+    stands in, or ``None`` where a statement is neither, nor an output loop of both. The path is the one fact putting
+    the stores back cannot derive: a write's index names its coordinates but not the order of the loops around it."""
+    pure: list[Statement] = []
+    stores: list[OutputSpec] = []
+    for stmt in stmts:
+        if stmt.pure:
+            pure.append(stmt)
+        elif isinstance(stmt, Write):  # a recurrence's state is the kernel's store into its own buffer
+            stores.append(OutputSpec(write=stmt, sweep=path))
+        elif (write := guarded_store(stmt)) is not None:
+            stores.append(OutputSpec(write=write, sweep=path, when=stmt.cond))
+        elif isinstance(stmt, Loop) and not stmt.is_reduce and (held := _parted(stmt.body, (*path, stmt.axis))) is not None:
+            pure.extend(held[0])
+            stores.extend(held[1])
+        else:
+            return None
+    return pure, stores
 
 
 def extract_output_specs(stmts) -> tuple[tuple[Statement, ...], tuple[OutputSpec, ...]] | None:
-    """Split an effectful projection stmt stream into ``(pure stmts, OutputSpec decorations)`` — the
-    conversion-side inverse of :func:`apply_output_specs`, valid ONLY when the reconstitution
-    round-trips byte-identically (checked here; ``None`` otherwise). The trailing run of root
-    ``Write`` stmts and output loops splits off: a write is a plain spec, an output loop (a
-    non-reduce ``Loop`` holding writes and nested output loops — sibling sweeps included) gives
-    one ``sweep`` spec per write over its axis PATH (:func:`_sweep_specs`), its pure prefix
-    rejoining the stream. An already-pure stream returns ``(stmts, ())``."""
-    original = Body(stmts)
-    rest = list(stmts)
-    stores: list[OutputSpec] = []
-    while rest:
-        last = rest[-1]
-        if isinstance(last, Write):  # a recurrence's state is the kernel's store into its own buffer
-            stores.insert(0, OutputSpec(write=rest.pop()))
-            continue
-        if guarded_store(last) is not None:
-            stores.insert(0, OutputSpec(write=guarded_store(rest.pop()), when=last.cond))
-            continue
-        if isinstance(last, Loop) and not last.is_reduce and (swept := _sweep_specs(last, ())) is not None:
-            prefix, group = swept
-            stores[0:0] = group
-            rest = [*rest[:-1], *prefix]
-            continue
-        break
-    if all(s.pure for s in rest) and apply_output_specs(rest, stores) == original:
-        return tuple(rest), tuple(stores)
-    return None
+    """Split an effectful projection stmt stream into ``(pure stmts, OutputSpec decorations)`` — the conversion-side
+    inverse of :func:`apply_output_specs`, valid only where putting the stores back gives the stream again, each scope
+    in the order of its stores (``in_store_order``); ``None`` otherwise. A store is a plain spec, one under output
+    loops a ``sweep`` spec over their axis path (:func:`_parted`). An already pure stream returns ``(stmts, ())``."""
+    if (parted := _parted(stmts)) is None:
+        return None
+    pure, stores = parted
+    if apply_output_specs(pure, stores) != in_store_order(stmts, [spec.write for spec in stores]):
+        return None
+    return tuple(pure), tuple(stores)
 
 
 def _index_reads(edge: Fold):

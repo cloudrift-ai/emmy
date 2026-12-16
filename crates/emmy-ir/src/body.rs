@@ -1231,6 +1231,72 @@ fn read_dependencies(
         .collect()
 }
 
+/// The statements and loops of each scope of `body` in the order of the kernel's `stores`, a store of a buffer ahead of
+/// what loads it. What holds a store stands by the first one it holds. What loads a buffer the kernel stores itself, or reads what
+/// does, stands right ahead of the first store that reads it, so behind the ones it loads. Everything else stays
+/// ahead. A store is told by its buffer and where it stores: a kernel may store one buffer from two of its loops, a
+/// state's seed ahead of its steps.
+pub fn in_store_order(body: &Body, stores: &[&Statement]) -> Body {
+    let store_at = |stmt: &Statement| {
+        match stmt {
+        Statement::Write(write) => stores.iter().position(|store| {
+            matches!(store, Statement::Write(own) if own.output == write.output && own.index == write.index)
+        }),
+        _ => None,
+    }
+    };
+    let stored = |buffer: &Name| {
+        stores
+            .iter()
+            .any(|store| matches!(store, Statement::Write(own) if own.output == *buffer))
+    };
+    let mut late: HashSet<Name> = HashSet::new();
+    let mut items: Vec<(Option<usize>, bool, &Arc<Statement>)> = Vec::new();
+    for stmt in body.stmts() {
+        let held = Body::new(vec![stmt.clone()]);
+        let first = held
+            .iter_stmts()
+            .iter()
+            .filter_map(|inner| store_at(inner))
+            .min();
+        let loads = held.buffers().0.iter().any(stored)
+            || free_names(stmt).iter().any(|name| late.contains(name));
+        if loads {
+            late.extend(exposed_defines(stmt));
+        }
+        items.push((first, loads, stmt));
+    }
+    let mut first_read: HashMap<Name, usize> = HashMap::new();
+    let mut ranked: Vec<(usize, Arc<Statement>)> = Vec::with_capacity(items.len());
+    for (first, loads, stmt) in items.into_iter().rev() {
+        let reader = || {
+            exposed_defines(stmt)
+                .iter()
+                .filter_map(|name| first_read.get(name).copied())
+                .min()
+        };
+        let at = first.or_else(|| if loads { reader() } else { None });
+        if let Some(at) = at {
+            for name in free_names(stmt) {
+                let read = first_read.entry(name).or_insert(at);
+                *read = at.min(*read);
+            }
+        }
+        let stmt = match &**stmt {
+            Statement::Loop(l) if first.is_some() && !l.is_reduce() => {
+                let mut held = l.clone();
+                held.body = in_store_order(&l.body, stores);
+                Arc::new(Statement::Loop(held))
+            }
+            _ => stmt.clone(),
+        };
+        ranked.push((at.unwrap_or(0), stmt));
+    }
+    ranked.reverse();
+    ranked.sort_by_key(|(at, _)| *at);
+    Body::new(ranked.into_iter().map(|(_, stmt)| stmt).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

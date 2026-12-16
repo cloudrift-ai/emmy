@@ -9,7 +9,7 @@ the tile ops read it without reading each other.
 
 from __future__ import annotations
 
-from emmy.compiler.ir.stmt import Body, Loop, Write, exposed_defines, free_names
+from emmy.compiler.ir.stmt import Body, Loop, Write, exposed_defines, free_names, in_store_order
 
 
 def _sweep_start(stmts, axis_name: str) -> int:
@@ -77,7 +77,8 @@ def apply_output_specs(stmts, specs, *, observed: frozenset = frozenset()) -> Bo
     sibling nests legitimately reuse inner axis names, and only an identical prefix is the same
     source loop.) The ONE reconstitution rule the scheduler's tail gates, the materializer's
     zero-axis ``Fold`` peel and ``030_cut`` share, so the lowered kernels stay byte-identical to
-    the stored-``Write`` era. A TERM places its stores itself (:meth:`Fold.lower`)."""
+    the stored-``Write`` era. A value that loads a buffer the kernel stores itself stands behind that store
+    (``in_store_order``). A TERM places its stores itself (:meth:`Fold.lower`), in that order too."""
     out = list(stmts)
     stores = list(specs)
     index = 0
@@ -107,7 +108,7 @@ def apply_output_specs(stmts, specs, *, observed: frozenset = frozenset()) -> Bo
                 # row is a value computed over it), so the run reaches at least to it.
                 out, built = _swept(out, min(_sweep_start(out, axis.name), built), axis, holding=built)
         index = end
-    return Body(tuple(out))
+    return in_store_order(out, [spec.write for spec in specs])
 
 
 def _shares_prefix(later, path: tuple, length: int) -> bool:

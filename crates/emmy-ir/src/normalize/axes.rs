@@ -4,12 +4,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{assign, canonicalize_expressions, substituted, with_bodies};
+use super::{assign, canonicalize_expressions, substituted};
 use crate::body::{Body, free_ssa};
 use crate::expr::{Expr, Expression, affine_form};
 use crate::field::AxisRef;
 use crate::numbering::{Chains, Key, descriptor, digest};
-use crate::order::is_protocol;
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -307,44 +306,6 @@ fn content_key(body: &Body) -> Key {
     Key::Num(digest(body, None, Chains::Flat).0)
 }
 
-/// Sort each outer free-loop chain. A loop the nest reads its own store back along (`Body::reads_back`) stands
-/// outside the loops it does not. Each of the two groups takes row-major output storage
-/// order: by the depth every store carries each axis at,
-/// or, where stores of different rank carry them at different depths, by the order the stores agree on. Where the
-/// stores do not order it, by what the body does with each axis and then by the nest of the least identity: both
-/// read off the body's digest, never off its text, which names values and orders statements as the round before
-/// left them. A nest that stands beside other statements (a
-/// scalar the kernel loads ahead of it) is ordered as one that stands alone: what stands beside a nest says nothing
-/// of its order, and a kernel written out again would otherwise keep the order its nest took while it stood alone.
-pub fn canonicalize_free_axis_order(body: &Body) -> Result<Body> {
-    if body.len() == 1 {
-        return ordered_nest(body);
-    }
-    let stmts = body
-        .stmts()
-        .iter()
-        .map(|stmt| Ok(ordered_nest(&Body::new(vec![stmt.clone()]))?.stmts()[0].clone()))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(body.rebuilt(stmts))
-}
-
-/// Whether `stmt` stands wherever its readers do: a value, or a block with no effect (a reduction). Placement holds
-/// each at the shallowest scope that binds what it reads, so where one stands between the loops of a nest follows
-/// the order of the loops, and says nothing of it.
-fn free_to_move(stmt: &Arc<Statement>) -> bool {
-    match stmt.nested().is_empty() {
-        true => stmt.is_pure() || matches!(**stmt, Statement::Call(_)),
-        false => {
-            !stmt.has_side_effects()
-                && !stmt
-                    .nested()
-                    .iter()
-                    .flat_map(|child| child.iter_stmts())
-                    .any(|member| is_protocol(&member))
-        }
-    }
-}
-
 /// The loops of `chain`, a nest's free loops or some of them, in order, outermost first, read off `terminal`, the
 /// nest with every statement in its innermost loop.
 fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
@@ -488,75 +449,21 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
     )
 }
 
-/// [`canonicalize_free_axis_order`] of a body of one statement. The nest is its free loops one inside the other,
-/// through what placement holds between them: a value of the outer loop alone stands ahead of the inner one, and a
-/// nest that arrives so is the nest that arrives with every statement in its innermost loop.
-fn ordered_nest(body: &Body) -> Result<Body> {
-    let ordered_within = |stmt: &Arc<Statement>| -> Result<Arc<Statement>> {
-        let nested = stmt.nested();
-        let bodies = nested
-            .iter()
-            .map(canonicalize_free_axis_order)
-            .collect::<Result<Vec<_>>>()?;
-        Ok(
-            match bodies.iter().zip(&nested).all(|(new, old)| new.ptr_eq(old)) {
-                true => stmt.clone(),
-                false => with_bodies(stmt, bodies),
-            },
-        )
-    };
-    let mut chain: Vec<Loop> = Vec::new();
-    // The scope that holds each loop of the chain, and what stands ahead of the loop in it.
-    let mut scopes: Vec<(Body, Vec<Arc<Statement>>)> = Vec::new();
-    let mut current = body.clone();
-    while let Some((last, before)) = current.stmts().split_last()
-        && let Statement::Loop(l) = &**last
-        && !l.is_reduce()
-        && before.iter().all(free_to_move)
-    {
-        let before = before.iter().map(ordered_within).collect::<Result<_>>()?;
-        chain.push(l.clone());
-        scopes.push((current.clone(), before));
-        current = l.body.clone();
-    }
-    let innermost = current
-        .stmts()
-        .iter()
-        .map(ordered_within)
-        .collect::<Result<Vec<_>>>()?;
-    // The nest with every statement in its innermost loop: what its order is read off.
-    let terminal = Body::new(
-        scopes
-            .iter()
-            .flat_map(|(_, before)| before)
-            .chain(&innermost)
-            .cloned()
-            .collect(),
-    );
-    // A loop the nest reads its own store back along stands outside the loops it does not.
+/// The free loops `chain` of one nest in storage order, outermost first, read off `terminal`, the nest with every
+/// statement in its innermost loop. A loop the nest reads its own store back along (`Body::reads_back`) stands outside
+/// the loops it does not. Each of the two groups takes row-major output storage order: by the depth the store carries
+/// each axis at, or, where stores of different rank carry them at different depths, by the order the stores agree on.
+/// Where the stores do not order it, by what the body does with each axis and then by the nest of the least identity:
+/// both read off the body's digest, never off its text, which names values and orders statements as the round before
+/// left them.
+pub(crate) fn storage_order(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
     let (back, free): (Vec<Loop>, Vec<Loop>) = chain
         .iter()
         .cloned()
         .partition(|l| terminal.reads_back(&l.axis.name));
-    let mut sorted = ordered_chain(&terminal, &back)?;
-    sorted.extend(ordered_chain(&terminal, &free)?);
-    // A nest that stands in its order keeps what placement holds between its loops where it is.
-    if sorted.iter().zip(&chain).all(|(a, b)| a.same(b)) {
-        let mut result = current.rebuilt(innermost);
-        for (l, (scope, before)) in chain.iter().zip(&scopes).rev() {
-            let looped = match result.ptr_eq(&l.body) {
-                true => scope.stmts()[before.len()].clone(),
-                false => loop_over(l.axis.clone(), result, l).stmts()[0].clone(),
-            };
-            result = scope.rebuilt(before.iter().cloned().chain([looped]).collect());
-        }
-        return Ok(result);
-    }
-    let mut result = terminal;
-    for l in sorted.iter().rev() {
-        result = loop_over(l.axis.clone(), result, l);
-    }
-    Ok(result)
+    let mut sorted = ordered_chain(terminal, &back)?;
+    sorted.extend(ordered_chain(terminal, &free)?);
+    Ok(sorted)
 }
 
 #[cfg(test)]

@@ -666,55 +666,16 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
         return stored if cells == stored.axes else Subroutine(stored.name, cells, stored.body, stored.result)
 
     seeds = {name: over_states(target) for target, name in cuts.items()}
-    return _seeds_ahead(tuple(stored), seeds), seeds
-
-
-def first_touch(stmts: list[Statement], state: str) -> int | None:
-    """Where the first of ``stmts`` that stores or reads ``state``, at any depth, stands: what the state's seed must
-    stand ahead of."""
-    touched = (
-        {each.input if isinstance(each, Load) else each.output for each in Body((stmt,)).iter() if isinstance(each, (Load, Write))}
-        for stmt in stmts
-    )
-    return next((at for at, names in enumerate(touched) if state in names), None)
-
-
-def _seeds_ahead(stmts: tuple[Statement, ...], seeds: dict[str, Subroutine]) -> Body:
-    """``stmts`` with the stores of every buffer a statement reads ahead of it, and theirs ahead of them: a recurrence
-    that runs its steps ahead of the rest may read a value the rest stores, and that value another. A statement that
-    stores or reads a state reads what the state's seed reads too: no statement of the storing kernel reads a seed,
-    so normalization may have placed its buffers' stores after. A statement keeps its place where nothing it reads is
-    stored behind it."""
-    accesses = []
-    for stmt in stmts:
-        leaves = list(Body((stmt,)).iter())
-        stored = {each.output for each in leaves if isinstance(each, Write)}
-        read = {each.input for each in leaves if isinstance(each, Load)}
-        read |= {buffer for state, seed in seeds.items() if state in read | stored for buffer in seed.buffers}
-        accesses.append((read, stored))
-    out: list[Statement] = []
-    placed: set[int] = set()
-
-    def place(at: int, pending: frozenset[int]) -> None:
-        read = accesses[at][0]
-        for writer, (_, stored) in enumerate(accesses):
-            if writer not in placed and writer not in pending and writer != at and stored & read:
-                place(writer, pending | {at})
-        if at not in placed:
-            placed.add(at)
-            out.append(stmts[at])
-
-    for at in range(len(stmts)):
-        place(at, frozenset())
-    return Body(tuple(out))
+    return stored, seeds
 
 
 def seeded(body: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tuple]]:
     """``body``, a storing kernel of the states ``seeds`` names (``stored_in_place``), with each state's seed stored in
     the state's own buffer, written out, and the extents of each buffer. The buffer has one slot ahead of the first
     step, which holds the seed: the slot of step ``k + 1`` holds the state after step ``k``. So a step loads the slot
-    at its own coordinate and stores the next one, and no read is of a step before the first. The seed is stored ahead
-    of the first statement that stores or reads the state, over the state's cells in the order its store keeps them.
+    at its own coordinate and stores the next one, and no read is of a step before the first. The seed is stored over
+    the state's cells in the order its store keeps them, and the normal form places it: behind the stores of what it
+    reads, ahead of what reads the state.
 
     A kernel reads its states this way where it runs their steps itself, among its other statements: the host runner,
     and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
@@ -730,13 +691,12 @@ def seeded(body: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tu
             extents[write.output] = (steps + 1, *(axis.extent for axis in seeds[write.output].axes))
     stmts: list[Statement] = list(body)
     for name, seed in seeds.items():
-        first = first_touch(stmts, name)
         at = tuple(Var(axis.name) for axis in seed.axes)
         fill: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
         for axis in reversed(seed.axes):
             fill = (Loop(axis, fill),)
         # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
-        stmts[first:first] = (stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill)))
+        stmts[:0] = (stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill)))
 
     def slot(stmt: Statement) -> Statement:
         """A read or a store of a state at the slot that holds its step: one past it."""

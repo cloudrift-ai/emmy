@@ -589,20 +589,19 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
     stored = {state for loop, above in carrying_loops(plain, states) for state in stored_states(loop, above, states)}
 
     def reach(index) -> Dim:
-        """One past the last position ``index`` reaches: a coordinate, a number, a coordinate some slots on, or one of
-        ``n`` slots a step takes in turn."""
-        if isinstance(index, Literal):
-            return Dim(int(index.value) + 1)
+        """One past the last position ``index`` reaches: a coordinate, a number, a coordinate some slots on, the digits
+        of a coordinate, or one of ``n`` slots a step takes in turn."""
         if isinstance(index, BinaryExpression) and index.op == "%" and isinstance(index.right, Literal):
             return Dim(int(index.right.value))
-        found = affine_form(index, index.free_vars())
-        anchor = None if found is None else found[0].simplify(SimplifyCtx.empty())
-        # An own buffer is stored at a coordinate plus a number, or at a remainder, which the lines above read.
-        assert isinstance(anchor, Literal) and len(found[1]) == 1 and set(found[1].values()) == {1}, (
+        anchor, terms = affine_form(index, index.free_vars()) or (None, {})
+        anchor = None if anchor is None else anchor.simplify(SimplifyCtx.empty())
+        # An own buffer is stored at a sum of coordinates and a number, or at a remainder, which the lines above read.
+        assert isinstance(anchor, Literal) and all(by > 0 for by in terms.values()), (
             f"TileOp {tile.name!r}: no extent bounds the store of one of its own buffers at {index}"
         )
-        ((name, _),) = found[1].items()
-        return tile.axis_of(name).extent + int(anchor.value)
+        if list(terms.values()) == [1]:
+            return tile.axis_of(*terms).extent + int(anchor.value)
+        return Dim(int(anchor.value) + 1 + sum(by * (tile.axis_of(name).extent.as_static() - 1) for name, by in terms.items()))
 
     ports = []
     for name in tile.own_buffers:

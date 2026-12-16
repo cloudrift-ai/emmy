@@ -1072,7 +1072,7 @@ mod tests {
     w = exp(v)
     u = w * r
     out[i, j] = u
-for m in 0..4:
+for m in 0..3:
   d = load A[m]
   e = load B[m]
   for n in 0..16:
@@ -1144,7 +1144,8 @@ for m in 0..4:
     #[test]
     fn a_flat_index_one_site_writes_whole_is_its_row_and_its_column() {
         // One site reads the flat index as a row and a column, beside the row; the other reads it whole, beside its
-        // quotient. Less the row's cells the index is the column at both: at the second site, its remainder.
+        // quotient. Less the row's cells the index is the column at both: at the second site, its remainder. The
+        // second walks one cell less, so it is cut into no whole rows and stays a nest of its own.
         let seen = formed(
             "for i in 0..4:
   for j in 0..8:
@@ -1154,7 +1155,7 @@ for m in 0..4:
       p = a * b
       s <- add(s, p) over k
     out[i, j] = s
-for m in 0..32:
+for m in 0..31:
   for k in 0..8:
     c = load A[m, k]
     d = load B[m / 8, k]

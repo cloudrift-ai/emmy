@@ -974,6 +974,22 @@ pub fn written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>
     }
 }
 
+/// The statements and loops of each scope in the order of the kernel's `stores`, a store of a buffer ahead of what loads
+/// it (`emmy_ir::body::in_store_order`).
+#[pyfunction]
+pub fn in_store_order<'py>(
+    body: &Bound<'py, PyAny>,
+    stores: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyBody>> {
+    let stores: Vec<_> = stores
+        .iter()
+        .map(statement_from_py)
+        .collect::<PyResult<_>>()?;
+    let stores: Vec<&Statement> = stores.iter().map(|store| &**store).collect();
+    let ordered = emmy_ir::body::in_store_order(&PyBody::from_iterable(body)?, &stores);
+    PyBody::wrap(body.py(), &ordered)
+}
+
 /// A kernel in normal form with the values of its steps computed where they are read, its other subroutines kept
 /// (`emmy_ir::normalize::steps_written_out`). The body itself when that is what it is.
 #[pyfunction]
@@ -1201,6 +1217,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(written_out, m)?)?;
     m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;
+    m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(one_operation_per_definition, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;
