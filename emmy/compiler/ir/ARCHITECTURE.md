@@ -484,25 +484,26 @@ it runs over the cells no loop around that loop binds: a loop around it binds th
 loop's coordinate, and its other rounds run the step of the other cells (`cells_around`). A loop around that binds
 no one cell of every call would run every step again each round, so such a recurrence is not run in the kernel.
 
-Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`, which reads every
-other subroutine written out): the one writer of a subroutine's storing kernel, `cut_subroutines`, run in place, stores
-the recurrence's value at its step and cell into a buffer the subroutine names, and a `Recur` becomes a load of that
-buffer one step back. The step is the buffer's first coordinate. The cells follow in the order the kernel's walk
+Every reader that needs the state as memory reads the recurrence's storing kernel (`stored_in_place`, which reads
+every other subroutine written out): the one writer of a subroutine's storing kernel, `cut_subroutines`, run in place,
+stores the recurrence's value at its step and cell into a buffer the subroutine names, and a `Recur` becomes a load of
+that buffer one step back. The step is the buffer's first coordinate. The cells follow in the order the kernel's walk
 reaches them (`walk_orders`, the layout every stored value has: each argument of the call by the innermost loop it
 reads, the slower ahead), which is no order of the recurrence's parameters: where a cell stands in a state's store is
 a layout, and a layout follows the kernel that reads the value. The seed is handed out over the cells in that same
-order, and every reader finds a cell by what the step does with it, never by its place. The store of a step
-is the last statement of its scope: every other read of the state there is of a step before, and stands ahead of it. A
+order, and every reader finds a cell by what the step does with it, never by its place. The store of a step is the
+last statement of its scope: every other read of the state there is of a step before, and stands ahead of it. A
 recurrence the kernel does not run step by step runs its steps in a nest of its own, ahead of the rest, and every call
-of it reads the state there, a call at the step's own coordinates too: one nest stores each state. The normal form
-places the nests and the seed (`merge_sibling_nests`, below): what loads a buffer the kernel stores stands behind its
-store, and the steps of a state are the loop its nests share. The seed comes back beside the body. A kernel that runs the
-steps itself stores the seed in the state's own buffer, in a slot ahead of the first step (`seeded`): a step loads the
-slot at its own coordinate and stores the next one, which is how the host runner and the lift read such a kernel. Where
-a kernel is the steps of its states and nothing else, the Tile lift takes the loop of the step as the kernel's serial
-axis instead: the term is one step, the store into the state one of the kernel's stores, and a load of the state a slab
-(`ir/tile/ARCHITECTURE.md`). The classic schedule realizes those steps as launches in order over a state buffer, or,
-where the row's `STAGE` keeps the state in shared memory or registers, inside a CTA as a loop.
+of it reads the state there, a call at the step's own coordinates too: one nest stores each state, behind the nests
+that store what its steps read (another state, a value the kernel keeps). The normal form places the nests
+(`merge_sibling_nests`, below), the steps of a state the loop its nests share. The seed comes back beside the body. A
+kernel that runs the steps itself stores the seed in the state's own buffer, ahead of every nest that touches the
+state and in a slot ahead of the first step (`seeded`, over the nests as `storing_nests` hands them out): a step loads
+the slot at its own coordinate and stores the next one, which is how the host runner and the lift read such a kernel.
+Where a kernel is the steps of its states and nothing else, the Tile lift takes the loop of the step as the kernel's
+serial axis instead: the term is one step, the store into the state one of the kernel's stores, and a load of the
+state a slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes those steps as launches in order over a state
+buffer, or, where the row's `STAGE` keeps the state in shared memory or registers, inside a CTA as a loop.
 
 **A loop may walk a range.** A `Loop` states where its axis walks when that is not all of it: a start and an exclusive
 end (`axis::Range`), each over the coordinates around the loop and the symbolic dims, affine or a `min` / `max` of
@@ -1172,18 +1173,26 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   - **Digits.** A coordinate one nest reads by a quotient and another by its parts (`h / 3` beside `3 * g + j`) is
     compared by its digits, cut by every divisor any nest reads it by. Digits every nest reads together are one loop.
   - **The order.** The coordinate the most nests have stands outermost, so a batch every nest shares spreads the whole
-    kernel. Ties go to the steps of a state, then to what the buffers match, then to storage order.
-  - **The steps of a state** run in order. A state is a buffer a nest reads back itself, or through a nest that reads it
-    (a step that reads a value the kernel keeps, which reads the state). Its steps are the coordinate every such read
-    takes at an earlier value, shown by ranges, branch by branch of a clamp like `1 <= t ? t - 1 : 0`. A load of an
-    earlier step is legal in the step loop at any cell. A cell the step reads at another value of itself stands inside
-    the step loop, whatever the count says: no cell runs its steps alone. The step loop is never cut into digits. Where
-    no coordinate is shown to be the steps (`t % 2`), the body is left as it stands.
-  - **Where a nest stands.** What loads a buffer the kernel stores stands behind its store, wherever the text has it: a
-    buffer a kernel stores holds what the kernel stored. A recurrence's call loads what its body and its seed load.
-    Nests that share their outer loop stand in one, as far as none waits on another through a statement outside it; the
-    loop most of them are in is formed first. Stores that wait on each other at one step have no order, and
-    normalization refuses the body.
+    kernel. Ties go to the steps of a state, then to what the buffers match, then to storage order. Ahead of the count
+    stand the orders the nests ask for: a nest wants the steps of its state outside the cells it mixes, and nests that
+    read each other's stores want the steps they share outside every loop one of them lacks. These are orders between
+    loops, so one loop may be a cell to one nest and the steps of another. Two coordinates that would close a circle
+    of them are never one.
+  - **The steps of a state** run in order. A state is a buffer a nest reads back itself, or through a nest that reads
+    it (a step that reads a value the kernel keeps, which reads the state). Its steps are the coordinate every such
+    read takes at an earlier value, shown by ranges, branch by branch of a clamp like `1 <= t ? t - 1 : 0`, or at a
+    number: a state of two steps reads its one earlier step at 0. A load of an earlier step is legal in the step loop
+    at any cell. A cell the step reads at another value of itself is one it mixes. The step loop is never cut into
+    digits.
+  - **Where a nest stands.** The order of the body is the truth: no load passes a store of its buffer, and no store
+    another store of one cell. Which of two accesses goes first is read off the loops the body has around both: the
+    rounds that touch one cell come in the order of the first loop they differ in, and in one round the statements in
+    the order of the text. A recurrence's call loads what its body and its seed load. Nests that share their outer
+    loop stand in one, as far as none waits on another through a statement outside it; the loop most of them are in is
+    formed first.
+  - **What has no order but the body's.** Where a nest is a state and no coordinate is shown to be its steps (slots
+    its steps share in turn, `t % 2`), or the indices do not say which access goes first, the loop around it is kept
+    whole as one statement, and the other nests merge beside it.
 
   The merge runs between two runs of the other steps, since a merged loop makes equal values one and a placed value can
   free a loop, until neither changes the body.

@@ -486,11 +486,13 @@ def cut_subroutines(
         return Body(tuple(out))
 
     rest = body.map(read)
-    # A value of a step is stored at the head of its loop, ahead of everything that reads it. A state read back
+    # A value of a step is stored at the head of its loop, ahead of everything that reads it, another such value among
+    # them. A state read back
     # along a loop runs its step at the tail, after everything that reads the step before. Several may share a loop.
     first: dict[str, tuple[Statement, ...]] = {}
-    for target, (_, loop, _, _) in held.items():
-        first[loop] = (*first.get(loop, ()), *held_step(target))
+    for target in definitions(body):
+        if target in held:
+            first[held[target][1]] = (*first.get(held[target][1], ()), *held_step(target))
     steps: dict[str, tuple[Statement, ...]] = {}
     for target, (loop, _) in along.items():
         steps[loop.axis.name] = (*steps.get(loop.axis.name, ()), *step_along(target))
@@ -573,6 +575,12 @@ def nest_of(stmt: Statement) -> tuple[list[Loop], list[tuple[Statement, ...]]]:
 
 
 def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
+    """The storing kernel of ``body``, its nests over the loops they share, and the seeds (``storing_nests``)."""
+    nests, seeds = storing_nests(body)
+    return (written_out(nests), seeds) if seeds else (nests, seeds)
+
+
+def storing_nests(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     """``body``, a kernel written out (``written_out``), with each recurrence as its storage says. It is read as it
     is given: a reader that rewrote the written-out kernel keeps its spelling. Every recurrence ``body`` reaches is read
     from a state of its own, named as the recurrence (a second one of that name, over other buffers, with its number
@@ -598,7 +606,7 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     orders = {target: (0, *(position for position in order if position)) for target, order in walk_orders(body, tuple(cuts)).items()}
     ahead, rest = cut_subroutines(body, cuts, orders, in_place=in_place)
     # Each nest is expanded alone, among its own loops; the normal form of the whole then shares what two nests hold.
-    stored = written_out(Body(tuple(stmt for part in (*ahead.values(), rest) for stmt in expand_calls(part))))
+    nests = _behind_what_it_reads({name: expand_calls(piece) for name, piece in ahead.items()}, expand_calls(rest))
 
     def over_states(target: Subroutine) -> Subroutine:
         """The seed of ``target`` reading the states, over the state's cells in the order the store keeps them."""
@@ -610,16 +618,47 @@ def stored_in_place(body: Body) -> tuple[Body, dict[str, Subroutine]]:
         return stored if cells == stored.axes else Subroutine(stored.name, cells, stored.body, stored.result)
 
     seeds = {name: over_states(target) for target, name in cuts.items()}
-    return stored, seeds
+    return nests, seeds
 
 
-def seeded(body: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tuple]]:
-    """``body``, a storing kernel of the states ``seeds`` names (``stored_in_place``), with each state's seed stored in
-    the state's own buffer, written out, and the extents of each buffer. The buffer has one slot ahead of the first
+def _behind_what_it_reads(ahead: dict[str, Body], rest: Body) -> Body:
+    """The nests ``ahead``, each the steps of the state it is named for, then ``rest``, each behind what it reads. Steps
+    may read a buffer ``rest`` stores, a value the kernel keeps: its nest then stands ahead of them."""
+    kept = dict.fromkeys(write.output for write in rest.writes)
+    placed: set[str] = set()
+    out: list[Statement] = []
+
+    def place(name: str) -> None:
+        """The steps of ``name``, behind the steps and the kept values they read, at any depth."""
+        placed.add(name)
+        read, needed = [load.input for load in ahead[name].loads], []
+        for buffer in read:
+            if buffer in placed or buffer in needed:
+                continue
+            if buffer in ahead:
+                place(buffer)
+            elif buffer in kept:
+                needed.append(buffer)
+                read.extend(load.input for load in storing(rest, (buffer,)).loads)
+        needed = [buffer for buffer in needed if buffer not in placed]
+        placed.update(needed)
+        out.extend(storing(rest, needed))
+        out.extend(ahead[name])
+
+    for name in ahead:
+        if name not in placed:
+            place(name)
+    left = [name for name in kept if name not in placed]
+    return Body((*out, *(rest if len(left) == len(kept) else storing(rest, left))))
+
+
+def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tuple]]:
+    """The storing kernel of the states ``seeds`` names (its ``storing_nests``) with each state's seed stored in the
+    state's own buffer, written out, and the extents of each buffer. The buffer has one slot ahead of the first
     step, which holds the seed: the slot of step ``k + 1`` holds the state after step ``k``. So a step loads the slot
     at its own coordinate and stores the next one, and no read is of a step before the first. The seed is stored over
-    the state's cells in the order its store keeps them, and the normal form places it: behind the stores of what it
-    reads, ahead of what reads the state.
+    the state's cells in the order its store keeps them, ahead of the first nest that touches the state: a state the
+    seed reads has its steps in a nest of their own ahead of that one.
 
     A kernel reads its states this way where it runs their steps itself, among its other statements: the host runner,
     and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
@@ -628,19 +667,26 @@ def seeded(body: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, tu
     last: which reads stand inside the step loop is settled only once the kernel is written out, and no step of the
     normal form may part or join nests over a buffer whose slots are stored twice."""
     extents: dict[str, tuple] = {}
-    for write, scope in BodyAnalysis.from_body(body).writes:
+    for write, scope in BodyAnalysis.from_body(nests).writes:
         if write.output in seeds:
             # A state of one step is stored at ``0``, under no loop of its own.
             steps = next((axis.extent for axis in scope.enclosing if write.index[0] == Var(axis.name)), 1)
             extents[write.output] = (steps + 1, *(axis.extent for axis in seeds[write.output].axes))
-    stmts: list[Statement] = list(body)
+    fills: dict[str, list[Statement]] = {}
     for name, seed in seeds.items():
         at = tuple(Var(axis.name) for axis in seed.axes)
         fill: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
         for axis in reversed(seed.axes):
             fill = (Loop(axis, fill),)
         # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
-        stmts[:0] = (stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill)))
+        fills[name] = [stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill))]
+
+    stmts: list[Statement] = []
+    for stmt in nests:
+        held = Body((stmt,))
+        for name in sorted(fills.keys() & ({load.input for load in held.loads} | {write.output for write in held.writes})):
+            stmts.extend(fills.pop(name))
+        stmts.append(stmt)
 
     def slot(stmt: Statement) -> Statement:
         """A read or a store of a state at the slot that holds its step: one past it."""

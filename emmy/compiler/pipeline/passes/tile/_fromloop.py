@@ -28,7 +28,7 @@ from emmy.compiler.ir.expression import (
     apply,
 )
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import fed, in_step, recurrence, recurrences, seeded, stored_in_place
+from emmy.compiler.ir.loop.assembly import fed, in_step, recurrence, recurrences, seeded, stored_in_place, storing_nests
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import EXTENTS, Fold, binding_extents
 from emmy.compiler.ir.sigma import Sigma
@@ -1006,7 +1006,9 @@ def peeled_steps(body: Body) -> tuple[dict[str, State], list, list, list]:
         serial and _in_floats(plain, states) and all(state.step == serial[0].name and read_whole(state.seed) for state in states.values())
     )
     if states and not launched:
-        plain, _ = seeded(plain, {name: state.seed for name, state in states.items()})
+        summed, _ = running_sums(body)
+        nests, seeds = storing_nests(summed)
+        plain, _ = seeded(_typed_states(nests, summed), seeds)
         states = {}
         free, serial, cell = _peel(plain, states)
     return states, free, serial, cell

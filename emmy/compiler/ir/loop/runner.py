@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from emmy.compiler.ir.address import flat_accesses
-from emmy.compiler.ir.loop.assembly import seeded, stored_in_place
+from emmy.compiler.ir.loop.assembly import seeded, storing_nests
 from emmy.compiler.ir.loop.render import RenderCtx, render_body
 from emmy.compiler.ir.stmt import written_out
 from emmy.compiler.ir.types import explicit_conversions
@@ -102,7 +102,7 @@ def render_loopop_cpp(
     params_text = ", ".join(sig_parts)
 
     # A recurrence is named by its content once the body is written out, and its state by the recurrence.
-    body, states = seeded(*stored_in_place(written_out(loop.body)))
+    body, states = seeded(*storing_nests(written_out(loop.body)))
     lines = []
     for name, extents in states.items():
         shapes[name] = tuple(int(extent.as_static()) for extent in extents)

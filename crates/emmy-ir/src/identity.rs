@@ -1117,17 +1117,15 @@ mod tests {
         );
     }
 
-    /// A buffer a kernel stores holds what the kernel stored, so where the text loads it ahead of the store says
-    /// nothing.
     #[test]
-    fn a_read_stands_behind_the_write_to_its_buffer_wherever_the_text_has_it() {
-        let prefix = "let replacement = 7.0";
+    fn a_read_keeps_its_place_across_a_write_to_its_buffer() {
+        let prefix = "old = load B[]\nlet replacement = 7.0\nP[] = old";
         let write = "B[] = replacement";
         let read = "new = load B[]";
         let observe = "O[] = new";
         let after_write = [prefix, write, read, observe].join("\n");
         let before_write = [prefix, read, write, observe].join("\n");
-        assert_eq!(key(&after_write), key(&before_write));
+        assert_ne!(key(&after_write), key(&before_write));
     }
 
     /// Updates to one reduction state retain their execution order.

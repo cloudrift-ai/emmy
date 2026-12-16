@@ -10,10 +10,12 @@
 //!   it, though the proof did not pair the two: what a term tests folds at the ends of a window. So is a reduction
 //!   of that body from there on.
 //!
-//! A reduction adds 32-bit floats, so the terms of a sum of integers or of 64-bit floats stay terms: it would not hold
-//! them. A 16-bit sum still rounds once, to the type it rounded to. A term that reads the recurrence whose step holds
-//! the sum stays a term: a step is taken after the one before it, and the terms of a reduction in no order. Adding in
-//! another order is the one thing the step changes of a value, as every schedule of a reduction does.
+//! A reduction adds 32-bit floats, so the terms of a sum of integers or of 64-bit floats stay terms: it would not
+//! hold them. Loads say their types once loops are joined; a loop read before that adds no two cells of one buffer,
+//! so no integers pass for floats there. A 16-bit sum still rounds once, to the type it rounded to. A term that reads
+//! the recurrence whose step holds the sum stays a term: a step is taken after the one before it, and the terms of a
+//! reduction in no order. Adding in another order is the one thing the step changes of a value, as every schedule of
+//! a reduction does.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
