@@ -606,68 +606,43 @@ impl Reading {
 /// How far each of `columns`, what a step of one parameter adds to every row, is moved so that `offsets`, one a row,
 /// are the least the rows can have, the first row first: what is left of them is the same wherever the rows are read.
 fn settled(columns: &[&[i64]], offsets: &mut [i64]) -> Vec<i64> {
-    // What moving the parameters by `by` adds to each row: `rows`.
-    struct Move {
-        rows: Vec<i64>,
-        by: Vec<i64>,
-    }
-    let count = columns.len();
-    let mut moved = vec![0; count];
-    let mut basis: Vec<Move> = columns
-        .iter()
-        .enumerate()
-        .map(|(place, rows)| Move {
-            rows: rows.to_vec(),
-            by: (0..count).map(|other| i64::from(other == place)).collect(),
+    let (rows, count) = (offsets.len(), columns.len());
+    let less = |held: &mut [i64], times: i64, by: &[i64]| {
+        let entries = held.iter_mut().zip(by);
+        entries.for_each(|(held, by)| *held -= times * by);
+    };
+    // A move of the parameters: what it adds to each row, then how far it moves each parameter.
+    let mut moves: Vec<Vec<i64>> = (columns.iter().enumerate())
+        .map(|(place, column)| {
+            let own = (0..count).map(|other| i64::from(other == place));
+            column.iter().copied().chain(own).collect()
         })
         .collect();
-    for row in 0..offsets.len() {
+    let mut held = offsets.to_vec();
+    held.resize(rows + count, 0);
+    for row in 0..rows {
         // One move left that changes this row, by the least a sum of them can.
-        loop {
-            let reads = |held: &&usize| basis[**held].rows[row] != 0;
-            let places: Vec<usize> = (0..basis.len()).collect();
-            let Some(least) = places
-                .iter()
-                .filter(reads)
-                .min_by_key(|held| basis[**held].rows[row].abs())
-                .copied()
-            else {
-                break;
-            };
-            let others: Vec<usize> = places
-                .iter()
-                .filter(reads)
-                .filter(|held| **held != least)
-                .copied()
-                .collect();
-            if others.is_empty() {
-                let held = basis.remove(least);
-                let times = offsets[row].div_euclid(held.rows[row].abs()) * held.rows[row].signum();
-                offsets
-                    .iter_mut()
-                    .zip(&held.rows)
-                    .for_each(|(offset, by)| *offset -= times * by);
-                moved
-                    .iter_mut()
-                    .zip(&held.by)
-                    .for_each(|(moved, by)| *moved += times * by);
-                break;
+        while let Some(least) = (0..moves.len())
+            .filter(|at| moves[*at][row] != 0)
+            .min_by_key(|at| moves[*at][row].abs())
+        {
+            let by = moves[least].clone();
+            let mut alone = true;
+            for (at, other) in moves.iter_mut().enumerate() {
+                if at != least && other[row] != 0 {
+                    let times = other[row].div_euclid(by[row]);
+                    less(other, times, &by);
+                    alone = false;
+                }
             }
-            for other in others {
-                let times = basis[other].rows[row].div_euclid(basis[least].rows[row]);
-                let (rows, by) = (basis[least].rows.clone(), basis[least].by.clone());
-                basis[other]
-                    .rows
-                    .iter_mut()
-                    .zip(&rows)
-                    .for_each(|(held, by)| *held -= times * by);
-                basis[other]
-                    .by
-                    .iter_mut()
-                    .zip(&by)
-                    .for_each(|(held, by)| *held -= times * by);
+            if alone {
+                moves.remove(least);
+                let times = held[row].div_euclid(by[row].abs()) * by[row].signum();
+                less(&mut held, times, &by);
+                break;
             }
         }
     }
-    moved
+    offsets.copy_from_slice(&held[..rows]);
+    held[rows..].iter().map(|moved| -moved).collect()
 }

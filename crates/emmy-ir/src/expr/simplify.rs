@@ -881,44 +881,6 @@ pub fn affine_form(
     }
 }
 
-/// `expression` as `(its integer anchor, the rest)`, or `None` when it is not affine with a literal anchor.
-pub fn split_anchor(expression: &Expression) -> Option<(i64, Expression)> {
-    let free = expression.free_vars();
-    let (anchor, coeffs) = affine_form(expression, &|name| free.contains(&name))?;
-    let anchor = anchor.eval(&HashMap::new()).ok()?.as_int().ok()?;
-    let mut rest = Expression::int(0);
-    for (name, coeff) in coeffs {
-        let variable = Expression::new(Expr::Var(name));
-        let term = if coeff == 1 {
-            variable
-        } else {
-            Expression::binary(Operation::Multiply, variable, Expression::int(coeff))
-        };
-        rest = Expression::binary(Operation::Add, rest, term);
-    }
-    Some((anchor, rest))
-}
-
-/// An upper bound on the number of distinct coordinate tuples `expressions` take over `var_extents`.
-pub fn index_set_size(
-    expressions: &[Expression],
-    var_extents: &HashMap<Name, i64>,
-) -> Option<i128> {
-    let mut total: i128 = 1;
-    for e in expressions {
-        let (_, coeffs) = affine_form(e, &|name| var_extents.contains_key(&name))?;
-        let mut size: i128 = 1;
-        for (v, c) in coeffs {
-            let span = (c as i128)
-                .abs()
-                .checked_mul(i128::from(*var_extents.get(&v)?) - 1)?;
-            size = size.checked_add(span)?;
-        }
-        total = total.checked_mul(size)?;
-    }
-    Some(total)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

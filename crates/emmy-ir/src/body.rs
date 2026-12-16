@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::expr::{Expression, Num};
-use crate::field::{Axes, AxisRef, Names, Visitor};
+use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
 use crate::numbering::{Key, Number, expression_key, subroutine_number};
 use crate::statement::{Load, Roles, Statement, StatementType};
 use crate::{Error, Name, Result, infallible, locked};
@@ -1139,6 +1139,14 @@ impl Subroutine {
             canonical,
             number: OnceLock::new(),
         }))
+    }
+
+    /// The cell its parameters name, as the arguments of a call of it.
+    pub fn its_cell(&self) -> Exprs {
+        self.axes
+            .iter()
+            .map(|axis| Expression::var(axis.name.as_ref()))
+            .collect()
     }
 
     /// This subroutine over `axes` with `body` and `seed` its own: itself where they are what it holds.

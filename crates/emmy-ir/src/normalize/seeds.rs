@@ -155,12 +155,7 @@ fn seeded_calls(
             )
             .simplify(ctx)?;
             if past.range(ctx).is_some_and(|range| range.lo >= 0) {
-                stmt = Arc::new(Statement::Call(Call {
-                    name: recur.name,
-                    target: SubroutineRef(seed.clone()),
-                    args: recur.args[1..].to_vec().into(),
-                    recur: None,
-                }));
+                stmt = Call::of(recur.name, seed, recur.args[1..].to_vec().into());
             }
         }
         out.push(stmt);

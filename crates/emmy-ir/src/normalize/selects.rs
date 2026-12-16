@@ -21,9 +21,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::canonical::{compared_integers, with_stand_ins};
-use super::copies::{Apart, PLACE, Site, is_copy, sites, slice, stands_alone};
+use super::copies::{Apart, PLACE, Site, is_copy, merged_at_each, slice, stands_alone};
 use super::definitions::fresh;
-use super::{coordinates, drop_unread_values, inner_ctx, read_counts, with_bodies};
+use super::{coordinates, inner_ctx, read_counts, with_bodies};
 use crate::body::{Body, free_names};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
@@ -518,29 +518,7 @@ fn same_cell(
 /// (`t < 8`, `t < 16`), where the body is at the quotient. The step proof decides which of them are one body with
 /// every integer moving by one amount from each to the next, and a branch that is another body stays a branch.
 pub fn merge_select_branches(body: &Body) -> Result<Body> {
-    // A body that stores nothing is a fragment whose values are all its reader's: none of them can go.
-    if body.writes().is_empty() {
-        return Ok(body.clone());
-    }
-    let mut current = drop_unread_values(body);
-    let mut found = sites(&current, &is_select);
-    // How often each name is read, counted where a select first holds a run and again after a merge.
-    let mut reads: Option<HashMap<Name, usize>> = None;
-    // The selects still to read are the last `left` of those found. A merge writes its copy ahead of its select
-    // and leaves unread only what the select read, so the selects past it stand as they did. The select itself is
-    // read again: it may hold another run of copies.
-    let mut left = found.len();
-    while left > 0 {
-        match merged_at(&current, &found[found.len() - left], &mut reads)? {
-            Some(merged) => {
-                current = drop_unread_values(&merged);
-                found = sites(&current, &is_select);
-                reads = None;
-            }
-            None => left -= 1,
-        }
-    }
-    Ok(current)
+    merged_at_each(body, &is_select, &merged_at)
 }
 
 /// The runs of branches that may be copies of one body, each in the order of its ranges: branches side by side

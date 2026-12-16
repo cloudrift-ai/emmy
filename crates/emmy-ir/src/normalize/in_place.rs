@@ -15,7 +15,6 @@ use std::sync::Arc;
 use super::calls::object;
 use super::canonical_subroutine;
 use super::subroutines::{nest, unnest};
-use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
 use crate::field::{Exprs, SubroutineRef};
 use crate::statement::{Call, Load, Recur, Statement};
@@ -39,13 +38,7 @@ fn buffer(index: usize) -> Name {
 }
 
 fn load(name: Name, index: usize, at: &Exprs) -> Arc<Statement> {
-    Arc::new(Statement::Load(Load {
-        names: Arc::from([name]),
-        input: buffer(index),
-        index: at.clone(),
-        dtype: None,
-        carried: Name::from(""),
-    }))
+    Load::of(name, buffer(index), at.clone())
 }
 
 impl InPlace {
@@ -311,17 +304,13 @@ impl Back<'_> {
             return Ok(found.clone());
         }
         let given = self.reading.held[index].clone();
-        let mut flat: Vec<Arc<Statement>> = Vec::new();
-        let mut around: Vec<Arc<Axis>> = Vec::new();
         let stored = buffer(index);
-        let store = unnest(
-            &self.nests[index].clone(),
-            &mut flat,
-            &mut around,
-            &|name| *name == stored,
-        )?
-        .filter(|_| around.len() == given.axes.len())
-        .ok_or_else(|| Error::Value("a recurrence read in place lost its nest".into()))?;
+        let (flat, around, store) = unnest(&self.nests[index], &|name| *name == stored)?;
+        if around.len() != given.axes.len() {
+            return Err(Error::Value(
+                "a recurrence read in place lost its nest".into(),
+            ));
+        }
         let own = given.is_recurrence().then_some(index);
         let body = self.body(&Body::new(flat), own)?;
         let seed = match self.reading.seeds.get(&index) {

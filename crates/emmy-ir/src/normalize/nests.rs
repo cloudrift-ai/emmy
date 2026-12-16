@@ -311,7 +311,11 @@ fn cut(nests: &[Nest]) -> Result<Vec<Vec<Option<Digits>>>> {
     let mut positions: BTreeMap<(Name, usize), (BTreeSet<Coordinate>, BTreeSet<i64>)> =
         BTreeMap::new();
     let mut spoken: HashSet<(Coordinate, usize)> = HashSet::new();
-    let mut alike: BTreeMap<Place, BTreeSet<Vec<Coordinate>>> = BTreeMap::new();
+    let pairs = touched_alike(&whole);
+    for (a, b) in pairs.into_iter().chain(stored_and_loaded(&whole)) {
+        links.extend([(a, b), (b, a)]);
+        spoken.extend([(a, b.nest), (b, a.nest)]);
+    }
     for (nest, read) in nests.iter().zip(&whole) {
         for access in &read.accesses {
             for (position, entry) in access.index.iter().enumerate() {
@@ -320,23 +324,6 @@ fn cut(nests: &[Nest]) -> Result<Vec<Vec<Option<Digits>>>> {
                 if let (Some(_), [one]) = (entry.as_var(), &access.shapes[position].coordinates[..])
                 {
                     held.0.insert(*one);
-                }
-                let shape = &access.shapes[position];
-                if shape.tells() {
-                    alike
-                        .entry((access.buffer, position, shape.key.clone()))
-                        .or_default()
-                        .insert(shape.coordinates.clone());
-                }
-            }
-        }
-    }
-    for found in alike.values() {
-        for one in found {
-            for other in found.iter().filter(|other| other[0].nest != one[0].nest) {
-                for (a, b) in one.iter().zip(other) {
-                    links.insert((*a, *b));
-                    spoken.insert((*a, b.nest));
                 }
             }
         }
@@ -767,31 +754,19 @@ impl Read {
 /// Per nest, the number of the group it is in: nests that read each other's stores, one through another, are one group.
 fn cycles(read: &[Read]) -> Vec<usize> {
     let loads = |nest: &Read, other: &Read| {
-        other
-            .stores()
-            .any(|own| nest.loads(own.buffer).next().is_some())
+        let mut stores = other.stores();
+        stores.any(|own| nest.loads(own.buffer).next().is_some())
     };
-    let mut reached: Vec<Vec<bool>> = read
-        .iter()
-        .map(|nest| read.iter().map(|other| loads(nest, other)).collect())
-        .collect();
-    for by in 0..read.len() {
-        for from in 0..read.len() {
-            if reached[from][by] {
-                let through = reached[by].clone();
-                for (held, also) in reached[from].iter_mut().zip(through) {
-                    *held |= also;
-                }
-            }
-        }
+    let on = |nest: &Read| {
+        let sources = read.iter().filter(|other| loads(nest, other));
+        sources.map(|other| (other.at, None)).collect()
+    };
+    let before: Behind = read.iter().map(on).collect();
+    let mut group = vec![0; read.len()];
+    for nests in mutual((0..read.len()).collect(), &before, &[]) {
+        nests.iter().for_each(|nest| group[*nest] = nests[0]);
     }
-    (0..read.len())
-        .map(|nest| {
-            (0..nest)
-                .find(|other| reached[nest][*other] && reached[*other][nest])
-                .unwrap_or(nest)
-        })
-        .collect()
+    group
 }
 
 /// The steps of the states the nests store and the cells they mix, or false where a state's order is no step of it: the

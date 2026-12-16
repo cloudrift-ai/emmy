@@ -18,8 +18,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::copies::{Apart, PLACE, Site, is_copy, sites, slice, stands_alone, taken_off};
-use super::{AffineTerms, affine_sum, affine_terms, drop_unread_values, read_counts};
+use super::copies::{Apart, PLACE, Site, is_copy, merged_at_each, slice, stands_alone, taken_off};
+use super::{AffineTerms, affine_sum, affine_terms, folded, read_counts};
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::dtype::DType;
@@ -47,30 +47,8 @@ pub(super) fn terms(assign: &Assign) -> Option<AffineTerms> {
 
 /// `body` with the terms of each sum that are one body at a stride one reduction.
 pub(super) fn merge_terms(body: &Body) -> Result<Body> {
-    // A body that stores nothing is a fragment whose values are all its reader's: none of them can go.
-    if body.writes().is_empty() {
-        return Ok(body.clone());
-    }
     let sum = |stmt: &Statement| matches!(stmt, Statement::Assign(sum) if terms(sum).is_some());
-    let mut current = body.clone();
-    let mut found = sites(&current, &sum);
-    // The sums still to read are the last `left` of those found: a merge writes its reduction ahead of its sum.
-    let mut left = found.len();
-    let mut read: Option<Read> = None;
-    while left > 0 {
-        let facts = read.get_or_insert_with(|| Read::of(&current));
-        match merged_at(&current, &found[found.len() - left], facts)? {
-            Some(merged) => {
-                current = drop_unread_values(&merged);
-                found = sites(&current, &sum);
-                // A sum whose terms were all one reduction is no sum any more.
-                left = left.min(found.len());
-                read = None;
-            }
-            None => left -= 1,
-        }
-    }
-    Ok(current)
+    merged_at_each(body, &sum, &merged_at)
 }
 
 /// What the rule asks of the values of a body ahead of cutting any out.
@@ -119,7 +97,8 @@ struct Term {
 }
 
 /// `root` with two or more terms of the sum at `site` one reduction, or `None` where no two are.
-fn merged_at(root: &Body, site: &Site, read: &Read) -> Result<Option<Body>> {
+fn merged_at(root: &Body, site: &Site, read: &mut Option<Read>) -> Result<Option<Body>> {
+    let read = read.get_or_insert_with(|| Read::of(root));
     let Statement::Assign(sum) = &*site.stmt else {
         return Ok(None);
     };
@@ -235,8 +214,7 @@ fn run(terms: &[Term]) -> Result<Option<Merged>> {
 
 /// `kernel` with the reduction of its value over the place it reads in the value's stead.
 fn reduced(kernel: &Body, trips: i64) -> Result<Body> {
-    let (mut flat, mut around) = (Vec::new(), Vec::new());
-    let store = taken_off(kernel, &mut flat, &mut around)?;
+    let (flat, around, store) = taken_off(kernel)?;
     // The place is an axis now, and a family around this one has a place of its own.
     let walk = Name::from("_tap");
     let here = HashMap::from([(Name::from(PLACE), Expression::var(&walk))]);
@@ -253,7 +231,7 @@ fn reduced(kernel: &Body, trips: i64) -> Result<Body> {
         axes: Arc::from([walk]),
         base: None,
     })));
-    let fold = looped(Axis::new(&walk, Dim::static_(trips), None), Body::new(flat));
+    let fold = Loop::over(Axis::new(&walk, Dim::static_(trips), None), Body::new(flat));
     let stored = Arc::new(Statement::Write(Write {
         values: Arc::from([total]),
         ..store
@@ -262,20 +240,8 @@ fn reduced(kernel: &Body, trips: i64) -> Result<Body> {
         .iter()
         .rev()
         .fold(Body::new(vec![fold, stored]), |inner, axis| {
-            Body::new(vec![looped(axis.clone(), inner)])
+            Body::new(vec![Loop::over(axis.clone(), inner)])
         }))
-}
-
-fn looped(axis: Arc<Axis>, body: Body) -> Arc<Statement> {
-    Arc::new(Statement::Loop(Loop {
-        axis,
-        body,
-        unroll: false,
-        seed: true,
-        unrolled: false,
-        range: None,
-        step: None,
-    }))
 }
 
 /// The first two of `terms`, in their order, of which one is a reduction and the other what it would fold past its
@@ -314,20 +280,14 @@ fn one_more(terms: &[Term]) -> Result<Option<Merged>> {
 
 /// The loop of `kernel`, the kernel of a term, that folds the value it stores, where that is a sum over a range.
 fn fold_of(kernel: &Body) -> Option<Arc<Statement>> {
-    let mut flat = Vec::new();
-    let store = taken_off(kernel, &mut flat, &mut Vec::new()).ok()?;
+    let (flat, _, store) = taken_off(kernel).ok()?;
+    let total = |accum: &Accum, axis: Name| {
+        let sums = accum.op.known() == Some(Operation::Add) && accum.base.is_none();
+        sums && accum.axes[..] == [axis]
+    };
     flat.into_iter().find(|stmt| match &**stmt {
-        Statement::Loop(l) => {
-            l.range.is_none()
-                && l.body.stmts().iter().any(|inner| match &**inner {
-                    Statement::Accum(a) => {
-                        a.name == store.values[0]
-                            && a.base.is_none()
-                            && a.op.known() == Some(Operation::Add)
-                            && a.axes[..] == [l.axis.name]
-                    }
-                    _ => false,
-                })
+        Statement::Loop(l) if l.range.is_none() => {
+            folded(l, store.values[0]).is_some_and(|accum| total(accum, l.axis.name))
         }
         _ => false,
     })
@@ -336,7 +296,7 @@ fn fold_of(kernel: &Body) -> Option<Arc<Statement>> {
 /// How many trips the reduction `kernel` stores takes, where it stores one.
 fn trips(kernel: &Body) -> Option<i64> {
     match &*fold_of(kernel)? {
-        Statement::Loop(l) => l.axis.extent.as_static().map(|trips| trips as i64),
+        Statement::Loop(l) => l.axis.extent.as_static(),
         _ => None,
     }
 }
@@ -357,7 +317,10 @@ fn walked_on(kernel: &Body, from: i64, trips: i64) -> Body {
                 Statement::Accum(_) => inner.clone(),
                 _ => Statement::substitute(inner, &sigma),
             });
-            Some(looped(Axis::new(&walk, Dim::static_(trips), None), body))
+            Some(Loop::over(
+                Axis::new(&walk, Dim::static_(trips), None),
+                body,
+            ))
         }
         _ => Some(stmt.clone()),
     })
@@ -406,7 +369,7 @@ fn with_total(
 
 /// `kernel`, which stores a reduction, with the reduction adding at `dtype`.
 fn adding_at(kernel: &Body, dtype: DType) -> Result<Body> {
-    let total = taken_off(kernel, &mut Vec::new(), &mut Vec::new())?.values[0];
+    let total = taken_off(kernel)?.2.values[0];
     Ok(kernel.map_stmts(&mut |stmt| {
         Some(match &**stmt {
             Statement::Accum(accum) if accum.name == total => Arc::new(Statement::Accum(Accum {

@@ -9,13 +9,13 @@
 //! was given. A reader that needs every operation takes the first layer.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::axis::{Axis, SYMBOLIC_AXIS_HI};
-use crate::body::{Body, MemoKey};
+use crate::body::Body;
 use crate::dtype::DType;
 use crate::expr::{Expression, Interval, SimplifyCtx};
-use crate::memo::{BODY_MEMO_WEIGHT, Memo};
+use crate::memo::Forms;
 use crate::numbering::{congruent_states, group_keys};
 use crate::order::topological_sort;
 use crate::statement::*;
@@ -73,42 +73,22 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
 
 // --- the memo -------------------------------------------------------------------------------------------
 
-/// The normal forms of the bodies met in this process, by their exact form; each weighs the statements of the body it
-/// keys and the normal form it holds.
-pub fn normal_forms() -> &'static Memo<MemoKey, Body> {
-    static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
-    MEMO.get_or_init(|| {
-        Memo::weighted(BODY_MEMO_WEIGHT, |key, normal| {
-            (key.0.statement_count() + normal.statement_count()) as u64
-        })
-    })
-}
+/// The forms of the bodies met in this process: the normal forms, the forms of their operations, the written-out forms
+/// and the optimized forms. A normal form and a form of the operations is its own: a body built again equal to one
+/// reads it back instead of taking it again.
+pub static NORMAL_FORMS: Forms = Forms::new(true);
+pub(crate) static OPERATION_FORMS: Forms = Forms::new(true);
+pub(crate) static WRITTEN_FORMS: Forms = Forms::new(false);
+pub static OPTIMIZED_FORMS: Forms = Forms::new(false);
 
 /// The executable normal form of `body`: what the body already knows, else the memo's, else computed and kept.
 pub fn normalize_body(body: &Body) -> Result<Body> {
     if let Some(normal) = body.normal_form() {
         return Ok(normal);
     }
-    let normal = normal_forms().get_or_try_insert(&MemoKey(body.clone()), || {
-        let normal = normalize_uncached(body)?;
-        // A normal form is its own: a body built again equal to one reads it back instead of normalizing it.
-        if !normal.ptr_eq(body) {
-            normal_forms().insert(MemoKey(normal.clone()), normal.clone());
-        }
-        Ok(normal)
-    })?;
+    let normal = NORMAL_FORMS.of(body, normalize_uncached)?;
     body.remember_normal_form(&normal);
     Ok(normal)
-}
-
-/// The normal forms of the operations of the bodies met in this process, by their exact form.
-pub(crate) fn operation_forms() -> &'static Memo<MemoKey, Body> {
-    static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
-    MEMO.get_or_init(|| {
-        Memo::weighted(BODY_MEMO_WEIGHT, |key, normal| {
-            (key.0.statement_count() + normal.statement_count()) as u64
-        })
-    })
 }
 
 /// The normal form of `body`'s operations, its calls as they are: every exact simplification, every value once at
@@ -116,23 +96,7 @@ pub(crate) fn operation_forms() -> &'static Memo<MemoKey, Body> {
 /// first layer of the normal form, which decides nothing about what is a subroutine: an identity digests it, and
 /// the kernel that stores a subroutine, built to name it, takes it.
 pub(crate) fn operations(body: &Body) -> Result<Body> {
-    operation_forms().get_or_try_insert(&MemoKey(body.clone()), || {
-        let normal = operations_uncached(body)?;
-        if !normal.ptr_eq(body) {
-            operation_forms().insert(MemoKey(normal.clone()), normal.clone());
-        }
-        Ok(normal)
-    })
-}
-
-/// The written-out forms of the bodies met in this process, by their exact form.
-pub(crate) fn written_forms() -> &'static Memo<MemoKey, Body> {
-    static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
-    MEMO.get_or_init(|| {
-        Memo::weighted(BODY_MEMO_WEIGHT, |key, written| {
-            (key.0.statement_count() + written.statement_count()) as u64
-        })
-    })
+    OPERATION_FORMS.of(body, operations_uncached)
 }
 
 /// `body` with every subroutine computed where it is read: a chain of subroutines that are one step taken again
@@ -142,7 +106,7 @@ pub(crate) fn written_forms() -> &'static Memo<MemoKey, Body> {
 /// stays, since its steps are a loop. Forming a recurrence can leave a call of its seed where no earlier step
 /// defined the cell, which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
-    written_forms().get_or_try_insert(&MemoKey(body.clone()), || {
+    WRITTEN_FORMS.of(body, |body| {
         let (rolled, refused) = roll_chains(body)?;
         let rolled = drop_single_cells(&merge_copies(&rolled)?)?;
         // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
@@ -187,22 +151,12 @@ pub fn steps_written_out(body: &Body) -> Result<Body> {
     operations(&expanded)
 }
 
-/// The optimized forms of the bodies met in this process, by their exact form.
-pub fn optimized_forms() -> &'static Memo<MemoKey, Body> {
-    static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
-    MEMO.get_or_init(|| {
-        Memo::weighted(BODY_MEMO_WEIGHT, |key, optimized| {
-            (key.0.statement_count() + optimized.statement_count()) as u64
-        })
-    })
-}
-
 /// The optimizing half of the normal form: every exact simplification and every value computed once at the
 /// shallowest scope that can hold it, with the statement order and the names as they stand wherever nothing moved.
 /// It is what a body no identity reads takes (a Kernel IR body): [`normalize_body`] is this and then the canonical
 /// order and names.
 pub fn optimize_body(body: &Body) -> Result<Body> {
-    optimized_forms().get_or_try_insert(&MemoKey(body.clone()), || optimize_uncached(body))
+    OPTIMIZED_FORMS.of(body, optimize_uncached)
 }
 
 /// The optimized form, computed afresh.

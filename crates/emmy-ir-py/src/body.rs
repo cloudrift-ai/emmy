@@ -1105,14 +1105,6 @@ pub fn stored_subroutine<'py>(
     .transpose()
 }
 
-#[pyfunction]
-pub fn prepare_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
-    PyBody::wrap(
-        body.py(),
-        &emmy_ir::normalize::prepare_body(&PyBody::from_iterable(body)?).py()?,
-    )
-}
-
 /// Every call of a subroutine expanded, a recurrence's left a call.
 #[pyfunction]
 pub fn expand_calls<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
@@ -1128,27 +1120,6 @@ pub fn simplify_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBod
     PyBody::wrap(
         body.py(),
         &emmy_ir::normalize::simplify_body(&PyBody::from_iterable(body)?).py()?,
-    )
-}
-
-/// Every definition one operation over names and literals, nested nodes defined ahead of their reader and an affine
-/// region one node; `exposed` names keep their statements.
-#[pyfunction]
-#[pyo3(signature = (body, exposed = None))]
-pub fn one_operation_per_definition<'py>(
-    body: &Bound<'py, PyAny>,
-    exposed: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyBody>> {
-    let exposed: HashSet<Name> = match exposed {
-        Some(names) => names
-            .try_iter()?
-            .map(|item| name_from_py(&item?))
-            .collect::<PyResult<_>>()?,
-        None => HashSet::new(),
-    };
-    PyBody::wrap(
-        body.py(),
-        &emmy_ir::normalize::one_operation_per_definition(&PyBody::from_iterable(body)?, &exposed),
     )
 }
 
@@ -1176,14 +1147,6 @@ pub fn normalize_lambda_body<'py>(
         body
     };
     PyBody::wrap(py, &emmy_ir::normalize::canonical_values(&ordered))
-}
-
-/// A kernel body with its index divisions and remainders by a power of two over a non-negative dividend as shifts and
-/// masks (`emmy_ir::strength::reduce_strength`): the spelling an emitter gives the body it is about to render.
-#[pyfunction]
-pub fn reduce_strength<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
-    let out = emmy_ir::strength::reduce_strength(&PyBody::from_iterable(body)?);
-    PyBody::wrap(body.py(), &out.py()?)
 }
 
 /// Every name the whole subtree of `stmt` reads from its enclosing scope.
@@ -1261,7 +1224,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(optimize_body, m)?)?;
     m.add_function(wrap_pyfunction!(check_types, m)?)?;
     m.add_function(wrap_pyfunction!(check_input, m)?)?;
-    m.add_function(wrap_pyfunction!(prepare_body, m)?)?;
     m.add_function(wrap_pyfunction!(expand_calls, m)?)?;
     m.add_function(wrap_pyfunction!(reductions_outlined, m)?)?;
     m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
@@ -1269,9 +1231,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;
     m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
-    m.add_function(wrap_pyfunction!(one_operation_per_definition, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;
-    m.add_function(wrap_pyfunction!(reduce_strength, m)?)?;
     m.add_function(wrap_pyfunction!(free_names_py, m)?)?;
     m.add_function(wrap_pyfunction!(exposed_defines_py, m)?)?;
     m.add_function(wrap_pyfunction!(ordering_constraints, m)?)?;

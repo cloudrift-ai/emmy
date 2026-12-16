@@ -18,9 +18,9 @@ use sha2::Digest;
 
 use super::operations;
 use super::seeds::read_recurrence_seeds;
+use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
-use crate::expr::Expression;
-use crate::field::{Exprs, Names};
+use crate::field::Names;
 use crate::identity::canonicalize_identity;
 use crate::statement::{Loop, Statement, StatementType, Write};
 use crate::text::definition_text;
@@ -139,15 +139,10 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
 
 /// `sub`'s body under loops over its parameters, with one store of its result to `output` at them, as it stands.
 pub(crate) fn nest(sub: &Subroutine, output: &str) -> Body {
-    let at: Exprs = sub
-        .axes
-        .iter()
-        .map(|axis| Expression::var(axis.name.as_ref()))
-        .collect();
     let mut nest: Vec<Arc<Statement>> = sub.body.stmts().to_vec();
     nest.push(Arc::new(Statement::Write(Write {
         output: Name::from(output),
-        index: at,
+        index: sub.its_cell(),
         values: Arc::from([sub.result]),
         value_dtype: None,
         atomic: false,
@@ -155,15 +150,7 @@ pub(crate) fn nest(sub: &Subroutine, output: &str) -> Body {
     })));
     let mut stored = Body::new(nest);
     for axis in sub.axes.iter().rev() {
-        stored = Body::new(vec![Arc::new(Statement::Loop(Loop {
-            axis: axis.clone(),
-            body: stored,
-            unroll: false,
-            seed: true,
-            unrolled: false,
-            range: None,
-            step: None,
-        }))]);
+        stored = Body::new(vec![Loop::over(axis.clone(), stored)]);
     }
     stored
 }
@@ -186,10 +173,7 @@ fn storing(sub: &Subroutine) -> Result<Body> {
 fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     let stored = storing(sub)?;
     // The parameter loops are the ones around the store; what lies beside them is the subroutine's body.
-    let mut flat: Vec<Arc<Statement>> = Vec::new();
-    let mut around: Vec<Arc<crate::axis::Axis>> = Vec::new();
-    let store = unnest(&stored, &mut flat, &mut around, &is_store)?
-        .ok_or_else(|| Error::Value("a subroutine's storing kernel lost its store".into()))?;
+    let (mut flat, around, store) = unnest(&stored, &is_store)?;
     let mut rename: HashMap<Name, Name> = HashMap::new();
     let mut axes = Vec::with_capacity(sub.axes.len());
     for (position, (entry, given)) in store.index.iter().zip(sub.axes.iter()).enumerate() {
@@ -305,33 +289,37 @@ fn without_hints(text: &str) -> String {
     out
 }
 
-/// The statements of the storing kernel with the loops around its store taken off, the loops in `around` and the
-/// store returned. `is_store` tells the store by the buffer it writes.
-pub(crate) fn unnest(
-    body: &Body,
-    flat: &mut Vec<Arc<Statement>>,
-    around: &mut Vec<Arc<crate::axis::Axis>>,
-    is_store: &dyn Fn(&Name) -> bool,
-) -> Result<Option<Write>> {
-    let stores = |body: &Body| {
-        body.iter_stmts()
-            .iter()
-            .any(|stmt| matches!(&**stmt, Statement::Write(write) if is_store(&write.output)))
-    };
-    let mut store = None;
-    for stmt in body.stmts() {
-        match &**stmt {
-            Statement::Write(write) if is_store(&write.output) => {
-                store = Some(write.clone());
+/// The statements of a kernel that stores one value, the axes of the loops around its store, and the store.
+pub(crate) type Unnested = (Vec<Arc<Statement>>, Vec<Arc<Axis>>, Write);
+
+/// The kernel `body`, which stores one value, with the loops around its store taken off: its other statements, those
+/// loops and the store. `is_store` tells the store by the buffer it writes.
+pub(crate) fn unnest(body: &Body, is_store: &dyn Fn(&Name) -> bool) -> Result<Unnested> {
+    let is_own = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Write(write) if is_store(&write.output));
+    let (mut flat, mut around, mut scope) = (Vec::new(), Vec::new(), body.clone());
+    loop {
+        let mut within = None;
+        for stmt in scope.stmts() {
+            match &**stmt {
+                Statement::Loop(l) if l.body.iter_stmts().iter().any(is_own) => {
+                    around.push(l.axis.clone());
+                    within = Some(l.body.clone());
+                }
+                _ if !is_own(stmt) => flat.push(stmt.clone()),
+                _ => {}
             }
-            Statement::Loop(l) if stores(&l.body) => {
-                around.push(l.axis.clone());
-                store = unnest(&l.body, flat, around, is_store)?;
+        }
+        let store = scope.stmts().iter().find(|stmt| is_own(stmt)).cloned();
+        match (store.as_deref(), within) {
+            (Some(Statement::Write(write)), _) => return Ok((flat, around, write.clone())),
+            (_, Some(body)) => scope = body,
+            _ => {
+                return Err(Error::Value(
+                    "a kernel that stores one value lost its store".into(),
+                ));
             }
-            _ => flat.push(stmt.clone()),
         }
     }
-    Ok(store)
 }
 
 #[cfg(test)]

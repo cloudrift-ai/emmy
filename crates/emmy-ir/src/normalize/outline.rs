@@ -26,7 +26,7 @@ use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
-use crate::field::{Axes, Exprs, Rewriter, SubroutineRef};
+use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{Chains, Key, Number, Param, expression_key, spelled_key, value_numbers};
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
@@ -441,15 +441,13 @@ impl Rewriter for Abstraction<'_> {
     }
 }
 
+/// A value opened over what it reads ([`opened`]).
+type Opened = (Body, Vec<Passed>, HashMap<Name, Arc<Axis>>, SimplifyCtx);
+
 /// The value `name` of `body`, its cone over arguments, what each argument is of the coordinates around the value (a
 /// whole expression or, with `whole` off, one coordinate), and those coordinates with their ranges; `None` where it is
 /// no subroutine.
-fn opened(
-    body: &Body,
-    name: Name,
-    around: &[Arc<Axis>],
-    whole: bool,
-) -> Result<Option<(Body, Vec<Passed>, HashMap<Name, Arc<Axis>>, SimplifyCtx)>> {
+fn opened(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Option<Opened>> {
     let Some((cone, loops)) = cone_of(body, name, around)? else {
         return Ok(None);
     };
@@ -690,12 +688,7 @@ pub(super) fn outline_values(
         }
         let (target, passed) = one_subroutine(sites)?;
         for (name, args) in values.iter().zip(passed) {
-            let call = Arc::new(Statement::Call(Call {
-                name: *name,
-                target: SubroutineRef(target.clone()),
-                args,
-                recur: None,
-            }));
+            let call = Call::of(*name, &target, args);
             rewritten = called(&rewritten, *name, call);
         }
         made.push((target, values));

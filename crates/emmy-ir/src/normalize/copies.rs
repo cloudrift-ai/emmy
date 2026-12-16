@@ -17,16 +17,15 @@ use std::sync::Arc;
 use super::calls::{self, object};
 use super::roll::stored;
 use super::selects::merge_select_branches;
-use super::subroutines::{RETURN, nest, unnest};
+use super::subroutines::{RETURN, Unnested, nest, unnest};
 use super::sums::merge_terms;
 use super::{
-    assign, canonicalize_expressions, expand_calls, expanded, fresh, inner_ctx, one_region_per_sum,
-    simplify_body, with_bodies,
+    assign, canonicalize_expressions, drop_unread_values, expand_calls, expanded, fresh, inner_ctx,
+    one_region_per_sum, simplify_body, with_bodies,
 };
-use crate::axis::Axis;
 use crate::body::{Body, Subroutine, free_names};
 use crate::expr::{Expression, SimplifyCtx};
-use crate::field::{Exprs, SubroutineRef};
+use crate::field::Exprs;
 use crate::identity::canonicalize_identity;
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -76,6 +75,42 @@ pub(super) fn sites(body: &Body, wanted: &dyn Fn(&Statement) -> bool) -> Vec<Sit
     let empty = SimplifyCtx::empty();
     walk(body, &mut vec![], &mut vec![], &empty, wanted, &mut out);
     out
+}
+
+/// What a rule makes of a body at one of its sites ([`merged_at_each`]).
+type Merge<T> = dyn Fn(&Body, &Site, &mut Option<T>) -> Result<Option<Body>>;
+
+/// `body` with what `merge` makes of it at each statement `wanted` takes, one after another, and what nothing reads
+/// after it gone. `merge` gives `None` where it merges nothing, and keeps what it asks of a body as it stands in
+/// `facts`, empty again after each merge.
+pub(super) fn merged_at_each<T>(
+    body: &Body,
+    wanted: &dyn Fn(&Statement) -> bool,
+    merge: &Merge<T>,
+) -> Result<Body> {
+    // A body that stores nothing is a fragment whose values are all its reader's: none of them can go.
+    if body.writes().is_empty() {
+        return Ok(body.clone());
+    }
+    let mut current = drop_unread_values(body);
+    let mut found = sites(&current, wanted);
+    let mut facts = None;
+    // The statements still to read are the last `left` of those found. A merge writes its copy ahead of the
+    // statement and leaves unread only what the statement read, so the ones past it stand as they did. The statement
+    // is read again, where it is still one: it may hold another run of copies.
+    let mut left = found.len();
+    while left > 0 {
+        match merge(&current, &found[found.len() - left], &mut facts)? {
+            Some(merged) => {
+                current = drop_unread_values(&merged);
+                found = sites(&current, wanted);
+                left = left.min(found.len());
+                facts = None;
+            }
+            None => left -= 1,
+        }
+    }
+    Ok(current)
 }
 
 /// What the statement at `site` reads through `value`, as a body of its own: the loops around the statement, each
@@ -151,16 +186,13 @@ impl Site {
         place: &Expression,
         stmt: &dyn Fn(Name) -> Arc<Statement>,
     ) -> Result<Body> {
-        let mut taken: HashSet<Name> = root.ssa_uses().clone();
-        taken.extend(root.defined().iter().copied());
-        taken.extend(root.axis_names().iter().copied());
+        let mut taken = calls::names(root);
         taken.extend(place.free_vars());
         let own = merged.defined().iter().chain(merged.axis_names());
         let rename: HashMap<Name, Name> =
             own.map(|name| (*name, fresh(name, &mut taken))).collect();
-        let (mut flat, mut around) = (Vec::new(), Vec::new());
         let merged = merged.map_each(&mut |stmt| Statement::rename(stmt, &rename));
-        let store = taken_off(&merged, &mut flat, &mut around)?;
+        let (flat, _, store) = taken_off(&merged)?;
         // The loops around the statement are the ones around the copy's store, told by the index of the store.
         let mut here: HashMap<Name, Expression> = (store.index.iter().zip(&self.axes))
             .filter_map(|(at, axis)| Some((*at.as_var()?, Expression::var(axis))))
@@ -186,22 +218,15 @@ impl Site {
     }
 }
 
-/// The store of `kernel`, the kernel of a copy, with the loops around it taken off: the statements in `flat`, the
-/// loops in `around`.
-pub(super) fn taken_off(
-    kernel: &Body,
-    flat: &mut Vec<Arc<Statement>>,
-    around: &mut Vec<Arc<Axis>>,
-) -> Result<Write> {
-    unnest(kernel, flat, around, &|name| name.as_ref() == COPY)?
-        .ok_or_else(|| Error::Value("the kernel of a copy lost its store".into()))
+/// `kernel`, the kernel of a copy, with the loops around its store taken off ([`unnest`]).
+pub(super) fn taken_off(kernel: &Body) -> Result<Unnested> {
+    unnest(kernel, &|name| name.as_ref() == COPY)
 }
 
 /// Whether `kernel`, the kernel of a copy, reads nothing but what it computes: a copy that reads a state of a loop
 /// around its statement is a value of that loop's round, and is not cut out of it.
 pub(super) fn stands_alone(kernel: &Body) -> Result<bool> {
-    let mut around = Vec::new();
-    taken_off(kernel, &mut Vec::new(), &mut around)?;
+    let (_, around, _) = taken_off(kernel)?;
     let folded = |axis: &Name| around.iter().any(|around| around.name == *axis);
     Ok(kernel.free().is_empty()
         && !(kernel.iter_stmts().iter()).any(
@@ -282,13 +307,7 @@ impl Apart {
                     None => Name::new(&format!("_shared{}", self.shared.len())),
                 };
                 self.shared.insert(buffer, target.clone());
-                return Ok(Some(Arc::new(Statement::Load(Load {
-                    names: Arc::from([call.name]),
-                    input: buffer,
-                    index: call.args.clone(),
-                    dtype: None,
-                    carried: Name::from(""),
-                }))));
+                return Ok(Some(Load::of(call.name, buffer, call.args.clone())));
             }
             call.try_map_subroutines(stmt, &mut |sub| {
                 if let Some(found) = done.get(&object(sub)) {
@@ -314,12 +333,7 @@ pub(super) fn read_by_calls(body: &Body, values: &HashMap<Name, Arc<Subroutine>>
     body.map_stmts(&mut |stmt| {
         Some(match &**stmt {
             Statement::Load(load) if values.contains_key(&load.input) => {
-                Arc::new(Statement::Call(Call {
-                    name: load.names[0],
-                    target: SubroutineRef(values[&load.input].clone()),
-                    args: load.index.clone(),
-                    recur: None,
-                }))
+                Call::of(load.names[0], &values[&load.input], load.index.clone())
             }
             _ => stmt.clone(),
         })
@@ -407,11 +421,11 @@ pub(super) fn merge_copies(body: &Body) -> Result<Body> {
 
 /// `kernel` with the copies that meet in its own selects and sums merged.
 fn merged(kernel: &Body) -> Result<Body> {
-    let calls = kernel.of_types(&[StatementType::Call]).len();
-    if calls < 2 {
+    let opened = opened(kernel)?;
+    if opened.of_types(&[StatementType::Call]).len() < 2 {
         return Ok(kernel.clone());
     }
-    let opened = one_region_per_sum(&opened(kernel)?);
+    let opened = one_region_per_sum(&opened);
     let merged = merge_terms(&merge_select_branches(&opened)?)?;
     // What was opened alone says nothing: the value it stands for is written out where the copies are.
     Ok(match merged.ptr_eq(&opened) {
@@ -453,9 +467,7 @@ fn opened(kernel: &Body) -> Result<Body> {
         if open.is_empty() {
             return Ok(current);
         }
-        let mut taken: HashSet<Name> = current.ssa_uses().clone();
-        taken.extend(current.defined().iter().copied());
-        taken.extend(current.axis_names().iter().copied());
+        let mut taken = calls::names(&current);
         let mut made = 0;
         current = current.map(&mut |stmt| match &**stmt {
             Statement::Call(call) if open.contains(&call.name) => {

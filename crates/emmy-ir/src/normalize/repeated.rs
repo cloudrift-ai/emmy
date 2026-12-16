@@ -405,15 +405,7 @@ fn repeating(
 /// `body` under loops over `around`, outermost first: the kernel a place's statements run in.
 pub(super) fn under(body: &Body, around: &[Arc<Axis>]) -> Body {
     around.iter().rev().fold(body.clone(), |inner, axis| {
-        Body::new(vec![Arc::new(Statement::Loop(Loop {
-            axis: axis.clone(),
-            body: inner,
-            unroll: false,
-            seed: true,
-            unrolled: false,
-            range: None,
-            step: None,
-        }))])
+        Body::new(vec![Loop::over(axis.clone(), inner)])
     })
 }
 

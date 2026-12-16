@@ -355,7 +355,7 @@ impl Expansion {
                 return Ok(None);
             }
             let seed = seed.or_else(|| out.seed.clone());
-            let formed = Subroutine::new(out.name, out.axes.clone(), body, out.result, seed)?;
+            let formed = out.with_parts(out.axes.clone(), body, seed)?;
             match formed.is_recurrence() {
                 true => canonical_subroutine(&formed).map(Some),
                 false => Ok(Some(formed)),
@@ -450,7 +450,7 @@ fn read_through(body: &Body, recurrence: &SubroutineRef) -> Body {
 }
 
 /// Every name `body` holds: the ones it defines, binds and reads, at any depth.
-fn names(body: &Body) -> HashSet<Name> {
+pub(super) fn names(body: &Body) -> HashSet<Name> {
     let mut out: HashSet<Name> = body.axis_names().clone();
     body.walk(&mut |here| {
         let stmt = here.stmt();

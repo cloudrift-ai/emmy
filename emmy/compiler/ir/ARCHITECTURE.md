@@ -241,7 +241,7 @@ lightweight value objects (`ElementwiseImpl`, not `ElementwiseOp`) so the surrou
 `ir/stmt/` is the vocabulary all three IRs share, so the rest of the compiler uses it through one package and nothing
 else: no submodule path, no private name. The package exports the statement types, `Body` and `OutputSpec`,
 `canonicalize_identity`, a few functions over statements (`free_names`, `exposed_defines`,
-`ordering_constraints`, `dtype_promote`, `reduce_strength`, `check_types`, `check_input`),
+`ordering_constraints`, `dtype_promote`, `check_types`, `check_input`),
 the text form (`pretty_body`, `parse_body`), the entry points of normalization and the steps a caller may run on its
 own (`_STEPS` in `tests/architecture/test_layering.py` lists them),
 the two statement types fusion's body assembly in `ir/loop/`
@@ -1181,24 +1181,26 @@ writes the chain out, and the answer is the roll, never a smaller region.
     the step loop, whatever the count says: no cell runs its steps alone. The step loop is never cut into digits. Where
     no coordinate is shown to be the steps (`t % 2`), the body is left as it stands.
   - **Where a nest stands.** What loads a buffer the kernel stores stands behind its store, wherever the text has it: a
-    buffer a kernel stores holds what the kernel stored. A recurrence's call loads what its body and its seed load. Nests
-    that share their outer loop stand in one, as far as none waits on another through a statement outside it. Stores that
-    wait on each other at one step have no order, and normalization refuses the body.
+    buffer a kernel stores holds what the kernel stored. A recurrence's call loads what its body and its seed load.
+    Nests that share their outer loop stand in one, as far as none waits on another through a statement outside it; the
+    loop most of them are in is formed first. Stores that wait on each other at one step have no order, and
+    normalization refuses the body.
 
   The merge runs between two runs of the other steps, since a merged loop makes equal values one and a placed value can
   free a loop, until neither changes the body.
 - `merge_sibling_reduce_loops` — the reduce loops of one scope that walk alike (one extent, one range, one step) are
-  one loop wherever none waits on another. A scope is read one walk at a time, in the size-free order of the walks.
-  Each loop of the walk stands at its place: how many loops of the walk the longest chain of dependences that ends in
-  it holds, through any statement (`ordering_constraints`: names, a buffer's version, accumulator and carried state,
-  protocols). The loops at one place are one loop, whatever they load, and count as one for the next walk. So the
-  result does not depend on the order the statements were written in, and a second reading changes nothing. Softmax's
-  sum reads its maximum and stands at the second place, so the two loops stay two, each with an axis of its own: an
-  axis name says nothing about a loop beside it. The two matmuls of `silu(x@Wg) * (x@Wu)` stand at one place, and so do
-  the statistics of two inputs. What a loop waits on moves above the merged loop. Two bodies that bind one name for
-  two values, as copies of one computation do, get names of their own first. A parent merge exposes the child
-  reductions to the same rule, so parents go before children. The merge removes the second traversal, normalization
-  then the duplicate loads, and the lowering passes stage both weight tensors alike.
+  one loop wherever none waits on another. A scope is read one walk at a time, in an order of the walks that compares
+  their shapes first and their sizes last: two walks of one shape stand by their sizes. Each loop of the walk stands at
+  its place: how many loops of the walk the longest chain of dependences that ends in it holds, through any statement
+  (`ordering_constraints`: names, a buffer's version, accumulator and carried state, protocols). The loops at one place
+  are one loop, whatever they load, and count as one for the next walk. So the result does not depend on the order the
+  statements were written in, and a second reading changes nothing. Softmax's sum reads its maximum and stands at the
+  second place, so the two loops stay two, each with an axis of its own: an axis name says nothing about a loop beside
+  it. The two matmuls of `silu(x@Wg) * (x@Wu)` stand at one place, and so do the statistics of two inputs. What a loop
+  waits on moves above the merged loop. Two bodies that bind one name for two values, as copies of one computation do,
+  get names of their own first. A parent merge exposes the child reductions to the same rule, so parents go before
+  children. The merge removes the second traversal, normalization then the duplicate loads, and the lowering passes
+  stage both weight tensors alike.
 - `place_values` — every pure value once, at the shallowest loop scope on its consumers' path that binds its
   coordinates and holds its operands. Values are told apart by number (the value numbering below): the same function
   of the same coordinate expressions is one value whatever it is called, so a second computation a scope can already
@@ -1410,6 +1412,13 @@ no dense flat address to digitize; the proof strips it, proves the static traili
 the source's leading index through unchanged. Without that the symbolic prefill twin kept its reshape copies as
 ordinary edges, and the fused half took a different form from its static twins — projections recomputed under
 every per-column statistic.
+
+The normal form does not do this in the rule's stead. `out[8 * h + m]` over `h` and `m`, and `out[r]` over `r` with
+reads at `r / 8` and `r % 8`, are one computation over two iteration spaces, and normalization chooses between them
+only where another nest of the kernel reads the coordinate in parts. Cutting every such coordinate would split the rows
+of each product over a weight packed in blocks; joining every such pair would hide a batch inside the rows. Inside a
+region the loop that reads the copy gives it its loops. A copy at a graph output has no reader, so the rule gives it
+the loops of the kernel that computes it. (A permutation needs no rule: the store's order is the normal form's.)
 
 A `Write` that observes an `Accum` inside that accumulator's own reduce scope is an ordered prefix output. The join
 refuses that shape whether it is the merged root or a producer edge: no merged body keeps its order, and every prefix

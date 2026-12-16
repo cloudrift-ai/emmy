@@ -18,8 +18,7 @@ The modules stand in a tower: each imports only the ones below it (`field`, `sta
 each other's types), from the interned names and the expression tree at the bottom, through the operation table, the
 dtypes, the axes, the field types, the statement declarations and `Body`, the protocol, the text, the ordering
 constraints and the value numbering, to `normalize/` (the driver `normalize_body` and the steps, one module per step,
-every tie-break in `ties.rs`), `identity.rs` and `strength.rs` (an emitter's spelling of an index division). Every
-file imports what it uses by name; no child module takes its parent's imports.
+every tie-break in `ties.rs`) and `identity.rs`. Every file imports what it uses by name; no child module takes its parent's imports.
 
 ## Data
 
@@ -283,15 +282,11 @@ tile is held once (twice by Volta's operands).
 per access outside the accesses their dimensions define, no loop asking for unrolling, and every fragment statement
 naming a layout and a role the table has.
 
-`strength.rs` is not a step of the normal form. `reduce_strength` spells every index division and remainder by a power
-of two over a dividend the ranges prove non-negative as a shift and a mask, the target's spelling. The simplifier reads
-`/` and `%` and knows no range of a shift, so an emitter runs it on the body it is about to spell and no body keeps it.
-
 ## Memos
 
 What a process remembers across bodies is five `memo::Memo`s: the normal forms, the forms of the operations, the
-written-out forms and the optimized forms (`normal_forms`, `operation_forms`, `written_forms`, `optimized_forms` in the
-normalization driver) and the identities (`identities` in `identity.rs`), each bounded by the weight its entries hold
+written-out forms and the optimized forms (a `memo::Forms` each, in the normalization driver) and the identities
+(`identities` in `identity.rs`), each bounded by the weight its entries hold
 between them: an entry weighs the
 statements of the bodies it holds, `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of
 statements and a bound by entry count let a process that lowers many goldens hold gigabytes of normal forms. The
@@ -303,7 +298,7 @@ field holds by their bits (a signed zero keys apart from zero, every NaN alike, 
 computed once and kept with the body by one walk of the subtree; no key is a printed text. A body also keeps the one
 normal form it was given (`normal_form`, `remember_normal_form`, `is_normal`, `mark_normal` in `body.rs`), so a body
 normalized twice costs one lookup and a protocol rewrite that keeps a normal form says so through that API. A normal
-form also enters `normal_forms` under its own form, since it is its own normal form: a body built again equal to one,
+form also enters its memo under its own form, since it is its own normal form: a body built again equal to one,
 which passes do often, reads it back instead of taking a round to learn it is final. It keeps, the same way, whether
 every scope of it is in dependency order (`is_sorted`, `mark_sorted`): the dependency sort's result and the canonical
 order's are, so the sort leaves such a body alone without working out its constraints. The extension's wrapper tables

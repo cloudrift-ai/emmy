@@ -1156,13 +1156,7 @@ impl Reading<'_> {
                         }
                         _ => call.args.to_vec(),
                     };
-                    return Ok(Some(Arc::new(Statement::Load(Load {
-                        names: Arc::from([call.name]),
-                        input: *buffer,
-                        index: index.into(),
-                        dtype: None,
-                        carried: Name::from(""),
-                    }))));
+                    return Ok(Some(Load::of(call.name, *buffer, index.into())));
                 }
                 call.try_map_subroutines(stmt, &mut |target| self.over(target))
                     .map(Some)
@@ -1182,10 +1176,7 @@ impl Reading<'_> {
         let found = match &sub.seed {
             None => {
                 let inner = self.body(&sub.body)?;
-                match inner.ptr_eq(&sub.body) {
-                    true => sub.clone(),
-                    false => Subroutine::new(sub.name, sub.axes.clone(), inner, sub.result, None)?,
-                }
+                sub.with_parts(sub.axes.clone(), inner, None)?
             }
             Some(seed) => {
                 if reads(sub, self.state, self.buffer, &mut HashSet::new()) {
@@ -1196,23 +1187,15 @@ impl Reading<'_> {
                 }
                 let inner = self.body(&sub.body)?;
                 let start = self.over(seed)?;
-                let at: Exprs = start
-                    .axes
-                    .iter()
-                    .map(|axis| Expression::var(axis.name.as_ref()))
-                    .collect();
-                let stored = Body::new(vec![Arc::new(Statement::Load(Load {
-                    names: Arc::from([start.result]),
-                    input: seed_buffer(self.seeds.len()),
-                    index: at,
-                    dtype: None,
-                    carried: Name::from(""),
-                }))]);
+                let stored = Body::new(vec![Load::of(
+                    start.result,
+                    seed_buffer(self.seeds.len()),
+                    start.its_cell(),
+                )]);
                 self.seeds.push(start.clone());
                 self.held.push(sub.clone());
-                let stored =
-                    Subroutine::new(start.name, start.axes.clone(), stored, start.result, None)?;
-                Subroutine::new(sub.name, sub.axes.clone(), inner, sub.result, Some(stored))?
+                let stored = start.with_parts(start.axes.clone(), stored, None)?;
+                sub.with_parts(sub.axes.clone(), inner, Some(stored))?
             }
         };
         self.done.insert(object(sub), found.clone());
@@ -1303,31 +1286,15 @@ fn recurrence(
         body.map_stmts(&mut |stmt| {
             Some(match &**stmt {
                 Statement::Load(load) if calls.contains_key(&load.input) => {
-                    Arc::new(Statement::Call(Call {
-                        name: load.names[0],
-                        target: SubroutineRef(calls[&load.input].clone()),
-                        args: load.index.clone(),
-                        recur: None,
-                    }))
+                    Call::of(load.names[0], calls[&load.input], load.index.clone())
                 }
                 Statement::Load(load) if starts.contains_key(&load.input) => {
                     let mut args = vec![at.clone()];
                     args.extend(load.index.iter().cloned());
-                    Arc::new(Statement::Call(Call {
-                        name: load.names[0],
-                        target: SubroutineRef(starts[&load.input].clone()),
-                        args: args.into(),
-                        recur: None,
-                    }))
+                    Call::of(load.names[0], &starts[&load.input], args.into())
                 }
                 Statement::Call(call) if closed.contains_key(&object(&call.target.0)) => {
-                    let mut args = vec![call.args[0].clone(), at.clone()];
-                    args.extend(call.args[1..].iter().cloned());
-                    Arc::new(Statement::Call(Call {
-                        target: SubroutineRef(closed[&object(&call.target.0)].clone()),
-                        args: args.into(),
-                        ..call.clone()
-                    }))
+                    at_step(call, &closed[&object(&call.target.0)], at.clone())
                 }
                 _ => stmt.clone(),
             })
@@ -1423,12 +1390,7 @@ fn recurrence(
         let name = Name::from("seed");
         let read = match seed {
             Start::Value(_) if cells.iter().all(|cell| *cell) => None,
-            Start::Value(value) => Some(Arc::new(Statement::Call(Call {
-                name,
-                target: SubroutineRef(all.values[value].sub.clone()),
-                args: at,
-                recur: None,
-            }))),
+            Start::Value(value) => Some(Call::of(name, &all.values[value].sub, at)),
             Start::State(value, step) => {
                 let held = &all.values[value];
                 let theirs = several(&held.cells()[1..]);
@@ -1509,11 +1471,17 @@ fn state_read(
 ) -> Arc<Statement> {
     let mut args = vec![Expression::int(step)];
     args.extend(at);
+    Call::of(name, recurrence, args.into())
+}
+
+/// `call`, the call of a recurrence a step holds, as the call of `over`, that recurrence over the steps, at `step`.
+fn at_step(call: &Call, over: &Arc<Subroutine>, step: Expression) -> Arc<Statement> {
+    let mut args = vec![call.args[0].clone(), step];
+    args.extend(call.args[1..].iter().cloned());
     Arc::new(Statement::Call(Call {
-        name,
-        target: SubroutineRef(recurrence.clone()),
+        target: SubroutineRef(over.clone()),
         args: args.into(),
-        recur: None,
+        ..call.clone()
     }))
 }
 
@@ -1545,9 +1513,7 @@ pub(super) fn stored(walked: &Body, output: Name) -> Result<Stored> {
             _ => Some(stmt.clone()),
         })
         .pruned(&[])?;
-    let (mut flat, mut around) = (Vec::new(), Vec::new());
-    let store = unnest(&alone, &mut flat, &mut around, &is_store)?
-        .ok_or_else(|| Error::Value(format!("the kernel of a step lost its store of {output}")))?;
+    let (flat, around, store) = unnest(&alone, &is_store)?;
     let mut axes = Vec::with_capacity(store.index.len());
     for cell in store.index.iter() {
         axes.push(match cell.as_var() {
@@ -1595,13 +1561,7 @@ fn retargeted(
             return Some(state_read(call.name, recurrence, *step, at));
         }
         let (over, step) = held.get(&target)?;
-        let mut args = vec![call.args[0].clone(), Expression::int(*step)];
-        args.extend(call.args[1..].iter().cloned());
-        Some(Arc::new(Statement::Call(Call {
-            target: SubroutineRef(over.clone()),
-            args: args.into(),
-            ..call.clone()
-        })))
+        Some(at_step(call, over, Expression::int(*step)))
     };
     // A recurrence that starts from a state of the chain starts from the recurrence at that state's step: its seed
     // is that read, as it is where the other chain rolled first.
@@ -1609,13 +1569,14 @@ fn retargeted(
         let Some(step) = steps.get(&object(seed)) else {
             return Ok(None);
         };
-        let at: Exprs = (seed.axes.iter())
-            .map(|axis| Expression::var(axis.name.as_ref()))
-            .collect();
-        let name = Name::from("seed");
-        let read = state_read(name, recurrence, *step, among(&at, cells));
-        let body = Body::new(vec![read]);
-        Subroutine::new(seed.name, seed.axes.clone(), body, name, None).map(Some)
+        let read = state_read(
+            seed.result,
+            recurrence,
+            *step,
+            among(&seed.its_cell(), cells),
+        );
+        seed.with_parts(seed.axes.clone(), Body::new(vec![read]), None)
+            .map(Some)
     };
     type Seeded<'a> = &'a dyn Fn(&Arc<Subroutine>) -> Result<Option<Arc<Subroutine>>>;
     fn over(
@@ -1634,15 +1595,7 @@ fn retargeted(
                 None => over(seed, read, start, done),
             })
             .transpose()?;
-        let same = inner.ptr_eq(&sub.body)
-            && seed
-                .iter()
-                .zip(&sub.seed)
-                .all(|(new, old)| Arc::ptr_eq(new, old));
-        let found = match same {
-            true => sub.clone(),
-            false => Subroutine::new(sub.name, sub.axes.clone(), inner, sub.result, seed)?,
-        };
+        let found = sub.with_parts(sub.axes.clone(), inner, seed)?;
         done.insert(object(sub), found.clone());
         Ok(found)
     }
@@ -1677,15 +1630,8 @@ fn retargeted(
             return Some(vec![stmt.clone()]);
         };
         let name = Name::new(&format!("{}__rolled", write.values[0]));
-        let mut args = vec![Expression::int(*step)];
-        args.extend(among(cell, cells));
         Some(vec![
-            Arc::new(Statement::Call(Call {
-                name,
-                target: SubroutineRef(recurrence.clone()),
-                args: args.into(),
-                recur: None,
-            })),
+            state_read(name, recurrence, *step, among(cell, cells)),
             Arc::new(Statement::Write(Write {
                 values: Arc::from([name]),
                 ..write.clone()
