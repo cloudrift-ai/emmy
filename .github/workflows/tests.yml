@@ -61,9 +61,16 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-models-v1
 
+      # The corpus assembles every kernel where it finds a ptxas, and skips that where it finds none. The runner has no
+      # CUDA toolkit, so NVIDIA's wheel of the assembler stands in: CUDA 12.9 takes every card a case declares, and
+      # CUDA 13 no longer takes ``sm_70``.
       - name: Run tests
         timeout-minutes: 90
-        run: make test
+        run: |
+          ./venv/bin/pip install nvidia-cuda-nvcc-cu12==12.9.86
+          export CUDA_HOME=$(echo "$PWD"/venv/lib/python3*/site-packages/nvidia/cuda_nvcc)
+          "$CUDA_HOME/bin/ptxas" --version
+          make test
 
   package:
     name: PyPI package dry run

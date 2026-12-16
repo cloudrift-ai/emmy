@@ -23,8 +23,9 @@ name and no stamps — all are computed from the stored body — so a change to 
 stale.
 
 A file failing that is *stale*: its rows are rows of kernels a deploy no longer builds, so a strict boot finds no
-evidence. The check has no list of expected failures: a red node stays red until the file is refreshed. Never
-re-record a row to make it green.
+evidence. A red node stays red until the file is refreshed. Never re-record a row to make it green. While
+`tests/stale_goldens.py` names the check, a stack of PRs is waiting to restamp every file at once: `make test` does not
+run it, and `emmy golden check` is what names a stale file.
 
 ## Inputs to confirm
 

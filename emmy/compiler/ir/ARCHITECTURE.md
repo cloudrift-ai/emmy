@@ -1195,8 +1195,8 @@ writes the chain out, and the answer is the roll, never a smaller region.
   twice under the same names, so a value only its namesake's readers kept alive is unread only once the order has
   given every binding its own name. The order permutes and names, and a value's operand order reads the ranks it
   gives, so one round can change what the next orders; the crate's `ARCHITECTURE.md` says why the rounds settle. A
-  test holds the stored forms to the same rule: the normal form of every kernel a repository golden or the
-  realization corpus stores is one normalization leaves alone
+  test holds the forms to the same rule: the normal form of every kernel the repository goldens' programs lower to, and
+  of every kernel the realization corpus stores, is one normalization leaves alone
   (`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`), so a stored kernel never reads back as
   another.
 - Legal motion and merging expose availability; equality alone never moves a value across a scope or an effect. This

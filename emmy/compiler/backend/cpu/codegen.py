@@ -43,6 +43,10 @@ MAX_ACC_ARRAY = 1 << 16
 # The reduce elements a tiled projection over a weight stored as bytes runs at a time (``_tiled``): one NVFP4 scale
 # block, and one AVX-512 vector of f32.
 BYTE_WEIGHT_LANES = 16
+# The high byte of the f16 holding each e2m1 value, by nibble: every e2m1 value's f16 has a zero low byte, so one table
+# lookup per nibble decodes it (``_Fn.f4_block``).
+F16_HIGH_BYTES = (0x00, 0x38, 0x3C, 0x3E, 0x40, 0x42, 0x44, 0x46, 0x80, 0xB8, 0xBC, 0xBE, 0xC0, 0xC2, 0xC4, 0xC6)
+F16X16, F32X16, I8X8, I8X16, I16X16 = (ir.VectorType(t, n) for t, n in ((HALF, 16), (F32, 16), (I8, 8), (I8, 16), (I16, 16)))
 # The fewest iterations a static loop needs to be split across threads in place of a symbolic one before it: enough
 # chunks for every thread of a large CPU (``CHUNKS_PER_THREAD`` in the runtime).
 SPLIT_MIN = 64
@@ -170,6 +174,9 @@ class _Fn:
         }
         self.vars, self.axes, self.acc_arrays, self.lets = {}, {}, {}, {}
         self.open_accs: set[str] = set()
+        # Set while an NVFP4 block decodes its scale (``f4_step``): one scale a block is a scalar, so a table load beats
+        # the arithmetic the loop vectorizer needs elsewhere.
+        self.e4m3_by_table = False
 
     def finalize(self):
         self.b.ret_void()
@@ -216,7 +223,100 @@ class _Fn:
         del self.axes[axis]
 
     def full(self, loop_stmt, body):
-        self.loop(loop_stmt.axis.name, ir.Constant(I64, 0), self.dim(_ext(loop_stmt)), body)
+        f4 = self.f4_reduce_chains(loop_stmt)
+        if f4 is None:
+            self.loop(loop_stmt.axis.name, ir.Constant(I64, 0), self.dim(_ext(loop_stmt)), body)
+            return
+        # An NVFP4 reduce loop whose running values live in slots (row reduction, serial kernels): 16 lanes a block,
+        # added into the slots after the loop.
+        red, blocks = loop_stmt.axis.name, _ext(loop_stmt) // BYTE_WEIGHT_LANES
+        accs = [s for s in loop_stmt.body if _kind(s) == "Accum"]
+        lane0 = _lane_body(list(loop_stmt.body), red, f"{red}.block", BYTE_WEIGHT_LANES, 0, blocks)
+        for a in accs:
+            self.acc_array(a.name, BYTE_WEIGHT_LANES)
+        for lane in range(BYTE_WEIGHT_LANES):
+            self.init_accs(accs, {a.name: ir.Constant(I64, lane) for a in accs})
+
+        def step():
+            self.axes[red] = self.b.mul(self.axes[f"{red}.block"], ir.Constant(I64, BYTE_WEIGHT_LANES))
+            self.f4_step(lane0, *f4, {(0, 0)}, lambda i, c: {a.name: ir.Constant(I64, 0) for a in accs})
+
+        self.loop(f"{red}.block", ir.Constant(I64, 0), ir.Constant(I64, blocks), step, vectorize=False)
+        del self.axes[red]
+        for a in accs:
+            lanes = self.acc_arrays.pop(a.name)
+            total = self.b.load(self.slot(a.name), typ=F32)
+            for lane in range(BYTE_WEIGHT_LANES):
+                total = self.combine("add", total, self.b.load(self.b.gep(lanes, [ir.Constant(I64, lane)], source_etype=F32), typ=F32))
+            self.b.store(total, self.slot(a.name))
+
+    def f4_reduce_chains(self, loop_stmt):
+        """``_f4_chains`` of a reduce loop that holds only its body's statements, its accumulators over its own axis
+        alone and kept in slots; None when the loop is anything else."""
+        accs = [s for s in loop_stmt.body if _kind(s) == "Accum"]
+        extent = _ext(loop_stmt)
+        if not accs or not isinstance(extent, int) or extent % BYTE_WEIGHT_LANES or any(a.name in self.acc_arrays for a in accs):
+            return None
+        if any(_kind(s) not in ("Load", "Assign", "Accum") for s in loop_stmt.body) or any(a.axes != (loop_stmt.axis.name,) for a in accs):
+            return None
+        return _f4_chains(self, list(loop_stmt.body), loop_stmt.axis.name)
+
+    def f4_block(self, ptr):
+        """The 16 e2m1 values of the 8 bytes at ``ptr`` (element 2k the low nibble of byte k) as f16: the nibbles,
+        interleaved back into element order, index a table of each value's f16 high byte."""
+        b = self.b
+        raw = b.load(b.bitcast(ptr, ir.PointerType(I8X8)), typ=I8X8)
+        raw.align = 1
+        low, high = b.and_(raw, ir.Constant(I8X8, [0xF] * 8)), b.lshr(raw, ir.Constant(I8X8, [4] * 8))
+        nibbles = b.shuffle_vector(low, high, ir.Constant(ir.VectorType(I32, 16), [k // 2 + 8 * (k % 2) for k in range(16)]))
+        if "llvm.aarch64.neon.tbl1.v16i8" not in self.m.globals:
+            ir.Function(self.m, ir.FunctionType(I8X16, [I8X16, I8X16]), "llvm.aarch64.neon.tbl1.v16i8")
+        top = b.call(self.m.globals["llvm.aarch64.neon.tbl1.v16i8"], [ir.Constant(I8X16, list(F16_HIGH_BYTES)), nibbles])
+        return b.bitcast(b.shl(b.zext(top, I16X16), ir.Constant(I16X16, [8] * 16)), F16X16)
+
+    def f4_step(self, body, chains, scales, cells, at):
+        """One block of 16 reduce elements of an NVFP4 projection for every ``(row, column)`` cell: each row's
+        activations load once, each column's block scale and weights decode once, and each cell takes one 16-lane FMA
+        into the 16 running values ``at(row, column)`` addresses. ``body`` is the reduce body spelled for lane 0 of the
+        block, ``scales`` the names of the statements that decode the block scale. Every lane computes the
+        same ``x * (pair * scale)`` term the scalar body does."""
+        b = self.b
+        by_name = {s.names[0] if _kind(s) == "Load" else s.name: s for s in body if _kind(s) in ("Load", "Assign")}
+        rows, cols = sorted({i for i, _ in cells}), sorted({c for _, c in cells})
+        if "llvm.fma.v16f32" not in self.m.globals:
+            ir.Function(self.m, ir.FunctionType(F32X16, [F32X16] * 3), "llvm.fma.v16f32")
+        fma = self.m.globals["llvm.fma.v16f32"]
+        x = by_name[chains[0]["x"]]
+        x_type = F16X16 if self.dtypes[x.input] == "f16" else F32X16
+        xs = {}
+        for i in rows:
+            at(i, cols[0])
+            v = b.load(b.bitcast(self.element(x.input, x.index), ir.PointerType(x_type)), typ=x_type)
+            v.align = 2
+            xs[i] = v if x_type == F32X16 else b.fpext(v, F32X16)
+        for c in cols:
+            at(rows[0], c)
+            self.e4m3_by_table = True
+            self.leaves([s for name, s in by_name.items() if name in scales])
+            self.e4m3_by_table = False
+            weights = []
+            for chain in chains:
+                bits = by_name[chain["bits"]]
+                w = b.fpext(self.f4_block(self.element(bits.input, bits.index)), F32X16)
+                scale = b.load(self.slot(chain["scale"]), typ=F32)
+                splat = b.shuffle_vector(
+                    b.insert_element(ir.Constant(F32X16, ir.Undefined), scale, ir.Constant(I32, 0)),
+                    ir.Constant(F32X16, ir.Undefined),
+                    ir.Constant(ir.VectorType(I32, 16), [0] * 16),
+                )
+                weights.append((chain["acc"], b.fmul(w, splat)))
+            for i in rows:
+                if (i, c) not in cells:
+                    continue
+                acc_index = at(i, c)
+                for acc, w in weights:
+                    where = b.bitcast(self.addr(acc, acc_index), ir.PointerType(F32X16))
+                    b.store(b.call(fma, [xs[i], w, b.load(where, typ=F32X16)]), where)
 
     def branch(self, predicate, then, otherwise=None):
         with self.b.if_else(predicate) as (on_true, on_false):
@@ -476,12 +576,21 @@ class _Fn:
     def from_f8e4m3(self, x):
         """An e4m3 byte, held as its unsigned value, decoded in plain integer and float arithmetic so the loop
         vectorizer can widen it: a normal value's exponent and mantissa move into the float's fields, a subnormal one
-        scales its mantissa by 2^-9, and 0x7f with either sign is NaN (e4m3 has no infinity)."""
+        scales its mantissa by 2^-9, and 0x7f with either sign is NaN (e4m3 has no infinity). Under
+        ``e4m3_by_table`` the same values come from a 256-entry table."""
         b = self.b
 
         def c(v):
             return ir.Constant(I32, v)
 
+        if self.e4m3_by_table:
+            table = self.m.globals.get("e4m3.values")
+            if table is None:
+                table = ir.GlobalVariable(self.m, ir.ArrayType(F32, 256), "e4m3.values")
+                table.global_constant, table.linkage = True, "internal"
+                table.initializer = ir.Constant(ir.ArrayType(F32, 256), [_e4m3(byte) for byte in range(256)])
+            entry = b.gep(table, [ir.Constant(I64, 0), b.zext(b.fptoui(x, I8), I64)], inbounds=True, source_etype=table.value_type)
+            return b.load(entry, typ=F32)
         bits = b.fptoui(x, I32)
         sign = b.shl(b.and_(bits, c(0x80)), c(24))
         magnitude = b.and_(bits, c(0x7F))
@@ -863,7 +972,8 @@ def _tiled(part, nest, accums, red_loop, par_loops, post, lo, hi, rows_block, co
     time, each lane its own copy of the body with the reduce index spelled ``lanes * block + lane`` and simplified:
     the block's scale index no longer depends on the lane, so its decode is computed once a block, and the lanes read
     consecutive bytes, which the vectorizer packs. Each lane keeps its own running sum, added in lane order at the
-    end — a reassociation, as the vectorizer's own lanes are."""
+    end — a reassociation, as the vectorizer's own lanes are. An NVFP4 body on AArch64 runs the block as
+    ``_Fn.f4_step`` instead: the same lanes and the same terms, with the weights decoded by a table lookup."""
     *lead, rows_loop, cols = par_loops
     if _split_index(par_loops) == len(par_loops) - 2:
         rows_loop, cols = cols, rows_loop
@@ -874,7 +984,9 @@ def _tiled(part, nest, accums, red_loop, par_loops, post, lo, hi, rows_block, co
     bytes_read = any(_kind(s) == "Load" and STORAGE.get(part.dtypes[s.input]) == I8 for s in nest.inner)
     lanes = BYTE_WEIGHT_LANES if bytes_read and isinstance(extent, int) and extent % BYTE_WEIGHT_LANES == 0 else 1
     block = f"{red}.block"
-    bodies = [nest.inner] if lanes == 1 else [_lane_body(nest.inner, red, block, lanes, lane, extent // lanes) for lane in range(lanes)]
+    f4 = _f4_chains(part, nest.inner, red) if lanes == BYTE_WEIGHT_LANES else None
+    spelled = 1 if f4 is not None else lanes
+    bodies = [nest.inner] if lanes == 1 else [_lane_body(nest.inner, red, block, lanes, lane, extent // lanes) for lane in range(spelled)]
     width = rows_block * cols_block * lanes
     for a in accums:
         part.acc_array(a.name, width)
@@ -893,6 +1005,9 @@ def _tiled(part, nest, accums, red_loop, par_loops, post, lo, hi, rows_block, co
         def step():
             if lanes > 1:
                 part.axes[red] = part.b.mul(part.axes[block], ir.Constant(I64, lanes))
+            if f4 is not None:
+                part.f4_step(bodies[0], *f4, set(cells), at)
+                return
             for lane, body in enumerate(bodies):
                 for i, c in cells:
                     part.leaves(body, at(i, c, lane))
@@ -938,6 +1053,65 @@ def _lane_body(stmts, red: str, block: str, lanes: int, lane: int, blocks: int) 
     at = BinaryExpression("+", BinaryExpression("*", Var(block), Literal(lanes, "int")), Literal(lane, "int"))
     ctx = SimplifyCtx.empty().extend(block, Interval(0, blocks - 1))
     return [s.map_expressions(lambda e: e.substitute({red: at}).simplify(ctx)) for s in stmts]
+
+
+def _e4m3(byte: int) -> float:
+    """The value of the e4m3 byte ``byte``, as ``_Fn.from_f8e4m3`` computes it."""
+    magnitude = byte & 0x7F
+    if magnitude == 0x7F:
+        return float("nan")
+    value = magnitude * 2.0**-9 if magnitude < 8 else (1 + (magnitude & 7) / 8) * 2.0 ** ((magnitude >> 3) - 7)
+    return -value if byte & 0x80 else value
+
+
+def _f4_chains(fn: _Fn, body, red: str):
+    """How an NVFP4 reduce body on AArch64 runs as ``_Fn.f4_step``, or None. Each accumulator must read
+    ``acc += x * (pair[bits] * scale)``: ``x`` an f16 or f32 load walking ``red``, ``pair`` the e2m1 pair table
+    indexed by a packed fp4 byte and ``red``'s parity, ``scale`` anything else the body computes. Returns the
+    ``{acc, x, scale, bits}`` names of each accumulator and the names of the remaining statements (the block scale's
+    decode)."""
+    if not fn.m.triple.startswith(("arm64", "aarch64")):
+        return None
+    loads = {s.names[0]: s for s in body if _kind(s) == "Load" and len(s.names) == 1}
+    assigns = {s.name: s for s in body if _kind(s) == "Assign"}
+
+    def names(e):
+        if _kind(e) == "BinaryExpression" and e.op == "*" and _kind(e.left) == _kind(e.right) == "Var":
+            return e.left.name, e.right.name
+        return None
+
+    chains, used = [], set()
+    for acc in (s for s in body if _kind(s) == "Accum"):
+        if acc.op.name != "add" or acc.base is not None or _kind(acc.value) != "Var" or acc.value.name not in assigns:
+            return None
+        product = assigns[acc.value.name]
+        pair = names(product.value)
+        xs = [n for n in pair or () if n in loads and fn.dtypes[loads[n].input] in ("f16", "f32")]
+        ws = [n for n in pair or () if n in assigns]
+        if len(xs) != 1 or len(ws) != 1 or str(loads[xs[0]].index[-1]) != red:
+            return None
+        x, w = loads[xs[0]], assigns[ws[0]]
+        weight = names(w.value)
+        tables = [n for n in weight or () if n in loads and fn.dtypes[loads[n].input] == PAIR_TABLE]
+        if w.dtype is not None or len(tables) != 1:
+            return None
+        table = loads[tables[0]]
+        byte_vars = table.index[0].free_vars() - {red}
+        if len(byte_vars) != 1 or table.index[1].free_vars() != {red}:
+            return None
+        widened = assigns.get(next(iter(byte_vars)))
+        if widened is None or _kind(widened.value) != "Var" or widened.value.name not in loads:
+            return None
+        bits = loads[widened.value.name]
+        if fn.dtypes[bits.input] != "f4e2m1x2":
+            return None
+        scale = next(n for n in weight if n != tables[0])
+        chains.append({"acc": acc.name, "x": x.names[0], "scale": scale, "bits": bits.names[0]})
+        used |= {acc.name, product.name, w.name, table.names[0], widened.name, bits.names[0], x.names[0]}
+    rest = [s for s in body if (s.names[0] if _kind(s) == "Load" else s.name) not in used]
+    if not chains or len({c["x"] for c in chains}) != 1 or any(_kind(s) not in ("Load", "Assign") for s in rest):
+        return None
+    return chains, {s.names[0] if _kind(s) == "Load" else s.name for s in rest}
 
 
 def _full_reduction(start, nest, accums, red_loop, post, buffers, shapes, dtypes, size_names, parallel):

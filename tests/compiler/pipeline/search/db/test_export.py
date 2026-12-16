@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from emmy.compiler.context import Context
+from emmy.compiler.graph import Graph
 from emmy.compiler.pipeline.search.dataset import Dataset, GoldenPool
 from emmy.compiler.pipeline.search.db import SearchDB
 from emmy.compiler.pipeline.search.db.export import export_dataset, golden_pools, placement_pools
@@ -184,7 +185,9 @@ def test_the_placement_space_is_one_pool_per_fork_with_the_golden_arm_marked(tmp
 def test_symbolic_placement_fork_exports_in_the_dynamic_tier():
     """A recorded symbolic cut must export with the same regime its arm features carry."""
     golden = GoldenFile.load(Path(__file__).parents[5] / "recipes" / "DeepSeek-V4-Flash-0731" / "golden" / "v100_sm70.json")
-    target = "k_f05458509c34"  # a symbolic kernel, cut at three seams by its recorded route
+    # The first symbolic kernel of the file a recorded route cuts.
+    parents = [golden.kernel(route.parent) for route in golden.routing if "cut" in route.arm.values()]
+    target = next(kernel.name for kernel in parents if Graph.from_wire(kernel.loop_ir).symbolic_hints())
     row = next(row for row in golden.rows if any(golden.kernel(route.parent).name == target for route in golden.path_to(row.kernel)))
     db = SearchDB()
     import_rows(db, regime_context(golden, row.pins), golden, [row], source="golden:case")
@@ -202,7 +205,7 @@ def test_a_static_piece_under_a_symbolic_root_exports_in_its_own_regime():
     once for every row); the fork on that piece is a static-regime group, whatever its root's regime, and the group's
     tier agrees with the rows it packs."""
     from emmy.compiler.dim import Dim
-    from emmy.compiler.graph import Graph, Tensor
+    from emmy.compiler.graph import Tensor
     from emmy.compiler.ir.base import InputOp
     from emmy.compiler.ir.loop import LoopOp
     from emmy.compiler.ir.stmt import parse_body
@@ -296,7 +299,7 @@ def test_placement_export_includes_weight_layout_from_golden_program(tmp_path):
     import_rows(db, regime_context(document, row.pins), document, [row], source=source)
     assert import_constants(db, document, [row], source=source) > 0
     pools = placement_pools(db, golden_pools(db)[0])
-    [pool] = [pool for pool in pools if pool.kernel.name == "k_ea581e1ab999"]  # the 3584-wide linear
+    [pool] = [pool for pool in pools if pool.kernel.name == document.kernel(row.kernel).name]
     forks, unmatched = walk_placement(pool, pool_context(pool), placement_decisions(pools, pool), own=True)
     assert unmatched == []
     [layout] = [fork for fork in forks if fork.tier == "layout"]

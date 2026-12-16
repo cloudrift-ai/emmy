@@ -8,9 +8,10 @@ All tests use **pytest** with **pytest-asyncio** (`asyncio_mode = "auto"` in `py
 
 `tests/` mirrors the `emmy/` source tree: a test directory exists because a source package does, and a test
 module is named for the source module it covers. To find the tests for `emmy/<a>/<b>.py`, look in
-`tests/<a>/test_<b>.py`. Three files sit at the root: `conftest.py` — shared fixtures plus the CUDA xdist routing
+`tests/<a>/test_<b>.py`. Five files sit at the root: `conftest.py` — shared fixtures plus the CUDA xdist routing
 hook (see **Running**) — `test_emmy.py`, which mirrors `emmy/emmy.py`, the CLI entrypoint that belongs to no package,
-and `test_logging_setup.py`, which covers the process-wide CLI and serving-plugin logging boundary.
+`test_logging_setup.py`, which covers the process-wide CLI and serving-plugin logging boundary, and `stale_goldens.py`
+with `test_stale_goldens.py`, the list of tests that wait for the stored goldens and the check of its names.
 
 Mirroring is the rule, not a coincidence — when a source package grows subpackages, the test directory follows.
 `tests/compiler/pipeline/search/` is the worked example: its `data/`, `policy/`, and `prior/` subdirectories exist
@@ -320,16 +321,33 @@ import, the one file reaches every xdist worker and subprocess; a test that need
 maintained recipe's model golden — to the fresh lowering of its own traced programs: a restamp
 (`golden.restamp`, the rewrite `emmy golden restamp` writes) must leave the file unchanged, one node per traced
 program so the work scatters over the workers and a failure names the kernels, decisions and rows the compiler now
-disagrees with. Neither this nor the import check has a list of expected failures: a golden the compiler re-keys is
-red until `emmy golden restamp` rewrites the file, which needs no card (the `refresh-golden` skill is the flow; rows of
-a re-keyed kernel keep their schedule and lose their microseconds until a record run on the card measures them again).
+disagrees with. A golden the compiler re-keys is red until `emmy golden restamp` rewrites the file, which needs no
+card (the `refresh-golden` skill is the flow; rows of a re-keyed kernel keep their schedule and lose their microseconds
+until a record run on the card measures them again).
 Never re-record a row to make a red node green: a re-keyed kernel is a change in the lowering, and re-recording
-enshrines it. The one list is `tests/stale_goldens.py`: the nodes a stack of PRs in flight re-keyed, which only that
-stack adds to and its last PR restamps and empties. The realization corpus's staleness test is the same restamp (see
+enshrines it. The realization corpus's staleness test is the same restamp (see
 `tests/compiler/realization/ARCHITECTURE.md`). Every test that reads the repository goldens one node per file or
 program marks its node through `golden_lane`: the RTX 5090's goldens stay on the default lane, every other card's
 carry the off-lane `goldens` marker and run in the nightly refresh, since all six full hardware goldens together
 outlast the PR job.
+
+The one list of expected failures is `tests/stale_goldens.py`, for a stack of PRs that re-keys kernels and restamps
+once, in its last PR. `FUNCTIONS` names whole test functions, each with what it holds a stored golden or candidate file
+to: the fresh lowering, its one final form, its import, the pieces its cuts mint, or the priors. The root `conftest.py`
+marks every node of one an expected failure that does not run: a strict one that ran would fail wherever no PR has
+re-keyed the file yet, and these tests are most of the suite's time. `tests/test_stale_goldens.py` fails on a name that
+matches no collected test. Only a test that reads a stored file belongs there, and a part of one that does not depend on
+the compiler is split off and stays live. A live test that reads a stored file names a kernel by its place or its row,
+never by its `k_` name, which moves with the normal form while the file stays as it is.
+
+The form gates (`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`) need no stored kernel, so a stale
+file does not silence them. They lower each distinct traced program of the repository goldens and hold every Loop IR
+kernel to one final form: read back from its text, and written out and formed again, it is itself. The default lane
+holds the RTX 5090's programs to it, the `goldens` lane every program, and there five hash seeds must give the same
+text too. One more test on that lane holds a program at two sizes to the same form with only its numbers moved: a
+symbolic program bound twice, or one layer the goldens hold traced at two widths a power of two apart (at another ratio
+a divisor may have an exact reciprocal at one size alone). It is a strict expected failure: the normal form still reads
+sizes.
 
 A golden file and a corpus case store inputs only — no kernel identity, no `S_*` stamp — so a change to how
 identity is computed turns no golden red. What it does turn red is the pinned-identity test in

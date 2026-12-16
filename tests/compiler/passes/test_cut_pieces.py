@@ -760,11 +760,15 @@ for m in 0..8:
         {"out": (8, 8)},
     )
     pipeline = Pipeline.build(["tile/cut"])
-    parent = {f"PLACE@{root.op.name}": "cut"}
-    with pinned_knobs(parent):
-        before, _ = Run(pipeline, _CTX).resolve(graph.copy(), lambda fork: fork.options[0])
-    child = next(node.op for node in before.nodes.values() if isinstance(node.op, TileOp) and "__place_" in node.id)
-    (squared,) = [seam for seam in cuttable_seams(child) if not _is_reduction(seam)]
+    # Of the two matmuls, the one whose piece has a seam of its own: the one that reads a squared input.
+    found = []
+    for matmul in filter(_is_reduction, cuttable_seams(root.op)):
+        parent = {f"PLACE@{root.op.name}{_site(matmul)}": "cut"}
+        with pinned_knobs(parent):
+            before, _ = Run(pipeline, _CTX).resolve(graph.copy(), lambda fork: fork.options[0])
+        (child,) = [node.op for node in before.nodes.values() if isinstance(node.op, TileOp) and "__place_" in node.id]
+        found += [(parent, child, seam) for seam in cuttable_seams(child) if not _is_reduction(seam)]
+    ((parent, child, squared),) = found
     with pinned_knobs({**parent, f"PLACE@{child.name}{_site(squared)}": "cut"}):
         after, trace = Run(pipeline, _CTX).resolve(graph.copy(), lambda fork: fork.options[0])
 

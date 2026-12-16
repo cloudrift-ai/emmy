@@ -90,7 +90,8 @@ job copies the returned file over the golden, holds it to `emmy golden check`, a
 timed-out fill too, so a large file fills over several nights. The other jobs tolerate the hardware goldens moving on
 `main` while they run. A hardware golden's candidate file copies the golden's tables (GLOSSARY, "Candidate file"), so
 where the filled golden has one the job copies them again with `emmy candidates build`, from no tune DB, and pushes
-the two files together.
+the two files together. The job is paused (`if: false`) while `tests/stale_goldens.py` lists the tests of the stored
+goldens: the restamp they wait for drops what it would measure.
 
 The candidates job, after the fill job, compiles every row of the candidate files under its own schedule, drops the
 rows the compiler no longer realizes (`emmy candidates realize --drop`) and pushes the files. It rents nothing.

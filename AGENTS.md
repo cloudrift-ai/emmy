@@ -188,8 +188,8 @@ test that needs a DB sets its own.
 The suite holds every repository golden — the hardware goldens and each maintained recipe's model golden — to the fresh
 lowering of its own traced programs: a restamp (`emmy golden restamp`) must change nothing, one test node per traced
 program so the work scatters over the xdist workers and a failure names the kernels, decisions and rows the compiler now
-disagrees with. Lowering is GPU-free, so a stale golden is detectable on any machine. There is no list of expected
-failures. The fix is `emmy golden restamp PATH`: every kernel takes the body a fresh lowering gives it, every decision
+disagrees with. Lowering is GPU-free, so a stale golden is detectable on any machine. The fix is
+`emmy golden restamp PATH`: every kernel takes the body a fresh lowering gives it, every decision
 is taken again on the fresh parent, a row whose kernel was re-keyed — the stored body and the fresh one are two kernels
 — keeps its schedule and loses its microseconds (a proposal, no evidence until a record run on the card measures it
 again), a stored kernel whose outputs the fresh lowering writes inside a bigger kernel is re-keyed to it, one the fresh
@@ -200,9 +200,16 @@ loses its kernels or its node. A golden stores no identity, so a change to how i
 `refresh-golden` skill owns the whole flow, including the record run and the delete-or-re-record decision. Never
 re-record a row to make a red node green. `make test` holds the RTX 5090's goldens; every other card's carry the
 off-lane `goldens` marker and run in the nightly refresh (`pytest tests/ -m goldens`), so run that before a change that
-may re-key them. The nightly `onboard-model` workflow still owns a model golden's exact-GPU replay. The one list of
-expected failures is `tests/stale_goldens.py`: the nodes a stack of PRs in flight re-keyed, which only that stack adds
-to and its last PR restamps and empties.
+may re-key them. The nightly `onboard-model` workflow still owns a model golden's exact-GPU replay.
+
+The one list of expected failures is `tests/stale_goldens.py`, and only a stack of PRs that re-keys kernels and
+restamps once, in its last PR, adds to it. A test function it names holds a stored golden or candidate file to the
+compiler, and does not run until that PR restamps the files and empties the list; the nightly fill of golden
+measurements is paused for as long. While a function is listed, its files may be stale and `make test` does not say so.
+What still catches a wrong kernel is never listed: the realization corpus, and the form gates
+(`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`), which hold every kernel a fresh lowering of the
+goldens' programs writes to one final form and read no stored kernel. `make test` holds the RTX 5090's programs to that;
+run every gate (`pytest -m goldens` on that file) before a change to normalization or fusion.
 
 When running a large subset (e.g. `tests/compiler/`), pass the same `-n auto --dist=loadgroup` flags `make test` uses to
 parallelize (add `-p no:randomly` for a stable order):

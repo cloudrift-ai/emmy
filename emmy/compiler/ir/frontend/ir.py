@@ -242,10 +242,10 @@ class MatmulOp(Op):
     has_bias: bool = False
 
     def infer_output_shape(self, input_shapes: list[tuple]) -> tuple:
-        a_shape = input_shapes[0]
-        b_shape = input_shapes[1]
-        # Standard matmul: A(..., M, K) @ B(..., K, N) → (..., M, N)
-        return tuple(a_shape[:-1]) + (b_shape[-1],)
+        a_shape, b_shape = tuple(input_shapes[0]), tuple(input_shapes[1])
+        # A(..., M, K) @ B(..., K, N) → (..., M, N); a one-dimensional A has no M, a one-dimensional B no N.
+        batch = max(a_shape[:-2], b_shape[:-2], key=len)
+        return batch + a_shape[-2:-1] + (b_shape[-1:] if len(b_shape) > 1 else ())
 
     def forward(self, *inputs):
         a, b = inputs[0], inputs[1]
