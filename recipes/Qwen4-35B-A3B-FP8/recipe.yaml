@@ -1,0 +1,50 @@
+# Qwen4-35B-A3B at FP8 (Qwen's checkpoint) on one RTX 5090, served by stock vLLM. Text only.
+#
+# The text weights are 35.3 GiB and the card holds 31.4, so 9.5 GiB of experts stay in pinned host memory and the GPU
+# reads the routed ones over PCIe. That read sets the speed: use Qwen4-35B-A3B-NVFP4 on this card unless the FP8
+# weights are required. The 19.1 GiB n-gram table stays in the checkpoint files and vLLM reads the rows it needs from
+# disk. The host needs about 16 GiB of free RAM. Measured in experiments/Qwen4-35B-A3B-FP8/serving, reported in
+# RESULTS.md.
+tags:
+  - best-effort
+  - emmy-blocked
+
+model:
+  huggingface: Qwen/Qwen4-35B-A3B-FP8
+  revision: 96ea0a8503cae69ab63ba4710bce595e50d2998e
+  rationale: "Qwen's own FP8 checkpoint of Qwen4-35B-A3B on one 32 GB card, with part of the experts in host memory."
+  heat: 0
+  task: generate
+
+engine:
+  llm:
+    tensor_parallel_size: 1
+    pipeline_parallel_size: 1
+    gpu_memory_utilization: 0.97
+    context_length: 262144
+    max_concurrent_requests: 4
+    vllm:
+      image: "vllm/vllm-openai@sha256:dcf6956985060928409ca5a818d8de1a0e40a3c907231ed7ebab1806f15e31e2"
+      extra_env:
+        # The image asks for a CUDA 13.2 driver; the card's host has 580 (CUDA 13.0). Minor-version compatibility
+        # covers the text path measured here. A host with a 595 driver does not need this.
+        NVIDIA_DISABLE_REQUIRE: "1"
+      extra_args: >-
+        --language-model-only
+        --moe-backend triton
+        --cpu-offload-gb 9.25
+        --cpu-offload-params experts
+        --engram-config.disk_offload true
+        --kv-cache-dtype nvfp4
+        --attention-config.indexer_kv_dtype fp8
+        --max-num-batched-tokens 4096
+        --no-enable-prefix-caching
+        --enable-auto-tool-choice
+        --tool-call-parser qwen4
+        --reasoning-parser qwen4
+
+matrices:
+  deploy.gpu: NVIDIA GeForce RTX 5090
+  deploy.gpu_count: 1
+  # The slowest of three requests that fill the context (261,632 prompt tokens, 512 generated), in seconds.
+  engine.llm.full_context_latency_s: 141
