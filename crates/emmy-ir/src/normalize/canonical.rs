@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::definitions::fresh;
 use super::ties;
-use super::{refilled, unify_siblings, with_bodies};
+use super::{refilled, with_bodies};
 use crate::body::{Body, free_names, unique};
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType};
@@ -302,10 +302,7 @@ pub fn canonical_order(body: &Body) -> Result<Body> {
     let result = rename_ssa_sequential(&placed);
     let operand = ties::operand_ranks(&placed, &result, &numberings[0]);
     let operand_key = |name: &Name| operand.get(name).cloned().unwrap_or_else(ties::unranked);
-    let listed = canonical_under(&result, &[], &|name, _| operand_key(name), true);
-    // Sequential naming separates lexical binders. Restore shared reduction dimensions without merging dependent
-    // loops or changing the order.
-    let canonical = unify_siblings(&listed)?;
+    let canonical = canonical_under(&result, &[], &|name, _| operand_key(name), true);
     canonical.mark_sorted();
     Ok(canonical)
 }

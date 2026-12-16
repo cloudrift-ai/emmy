@@ -200,9 +200,8 @@ is expanded once per demand: a second call at the same arguments, simplified und
 value of the first for as long as the scope that holds it is open, since a layer reads one producer along many
 paths. A body that would grow past 256 statements for each statement it has is refused: a chain of subroutines each
 read at several cells, which only a recurrence holds. Placement and the merge of sibling reduce loops then share
-what two expanded bodies have in common. That merge (`normalize/siblings.rs`) reads the reduction depth of every name
-in scope, one walk a scope, and joins sibling reduce loops that walk alike and stand at one depth beside the ones
-whose load positions overlap.
+what two expanded bodies have in common. That merge (`normalize/siblings.rs`) takes the reduce loops of a scope one
+walk at a time (extent, range and step) and makes the loops at one place of their chain of dependences one loop.
 
 `normalize/repeated.rs` is the rule: the values of the written-out body grouped by their numbers, each group asked
 whether it is repeated work (`Reads::repeated`), and the same question asked of the values the outline would make one

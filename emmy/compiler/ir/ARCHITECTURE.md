@@ -1118,32 +1118,18 @@ writes the chain out, and the answer is the roll, never a smaller region.
   and the step is affine in what is. Which copy of the value a kernel reads is where its bytes come from, and that is
   a lowering's to say: a kernel that keeps its state in shared memory serves such a read from the state it holds
   (`lowering/materialize/035_shared_carry`).
-- `merge_sibling_reduce_loops` — unify the axes of sibling reduce loops that are one loop, then merge matching Loops
-  before descending into their children. Two loops match when they walk one extent and one range. A parent merge
-  therefore exposes child reductions to the same walk. Two sibling reduce loops that walk alike are one loop on
-  either of two grounds, and union-find groups every loop joined through them at one scope.
-  They stand at one reduction depth: an accumulation is one deeper than the deepest reduction it reads, so two at one
-  depth read nothing of each other, whatever buffers they load (the stores of two rows of a weight, the statistics of
-  two inputs).
-  Or their Load positions overlap: overlapping reductions share one canonical axis name at any depth (softmax's max +
-  sum sweeps; the two matmul reductions in `silu(x@Wg) * (x@Wu)` that both index `x` at the same K slot). A position
-  is `(source, dim, anchor, coefficient)`, read through `affine_form`: a blocked reduce indexes its stream at
-  `o·B + i` and still walks that dimension, while the anchor keeps `o·B + i` apart from `o·B + 32 + j`, which walk
-  different halves.
-  Sibling reduce Loops that share `axis.name` / `extent` concatenate into one Loop body.
-  Every gate is phrased over what the second Loop reads from its ENCLOSING scope (`free_names` — what it uses and does
-  not bind itself): it must read no name the first body defines (blocking softmax-style sequential reduces where
-  sum-exp reads `acc_max`). A statement between the loops that the incoming Loop waits on, directly or through other
-  statements between them (`ordering_constraints`: names, a buffer's version, accumulator and carried state, protocols),
-  moves above the first Loop, unless it waits on the first Loop itself — the form must not depend on where a value was
-  spelled. An edge from the incoming Loop to the first that is not a name (the first writes a buffer the second
-  loads) is a dependence too, and keeps them apart. Names both bodies merely happen to bind are a COLLISION, not a
-  dependence — two alpha-equal copies of one cone always share every spelling — so the incoming body's copies rename
-  apart. Only a name the incoming Loop still binds after it closes (its immediate carriers, which `Loop`'s render
-  declares ahead of the loop) refuses, because the rename cannot reach that name's readers outside. Eliminates the
-  duplicate K traversal in patterns like `silu(x@Wg) * (x@Wu)`, and the duplicate score pass between the channels of a
-  blocked twisted carrier; subsequent normalization collapses the duplicate loads, and the lowering passes stage both
-  weight tensors symmetrically.
+- `merge_sibling_reduce_loops` — the reduce loops of one scope that walk alike (one extent, one range, one step) are
+  one loop wherever none waits on another. A scope is read one walk at a time, in the size-free order of the walks.
+  Each loop of the walk stands at its place: how many loops of the walk the longest chain of dependences that ends in
+  it holds, through any statement (`ordering_constraints`: names, a buffer's version, accumulator and carried state,
+  protocols). The loops at one place are one loop, whatever they load, and count as one for the next walk. So the
+  result does not depend on the order the statements were written in, and a second reading changes nothing. Softmax's
+  sum reads its maximum and stands at the second place, so the two loops stay two, each with an axis of its own: an
+  axis name says nothing about a loop beside it. The two matmuls of `silu(x@Wg) * (x@Wu)` stand at one place, and so do
+  the statistics of two inputs. What a loop waits on moves above the merged loop. Two bodies that bind one name for
+  two values, as copies of one computation do, get names of their own first. A parent merge exposes the child
+  reductions to the same rule, so parents go before children. The merge removes the second traversal, normalization
+  then the duplicate loads, and the lowering passes stage both weight tensors alike.
 - `place_values` — every pure value once, at the shallowest loop scope on its consumers' path that binds its
   coordinates and holds its operands. Values are told apart by number (the value numbering below): the same function
   of the same coordinate expressions is one value whatever it is called, so a second computation a scope can already
