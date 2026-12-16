@@ -108,7 +108,7 @@ pub(crate) fn operations(body: &Body) -> Result<Body> {
 /// of its seed where no earlier step defined the cell, which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
     WRITTEN_FORMS.of(body, |body| {
-        let (rolled, refused) = roll_chains(body)?;
+        let (rolled, refused) = roll_chains(&windows_of_one(body)?)?;
         let rolled = drop_single_cells(&merge_given_copies(&rolled)?)?;
         // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
         let written = expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
@@ -399,7 +399,7 @@ pub use place::*;
 pub use ranges::*;
 pub use repeated::reductions_outlined;
 use repeated::repeated_work;
-use roll::roll_chains;
+use roll::{roll_chains, windows_of_one};
 pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;

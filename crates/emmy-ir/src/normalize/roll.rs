@@ -32,19 +32,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::calls::object;
-use super::copies::computes;
+use super::copies::{Content, computes, content, sites};
 use super::expanded;
 use super::outline::stored_subroutine;
-use super::selects::placed;
+use super::selects::{lies_in, placed, taken};
 use super::subroutines::{RETURN, is_store, nest, unnest};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::Expression;
+use crate::expr::{Expr, Expression, Interval, LitType, Num, SimplifyCtx, affine_form};
 use crate::field::{Exprs, SubroutineRef};
 use crate::numbering::{By, prove};
-use crate::statement::{Call, Load, Recur, Statement, Write};
+use crate::statement::{Call, Load, Recur, Select, SelectBranch, Statement, Write};
 use crate::{Error, Name, Result};
 
 /// The buffer a step's read of the state before it is spelled as a load of, while the steps are compared.
@@ -1128,6 +1128,286 @@ fn moves_its_state(step: &Body) -> bool {
             _ => !stmt.nested().is_empty(),
         }
     })
+}
+
+/// A value that is another one moved on: in one range of the parameter `cell` it is `before`, `by` further on, and
+/// in the others, as long together as it moves, it holds `rows` of its own.
+struct Moved {
+    before: Arc<Subroutine>,
+    rows: Vec<Rows>,
+    cell: usize,
+    by: i64,
+}
+
+/// What a value holds from one place of a parameter to another: a value over the same cells, read at those alone.
+struct Rows {
+    value: Arc<Subroutine>,
+    from: i128,
+    to: i128,
+}
+
+/// What `sub` chooses its value with: the select, what is known where it stands and the range of one coordinate each
+/// branch takes.
+type Choice = (Select, SimplifyCtx, Vec<Option<(Name, i128, i128)>>);
+
+fn choice(sub: &Subroutine) -> Option<Choice> {
+    let result =
+        |stmt: &Statement| matches!(stmt, Statement::Select(held) if held.name == sub.result);
+    let site = sites(&nest(sub, RETURN), &result).pop()?;
+    let Statement::Select(chosen) = &*site.stmt else {
+        return None;
+    };
+    Some((chosen.clone(), site.ctx.clone(), taken(chosen, &site.ctx)))
+}
+
+/// What the branches of `choice` but `without` hold, each in its range of the parameter `cell` of `sub`, where every
+/// one takes one range of it.
+fn rows_of(
+    sub: &Subroutine,
+    (chosen, _, spans): &Choice,
+    cell: usize,
+    without: Option<usize>,
+) -> Result<Option<Vec<Rows>>> {
+    let mut rows = Vec::with_capacity(spans.len());
+    for (at, (branch, span)) in chosen.branches.iter().zip(spans).enumerate() {
+        if Some(at) == without {
+            continue;
+        }
+        let Some((_, from, to)) = span.filter(|(name, ..)| *name == sub.axes[cell].name) else {
+            return Ok(None);
+        };
+        let name = Name::new(&format!("{}__{at}", sub.name));
+        let body = sub.body.pruned(&[branch.value])?;
+        let value = Subroutine::new(name, sub.axes.clone(), body, branch.value, None)?;
+        rows.push(Rows { value, from, to });
+    }
+    Ok(Some(rows))
+}
+
+/// `sub` as another value moved on, where it is one.
+fn moved_on(sub: &Arc<Subroutine>) -> Result<Option<Moved>> {
+    if sub.is_recurrence() || sub.is_open() {
+        return Ok(None);
+    }
+    let Some(choice) = choice(sub) else {
+        return Ok(None);
+    };
+    let (chosen, ctx, spans) = &choice;
+    let extents = |sub: &Subroutine| -> Vec<Dim> {
+        sub.axes.iter().map(|axis| axis.extent.clone()).collect()
+    };
+    for (at, span) in spans.iter().enumerate() {
+        let value = chosen.branches[at].value;
+        let defined = sub
+            .body
+            .definitions()
+            .get(&value)
+            .map(|at| at.stmt().clone());
+        let (Some((name, lo, hi)), Some(Statement::Call(call))) = (span, defined.as_deref()) else {
+            continue;
+        };
+        let before = &call.target.0;
+        let Some(cell) = sub.axes.iter().position(|axis| axis.name == *name) else {
+            continue;
+        };
+        let Some(extent) = sub.axes[cell].extent.as_static() else {
+            continue;
+        };
+        if before.is_recurrence() || before.is_open() || extents(before) != extents(sub) {
+            continue;
+        }
+        // Where the branch is read the cell moves by one amount, and every other parameter is its own.
+        let mut ctx = ctx.clone();
+        ctx.ranges.insert(*name, Interval::new(*lo, *hi));
+        let mut moves = Vec::with_capacity(call.args.len());
+        for (arg, axis) in call.args.iter().zip(sub.axes.iter()) {
+            let arg = arg.simplify(&ctx)?;
+            moves.push(match affine_form(&arg, &|name| name == axis.name) {
+                Some((by, of)) if of.get(&axis.name) == Some(&1) => {
+                    by.simplify(&ctx)?.int_literal()
+                }
+                _ => None,
+            });
+        }
+        let Some(by) = moves[cell] else { continue };
+        let stay = (moves.iter().enumerate()).all(|(at, by)| at == cell || *by == Some(0));
+        // What is left of the window before lies at its far end, and the rows of its own fill the rest.
+        let held = match by > 0 {
+            true => (0, i128::from(extent - by) - 1),
+            false => (i128::from(-by), i128::from(extent) - 1),
+        };
+        if by == 0 || !stay || (*lo, *hi) != held {
+            continue;
+        }
+        if let Some(rows) = rows_of(sub, &choice, cell, Some(at))? {
+            let before = before.clone();
+            return Ok(Some(Moved {
+                before,
+                rows,
+                cell,
+                by,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// `body` with the values that are one value moved on again and again one sequence, each read at its place in it: a
+/// window that takes in a row and lets one go, step by step, is a window of the rows one after another. Written out,
+/// each window is a choice of its own among the rows it holds, and no two of a short walk show what they share.
+pub(super) fn windows_of_one(body: &Body) -> Result<Body> {
+    let mut current = body.clone();
+    // Each round takes the choices of one walk out of the body.
+    while let Some(next) = one_sequence(&current)? {
+        current = next;
+    }
+    Ok(current)
+}
+
+fn one_sequence(body: &Body) -> Result<Option<Body>> {
+    let mut subs: Vec<Arc<Subroutine>> = Vec::new();
+    body.map_reached(&mut |sub: Arc<Subroutine>| {
+        subs.push(sub.clone());
+        Ok::<_, Error>(sub)
+    })?;
+    // Each value that is moved on, by what it is moved on from: where two go on from one, they are two walks.
+    let mut next: HashMap<Content, Vec<(Content, Moved)>> = HashMap::new();
+    for sub in &subs {
+        if let Some(moved) = moved_on(sub)? {
+            let held = next.entry(content(&moved.before)).or_default();
+            if !held.iter().any(|(known, _)| *known == content(sub)) {
+                held.push((content(sub), moved));
+            }
+        }
+    }
+    let led: HashSet<Content> = next.values().flatten().map(|(to, _)| to.clone()).collect();
+    for first in &subs {
+        let start = content(first);
+        if led.contains(&start) {
+            continue;
+        }
+        let mut of = vec![start];
+        let mut walk: Vec<&Moved> = Vec::new();
+        while let Some([(to, moved)]) = next.get(&of[walk.len()]).map(|held| &held[..])
+            && walk
+                .first()
+                .is_none_or(|one| one.cell == moved.cell && one.by.signum() == moved.by.signum())
+        {
+            of.push(to.clone());
+            walk.push(moved);
+        }
+        // The definitions are told apart by name, so no other value may go by the name of one of these.
+        let clash = (subs.iter().filter(|sub| of.contains(&content(sub)))).any(|sub| {
+            (subs.iter()).any(|other| other.name == sub.name && !of.contains(&content(other)))
+        });
+        if walk.is_empty() || clash {
+            continue;
+        }
+        let cell = walk[0].cell;
+        let (whole, places) = sequence(first, &walk)?;
+        let place: HashMap<Name, i64> = (subs.iter())
+            .filter_map(|sub| {
+                let at = of.iter().position(|held| *held == content(sub))?;
+                Some((sub.name, places[at]))
+            })
+            .collect();
+        // A row that reads a window of the walk is no row of one sequence.
+        let mut reads = false;
+        whole.map_reached(&mut |sub: Arc<Subroutine>| {
+            reads |= of.contains(&content(&sub)) && place.contains_key(&sub.name);
+            Ok::<_, Error>(sub)
+        })?;
+        if reads {
+            continue;
+        }
+        return body
+            .map_reached(&mut |sub: Arc<Subroutine>| {
+                let Some(place) = place.get(&sub.name) else {
+                    return Ok(sub);
+                };
+                let mut args = sub.its_cell().to_vec();
+                args[cell] = moved_by(&args[cell], *place);
+                let read = Call::of(sub.result, &whole, args.into());
+                sub.with_parts(sub.axes.clone(), Body::new(vec![read]), None)
+            })
+            .map(Some);
+    }
+    Ok(None)
+}
+
+fn moved_by(at: &Expression, by: i64) -> Expression {
+    Expression::binary(Operation::Add, at.clone(), Expression::int(by))
+}
+
+/// The sequence the values of `walk` are windows of, and where in it each of them starts, from `first` on: the rows
+/// of the first, and past them, or ahead of them where the windows move down, the ones each next value brings.
+fn sequence(first: &Arc<Subroutine>, walk: &[&Moved]) -> Result<(Arc<Subroutine>, Vec<i64>)> {
+    let cell = walk[0].cell;
+    let window = &first.axes[cell];
+    let extent = window.extent.as_static().unwrap_or_default();
+    let all: i64 = walk.iter().map(|moved| moved.by.abs()).sum();
+    let mut places = vec![if walk[0].by > 0 { 0 } else { all }];
+    for moved in walk {
+        places.push(places[places.len() - 1] + moved.by);
+    }
+    // A first window that is no choice over its rows brings them as one value.
+    let own = match choice(first) {
+        Some(choice) => rows_of(first, &choice, cell, None)?,
+        None => None,
+    };
+    let own = match own {
+        Some(rows) => rows,
+        None => vec![Rows {
+            value: Subroutine::new(
+                Name::new(&format!("{}__0", first.name)),
+                first.axes.clone(),
+                first.body.clone(),
+                first.result,
+                None,
+            )?,
+            from: 0,
+            to: i128::from(extent) - 1,
+        }],
+    };
+    let windows = std::iter::once(&own).chain(walk.iter().map(|moved| &moved.rows));
+    let mut rows: Vec<(&Rows, i64)> = (windows.zip(&places))
+        .flat_map(|(rows, place)| rows.iter().map(|rows| (rows, *place)))
+        .collect();
+    rows.sort_by_key(|(rows, place)| rows.from + i128::from(*place));
+    let at = Expression::var(&window.name);
+    let mut stmts = Vec::with_capacity(rows.len() + 1);
+    let mut branches = Vec::with_capacity(rows.len());
+    for (position, (held, place)) in rows.iter().enumerate() {
+        let moved = i128::from(*place);
+        let test = lies_in(&at, held.from + moved, held.to + moved);
+        let mut args = first.its_cell().to_vec();
+        // A row another value brings reads this one at the first cell it has.
+        args[cell] = Expression::new(Expr::Ternary(
+            test.clone(),
+            moved_by(&at, -place),
+            Expression::int(held.from as i64),
+        ));
+        let value = Name::new(&format!("_row{position}"));
+        stmts.push(Call::of(value, &held.value, args.into()));
+        let last = position + 1 == rows.len();
+        branches.push(SelectBranch {
+            value,
+            select: match last {
+                true => Expression::literal(Num::Bool(true), LitType::Bool),
+                false => test,
+            },
+        });
+    }
+    let result = Name::from("_rows");
+    stmts.push(Arc::new(Statement::Select(Select {
+        name: result,
+        branches: branches.into(),
+    })));
+    let mut axes = first.axes.to_vec();
+    axes[cell] = Axis::new(&window.name, Dim::static_(extent + all), None);
+    let name = Name::new(&format!("{}__rows", first.name));
+    let whole = Subroutine::new(name, axes.into(), Body::new(stmts), result, None)?;
+    Ok((whole, places))
 }
 
 /// The buffer a step stores the seed of the `place`th recurrence it holds in, while the steps are compared.

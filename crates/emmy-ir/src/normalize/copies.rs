@@ -266,9 +266,9 @@ pub(super) fn computes(sub: &Subroutine) -> bool {
 }
 
 /// What a subroutine computes, of which buffers.
-type Content = (Number, Names);
+pub(super) type Content = (Number, Names);
 
-fn content(sub: &Subroutine) -> Content {
+pub(super) fn content(sub: &Subroutine) -> Content {
     (sub.number(), sub.buffers.clone())
 }
 

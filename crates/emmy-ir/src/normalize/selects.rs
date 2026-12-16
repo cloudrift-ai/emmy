@@ -461,6 +461,14 @@ fn of_coordinate(span: Span, stood: &HashMap<Name, Expression>, ctx: &SimplifyCt
     })
 }
 
+/// The values of one coordinate each branch of `chosen` takes, its first value and its last, where it takes one range
+/// of one.
+pub(super) fn taken(chosen: &Select, ctx: &SimplifyCtx) -> Vec<Option<(Name, i128, i128)>> {
+    let (reach, _) = reach(&chosen.branches, ctx);
+    let span = |reach: Reach| reach.span.map(|span| (span.coordinate, span.lo, span.hi));
+    reach.into_iter().map(span).collect()
+}
+
 /// `branches` without those no point reaches, the last of the rest under no test where no point is left past it,
 /// each integer of coordinates the tests compare read as a coordinate ([`reach_through`]).
 fn reached(branches: &[SelectBranch], ctx: &SimplifyCtx) -> Vec<SelectBranch> {
@@ -835,7 +843,7 @@ fn covered(
 }
 
 /// `lo <= value <= hi`.
-fn lies_in(value: &Expression, lo: i128, hi: i128) -> Expression {
+pub(super) fn lies_in(value: &Expression, lo: i128, hi: i128) -> Expression {
     let at =
         |low: Expression, high: Expression| Expression::binary(Operation::LessEqual, low, high);
     Expression::binary(
