@@ -241,8 +241,8 @@ def test_reconvergent_dag_fuses_as_one_ssa_region():
     kernels = _kernel_nodes(result)
     assert len(kernels) == 1
     assert _assign_fns(kernels[0].op.body).count("multiply") == 1
-    # The shared negation is read twice and stays; ``(shared + a) + right`` folds into one sum.
-    assert _affine_shapes(kernels[0].op.body) == [((-1.0,), 0.0), ((1.0, 1.0, 1.0), 0.0)]
+    # The sign of the shared value goes out of the product into the sum: ``(shared + a) + right`` is ``a - x - x * b``.
+    assert _affine_shapes(kernels[0].op.body) == [((-1.0, -1.0, 1.0), 0.0)]
 
 
 def test_reconvergent_dag_fusion_is_numerically_exact():

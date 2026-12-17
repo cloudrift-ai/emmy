@@ -34,7 +34,7 @@ use crate::{Name, Result};
 /// it holds none.
 pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
     let (reading, one) = InPlace::of(body)?;
-    let ruled = placed(&one)?;
+    let ruled = placed(&one, &reading)?;
     if ruled.ptr_eq(&one) {
         return Ok(body.clone());
     }
@@ -410,9 +410,10 @@ pub(super) fn under(body: &Body, around: &[Arc<Axis>]) -> Body {
 }
 
 /// The values of `body` that are repeated work, each group the values that are one subroutine, in an order that puts
-/// a group after the groups its values are computed from, and how every value is read ([`Reads`]). Values are one
+/// a group after the groups its values are computed from, and how every value is read ([`Reads`]). `states` is the reading
+/// `body` is the one body of. Values are one
 /// subroutine where they are read one way ([`Site::read`]).
-fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
+fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     let reading = Readers::of(body);
     // Every value that computes, with the coordinates around it.
     let mut values: Vec<(Name, Vec<Name>)> = Vec::new();
@@ -485,7 +486,9 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
     let places: HashMap<Name, usize> = values.iter().map(|(name, _)| *name).zip(0..).collect();
     groups.sort_by_key(|(names, _)| names.iter().map(|name| places[name]).min());
     let shape_of = |(_, sites): &(Vec<Name>, Vec<Site>)| -> Option<Shape> {
-        (!sites.is_empty()).then(|| shape(&sites.iter().collect::<Vec<_>>()))?
+        let held: Vec<&Site> = sites.iter().collect();
+        let in_its_step = |value, buffer| states.in_its_step(value, buffer);
+        (!held.is_empty()).then(|| shape(&held, &in_its_step))?
     };
     let shapes: Vec<Option<Shape>> = groups.iter().map(shape_of).collect();
     let mut groups: Vec<Vec<Name>> = groups.into_iter().map(|(values, _)| values).collect();
@@ -694,8 +697,8 @@ fn ordered(found: Vec<Vec<Name>>, reading: &Readers) -> Vec<Vec<Name>> {
 }
 
 /// `body` with the values that are repeated work made subroutines; `body` itself where it holds none.
-fn placed(body: &Body) -> Result<Body> {
-    let (groups, reads) = heads(body)?;
+fn placed(body: &Body, states: &InPlace) -> Result<Body> {
+    let (groups, reads) = heads(body, states)?;
     let mut out = body.clone();
     for group in groups {
         // The values the outline makes one subroutine are asked what their group was: three reads of a padded row under
@@ -1206,6 +1209,35 @@ mod tests {
         assert_eq!(seen.matches(" = call ").count(), 2, "{seen}");
         let seen = formed(&given(12));
         assert_eq!(seen.matches(" = call ").count(), 0, "{seen}");
+    }
+
+    #[test]
+    fn a_reduction_of_a_step_and_one_of_its_state_are_two_computations() {
+        // The step folds the state before it against one weight, and the kernel folds the state against another. The
+        // one reads the step before and the other calls the recurrence, so no subroutine is both, and each is
+        // computed once.
+        let seen = formed(
+            "sub zero(i in 0..4, r in 0..2) -> z:
+  let f32 z = 0.5
+sub state(t in 0..3, i in 0..4, r in 0..2) -> v seed zero[]:
+  for k in 0..4:
+    w = load W[i, k]
+    b = recur(t - 1, k, r)
+    p = w * b
+    s <- add(s, p) over k
+  u = load U[t, i]
+  v = s + u
+for t in 0..3:
+  for i in 0..4:
+    for r in 0..2:
+      for k in 0..4:
+        q = load Q[i, k]
+        b = call state[W, U](t, k, r)
+        p = q * b
+        s <- add(s, p) over k
+      out[t, i, r] = s",
+        );
+        assert_eq!(seen.matches("sub ").count(), 2, "{seen}");
     }
 
     #[test]

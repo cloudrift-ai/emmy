@@ -524,14 +524,28 @@ pub(super) fn by_subroutine(sites: Vec<Site>) -> Result<Vec<Vec<Site>>> {
 }
 
 /// What values that are read one way have in common with those of a subroutine over other buffers: how they are read
-/// whatever the buffers are called, how many those are, and what each parameter stands over.
-pub(super) type Shape = (Way, usize, Vec<Dim>);
+/// whatever the buffers are called, how many those are, what each parameter stands over, and whether one of the values
+/// is part of a recurrence's step.
+pub(super) type Shape = (Way, usize, Vec<Dim>, bool);
 
-/// The [`Shape`] of the values `sites`, which are read one way.
-pub(super) fn shape(sites: &[&Site]) -> Option<Shape> {
-    let way = sites[0].way(&|_| Key::None)?;
+/// The [`Shape`] of the values `sites`, which are read one way. The state of a recurrence is no buffer a caller passes:
+/// a subroutine computes it by a call, or is part of its step and reads the step before. `in_its_step` says which a
+/// value does of a buffer that is a state ([`InPlace::in_its_step`](super::in_place::InPlace::in_its_step)).
+pub(super) fn shape(
+    sites: &[&Site],
+    in_its_step: &dyn Fn(Name, Name) -> Option<bool>,
+) -> Option<Shape> {
+    let value = sites[0].name;
+    let way = sites[0].way(&|buffer| match in_its_step(value, *buffer) {
+        Some(_) => Key::Str(*buffer),
+        None => Key::None,
+    })?;
     let (extents, _, _) = parameters_of(sites);
-    Some((way, sites[0].cone.buffers().0.len(), extents))
+    let buffers = &sites[0].cone.buffers().0;
+    let of_a_step = sites
+        .iter()
+        .any(|site| (buffers.iter()).any(|buffer| in_its_step(site.name, *buffer) == Some(true)));
+    Some((way, buffers.len(), extents, of_a_step))
 }
 
 /// The places of the arguments `passed` of the value `name` of `cone`, each a coordinate `_q<n>`, in the order of their
