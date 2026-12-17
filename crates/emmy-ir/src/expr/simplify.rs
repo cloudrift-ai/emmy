@@ -79,7 +79,7 @@ pub(super) fn simplify_binary(
             }
             if let Some((sum @ (Operation::Add | Operation::Subtract), a, b)) = left.as_binary()
                 && let Some((constant, first)) = (a.int_literal().map(|held| (held, true)))
-                    .or_else(|| Some((b.int_literal()?, false)).filter(|_| sum == Operation::Add))
+                    .or_else(|| (sum == Operation::Add).then_some((b.int_literal()?, false)))
                 && constant >= by
             {
                 let taken = past.min(constant / by);
