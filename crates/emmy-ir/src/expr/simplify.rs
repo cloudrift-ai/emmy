@@ -59,23 +59,43 @@ pub(super) fn simplify_binary(
         return Ok(folded);
     }
     // A quotient and a remainder the ranges leave one value are that value, and the remainder beside such a quotient is
-    // what the quotient leaves: `i % 2` is `i - 2` for `i` in `2..4`. One of two literals is the field's to fold.
+    // what the quotient leaves: `i % 2` is `i - 2` for `i` in `2..4`. The constant of a dividend keeps no whole divisor
+    // that every value has to spare: for `k` in `0..4`, `(5 - k) % 2` is `(3 - k) % 2` and `(5 - k) / 2` is
+    // `(3 - k) / 2 + 1`. One of two literals is the field's to fold.
     if integer && left.as_literal().is_none() && (op.is_division() || op == Operation::Remainder) {
-        let one = |op| {
+        let span = |op| {
             let span = Expression::binary(op, left.clone(), right.clone()).spanned(ctx, false)?;
-            let value = i64::try_from(span.lo).ok()?;
-            (span.lo == span.hi).then_some(value)
+            Some((i64::try_from(span.lo).ok()?, span.lo == span.hi))
         };
-        if let Some(value) = one(op) {
+        if let Some((value, true)) = span(op) {
             return Ok(Expression::int(value));
         }
-        if op == Operation::Remainder
-            && let Some(by) = right.int_literal().filter(|by| *by > 0)
-            && let Some(past) = one(Operation::Divide).filter(|past| *past > 0)
-            && let Some(past) = past.checked_mul(by)
+        if let Some(by) = right.int_literal().filter(|by| *by > 0)
+            && let Some((past, one)) = span(Operation::Divide).filter(|(past, _)| *past > 0)
         {
-            let left = Expression::binary(Operation::Subtract, left, Expression::int(past));
-            return left.simplify_as(ctx, class);
+            if one && let Some(whole) = past.checked_mul(by) {
+                let rest = Expression::binary(Operation::Subtract, left, Expression::int(whole));
+                return rest.simplify_as(ctx, class);
+            }
+            if let Some((sum @ (Operation::Add | Operation::Subtract), a, b)) = left.as_binary()
+                && let Some((constant, first)) = (a.int_literal().map(|held| (held, true)))
+                    .or_else(|| Some((b.int_literal()?, false)).filter(|_| sum == Operation::Add))
+                && constant >= by
+            {
+                let taken = past.min(constant / by);
+                let kept = Expression::int(constant - taken * by);
+                let (a, b) = if first {
+                    (kept, b.clone())
+                } else {
+                    (a.clone(), kept)
+                };
+                let rest = Expression::binary(op, Expression::binary(sum, a, b), right);
+                return match op == Operation::Remainder {
+                    true => rest,
+                    false => Expression::binary(Operation::Add, rest, Expression::int(taken)),
+                }
+                .simplify_as(ctx, class);
+            }
         }
     }
     // An identity element folds away only as an INTEGER literal: `x * 1.0` and `x + 0.0` keep their float literal,

@@ -2099,6 +2099,32 @@ mod tests {
         assert_eq!(e.text(), "i");
     }
 
+    /// The whole divisors that every value of a dividend has to spare stand outside it: `(5 - k) / 2` is
+    /// `(3 - k) / 2 + 1`.
+    #[test]
+    fn the_constant_of_a_dividend_keeps_no_divisor_to_spare() {
+        let ctx = SimplifyCtx::empty().extend("k", Interval::new(0, 3), None);
+        let digit = |op, from: i64| {
+            let rest = Expression::binary(
+                Operation::Subtract,
+                Expression::int(from),
+                Expression::var("k"),
+            );
+            Expression::binary(op, rest, Expression::int(2))
+        };
+        let form = |e: Expression| e.simplify(&ctx).unwrap();
+        assert_eq!(
+            form(digit(Operation::Remainder, 5)),
+            form(digit(Operation::Remainder, 3))
+        );
+        let one_on = Expression::binary(
+            Operation::Add,
+            digit(Operation::Divide, 3),
+            Expression::int(1),
+        );
+        assert_eq!(form(digit(Operation::Divide, 5)), form(one_on));
+    }
+
     /// Of two values, what is not the one is the other, for an expression as for a name.
     #[test]
     fn a_side_reads_an_expression_of_two_values_as_the_one_left() {
