@@ -88,9 +88,10 @@ def test_a_cut_reduction_the_kernel_stores_whole_keeps_its_boundary_store_readab
 
 def _stored_operand_kernel() -> Node:
     """A kernel that stores a buffer one of its subroutines reads: ``shifted = bias + Σ_k x`` is offered as a seam,
-    which the sums over the rows repeat, and the kernel also stores ``bias`` as it read it. Cutting ``shifted`` moves its read of ``bias`` into the piece,
-    and the piece that keeps the stores still reads ``bias`` for its own. A Qwen3.8 gated DeltaNet layer reaches this
-    shape once earlier cuts leave a stored workspace read beside the value that reads it."""
+    which the sums over the rows repeat, and the kernel also stores ``bias`` as it read it. Cutting ``shifted`` moves
+    its read of ``bias`` into the piece, and the piece that keeps the stores still reads ``bias`` for its own. A
+    Qwen3.8 gated DeltaNet layer reaches this shape once earlier cuts leave a stored workspace read beside the value
+    that reads it."""
     body = """
     for m in 0..8:
         for k in 0..32:
