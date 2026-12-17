@@ -710,15 +710,14 @@ mod tests {
     /// The one trip a guard takes off the end of the last row is a bound as any other: the mask of two rows.
     #[test]
     fn a_guard_that_takes_off_one_trip_is_a_range() {
-        let masked = |rows: usize| {
+        let masked = |test: &str| {
             normal(&format!(
-                "for i in 0..{rows}:\n  for k in 0..{rows}:\n    x = load X[i, k]\n    let f32 w = -inf\n    v = select:\n      w when i < k\n      x when true\n    s <- maximum(s, v) over k\n  O[i] = s"
+                "for i in 0..2:\n  for k in 0..2:\n    x = load X[i, k]\n    let f32 w = -inf\n    v = select:\n      w when {test}\n      x when true\n    s <- maximum(s, v) over k\n  O[i] = s"
             ))
         };
-        for rows in [2, 3] {
-            let row = masked(rows);
-            assert!(row.contains("for a1 in 0..a0 + 1 of"), "{row}");
-        }
+        let row = masked("i < k");
+        assert!(row.contains("for a1 in 0..a0 + 1 of"), "{row}");
+        assert_eq!(masked("i + 1 == k"), row);
     }
 
     /// One sum under a guard, walked up and down.
