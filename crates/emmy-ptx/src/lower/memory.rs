@@ -5,7 +5,7 @@
 use emmy_ir::body::Body;
 use emmy_ir::dtype::DType;
 use emmy_ir::elementwise::Operation;
-use emmy_ir::expr::{Builtin, Expr, Expression, Interval, Num, SimplifyCtx};
+use emmy_ir::expr::{Builtin, Expr, Expression, Interval, SimplifyCtx};
 use emmy_ir::statement::{CpAsyncCopy, Load, Smem, Statement, Write, ZeroPrologue};
 use emmy_ir::{Name, Result};
 
@@ -138,22 +138,17 @@ impl Lowerer {
     }
 
     /// The base of a buffer the launch binds as a table of its pages, whose address `table` holds. A buffer one page
-    /// holds whole along the cut dimension is that page, read from the table once; any other is reached page by
-    /// page, each access reading the address of its own (`page_of`).
+    /// holds whole along the cut dimension (`Page::whole`) is that page, read from the table once; any other is
+    /// reached page by page, each access reading the address of its own (`page_of`).
     pub(super) fn page_table(&mut self, param: &Param, page: Page, table: Reg) -> Result<Reg> {
         let name = param.name;
-        let extent = param.shape.get(page.axis).filter(|_| page.size > 0);
-        let Some(extent) = extent else {
+        if param.shape.get(page.axis).is_none() || page.size <= 0 {
             return Err(self.refuse(format_args!(
                 "{name} is paged along dimension {} by pages of {}, which its shape does not have",
                 page.axis, page.size
             )));
-        };
-        if extent
-            .literal_value()
-            .and_then(Num::int)
-            .is_some_and(|extent| extent <= page.size)
-        {
+        }
+        if page.whole {
             let first = self.b.reg(Bank::B64);
             let operands = vec![Operand::Addr(Base::Reg(table), 0)];
             self.b.emit(Inst::new(

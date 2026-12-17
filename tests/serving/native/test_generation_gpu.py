@@ -31,7 +31,19 @@ def _python_reference(root):
         for name, path in manifest["bindings"]["decode"].items()
     }
     data.update({name: np.zeros(buffers[name].resolve_shape({}), dtype=buffers[name].dtype.np) for name in plan.inputs})
-    return CompiledProgram.build_from_plan(plan, data, cubin_dir=root / "cubin")
+    program = CompiledProgram.build_from_plan(plan, data, cubin_dir=root / "cubin")
+    # The cache lives in the request memory, which the runtime's generator owns: here one zeroed allocation per buffer,
+    # its pages in order behind its table.
+    program.request_memory = []
+    for name in manifest["key"]["generation"]["cache"]:
+        axis, page = plan.paged[name][:2]
+        shape = buffers[name].resolve_shape({})
+        memory = torch.zeros(int(np.prod(shape)) * np.dtype(buffers[name].dtype.np).itemsize, dtype=torch.uint8, device="cuda")
+        pages = shape[axis] // page
+        table = torch.tensor([memory.data_ptr() + i * memory.numel() // pages for i in range(pages)], dtype=torch.int64, device="cuda")
+        program.executor.set_external(f"{name}__pages", table.data_ptr(), table.numel() * 8)
+        program.request_memory += [memory, table]
+    return program
 
 
 def _python_step(program, position, token):
@@ -165,7 +177,7 @@ def test_cached_qwen3_logits_and_generation(tmp_path, monkeypatch):
                         wall_timeout_s=30,
                     )
                     assert np.fromfile(output, np.int64).tolist() == ([selected[0]] if budget else [])
-                with pytest.raises(RuntimeError, match="stopped|context"):
+                with pytest.raises(RuntimeError, match="stopped|context|no started generation"):
                     await worker.run_job({"op": "generation_step", "capture": True}, wall_timeout_s=30)
             finally:
                 await worker.aclose()
@@ -193,7 +205,9 @@ def test_cached_qwen3_5_carries_state_across_steps_and_resets(tmp_path, monkeypa
         with evidence_scope(strict=False):
             root = export_model(model, tmp_path / "pack", context_length=context, prefill_size=1)
         manifest = json.loads((root / "manifest.json").read_text())
-        assert manifest["key"]["generation"]["state"] == ["layer0.state", "layer0.history"]
+        generation = manifest["key"]["generation"]
+        assert generation["state"] == {"layer0.state": "layer0.state_next", "layer0.history": "layer0.history_next"}
+        assert generation["cache"] == ["layer1.keys", "layer1.values"]
         monkeypatch.setenv("PATH", "/nonexistent")
 
         def reference(prefix):
@@ -851,3 +865,101 @@ def test_attention_reads_only_the_written_cache_prefix(cache):
                 program.run_once()
                 actual = program.outputs()[compiled.outputs[0]].reshape(heads, d)
                 np.testing.assert_allclose(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize(
+    ("layer_types", "experts_gpu"),
+    [(["linear_attention", "full_attention"], None), (["full_attention"] * 2, 7)],
+    ids=["gdn", "paged-experts"],
+)
+def test_requests_take_zeroed_regions_and_give_them_back(tmp_path, monkeypatch, layer_types, experts_gpu):
+    """Requests on one pack with a drafter, each in a region of one request memory: a request admitted into the
+    region another request held generates its tokens alone, since admission zeroes the region (a Gated DeltaNet layer
+    would otherwise start from the other request's state); requests admitted side by side and stepped in turn, a
+    retired one's region taken by the next, generate their tokens alone, captured or not; and once every request is
+    retired the request memory is one free run again and the device holds what it held after the load."""
+    executable = shutil.which("emmy-runtime-worker")
+    if not executable:
+        pytest.skip("build native worker and add it to PATH")
+    from emmy.serving.native.prepare import load_drafter
+    from tests.serving.helpers import add_mtp_head
+
+    monkeypatch.setenv("EMMY_REDUCE", "")
+    monkeypatch.setenv("EMMY_GEN_M1_TIER", "0")
+    monkeypatch.setenv("EMMY_GEN_DECODE_BUCKET", "4")
+    context, new = 48, 12
+    if experts_gpu is None:
+        model = qwen3_5_model(max_position_embeddings=context, layer_types=layer_types).half()
+    else:
+        monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", str(experts_gpu))
+        model = qwen3_5_moe_model(max_position_embeddings=context, layer_types=layer_types).to(torch.bfloat16)
+    model.config._attn_implementation = "eager"
+    model.save_pretrained(tmp_path / "checkpoint")
+    add_mtp_head(tmp_path / "checkpoint", repeats=True)
+    drafter, _ = load_drafter(str(tmp_path / "checkpoint"), None, model, 2)
+    # The lane golden's evidence is the RTX 5090's; elsewhere the tiny Gated DeltaNet verify step runs past the worker's
+    # deadline, so that pack loads with its drafter off: the drafter still writes its cache, and nothing drafts.
+    draft = experts_gpu is not None
+    eight = [5, 6, 7, 5, 6, 7, 5, 6]
+    prompts = [eight, [(7 * i + 3) % 64 for i in range(21)], [*eight, 9], [11, 3]]
+    with gpu_lock():
+        with evidence_scope(strict=False):
+            root = export_model(model, tmp_path / "pack", context_length=context, prefill_size=1, drafter=drafter)
+        monkeypatch.setenv("PATH", "/nonexistent")
+
+        async def check():
+            worker = NativeWorker(executable=executable)
+            job = worker.run_job
+
+            async def admit(index, keep=False, temperature=0.0):
+                path = tmp_path / f"prompt{index}.bin"
+                np.asarray(prompts[index], np.int64).tofile(path)
+                sampling = {"temperature": temperature, "top_p": 1.0, "seed": 3}
+                started = await job({"op": "start_generation", "prompt": str(path), "sampling": sampling, "keep": keep}, wall_timeout_s=60)
+                return started["request"]
+
+            async def step(request, capture):
+                result = await job({"op": "generation_step", "prefill": True, "capture": capture, "request": request}, wall_timeout_s=60)
+                return result["tokens"]
+
+            async def solo(index, capture=False, temperature=0.0):
+                request, tokens = await admit(index, temperature=temperature), []
+                while len(tokens) < new:
+                    tokens += await step(request, capture)
+                return tokens[:new]
+
+            try:
+                # One request's region at the whole context: each request takes the region the one before held.
+                await job({"op": "load_generation", "root": str(root), "draft": draft}, wall_timeout_s=60)
+                region = (await job({"op": "generation_memory"}, wall_timeout_s=60))["free"]
+                alone = [await solo(index) for index in range(len(prompts))]
+                for index in (1, 0, 3):
+                    assert await solo(index, capture=True) == alone[index]
+                assert await solo(2, temperature=0.8) == await solo(2, temperature=0.8)
+                # Room for three regions: three requests side by side, and a fourth once one is retired.
+                await job({"op": "load_generation", "root": str(root), "draft": draft, "memory": 3 * region}, wall_timeout_s=60)
+                rest = await job({"op": "generation_memory"}, wall_timeout_s=60)
+                assert (rest["free"], rest["runs"]) == (3 * region, 1)
+                running = {await admit(index, keep=True): index for index in range(3)}
+                assert (await job({"op": "generation_memory"}, wall_timeout_s=60))["free"] == 0
+                tokens, turn = {request: [] for request in running}, 0
+                while any(len(tokens[request]) < new for request in running):
+                    for request in running:
+                        if len(tokens[request]) < new:
+                            tokens[request] += await step(request, capture=turn % 2 == 0)
+                    turn += 1
+                    if turn == 3:
+                        first = next(iter(running))
+                        await job({"op": "retire_generation", "request": first}, wall_timeout_s=60)
+                        running.pop(first)
+                        admitted = await admit(3, keep=True)
+                        running[admitted], tokens[admitted] = 3, []
+                for request, index in running.items():
+                    assert tokens[request][:new] == alone[index], index
+                    await job({"op": "retire_generation", "request": request}, wall_timeout_s=60)
+                after = await job({"op": "generation_memory"}, wall_timeout_s=60)
+                assert (after["free"], after["runs"], after["device_free"]) == (3 * region, 1, rest["device_free"])
+            finally:
+                await worker.aclose()
+
+        asyncio.run(check())

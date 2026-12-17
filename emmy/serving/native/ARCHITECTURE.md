@@ -92,10 +92,10 @@ only a pack with images holds ("Images", below). Its full-attention layers add t
 module rotates only the leading part of each head (the family's partial rotary embedding), and the attention split
 carries the fused output gate as a fourth `pre` output and third `post` input. Its Gated DeltaNet layers run whole,
 through the plugin's program, which reads the FP32 recurrent state and the convolution history in the model dtype and
-writes the next ones apart from them, since some of its kernels read the old state after another wrote the new one. A
-carry program then writes them over the ones the step carries: each output is spelled as the carried buffer with every
-row replaced (a scatter), which the compiler stores into its memory. The plugin moves the same bytes the other way,
-gathering a request's state block into the program's inputs. The pack key lists these buffers under `state` (below).
+writes the next ones apart from them, since some of its kernels read the old state after another wrote the new one. It
+reads them from the request's current state block and writes the next ones into the block after it ("Execution and
+state"), as the plugin reads and writes a request's state block. The pack key maps each of these buffers to the one its
+next value goes to, under `state` (below).
 
 A Qwen3.5-MoE decoder has routed experts and a gated shared expert in every layer, behind either mixer. Each layer's
 E-stacked expert weights are two buffers of the step (`layer{i}.w_gate_up`, `layer{i}.w_down`). Preparation reads
@@ -219,37 +219,38 @@ previous step's token, which the runtime read back from the program or sampled f
 position scalar. Only the chunk that ends the prompt downloads anything: its token, or at positive temperature its
 row's logits.
 
-The cache is one K and one V buffer per attention layer, token-major (`[context, kv_heads, head_dim]`) and allocated
-for the whole context at load. It holds the model dtype, or FP8 e4m3 under `--kv-cache-dtype fp8` (a recipe names it
-in `SERVE_EXTRA_ARGS`, which the plugin's boot reads too); an FP8 store has no scale and saturates to e4m3's largest
-finite value, as vLLM's does. The rotary program writes a chunk of each at `position` and names the whole cache, since
-a scatter into a windowed buffer leaves its store no grid. The attention program reads only the cache's leading
+The cache is one K and one V buffer per attention layer, token-major (`[context, kv_heads, head_dim]`), in the request's
+region of the request memory (below). It holds the model dtype, or FP8 e4m3 under `--kv-cache-dtype fp8` (a recipe names
+it in `SERVE_EXTRA_ARGS`, which the plugin's boot reads too); an FP8 store has no scale and saturates to e4m3's largest
+finite value, as vLLM's does. The rotary program writes a chunk of each at `position` and names the whole cache, since a
+scatter into a windowed buffer leaves its store no grid. The attention program reads only the cache's leading
 `cache_tokens` positions, a symbolic size the runtime sets per step to the positions read, rounded up to 4,096 (runtime
 `ARCHITECTURE.md`, "Cached generation"), so a step's attention costs what its window holds rather than the whole
-context. Its programs compile with the window symbolic, once per range of windows (`WINDOW_RANGES`): a short range
-from the runtime's smallest window and a long one, each priced at one window, its hint, where its golden rows bench
-and its pick is made. A kernel's identity has no sizes, so both ranges' programs lower to one kernel with rows at
-two bindings, and a long window's split is measured where it runs instead of at the short one; a pick reads only the
-rows at its own window. A bench puts a program's rows last in the window it is priced at (`position` is the window
-less the rows), since a causal chunk reads keys only up to its rows. The long range's twins are named apart
-(`attend64-long-native`). The runtime runs a step's range's program (runtime `ARCHITECTURE.md`). The long range
-starts at 16,384, where on the RTX 5090 its picks stop losing to the short range's in the 27B's verify step. The
-cache is paged along its positions only when a page (`export_model(page_tokens=…)`, `emmy generate --page-tokens`) is
-shorter than the context; the runtime then allocates every page at load and binds the tables (see the runtime's
-paged-buffer contract). The default page spans the context, which is the flat buffer; a smaller page changes only the
-addressing, never the tokens generated. A new request
-resets the position and prompt length. Attention can only read positions already overwritten by that request, so
-clearing the entire cache is unnecessary. Decode owns the shared inputs, cache pages and constants. Prefill loads with
-the same inputs and constants lent through the runtime's region interface, takes the same cache, and retains a
-separate scratch slab; scratch is packed by liveness within each program. The borrower drops before the owner. Only a
-paged cache's pages are allocated twice at load, until prefill takes decode's tables. The embedding and tied
-output-head copies within decode remain separate.
+context. Its programs compile with the window symbolic, once per range of windows (`WINDOW_RANGES`): a short range from
+the runtime's smallest window and a long one, each priced at one window, its hint, where its golden rows bench and its
+pick is made. A kernel's identity has no sizes, so both ranges' programs lower to one kernel with rows at two bindings,
+and a long window's split is measured where it runs instead of at the short one; a pick reads only the rows at its own
+window. A bench puts a program's rows last in the window it is priced at (`position` is the window less the rows), since
+a causal chunk reads keys only up to its rows. The long range's twins are named apart (`attend64-long-native`). The
+runtime runs a step's range's program (runtime `ARCHITECTURE.md`). The long range starts at 16,384, where on the RTX
+5090 its picks stop losing to the short range's in the 27B's verify step. A page (`export_model(page_tokens=…)`, `emmy
+generate --page-tokens`) shorter than the context gives each cache buffer a table of several pages, all inside the
+request's region; the default page spans the context. A smaller page changes only the addressing, never the tokens
+generated. Decode owns the shared inputs, the request memory and the constants. Prefill loads with the same inputs and
+constants lent through the runtime's region interface, reaches the same request memory through tables of its own, and
+retains a separate scratch slab; scratch is packed by liveness within each program. The borrower drops before the owner.
+The embedding and tied output-head copies within decode remain separate.
 
-The state is updated in place. The next state reads whole columns of the old one, so the kernel that stores it over
-the old state must not also compute it: fusion keeps a kernel stored over a buffer apart from every loop that
-computes from that buffer's old cells, and the store becomes a copy of the next state, computed by an earlier kernel
-into scratch. A new request zeroes every state buffer. Prefill borrows them as it borrows the other outputs decode
-owns, so decode reads what prefill last wrote.
+**The request memory** holds every request's cache and state, one allocation made at load; each admitted request takes
+a region of it, zeroed, and gives it back when it ends (runtime `ARCHITECTURE.md`, "Cached generation"). The pack key
+names the cache buffers (`cache`) and the state buffers (`state`), and every program reaches them through one-page
+tables the host writes with the step's inputs, so no program allocates them and a captured graph serves every region.
+The cache is paged along its positions with the context as its bound, so its symbolic window still counts as one page
+and keeps cp.async. A Gated DeltaNet layer's state and history are pages of one row: the program reads the request's
+current block and writes the next state into the block after it, a verify step each row's into a block of its own, and
+the host makes the block after the last accepted row current. A request owns two blocks, or `K + 2` while it drafts,
+and no copy carries state between steps. The region is zeroed at admission, cache and blocks: its memory may hold
+another request's FP32 state, whose bytes can read as FP8 NaN, and attention's mask is additive.
 
 A prefill chunk may hold rows past the prompt's end, which decode repairs by overwriting their cache rows. The
 state has no such repair — those rows would be folded into the request — so an artifact that declares state takes a
@@ -325,9 +326,9 @@ each Gated DeltaNet layer through the plugin's program that keeps the state and 
 1. An accept program counts the leading drafts the target's greedy choice confirms: draft `j` stands when the
    target's pick at every row before it is the draft that follows. A draft that matches by chance is the greedy token
    all the same, which is why the first verify step after the prompt can draft zeros.
-2. A carry per Gated DeltaNet layer writes the state and history after the last accepted row over the carried ones, as
-   the plugin reads the state block of a request's last accepted token. The per-row states of every layer stay alive
-   until the step decides, `K + 1` states per layer.
+2. Each Gated DeltaNet layer has written the state and history after each row into a block of its own, and the block
+   after the last accepted row becomes current, as the plugin reads the state block of a request's last accepted
+   token.
 3. The drafter's first step runs over all `K + 1` rows at the step's position: each row's next token is the target's
    pick there and its hidden row the target's normalized one, so its cache takes every row the target confirmed. A pick
    program takes its normalized row after the last accepted row; the head and greedy selection give the first draft.
@@ -364,22 +365,22 @@ the image's row, as the plugin's drafter does.
 
 ## Sampling contract
 
-Generation artifact version 16 ends the decode step and every prefill chunk at the FP32 logits and the greedy token, a
-chunk's of its last row, adds the prefill width, with a separate prefill program when that width exceeds one, lists the
-buffers a step carries, empty for dense Qwen3, reads the pages of every buffer the pager holds from the pack, reads the
-cache to the `cache_tokens` window through each range of windows' attention, for a pack with images names its tower
-(`vision`: its widths, the image token and the geometry the host writes the tower's inputs at, and its pools), and
-names the tokens a verify program drafts (`drafts`, zero without one). Every program's inputs are the position and the
-tokens it embeds, with a drafter the decode and prefill programs' also the token after each, and with images each
-row's M-RoPE position and image row (a verify step's only its rows' positions); the decode program's outputs are the
-logits and the lowest token ID among their maxima, which a compiled reduction selects on the device, a prefill
-program's its last row's, and the verify program's the logits and picks of its rows, the accepted count and each draft
-(`draft1` ...). At temperature zero the runtime downloads that token alone; at positive temperature it downloads the
-logits — one vocabulary-sized FP32 transfer per generated token, none for a chunk that generates none — and samples on
-the host. The head keeps its scores in FP32, so 16-bit rounding cannot create a false maximum tie. Older generation
-artifacts must be exported again; the underlying execution plan adds only the range an attention launch runs in
-(`size_range`). Temperature must be finite and nonnegative, and top-p must lie in `(0, 1]`. Nonfinite logits fail the
-request. Top-k is unsupported.
+Generation artifact version 17 ends the decode step and every prefill chunk at the FP32 logits and the greedy token, a
+chunk's of its last row, adds the prefill width, with a separate prefill program when that width exceeds one, names the
+cache buffers and the buffers a step carries with the ones their next values go to, which the request memory holds,
+reads the pages of every buffer the pager holds from the pack, reads the cache to the `cache_tokens` window through each
+range of windows' attention, for a pack with images names its tower (`vision`: its widths, the image token and the
+geometry the host writes the tower's inputs at, and its pools), and names the tokens a verify program drafts (`drafts`,
+zero without one). Every program's inputs are the position and the tokens it embeds, with a drafter the decode and
+prefill programs' also the token after each, and with images each row's M-RoPE position and image row (a verify step's
+only its rows' positions); the decode program's outputs are the logits and the lowest token ID among their maxima, which
+a compiled reduction selects on the device, a prefill program's its last row's, and the verify program's the logits and
+picks of its rows, the accepted count and each draft (`draft1` ...). At temperature zero the runtime downloads that
+token alone; at positive temperature it downloads the logits — one vocabulary-sized FP32 transfer per generated token,
+none for a chunk that generates none — and samples on the host. The head keeps its scores in FP32, so 16-bit rounding
+cannot create a false maximum tie. Older generation artifacts must be exported again; the underlying execution plan adds
+only the range an attention launch runs in (`size_range`). Temperature must be finite and nonnegative, and top-p must
+lie in `(0, 1]`. Nonfinite logits fail the request. Top-k is unsupported.
 
 Greedy selection is a traced module the compiler lowers with the reductions it has: the peak of the logits, then the
 largest negated token ID among the tokens at the peak, so ties resolve to the lowest ID. A nonfinite logit leaves no
@@ -420,13 +421,14 @@ checkpoint tokenizer and chat template; the HTTP adapter owns text processing.
 The hermetic tiny-Qwen3 GPU test checks every logit at `rtol=atol=1e-3`, greedy tokens, request reset, context bounds,
 EOS, zero output budget, graph replay, first capture during decode, and full/partial prefill chunks across resets. The
 drafting gate gives a tiny Qwen3.5 a head that drafts the target's own pick again, so a repeating target accepts every
-draft, and checks transformers' greedy tokens drafted and not, captured or not, through chunked prefill. Its layers
-are attention only: without evidence a tiny Gated DeltaNet step runs past the worker's deadline, so a verify step's
-per-row state carry is checked on the CPU and by the recipes' gates on the card. It
-hides Python and ptxas from the native
-child's PATH after export. The same exported binaries also run through the Python API; logits must be bit-identical
-at every checked step. Independent NumPy checks cover rotary rounding and causal attention through cache position
-4,096, including a shorter request after the largest one.
+draft, and checks transformers' greedy tokens drafted and not, captured or not, through chunked prefill; its Gated
+DeltaNet case needs the lane golden's evidence, which is the RTX 5090's: on the RTX 4080 its tiny verify step runs its
+recurrence in one thread block, past the worker's deadline. The request memory's test admits a request into a region
+another request held and checks its solo tokens, which fails with the zeroing removed, steps requests side by side in
+regions of their own, captured and not, and checks that retiring them all gives the memory back as one free run. These
+tests hide Python and ptxas from the native child's PATH after export. The same exported binaries also run through the
+Python API; logits must be bit-identical at every checked step. Independent NumPy checks cover rotary rounding and
+causal attention through cache position 4,096, including a shorter request after the largest one.
 
 Opt-in checkpoint qualification accepts a local `--native-checkpoint` and matching FP16 `--native-artifact` (`--dtype
 float16` for a BF16 checkpoint) with capacity at least 4,096. Sequential and chunked dispatch are checked separately;
@@ -558,9 +560,10 @@ device slots hold, so its expert kernels read their pages over the link.
 
 ## Concurrent requests: the design
 
-Not built; the owner approved it on 2026-12-15. Native serves one request; this section is the design the batching work
-follows, written first so the programs, the pack and the goldens move once. Every single-request program keeps its
-kernels and its rows. What changes under them is where a request's cache and state live.
+The owner approved this design on 2026-12-15. The request memory, its regions, their zeroing and the state blocks are
+built and serve one request at a time ("Execution and state"); batched steps are not built. This section is the design
+the batching work follows, written first so the programs, the pack and the goldens move once. Every single-request
+program keeps its kernels and its rows. What changes under them is where a request's cache and state live.
 
 **The request memory.** The device memory that today holds the window's cache, the drafter's cache, the Gated DeltaNet
 state and a verify step's per-row states becomes one allocation, made at load. An admitted request takes one *region* of

@@ -209,8 +209,10 @@ derives the pages the launch touches as a function of its inputs — an affine i
 loaded index the pages its buffer's values name, a mix their union — and emits, per launch, the program that writes
 that page list for the runtime's paging program (runtime `ARCHITECTURE.md`, "Paging"). An index computed inside the
 kernel is recomputed in that program from the kernel's inputs by its backward slice, which may be the whole producer
-run twice: a cost, never a cut or a fusion gate. A launch that touches one page of a buffer takes that page's base
-once in the preamble and addresses it flat, so staged copies and fragment stores work over it unchanged. The schedule
+run twice: a cost, never a cut or a fusion gate. A buffer that fits one page takes that page's base once in the
+preamble and is addressed flat, so staged copies and fragment stores work over it unchanged. A symbolic extent fits
+one page when the declaration carries a bound (`(name, axis, page, slots, bound)`), the largest extent the runtime
+gives it, and the page holds it: the KV cache read to its window, whose bound is the context. The schedule
 search reads the same hint (`ClassicProblem.paged`): a transport that takes an operand's base address cannot feed a
 paged one, so TMA, which bakes the address into its descriptor, never stages a paged operand, and cp.async never
 stages one of several pages. The plan carries the declaration so the runtime knows the buffer has no slab: it is

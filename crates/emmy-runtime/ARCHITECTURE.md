@@ -118,8 +118,8 @@ the copies of one span run under the launches of the one before. Programs that s
 one after another. The copies are the host's only use of the second stream, and the first stream waits for every one,
 so a capture that forks onto it also joins it.
 
-**Writes into a page.** A program that writes rows into a buffer it also holds — the KV cache at the step's position,
-a recurrent state carried from one step to the next — spells its output as the input with those rows replaced (a
+**Writes into a page.** A program that writes rows into a buffer it also holds — the KV cache at the step's position —
+spells its output as the input with those rows replaced (a
 scatter), and the compiler stores it into the input's own pages: the output is stored over the input (`Tensor.alias`)
 and the two share one page table. A kernel stored over a buffer computes nothing from that buffer's old cells — fusion
 keeps them apart — so a state whose next value reads the old one elsewhere is computed into scratch and copied over.
@@ -137,7 +137,7 @@ mapped host memory, waits on a flag (`cuStreamWaitValue32`) a runtime thread rai
 missing, then copies; it raises the flag itself when nothing on its list is on disk, so only a disk miss pays the
 host round trip. The read rate and the wait's cost are unmeasured.
 
-**Four uses.** All are declarations a host program makes; the mechanism does not tell them apart.
+**Five uses.** All are declarations a host program makes; the mechanism does not tell them apart.
 
 - *A KV cache* is paged along its position axis, with a slot per page. A step writes its rows at the absolute position
   its program indexes and replays as one graph. Spilling a cold request's pages to host is the same move, not built
@@ -147,6 +147,10 @@ host round trip. The read rate and the wait's cost are unmeasured.
   their hits and misses coincide. Of the budget's experts a token's picks are slots, a cache of recently routed host
   experts, and the rest resident. The dispatch's own pointer tables, resolved in-kernel, are gone: the gather by the
   router's picks is an index the program spells.
+- *A request's cache and state* are one page each, with no slots, pointing into the request's region of the request
+  memory ("Cached generation"); the host writes the tables with the step's inputs. One page keeps every transport a
+  kernel has over the flat buffer but TMA, and a windowed cache counts as one page because its declaration carries
+  the bound the runtime caps the window at, the context.
 - *A token-embedding table* is paged along its rows, 256 rows per page, and read at the step's token ids; with no
   slots every row is read in place from host memory.
 - *A vision tower's block weights* are paged along the blocks, one page per block for each projection weight, and the
@@ -313,38 +317,53 @@ both declared to one pager with the buffer's page count, page size, slots and re
 pager's tables lent and prefill shares them, so the device holds the slots once and both programs move pages through
 the same tables. The pages and the pager outlive both programs.
 
-The pack key's `state` list names the buffers a step writes in place and carries to the next position — a Gated
-DeltaNet layer's recurrent state and convolution history. Each is a flat output of the decode program, which prefill
-borrows like the other outputs, and `start` zeroes it. With state a prefill chunk is taken only where every row is a
-prompt token, since no later step overwrites what a row past the prompt folds into the state. A chunk is taken at the
-widest width that fits, so with chunks at the prefill width and the decode width a prompt's tail runs at the narrower
-one before the one-token program takes over: 256 tokens are four 64-row chunks, the last of which generates the first
-token, and 255 tokens are three 64-row chunks, three 16-row chunks and 15 steps, not three chunks and 63 steps.
+**The request memory.** The pack key's `cache` list names every attention layer's cache buffer, the drafter's
+included, and its `state` map names each buffer a step carries to the next position — a Gated DeltaNet layer's
+recurrent state and convolution history — with the buffer the step writes the next value into. No program allocates
+any of them. The generator makes one allocation at load (`memory::RequestMemory`), by default one drafting request's
+at the whole context, the footprint a single request had before; the worker's `load_generation` takes another size
+(`memory`). `admit` takes a request's region from it: its positions (prompt, output budget and, drafting, a verify
+step's reach), rounded up to the window step of 4,096 and capped at the context, times each cache buffer's bytes a
+position, then its state blocks, each holding every state buffer once: two, or `K + 2` for a request that drafts.
+Regions are first fit over the free runs, coalesced when `retire` gives one back, and zeroed at admission, cache and
+blocks alike: the memory may hold another request's FP32 state, whose bytes can read as FP8 NaN past attention's
+additive mask. Every program reaches the request memory through one-page tables, paged buffers with no slots
+("Paging"), which the host writes with each step's inputs: a cache buffer's pages in the region, a state buffer's
+current block, and the blocks its next value goes to, one a row for a verify step. A program reads the state from the
+current block and writes the next into the block after it; after the step the block after the last accepted row is
+current, so nothing copies state between steps.
 
-`start` keeps the prompt on the host with the sampling controls and resets request state. `advance` processes one
-prefill chunk, one verify step or one decode token at the current absolute position and returns the tokens it
-generated, taking a chunk only where every one of its rows fits the context; the diagnostic `step` always processes one
-token. A chunk's program ends at its last row's logits and greedy token, so the chunk whose last row is the prompt's
-last token generates the first token; a prompt no chunk ends leaves its final token to decode or verify. A pack whose
-key names `drafts` above zero has a verify program, which at temperature zero takes every step from the prompt's last
-token on, or past it where a chunk ended the prompt, wherever its reach fits the context:
-the step uploads the token it continues from and the last step's drafts, and reads back the picks, the accepted count
-and the next drafts, all decided on the device (native `ARCHITECTURE.md`, "Speculative decoding"). It generates the
-picks through the last accepted row, up to the first EOS, and the position advances past them. With a drafter every
-step also uploads `next_tokens`, the token after each of its rows, which the drafter's cache is written from: past the
-prompt token zero in decode, and -1 in a chunk, whose program puts its own pick there. Each step
-uploads the tokens it embeds, its `tokens` input: a chunk's prompt tokens, token zero past the prompt, or the one
-token a decode step takes, the prompt's while it lasts and then the previous selection. No copy of the prompt lives
-on the device, so a prompt of the whole context costs the host its token IDs alone. Before prompt completion either
-returns no token; afterward it reads back the token the program selected, or at positive temperature downloads the
-step's FP32 logits and draws one on the host as the native contract describes.
+With state a prefill chunk is taken only where every row is a prompt token, since no later step overwrites what a row
+past the prompt folds into the state. Every chunk also fits the request's region, not just the context, since a padded
+row writes its cache row. A chunk is taken at the widest width that fits, so with chunks at the prefill width and the
+decode width a prompt's tail runs at the narrower one before the one-token program takes over: 256 tokens are four
+64-row chunks, the last of which generates the first token, and 255 tokens are three 64-row chunks, three 16-row chunks
+and 15 steps, not three chunks and 63 steps.
+
+`admit` returns the request record: its region and current block, the prompt, kept on the host, the sampling controls
+and the position. `advance` takes the record and processes one prefill chunk, one verify step or one decode token at the
+current absolute position and returns the tokens it generated, taking a chunk only where every one of its rows fits the
+context; the diagnostic `step` always processes one token. A chunk's program ends at its last row's logits and greedy
+token, so the chunk whose last row is the prompt's last token generates the first token; a prompt no chunk ends leaves
+its final token to decode or verify. A pack whose key names `drafts` above zero has a verify program, which at
+temperature zero takes every step from the prompt's last token on, or past it where a chunk ended the prompt, wherever
+its reach fits the context: the step uploads the token it continues from and the last step's drafts, and reads back the
+picks, the accepted count and the next drafts, all decided on the device (native `ARCHITECTURE.md`, "Speculative
+decoding"). It generates the picks through the last accepted row, up to the first EOS, and the position advances past
+them. With a drafter every step also uploads `next_tokens`, the token after each of its rows, which the drafter's cache
+is written from: past the prompt token zero in decode, and -1 in a chunk, whose program puts its own pick there. Each
+step uploads the tokens it embeds, its `tokens` input: a chunk's prompt tokens, token zero past the prompt, or the one
+token a decode step takes, the prompt's while it lasts and then the previous selection. No copy of the prompt lives on
+the device, so a prompt of the whole context costs the host its token IDs alone. Before prompt completion either returns
+no token; afterward it reads back the token the program selected, or at positive temperature downloads the step's FP32
+logits and draws one on the host as the native contract describes.
 
 A pack whose key names a vision tower (`vision`) also loads one program per image width (`tower<tokens>`,
 `vision::Tower`), widest first, each onto decode's `images` buffer and the pager's pools: the pools are buffers of the
 tower programs, declared from the pack's `pages` like any other, and each block's weight, a paged constant with no
 bytes of its own in the pack, reads its page through the block's entry of its pool's page table, which the key's
 `vision.pools` lists in block order. A narrower program borrows every constant whose file it shares with the widest.
-`start_image` starts a request whose prompt carries an image: the host hands the tower's inputs at the narrowest width
+`admit_image` admits a request whose prompt carries an image: the host hands the tower's inputs at the narrowest width
 that holds the image and every prompt token's M-RoPE position, the tower runs once (captured like a step) and writes
 the image's rows, and the k-th image token of the prompt takes row k. Every step of such a pack then uploads two more
 inputs beside its tokens (`vision::Rows`): each row's three M-RoPE positions and its image row (-1 for none); past the
@@ -379,8 +398,11 @@ also takes an optional `image`: its image token count, the tower's inputs by nam
 prompt token's three M-RoPE positions (little-endian i64).
 
 The worker adds `load_generation` (`draft: false` leaves a pack's verify program unloaded), `start_generation`,
-`generation_step`, and `generate`. Prompt and result token arrays are little-endian i64 binary files; the `generate`
-response lists each token's time in `token_ms`. Step responses list the tokens the step generated, none during prefill;
-optional logits use a little-endian f32 binary output file, one row per generated token. Loading either a generation
-model or a benchmark program releases the previous object, and `release` handles both. These additive operations use the
-existing framed protocol and failure retirement.
+`generation_step`, `retire_generation`, `generation_memory` and `generate`. `start_generation` admits a request with an
+optional output `budget` and answers its number; it retires the request the steps took before unless `keep` holds it,
+and `generation_step` takes the request a `request` number names, so a test can keep several regions at once.
+`generation_memory` answers the request memory's free bytes and runs and the device's free memory. Prompt and result
+token arrays are little-endian i64 binary files; the `generate` response lists each token's time in `token_ms`. Step
+responses list the tokens the step generated, none during prefill; optional logits use a little-endian f32 binary output
+file, one row per generated token. Loading either a generation model or a benchmark program releases the previous
+object, and `release` handles both. These additive operations use the existing framed protocol and failure retirement.

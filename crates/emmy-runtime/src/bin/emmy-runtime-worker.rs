@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use emmy_runtime::{
     artifact::Artifact,
     cuda::{Device, Executor},
-    generation::{Generator, Sampling},
+    generation::{Generator, Request as Generation, Sampling},
     vision::Image,
 };
 use serde::Deserialize;
@@ -43,19 +43,36 @@ enum Command {
         /// Whether a pack's verify program drafts at temperature zero; off, every step decodes one token.
         #[serde(default = "drafting")]
         draft: bool,
+        /// The request memory's bytes; by default one request's at the whole context.
+        memory: Option<usize>,
     },
+    /// Admit a request and make it the one the steps take. The request they took before is
+    /// retired, unless `keep` holds it for a later `request` to name.
     StartGeneration {
         prompt: PathBuf,
         #[serde(default)]
         sampling: Sampling,
         image: Option<ImageFiles>,
+        /// The output budget its region holds; the rest of the context when absent.
+        budget: Option<usize>,
+        #[serde(default)]
+        keep: bool,
     },
+    /// A step of the request `request` names, which it makes the one later steps take, or of
+    /// the one they take.
     GenerationStep {
         capture: bool,
         #[serde(default)]
         prefill: bool,
         logits: Option<PathBuf>,
+        request: Option<u64>,
     },
+    /// Retire the request `request` names.
+    RetireGeneration {
+        request: u64,
+    },
+    /// The request memory's free bytes and runs, and the device's free memory.
+    GenerationMemory,
     Generate {
         prompt: PathBuf,
         max_new_tokens: usize,
@@ -116,6 +133,10 @@ fn read_tokens(path: &Path) -> Result<Vec<i64>> {
 /// Persistent execution state. Programs drop before the device they use.
 #[derive(Default)]
 struct Worker {
+    /// The requests admitted, by number, and the one the steps take.
+    requests: BTreeMap<u64, Generation>,
+    active: Option<u64>,
+    admitted: u64,
     generator: Option<Generator>,
     executor: Option<Executor>,
     context: Option<Device>,
@@ -137,17 +158,37 @@ impl Worker {
                 capture,
                 outputs,
             } => self.run(warmup, iterations, capture, outputs),
-            Command::LoadGeneration { root, draft } => self.load_generation(&root, draft),
+            Command::LoadGeneration {
+                root,
+                draft,
+                memory,
+            } => self.load_generation(&root, draft, memory),
             Command::StartGeneration {
                 prompt,
                 sampling,
                 image,
-            } => self.start_generation(&prompt, sampling, image),
+                budget,
+                keep,
+            } => self.start_generation(&prompt, sampling, image, budget, keep),
             Command::GenerationStep {
                 capture,
                 prefill,
                 logits,
-            } => self.generation_step(capture, prefill, logits),
+                request,
+            } => self.generation_step(capture, prefill, logits, request),
+            Command::RetireGeneration { request } => {
+                let generator = self.generator.as_mut().context("no loaded generator")?;
+                let retired = self.requests.remove(&request).context("no such request")?;
+                generator.retire(retired);
+                self.active = self.active.filter(|&active| active != request);
+                Ok(json!({"retired": request}))
+            }
+            Command::GenerationMemory => {
+                let generator = self.generator.as_ref().context("no loaded generator")?;
+                let (free, runs) = generator.free_memory();
+                let (device, _) = self.device()?.memory()?;
+                Ok(json!({"free": free, "runs": runs, "device_free": device}))
+            }
             Command::Generate {
                 prompt,
                 max_new_tokens,
@@ -170,6 +211,8 @@ impl Worker {
     }
 
     fn release(&mut self) {
+        self.requests.clear();
+        self.active = None;
         self.generator = None;
         self.executor = None;
     }
@@ -216,9 +259,14 @@ impl Worker {
         )
     }
 
-    fn load_generation(&mut self, root: &Path, draft: bool) -> Result<Value> {
+    fn load_generation(
+        &mut self,
+        root: &Path,
+        draft: bool,
+        memory: Option<usize>,
+    ) -> Result<Value> {
         self.release();
-        self.generator = Some(Generator::load(self.device()?, root, draft)?);
+        self.generator = Some(Generator::load(self.device()?, root, draft, memory)?);
         Ok(json!({"loaded": true}))
     }
 
@@ -227,11 +275,16 @@ impl Worker {
         prompt: &Path,
         sampling: Sampling,
         image: Option<ImageFiles>,
+        budget: Option<usize>,
+        keep: bool,
     ) -> Result<Value> {
         let generator = self.generator.as_mut().context("no loaded generator")?;
+        if let Some(active) = self.active.take().filter(|_| !keep) {
+            generator.retire(self.requests.remove(&active).context("no such request")?);
+        }
         let prompt = read_tokens(prompt)?;
-        match image {
-            None => generator.start(&prompt, sampling)?,
+        let request = match image {
+            None => generator.admit(&prompt, sampling, budget)?,
             Some(files) => {
                 let positions = read_tokens(&files.positions)?;
                 ensure!(positions.len() % 3 == 0, "invalid M-RoPE positions");
@@ -245,10 +298,13 @@ impl Worker {
                     inputs,
                     positions: positions.as_chunks::<3>().0.to_vec(),
                 };
-                generator.start_image(&prompt, &image, files.capture, sampling)?;
+                generator.admit_image(&prompt, &image, files.capture, sampling, budget)?
             }
-        }
-        Ok(json!({"started": true}))
+        };
+        self.admitted += 1;
+        self.requests.insert(self.admitted, request);
+        self.active = Some(self.admitted);
+        Ok(json!({"started": true, "request": self.admitted}))
     }
 
     fn generation_step(
@@ -256,20 +312,27 @@ impl Worker {
         capture: bool,
         prefill: bool,
         logits: Option<PathBuf>,
+        request: Option<u64>,
     ) -> Result<Value> {
         let generator = self.generator.as_mut().context("no loaded generator")?;
+        let id = request.or(self.active).context("no started generation")?;
+        let request = self.requests.get_mut(&id).context("no such request")?;
+        self.active = Some(id);
         let tokens = if prefill {
-            generator.advance(capture, false)?
+            generator.advance(request, capture, false)?
         } else {
-            generator.step(capture, false)?.into_iter().collect()
+            generator
+                .step(request, capture, false)?
+                .into_iter()
+                .collect()
         };
         // The logits of each generated token's row: none for a chunk that generated none.
         if let Some(path) = logits
             && (!prefill || !tokens.is_empty())
         {
-            std::fs::write(path, generator.logits()?)?;
+            std::fs::write(path, generator.logits(request)?)?;
         }
-        Ok(json!({"tokens": tokens, "position": generator.position()}))
+        Ok(json!({"tokens": tokens, "position": request.position()}))
     }
 
     fn generate(
@@ -280,11 +343,13 @@ impl Worker {
         capture: bool,
         output: &Path,
     ) -> Result<Value> {
-        let tokens = self
-            .generator
-            .as_mut()
-            .context("no loaded generator")?
-            .generate(&read_tokens(prompt)?, max_new_tokens, capture, sampling)?;
+        // Its own request, admitted and retired around it, in place of the one the steps take.
+        let generator = self.generator.as_mut().context("no loaded generator")?;
+        if let Some(active) = self.active.take() {
+            generator.retire(self.requests.remove(&active).context("no such request")?);
+        }
+        let tokens =
+            generator.generate(&read_tokens(prompt)?, max_new_tokens, capture, sampling)?;
         let bytes: Vec<u8> = tokens.iter().flat_map(|(t, _)| t.to_le_bytes()).collect();
         std::fs::write(output, bytes)?;
         let token_ms: Vec<f64> = tokens

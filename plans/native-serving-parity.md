@@ -924,6 +924,25 @@ What the session changes for the milestones:
     bit-identity gate on the two recipes need goldens with the rows a strict export reads, which main lacks until the
     subroutine-form plan's last PR records them, and the memory and bit-identity gate is the RTX 5090's.
 
+    **Built (PR #1568), with no card.** The request memory, its regions (first fit, coalesced, zeroed at admission), the
+    one-page tables the host writes with each step's inputs, the state blocks with no carry, the request record, and the
+    one-page bound for a symbolic extent. On the RTX 4080, against main with the same splice fix: 72 runs of the tiny
+    Qwen3.5 (Gated DeltaNet with its drafter's cache, and with an FP8 cache), a drafted attention-only one and a drafted
+    Qwen3.5-MoE with experts paged at seven of eight give bit-identical tokens and logits, captured and not, at
+    temperature zero and 0.8; device memory at rest is the same. The reused-region and admit-and-retire tests pass. At
+    `--target sm_120` with no card, every attention and rotary program of both recipes keeps its kernels and every
+    schedule with the cache paged as the export pages it. The Gated DeltaNet programs keep their kernels and lose only
+    TMA schedules on the kernels that read the state: one kernel of the 27B's decode step (3,450 of its 7,703), two of
+    each recipe's 64-row chunk (23,683), none in the 2- and 3-row verify steps; the wider chunks were not enumerated.
+    None of those kernels has a recorded row, and every recorded row that touches the cache or the state and realizes
+    flat realizes paged (14 of the 27B's, 13 of Qwen3.6's). Left: (1) the drafted Gated DeltaNet verify step on any card
+    but the RTX 5090: since #1562 its tiny program runs its recurrence in one thread block with no evidence and passes
+    the worker's deadline, so the multi-row state writes into blocks are untested on a card here; (2) the strict export
+    and bit-identity of both recipes, after their goldens are re-recorded (the carry programs' rows go unused until
+    then); (3) the memory and bit-identity gate on the RTX 5090, and the full window at concurrency one; (4) main's
+    4-row GDN chunk of the tiny Qwen3.5 does not compile (`optimize_body` does not settle in eight rounds), so prefill
+    chunks with state were tested at one row only.
+
 21. **Batched decode at fixed widths.** One row each for up to 8 and up to 16 requests, each row over its own region and
     blocks from 20, at its own position, padded rows on a reserved region and block; width 32 only if this milestone or
     23 measures a need for undrafted requests (about 27 fit on the 27B at 256 tokens, 18 on Qwen3.6). The trunk's `pre`

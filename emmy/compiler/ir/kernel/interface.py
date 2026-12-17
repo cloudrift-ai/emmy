@@ -30,7 +30,7 @@ BUFFER_ALIGN = 16
 class Param:
     """One kernel parameter. ``name`` is its name in the kernel and in the launch's argument order; ``buffer`` the
     graph buffer behind an ``input`` or ``output`` (a paged buffer binds its page table, so the two differ, and
-    ``page`` says how the pages cut it: the dimension and a page's extent along it);
+    ``page`` says how the pages cut it: the dimension, a page's extent along it and whether one page holds it);
     ``align`` the bytes the launch aligns a buffer's first element to; ``shape`` a buffer's extents, an ``int`` or,
     for a symbolic one, its expression over the runtime sizes; ``pair_table`` says the buffer is the e2m1 pair table,
     whose loads are computed from the index."""
@@ -39,7 +39,7 @@ class Param:
     kind: str  # "input" | "output" | "descriptor" | "int"
     dtype: DataType | None = None
     buffer: str = ""
-    page: tuple[int, int] | None = None
+    page: tuple[int, int, bool] | None = None
     align: int = BUFFER_ALIGN
     shape: tuple = ()
     pair_table: bool = False
@@ -69,12 +69,13 @@ def kernel_interface(
     kernel: KernelOp,
     tensors: dict[str, Tensor] | None = None,
     runtime_args: tuple[str, ...] = (),
-    pages: dict[str, tuple[int, int]] | None = None,
+    pages: dict[str, tuple[int, int, bool]] | None = None,
     pair_tables: frozenset[str] = frozenset(),
 ) -> Interface:
     """The interface of ``kernel``. ``tensors`` gives each buffer's dtype (f32 where absent) and shape,
     ``runtime_args`` the symbolic sizes it takes as ``int`` parameters, ``pages`` the buffers bound as a page table
-    with the dimension the pages cut and a page's extent, ``pair_tables`` the inputs that are the e2m1 pair table."""
+    with the dimension the pages cut, a page's extent and whether one page holds the buffer, ``pair_tables`` the inputs
+    that are the e2m1 pair table."""
     tensors = tensors or {}
 
     def buffer(name: str, kind: str) -> Param:

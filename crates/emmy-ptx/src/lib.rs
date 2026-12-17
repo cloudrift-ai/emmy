@@ -55,11 +55,14 @@ pub struct Param {
 }
 
 /// How a paged buffer is cut: its pages are equal, each the buffer's shape with dimension `axis` cut to `size`, and
-/// the table holds the address of each, in order along that dimension.
+/// the table holds the address of each, in order along that dimension. `whole` says one page holds the buffer along
+/// that dimension, which the compiler knows where the extent is symbolic and the launch never passes the page: then
+/// the buffer is that page, its address read from the table once.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Page {
     pub axis: usize,
     pub size: i64,
+    pub whole: bool,
 }
 
 /// What the launch and the code must agree on: the parameters in call order and the shared-memory pool. The thread
