@@ -12,6 +12,7 @@ import torch
 
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.ir.loop.assembly import definitions
+from emmy.compiler.ir.stmt import Write
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
@@ -53,6 +54,14 @@ def _cuts(walk, seams) -> dict[str, str]:
     """The pins that cut every seam of ``walk``, each named on its kernel."""
     sites = (seam.spelling.partition("@")[2] for seam in seams)
     return {f"PLACE@{walk.op.name}" + (f"/{site}" if site else ""): "cut" for site in sites}
+
+
+def test_the_lift_stores_every_step_ahead_of_what_reads_the_last_one() -> None:
+    """The state's start and the output share the loop over its cells, and the steps stand between the two: the loop
+    runs once ahead of the steps and once after them."""
+    (walk,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph_from_code(_WALK)[0]))
+    start, step, output = (stmt.output for stmt in walk.op.stored_body.iter() if isinstance(stmt, Write))
+    assert start == step != output
 
 
 def test_a_subroutine_that_reads_no_state_is_a_seam_of_the_kernel_that_carries_it() -> None:

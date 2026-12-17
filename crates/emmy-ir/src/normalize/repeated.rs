@@ -18,7 +18,6 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use super::affine_terms;
 use super::in_place::InPlace;
 use super::outline::{Shape, Site, Sites, by_subroutine, outline_value, outline_values, shape};
 use super::{canonical_subroutine, folded, inner_ctx, without_accum};
@@ -26,7 +25,7 @@ use crate::axis::Axis;
 use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{ExprClass, Expression, Num, SimplifyCtx};
+use crate::expr::{Expression, Num, SimplifyCtx};
 use crate::statement::{Assign, Loop, Statement};
 use crate::{Name, Result};
 
@@ -332,10 +331,9 @@ fn together(terms: &[Expression], coordinate: Name, extent: i64) -> bool {
     })
 }
 
-/// The coordinates `expression` moves with at every step, into `out`: every coordinate of `extents` and of
-/// `symbolic` it reads, but the one a term reads only as a quotient or a remainder that takes fewer values than the
-/// coordinate has, which goes to `through` under its coordinate. A comparison, a clamp and a term over two
-/// coordinates move with what they read.
+/// The coordinates `expression` moves with at every step, into `out`: every coordinate it reads, but the one a part of
+/// it reads only as a quotient or a remainder that takes fewer values than the coordinate has. That part goes to
+/// `through` under its coordinate, whatever it stands in: a clamp of a quotient moves with the quotient.
 fn moved_by(
     expression: &Expression,
     ctx: &SimplifyCtx,
@@ -344,33 +342,26 @@ fn moved_by(
     out: &mut HashSet<Name>,
     through: &mut Coarse,
 ) {
-    for (_, term) in affine_terms(expression, ExprClass::Index).terms {
-        let read: HashSet<Name> = term
-            .free_vars()
-            .into_iter()
-            .filter(|name| bound.contains(name))
-            .collect();
-        let coarse = term.as_binary().is_some_and(|(op, _, by)| {
-            (op.is_division() || op == Operation::Remainder)
-                && by.int_literal().is_some()
-                && read.len() == 1
-                && read.iter().all(|coordinate| {
-                    extents.get(coordinate).is_some_and(|extent| {
-                        term.range(ctx)
-                            .is_some_and(|range| range.hi - range.lo + 1 < *extent as i128)
-                    })
-                })
-        });
-        match read.iter().next().filter(|_| coarse) {
-            Some(coordinate) => {
-                let held = through.entry(*coordinate).or_default();
-                if !held.contains(&term) {
-                    held.push(term);
-                }
-            }
-            None => out.extend(read),
-        }
+    if let Some(name) = expression.as_var() {
+        out.extend(bound.get(name));
+        return;
     }
+    let divides = expression.as_binary().is_some_and(|(op, _, by)| {
+        (op.is_division() || op == Operation::Remainder) && by.int_literal().is_some()
+    });
+    if divides
+        && let [coordinate] = &expression.free_vars()[..]
+        && let Some(extent) = extents.get(coordinate)
+        && let Some(range) = expression.range(ctx)
+        && range.hi - range.lo + 1 < i128::from(*extent)
+    {
+        let held = through.entry(*coordinate).or_default();
+        if !held.contains(expression) {
+            held.push(expression.clone());
+        }
+        return;
+    }
+    expression.each_child(&mut |child| moved_by(child, ctx, bound, extents, out, through));
 }
 
 /// Whether the loops `repeating` a value are the value's own repeated work: a reader of it moves with one of them.
@@ -1238,6 +1229,31 @@ for t in 0..3:
       out[t, i, r] = s",
         );
         assert_eq!(seen.matches("sub ").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn a_clamp_of_a_quotient_moves_with_the_quotient() {
+        // Three rows of a flattened axis read one row of each buffer, the second under a clamp. The sum of the two
+        // reductions is the same in all three, and it is the one value to call: each of the two is read once there.
+        let seen = formed(
+            "for i in 0..24:
+  for s in 0..4:
+    for k in 0..8:
+      x = load X[i // 3, k]
+      w = load W[s, k]
+      p = x * w
+      a <- add(a, p) over k
+    for k in 0..8:
+      y = load Y[s < 2 ? i // 3 : 0, k]
+      v = load V[s, k, k]
+      q = y * v
+      b <- maximum(b, q) over k
+    c = a + b
+    g = load G[i]
+    r = c * g
+    out[i, s] = r",
+        );
+        assert_eq!(seen.matches("sub ").count(), 1, "{seen}");
     }
 
     #[test]
