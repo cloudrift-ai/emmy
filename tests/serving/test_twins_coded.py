@@ -631,9 +631,10 @@ def test_qwen4_exp_nvfp4_slots_kernel_cuts_place_the_gathered_scale_under_its_ex
     graph = Graph()
     for name, tensor in tile.inputs.items():
         graph.add_node(InputOp(), [], tensor, node_id=name)
-    graph.add_node(tile, list(tile.inputs), next(iter(tile.outputs.values())), node_id=tile.name)
-    match = Match(graph=graph, root_node_id=tile.name, rule=Rule(name="test", pattern=[]))
-    arms = [option for option in cut.rewrite(match, graph.nodes[tile.name]) if "cut" in option.knobs.values()]
+    ((stored, tensor),) = tile.outputs.items()
+    graph.add_node(tile, list(tile.inputs), tensor, node_id=stored)
+    match = Match(graph=graph, root_node_id=stored, rule=Rule(name="test", pattern=[]))
+    arms = [option for option in cut.rewrite(match, graph.nodes[stored]) if "cut" in option.knobs.values()]
     pieces = [
         node.op.with_io(fragment, node)
         for fragment in (arm.expand()[0] for arm in arms)

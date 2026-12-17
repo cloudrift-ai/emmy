@@ -3,15 +3,15 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{Key, Number, Param, Tag, expression_key, hash_parts, params_key};
+use super::{Effects, Key, Number, Param, Tag, expression_key, hash_parts, params_key, scope_tree};
 use crate::Name;
 use crate::body::{Body, StmtRef, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, ExprType, Expression, affine_form};
-use crate::field::SubroutineRef;
+use crate::expr::{Expr, ExprClass, ExprType, Expression, Num, affine_form};
+use crate::normalize::subroutines::{RETURN, nest};
 use crate::normalize::{affine_node, affine_terms};
-use crate::statement::{Call, Statement};
-use crate::text::{body_lines, definitions_text, structural_text};
+use crate::statement::Statement;
+use crate::text::structural_text;
 
 /// One body's numbering, by statement ordinal in pre-order.
 #[derive(Default, Debug)]
@@ -63,7 +63,7 @@ impl Numbering {
     /// A leaf's number or a block's header value: what a resource's touch records.
     fn touch_key(&self, ordinal: usize) -> Key {
         match &self.numbers[ordinal] {
-            Some((number, _)) => Key::Num(*number),
+            Some((number, _)) => Key::Num(number.clone()),
             None => match &self.blocks[ordinal] {
                 Some((Key::Tuple(header), _)) => header[1].clone(),
                 _ => Key::None,
@@ -130,10 +130,6 @@ pub enum Chains {
     Kept,
 }
 
-/// Each subroutine called, by object and by the stand-ins of its buffers: itself bound to them, and the text of the
-/// definitions under it ([`Context::call_text`]).
-type Definitions = HashMap<(usize, Vec<Name>), (Arc<Subroutine>, Option<String>)>;
-
 struct Context<'a> {
     out: Numbering,
     resource_key: &'a dyn Fn(&Name) -> Key,
@@ -149,30 +145,35 @@ struct Context<'a> {
     binding: Vec<Name>,
     defined_by: HashMap<Name, usize>,
     depths_of: HashMap<Param, Vec<usize>>,
-    /// The number of each shared key a shell's text spelled ([`Context::spelling`]).
-    shared: HashMap<Param, Number>,
-    definitions: Definitions,
     /// Whether the integer a coordinate expression adds is a parameter of its own ([`value_numbers_apart`]).
     apart: bool,
 }
 
-fn descriptor(axis: &crate::axis::Axis, stmt: &Statement) -> Key {
-    let extent = Key::str(&axis.extent.expression.text());
+/// What an axis is: its extent and, where it walks a window, the axis it windows.
+fn axis_key(axis: &crate::axis::Axis) -> Key {
     let window = match &axis.window {
         None => Key::None,
         Some(window) => Key::tuple([
             Key::Bool(window.partition),
-            match &window.parent {
-                None => Key::None,
-                Some(parent) => Key::str(&parent.extent.expression.text()),
-            },
+            window
+                .parent
+                .as_ref()
+                .map_or(Key::None, |parent| axis_key(parent)),
         ]),
     };
+    Key::tuple([
+        expression_key(&axis.extent.expression, &mut |_| None),
+        window,
+    ])
+}
+
+/// What a statement says of an axis it binds, beside what its bodies do with it.
+pub fn descriptor(axis: &crate::axis::Axis, stmt: &Statement) -> Key {
     let flags = match stmt {
         Statement::Loop(l) => Key::tuple([Key::Bool(l.unroll), Key::Bool(l.seed)]),
         other => Key::str(other.ty().name()),
     };
-    Key::tuple([extent, window, flags])
+    Key::tuple([axis_key(axis), flags])
 }
 
 fn depths(key: &Key, out: &mut Vec<usize>) {
@@ -203,7 +204,11 @@ impl Context<'_> {
             && Context::static_extent(axis).is_some()
             && let Key::Tuple(parts) = &mut plain
         {
-            parts[0] = Key::str(OFFSET);
+            let window = match &parts[0] {
+                Key::Tuple(axis) => axis[1].clone(),
+                _ => Key::None,
+            };
+            parts[0] = Key::tuple([Key::str(OFFSET), window]);
         }
         let mut parts = vec![plain];
         if let Some((start, end)) = &l.range {
@@ -240,7 +245,7 @@ impl Context<'_> {
         });
         Param::new(Key::tuple([
             Key::tag(Tag::Expr),
-            Key::tuple([Key::str(OFFSET), Key::Int(value), Key::Int(at)]),
+            Key::tuple([Key::str(OFFSET), Key::literal(value), Key::literal(at)]),
         ]))
     }
 
@@ -264,14 +269,38 @@ impl Context<'_> {
         }
     }
 
-    /// A rendered expression with every bound axis spelled by its binding depth.
+    /// A coordinate expression with every bound axis spelled by its binding depth, and every sum of coordinates in it
+    /// as its affine form ([`Context::affine`]).
     fn by_depth(&self, e: &Expression) -> Key {
-        expression_key(e, &mut |e| match &**e {
-            Expr::Var(name) => self
-                .depth_of(*name)
-                .map(|depth| Key::tuple([Key::str(ExprType::Var.text()), Key::Int(depth as i64)])),
-            _ => None,
+        expression_key(e, &mut |e| match self.affine(e) {
+            Some((terms, offset)) => Some(Key::tuple([terms, Key::literal(offset)])),
+            None => match &**e {
+                Expr::Var(name) => self.depth_of(*name).map(bound_axis),
+                _ => None,
+            },
         })
+    }
+
+    /// The affine form of a coordinate expression that reads an axis: every axis with its multiple, the axes by
+    /// binding depth, and the integer it adds. One and zero are written as any other multiple and offset are, so two
+    /// reads of one shape are one shape whatever they are. `None` for an expression with no affine form over the
+    /// axes, or one whose constant part is no integer.
+    fn affine(&self, e: &Expression) -> Option<(Key, i64)> {
+        if !self.reads_axis(e) || !self.coordinate_only(e) {
+            return None;
+        }
+        let (anchor, coeffs) = affine_form(e, &|name| self.axes.contains_key(&name))?;
+        let mut terms = Vec::with_capacity(coeffs.len());
+        for (name, coeff) in coeffs {
+            terms.push((self.depth_of(name)?, coeff));
+        }
+        terms.sort_unstable();
+        let terms = terms
+            .into_iter()
+            .map(|(depth, coeff)| Key::tuple([bound_axis(depth), Key::literal(coeff)]));
+        // The anchor comes as it was summed (`0 + 4`): its value is the integer.
+        let offset = anchor.eval(&HashMap::new()).ok()?.int()?;
+        Some((Key::tuple(terms), offset))
     }
 
     /// A value expression as digest material: `abstract_`, with a commutative node's operands in the order of what
@@ -336,15 +365,8 @@ impl Context<'_> {
                     let marks = (self.out.buffers.len(), self.out.states.len());
                     let (mut params, mut ops, mut touched) = (Vec::new(), Vec::new(), Vec::new());
                     let key = self.value_key(side, &mut params, &mut ops, &mut touched);
-                    let whole = by_content(&key, &ops, &params, &|param| Key::Param(param.clone()));
-                    // With integers apart the order reads them last: the copies of one step lay their sides alike.
-                    let first = if self.apart {
-                        by_content(&key, &ops, &params, &ordered)
-                    } else {
-                        Key::None
-                    };
                     Side {
-                        order: Key::tuple([first, whole, weight.clone()]),
+                        order: Key::tuple([by_content(&key, &ops, &params), weight.clone()]),
                         weight: weight.clone(),
                         key,
                         ops,
@@ -445,15 +467,13 @@ impl Context<'_> {
                 if let Some(key) = self.offset_apart(e, params) {
                     return Some(key);
                 }
-                if let Some((term, offset)) = Context::term_apart(e) {
-                    // An integer coordinate with no affine form is a term of its own, its parts keyed one by one,
-                    // and the integer added to it is apart as an affine form's is: zero where none is written.
+                if let (term, offset) = Context::added(e)
+                    && Context::is_choice(term)
+                {
+                    // An integer coordinate with no affine form is a term of its own, its parts keyed one by one.
                     let at = Some(Arc::as_ptr(&term.0) as usize);
                     let term = self.abstract_under(term, at, params, ops, touched);
-                    params.push(self.site(Arc::as_ptr(&e.0) as usize, false, offset));
-                    let integer =
-                        Key::tuple([Key::tag(Tag::Coordinate), Key::Int(params.len() as i64 - 1)]);
-                    return Some(Key::tuple([Key::str("apart"), term, integer]));
+                    return Some(self.with_added(term, e, offset, params));
                 }
                 // No affine form: its parts are keyed one by one, each with its own integer apart.
                 if !matches!(&**e, Expr::Var(_) | Expr::Literal(_) | Expr::Builtin(_)) {
@@ -481,25 +501,54 @@ impl Context<'_> {
         })
     }
 
-    /// An integer coordinate expression with no affine form as its term and the integer added to it: a choice
-    /// between coordinates (`c ? i : 0`) or a digit of one (`i % 8`, `i / 8`), alone or under a sum with one
-    /// integer. `None` for any other expression.
-    fn term_apart(e: &Expression) -> Option<(&Expression, i64)> {
-        let integer = |e: &Expression| match &**e {
-            Expr::Literal(lit) => lit.value.int(),
-            _ => None,
+    /// An entry of an index or an argument of a call: [`Context::abstract_`], with the integer a loaded value adds
+    /// apart as a coordinate's is.
+    fn entry(
+        &mut self,
+        e: &Expression,
+        params: &mut Vec<Param>,
+        ops: &mut Vec<Value>,
+        touched: &mut Vec<Name>,
+    ) -> Key {
+        if !self.apart || self.coordinate_only(e) {
+            return self.abstract_(e, params, ops, touched);
+        }
+        let (term, offset) = Context::added(e);
+        let term = self.abstract_(term, params, ops, touched);
+        self.with_added(term, e, offset, params)
+    }
+
+    /// The key of `e`, the `term` with `offset` added, the integer apart.
+    fn with_added(
+        &mut self,
+        term: Key,
+        e: &Expression,
+        offset: i64,
+        params: &mut Vec<Param>,
+    ) -> Key {
+        params.push(self.site(Arc::as_ptr(&e.0) as usize, false, offset));
+        let integer = Key::tuple([Key::tag(Tag::Coordinate), Key::Int(params.len() as i64 - 1)]);
+        Key::tuple([Key::str("apart"), term, integer])
+    }
+
+    /// `e` as a term and the integer added to it, zero where none is written.
+    fn added(e: &Expression) -> (&Expression, i64) {
+        let Some((Operation::Add, [one, other])) = e.operation() else {
+            return (e, 0);
         };
-        let choice = |e: &Expression| match e.operation() {
-            Some((Operation::Remainder | Operation::Divide, [_, by])) => integer(by).is_some(),
-            _ => matches!(&**e, Expr::Ternary(..)),
-        };
+        match (one.int_literal(), other.int_literal()) {
+            (_, Some(added)) => (one, added),
+            (Some(added), _) => (other, added),
+            _ => (e, 0),
+        }
+    }
+
+    /// Whether `e`, an integer coordinate expression, is a choice between coordinates (`c ? i : 0`) or a digit of one
+    /// (`i % 8`, `i / 8`), which have no affine form.
+    fn is_choice(e: &Expression) -> bool {
         match e.operation() {
-            Some((Operation::Add, [term, added])) | Some((Operation::Add, [added, term]))
-                if choice(term) && integer(added).is_some() =>
-            {
-                Some((term, integer(added)?))
-            }
-            _ => choice(e).then_some((e, 0)),
+            Some((Operation::Remainder | Operation::Divide, [_, by])) => by.int_literal().is_some(),
+            _ => matches!(&**e, Expr::Ternary(..)),
         }
     }
 
@@ -509,49 +558,26 @@ impl Context<'_> {
     /// only in such integers then number alike, statement by statement, and differ in those parameters. `None` for
     /// an expression with no affine form over the axes, or one whose constant part is no integer.
     fn offset_apart(&mut self, e: &Expression, params: &mut Vec<Param>) -> Option<Key> {
-        let integer = |e: &Expression| match &**e {
-            Expr::Literal(lit) => lit.value.int(),
-            _ => None,
-        };
-        let (offset, mut terms) = match integer(e) {
-            Some(value) => (value, Vec::new()),
-            None if self.reads_axis(e) => {
-                let (anchor, coeffs) = affine_form(e, &|name| self.axes.contains_key(&name))?;
-                let mut terms = Vec::with_capacity(coeffs.len());
-                for (name, coeff) in coeffs {
-                    terms.push((self.depth_of(name)?, coeff));
-                }
-                // The anchor comes as it was summed (`0 + 4`): its value is the integer.
-                (anchor.eval(&HashMap::new()).ok()?.int()?, terms)
-            }
-            None => return None,
-        };
-        terms.sort_unstable();
         let mut parts = vec![Key::str("apart")];
-        if !terms.is_empty() {
-            let form = Key::Tuple(
-                terms
-                    .into_iter()
-                    .map(|(depth, coeff)| {
-                        let axis =
-                            Key::tuple([Key::str(ExprType::Var.text()), Key::Int(depth as i64)]);
-                        Key::tuple([axis, Key::Int(coeff)])
-                    })
-                    .collect(),
-            );
-            let key = Param::new(Key::tuple([Key::tag(Tag::Expr), form]));
-            let index = match params.iter().position(|p| *p == key) {
-                Some(index) => index,
-                None => {
-                    params.push(key);
-                    params.len() - 1
-                }
-            };
-            parts.push(Key::tuple([
-                Key::tag(Tag::Coordinate),
-                Key::Int(index as i64),
-            ]));
-        }
+        let offset = match &**e {
+            Expr::Literal(lit) => lit.value.int()?,
+            _ => {
+                let (terms, offset) = self.affine(e)?;
+                let key = Param::new(Key::tuple([Key::tag(Tag::Expr), terms]));
+                let index = match params.iter().position(|p| *p == key) {
+                    Some(index) => index,
+                    None => {
+                        params.push(key);
+                        params.len() - 1
+                    }
+                };
+                parts.push(Key::tuple([
+                    Key::tag(Tag::Coordinate),
+                    Key::Int(index as i64),
+                ]));
+                offset
+            }
+        };
         params.push(self.site(Arc::as_ptr(&e.0) as usize, false, offset));
         parts.push(Key::tuple([
             Key::tag(Tag::Coordinate),
@@ -585,115 +611,14 @@ impl Context<'_> {
         Key::tuple([Key::tag(tag), (self.resource_key)(name)])
     }
 
-    /// A key as a shell's text spells it: its debug text, a shared key in it as its number, taken once in a
-    /// numbering. A buffer's cell of use is shared: every statement downstream of the buffer, which the text of each
-    /// of its readers would repeat.
-    fn spelling(&mut self, key: &Key) -> String {
-        format!("{:?}", self.unshared(key))
-    }
-
-    fn unshared(&mut self, key: &Key) -> Key {
-        match key {
-            Key::Param(shared) => {
-                let number = self.shared.entry(shared.clone());
-                Key::Num(*number.or_insert_with(|| shared.key().hash()))
-            }
-            Key::Tuple(parts) => Key::Tuple(parts.iter().map(|part| self.unshared(part)).collect()),
-            other => other.clone(),
-        }
-    }
-
-    /// `given` bound to the stand-ins `names` gives its buffers, and the text of its definitions: printed once in a
-    /// numbering for each binding of them. `None` where the definitions have no text (two subroutines not yet
-    /// named by their content share a name).
-    fn definitions_of(
-        &mut self,
-        given: &Arc<Subroutine>,
-        names: &HashMap<Name, Name>,
-    ) -> (Arc<Subroutine>, Option<String>) {
-        let buffers: Vec<Name> = given
+    /// A subroutine a call names: what it is, whatever its buffers are called, and the buffers it is bound to.
+    fn callee(&mut self, target: &Subroutine, touched: &mut Vec<Name>) -> Key {
+        let buffers: Vec<Key> = target
             .buffers
             .iter()
-            .map(|name| names.get(name).copied().unwrap_or(*name))
+            .map(|name| self.resource(name, Tag::Buffer, touched))
             .collect();
-        self.definitions
-            .entry((Arc::as_ptr(given) as usize, buffers))
-            .or_insert_with_key(|(_, buffers)| {
-                let target = if buffers[..] == given.buffers[..] {
-                    given.clone()
-                } else {
-                    given.with_buffers(buffers.clone().into())
-                };
-                // A definition is keyed as its loads' buffers key it: a load's type is no part of its text here.
-                let definitions = definitions_text(&target.without_load_types()).ok();
-                (target, definitions)
-            })
-            .clone()
-    }
-
-    /// The text of a call's shell, `names` its buffers' stand-ins: the definitions under its target, printed once in
-    /// a numbering for each binding of them, then the call. The recurrence a call names is part of what it
-    /// computes: its definitions stand ahead, under the same stand-ins.
-    fn call_text(&mut self, call: &Call, names: &HashMap<Name, Name>) -> String {
-        let given = &call.target.0;
-        let (recur, named) = match &call.recur {
-            Some(held) => {
-                let (bound, definitions) = self.definitions_of(&held.0, names);
-                (Some(SubroutineRef(bound)), definitions)
-            }
-            None => (None, Some(String::new())),
-        };
-        // A canonical subroutine that is no recurrence is spelled by its name, the digest of its content, which
-        // names what it calls in turn: a kernel's subroutines call one another a hundred deep, and spelled out each
-        // call would print everything under it. The name leaves out what an identity does: a size hint, and the
-        // type a load says. A recurrence is spelled out. A kernel written out calls nothing else, and its identity
-        // reads that spelling.
-        if given.canonical.is_some()
-            && !given.is_recurrence()
-            && let Some(named) = &named
-        {
-            // A buffer is a stand-in here, spelled between backticks as the printed text spells one: the caller
-            // puts what it stands for back ([`spelled_out`]), which is what tells two calls of one subroutine over
-            // other buffers apart.
-            let spell = |sub: &Subroutine| -> String {
-                let buffers: Vec<String> = sub
-                    .buffers
-                    .iter()
-                    .map(|name| format!("`{}`", names.get(name).copied().unwrap_or(*name)))
-                    .collect();
-                format!("{}[{}]", sub.name, buffers.join(", "))
-            };
-            let args: Vec<String> = call.args.iter().map(Expression::text).collect();
-            let read = match &call.recur {
-                Some(held) => format!(" recur {}", spell(held)),
-                None => String::new(),
-            };
-            return format!(
-                "{named}{} = call {}({}){read}",
-                call.name,
-                spell(given),
-                args.join(", "),
-            );
-        }
-        let (target, definitions) = self.definitions_of(given, names);
-        let shell = Arc::new(Statement::Call(Call {
-            target: SubroutineRef(target),
-            recur,
-            ..call.clone()
-        }));
-        let mut line = Vec::new();
-        match (
-            definitions,
-            named,
-            body_lines(&Body::new(vec![shell.clone()]), "", &mut line),
-        ) {
-            (Some(definitions), Some(named), Ok(())) => {
-                format!("{named}{definitions}\n{}", line.join("\n"))
-            }
-            // Definitions with no text (two subroutines not yet named by their content share a name): the call is
-            // told by its subroutine's object, so it equals no call of another.
-            _ => format!("{shell:?} of {:p}", Arc::as_ptr(given)),
-        }
+        Key::tuple([Key::Num(target.number()), Key::Tuple(buffers)])
     }
 
     fn param_depths(&mut self, param: &Param) -> Vec<usize> {
@@ -730,7 +655,10 @@ impl Context<'_> {
                         .map_or(-1, |p| p as i64),
                 )
             });
-            mapped.push(Key::tuple([Key::Num(*number), Key::tuple(positions)]));
+            mapped.push(Key::tuple([
+                Key::Num(number.clone()),
+                Key::tuple(positions),
+            ]));
         }
         (parent, mapped)
     }
@@ -740,22 +668,10 @@ impl Context<'_> {
         &mut self,
         tag: Tag,
         payload: Key,
-        mut ops: Vec<Value>,
+        ops: Vec<Value>,
         params: &[Param],
         bound: &[Name],
-        commutative: bool,
     ) -> Value {
-        if commutative {
-            ops.sort_by_key(|op| op.0);
-            let mut groups: Vec<Vec<Value>> = Vec::new();
-            for value in ops {
-                match groups.last_mut() {
-                    Some(group) if group[0].0 == value.0 => group.push(value),
-                    _ => groups.push(vec![value]),
-                }
-            }
-            ops = least_layout(&groups, params);
-        }
         let (parent, mapped) = Context::laid_out(&ops, params);
         let mut reduced = Key::Tuple(vec![]);
         let mut kept: Vec<Param> = parent.clone();
@@ -784,13 +700,8 @@ impl Context<'_> {
                     // A bound composite still reads its free coordinates: they stay as bare parameters of the reduce.
                     for depth in self.param_depths(param) {
                         if !bound_depths.contains(&depth) {
-                            let bare = Param::new(Key::tuple([
-                                Key::tag(Tag::Expr),
-                                Key::tuple([
-                                    Key::str(ExprType::Var.text()),
-                                    Key::Int(depth as i64),
-                                ]),
-                            ]));
+                            let bare =
+                                Param::new(Key::tuple([Key::tag(Tag::Expr), bound_axis(depth)]));
                             if !kept.contains(&bare) {
                                 kept.push(bare);
                             }
@@ -860,8 +771,8 @@ impl Context<'_> {
         ]);
         self.out
             .operands
-            .entry(number)
-            .or_insert_with(|| ops.iter().map(|(n, _)| *n).collect());
+            .entry(number.clone())
+            .or_insert_with(|| ops.iter().map(|(n, _)| n.clone()).collect());
         (number, kept)
     }
 
@@ -876,7 +787,7 @@ impl Context<'_> {
         for (position, name) in names.iter().enumerate() {
             let own = if names.len() > 1 {
                 (
-                    hash_parts([Key::Num(value.0), Key::Int(position as i64)]),
+                    hash_parts([Key::Num(value.0.clone()), Key::Int(position as i64)]),
                     value.1.clone(),
                 )
             } else {
@@ -902,9 +813,18 @@ impl Context<'_> {
             .map(|e| self.abstract_(e, params, ops, touched))
             .collect();
         let mut names: HashMap<Name, Name> = HashMap::new();
-        // An operand's spelling is the debug text of its value key, which holds a value number: the shell is printed
-        // with a stand-in name per operand and the spelling put back in the text, so no such text is interned.
-        let mut spellings: Vec<(Name, String)> = Vec::new();
+        // The shell is the statement without its bodies and with one mark for each expression, which are keyed above.
+        // It is printed with a stand-in name per operand, and the operands stand beside the text.
+        let nested = stmt.nested();
+        let shell = if nested.is_empty() {
+            stmt.clone()
+        } else {
+            Statement::rebuild_bodies(stmt, nested.iter().map(|_| Body::empty()).collect())
+        };
+        let marker = Expression::var("$expr");
+        let shell = Statement::map_expressions(&shell, &mut |_| marker.clone());
+        names.insert("$expr".into(), "$expr".into());
+        let mut operands: Vec<Key> = Vec::new();
         let defined: Vec<Name> = stmt
             .defines()
             .into_iter()
@@ -916,7 +836,7 @@ impl Context<'_> {
         // A name the statement both reads and defines is updated in place (a shuffle's state, a fragment an MMA
         // accumulates into): it is spelled as the definition, and the value it read is an operand of its own.
         let mut in_place: Vec<Key> = Vec::new();
-        for name in stmt.deps() {
+        for name in shell.deps() {
             if names.contains_key(&name) {
                 if defined.contains(&name) {
                     in_place.push(self.operand(&name, ops, touched));
@@ -924,7 +844,7 @@ impl Context<'_> {
                 continue;
             }
             let key = self.operand(&name, ops, touched);
-            names.insert(name, placeholder(&mut spellings, self.spelling(&key)));
+            names.insert(name, placeholder(&mut operands, key));
         }
         for name in self.axes.keys() {
             names.entry(*name).or_insert_with(|| "$axis".into());
@@ -945,31 +865,16 @@ impl Context<'_> {
             } else {
                 self.resource(&name, Tag::Buffer, touched)
             };
-            names.insert(name, placeholder(&mut spellings, self.spelling(&key)));
+            names.insert(name, placeholder(&mut operands, key));
         }
-        let nested = stmt.nested();
-        let shell = if nested.is_empty() {
-            stmt.clone()
-        } else {
-            Statement::rebuild_bodies(stmt, nested.iter().map(|_| Body::empty()).collect())
-        };
-        let marker = Expression::var("$expr");
-        let shell = Statement::map_expressions(&shell, &mut |_| marker.clone());
         let shell = Statement::rename(&shell, &names);
-        let text = match &*shell {
-            Statement::Call(call) => self.call_text(call, &names),
-            _ => structural_text(&Statement::rename_buffers(&shell, &names)),
-        };
-        let text = spelled_out(&text, &spellings);
-        if in_place.is_empty() {
-            Key::tuple([Key::text(text), Key::Tuple(expressions)])
-        } else {
-            Key::tuple([
-                Key::text(text),
-                Key::Tuple(expressions),
-                Key::Tuple(in_place),
-            ])
-        }
+        let text = structural_text(&Statement::rename_buffers(&shell, &names));
+        Key::tuple([
+            Key::text(text),
+            Key::Tuple(expressions),
+            Key::Tuple(operands),
+            Key::Tuple(in_place),
+        ])
     }
 
     fn visit(&mut self, body: &Body) {
@@ -991,7 +896,7 @@ impl Context<'_> {
                     let index: Vec<Key> = s
                         .index
                         .iter()
-                        .map(|e| self.abstract_(e, &mut params, &mut ops, &mut touched))
+                        .map(|e| self.entry(e, &mut params, &mut ops, &mut touched))
                         .collect();
                     let buffer = if self.env.contains_key(&s.input) {
                         self.operand(&s.input, &mut ops, &mut touched)
@@ -999,15 +904,14 @@ impl Context<'_> {
                         self.resource(&s.input, Tag::Buffer, &mut touched)
                     };
                     // A load's type is its buffer's fact, which the buffer's key holds: a load that says it and one
-                    // that does not are one value. The place it once filled stays, so every kernel keys as it did.
+                    // that does not are one value.
                     let payload = Key::tuple([
                         buffer,
                         Key::Tuple(index),
-                        Key::None,
                         Key::Str(s.carried),
                         Key::Int(s.names.len() as i64),
                     ]);
-                    let value = self.compose(Tag::Load, payload, ops, &params, &[], false);
+                    let value = self.compose(Tag::Load, payload, ops, &params, &[]);
                     let names = s.names.to_vec();
                     self.define(ordinal, &stmt, &names, value);
                 }
@@ -1016,12 +920,12 @@ impl Context<'_> {
                         Key::option(s.dtype.as_ref().map(|d| d.text())),
                         self.value_key(&s.value, &mut params, &mut ops, &mut touched),
                     ]);
-                    let value = self.compose(Tag::Assign, payload, ops, &params, &[], false);
+                    let value = self.compose(Tag::Assign, payload, ops, &params, &[]);
                     self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
                 }
                 Statement::Init(s) => {
                     let payload = Key::tuple([Key::float(s.identity.0), Key::str(s.dtype.text())]);
-                    let value = self.compose(Tag::Init, payload, vec![], &[], &[], false);
+                    let value = self.compose(Tag::Init, payload, vec![], &[], &[]);
                     self.seeded_at.insert(s.name, self.loops.len());
                     self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
                 }
@@ -1060,7 +964,7 @@ impl Context<'_> {
                         Key::Tuple(descriptors),
                         Key::tuple([value_key, base_key]),
                     ]);
-                    let value = self.compose(Tag::Reduce, payload, ops, &params, &bound, false);
+                    let value = self.compose(Tag::Reduce, payload, ops, &params, &bound);
                     self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
                 }
                 Statement::Select(s) => {
@@ -1071,15 +975,30 @@ impl Context<'_> {
                             self.abstract_(&branch.select, &mut params, &mut ops, &mut touched);
                         payload.push(Key::tuple([value, select]));
                     }
-                    let value =
-                        self.compose(Tag::Select, Key::Tuple(payload), ops, &params, &[], false);
+                    let value = self.compose(Tag::Select, Key::Tuple(payload), ops, &params, &[]);
+                    self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
+                }
+                Statement::Call(s) => {
+                    let target = self.callee(&s.target.0, &mut touched);
+                    // The recurrence a value of a step reads is part of what it computes.
+                    let recur = match &s.recur {
+                        Some(held) => self.callee(&held.0, &mut touched),
+                        None => Key::None,
+                    };
+                    let args: Vec<Key> = s
+                        .args
+                        .iter()
+                        .map(|e| self.entry(e, &mut params, &mut ops, &mut touched))
+                        .collect();
+                    let payload = Key::tuple([target, recur, Key::Tuple(args)]);
+                    let value = self.compose(Tag::Call, payload, ops, &params, &[]);
                     self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
                 }
                 Statement::Write(s) => {
                     let index: Vec<Key> = s
                         .index
                         .iter()
-                        .map(|e| self.abstract_(e, &mut params, &mut ops, &mut touched))
+                        .map(|e| self.entry(e, &mut params, &mut ops, &mut touched))
                         .collect();
                     let values: Vec<Key> = s
                         .values
@@ -1099,7 +1018,7 @@ impl Context<'_> {
                         Key::Bool(s.atomic),
                         Key::Str(s.swizzle),
                     ]);
-                    let value = self.compose(Tag::Store, payload, ops, &params, &[], false);
+                    let value = self.compose(Tag::Store, payload, ops, &params, &[]);
                     self.define(ordinal, &stmt, &[], value.clone());
                     self.out.stores.push(value);
                 }
@@ -1111,21 +1030,14 @@ impl Context<'_> {
                         }
                         Statement::Cond(c) => {
                             let cond = self.abstract_(&c.cond, &mut params, &mut ops, &mut touched);
-                            let (number, kept) = self.compose(
-                                Tag::Cond,
-                                Key::tuple([cond]),
-                                ops,
-                                &params,
-                                &[],
-                                false,
-                            );
+                            let (number, kept) =
+                                self.compose(Tag::Cond, Key::tuple([cond]), ops, &params, &[]);
                             params = kept;
                             Key::tuple([Key::tag(Tag::Cond), Key::Num(number)])
                         }
                         _ => {
                             let shape = self.generic(&stmt, &mut ops, &mut params, &mut touched);
-                            let (number, kept) =
-                                self.compose(Tag::Block, shape, ops, &params, &[], false);
+                            let (number, kept) = self.compose(Tag::Block, shape, ops, &params, &[]);
                             params = kept;
                             Key::tuple([Key::tag(Tag::Block), Key::Num(number)])
                         }
@@ -1198,7 +1110,7 @@ impl Context<'_> {
                         .into_iter()
                         .chain(stmt.local_decls())
                         .collect();
-                    let value = self.compose(Tag::Other, shape, ops, &params, &[], false);
+                    let value = self.compose(Tag::Other, shape, ops, &params, &[]);
                     self.define(ordinal, &stmt, &defined, value);
                 }
             }
@@ -1211,114 +1123,9 @@ impl Context<'_> {
     }
 }
 
-/// How many orders of one operation's operands are tried for the least layout before the order is built position by
-/// position.
-const EXHAUSTIVE_LAYOUTS: usize = 5040;
-
-/// The operands of a commutative operation, grouped by number, in the order whose layout key is least. Every order
-/// is tried while the groups allow at most [`EXHAUSTIVE_LAYOUTS`] of them; a larger operation, an unrolled window
-/// sum over eight or more shifted reads, takes the order built position by position: canonical and independent of the
-/// input order like the full search's, but not always its minimum.
-fn least_layout(groups: &[Vec<Value>], params: &[Param]) -> Vec<Value> {
-    if groups.iter().all(|group| group.len() <= 1) {
-        return groups.iter().flatten().cloned().collect();
-    }
-    let arrangements = groups
-        .iter()
-        .try_fold(1usize, |n, group| n.checked_mul(factorial(group.len())?));
-    match arrangements {
-        Some(n) if n <= EXHAUSTIVE_LAYOUTS => exhaustive_layout(groups, params),
-        _ => greedy_layout(groups, params),
-    }
-}
-
-fn factorial(n: usize) -> Option<usize> {
-    (1..=n).try_fold(1usize, |acc, k| acc.checked_mul(k))
-}
-
-/// The least layout key over every order of every group.
-fn exhaustive_layout(groups: &[Vec<Value>], params: &[Param]) -> Vec<Value> {
-    let mut groups = groups.to_vec();
-    let mut best: Option<(Vec<Key>, Vec<Value>)> = None;
-    for_each_arrangement(&mut groups, 0, &mut |arranged| {
-        let order: Vec<Value> = arranged.iter().flatten().cloned().collect();
-        let (parent, mapped) = Context::laid_out(&order, params);
-        let key = vec![Key::Tuple(mapped), params_key(&parent)];
-        if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
-            best = Some((key, order));
-        }
-    });
-    best.map_or_else(
-        || groups.iter().flatten().cloned().collect(),
-        |(_, order)| order,
-    )
-}
-
-/// Every order of every group from `at` on, each given to `f` in place: a group of k costs k! swaps (Heap's
-/// algorithm), not k! copies.
-fn for_each_arrangement(groups: &mut [Vec<Value>], at: usize, f: &mut dyn FnMut(&[Vec<Value>])) {
-    if at == groups.len() {
-        f(groups);
-        return;
-    }
-    let n = groups[at].len();
-    let mut counts = vec![0usize; n];
-    for_each_arrangement(groups, at + 1, f);
-    let mut i = 1;
-    while i < n {
-        if counts[i] < i {
-            let j = if i.is_multiple_of(2) { 0 } else { counts[i] };
-            groups[at].swap(j, i);
-            for_each_arrangement(groups, at + 1, f);
-            counts[i] += 1;
-            i = 1;
-        } else {
-            counts[i] = 0;
-            i += 1;
-        }
-    }
-}
-
-/// The order built position by position: each position takes the remaining operand of its group whose layout entry,
-/// then whose new parameters, are least. Two operands that tie on both are equal and interchangeable.
-fn greedy_layout(groups: &[Vec<Value>], params: &[Param]) -> Vec<Value> {
-    let mut parent: Vec<Param> = params.to_vec();
-    let mut order: Vec<Value> = Vec::new();
-    for group in groups {
-        let mut remaining: Vec<Value> = group.clone();
-        while !remaining.is_empty() {
-            let mut best: Option<(Vec<Key>, Vec<Param>, usize)> = None;
-            for (index, (_, its)) in remaining.iter().enumerate() {
-                let mut appended: Vec<Param> = Vec::new();
-                let mut positions: Vec<Key> = Vec::with_capacity(its.len());
-                for param in its {
-                    let position = match parent.iter().position(|p| p == param) {
-                        Some(p) => p,
-                        None => match appended.iter().position(|p| p == param) {
-                            Some(p) => parent.len() + p,
-                            None => {
-                                appended.push(param.clone());
-                                parent.len() + appended.len() - 1
-                            }
-                        },
-                    };
-                    positions.push(Key::Int(position as i64));
-                }
-                if best
-                    .as_ref()
-                    .is_none_or(|(entry, added, _)| (&positions, &appended) < (entry, added))
-                {
-                    best = Some((positions, appended, index));
-                }
-            }
-            let Some((_, appended, index)) = best else {
-                break;
-            };
-            parent.extend(appended);
-            order.push(remaining.remove(index));
-        }
-    }
-    order
+/// The axis bound at `depth`, as an expression's key spells it.
+fn bound_axis(depth: usize) -> Key {
+    Key::tuple([Key::str(ExprType::Var.text()), Key::Int(depth as i64)])
 }
 
 /// Number every statement of `body`; `resource_key` spells a buffer or carried state in a payload.
@@ -1340,9 +1147,11 @@ pub fn offset_of(param: &Param) -> Option<(i64, i64)> {
     match param.key() {
         Key::Tuple(parts) => match &parts[..] {
             [_, Key::Tuple(held)] => match &held[..] {
-                [Key::Str(mark), Key::Int(offset), Key::Int(site)] if &**mark == OFFSET => {
-                    Some((*offset, *site))
-                }
+                [
+                    Key::Str(mark),
+                    Key::Literal(Num::Int(offset)),
+                    Key::Literal(Num::Int(site)),
+                ] if &**mark == OFFSET => Some((*offset, *site)),
                 _ => None,
             },
             _ => None,
@@ -1381,53 +1190,44 @@ pub(super) fn numbered(
         binding: Vec::new(),
         defined_by: HashMap::new(),
         depths_of: HashMap::new(),
-        shared: HashMap::new(),
-        definitions: HashMap::new(),
         apart,
     };
     context.visit(body);
     context.out
 }
 
-/// The stand-in name for the `index`th spelling a shell replaces an operand's name with: a bounded set, which the
-/// printed text spells between backticks like the spelling it stands for.
-fn placeholder(spellings: &mut Vec<(Name, String)>, spelling: String) -> Name {
-    let stand_in = Name::new(&format!("$o{}", spellings.len()));
-    spellings.push((stand_in, spelling));
-    stand_in
+/// What a subroutine is: the kernel that stores it at its parameters and the seed it starts from, its buffers by their
+/// places, so one definition bound to other buffers keeps its number.
+pub fn subroutine_number(sub: &Subroutine) -> Number {
+    let place = |name: &Name| match sub.buffers.iter().position(|held| held == name) {
+        Some(place) => Key::Int(place as i64),
+        None => Key::Str(*name),
+    };
+    let stored = nest(sub, RETURN);
+    let numbering = value_numbers(&stored, &place, Chains::Flat);
+    let tree = scope_tree(&numbering, &stored, &mut Effects::new());
+    let seed = match &sub.seed {
+        Some(seed) => Key::tuple([
+            Key::Num(seed.number()),
+            Key::tuple(seed.buffers.iter().map(place)),
+        ]),
+        None => Key::None,
+    };
+    hash_parts([Key::tag(Tag::Call), Key::Num(tree), seed])
 }
 
-/// `text` with every stand-in of [`placeholder`] replaced by the spelling it stands for, in one pass.
-fn spelled_out(text: &str, spellings: &[(Name, String)]) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("`$o") {
-        let (head, tail) = rest.split_at(at + 1);
-        out.push_str(head);
-        let digits = &tail[2..];
-        let end = digits.bytes().take_while(u8::is_ascii_digit).count();
-        let spelling = digits[..end]
-            .parse::<usize>()
-            .ok()
-            .filter(|_| digits[end..].starts_with('`'))
-            .and_then(|index| spellings.get(index));
-        rest = match spelling {
-            Some((_, spelling)) => {
-                out.push_str(spelling);
-                &digits[end..]
-            }
-            None => tail,
-        };
+/// The stand-in name of the operand `key` in a shell's text: one name for one key, of a bounded set.
+fn placeholder(operands: &mut Vec<Key>, key: Key) -> Name {
+    let at = operands.iter().position(|held| *held == key);
+    if at.is_none() {
+        operands.push(key);
     }
-    out.push_str(rest);
-    out
+    Name::new(&format!("$o{}", at.unwrap_or(operands.len() - 1)))
 }
 
-/// The terms a chain of the associative operation `op` combines, in spelled order: the operands of every nested
-/// `op` node, left to right.
 /// `key` with every operand placeholder replaced by the number of the value it stands for, and every coordinate
 /// placeholder by its parameter: what an operand computes, for ordering two operands of one commutative node.
-fn by_content(key: &Key, ops: &[Value], params: &[Param], read: &dyn Fn(&Param) -> Key) -> Key {
+fn by_content(key: &Key, ops: &[Value], params: &[Param]) -> Key {
     match key {
         Key::Tuple(parts) => match &parts[..] {
             // The whole value, its parameters with its number: two operands that tie on the number alone can still
@@ -1435,19 +1235,16 @@ fn by_content(key: &Key, ops: &[Value], params: &[Param], read: &dyn Fn(&Param) 
             [tag, Key::Int(index)] if *tag == Key::tag(Tag::Operand) => {
                 ops.get(*index as usize).map_or_else(
                     || key.clone(),
-                    |value| {
-                        let bound = Key::Tuple(value.1.iter().map(read).collect());
-                        Key::tuple([Key::Num(value.0), bound])
-                    },
+                    |value| Key::tuple([Key::Num(value.0.clone()), params_key(&value.1)]),
                 )
             }
             [tag, Key::Int(index)] if *tag == Key::tag(Tag::Coordinate) => params
                 .get(*index as usize)
-                .map_or_else(|| key.clone(), read),
+                .map_or_else(|| key.clone(), |param| Key::Param(param.clone())),
             _ => Key::Tuple(
                 parts
                     .iter()
-                    .map(|part| by_content(part, ops, params, read))
+                    .map(|part| by_content(part, ops, params))
                     .collect(),
             ),
         },
@@ -1455,17 +1252,6 @@ fn by_content(key: &Key, ops: &[Value], params: &[Param], read: &dyn Fn(&Param) 
     }
 }
 
-/// A parameter as the content order of a commutative node reads it first: itself, and an integer taken apart as one
-/// mark whatever it is and wherever it is written, so the copies of one step lay their sides in one order. Two
-/// sides that differ in such integers alone are then ordered by them.
-fn ordered(param: &Param) -> Key {
-    match offset_of(param) {
-        Some(_) => Key::str(OFFSET),
-        None => Key::Param(param.clone()),
-    }
-}
-
-/// `key` with every operand placeholder moved `by` positions: a side's operands appended after the other side's.
 /// One side of a commutative node, keyed on lists of its own before the sides are laid in content order.
 struct Side {
     order: Key,
@@ -1505,33 +1291,6 @@ fn relabeled(key: &Key, ops: i64, params: &[usize]) -> Key {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn operand(number: u128, params: &[i64]) -> Value {
-        (
-            number,
-            params
-                .iter()
-                .map(|p| Param::new(Key::tuple([Key::str(ExprType::Var.text()), Key::Int(*p)])))
-                .collect(),
-        )
-    }
-
-    #[test]
-    fn the_greedy_layout_of_shifted_reads_is_the_one_every_order_gives() {
-        // Six reads of one buffer at six coordinates, scrambled: the least layout reads them in coordinate order.
-        let coordinates = [3, 1, 5, 0, 2, 4];
-        let groups = vec![
-            vec![operand(2, &[9])],
-            coordinates.iter().map(|c| operand(7, &[*c])).collect(),
-        ];
-        let params = vec![Param::new(Key::tuple([
-            Key::str(ExprType::Var.text()),
-            Key::Int(9),
-        ]))];
-        let greedy = greedy_layout(&groups, &params);
-        assert_eq!(greedy, exhaustive_layout(&groups, &params));
-        assert_eq!(greedy, least_layout(&groups, &params));
-    }
 
     #[test]
     fn a_chain_of_one_associative_operation_numbers_alike_under_every_association() {
@@ -1608,15 +1367,5 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
-    }
-
-    #[test]
-    fn sixteen_operands_of_one_number_are_laid_out_at_once() {
-        let group: Vec<Value> = (0..16).rev().map(|i| operand(7, &[i])).collect();
-        let start = std::time::Instant::now();
-        let order = least_layout(&[group], &[]);
-        assert!(start.elapsed() < std::time::Duration::from_millis(100));
-        let sorted: Vec<Value> = (0..16).map(|i| operand(7, &[i])).collect();
-        assert_eq!(order, sorted);
     }
 }

@@ -103,7 +103,7 @@ pub fn rename_free(stmt: &Arc<Statement>, alias: &HashMap<Name, Name>) -> Arc<St
 
 pub(crate) type Marks = BTreeSet<(Name, u64)>;
 /// What tells two values apart for placement: the number applied to its coordinates, under the versions it read.
-pub(crate) type PlaceKey = (Number, Vec<Param>, Marks);
+pub(crate) type PlaceKey = (Option<Number>, Vec<Param>, Marks);
 
 /// The state of one placement walk.
 struct Placer<'a> {
@@ -265,7 +265,7 @@ impl Placer<'_> {
             marks_here.extend(marks.iter().cloned());
             let (number, params) = self.numbering.numbers[self.numbering.ordinal(&here)]
                 .as_ref()
-                .map_or((0, Vec::new()), |v| (v.0, v.1.clone()));
+                .map_or((None, Vec::new()), |v| (Some(v.0.clone()), v.1.clone()));
             let key: PlaceKey = (number, params, marks.clone());
             let defines = stmt.defines();
             if Placer::pure(stmt) {

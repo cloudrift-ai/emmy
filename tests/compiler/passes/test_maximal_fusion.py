@@ -202,7 +202,7 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
 
 
 def test_a_chain_the_roll_does_not_find_is_an_error_not_a_smaller_region():
-    """Every stage of this chain has a shape of its own, so no two are states of one recurrence
+    """Every stage of this chain scales by a number of its own, so no two are states of one recurrence
     and nothing rolls; the region the chain multiplies in raises where it is written out, at the bound.
     Nothing catches it — the kernel set is never a fall-through."""
     from emmy.compiler.ir.loop import UnfusableStmt
@@ -216,7 +216,8 @@ def test_a_chain_the_roll_does_not_find_is_an_error_not_a_smaller_region():
                 for i in 0..{8 + k}:
                     x{k} = load {src}[2 * i + 1]
                     y{k} = load {src}[3 * i + 2]
-                    v{k} = add(x{k}, y{k})
+                    z{k} = multiply({k + 2}.5, y{k})
+                    v{k} = add(x{k}, z{k})
                     s{k}[i] = v{k}
                 """
             )

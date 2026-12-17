@@ -31,21 +31,20 @@ _POST_DECOMPOSITION_ROOTS = (
 )
 
 
-# The entry points (the normal form, its optimizing half, the expansion of calls and its inverse, the making of a
-# value a subroutine, the reading of a stored value as one over its cells and the kernel the cut reads, with the
-# values of its steps written out) and the steps a pass may run on its own.
+# The entry points (the normal form, its optimizing half, the expansion of calls, the reading of a stored value as a
+# subroutine over its cells, and the kernel the cut reads, with the values of its steps written out and its reductions
+# subroutines), the order of a kernel's stores and the steps a pass may run on its own.
 _STEPS = (
     "normalize_body",
     "expand_calls",
-    "outline_value",
+    "reductions_outlined",
     "stored_subroutine",
     "written_out",
     "steps_written_out",
+    "in_store_order",
     "optimize_body",
-    "one_operation_per_definition",
     "normalize_lambda_body",
     "simplify_body",
-    "prepare_body",
     "canonical_subroutine",
 )
 
@@ -217,8 +216,6 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     containers = ["Body", "Identity", "OutputSpec"]
     functions = ["canonicalize_identity", "free_names", "exposed_defines"]
     functions += ["pretty_body", "parse_body", "ordering_constraints", "dtype_promote"]
-    # The target's spelling of an index division, which an emitter runs on the body it renders.
-    functions += ["reduce_strength"]
     # The input check of a code generator: the body says every type and every conversion, and asks for nothing.
     functions += ["check_types", "check_input"]
     # Normalization steps a pass calls on its own, and the two statement types fusion assembles a region with.

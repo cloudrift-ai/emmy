@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::Name;
 use crate::closed_set;
@@ -10,34 +10,127 @@ use crate::expr::Num;
 use crate::expr::{Expr, ExprType, Expression};
 
 /// Digest material: a tree of primitives, hashed to a number and ordered totally.
+///
+/// Two keys compare by their shape first, which is all they are with every literal left blank, and then by those
+/// literals in the order the shape holds them, as numbers. So no size, offset or multiple takes part in an order
+/// before everything else ties: a kernel at another size orders its parts alike.
 #[derive(Clone, Debug)]
 pub enum Key {
     None,
     Bool(bool),
+    /// A place: a position, a rank, a binding depth. A number the program spells is a [`Key::Literal`].
     Int(i64),
-    Float(u64),
     /// A name, or a short text of a closed vocabulary (a tag, a dtype, an operation): interned.
     Str(Name),
     /// A text of its own, hashed like a `Str`: a body's text, which no table should keep.
     Text(Box<str>),
-    Num(u128),
+    /// A number the program spells: an extent, an offset, a multiple, a constant.
+    Literal(Num),
+    Num(Number),
     Tuple(Vec<Key>),
     /// A parameter, shared rather than copied: it hashes, compares and orders as the key it holds.
     Param(Param),
 }
 
-pub type Number = u128;
+/// What something is, as one number: the hash of its key. Two numbers are equal by their hashes and ordered by the keys
+/// they hold, so no order follows a hash.
+#[derive(Clone)]
+pub struct Number(Arc<Hashed>);
+
+struct Hashed {
+    exact: u128,
+    /// The hash of the key's shape, taken the first time the number is ordered.
+    shape: OnceLock<u128>,
+    key: Key,
+}
+
+impl Number {
+    /// The number's hash as hex: the identity it spells.
+    pub fn hex(&self) -> String {
+        format!("{:032x}", self.0.exact)
+    }
+
+    /// The hash of the key's shape. The numbers the key holds take theirs first, as deep as values read one another,
+    /// one by one and not one inside the other.
+    fn shape(&self) -> u128 {
+        let mut waiting = vec![self];
+        while let Some(number) = waiting.last() {
+            let before = waiting.len();
+            if number.0.shape.get().is_none() {
+                number.0.key.unshaped(&mut waiting);
+            }
+            if waiting.len() == before {
+                let number = waiting.pop().unwrap();
+                number.0.shape.get_or_init(|| number.0.key.hashed(true));
+            }
+        }
+        *self.0.shape.get().unwrap()
+    }
+}
+
+impl std::fmt::Debug for Number {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.hex())
+    }
+}
+
+impl PartialEq for Number {
+    fn eq(&self, other: &Number) -> bool {
+        self.0.exact == other.0.exact
+    }
+}
+
+impl Eq for Number {}
+
+impl Hash for Number {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u128(self.0.exact);
+    }
+}
+
+impl Ord for Number {
+    fn cmp(&self, other: &Number) -> Ordering {
+        match self == other {
+            true => Ordering::Equal,
+            false => self.0.key.cmp(&other.0.key),
+        }
+    }
+}
+
+impl PartialOrd for Number {
+    fn partial_cmp(&self, other: &Number) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A number holds the numbers it is made of, as deep as a body's values read one another: they are dropped one by one
+/// and not one inside the other.
+impl Drop for Hashed {
+    fn drop(&mut self) {
+        let mut held = vec![std::mem::replace(&mut self.key, Key::None)];
+        while let Some(key) = held.pop() {
+            match key {
+                Key::Tuple(parts) => held.extend(parts),
+                Key::Num(Number(number)) => {
+                    if let Some(mut last) = Arc::into_inner(number) {
+                        held.push(std::mem::replace(&mut last.key, Key::None));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
 
 closed_set! {
-    /// The tags digest material carries, each spelled as the Python digest spelled it: a tag's text is identity
-    /// material and never changes.
+    /// The tags digest material carries. A tag's text is identity material.
     pub enum Tag ("digest tag") {
         Block = "block", Stmt = "stmt", Fixed = "fixed", Pick = "pick", Open = "open",
         Expr = "expr", Coordinate = "c", Operand = "v", Free = "free", State = "state", Buffer = "buffer",
         Bound = "bound", Parameter = "parameter",
         Load = "load", Assign = "assign", Affine = "affine", Init = "init", Reduce = "reduce",
         Select = "select", Store = "store", Loop = "loop", Cond = "cond", Other = "other",
-        Composite = "composite",
+        Composite = "composite", Call = "call",
     }
 }
 
@@ -59,24 +152,16 @@ impl Key {
     }
 
     pub fn float(value: f64) -> Key {
-        // The bits, so a signed zero keys apart from zero as its text does; every NaN alike.
-        Key::Float(if value.is_nan() {
-            f64::NAN.to_bits()
-        } else {
-            value.to_bits()
-        })
+        Key::Literal(Num::Float(value))
+    }
+
+    /// An integer the program spells.
+    pub fn literal(value: i64) -> Key {
+        Key::Literal(Num::Int(value))
     }
 
     pub fn tuple(parts: impl IntoIterator<Item = Key>) -> Key {
         Key::Tuple(parts.into_iter().collect())
-    }
-
-    pub fn num(value: Num) -> Key {
-        match value {
-            Num::Int(v) => Key::Int(v),
-            Num::Float(v) => Key::float(v),
-            Num::Bool(v) => Key::Bool(v),
-        }
     }
 
     pub fn option(text: Option<&str>) -> Key {
@@ -84,32 +169,35 @@ impl Key {
     }
 
     /// The bytes the hash reads, appended to `out`: a byte tag per primitive, lengths as eight little-endian bytes.
-    fn write(&self, out: &mut Vec<u8>) {
-        match self {
-            Key::None => out.push(0),
-            Key::Bool(v) => out.extend_from_slice(&[1, *v as u8]),
-            Key::Int(v) => {
-                out.push(2);
-                out.extend_from_slice(&v.to_le_bytes());
-            }
-            Key::Float(v) => {
-                out.push(3);
-                out.extend_from_slice(&v.to_le_bytes());
-            }
+    /// With `shape` every literal is its tag alone.
+    fn write(&self, shape: bool, out: &mut Vec<u8>) {
+        out.push(self.peeled().rank());
+        match self.peeled() {
+            Key::None | Key::Param(_) => {}
+            Key::Literal(_) if shape => {}
+            Key::Bool(v) => out.push(*v as u8),
+            Key::Int(v) => out.extend_from_slice(&v.to_le_bytes()),
             Key::Str(s) => Key::write_text(s, out),
             Key::Text(s) => Key::write_text(s, out),
-            Key::Num(n) => {
-                out.push(5);
-                out.extend_from_slice(&n.to_le_bytes());
+            Key::Literal(value) => {
+                let (kind, bits) = literal_bits(*value);
+                out.push(kind);
+                out.extend_from_slice(&bits.to_le_bytes());
+            }
+            Key::Num(number) => {
+                let hash = if shape {
+                    number.shape()
+                } else {
+                    number.0.exact
+                };
+                out.extend_from_slice(&hash.to_le_bytes());
             }
             Key::Tuple(parts) => {
-                out.push(6);
                 out.extend_from_slice(&(parts.len() as u64).to_le_bytes());
                 for part in parts {
-                    part.write(out);
+                    part.write(shape, out);
                 }
             }
-            Key::Param(param) => param.key().write(out),
         }
     }
 
@@ -121,15 +209,15 @@ impl Key {
         }
     }
 
-    /// The variant's position, which orders two keys of different variants.
+    /// The variant's position, which orders two keys of different variants and tags its bytes.
     fn rank(&self) -> u8 {
         match self {
             Key::None => 0,
             Key::Bool(_) => 1,
             Key::Int(_) => 2,
-            Key::Float(_) => 3,
-            Key::Str(_) => 4,
-            Key::Text(_) => 5,
+            Key::Str(_) => 3,
+            Key::Text(_) => 4,
+            Key::Literal(_) => 5,
             Key::Num(_) => 6,
             Key::Tuple(_) => 7,
             Key::Param(_) => unreachable!("a peeled key is never a parameter"),
@@ -137,32 +225,108 @@ impl Key {
     }
 
     fn write_text(text: &str, out: &mut Vec<u8>) {
-        out.push(4);
         out.extend_from_slice(&(text.len() as u64).to_le_bytes());
         out.extend_from_slice(text.as_bytes());
     }
 
-    /// The key's number: the first sixteen bytes of the BLAKE3 hash of its bytes, little-endian. The bytes are
+    /// The numbers this key holds whose shape has no hash yet, onto `out`.
+    fn unshaped<'a>(&'a self, out: &mut Vec<&'a Number>) {
+        match self.peeled() {
+            Key::Num(number) if number.0.shape.get().is_none() => out.push(number),
+            Key::Tuple(parts) => parts.iter().for_each(|part| part.unshaped(out)),
+            _ => {}
+        }
+    }
+
+    /// The first sixteen bytes of the BLAKE3 hash of the key's bytes ([`Key::write`]), little-endian. The bytes are
     /// gathered in one buffer and hashed at once, which costs far less than feeding the hasher a primitive at a time.
-    pub fn hash(&self) -> Number {
+    fn hashed(&self, shape: bool) -> u128 {
         thread_local! {
             static BYTES: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
         let digest = BYTES.with(|bytes| {
             let mut bytes = bytes.borrow_mut();
             bytes.clear();
-            self.write(&mut bytes);
+            self.write(shape, &mut bytes);
             blake3::hash(&bytes)
         });
         let mut head = [0u8; 16];
         head.copy_from_slice(&digest.as_bytes()[..16]);
         u128::from_le_bytes(head)
     }
+
+    /// The key's number.
+    pub fn number(self) -> Number {
+        Number(Arc::new(Hashed {
+            exact: self.hashed(false),
+            shape: OnceLock::new(),
+            key: self,
+        }))
+    }
+
+    /// The order of two keys: by their shapes, every literal blank, or, where `literals`, of two keys of one shape by
+    /// their literals in the order the shape holds them. What two numbers share is passed over by its hash, so the
+    /// walk goes down one path to the first part that differs, as deep as the values read one another.
+    fn compare(&self, other: &Key, literals: bool) -> Ordering {
+        // What is left to compare, the next on top: two keys, or how the lengths of two tuples compare.
+        let mut left = vec![Ok((self, other))];
+        while let Some(next) = left.pop() {
+            let (a, b) = match next {
+                Ok((a, b)) => (a.peeled(), b.peeled()),
+                Err(Ordering::Equal) => continue,
+                Err(longer) => return longer,
+            };
+            let order = match (a, b) {
+                (Key::Literal(a), Key::Literal(b)) if literals => {
+                    let exactly = || literal_bits(*a).cmp(&literal_bits(*b));
+                    match (a, b) {
+                        (Num::Int(a), Num::Int(b)) => a.cmp(b),
+                        _ => a.as_f64().total_cmp(&b.as_f64()).then_with(exactly),
+                    }
+                }
+                (Key::Num(a), Key::Num(b)) => {
+                    let alike = match literals {
+                        true => a.0.exact == b.0.exact,
+                        false => a.shape() == b.shape(),
+                    };
+                    if !alike {
+                        left.push(Ok((&a.0.key, &b.0.key)));
+                    }
+                    Ordering::Equal
+                }
+                (Key::Tuple(a), Key::Tuple(b)) => {
+                    left.push(Err(a.len().cmp(&b.len())));
+                    left.extend(a.iter().zip(b).rev().map(Ok));
+                    Ordering::Equal
+                }
+                (Key::Bool(a), Key::Bool(b)) => a.cmp(b),
+                (Key::Int(a), Key::Int(b)) => a.cmp(b),
+                (Key::Str(a), Key::Str(b)) => a.cmp(b),
+                (Key::Text(a), Key::Text(b)) => a.cmp(b),
+                (a, b) => a.rank().cmp(&b.rank()),
+            };
+            if order.is_ne() {
+                return order;
+            }
+        }
+        Ordering::Equal
+    }
 }
 
-/// The hash of a sequence of parts.
+/// What tells one literal from another: its kind and its bits, so a signed zero keys apart from zero as its text
+/// does, and every NaN alike.
+fn literal_bits(value: Num) -> (u8, u64) {
+    match value {
+        Num::Bool(v) => (0, v as u64),
+        Num::Int(v) => (1, v as u64),
+        Num::Float(v) if v.is_nan() => (2, f64::NAN.to_bits()),
+        Num::Float(v) => (2, v.to_bits()),
+    }
+}
+
+/// The number of a sequence of parts.
 pub fn hash_parts(parts: impl IntoIterator<Item = Key>) -> Number {
-    Key::tuple(parts).hash()
+    Key::tuple(parts).number()
 }
 
 impl PartialEq for Key {
@@ -174,9 +338,9 @@ impl PartialEq for Key {
             (Key::None, Key::None) => true,
             (Key::Bool(a), Key::Bool(b)) => a == b,
             (Key::Int(a), Key::Int(b)) => a == b,
-            (Key::Float(a), Key::Float(b)) => a == b,
             (Key::Str(a), Key::Str(b)) => a == b,
             (Key::Text(a), Key::Text(b)) => a == b,
+            (Key::Literal(a), Key::Literal(b)) => literal_bits(*a) == literal_bits(*b),
             (Key::Num(a), Key::Num(b)) => a == b,
             (Key::Tuple(a), Key::Tuple(b)) => a == b,
             _ => false,
@@ -188,20 +352,8 @@ impl Eq for Key {}
 
 impl Ord for Key {
     fn cmp(&self, other: &Key) -> Ordering {
-        if let (Key::Param(a), Key::Param(b)) = (self, other) {
-            return a.cmp(b);
-        }
-        let (a, b) = (self.peeled(), other.peeled());
-        match (a, b) {
-            (Key::Bool(a), Key::Bool(b)) => a.cmp(b),
-            (Key::Int(a), Key::Int(b)) => a.cmp(b),
-            (Key::Float(a), Key::Float(b)) => a.cmp(b),
-            (Key::Str(a), Key::Str(b)) => a.cmp(b),
-            (Key::Text(a), Key::Text(b)) => a.cmp(b),
-            (Key::Num(a), Key::Num(b)) => a.cmp(b),
-            (Key::Tuple(a), Key::Tuple(b)) => a.cmp(b),
-            _ => a.rank().cmp(&b.rank()),
-        }
+        self.compare(other, false)
+            .then_with(|| self.compare(other, true))
     }
 }
 
@@ -219,7 +371,7 @@ impl Hash for Key {
             Key::None | Key::Param(_) => {}
             Key::Bool(v) => v.hash(state),
             Key::Int(v) => v.hash(state),
-            Key::Float(v) => v.hash(state),
+            Key::Literal(v) => literal_bits(*v).hash(state),
             Key::Str(v) => v.hash(state),
             Key::Text(v) => v.hash(state),
             Key::Num(v) => v.hash(state),
@@ -284,11 +436,6 @@ pub fn spelled_key(name: &Name) -> Key {
     Key::Str(*name)
 }
 
-/// A hex spelling of a number, for the identity key.
-pub fn hex(number: Number) -> String {
-    format!("{number:032x}")
-}
-
 /// An expression as digest material. `leaf` spells the subexpressions that have a form of their own in the caller's
 /// eyes (a variable by its binding, a coordinate-only subexpression by its parameter index) and declines the rest,
 /// which are spelled by their structure, the same way everywhere.
@@ -300,7 +447,7 @@ pub fn expression_key(e: &Expression, leaf: &mut dyn FnMut(&Expression) -> Optio
         Expr::Var(name) => Key::tuple([Key::str(ExprType::Var.text()), Key::Str(*name)]),
         Expr::Literal(lit) => Key::tuple([
             Key::str(ExprType::Literal.text()),
-            Key::num(lit.value),
+            Key::Literal(lit.value),
             Key::str(lit.dtype.text()),
         ]),
         Expr::Builtin(builtin) => {
@@ -332,40 +479,37 @@ pub fn expression_key(e: &Expression, leaf: &mut dyn FnMut(&Expression) -> Optio
 
 #[cfg(test)]
 mod tests {
-    use super::Tag;
+    use super::*;
 
-    /// A tag's text is identity material: this list is what every stored identity was digested with.
+    fn loaded(buffer: &str, extent: i64, offset: i64) -> Number {
+        hash_parts([Key::str(buffer), Key::literal(extent), Key::literal(offset)])
+    }
+
+    /// Two numbers order by what they are without their literals, and by the literals, as numbers, where that ties:
+    /// doubled, every extent leaves the order as it was. A number made of them orders by them too.
     #[test]
-    fn every_digest_tag_spells_as_it_always_did() {
-        let texts: Vec<&str> = Tag::ALL.iter().map(|tag| tag.text()).collect();
-        assert_eq!(
-            texts,
-            [
-                "block",
-                "stmt",
-                "fixed",
-                "pick",
-                "open",
-                "expr",
-                "c",
-                "v",
-                "free",
-                "state",
-                "buffer",
-                "bound",
-                "parameter",
-                "load",
-                "assign",
-                "affine",
-                "init",
-                "reduce",
-                "select",
-                "store",
-                "loop",
-                "cond",
-                "other",
-                "composite",
-            ]
-        );
+    fn numbers_order_by_shape_and_then_by_their_literals() {
+        for by in [1, 2, 1024] {
+            assert!(loaded("x", 512 * by, 0) < loaded("x", 1024 * by, 0));
+            assert!(loaded("x", 512 * by, 9 * by) < loaded("x", 1024 * by, 0));
+            assert!(loaded("x", 512 * by, 9 * by) < loaded("x", 512 * by, 10 * by));
+            assert_eq!(
+                loaded("x", 512 * by, 0) < loaded("y", 1024, 0),
+                loaded("x", 1024, 0) < loaded("y", 512 * by, 0)
+            );
+            let over = |number: Number| hash_parts([Key::str("exp"), Key::Num(number)]);
+            assert!(over(loaded("x", 512 * by, 0)) < over(loaded("x", 1024 * by, 0)));
+        }
+        assert_ne!(loaded("x", 512, 0), loaded("x", 1024, 0));
+    }
+
+    /// A chain of numbers as long as a body's values can read one another is dropped without a frame a link.
+    #[test]
+    fn a_long_chain_of_numbers_is_dropped() {
+        let mut held = hash_parts([]);
+        for _ in 0..1_000_000 {
+            held = hash_parts([Key::Num(held)]);
+        }
+        drop(held);
     }
 }

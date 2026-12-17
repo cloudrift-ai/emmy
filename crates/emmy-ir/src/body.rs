@@ -7,8 +7,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::expr::{Expression, Num};
-use crate::field::{Axes, AxisRef, Names, Visitor};
-use crate::numbering::key::{Key, expression_key};
+use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
+use crate::numbering::{Key, Number, expression_key, subroutine_number};
 use crate::statement::{Load, Roles, Statement, StatementType};
 use crate::{Error, Name, Result, infallible, locked};
 
@@ -20,6 +20,10 @@ pub type TryMapStmtFn<'a, E> =
     dyn FnMut(&Arc<Statement>) -> std::result::Result<Option<Arc<Statement>>, E> + 'a;
 pub type TryMapFn<'a, E> =
     dyn FnMut(&Arc<Statement>) -> std::result::Result<Option<Vec<Arc<Statement>>>, E> + 'a;
+
+/// What [`Body::map_reached`] applies: a subroutine, reading what became of the ones it reads, to what it becomes.
+pub type ReachedFn<'a, E> =
+    dyn FnMut(Arc<Subroutine>) -> std::result::Result<Arc<Subroutine>, E> + 'a;
 
 /// One statement inside a body: the body that holds it directly and its position there. It holds the statement and
 /// only a weak reference to the body, so a body may keep references to its own statements without keeping itself
@@ -158,7 +162,7 @@ impl Visitor for Material {
         self.axes.push(ExactAxis(axis.clone()));
     }
     fn number(&mut self, value: Num) {
-        self.numbers.push(Key::num(value));
+        self.numbers.push(Key::Literal(value));
     }
     fn body(&mut self, _roles: Roles, body: &Body) {
         for stmt in body.stmts() {
@@ -464,6 +468,30 @@ impl Body {
     /// `try_map_stmts` with a function that cannot fail.
     pub fn map_stmts(&self, f: &mut dyn FnMut(&Arc<Statement>) -> Option<Arc<Statement>>) -> Body {
         infallible(self.try_map_stmts(&mut |stmt| Ok::<_, std::convert::Infallible>(f(stmt))))
+    }
+
+    /// This body with every subroutine it reaches what `over` makes of it: the ones its calls name, and through the
+    /// body and the seed of each the ones those read. `over` takes each once, after the ones it reads and reading
+    /// what became of them; a body or a subroutine nothing changed in is the object it was.
+    pub fn map_reached<E: From<Error>>(
+        &self,
+        over: &mut ReachedFn<'_, E>,
+    ) -> std::result::Result<Body, E> {
+        self.mapped(over, &mut HashMap::new())
+    }
+
+    /// [`Body::map_reached`] in a walk that has made `made` already, each by the object it was.
+    fn mapped<E: From<Error>>(
+        &self,
+        over: &mut ReachedFn<'_, E>,
+        made: &mut HashMap<usize, Arc<Subroutine>>,
+    ) -> std::result::Result<Body, E> {
+        self.try_map_stmts(&mut |stmt| match &**stmt {
+            Statement::Call(call) => call
+                .try_map_subroutines(stmt, &mut |target| target.mapped(over, made))
+                .map(Some),
+            _ => Ok(Some(stmt.clone())),
+        })
     }
 
     // --- def-use readings -----------------------------------------------------------------------
@@ -1006,6 +1034,8 @@ pub struct Subroutine {
     /// The digest of its content where this is the canonical form of it, what a normal form calls: its definition
     /// with the buffers as placeholders.
     pub canonical: Option<Arc<str>>,
+    /// What the subroutine is, whatever its buffers are called ([`Subroutine::number`]).
+    pub(crate) number: OnceLock<Number>,
 }
 
 impl std::fmt::Debug for Subroutine {
@@ -1107,7 +1137,57 @@ impl Subroutine {
             buffers,
             open,
             canonical,
+            number: OnceLock::new(),
         }))
+    }
+
+    /// The cell its parameters name, as the arguments of a call of it.
+    pub fn its_cell(&self) -> Exprs {
+        self.axes
+            .iter()
+            .map(|axis| Expression::var(axis.name.as_ref()))
+            .collect()
+    }
+
+    /// This subroutine over `axes` with `body` and `seed` its own: itself where they are what it holds.
+    pub fn with_parts(
+        self: &Arc<Self>,
+        axes: Axes,
+        body: Body,
+        seed: Option<Arc<Subroutine>>,
+    ) -> Result<Arc<Subroutine>> {
+        let same = body.ptr_eq(&self.body)
+            && seed.as_ref().map(Arc::as_ptr) == self.seed.as_ref().map(Arc::as_ptr)
+            && Arc::ptr_eq(&axes, &self.axes);
+        if same {
+            return Ok(self.clone());
+        }
+        Subroutine::new(self.name, axes, body, self.result, seed)
+    }
+
+    /// [`Body::map_reached`] of this subroutine: of every one it reaches, and of itself after them.
+    pub fn map_reached<E: From<Error>>(
+        self: &Arc<Self>,
+        over: &mut ReachedFn<'_, E>,
+    ) -> std::result::Result<Arc<Subroutine>, E> {
+        self.mapped(over, &mut HashMap::new())
+    }
+
+    fn mapped<E: From<Error>>(
+        self: &Arc<Self>,
+        over: &mut ReachedFn<'_, E>,
+        made: &mut HashMap<usize, Arc<Subroutine>>,
+    ) -> std::result::Result<Arc<Subroutine>, E> {
+        let key = Arc::as_ptr(self) as usize;
+        if let Some(found) = made.get(&key) {
+            return Ok(found.clone());
+        }
+        let seed = self.seed.as_ref();
+        let seed = seed.map(|seed| seed.mapped(over, made)).transpose()?;
+        let body = self.body.mapped(over, made)?;
+        let found = over(self.with_parts(self.axes.clone(), body, seed)?)?;
+        made.insert(key, found.clone());
+        Ok(found)
     }
 
     /// Whether this is a recurrence: a subroutine with a seed, which its body reads one step back.
@@ -1118,6 +1198,13 @@ impl Subroutine {
     /// Whether this is a value of a step: a subroutine with no seed that reads a recurrence a step back.
     pub fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// What this computes, as a number two subroutines share where they compute one thing: no name and no buffer's
+    /// spelling takes part, and a load's type, its buffer's fact, does not either.
+    pub fn number(&self) -> Number {
+        let number = || subroutine_number(self);
+        self.number.get_or_init(number).clone()
     }
 
     pub fn params(&self) -> Vec<Name> {
@@ -1148,6 +1235,11 @@ impl Subroutine {
             buffers,
             open: self.open,
             canonical: self.canonical.clone().filter(|_| distinct),
+            // Two buffers bound to one are another computation, and nothing else of a binding is.
+            number: match distinct {
+                true => self.number.clone(),
+                false => OnceLock::new(),
+            },
         });
         if renamed.canonical.is_some() {
             crate::normalize::subroutines::interned(renamed)
@@ -1194,6 +1286,7 @@ impl Subroutine {
                 buffers: self.buffers.clone(),
                 open: self.open,
                 canonical: None,
+                number: self.number.clone(),
             })
         };
         done.insert(key, untyped.clone());
@@ -1215,6 +1308,127 @@ fn read_dependencies(
         .collect()
 }
 
+/// The statements and loops of each scope of `body` in the order of the kernel's `stores`, a store of a buffer ahead of
+/// what loads it. What holds a store stands by the first one it holds, and a loop runs once for each run of its stores
+/// that none beside it parts ([`by_runs`]). What loads a buffer the kernel stores itself, or reads what does, stands
+/// right ahead of the first store that reads it, so behind the ones it loads. Everything else stays ahead. A store is
+/// told by its buffer and where it stores: a kernel may store one buffer from two of its loops, a state's seed ahead of
+/// its steps.
+pub fn in_store_order(body: &Body, stores: &[&Statement]) -> Body {
+    let store_at = |stmt: &Statement| {
+        match stmt {
+        Statement::Write(write) => stores.iter().position(|store| {
+            matches!(store, Statement::Write(own) if own.output == write.output && own.index == write.index)
+        }),
+        _ => None,
+    }
+    };
+    let stored = |buffer: &Name| {
+        stores
+            .iter()
+            .any(|store| matches!(store, Statement::Write(own) if own.output == *buffer))
+    };
+    let mut late: HashSet<Name> = HashSet::new();
+    let mut items: Vec<(Option<usize>, bool, &Arc<Statement>)> = Vec::new();
+    let parted = by_runs(body, &store_at);
+    for stmt in parted.as_deref().unwrap_or(body.stmts()) {
+        let held = Body::new(vec![stmt.clone()]);
+        let first = positions(stmt, &store_at).first().copied();
+        let loads = held.buffers().0.iter().any(stored)
+            || free_names(stmt).iter().any(|name| late.contains(name));
+        if loads {
+            late.extend(exposed_defines(stmt));
+        }
+        items.push((first, loads, stmt));
+    }
+    let mut first_read: HashMap<Name, usize> = HashMap::new();
+    let mut ranked: Vec<(usize, Arc<Statement>)> = Vec::with_capacity(items.len());
+    for (first, loads, stmt) in items.into_iter().rev() {
+        let reader = || {
+            exposed_defines(stmt)
+                .iter()
+                .filter_map(|name| first_read.get(name).copied())
+                .min()
+        };
+        let at = first.or_else(|| if loads { reader() } else { None });
+        if let Some(at) = at {
+            for name in free_names(stmt) {
+                let read = first_read.entry(name).or_insert(at);
+                *read = at.min(*read);
+            }
+        }
+        let stmt = match &**stmt {
+            Statement::Loop(l) if first.is_some() && !l.is_reduce() => {
+                let mut held = l.clone();
+                held.body = in_store_order(&l.body, stores);
+                Arc::new(Statement::Loop(held))
+            }
+            _ => stmt.clone(),
+        };
+        ranked.push((at.unwrap_or(0), stmt));
+    }
+    ranked.reverse();
+    ranked.sort_by_key(|(at, _)| *at);
+    Body::new(ranked.into_iter().map(|(_, stmt)| stmt).collect())
+}
+
+/// Where each store `stmt` holds stands among the kernel's, as `store_at` says, in order.
+fn positions(stmt: &Arc<Statement>, store_at: &dyn Fn(&Statement) -> Option<usize>) -> Vec<usize> {
+    let held = Body::new(vec![stmt.clone()]);
+    let held = held.iter_stmts();
+    let mut found: Vec<usize> = held.iter().filter_map(|inner| store_at(inner)).collect();
+    found.sort();
+    found
+}
+
+/// The statements of `body` with a loop that holds stores on both sides of one beside it taken once for each run of
+/// them: a state's seed and what reads its last step share a loop over its cells, and the steps stand between the
+/// two. `None` where no loop does.
+fn by_runs(
+    body: &Body,
+    store_at: &dyn Fn(&Statement) -> Option<usize>,
+) -> Option<Vec<Arc<Statement>>> {
+    let all: Vec<Vec<usize>> = body
+        .stmts()
+        .iter()
+        .map(|stmt| positions(stmt, store_at))
+        .collect();
+    let mut parted = false;
+    let mut out = Vec::new();
+    for (at, stmt) in body.stmts().iter().enumerate() {
+        let between = |low: usize, high: usize| {
+            let mut others = all.iter().enumerate().filter(|(other, _)| *other != at);
+            others.any(|(_, held)| held.iter().any(|store| low < *store && *store < high))
+        };
+        let runs: Vec<&[usize]> = all[at]
+            .chunk_by(|low, high| !between(*low, *high))
+            .collect();
+        if runs.len() < 2 || !matches!(&**stmt, Statement::Loop(l) if !l.is_reduce()) {
+            out.push(stmt.clone());
+            continue;
+        }
+        parted = true;
+        for run in runs {
+            let of_run =
+                Body::new(vec![stmt.clone()]).map_stmts(&mut |inner| match store_at(inner)
+                    .is_some_and(|store| !run.contains(&store))
+                {
+                    true => None,
+                    false => Some(inner.clone()),
+                });
+            out.extend(
+                of_run
+                    .pruned(&[])
+                    .expect("no statement kept reads one dropped")
+                    .stmts()
+                    .iter()
+                    .cloned(),
+            );
+        }
+    }
+    parted.then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1222,6 +1436,46 @@ mod tests {
     use crate::normalize::testing::{accum_names, body, indented, inner, strs};
     use crate::statement::Assign;
     use crate::text::parse_body;
+
+    /// The seed of a state and what reads its last step share a loop over its cells; the steps stand between the two.
+    #[test]
+    fn a_loop_whose_stores_another_one_parts_runs_once_for_each_run_of_them() {
+        let kernel = body(
+            "
+      for c in 0..8:
+        a0 = load x[c]
+        s[0, c] = a0
+        a1 = load s[4, c]
+        o[c] = a1
+      for t in 0..4:
+        for d in 0..8:
+          b0 = load s[t, d]
+          b1 = negative(b0)
+          s[t + 1, d] = b1
+    ",
+        );
+        let (seed, last) = (&kernel.writes()[0], &kernel.writes()[1]);
+        let step = &kernel.writes()[2];
+        let (ordered, want) = (
+            in_store_order(&kernel, &[seed, step, last]),
+            "
+      for c in 0..8:
+        a0 = load x[c]
+        s[0, c] = a0
+      for t in 0..4:
+        for d in 0..8:
+          b0 = load s[t, d]
+          b1 = negative(b0)
+          s[t + 1, d] = b1
+      for c in 0..8:
+        a1 = load s[4, c]
+        o[c] = a1
+    ",
+        );
+        assert_eq!(ordered, body(want));
+        assert_eq!(in_store_order(&ordered, &[seed, step, last]), ordered);
+        assert_eq!(in_store_order(&kernel, &[seed, last, step]), kernel);
+    }
 
     fn names(list: &[&str]) -> HashSet<Name> {
         list.iter().map(|name| Name::from(*name)).collect()

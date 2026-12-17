@@ -99,6 +99,15 @@ impl Read<'_> {
     }
 }
 
+/// What tells `body` from another once the integers are left out, and its integers in the order its tree holds them:
+/// two bodies the proof may pair agree in the first, and the second says which stands ahead.
+pub fn told(body: &Body) -> (Number, Vec<i64>) {
+    let read = Read::of(body);
+    let integers = read.sites.iter();
+    let value = |site: &i64| read.numbering.sites[*site as usize].value;
+    (read.shape, integers.map(value).collect())
+}
+
 /// What the proof says of a body whose tree is not the first one's.
 fn another(index: usize) -> String {
     format!("step {index} is another body once the integers are left out")

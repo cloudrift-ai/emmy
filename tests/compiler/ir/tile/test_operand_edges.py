@@ -173,7 +173,7 @@ def test_a_sweep_drops_pure_members_not_read_by_its_stores() -> None:
         for n in 0..256:
             first = load x[n]
             a[n] = first
-        for m in 0..256:
+        for m in 0..128:
             unused = load dead[m]
             for k in 0..256:
                 value = load y[m, k]
@@ -268,3 +268,35 @@ def test_a_reduce_under_an_output_sweep_lifts_to_an_operand_and_lowers_back_unde
     outer, loop = tile.op.lower(frozenset(axis.name for axis in tile.place.free), tile.output_specs, tile.axes)
     assert isinstance(outer, Loop) and isinstance(loop, Loop) and loop.axis.name == sweep_axis.name
     assert [type(stmt).__name__ for stmt in loop.body] == ["Loop", "Write"]
+
+
+def test_a_store_over_a_coordinate_opened_ahead_of_its_term_is_placed() -> None:
+    """The second output's value reads the column alone and is stored at every row, and the first output's term has
+    opened the row by then. The store's own loop over the rows stands inside the loop of the term it stores, whichever
+    of the two opens first, so the kernel's stored body holds both stores and computes what the kernel does."""
+    import numpy as np
+
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+
+    body = """
+        for i in 0..4:
+            for k in 0..8:
+                x = load a[i, k]
+                s <- add(s, x) over k
+            o[i] = s
+            for j in 0..8:
+                y = load b[j]
+                w = multiply(y, y)
+                q[i, j] = w
+        """
+    kernel = LoopOp(body=parse_body(body))
+    a, b = np.arange(32, dtype=np.float32).reshape(4, 8), np.arange(8, dtype=np.float32)
+
+    stored = LoopOp(body=lift_loop_op(kernel).stored_body)
+
+    assert stored.body == kernel.body
+    given, want = {"a": a, "b": b}, {"o": a.sum(1), "q": np.tile(b * b, (4, 1))}
+    computed = stored.forward(*(given[name] for name in stored.inputs))
+    for write, got in zip(stored.writes, computed, strict=True):
+        np.testing.assert_array_equal(np.asarray(got).reshape(want[write.output].shape), want[write.output])

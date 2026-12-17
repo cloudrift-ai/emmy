@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use super::definitions::fresh;
 use super::ties;
-use super::{refilled, unify_siblings, with_bodies};
+use super::{refilled, with_bodies};
 use crate::body::{Body, free_names, unique};
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType};
 use crate::field::Rewriter;
-use crate::numbering::{Chains, Key, Numbering, params_key, roles, statement_tree, value_numbers};
+use crate::numbering::{Chains, Key, Numbering, roles, spelled_key, statement_tree, value_numbers};
 use crate::order::ordering_constraints_within;
 use crate::statement::*;
 use crate::{Name, Result};
@@ -235,14 +235,10 @@ fn renamed(body: &Body, kept: Option<HashSet<Name>>) -> Body {
 
 // --- the canonical order --------------------------------------------------------------------------------
 
-/// `body` with every scope's members in the canonical order: dependency-valid, then by the sibling's category, its
-/// shape, its spelling where shapes tie, and its number or scope tree.
-fn ordered(body: &Body, numbering: &Numbering) -> Result<Body> {
-    ordered_within(body, numbering, &HashSet::new())
-}
-
-/// [`ordered`] for a scope inside one that binds `outer` (`ordering_constraints_within`).
-fn ordered_within(body: &Body, numbering: &Numbering, outer: &HashSet<Name>) -> Result<Body> {
+/// `body` with every scope's members in the canonical order: dependency-valid, then by the sibling's category and by
+/// what it computes, its scope tree under each of `numberings` in turn. `outer` are the names the scope around the body
+/// binds (`ordering_constraints_within`).
+fn ordered(body: &Body, numberings: &[Numbering], outer: &HashSet<Name>) -> Result<Body> {
     let rebuilt = body.try_map_each(&mut |stmt| {
         let nested = stmt.nested();
         if nested.is_empty() {
@@ -250,49 +246,19 @@ fn ordered_within(body: &Body, numbering: &Numbering, outer: &HashSet<Name>) -> 
         }
         let bodies: Result<Vec<Body>> = nested
             .iter()
-            .map(|child| ordered(child, numbering))
+            .map(|child| ordered(child, numberings, &HashSet::new()))
             .collect();
         Ok(with_bodies(stmt, bodies?))
     })?;
-    let shapes: Vec<Key> = body
-        .stmts()
-        .iter()
-        .map(ties::sibling_shape)
-        .collect::<Result<_>>()?;
-    let mut ties: HashMap<&Key, usize> = HashMap::new();
-    for own in &shapes {
-        *ties.entry(own).or_default() += 1;
-    }
     let mut effects = HashMap::new();
-    let priorities: Vec<Key> = body
-        .stmts()
-        .iter()
-        .zip(rebuilt.stmts())
-        .zip(&shapes)
-        .enumerate()
-        .map(|(index, ((stmt, built), own))| {
-            let children = stmt.nested();
-            let category = ties::sibling_category(stmt);
-            let spelled = if ties[own] > 1 {
-                ties::sibling_spelling(built)
-            } else {
-                Key::str("")
-            };
-            if !children.is_empty() {
-                let tree = statement_tree(numbering, &body.at(index), &mut effects);
-                Key::tuple([Key::Int(category), own.clone(), spelled, Key::Num(tree)])
-            } else {
-                let (number, params) = numbering.numbers[numbering.ordinal(&body.at(index))]
-                    .as_ref()
-                    .map_or((Key::None, Vec::new()), |(n, p)| (Key::Num(*n), p.clone()));
-                Key::tuple([
-                    Key::Int(category),
-                    own.clone(),
-                    spelled,
-                    number,
-                    params_key(&params),
-                ])
-            }
+    let priorities: Vec<Key> = (0..body.len())
+        .map(|index| {
+            let here = body.at(index);
+            let category = Key::Int(ties::sibling_category(here.stmt()));
+            let trees = numberings
+                .iter()
+                .map(|numbering| Key::Num(statement_tree(numbering, &here, &mut effects)));
+            Key::tuple([category].into_iter().chain(trees))
         })
         .collect();
     let incoming = ordering_constraints_within(&rebuilt, true, outer);
@@ -308,36 +274,35 @@ fn ordered_within(body: &Body, numbering: &Numbering, outer: &HashSet<Name>) -> 
 
 /// A fragment's statements in the canonical order, its names as they stand: dependency-valid, then as the canonical
 /// order ranks siblings. Nothing is renamed or dropped, so a pure fragment with named results (a lambda's body) keeps
-/// them; its buffers are keyed by name, since a fragment compares its free names as spelled. `outer` are the names
+/// them; what its buffers are called decides only between statements that are alike but for them. `outer` are the names
 /// the fragment's reader binds (a lambda's parameters): a read of one ahead of its first binding in the fragment reads
 /// the outer one. A body whose statements wait on each other has no order, and is an error.
 pub fn fragment_order(body: &Body, outer: &HashSet<Name>) -> Result<Body> {
     if body.len() < 2 {
         return Ok(body.clone());
     }
-    let numbering = value_numbers(body, &crate::numbering::spelled_key, Chains::Flat);
-    ordered_within(body, &numbering, outer)
+    let unnamed = value_numbers(body, &|_| Key::None, Chains::Flat);
+    let named = value_numbers(body, &spelled_key, Chains::Flat);
+    ordered(body, &[unnamed, named], outer)
 }
 
 pub fn canonical_order(body: &Body) -> Result<Body> {
     let stmts = canonicalize_expressions(body, &[], true)?;
     let role = roles(&stmts, None);
-    let numbering = value_numbers(
-        &stmts,
-        &|name| {
-            role.get(name)
-                .map_or_else(|| Key::Str(*name), |r| Key::Int(*r as i64))
-        },
-        Chains::Flat,
-    );
-    let placed = ordered(&stmts, &numbering)?;
+    let by_role = |name: &Name| match role.get(name) {
+        Some(role) => Key::Int(*role as i64),
+        None => Key::Str(*name),
+    };
+    let mut numberings = vec![value_numbers(&stmts, &by_role, Chains::Flat)];
+    // What tells two statements apart by the buffers alone, where those fill one role, is how the buffers are called.
+    if role.values().collect::<HashSet<_>>().len() < role.len() {
+        numberings.push(value_numbers(&stmts, &spelled_key, Chains::Flat));
+    }
+    let placed = ordered(&stmts, &numberings, &HashSet::new())?;
     let result = rename_ssa_sequential(&placed);
-    let operand = ties::operand_ranks(&placed, &result, &numbering);
+    let operand = ties::operand_ranks(&placed, &result, &numberings[0]);
     let operand_key = |name: &Name| operand.get(name).cloned().unwrap_or_else(ties::unranked);
-    let listed = canonical_under(&result, &[], &|name, _| operand_key(name), true);
-    // Sequential naming separates lexical binders. Restore shared reduction dimensions without merging dependent
-    // loops or changing the order.
-    let canonical = unify_siblings(&listed)?;
+    let canonical = canonical_under(&result, &[], &|name, _| operand_key(name), true);
     canonical.mark_sorted();
     Ok(canonical)
 }
@@ -669,7 +634,7 @@ fn ranked(e: &Expression, rank: &dyn Fn(&Name) -> Key) -> Key {
                 Key::tuple([key, Key::Str(*name)])
             }
         }
-        Expr::Literal(lit) => Key::tuple([Key::Int(4), Key::num(lit.value)]),
+        Expr::Literal(lit) => Key::tuple([Key::Int(4), Key::Literal(lit.value)]),
         Expr::Builtin(builtin) => Key::tuple([Key::Int(5), Key::str(builtin.text())]),
         _ => {
             let head = e.operation().map_or_else(
@@ -692,6 +657,7 @@ fn ranked(e: &Expression, rank: &dyn Fn(&Name) -> Key) -> Key {
 
 /// The terms of an affine tree, `coefficient * operand` each, and its literal offset. A quotient folds into a
 /// reciprocal scale only by a float literal whose reciprocal is exact (`affine_node`); any other stays a term.
+#[derive(Clone)]
 pub struct AffineTerms {
     pub terms: Vec<(f64, Expression)>,
     pub offset: f64,
@@ -796,12 +762,25 @@ pub fn affine_terms(e: &Expression, class: ExprClass) -> AffineTerms {
         float: false,
     };
     collect(e, 1.0, class, &mut out);
+    out.terms = like_terms(out.terms);
     out
 }
 
-/// The sum an affine form spells, its terms from the largest coefficient to the smallest and by `rank` among equal
-/// ones: the one spelling of a sum in the normal form, and the one every reader that takes a sum apart and puts it
-/// back uses.
+/// `terms`, each once: like terms merge, and a coefficient that cancels drops its term.
+fn like_terms(terms: Vec<(f64, Expression)>) -> Vec<(f64, Expression)> {
+    let mut merged: Vec<(f64, Expression)> = Vec::with_capacity(terms.len());
+    for (coefficient, term) in terms {
+        match merged.iter_mut().find(|(_, t)| *t == term) {
+            Some(entry) => entry.0 += coefficient,
+            None => merged.push((coefficient, term)),
+        }
+    }
+    merged.retain(|(c, _)| *c != 0.0);
+    merged
+}
+
+/// The sum an affine form spells, its terms the added ahead of the subtracted and by `rank` among each: the one
+/// spelling of a sum in the normal form, and the one every reader that takes a sum apart and puts it back uses.
 pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression {
     let AffineTerms {
         terms,
@@ -821,25 +800,10 @@ pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression 
             Expression::float(value)
         }
     };
-    // Like terms merge; a coefficient that cancels drops its term.
-    let mut merged: Vec<(f64, Expression)> = Vec::new();
-    for (coefficient, term) in terms {
-        match merged.iter_mut().find(|(_, t)| *t == term) {
-            Some(entry) => entry.0 += coefficient,
-            None => merged.push((coefficient, term)),
-        }
-    }
-    merged.retain(|(c, _)| *c != 0.0);
-    // From the largest coefficient to the smallest, so a sum opens with a negation only when it adds nothing; terms
-    // of one coefficient by rank.
-    let mut ordered: Vec<(Key, (f64, Expression))> = merged
-        .into_iter()
-        .map(|(c, term)| (ranked(&term, rank), (c, term)))
-        .collect();
-    ordered.sort_by(|(a_rank, (a, _)), (b_rank, (b, _))| {
-        b.total_cmp(a).then_with(|| a_rank.cmp(b_rank))
-    });
-    let merged: Vec<(f64, Expression)> = ordered.into_iter().map(|(_, term)| term).collect();
+    let mut merged = like_terms(terms);
+    // What the sum adds ahead of what it subtracts, so it opens with a negation only when it adds nothing. The terms
+    // of each by rank: two of them are two operands, so no coefficient is left to order by.
+    merged.sort_by_cached_key(|(c, term)| (*c < 0.0, ranked(term, rank)));
     let spells_none = offset == 0.0 && merged.iter().all(|(c, _)| c.abs() == 1.0);
     let mut out: Option<Expression> = None;
     for (index, (coefficient, term)) in merged.into_iter().enumerate() {
@@ -997,11 +961,11 @@ mod tests {
   in0 = load X[a0]
   v0 = exp(in0)
   v1 = -v0
-  P[a0] = v1
   for a1 in 0..8:
     in1 = load Z[a0, a1]
     v2 = sqrt(in1)
-    O[a0, a1] = v2"
+    O[a0, a1] = v2
+  P[a0] = v1"
         );
     }
 
@@ -1022,7 +986,7 @@ Q[] = y",
         );
         assert_eq!(
             normal,
-            "in0 = load A[]\nv0 = -in0\nin1 = load B[]\nv1 = in0 + in1\nO[] = v1\nQ[] = v0"
+            "in0 = load A[]\nv0 = -in0\nin1 = load B[]\nv1 = in0 + in1\nQ[] = v0\nO[] = v1"
         );
     }
 
@@ -1101,14 +1065,14 @@ Q[] = y",
                 .unwrap_or_else(|| panic!("{needle}: {normal}"))
         };
         assert!(
-            at("v0 = maximum(acc0, in0)") < at("acc0 <- maximum(acc0, in0) over a1"),
+            at("v0 = maximum(acc1, in0)") < at("acc1 <- maximum(acc1, in0) over a1"),
             "{normal}"
         );
         assert!(
-            at("v1 = acc0 - v0") < at("acc0 <- maximum(acc0, in0) over a1"),
+            at("v1 = acc1 - v0") < at("acc1 <- maximum(acc1, in0) over a1"),
             "{normal}"
         );
-        assert!(normal.contains("acc1 * "), "{normal}");
+        assert!(normal.contains("acc0 * "), "{normal}");
     }
 
     /// A one-step reduction is its update, and a read of its accumulator ahead of the update reads the seed: the

@@ -27,7 +27,6 @@ from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match,
 from emmy.compiler.pipeline.fork import Fork
 from emmy.compiler.pipeline.passes.tile._subroutine import (
     Seam,
-    _fuse_sibling_producers,
     cuttable_seams,
     join_pairs,
     joined_spelling,
@@ -343,34 +342,6 @@ def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_di
     (producer,) = _producers(fragment)
     common = math.gcd(4, second_divisor) if second_divisor > 1 else 1
     assert _shape(producer.output) == (-(-10 // common), 7)
-
-
-@pytest.mark.parametrize("live_dependents", [0, 1, 2])
-def test_sibling_producer_fusion_prunes_unused_later_group(live_dependents: int) -> None:
-    """Sibling fusion drops the producers nothing reads before it groups them, so a later group loses its unused
-    members and only the live ones fuse."""
-    graph = Graph()
-    _input(graph, "x", (4,), "f32")
-    for name, source in (("a", "x"), ("b", "x"), ("c", "a"), ("d", "a")):
-        body = parse_body(
-            f"""
-            for i in 0..4:
-                value = load {source}[i]
-                {name}[i] = value
-            """
-        )
-        graph.add_node(LoopOp(body=body), [source], Tensor(name, (4,), "f32"), node_id=name)
-    graph.inputs, graph.outputs = ["x"], ["a", "b", *("c", "d")[:live_dependents]]
-    before = graph.copy()
-    parent = graph.nodes["a"].op.with_io(graph, graph.nodes["a"])
-
-    _fuse_sibling_producers(graph, ("a", "b", "c", "d"), parent)
-
-    assert len([node for node in graph.nodes.values() if isinstance(node.op, LoopOp)]) == 1 + bool(live_dependents)
-    assert all(graph.producer(name) is None for name in ("c", "d")[live_dependents:])
-    inputs = {"x": np.array([-3.0, 0.5, 2.0, 7.0], dtype=np.float32)}
-    for got, want in zip(_host_outputs(graph, inputs), _host_outputs(before, inputs), strict=True):
-        np.testing.assert_array_equal(got, want)
 
 
 def _norm_residual_graph(m: int = 16) -> Graph:
@@ -1185,10 +1156,11 @@ def _wider_buffer_views_graph() -> Graph:
 
 
 def test_flat_view_serves_block_and_pair_views_read_inside_a_wider_buffer() -> None:
-    """One seam stands for the flat, block and pair copies, and cutting it leaves one producer in the kernel set."""
+    """One seam stands for the flat, block and pair copies, and cutting it leaves one producer in the kernel set. It is
+    stored over the four heads by the 32 channels; the head is two parameters, since two heads read one row of ``q``."""
     _, root = _lifted(_wider_buffer_views_graph())
     products = _products(root.op)
-    assert [_extents(seam) for seam in products] == [(4, 32)], [seam.spelling for seam in products]
+    assert [_extents(seam) for seam in products] == [(2, 2, 32)], [seam.spelling for seam in products]
     _assert_one_producer_serves_every_reader(root, products[0])
 
 
@@ -1311,14 +1283,15 @@ def _scaled_products(tile: TileOp) -> list[Seam]:
 
 
 def test_a_block_scale_read_at_a_row_divided_by_the_block_reads_through_the_weight_row() -> None:
-    """The scale index ``n // 8`` is a function of the weight row ``n``, not a second coordinate: the product, which
-    the statistic and the residual both read, is one seam stored over ``[m, n]`` instead of ``[m, n // 8, n]``."""
+    """The scale index ``n // 8`` is a function of the weight row ``n``, not a second coordinate beside it: the
+    product, which the statistic and the residual both read, is one seam stored once per ``[m, n]``, the row as its
+    block and its place in the block, instead of over ``[m, n // 8, n]``."""
     _, root = _lifted(_block_scaled_norm_residual_graph())
     products = _scaled_products(root.op)
-    assert [_extents(seam) for seam in products] == [(16, 32)], [seam.spelling for seam in products]
+    assert [_extents(seam) for seam in products] == [(4, 8, 16)], [seam.spelling for seam in products]
     fragment = _assert_one_producer_serves_every_reader(root, products[0])
     (producer,) = _producers(fragment)
-    assert _shape(producer.output) == (16, 32)
+    assert math.prod(_shape(producer.output)) == 16 * 32
 
 
 _PER_HEAD_NORM = "(lambda q: q * torch.rsqrt(q.pow(2).mean(-1, keepdim=True) + 1e-6))"
@@ -1403,16 +1376,16 @@ def _flat_row_mix_graph() -> Graph:
 
 def test_a_flat_row_product_reads_a_nested_cut_at_its_own_coordinate() -> None:
     """The softmax's maximum, its denominator and its output read one product at the flat row: one seam, stored over
-    the 16 cells read, the block's four rows by its four columns. The normed vector cut inside it keeps its workspace
+    the 16 rows read, counted from the first of them. The normed vector cut inside it keeps its workspace
     over its own 64 elements, in the size-one row the kernel holds; the product, a contraction over its own
     coordinates, keeps none. The product's piece loads the vector there, and the cut computes what the fused kernel
     does."""
     lifted, root = _lifted(_flat_row_mix_graph())
-    product = _seam(root.op, reads={"x0", "x1"}, reduces=True, extents=(4, 4))
+    product = _seam(root.op, reads={"x0", "x1"}, reduces=True, extents=(16,))
     normed = _seam(root.op, reads={"x0"}, reduces=False, extents=(64,))
     assert normed.target in {call.target for call in product.target.body.iter_of_type(Call)}
     fragment = realize(root, (product, normed))
-    assert sorted(_shape(node.output) for node in _producers(fragment)) == [(1, 64), (4, 4)]
+    assert sorted(_shape(node.output) for node in _producers(fragment)) == [(1, 64), (16,)]
     _assert_cut_computes_the_kernel(lifted, fragment, seed=3, atol=1e-6)
 
 

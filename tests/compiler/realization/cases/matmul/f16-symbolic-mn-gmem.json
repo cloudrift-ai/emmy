@@ -14,9 +14,9 @@
     "for a0 in 0..seq_len:",
     "  for a1 in 0..seq_len:",
     "    for a2 in 0..128:",
-    "      f16 in0 = load kT[a2, a1]",
-    "      f16 in1 = load q[a0, a2]",
-    "      f32 v0 = in1 * in0",
+    "      f16 in0 = load q[a0, a2]",
+    "      f16 in1 = load kT[a2, a1]",
+    "      f32 v0 = in0 * in1",
     "      acc0 <- add(acc0, v0) over a2",
     "    o[a0, a1] = acc0"
    ]},"inputs":["q","kT"],"outputs":[["o","f16",[{"sym":"seq_len","hint":512},{"sym":"seq_len","hint":512}]]]}

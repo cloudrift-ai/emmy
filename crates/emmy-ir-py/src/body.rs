@@ -147,6 +147,21 @@ pub struct PyBody {
     pub body: Body,
 }
 
+/// What a walk that calls into Python stops at: what the call raised, or the crate's own error.
+struct Raised(PyErr);
+
+impl From<PyErr> for Raised {
+    fn from(raised: PyErr) -> Raised {
+        Raised(raised)
+    }
+}
+
+impl From<emmy_ir::Error> for Raised {
+    fn from(error: emmy_ir::Error) -> Raised {
+        Raised(translate(error))
+    }
+}
+
 impl PyBody {
     pub fn wrap<'py>(py: Python<'py>, body: &Body) -> PyResult<Bound<'py, PyBody>> {
         Bound::new(py, PyBody { body: body.clone() })
@@ -333,7 +348,7 @@ impl PyBody {
         let body = &slf.get().body;
         Ok((
             module.getattr("_body_from_text")?,
-            (body_text(body).py()?, contents_of(body)),
+            (body_text(body).py()?, contents_of(body)?),
         ))
     }
 
@@ -534,6 +549,47 @@ impl PyBody {
             }
         }
         PyBody::wrap(py, &mapped)
+    }
+
+    /// This body with every subroutine it reaches, through calls and seeds, what `function` makes of it: called once
+    /// for each, after the ones it reads (`Body::map_reached`).
+    fn map_reached<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+        function: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyBody>> {
+        let body = &slf.get().body;
+        let mapped = body
+            .map_reached(&mut |target| -> Result<_, Raised> {
+                let made = function.call1((PySubroutine::wrap(py, &target)?,))?;
+                Ok(made
+                    .cast::<PySubroutine>()
+                    .map_err(PyErr::from)?
+                    .get()
+                    .sub
+                    .clone())
+            })
+            .map_err(|raised| raised.0)?;
+        match mapped.ptr_eq(body) {
+            true => Ok(slf.clone()),
+            false => PyBody::wrap(py, &mapped),
+        }
+    }
+
+    /// Every subroutine the body reaches, through calls and seeds, each once and after the ones it reads.
+    fn reached<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let mut found = Vec::new();
+        self.body
+            .map_reached(&mut |target| {
+                found.push(target.clone());
+                Ok::<_, emmy_ir::Error>(target)
+            })
+            .py()?;
+        let wrapped: PyResult<Vec<_>> = found
+            .iter()
+            .map(|sub| PySubroutine::wrap(py, sub))
+            .collect();
+        PyTuple::new(py, wrapped?)
     }
 
     /// Matching statements in pre-order.
@@ -792,6 +848,28 @@ impl PySubroutine {
         Arc::as_ptr(&self.sub) as usize
     }
 
+    /// This subroutine with `body` for its own, over `axes` where they are given: itself where nothing changed.
+    #[pyo3(signature = (body, axes=None))]
+    fn with_body<'py>(
+        &self,
+        py: Python<'py>,
+        body: &Bound<'py, PyAny>,
+        axes: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PySubroutine>> {
+        let axes = match axes {
+            Some(axes) if !axes.is(&self.axes(py)?) => {
+                <emmy_ir::field::Axes as PyField>::from_py(axes)?.0
+            }
+            _ => self.sub.axes.clone(),
+        };
+        let body = PyBody::from_iterable(body)?;
+        let made = self
+            .sub
+            .with_parts(axes, body, self.sub.seed.clone())
+            .py()?;
+        PySubroutine::wrap(py, &made)
+    }
+
     /// Rebind the captured buffers once for all calls sharing this definition.
     fn with_buffers<'py>(
         &self,
@@ -847,11 +925,12 @@ pub fn parse_body<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyBod
 /// body's text, which holds their statements and not that they are canonical.
 pub type Contents = Vec<(String, String)>;
 
-pub fn contents_of(body: &Body) -> Contents {
-    canonical_contents(body)
+pub fn contents_of(body: &Body) -> PyResult<Contents> {
+    Ok(canonical_contents(body)
+        .py()?
         .into_iter()
         .map(|(name, content)| (name.to_string(), content.to_string()))
-        .collect()
+        .collect())
 }
 
 /// `body`, read back from the text of a body whose canonical subroutines were `contents`, as that body.
@@ -974,6 +1053,22 @@ pub fn written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>
     }
 }
 
+/// The statements and loops of each scope in the order of the kernel's `stores`, a store of a buffer ahead of what
+/// loads it (`emmy_ir::body::in_store_order`).
+#[pyfunction]
+pub fn in_store_order<'py>(
+    body: &Bound<'py, PyAny>,
+    stores: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyBody>> {
+    let stores: Vec<_> = stores
+        .iter()
+        .map(statement_from_py)
+        .collect::<PyResult<_>>()?;
+    let stores: Vec<&Statement> = stores.iter().map(|store| &**store).collect();
+    let ordered = emmy_ir::body::in_store_order(&PyBody::from_iterable(body)?, &stores);
+    PyBody::wrap(body.py(), &ordered)
+}
+
 /// A kernel in normal form with the values of its steps computed where they are read, its other subroutines kept
 /// (`emmy_ir::normalize::steps_written_out`). The body itself when that is what it is.
 #[pyfunction]
@@ -985,38 +1080,12 @@ pub fn steps_written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, P
     }
 }
 
-/// A body with one of its values a call of a subroutine, and that subroutine: the value with everything it reads,
-/// over what it reads of the coordinates around it, canonical (`emmy_ir::normalize::outline_value`). `around` are
-/// the coordinates bound around the body and `roots` the values read from outside it. `None` where the value is no
-/// subroutine.
+/// A kernel with every reduction a call of a subroutine, as its reader takes it
+/// (`emmy_ir::normalize::reductions_outlined`): what a cut reads.
 #[pyfunction]
-#[pyo3(signature = (body, name, around=None, roots=Vec::new()))]
-pub fn outline_value<'py>(
-    body: &Bound<'py, PyAny>,
-    name: &str,
-    around: Option<&Bound<'py, PyAny>>,
-    roots: Vec<String>,
-) -> PyResult<Option<(Bound<'py, PyBody>, Bound<'py, PySubroutine>)>> {
-    let around = match around {
-        Some(axes) => <emmy_ir::field::Axes as PyField>::from_py(axes)?.0,
-        None => Arc::from([]),
-    };
-    let roots: Vec<Name> = roots.iter().map(|root| Name::new(root)).collect();
-    let outlined = emmy_ir::normalize::outline_value(
-        &PyBody::from_iterable(body)?,
-        Name::new(name),
-        &around,
-        &roots,
-    )
-    .py()?;
-    outlined
-        .map(|(kept, target)| {
-            Ok((
-                PyBody::wrap(body.py(), &kept)?,
-                PySubroutine::wrap(body.py(), &target)?,
-            ))
-        })
-        .transpose()
+pub fn reductions_outlined<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let outlined = emmy_ir::normalize::reductions_outlined(&PyBody::from_iterable(body)?).py()?;
+    PyBody::wrap(body.py(), &outlined)
 }
 
 /// The value a body stores to `output` as a subroutine over the cells it is stored at, and those cells
@@ -1039,14 +1108,6 @@ pub fn stored_subroutine<'py>(
     .transpose()
 }
 
-#[pyfunction]
-pub fn prepare_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
-    PyBody::wrap(
-        body.py(),
-        &emmy_ir::normalize::prepare_body(&PyBody::from_iterable(body)?).py()?,
-    )
-}
-
 /// Every call of a subroutine expanded, a recurrence's left a call.
 #[pyfunction]
 pub fn expand_calls<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
@@ -1062,27 +1123,6 @@ pub fn simplify_body<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBod
     PyBody::wrap(
         body.py(),
         &emmy_ir::normalize::simplify_body(&PyBody::from_iterable(body)?).py()?,
-    )
-}
-
-/// Every definition one operation over names and literals, nested nodes defined ahead of their reader and an affine
-/// region one node; `exposed` names keep their statements.
-#[pyfunction]
-#[pyo3(signature = (body, exposed = None))]
-pub fn one_operation_per_definition<'py>(
-    body: &Bound<'py, PyAny>,
-    exposed: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyBody>> {
-    let exposed: HashSet<Name> = match exposed {
-        Some(names) => names
-            .try_iter()?
-            .map(|item| name_from_py(&item?))
-            .collect::<PyResult<_>>()?,
-        None => HashSet::new(),
-    };
-    PyBody::wrap(
-        body.py(),
-        &emmy_ir::normalize::one_operation_per_definition(&PyBody::from_iterable(body)?, &exposed),
     )
 }
 
@@ -1110,14 +1150,6 @@ pub fn normalize_lambda_body<'py>(
         body
     };
     PyBody::wrap(py, &emmy_ir::normalize::canonical_values(&ordered))
-}
-
-/// A kernel body with its index divisions and remainders by a power of two over a non-negative dividend as shifts and
-/// masks (`emmy_ir::strength::reduce_strength`): the spelling an emitter gives the body it is about to render.
-#[pyfunction]
-pub fn reduce_strength<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
-    let out = emmy_ir::strength::reduce_strength(&PyBody::from_iterable(body)?);
-    PyBody::wrap(body.py(), &out.py()?)
 }
 
 /// Every name the whole subtree of `stmt` reads from its enclosing scope.
@@ -1195,16 +1227,14 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(optimize_body, m)?)?;
     m.add_function(wrap_pyfunction!(check_types, m)?)?;
     m.add_function(wrap_pyfunction!(check_input, m)?)?;
-    m.add_function(wrap_pyfunction!(prepare_body, m)?)?;
     m.add_function(wrap_pyfunction!(expand_calls, m)?)?;
-    m.add_function(wrap_pyfunction!(outline_value, m)?)?;
+    m.add_function(wrap_pyfunction!(reductions_outlined, m)?)?;
     m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(written_out, m)?)?;
     m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;
+    m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
-    m.add_function(wrap_pyfunction!(one_operation_per_definition, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;
-    m.add_function(wrap_pyfunction!(reduce_strength, m)?)?;
     m.add_function(wrap_pyfunction!(free_names_py, m)?)?;
     m.add_function(wrap_pyfunction!(exposed_defines_py, m)?)?;
     m.add_function(wrap_pyfunction!(ordering_constraints, m)?)?;

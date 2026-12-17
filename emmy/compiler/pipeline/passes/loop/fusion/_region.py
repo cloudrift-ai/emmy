@@ -6,9 +6,8 @@ from dataclasses import replace
 
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.loop import Load, LoopOp, splice_graph
-from emmy.compiler.ir.loop.assembly import over_subroutines
-from emmy.compiler.ir.stmt import Body, Call, Statement, Subroutine
+from emmy.compiler.ir.loop import LoopOp, splice_graph
+from emmy.compiler.ir.loop.assembly import typed
 
 
 def writes_in_place(node: Node) -> bool:
@@ -29,35 +28,8 @@ def live_outputs_of(graph: Graph, region: set[str]) -> tuple[str, ...]:
     return tuple(live)
 
 
-def typed(body: Body, types: dict, done: dict[Subroutine, Subroutine] | None = None) -> Body:
-    """``body`` with each load of a buffer of ``types`` that says no type saying that one, at any depth and in every
-    subroutine it calls."""
-    done = {} if done is None else done
-
-    def over(target: Subroutine) -> Subroutine:
-        if target not in done:
-            inner = typed(target.body, types, done)
-            seed = None if target.seed is None else over(target.seed)
-            same = inner == target.body and seed is target.seed
-            done[target] = target if same else Subroutine(target.name, target.axes, inner, target.result, seed)
-        return done[target]
-
-    def visit(stmt: Statement) -> Statement:
-        if isinstance(stmt, Load) and stmt.input in types:
-            if stmt.dtype not in (None, types[stmt.input]):
-                raise ValueError(f"the load of {stmt.input!r} says {stmt.dtype}, and its buffer is {types[stmt.input]}")
-            return stmt if stmt.dtype is not None else stmt.replace(dtype=types[stmt.input])
-        if isinstance(stmt, Call):
-            return over_subroutines(stmt, over)
-        return stmt
-
-    return body.map(visit)
-
-
-def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...], *, close: bool = False) -> LoopOp | None:
-    """Join one maximal region into a kernel (``assembly.joined``). With ``close`` a recurrence of the region reads
-    what the region's other loops store by calls of their values, as a kernel that keeps no buffer between its loops
-    must; without, it loads the buffers ``live_outputs`` keeps."""
+def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str, ...]) -> LoopOp | None:
+    """Join one maximal region into a kernel (``assembly.joined``)."""
     order = [nid for nid in graph.topological_order() if nid in region]
     sub = Graph()
     external: list[str] = []
@@ -83,7 +55,7 @@ def build_merged_region(graph: Graph, region: set[str], live_outputs: tuple[str,
         sub.add_node(op, list(node.inputs), outputs=node.outputs, node_id=nid)
     sub.outputs = list(live_outputs)
 
-    result = splice_graph(sub, close=close)
+    result = splice_graph(sub)
     return result[0] if result is not None else None
 
 
@@ -116,18 +88,3 @@ def wrap_multi_output_fragment(graph: Graph, merged: LoopOp, live_outputs: tuple
     frag.add_node(merged, inputs, outputs=tensors, node_id=node_id)
     frag.outputs = list(new_buffers)
     return frag, rename
-
-
-def join(graph: Graph, region: set[str], *, close: bool = False, inputs: tuple[str, ...] = ()) -> tuple[Graph, dict[str, str]] | None:
-    """The one join: the fragment that replaces the nodes ``region`` of ``graph`` with one kernel, and the name each
-    of the region's live buffers takes in it; ``None`` where the splicer cannot build the kernel. Fusion joins every
-    region it decides this way, and a cut joins the pieces one kernel is to store.
-
-    ``inputs`` orders the kernel's inputs where its members do not: the names it reads among them, in that order."""
-    live = live_outputs_of(graph, region)
-    merged = build_merged_region(graph, region, live, close=close) if live else None
-    if merged is None:
-        return None
-    if inputs:
-        merged = replace(merged, inputs={name: merged.inputs[name] for name in inputs if name in merged.inputs})
-    return wrap_multi_output_fragment(graph, merged, live)

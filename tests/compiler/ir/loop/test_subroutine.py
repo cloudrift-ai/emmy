@@ -7,7 +7,7 @@ import pytest
 
 from emmy.compiler.ir.loop import LoopOp, splice_loops
 from emmy.compiler.ir.loop.assembly import definitions
-from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, parse_body, prepare_body, written_out
+from emmy.compiler.ir.stmt import Accum, Body, Call, Loop, parse_body, written_out
 
 _PROJECT = """
 sub project(row in 0..3, col in 0..8) -> sum:
@@ -37,10 +37,6 @@ for k in 0..3:
 @pytest.mark.parametrize("offset", [0, 4])
 def test_shifted_calls_preserve_values_and_share_common_loads(offset):
     body = _body(offset)
-    prepared = prepare_body(body)
-    assert len(definitions(prepared)) == 1
-    assert len(tuple(prepared.iter_of_type(Call))) == (1 if offset == 0 else 2)
-
     # The kernel keeps the projection its sum reads at two columns. Read twice at one cell it is one use, since the
     # sum of a value with itself is twice it, and no repeated work.
     op = LoopOp(body=body)

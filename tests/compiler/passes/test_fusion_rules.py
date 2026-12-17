@@ -730,11 +730,12 @@ def test_softmax_fuses_to_one_kernel():
     assert len(kernels) == 1, f"expected 1 kernel, got {len(kernels)}"
 
 
-def test_softmax_single_reduce_axis():
+def test_softmax_walks_its_row_twice():
+    """The sum reads the maximum, so the two loops over the row stay two, each with an axis of its own."""
     result = _fuse(_make_softmax())
     kernel = _kernel_nodes(result)[0]
     reduce_axes = [a for a in kernel.op.axes if a.name in kernel.op.reduce_axis_names]
-    assert len(reduce_axes) == 1
+    assert [a.extent.as_static() for a in reduce_axes] == [8, 8]
 
 
 def test_softmax_has_both_accumulators():

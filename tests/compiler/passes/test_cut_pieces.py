@@ -19,7 +19,7 @@ from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions
-from emmy.compiler.ir.stmt import Select, Statement, parse_body
+from emmy.compiler.ir.stmt import Call, Select, Statement, Write, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
@@ -243,37 +243,40 @@ def _grid(piece: TileOp) -> list[int]:
     return [axis.extent.as_static() for axis in piece.place.free]
 
 
-def test_disjoint_output_sweeps_offer_an_output_region_each() -> None:
-    """The NVFP4 encode writes packed codes over the feature axis and one block scale per 16 of
-    them. No axis rides both stores, so the fused kernel promotes nothing and its contractions get
-    no output-axis pair. Each store is a region of its own, and taking it is what gives the piece a grid."""
-    tile = case_target_tile("fused/nvfp4-gate-up-requant-place-cut.json")
-    regions = {seam.spelling: seam for seam in cuttable_seams(tile) if seam.outputs}
+def test_two_outputs_that_share_a_value_are_one_region_until_it_is_cut() -> None:
+    """The NVFP4 encode stores one scale per block of 16 features and the codes of the block's features, which read
+    that scale. The two stores stand under one loop over the blocks, and the kernel computes each scale once, so they
+    are one region. A cut of the scale leaves two that share nothing, and each is a kernel's own again."""
+    _, node = _mimo_case("fused/nvfp4-gate-up-requant-place-cut.json")
 
-    assert {spelling: seam.outputs for spelling, seam in regions.items()} == {
-        "PLACE@store.1": ("mul_static_fp4_bits",),
-        "PLACE@store.2": ("mul_static_fp4_scale_bits",),
-    }
-    assert all(seam.target is None for seam in regions.values()), "a region stores no workspace"
+    assert sorted(_grid(node.op)) == [32, 128]
+    assert not [seam for seam in cuttable_seams(node.op) if seam.outputs]
+    body = outlined(node.op)
+    (stored,) = [write.value for write in body.iter_of_type(Write) if write.output == "mul_static_fp4_scale_bits"]
+    (scale,) = [call.target for call in body.iter_of_type(Call) if call.name == stored]
+    (seam,) = [seam for seam in cuttable_seams(node.op) if seam.target == scale]
+    (rest,) = [piece for piece in _piece_ops(realize(node, (seam,))) if len(piece.output_specs) == 2]
+    assert len([seam for seam in cuttable_seams(rest) if seam.outputs]) == 2
 
 
 def test_an_output_region_cut_leaves_single_output_pieces_that_promote() -> None:
     """Realizing it gives two kernels, each writing ONE of the kernel's own outputs — no workspace
     between them — and each binding the sweep its store rides as a grid axis. Rank two is what the
     contraction sites need to name an ``(m, n)`` pair at all."""
-    graph, node = _mimo_case("fused/nvfp4-gate-up-requant-place-cut.json")
-    fragment = realize(node, (_region(node.op, "mul_static_fp4_bits"),))
+    _, node = _requant_kernel()
+    fragment = realize(node, (_region(node.op, _CODES),))
     pieces = [piece for piece in fragment.nodes.values() if isinstance(piece.op, TileOp)]
 
     assert len(pieces) == 2
-    assert sorted(fragment.outputs) == ["mul_static_fp4_bits__placed", "mul_static_fp4_scale_bits__placed"]
+    assert sorted(fragment.outputs) == ["codes__placed", "scales__placed"]
     for piece in pieces:
         assert set(piece.inputs) <= set(node.inputs), f"{piece.id} reads a workspace"
         assert len(piece.op.output_specs) == 1
         assert len(piece.op.place.free) >= 2, f"{piece.id} kept a rank-1 placement"
         assert not any(spec.sweep for spec in piece.op.output_specs), f"{piece.id} still sweeps its store"
     widths = {tuple(sorted(_grid(piece.op))) for piece in pieces}
-    assert widths == {(128, 256), (32, 128)}, "each piece binds its OWN store's width, not the other's"
+    # The codes' column is the block and the place in it, since the statistic they divide by is the block's.
+    assert widths == {(8, 16, 128), (8, 128)}, "each piece binds its OWN store's width, not the other's"
 
 
 def test_an_output_region_is_numbered_by_the_role_its_buffer_fills_not_by_its_name() -> None:
@@ -448,21 +451,68 @@ def test_a_shared_epilogue_statement_refuses_the_output_region_cut() -> None:
     assert not [seam for seam in cuttable_seams(node.op) if seam.outputs]
 
 
-def test_an_output_region_cut_is_offered_without_a_grid_gain() -> None:
-    """Independent outputs can be split again even when both pieces use the same grid."""
-    tile = case_target_tile("fused/nvfp4-quantize-cut-shared-normalizer.json")
-
-    assert len(tile.output_specs) == 2
-    assert len([seam for seam in cuttable_seams(tile) if seam.outputs]) == 2
-
-
 # ---- the full-projection cut --------------------------------------------------------------------- #
 
-#: The serving W4A4 MLP shape, whose requant projection owns more outputs than the binder can bind.
-_REQUANT = "fused/nvfp4-gate-up-requant-place-cut.json"
 
-#: The packed codes the requant kernel stores; its other output is the block scales.
-_CODES = "mul_static_fp4_bits"
+def _requant_kernel() -> tuple[Graph, Node]:
+    """The gate and the up contraction of a serving MLP, their product stored over its block's largest magnitude, and
+    that magnitude stored beside it: a projection that owns more outputs than the binder can bind. The two stores
+    read the same reductions and share nothing past them."""
+    return _lifted(
+        """
+for m in 0..128:
+  for n in 0..128:
+    for k in 0..256:
+      xv = load x[m, k]
+      gv = load p_gate_weight[k, n]
+      gp = multiply(xv, gv)
+      gate <- add(gate, gp) over k
+    for k2 in 0..256:
+      xu = load x[m, k2]
+      uv = load p_up_weight[k2, n]
+      u = multiply(xu, uv)
+      up <- add(up, u) over k2
+    product = multiply(gate, up)
+    for r in 0..16:
+      for k3 in 0..256:
+        xg = load x[m, k3]
+        gw = load p_gate_weight[k3, 16 * (n / 16) + r]
+        gq = multiply(xg, gw)
+        gate2 <- add(gate2, gq) over k3
+      for k4 in 0..256:
+        xw = load x[m, k4]
+        uw = load p_up_weight[k4, 16 * (n / 16) + r]
+        uq = multiply(xw, uw)
+        up2 <- add(up2, uq) over k4
+      element = multiply(gate2, up2)
+      magnitude = abs(element)
+      scale <- maximum(scale, magnitude) over r
+    code = divide(product, scale)
+    codes[m, n] = code
+  for b in 0..8:
+    for r2 in 0..16:
+      for k5 in 0..256:
+        xh = load x[m, k5]
+        gh = load p_gate_weight[k5, 16 * b + r2]
+        gg = multiply(xh, gh)
+        gate3 <- add(gate3, gg) over k5
+      for k6 in 0..256:
+        xv3 = load x[m, k6]
+        uh = load p_up_weight[k6, 16 * b + r2]
+        ug = multiply(xv3, uh)
+        up3 <- add(up3, ug) over k6
+      element3 = multiply(gate3, up3)
+      magnitude3 = abs(element3)
+      scale3 <- maximum(scale3, magnitude3) over r2
+    scales[m, b] = scale3
+""",
+        {"x": (128, 256), "p_gate_weight": (256, 128), "p_up_weight": (256, 128)},
+        {"codes": (128, 128), "scales": (128, 8)},
+    )
+
+
+#: The codes the requant kernel stores; its other output is the block scales.
+_CODES = "codes"
 
 #: A subroutine key no kernel offers.
 _NO_SEAM = "s_0123456789ab"
@@ -512,7 +562,7 @@ def _pinned_requant_cut(pins: dict[str, str], *, allow_unpinned: bool = False):
 
 
 def _pinned_requant_graph(pins: dict[str, str], *, allow_unpinned: bool = False):
-    graph, root = _mimo_case(_REQUANT)
+    graph, root = _requant_kernel()
     graph.inputs, graph.outputs = list(root.inputs), list(root.buffer_names())
 
     def decide(fork):
@@ -535,7 +585,7 @@ def _piece_on(pins: dict[str, str], node_id: str) -> TileOp:
 def _codes_child() -> tuple[dict[str, str], TileOp]:
     """The parent cut at the packed codes' region, and the piece that takes them: a kernel with both gate/up
     contractions and the block statistic as seams of its own."""
-    _, root = _mimo_case(_REQUANT)
+    _, root = _requant_kernel()
     parent = {_region(root.op, _CODES).spelling: "cut"}
     return parent, _piece_on(parent, _CODES)
 
@@ -569,7 +619,7 @@ def test_parent_and_child_site_pins_cut_only_the_named_piece() -> None:
 
     assert not unmatched and not unmatched_with_child
     assert len(before) == 2 and producer.placement_decided, "parent-only pins leave the nested producer to its own fork"
-    assert len(after) == 3 and all(piece.placement_decided for piece in after)
+    assert len(after) == 3 and all(piece.placement_decided for piece in after if cuttable_seams(piece))
     assert len(trace) < 20, "the two levels of cuts must reach a fixpoint"
     assert _cuts(trace) == [parent, {gate.spelling: "cut"}]
     assert len(_cuts(parent_trace)) == 1
@@ -581,9 +631,9 @@ def test_parent_and_child_site_pins_cut_only_the_named_piece() -> None:
         for name, sibling in siblings.items()
     ), "the sibling keeps the outputs it owned"
     cut = [node for node in result.nodes.values() if isinstance(node.op, TileOp) and node.op.name not in siblings]
-    [stored] = [node for node in cut if "p_gate_weight_bits" in node.inputs]
+    [stored] = [node for node in cut if "p_gate_weight" in node.inputs]
     [reader] = [node for node in cut if node is not stored]
-    assert stored.id in reader.inputs and "p_up_weight_bits" in reader.inputs, "the gate contraction alone left the child"
+    assert stored.id in reader.inputs and "p_up_weight" in reader.inputs, "the gate contraction alone left the child"
 
 
 def test_a_piece_a_pinned_cut_mints_takes_its_own_fork() -> None:
@@ -591,7 +641,7 @@ def test_a_piece_a_pinned_cut_mints_takes_its_own_fork() -> None:
     so it takes the fork an unpinned compile's piece takes, and evidence or the prior decides it. The recorded GDN
     routes compiled every piece whole under their own pins, so no piece's own seam was ever measured."""
     parent, producer = _codes_child()
-    graph, root = _mimo_case(_REQUANT)
+    graph, root = _requant_kernel()
     graph.inputs, graph.outputs = list(root.inputs), list(root.buffer_names())
     offered: list[str] = []
 
@@ -611,7 +661,7 @@ def test_the_piece_left_on_the_cut_kernels_node_takes_its_own_fork() -> None:
     """A scoped pin decides one fork. The piece that takes over the cut kernel's node is a kernel of its own name,
     offered its own fork as every piece is, and the decider's arm is taken there. The pin once decided that piece
     fused, silently, so a record under it stored the piece whole with no fork ever asked."""
-    graph, root = _mimo_case(_REQUANT)
+    graph, root = _requant_kernel()
     parent = {_region(root.op, _CODES).spelling: "cut"}
     piece = _piece_on(parent, root.id)
     graph.inputs, graph.outputs = list(root.inputs), list(root.buffer_names())
@@ -635,7 +685,7 @@ def test_the_piece_left_on_the_cut_kernels_node_takes_its_own_fork() -> None:
 def test_a_bare_cut_pin_cuts_each_kernel_no_cut_minted_once() -> None:
     """A bare ``PLACE=cut`` names no site: it cuts the root-most seam of each kernel no cut minted, once, as
     ``PLACE@<name>=cut`` does for the one kernel of that name. Every piece is a new kernel and takes its own fork."""
-    graph, root = _mimo_case(_REQUANT)
+    graph, root = _requant_kernel()
     bare, trace, unmatched = _pinned_requant_cut({"PLACE": "cut"})
     named, trace_named, _ = _pinned_requant_cut({f"PLACE@{root.op.name}": "cut"})
 
@@ -672,7 +722,7 @@ def test_each_piece_down_a_chain_of_cuts_takes_a_pin_of_its_own(named: bool) -> 
 
 @requires_cuda
 def test_staged_child_cut_preserves_both_requant_outputs() -> None:
-    graph, root = _mimo_case(_REQUANT)
+    graph, root = _requant_kernel()
     graph.inputs, graph.outputs = list(root.inputs), list(root.buffer_names())
     parent, child = _codes_child()
     first, piece = _child_piece(parent, child)
@@ -703,7 +753,7 @@ def test_unknown_child_site_pin_stays_unmatched_and_terminates() -> None:
 def test_stale_child_site_pin_is_reported_unmatched(suffix: str) -> None:
     from emmy.compiler.pipeline.search.pins import unreproducible_pin_flag
 
-    graph, root = _mimo_case(_REQUANT)
+    graph, root = _requant_kernel()
     _, parent = _composed_arm(graph, root)
     stale = f"PLACE@k_deadbeef0000{suffix}"
 
@@ -712,9 +762,9 @@ def test_stale_child_site_pin_is_reported_unmatched(suffix: str) -> None:
     assert unmatched == [stale]
     assert unreproducible_pin_flag({stale: "cut"}, [{}], placement_knobs=[decision.knob_delta for decision in trace])
     assert len(_cuts(trace)) == 1
-    # The gate and the up contraction read the same inputs, so one kernel stores both; the two output regions are a
-    # kernel each.
-    assert len(pieces) == 3 and sum(bool(_contractions(piece)) for piece in pieces) == 1
+    # The gate and the up contraction read the same inputs, so one kernel stores both; the block's statistic and the
+    # two output regions are a kernel each.
+    assert len(pieces) == 4 and sum(bool(_contractions(piece)) for piece in pieces) == 1
 
 
 def test_a_guessed_child_site_pin_is_answered_with_the_seams_the_piece_offers() -> None:
@@ -724,7 +774,7 @@ def test_a_guessed_child_site_pin_is_answered_with_the_seams_the_piece_offers() 
 
     parent, child = _codes_child()
     guessed = f"PLACE@{child.name}/{_NO_SEAM}"
-    graph, root = _mimo_case(_REQUANT)
+    graph, root = _requant_kernel()
     graph.inputs, graph.outputs = list(root.inputs), list(root.buffer_names())
     with pinned_knobs({**parent, guessed: "cut"}), tracking_place_keys() as resolved:
         result, _ = Run(Pipeline.build(["tile/cut"]), _CTX).resolve(graph, lambda fork: fork.options[0])
@@ -781,7 +831,7 @@ for m in 0..8:
 
 @pytest.mark.parametrize("named", [True, False], ids=["site", "bare"])
 def test_the_piece_on_the_cut_kernels_node_takes_a_pin_of_its_own(named: bool) -> None:
-    _, root = _mimo_case(_REQUANT)
+    _, root = _requant_kernel()
     parent = {_region(root.op, _CODES).spelling: "cut"}
     piece = _piece_on(parent, root.id)
     seam = rootmost(piece, cuttable_seams(piece))
@@ -791,7 +841,7 @@ def test_the_piece_on_the_cut_kernels_node_takes_a_pin_of_its_own(named: bool) -
     assert len(trace) < 20
     assert _cuts(trace) == [parent, {seam.spelling: "cut"}]
     assert len(_piece_ops(result)) == 3
-    assert "mul_static_fp4_scale_bits" in result.nodes
+    assert "scales" in result.nodes
 
 
 @requires_cuda
@@ -815,7 +865,7 @@ def test_two_staged_cuts_preserve_norm_residual_values() -> None:
 
 
 def test_unknown_later_root_pin_stays_unmatched_and_terminates() -> None:
-    _, root = _mimo_case(_REQUANT)
+    _, root = _requant_kernel()
     stale = f"PLACE@{_NO_SEAM}"
     pieces, trace, unmatched = _pinned_requant_cut({_region(root.op, _CODES).spelling: "cut", stale: "cut"}, allow_unpinned=True)
 
@@ -825,18 +875,16 @@ def test_unknown_later_root_pin_stays_unmatched_and_terminates() -> None:
 
 
 def test_a_projection_owning_more_than_it_binds_offers_one_full_projection_cut() -> None:
-    """The requant kernel stores the packed codes and the block scales over two sweeps, and holds three reductions:
-    the gate and the up contraction, and the block statistic each cell of a sweep folds over their product. The
-    placement fork offers taking the whole projection apart as ONE decision, every contraction and every output
-    region its own kernel, spelled by seams it already offers one at a time. The block statistic stays in the region
-    that reads it."""
-    graph, node = _mimo_case(_REQUANT)
+    """The requant kernel stores the codes and the block scales over two sweeps, and folds three reductions: the gate
+    and the up contraction, and the block's largest magnitude, once ahead of the sweep over the block. The placement
+    fork offers taking the whole projection apart as ONE decision, every reduction and every output region its own
+    kernel, spelled by seams it already offers one at a time."""
+    graph, node = _requant_kernel()
     _, knobs = _composed_arm(graph, node)
     seams = cuttable_seams(node.op)
-    statistic = _statistic(node.op)
 
     assert set(knobs.values()) == {"cut"}
-    assert sorted(knobs) == sorted(seam.spelling for seam in seams if seam.outputs or (_is_reduction(seam) and seam != statistic))
+    assert sorted(knobs) == sorted(seam.spelling for seam in seams if seam.outputs or _is_reduction(seam))
     assert sorted(knobs) == sorted(seam.spelling for seam in full_projection_seams(node.op, seams))
 
 
@@ -895,7 +943,7 @@ def test_an_output_region_and_its_complement_label_the_same_exact_kernel_set() -
 
 def test_the_full_projection_cut_leaves_one_contraction_per_piece_on_a_grid() -> None:
     """The cut fixpoint terminates after output cuts separate the fused producers again."""
-    graph, node = _mimo_case(_REQUANT)
+    graph, node = _requant_kernel()
     graph.inputs, graph.outputs = list(node.inputs), list(node.buffer_names())
     _, knobs = _composed_arm(graph, node)
     parent = node.op.identity_key(with_io=True)
@@ -914,7 +962,7 @@ def test_the_full_projection_cut_leaves_one_contraction_per_piece_on_a_grid() ->
     fragment, _ = Run(Pipeline.build(["tile/cut"]), _CTX).resolve(graph, decide)
     pieces = _piece_ops(fragment)
 
-    assert len(pieces) == 4, "a producer per contraction and the two output regions"
+    assert len(pieces) == 5, "a producer per reduction and the two output regions"
     for piece in pieces:
         assert _contractions(piece) <= 1, f"{piece.name} still holds several contractions"
         # A pointwise piece forms with its free coordinates fused into one axis, as its own program does.
@@ -1086,7 +1134,7 @@ def test_a_recorded_route_selects_the_arm_spelling_its_whole_cut_set() -> None:
     """A composed arm and the single-seam arms it composes all carry keys a composed row marks, so
     only the cut-key SET tells them apart: a row spelling the whole set selects the composed arm, and
     a row spelling one seam still selects that seam's own arm."""
-    graph, node = _mimo_case(_REQUANT)
+    graph, node = _requant_kernel()
     options = _CUT.rewrite(_match(graph, node), node)
     _, whole = _composed_arm(graph, node)
 

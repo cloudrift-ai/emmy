@@ -18,9 +18,9 @@ use sha2::Digest;
 
 use super::operations;
 use super::seeds::read_recurrence_seeds;
+use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
-use crate::expr::Expression;
-use crate::field::{Exprs, Names};
+use crate::field::Names;
 use crate::identity::canonicalize_identity;
 use crate::statement::{Loop, Statement, StatementType, Write};
 use crate::text::definition_text;
@@ -48,54 +48,32 @@ fn table() -> &'static Table {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The canonical subroutines formed in one walk, each by the object it was given as: the walk holds that object.
-type Formed = HashMap<usize, Arc<Subroutine>>;
-
 /// `body` with every call, at any depth, naming the canonical form of its subroutine.
 pub(crate) fn canonical_calls(body: &Body) -> Result<Body> {
-    canonical_calls_in(body, &mut Formed::new())
+    body.map_reached(&mut |sub| canonical(&sub))
 }
 
-/// [`canonical_calls`] in a walk that has formed `formed` already.
-fn canonical_calls_in(body: &Body, formed: &mut Formed) -> Result<Body> {
-    body.try_map_stmts(&mut |stmt| {
-        let Statement::Call(call) = &**stmt else {
-            return Ok(Some(stmt.clone()));
-        };
-        call.try_map_subroutines(stmt, &mut |sub| canonical_in(sub, formed))
-            .map(Some)
-    })
+/// The canonical form of `sub`: itself when it is one.
+pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+    match sub.canonical.is_some() {
+        true => Ok(sub.clone()),
+        false => sub.map_reached(&mut |sub| canonical(&sub)),
+    }
 }
 
 /// The content of every canonical subroutine `body` calls, at any depth, by name: what `body`'s text leaves out of
 /// them, and [`with_contents`] puts back.
-pub fn canonical_contents(body: &Body) -> Vec<(Name, Arc<str>)> {
-    fn called(body: &Body, seen: &mut Vec<usize>, out: &mut Vec<(Name, Arc<str>)>) {
-        for here in body.of_types(&[StatementType::Call]) {
-            if let Statement::Call(call) = &**here.stmt() {
-                for sub in call.subroutines() {
-                    held(sub, seen, out);
-                }
-            }
-        }
-    }
-    fn held(sub: &Arc<Subroutine>, seen: &mut Vec<usize>, out: &mut Vec<(Name, Arc<str>)>) {
-        let key = Arc::as_ptr(sub) as usize;
-        if seen.contains(&key) {
-            return;
-        }
-        seen.push(key);
-        if let Some(seed) = &sub.seed {
-            held(seed, seen, out);
-        }
-        called(&sub.body, seen, out);
-        if let Some(content) = &sub.canonical {
-            out.push((sub.name, content.clone()));
-        }
-    }
+pub fn canonical_contents(body: &Body) -> Result<Vec<(Name, Arc<str>)>> {
     let mut out = Vec::new();
-    called(body, &mut Vec::new(), &mut out);
-    out
+    body.map_reached(&mut |sub| {
+        out.extend(
+            sub.canonical
+                .iter()
+                .map(|content| (sub.name, content.clone())),
+        );
+        Ok::<_, Error>(sub)
+    })?;
+    Ok(out)
 }
 
 /// `body`, read back from the text of a body whose canonical subroutines had `contents`, with each of them the
@@ -104,57 +82,10 @@ pub fn canonical_contents(body: &Body) -> Vec<(Name, Arc<str>)> {
 /// longer agree by object with a call formed beside them.
 pub fn with_contents(body: &Body, contents: &[(Name, Arc<str>)]) -> Result<Body> {
     let contents: HashMap<Name, Arc<str>> = contents.iter().cloned().collect();
-    with_contents_in(body, &contents, &mut Formed::new())
-}
-
-fn with_contents_in(
-    body: &Body,
-    contents: &HashMap<Name, Arc<str>>,
-    formed: &mut Formed,
-) -> Result<Body> {
-    body.try_map_stmts(&mut |stmt| {
-        let Statement::Call(call) = &**stmt else {
-            return Ok(Some(stmt.clone()));
-        };
-        call.try_map_subroutines(stmt, &mut |sub| with_content_in(sub, contents, formed))
-            .map(Some)
+    body.map_reached(&mut |sub| {
+        let content = contents.get(&sub.name).filter(|_| sub.canonical.is_none());
+        Ok(content.map_or_else(|| sub.clone(), |held| with_content(&sub, held.clone())))
     })
-}
-
-/// `given` with the content `contents` names for it, its seed and the subroutines it calls first.
-fn with_content_in(
-    given: &Arc<Subroutine>,
-    contents: &HashMap<Name, Arc<str>>,
-    formed: &mut Formed,
-) -> Result<Arc<Subroutine>> {
-    if given.canonical.is_some() {
-        return Ok(given.clone());
-    }
-    let key = Arc::as_ptr(given) as usize;
-    if let Some(known) = formed.get(&key) {
-        return Ok(known.clone());
-    }
-    let seed = given
-        .seed
-        .as_ref()
-        .map(|seed| with_content_in(seed, contents, formed))
-        .transpose()?;
-    let read = Arc::new(Subroutine {
-        name: given.name,
-        axes: given.axes.clone(),
-        body: with_contents_in(&given.body, contents, formed)?,
-        result: given.result,
-        seed,
-        buffers: given.buffers.clone(),
-        open: given.open,
-        canonical: None,
-    });
-    let read = match contents.get(&given.name) {
-        Some(content) => with_content(&read, content.clone()),
-        None => read,
-    };
-    formed.insert(key, read.clone());
-    Ok(read)
 }
 
 /// `sub`, built again from the parts of a canonical subroutine of `content`, as the canonical object of it.
@@ -168,37 +99,15 @@ pub fn with_content(sub: &Subroutine, content: Arc<str>) -> Arc<Subroutine> {
         buffers: sub.buffers.clone(),
         open: sub.open,
         canonical: Some(content),
+        number: sub.number.clone(),
     }))
 }
 
-/// The canonical form of `sub`: itself when it is one.
-pub fn canonical_subroutine(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-    canonical_in(sub, &mut Formed::new())
-}
-
-/// [`canonical_subroutine`] in a walk that has formed `formed` already. A subroutine is reached once by every call
-/// of it and every recurrence it seeds, at any depth, and it is formed once.
-fn canonical_in(given: &Arc<Subroutine>, formed: &mut Formed) -> Result<Arc<Subroutine>> {
-    if given.canonical.is_some() {
-        return Ok(given.clone());
+/// The canonical form of `sub`, every subroutine it reads canonical already.
+fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+    if sub.canonical.is_some() {
+        return Ok(sub.clone());
     }
-    let key = Arc::as_ptr(given) as usize;
-    if let Some(known) = formed.get(&key) {
-        return Ok(known.clone());
-    }
-    // The subroutines it calls and its seed are formed first.
-    let seed = given
-        .seed
-        .as_ref()
-        .map(|seed| canonical_in(seed, formed))
-        .transpose()?;
-    let sub = &Subroutine::new(
-        given.name,
-        given.axes.clone(),
-        canonical_calls_in(&given.body, formed)?,
-        given.result,
-        seed,
-    )?;
     // Formed over stand-ins, one per buffer in the order the identity of its storing kernel ranks them, and bound
     // back: one kernel offers the same seams whatever its buffers are called, and a recurrence, which stays in a
     // stored kernel, keeps one form.
@@ -225,23 +134,15 @@ fn canonical_in(given: &Arc<Subroutine>, formed: &mut Formed) -> Result<Arc<Subr
         .collect();
     let spelled = sub.with_buffers(sub.buffers.iter().map(|name| stand_ins[name]).collect());
     let canonical = self::formed(&spelled)?;
-    let canonical =
-        canonical.with_buffers(canonical.buffers.iter().map(|name| back[name]).collect());
-    formed.insert(key, canonical.clone());
-    Ok(canonical)
+    Ok(canonical.with_buffers(canonical.buffers.iter().map(|name| back[name]).collect()))
 }
 
 /// `sub`'s body under loops over its parameters, with one store of its result to `output` at them, as it stands.
 pub(crate) fn nest(sub: &Subroutine, output: &str) -> Body {
-    let at: Exprs = sub
-        .axes
-        .iter()
-        .map(|axis| Expression::var(axis.name.as_ref()))
-        .collect();
     let mut nest: Vec<Arc<Statement>> = sub.body.stmts().to_vec();
     nest.push(Arc::new(Statement::Write(Write {
         output: Name::from(output),
-        index: at,
+        index: sub.its_cell(),
         values: Arc::from([sub.result]),
         value_dtype: None,
         atomic: false,
@@ -249,15 +150,7 @@ pub(crate) fn nest(sub: &Subroutine, output: &str) -> Body {
     })));
     let mut stored = Body::new(nest);
     for axis in sub.axes.iter().rev() {
-        stored = Body::new(vec![Arc::new(Statement::Loop(Loop {
-            axis: axis.clone(),
-            body: stored,
-            unroll: false,
-            seed: true,
-            unrolled: false,
-            range: None,
-            step: None,
-        }))]);
+        stored = Body::new(vec![Loop::over(axis.clone(), stored)]);
     }
     stored
 }
@@ -280,10 +173,7 @@ fn storing(sub: &Subroutine) -> Result<Body> {
 fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     let stored = storing(sub)?;
     // The parameter loops are the ones around the store; what lies beside them is the subroutine's body.
-    let mut flat: Vec<Arc<Statement>> = Vec::new();
-    let mut around: Vec<Arc<crate::axis::Axis>> = Vec::new();
-    let store = unnest(&stored, &mut flat, &mut around, &is_store)?
-        .ok_or_else(|| Error::Value("a subroutine's storing kernel lost its store".into()))?;
+    let (mut flat, around, store) = unnest(&stored, &is_store)?;
     let mut rename: HashMap<Name, Name> = HashMap::new();
     let mut axes = Vec::with_capacity(sub.axes.len());
     for (position, (entry, given)) in store.index.iter().zip(sub.axes.iter()).enumerate() {
@@ -399,33 +289,37 @@ fn without_hints(text: &str) -> String {
     out
 }
 
-/// The statements of the storing kernel with the loops around its store taken off, the loops in `around` and the
-/// store returned. `is_store` tells the store by the buffer it writes.
-pub(crate) fn unnest(
-    body: &Body,
-    flat: &mut Vec<Arc<Statement>>,
-    around: &mut Vec<Arc<crate::axis::Axis>>,
-    is_store: &dyn Fn(&Name) -> bool,
-) -> Result<Option<Write>> {
-    let stores = |body: &Body| {
-        body.iter_stmts()
-            .iter()
-            .any(|stmt| matches!(&**stmt, Statement::Write(write) if is_store(&write.output)))
-    };
-    let mut store = None;
-    for stmt in body.stmts() {
-        match &**stmt {
-            Statement::Write(write) if is_store(&write.output) => {
-                store = Some(write.clone());
+/// The statements of a kernel that stores one value, the axes of the loops around its store, and the store.
+pub(crate) type Unnested = (Vec<Arc<Statement>>, Vec<Arc<Axis>>, Write);
+
+/// The kernel `body`, which stores one value, with the loops around its store taken off: its other statements, those
+/// loops and the store. `is_store` tells the store by the buffer it writes.
+pub(crate) fn unnest(body: &Body, is_store: &dyn Fn(&Name) -> bool) -> Result<Unnested> {
+    let is_own = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Write(write) if is_store(&write.output));
+    let (mut flat, mut around, mut scope) = (Vec::new(), Vec::new(), body.clone());
+    loop {
+        let mut within = None;
+        for stmt in scope.stmts() {
+            match &**stmt {
+                Statement::Loop(l) if l.body.iter_stmts().iter().any(is_own) => {
+                    around.push(l.axis.clone());
+                    within = Some(l.body.clone());
+                }
+                _ if !is_own(stmt) => flat.push(stmt.clone()),
+                _ => {}
             }
-            Statement::Loop(l) if stores(&l.body) => {
-                around.push(l.axis.clone());
-                store = unnest(&l.body, flat, around, is_store)?;
+        }
+        let store = scope.stmts().iter().find(|stmt| is_own(stmt)).cloned();
+        match (store.as_deref(), within) {
+            (Some(Statement::Write(write)), _) => return Ok((flat, around, write.clone())),
+            (_, Some(body)) => scope = body,
+            _ => {
+                return Err(Error::Value(
+                    "a kernel that stores one value lost its store".into(),
+                ));
             }
-            _ => flat.push(stmt.clone()),
         }
     }
-    Ok(store)
 }
 
 #[cfg(test)]
@@ -504,7 +398,7 @@ for i in 0..4:
         assert!(kept.canonical.is_some(), "{}", text(&normal));
         let read = body(&text(&normal));
         assert!(called(&read).canonical.is_none());
-        let back = with_contents(&read, &canonical_contents(&normal)).unwrap();
+        let back = with_contents(&read, &canonical_contents(&normal).unwrap()).unwrap();
         assert!(Arc::ptr_eq(&called(&back), &kept));
     }
 }

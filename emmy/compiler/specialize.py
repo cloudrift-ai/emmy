@@ -9,8 +9,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var
 from emmy.compiler.ir.frontend.ir import ReshapeOp, SliceOp
-from emmy.compiler.ir.loop.assembly import over_subroutines
-from emmy.compiler.ir.stmt import Body, Call, Statement, Subroutine
+from emmy.compiler.ir.stmt import Body, Subroutine
 from emmy.compiler.wire import rewrite
 
 
@@ -23,28 +22,22 @@ def _rewrite_graph(graph: Graph, fn: Callable[[object], object | None]) -> Graph
     return out
 
 
-def _rewrite_body(body: Body, fn: Callable[[object], object | None], done: dict | None = None) -> Body:
+def _rewrite_body(body: Body, fn: Callable[[object], object | None]) -> Body:
     """``body`` with ``fn`` applied to every expression and inside every loop axis, in its own statements and in
-    every subroutine it calls, each rewritten once: what the rewrite reaches in a body, which is no wire object's
-    fields but the statement module's own. A body or a subroutine nothing changed in is kept as it is, like every
-    object the rewrite reaches: a call names its subroutine by the object, so one built again is another body, whose
-    op takes its normal form again."""
-    done = {} if done is None else done
+    every subroutine it reaches: what the rewrite reaches in a body, which is no wire object's fields but the
+    statement module's own. A body or a subroutine nothing changed in is kept as it is, like every object the rewrite
+    reaches: a call names its subroutine by the object, so one built again is another body, whose op takes its normal
+    form again."""
+
+    def own(stmts: Body) -> Body:
+        mapped = stmts.map(lambda stmt: stmt.map_expressions(lambda expression: rewrite(expression, fn)))
+        mapped = [stmt.rewrite(lambda name: name, axis_fn=lambda axis: rewrite(axis, fn)) for stmt in mapped]
+        return stmts if all(new is old for new, old in zip(mapped, stmts, strict=True)) else Body(mapped)
 
     def over(target: Subroutine) -> Subroutine:
-        if target not in done:
-            axes, inner = rewrite(tuple(target.axes), fn), _rewrite_body(target.body, fn, done)
-            seed = None if target.seed is None else over(target.seed)
-            same = all(new is old for new, old in zip(axes, target.axes, strict=True)) and inner is target.body and seed is target.seed
-            done[target] = target if same else Subroutine(target.name, axes, inner, target.result, seed)
-        return done[target]
+        return target.with_body(own(target.body), axes=rewrite(target.axes, fn))
 
-    def visit(stmt: Statement) -> Statement:
-        stmt = stmt.map_expressions(lambda expression: rewrite(expression, fn))
-        return over_subroutines(stmt, over) if isinstance(stmt, Call) else stmt
-
-    stmts = [stmt.rewrite(lambda name: name, axis_fn=lambda axis: rewrite(axis, fn)) for stmt in body.map(visit)]
-    return body if all(new is old for new, old in zip(stmts, body, strict=True)) else Body(stmts)
+    return own(body.map_reached(over))
 
 
 def _bound_expression(expression: Expression, bindings: Mapping[str, int], *, extent: bool) -> Expression:

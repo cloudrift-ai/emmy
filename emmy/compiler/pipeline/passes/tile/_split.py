@@ -420,12 +420,20 @@ def _carry_stores(loop: Loop, states: dict[str, State]) -> str | None:
     return "last" if value in carried else None
 
 
+def _keeps_a_value(tile: TileOp) -> bool:
+    """Whether ``tile`` loads a buffer of its own that is no state it carries: no part of its steps is a kernel of
+    its own, since only the statements of the whole kernel store what that load reads."""
+    return not set(tile.own_buffers) <= {spec.write.output for spec in tile.states}
+
+
 def _affine_state(tile: TileOp):
     """The one state ``tile`` carries, as ``(its update, the affine reading of the step in it)``, or ``None``: several
     states, or a step that is not affine in its state (:meth:`Fold.affine`). The cell a probe packs along is the
     state's row, by what the step does with it (``TileOp.state_roles``) and not by where it stands. A step that
-    treats two of the state's own cells alike (one map for every row of a batch) names no row, and is not read."""
-    if len(tile.states) != 1:
+    treats two of the state's own cells alike (one map for every row of a batch) names no row, and is not read. A step
+    that loads another buffer of the kernel's own, a value it keeps, is not read either: what stands in that buffer
+    may be computed from the state, and the load does not show it."""
+    if len(tile.states) != 1 or _keeps_a_value(tile):
         return None
     carry = State(tile.states[0].write, tile.states[0].seed)
     rows = tile.state_roles.rows
@@ -436,10 +444,10 @@ def _affine_state(tile: TileOp):
 def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredFork] | None:
     """The split fork for a kernel that CARRIES A STATE — the unsplit walk beside one structural
     option per width the step axis divides into — or ``None`` when there is nothing to decide: a
-    step that is not affine in its state or names no one row of it (:func:`_affine_state`), a block the probe
-    cannot pack (fewer kept than mixed cells), a walk under a free loop of more than one coordinate outside the
-    carrying one (:func:`_carrying_body`), stores the parts cannot write side by side
-    (:func:`_carry_stores`), a piece of a realized split. Only the
+    step that is not affine in its state, names no one row of it or loads a value the kernel keeps
+    (:func:`_affine_state`), a block the probe cannot pack (fewer kept than mixed cells), a walk under a free loop of
+    more than one coordinate outside the carrying one (:func:`_carrying_body`), stores the parts cannot write side by
+    side (:func:`_carry_stores`), a piece of a realized split. Only the
     deferred finalize exists here (``g<n>k``): the parts' maps compose in a kernel, there is nothing
     to add atomically. The pairwise compositions of the maps (``g<n>k<p>``) are offered at one step a part,
     where the maps cost no probe; a pin may name them at any width."""
@@ -514,7 +522,7 @@ def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[Def
     the unsplit walk beside its steps composed, one step a part to every depth — the last arm of
     :func:`_carry_split_forks`, spelled the same on the same site. ``None`` when the body is no such walk, or is a
     piece of a realized split."""
-    if tile.split_taken or (walk := _row_walk(tile)) is None:
+    if tile.split_taken or _keeps_a_value(tile) or (walk := _row_walk(tile)) is None:
         return None
     # The composition reads the seed where no step writes, at the index the walk stores at.
     buffers = match.graph.buffer if match is not None else None
@@ -589,20 +597,16 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
     stored = {state for loop, above in carrying_loops(plain, states) for state in stored_states(loop, above, states)}
 
     def reach(index) -> Dim:
-        """One past the last position ``index`` reaches: a coordinate, a number, a coordinate some slots on, or one of
-        ``n`` slots a step takes in turn."""
-        if isinstance(index, Literal):
-            return Dim(int(index.value) + 1)
-        if isinstance(index, BinaryExpression) and index.op == "%" and isinstance(index.right, Literal):
-            return Dim(int(index.right.value))
-        found = affine_form(index, index.free_vars())
-        anchor = None if found is None else found[0].simplify(SimplifyCtx.empty())
-        # An own buffer is stored at a coordinate plus a number, or at a remainder, which the lines above read.
-        assert isinstance(anchor, Literal) and len(found[1]) == 1 and set(found[1].values()) == {1}, (
+        """One past the last position ``index`` reaches: a coordinate, a number, a coordinate some slots on, or the
+        digits of a coordinate."""
+        anchor, terms = affine_form(index, index.free_vars()) or (None, {})
+        anchor = None if anchor is None else anchor.simplify(SimplifyCtx.empty())
+        # An own buffer is stored at a sum of coordinates and a number.
+        assert isinstance(anchor, Literal) and all(by > 0 for by in terms.values()), (
             f"TileOp {tile.name!r}: no extent bounds the store of one of its own buffers at {index}"
         )
-        ((name, _),) = found[1].items()
-        return tile.axis_of(name).extent + int(anchor.value)
+        ends = (by * tile.axis_of(name).extent for name, by in terms.items())
+        return sum(ends, Dim(1 + int(anchor.value) - sum(terms.values())))
 
     ports = []
     for name in tile.own_buffers:

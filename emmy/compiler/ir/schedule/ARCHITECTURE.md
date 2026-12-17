@@ -384,7 +384,8 @@ buffers fit the card's shared memory, and the row runs a one-dimensional coopera
 
 A kernel that runs its states itself, inside one launch, keeps each buffer of its own (a state's slots, a kept value)
 at a route of its own, `map.<n>/scan` for the `n`-th (`TileOp.state_routes`), and the buffers take one storage,
-spelled under every key. Direct keeps them in global memory. `d1/smem` keeps each in the shared memory of the block that
+spelled under every key. A state takes two slots in either where it needs no more (`in_two_slots`). Direct keeps them
+in global memory. `d1/smem` keeps each in the shared memory of the block that
 owns it, at the cells one block holds (`own_shared_shapes`: the positions a free axis fills, the same in every store
 and load, dropped); the schedule offers it where those cells fit together, and under a sweep width (`WORK=t<n>`), where
 a cell of the grid is a block. A sweep width is offered to such a kernel though a store of its own buffers has no

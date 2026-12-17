@@ -18,8 +18,8 @@ The modules stand in a tower: each imports only the ones below it (`field`, `sta
 each other's types), from the interned names and the expression tree at the bottom, through the operation table, the
 dtypes, the axes, the field types, the statement declarations and `Body`, the protocol, the text, the ordering
 constraints and the value numbering, to `normalize/` (the driver `normalize_body` and the steps, one module per step,
-every tie-break in `ties.rs`), `identity.rs` and `strength.rs` (an emitter's spelling of an index division). Every
-file imports what it uses by name; no child module takes its parent's imports.
+every tie-break in `ties.rs`) and `identity.rs`. Every file imports what it uses by name; no child module takes its
+parent's imports.
 
 ## Data
 
@@ -144,9 +144,19 @@ state keyed by its group until the groups hold; `advance.rs` the proof that bodi
 again (`prove`), over the numbering with coordinate integers apart (`value_numbers_apart`), which no kernel identity
 reads. Statements are keyed by their position in the body they sit
 in (a `StmtRef`), so a body that holds one statement object twice numbers it twice and nothing is copied first; digest
-material is a `Key` tree hashed with BLAKE3 (`Number`, 128 bits), and every order among ties is by `Key`'s total
-order. A value carries its parameters to every statement that reads it, so a `Param` is shared, not copied, and keeps a
-fingerprint; inside a key it hashes, compares and orders as the key it holds. The operands of a commutative operation that share a number take the order whose layout key is least under a
+material is a `Key` tree hashed with BLAKE3 (`Number`, 128 bits), and every order is by `Key`'s total order. A value
+carries its parameters to every statement that reads it, so a `Param` is shared, not copied, and keeps a fingerprint;
+inside a key it hashes, compares and orders as the key it holds.
+
+**The order reads no size.** Identity is a hash of everything a value is, sizes included; an order is never by a hash.
+Two keys compare by their shape first, which is all they are with every literal left blank (an extent, an offset, a
+multiple, a constant: `Key::Literal`), and then by those literals, as numbers, in the order the shape holds them. A
+`Number` keeps the key it was made of and is compared by it, and passes over what two numbers share by the hash of the
+key or of its shape. So the same program at another size has its statements, operands, parameters and loops in the
+same order. A call is numbered by what its subroutine computes, never by its name, which is a hash. One case stays open
+by nature: two things of one shape where a size is compared with a constant of the program.
+
+The operands of a commutative operation that share a number take the order whose layout key is least under a
 bounded search: every order is tried while the groups allow at most 7! of them, generated in place, and a larger
 operation (an unrolled window sum over eight or more shifted reads, which the full search never finished) takes the
 order built position by position: canonical and independent of the input order like the full search's, but not always
@@ -158,14 +168,14 @@ once to learn the order on state rolled back, once in it, so a parameter or buff
 index the content gives it. Two loads of one buffer that tie on rank order the normal form by their names, and the
 identity stays the same whatever the buffers are called.
 
-The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies: `written_out`, a
-chain of values that are one step rolled into a recurrence, every call but a recurrence's expanded and the normal
-form of the operations taken (`operations`, which is private), and the rule for what is a subroutine
-(`normalize/repeated.rs`), read off that; `normalize_body` is both, each read once. The rule names values and
-respells none, so the kept form written out is the kernel the rule read. The operations layer keeps that true by
-its order: each round places its values, so equal values are one, and only then reads what a value is read under
-(`simplify_under_demand`). A value written once per reader, as a subroutine expanded at two calls writes it, would
-otherwise take each reader's spelling and stay two values.
+The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies: `written_out`, a chain of
+values that are one step rolled into a recurrence, every call but a recurrence's expanded, the normal form of the
+operations taken (`operations`, which is private) and the copies of one computation merged, and the rule for what is a
+subroutine (`normalize/repeated.rs`), read off that; `normalize_body` is both, with a chain among the values the rule
+names rolled and the rule read again. The rule names values and respells none, so the kept form written out is the
+kernel the rule read. The operations layer keeps that true by its order: each round places its values, so equal values
+are one, and only then reads what a value is read under (`simplify_under_demand`). A value written once per reader, as
+a subroutine expanded at two calls writes it, would otherwise take each reader's spelling and stay two values.
 
 `normalize/roll.rs` is the roll (`roll_chains`): the values of the body as given, the chains among those alike but
 for their integers, each step written out between two states and held to the step proof, and the recurrence written
@@ -180,6 +190,13 @@ recurrence holds at one step, and the two roll into one text whichever rolls fir
 across by the cells of more than one value (`across`): either side may stand over a cell of one value the other
 does not have. It returns why it left each chain, which the error of a chain that cannot be written out carries.
 
+`normalize/copies.rs` is what the two other families of the step proof share: the branches of a select
+(`normalize/selects.rs`) and the terms of a sum (`normalize/sums.rs`). A statement under loops is a `Site`. Its copies
+are cut out of the body as kernels (`slice`), read with what two of them share as buffers (`Apart`), and the one body
+they are is written back at the site (`Site::with`). `merge_given_copies` runs the two rules on the body as the join
+gives it, between the roll and the writing out, and `merge_copies` on the body written out. Both ask who reads a copy
+of the whole kernel, so the operations, which take one body at a time, merge none.
+
 `normalize/cells.rs` drops a recurrence's cell of one value (`drop_single_cells`), right after the roll: the
 parameter, its argument in every call and in every read a step back, and the cell of the seed. A recurrence is not
 written out, so one the lowering wrote would keep the cell and one the roll formed never had it.
@@ -188,31 +205,35 @@ written out, so one the lowering wrote would keep the cell and one the roll form
 under names of its own, each statement at the outermost loop around the call that binds what it reads. A subroutine
 is expanded once per demand: a second call at the same arguments, simplified under the loops around it, reads the
 value of the first for as long as the scope that holds it is open, since a layer reads one producer along many
-paths. A body that would grow past 256 statements for each statement it has is refused: a chain of subroutines each
-read at several cells, which only a recurrence holds. Placement and the merge of sibling reduce loops then share
-what two expanded bodies have in common. That merge (`normalize/siblings.rs`) reads the reduction depth of every name
-in scope, one walk a scope, and joins sibling reduce loops that walk alike and stand at one depth beside the ones
-whose load positions overlap.
+paths. A nest that would grow past 256 statements for each statement the body has is refused: a chain of subroutines
+each read at several cells, which only a recurrence holds. The bound is one nest's, since the nests beside it are work
+of their own. Placement and the merges of sibling loops then share what two expanded bodies have in common. The merge
+of reduce loops (`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step) and makes
+the loops at one place of their chain of dependences one loop. The merge of nests (`normalize/nests.rs`) is the step
+between two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over
+the loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree`
+which nests stand in one loop.
 
-`normalize/repeated.rs` is the rule: the values of the written-out body grouped by their numbers, each group asked
-whether it is repeated work (`Reads::repeated`), and the same question asked of the values the outline would make one
-subroutine. `normalize/outline.rs` makes a value a subroutine, in two layers as well: `value_subroutine`, the value
-over the bare coordinates it reads, and `outline_values`, the canonical subroutines of values that are one computation
-at other coordinates, with their parameters chosen, ordered by role and by what a site passes, and made as small as
-their sites allow. Sites that read one computation different ways (a parameter the others give at some sites and not
-at the rest, or by another expression) are a subroutine each way of reading, where that stands over fewer cells than
-one box over every site; a way used once is then no subroutine. A value that stands under a condition, that is an
-accumulation a later loop goes on folding, that reads an accumulator while it runs or that reads a recurrence a step
-back by `Recur` is no subroutine. `normalize/in_place.rs` gives the rule the one body it reads: each recurrence and
-its seed as the nest that stores them, a read of a recurrence a load of that nest's buffer. Read back, a subroutine a
-step reaches that reads the step's state is a value of the step. `expand_step_values` writes those out again and
-leaves every other call, which is the kernel the cut reads (`steps_written_out`). `normalize/subroutines.rs` holds the
-canonical form of a subroutine and the one object per content and buffer binding; a body's text does not say which of
-its subroutines are canonical, so `canonical_contents` and `with_contents` carry that beside the text where a body is
-pickled. Every step is the crate's because the normal form runs it: no knob, pin or evidence reaches it. Under the
-numbering with integers apart the order reads an integer taken apart as one mark first, whatever it is, so the copies
-of one step lay their sides alike; the integer added to a choice between coordinates (`c ? i : 0`) is taken apart as
-an affine form's is. The proof tells a place by its expression node, so it first gives every place a node of its own
+`normalize/repeated.rs` is the rule: the values of the written-out body in groups, each the values that are one
+subroutine, and each group asked whether it is repeated work (`repeated`). A group that is the subroutine of a
+repeated one over other buffers is a call of it too. Beside the rule stands the kernel the cut reads, with every
+reduction a call as its reader takes it (`reductions_outlined`). `normalize/outline.rs` makes a value a subroutine, in
+two layers as well: `value_subroutine`, the value over the bare coordinates it reads, and `outline_values`, the
+canonical subroutines of values read at other places. `normalize/arguments.rs` says what the arguments of one value
+are made of: the digits of the coordinates they read, the parameters those are, and the offset, which is the call's
+(`made_of`). Two values are one subroutine where the computation and its arguments over the parameters are equal
+(`Way`). A value that stands under a condition, that is an accumulation a later loop goes on folding, that reads an
+accumulator while it runs or that reads a recurrence a step back by `Recur` is no subroutine. `normalize/in_place.rs`
+gives the rule the one body it reads: each recurrence and its seed as the nest that stores them, a read of a
+recurrence a load of that nest's buffer. Read back, a subroutine a step reaches that reads the step's state is a value
+of the step. `expand_step_values` writes those out again and leaves every other call, which is the kernel the cut
+reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form of a subroutine and the one object
+per content and buffer binding; a body's text does not say which of its subroutines are canonical, so
+`canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is the crate's
+because the normal form runs it: no knob, pin or evidence reaches it. Under the numbering with integers apart the
+order reads an integer taken apart as one mark first, whatever it is, so the copies of one step lay their sides alike;
+the integer added to a choice between coordinates (`c ? i : 0`) or to a loaded value (`k + 1`) is taken apart as an
+affine form's is. The proof tells a place by its expression node, so it first gives every place a node of its own
 (`Statement::copy_expressions`, which keeps an equal expression as another object).
 
 ## Kernel IR bodies
@@ -263,48 +284,42 @@ tile is held once (twice by Volta's operands).
 per access outside the accesses their dimensions define, no loop asking for unrolling, and every fragment statement
 naming a layout and a role the table has.
 
-`strength.rs` is not a step of the normal form. `reduce_strength` spells every index division and remainder by a power
-of two over a dividend the ranges prove non-negative as a shift and a mask, the target's spelling. The simplifier reads
-`/` and `%` and knows no range of a shift, so an emitter runs it on the body it is about to spell and no body keeps it.
-
 ## Memos
 
 What a process remembers across bodies is five `memo::Memo`s: the normal forms, the forms of the operations, the
-written-out forms and the optimized forms (`normal_forms`, `operation_forms`, `written_forms`, `optimized_forms` in the
-normalization driver) and the identities (`identities` in `identity.rs`), each bounded by the weight its entries hold
-between them: an entry weighs the
-statements of the bodies it holds, `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of
-statements and a bound by entry count let a process that lowers many goldens hold gigabytes of normal forms. The
-caches are `quick_cache`'s: evicting by its one policy (S3-FIFO), sharded so no lock is held across a computation, and
-one asker computes a missing value while a second asker of the same key waits for it (no normalization step recurses
-into `normalize_body`). A memo's key is the body's exact form, `body::MemoKey`: equal when the statements are and so
-is everything body equality leaves out, every axis's hint and window, every expression's literals and every number a
-field holds by their bits (a signed zero keys apart from zero, every NaN alike, as the digest keys them), with a hash
-computed once and kept with the body by one walk of the subtree; no key is a printed text. A body also keeps the one
-normal form it was given (`normal_form`, `remember_normal_form`, `is_normal`, `mark_normal` in `body.rs`), so a body
-normalized twice costs one lookup and a protocol rewrite that keeps a normal form says so through that API. A normal
-form also enters `normal_forms` under its own form, since it is its own normal form: a body built again equal to one,
-which passes do often, reads it back instead of taking a round to learn it is final. It keeps, the same way, whether
-every scope of it is in dependency order (`is_sorted`, `mark_sorted`): the dependency sort's result and the canonical
-order's are, so the sort leaves such a body alone without working out its constraints. The extension's wrapper tables
-(a body's statement wrappers, a subroutine's, a term's and a recipe's one Python object) are not bounded, since a live
-object keeps its one wrapper. A purge of their dead entries walks the whole table, so the next one waits for as many
-inserts as the last left entries alive, never fewer than 1,024: an insert costs a constant share of the walks. (A
-purge due whenever the size was a multiple of 1,024 walked the table on every insert that reused a dead object's
-address, which a body made and dropped in a loop does every time: building one body took milliseconds once a few
-hundred thousand were alive.) `memo::clear_all` empties the five memos, and the extension's `clear_memos` does that
-and purges the wrapper tables of what only the memos kept alive. Nothing but time is lost, and only where a body comes
-back: the test suite calls it after every test, since a memo filled to its bound keeps its bodies and their statement
-wrappers in the worker to the end of the session.
+written-out forms and the optimized forms (a `memo::Forms` each, in the normalization driver) and the identities
+(`identities` in `identity.rs`), each bounded by the weight its entries hold between them: an entry weighs the
+statements of the bodies it holds, `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of statements
+and a bound by entry count let a process that lowers many goldens hold gigabytes of normal forms. The caches are
+`quick_cache`'s: evicting by its one policy (S3-FIFO), sharded so no lock is held across a computation, and one asker
+computes a missing value while a second asker of the same key waits for it (no normalization step recurses into
+`normalize_body`). A memo's key is the body's exact form, `body::MemoKey`: equal when the statements are and so is
+everything body equality leaves out, every axis's hint and window, every expression's literals and every number a field
+holds by their bits (a signed zero keys apart from zero, every NaN alike, as the digest keys them), with a hash computed
+once and kept with the body by one walk of the subtree; no key is a printed text. A body also keeps the one normal form
+it was given (`normal_form`, `remember_normal_form`, `is_normal`, `mark_normal` in `body.rs`), so a body normalized
+twice costs one lookup and a protocol rewrite that keeps a normal form says so through that API. A normal form also
+enters its memo under its own form, since it is its own normal form: a body built again equal to one, which passes do
+often, reads it back instead of taking a round to learn it is final. It keeps, the same way, whether every scope of it
+is in dependency order (`is_sorted`, `mark_sorted`): the dependency sort's result and the canonical order's are, so the
+sort leaves such a body alone without working out its constraints. The extension's wrapper tables (a body's statement
+wrappers, a subroutine's, a term's and a recipe's one Python object) are not bounded, since a live object keeps its one
+wrapper. A purge of their dead entries walks the whole table, so the next one waits for as many inserts as the last left
+entries alive, never fewer than 1,024: an insert costs a constant share of the walks. (A purge due whenever the size was
+a multiple of 1,024 walked the table on every insert that reused a dead object's address, which a body made and dropped
+in a loop does every time: building one body took milliseconds once a few hundred thousand were alive.)
+`memo::clear_all` empties the five memos, and the extension's `clear_memos` does that and purges the wrapper tables of
+what only the memos kept alive. Nothing but time is lost, and only where a body comes back: the test suite calls it
+after every test, since a memo filled to its bound keeps its bodies and their statement wrappers in the worker to the
+end of the session.
 
 The canonical order decides what the digest leaves open, and the lift of a body into terms reads that order: sibling
 regions are addressed by position in every recorded cut decision, and a product's operand order is its orientation
-where neither operand owns an output axis. `normalize/ties.rs` states each rule with its reason: siblings a scope may
-place either way sort by statement type name, then by their fields in declaration order with names abstracted and a
-one-element tuple after longer ones, so every store follows the values it reads and an `Assign`'s operation decides
-before its dtype; sibling loops sort by a digest of their extent; a commutative operation lists accumulators, then
-loads and the copies that widen them, then computed values with the deeper cone first, then by value. Changing a rule
-moves identities: a restamp decision.
+where neither operand owns an output axis. `normalize/ties.rs` states the two rules that stand ahead of the value, each
+with its reason: among siblings a scope may place either way, the blocks that store nothing, then the values, then the
+stores; among the operands of a commutative operation, the accumulators, then the loads and the copies that widen them,
+then the computed values with the deeper cone first. Then both go by value. Changing a rule moves identities: a restamp
+decision.
 The order permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
 turn spells by; so the normal form of the operations (`operations`) runs its rounds until one whole round leaves the
 body alone, and refuses a body that does not settle in eight. For that to settle, a number must not read what the

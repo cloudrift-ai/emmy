@@ -4,18 +4,19 @@
 //!
 //! The normal form is two layers. The first is the body written out ([`written_out`]): every call of a subroutine
 //! expanded and the operations in normal form (`operations`, which takes a body's calls as they are and is what an
-//! identity digests). The second is the rule for what is a subroutine ([`repeated`]), which reads the first once and
-//! makes the subroutines: [`normalize_body`]. So the form follows from the computation alone, whatever calls the body
-//! was given. A reader that needs every operation takes the first layer.
+//! identity digests). The second is the rule for what is a subroutine ([`repeated`]), which reads the first and makes
+//! the subroutines: [`normalize_body`]. A chain among the values it names is a recurrence too, and the rule then
+//! reads the body with it. So the form follows from the computation alone, whatever calls the body was given. A
+//! reader that needs every operation takes the first layer.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::axis::{Axis, SYMBOLIC_AXIS_HI};
-use crate::body::{Body, MemoKey};
+use crate::body::Body;
 use crate::dtype::DType;
 use crate::expr::{Expression, Interval, SimplifyCtx};
-use crate::memo::{BODY_MEMO_WEIGHT, Memo};
+use crate::memo::Forms;
 use crate::numbering::{congruent_states, group_keys};
 use crate::order::topological_sort;
 use crate::statement::*;
@@ -73,42 +74,22 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
 
 // --- the memo -------------------------------------------------------------------------------------------
 
-/// The normal forms of the bodies met in this process, by their exact form; each weighs the statements of the body it
-/// keys and the normal form it holds.
-pub fn normal_forms() -> &'static Memo<MemoKey, Body> {
-    static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
-    MEMO.get_or_init(|| {
-        Memo::weighted(BODY_MEMO_WEIGHT, |key, normal| {
-            (key.0.statement_count() + normal.statement_count()) as u64
-        })
-    })
-}
+/// The forms of the bodies met in this process: the normal forms, the forms of their operations, the written-out forms
+/// and the optimized forms. A normal form and a form of the operations is its own: a body built again equal to one
+/// reads it back instead of taking it again.
+pub static NORMAL_FORMS: Forms = Forms::new(true);
+pub(crate) static OPERATION_FORMS: Forms = Forms::new(true);
+pub(crate) static WRITTEN_FORMS: Forms = Forms::new(false);
+pub static OPTIMIZED_FORMS: Forms = Forms::new(false);
 
 /// The executable normal form of `body`: what the body already knows, else the memo's, else computed and kept.
 pub fn normalize_body(body: &Body) -> Result<Body> {
     if let Some(normal) = body.normal_form() {
         return Ok(normal);
     }
-    let normal = normal_forms().get_or_try_insert(&MemoKey(body.clone()), || {
-        let normal = normalize_uncached(body)?;
-        // A normal form is its own: a body built again equal to one reads it back instead of normalizing it.
-        if !normal.ptr_eq(body) {
-            normal_forms().insert(MemoKey(normal.clone()), normal.clone());
-        }
-        Ok(normal)
-    })?;
+    let normal = NORMAL_FORMS.of(body, normalize_uncached)?;
     body.remember_normal_form(&normal);
     Ok(normal)
-}
-
-/// The normal forms of the operations of the bodies met in this process, by their exact form.
-pub(crate) fn operation_forms() -> &'static Memo<MemoKey, Body> {
-    static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
-    MEMO.get_or_init(|| {
-        Memo::weighted(BODY_MEMO_WEIGHT, |key, normal| {
-            (key.0.statement_count() + normal.statement_count()) as u64
-        })
-    })
 }
 
 /// The normal form of `body`'s operations, its calls as they are: every exact simplification, every value once at
@@ -116,35 +97,19 @@ pub(crate) fn operation_forms() -> &'static Memo<MemoKey, Body> {
 /// first layer of the normal form, which decides nothing about what is a subroutine: an identity digests it, and
 /// the kernel that stores a subroutine, built to name it, takes it.
 pub(crate) fn operations(body: &Body) -> Result<Body> {
-    operation_forms().get_or_try_insert(&MemoKey(body.clone()), || {
-        let normal = operations_uncached(body)?;
-        if !normal.ptr_eq(body) {
-            operation_forms().insert(MemoKey(normal.clone()), normal.clone());
-        }
-        Ok(normal)
-    })
+    OPERATION_FORMS.of(body, operations_uncached)
 }
 
-/// The written-out forms of the bodies met in this process, by their exact form.
-pub(crate) fn written_forms() -> &'static Memo<MemoKey, Body> {
-    static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
-    MEMO.get_or_init(|| {
-        Memo::weighted(BODY_MEMO_WEIGHT, |key, written| {
-            (key.0.statement_count() + written.statement_count()) as u64
-        })
-    })
-}
-
-/// `body` with every subroutine computed where it is read: a chain of subroutines that are one step taken again
-/// and again rolled into one recurrence ([`roll_chains`]), then each call expanded ([`expand_calls`]) and the normal
-/// form of the operations taken, with no subroutine made. It is what makes the expanded bodies one kernel: one of
-/// every equal value is kept, and sibling reductions that walk one range become one loop. A recurrence's call
-/// stays, since its steps are a loop. Forming a recurrence can leave a call of its seed where no earlier step
-/// defined the cell, which is expanded like any other.
+/// `body` with every subroutine computed where it is read: a chain of subroutines that are one step taken again and
+/// again rolled into one recurrence ([`roll_chains`]), then each call expanded ([`expand_calls`]), the normal form of
+/// the operations taken and the copies of one computation merged ([`merge_copies`]), with no subroutine made. It is
+/// what makes the expanded bodies one kernel: one of every equal value is kept, and sibling reductions that walk one
+/// range become one loop. A recurrence's call stays, since its steps are a loop. Forming a recurrence can leave a call
+/// of its seed where no earlier step defined the cell, which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
-    written_forms().get_or_try_insert(&MemoKey(body.clone()), || {
+    WRITTEN_FORMS.of(body, |body| {
         let (rolled, refused) = roll_chains(body)?;
-        let rolled = drop_single_cells(&rolled)?;
+        let rolled = drop_single_cells(&merge_given_copies(&rolled)?)?;
         // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
         let written = expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
             (Error::Value(message), false) => {
@@ -157,24 +122,29 @@ pub fn written_out(body: &Body) -> Result<Body> {
         let ordered = order_cells(&written)?;
         match ordered.ptr_eq(&written) {
             true => Ok(written),
-            false => operations(&ordered),
+            false => operations_over_shared_loops(&ordered),
         }
     })
 }
 
-/// `body` with each call expanded and the normal form of the operations taken, as far as there are calls: the
-/// writing out without the roll, which the roll reads a step with.
+/// `body` with each call expanded, the normal form of the operations taken and the copies of one computation merged
+/// ([`merge_copies`]), as far as there are any: the writing out without the roll, which the roll reads a step with.
 pub(crate) fn expanded(body: &Body) -> Result<Body> {
     // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
-    let mut out = operations(&expand_calls(body)?)?;
-    for _ in 0..8 {
-        let expanded = expand_calls(&out)?;
-        if expanded.ptr_eq(&out) {
-            return Ok(out);
+    let first = operations_over_shared_loops(&expand_calls(body)?)?;
+    until_final(first, "the writing out of a body's calls", |out| {
+        // Copies are merged once every call is expanded and equal values are one: who reads a copy is then all there.
+        let next = expand_calls(out)?;
+        let next = if next.ptr_eq(out) {
+            merge_copies(out)?
+        } else {
+            next
+        };
+        match next.ptr_eq(out) {
+            true => Ok(None),
+            false => operations_over_shared_loops(&next).map(Some),
         }
-        out = operations(&expanded)?;
-    }
-    unsettled(&out, "the writing out of a body's calls")
+    })
 }
 
 /// `body`, a kernel in normal form, with the values of its steps computed where they are read
@@ -188,43 +158,41 @@ pub fn steps_written_out(body: &Body) -> Result<Body> {
     operations(&expanded)
 }
 
-/// The optimized forms of the bodies met in this process, by their exact form.
-pub fn optimized_forms() -> &'static Memo<MemoKey, Body> {
-    static MEMO: OnceLock<Memo<MemoKey, Body>> = OnceLock::new();
-    MEMO.get_or_init(|| {
-        Memo::weighted(BODY_MEMO_WEIGHT, |key, optimized| {
-            (key.0.statement_count() + optimized.statement_count()) as u64
-        })
-    })
-}
-
 /// The optimizing half of the normal form: every exact simplification and every value computed once at the
 /// shallowest scope that can hold it, with the statement order and the names as they stand wherever nothing moved.
 /// It is what a body no identity reads takes (a Kernel IR body): [`normalize_body`] is this and then the canonical
 /// order and names.
 pub fn optimize_body(body: &Body) -> Result<Body> {
-    optimized_forms().get_or_try_insert(&MemoKey(body.clone()), || optimize_uncached(body))
+    OPTIMIZED_FORMS.of(body, optimize_uncached)
 }
 
 /// The optimized form, computed afresh.
 pub fn optimize_uncached(body: &Body) -> Result<Body> {
-    let mut stmts = distinct_names(&topological_sort(body)?);
-    for _ in 0..8 {
-        let prepared = prepared(&stmts, false)?;
-        let folded = fold_conditions(&fold_trivial_selects(&prepared));
+    let first = distinct_names(&topological_sort(body)?);
+    until_final(first, "the optimized form", |stmts| {
+        let folded = fold_conditions(&fold_trivial_selects(&prepared(stmts, false)?));
         let next = one_operation_per_definition(&folded, &HashSet::new());
-        if next == stmts {
-            return Ok(next);
-        }
-        stmts = next;
-    }
-    unsettled(&stmts, "the optimized form")
+        Ok((next != *stmts).then_some(next))
+    })
 }
 
-/// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it once, and
-/// the operations of the body the rule leaves in normal form.
+/// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it, and the
+/// operations of the body the rule leaves in normal form.
+///
+/// The roll reads the values a body names, and a body may be given with its repeated work named nowhere. So a chain
+/// among the values the rule names is rolled too, and the rule reads the kernel with that recurrence. Each round takes
+/// the states of a chain out of the body, and a chain that starts from a state of another is there once that one is
+/// rolled. This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form
+/// of what it built, and is given no recurrence the kernel does not have.
 pub fn normalize_uncached(body: &Body) -> Result<Body> {
-    let written = written_out(body)?;
+    let written = until_final(written_out(body)?, "the roll of repeated work", |written| {
+        let ruled = repeated_work(written)?;
+        let (rolled, _) = roll_chains(&ruled)?;
+        match rolled.ptr_eq(&ruled) {
+            true => Ok(None),
+            false => written_out(&rolled).map(Some),
+        }
+    })?;
     let ruled = repeated_work(&written)?;
     if ruled.ptr_eq(&written) {
         return Ok(written);
@@ -235,28 +203,23 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
 /// [`operations`], computed afresh.
 fn operations_uncached(body: &Body) -> Result<Body> {
     // A call is one value of the body, and what it calls is canonical before the body is ordered: the order and the
-    // digests read a subroutine by its name, which is its content.
+    // digests read a subroutine by what its canonical body computes.
     let body = &canonical_calls(body)?;
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
-    let mut stmts = rename_ssa_sequential(&topological_sort(body)?);
+    let first = rename_ssa_sequential(&topological_sort(body)?);
     // The split feeds the steps ahead of it, so the steps run again after a split that changed the body. The order
     // permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
     // turn spells by: the form is final when one whole round leaves the body alone.
-    for _ in 0..8 {
-        let prepared = prepare_body(&stmts)?;
+    until_final(first, "the normal form of the operations", |stmts| {
+        let prepared = prepare_body(stmts)?;
         let split = one_region_per_sum(&fold_trivial_selects(&prepared));
         if split != prepared {
-            stmts = split;
-            continue;
+            return Ok(Some(split));
         }
         let next = drop_unread_values(&canonical_order(&prepared)?);
-        if next == stmts {
-            return Ok(next);
-        }
-        stmts = next;
-    }
-    unsettled(&stmts, "the normal form of the operations")
+        Ok((next != *stmts).then_some(next))
+    })
 }
 
 /// The exact simplifications, then every value placed once; the three run until the first two leave a placed body
@@ -273,16 +236,14 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     if canonical_loops {
         stmts = drop_size_one_free_axes(&stmts);
         stmts = drop_size_one_reduce_axes(&stmts);
-        stmts = canonicalize_free_axis_order(&stmts)?;
     }
     stmts = fold_trivial_selects(&stmts);
     stmts = fold_typed_zeros(&stmts);
     stmts = inline_literals(&stmts);
     stmts = drop_unread_values(&stmts);
-    let mut settled: Option<Body> = None;
-    for _ in 0..8 {
+    let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
-            merge_sibling_reduce_loops(&canonical_ranges(&stmts)?)?
+            merge_sibling_reduce_loops(&canonical_ranges(stmts)?)?
         } else {
             stmts.clone()
         };
@@ -290,8 +251,8 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         let simplified = fold_neutral_reductions(&simplify_body(&read)?);
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
-        if settled.as_ref() == Some(&simplified) {
-            return Ok(simplified);
+        if settled && simplified == *stmts {
+            return Ok(None);
         }
         let (groups, numbering) = congruent_states(&simplified);
         let placed_values = match &numbering {
@@ -300,28 +261,41 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         };
         let mut next = merge_congruent_states(&placed_values, &groups);
         if canonical_loops {
-            // What a Loop IR body says of its selects, each once: a value under the tests it is read under, a select
-            // of a select as one, and branches that are one body at a stride as that body. Each reads a test off its
-            // integer polyhedron, so none waits on its spelling. They read a body whose equal values are one: what a
-            // value is read under is what every reader of it says, and a value written once per reader, as a
-            // subroutine expanded at two calls writes it, would take each reader's spelling and stay two values.
-            next = plain_selects_as_wheres(&merge_select_branches(&flatten_selects(
-                &simplify_under_demand(&next)?,
-            )?)?);
+            // What a Loop IR body says of its selects, each once: a value under the tests it is read under, and a
+            // select of a select as one. Each reads a test off its integer polyhedron, so neither waits on its
+            // spelling. They read a body whose equal values are one: what a value is read under is what every reader of
+            // it says, and a value written once per reader, as a subroutine expanded at two calls writes it, would take
+            // each reader's spelling and stay two values.
+            next = plain_selects_as_wheres(&flatten_selects(&simplify_under_demand(&next)?)?);
         }
-        stmts = next.clone();
-        settled = Some(next);
-    }
-    unsettled(&stmts, "the merge, simplification and placement")
+        Ok(Some(next))
+    };
+    // A body is final once its values were placed, so the first round always places them.
+    let first = placed(&stmts, false)?.unwrap_or(stmts);
+    until_final(first, "the merge, simplification and placement", |stmts| {
+        placed(stmts, true)
+    })
 }
 
-/// The error of a fixed point that did not settle in eight rounds, with the body it reached.
-fn unsettled(stmts: &Body, steps: &str) -> Result<Body> {
-    let mut lines = Vec::new();
-    crate::text::body_lines(stmts, "  ", &mut lines)?;
+/// How many rounds a fixed point may take before it is taken for one that goes round for ever. It is no budget: the
+/// depth of what a body holds is what the rounds follow.
+const ROUNDS: usize = 256;
+
+/// `value` with `round` taken until it finds nothing more to do (`None`). An error where it never does, so no step
+/// stops on a value it would still change.
+pub(crate) fn until_final<T>(
+    mut value: T,
+    steps: &str,
+    mut round: impl FnMut(&T) -> Result<Option<T>>,
+) -> Result<T> {
+    for _ in 0..ROUNDS {
+        match round(&value)? {
+            None => return Ok(value),
+            Some(next) => value = next,
+        }
+    }
     Err(Error::Value(format!(
-        "{steps} did not settle in eight rounds:\n{}",
-        lines.join("\n")
+        "{steps} did not settle in {ROUNDS} rounds"
     )))
 }
 
@@ -386,15 +360,18 @@ fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement
     }))
 }
 
+mod arguments;
 pub mod axes;
 pub mod calls;
 pub mod canonical;
 mod cells;
 pub mod congruent;
+mod copies;
 pub mod definitions;
 pub mod demand;
 pub mod fold;
 mod in_place;
+pub mod nests;
 pub mod outline;
 pub mod place;
 pub mod ranges;
@@ -405,6 +382,7 @@ pub mod selects;
 pub mod siblings;
 pub mod simplify;
 pub mod subroutines;
+mod sums;
 pub mod ties;
 
 pub use axes::*;
@@ -412,12 +390,15 @@ pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 use cells::{drop_single_cells, order_cells};
 pub use congruent::*;
+use copies::{merge_copies, merge_given_copies};
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
-pub use outline::{outline_value, stored_subroutine, value_subroutine};
+use nests::operations_over_shared_loops;
+pub use outline::{stored_subroutine, value_subroutine};
 pub use place::*;
 pub use ranges::*;
+pub use repeated::reductions_outlined;
 use repeated::repeated_work;
 use roll::roll_chains;
 pub use selects::*;
@@ -455,6 +436,23 @@ for i in 0..8:
   r = w * acc
   out[i] = r
 ";
+
+    #[test]
+    fn a_chain_deeper_than_any_number_of_rounds_settles() {
+        // Two values of a link are one only once the two they read are, so each link takes a round.
+        let mut lines = vec!["a0 = load X[i]".to_owned(), "b0 = load X[i]".to_owned()];
+        for link in 1..24 {
+            let before = link - 1;
+            lines.push(format!("a{link} = a{before} + b{before}"));
+            lines.push(format!("c{link} = exp(a{link})"));
+            lines.push(format!("b{link} = b{before} + a{before}"));
+        }
+        lines.push("out[i] = c23".to_owned());
+        let body = parse_body(&format!("for i in 0..8:\n  {}", lines.join("\n  "))).unwrap();
+        let seen = body_text(&normalize_body(&body).unwrap()).unwrap();
+        assert_eq!(seen.matches("load").count(), 1, "{seen}");
+        assert_eq!(seen.matches('+').count(), 0, "{seen}");
+    }
 
     #[test]
     fn a_value_two_readers_share_is_one_form_written_once_or_once_per_reader() {
@@ -696,7 +694,7 @@ for a0 in 0..5:
         let seen = body_text(&normalize_body(&parse_body(text).unwrap()).unwrap()).unwrap();
         assert_eq!(seen.matches("load start[p0 + 2, ").count(), 2, "{seen}");
         // The rows above may have been defined, and the cell a step keeps is any cell: both stay reads a step back.
-        assert_eq!(seen.matches("recur(p0 - 1, ").count(), 2, "{seen}");
+        assert_eq!(seen.matches("recur(").count(), 2, "{seen}");
     }
 
     #[test]

@@ -7,7 +7,7 @@ an SSA program over a named iteration space:
     axes              : computed property  — iteration space walked from body's Loop tree
     reduce_axis_names : computed property  — names of axes whose Loop wraps an Accum
     loads / writes    : computed property  — the body's Load / Write stmts
-    analyze()         : BodyAnalysis           — precomputed name → def / scope / reduce-axis / live-axes
+    analyze()         : BodyAnalysis           — precomputed name → def / scope / reduce-axis
     written_out()     : WrittenOut             — the kernel with every subroutine but a recurrence computed where read
     __iter__          : Iterator[Statement]     — pre-order walk (via ``Body.iter``)
 

@@ -1,0 +1,2 @@
+# A number keeps the hash of its shape once it has been ordered; its own hash, equality and order never change.
+ignore-interior-mutability = ["emmy_ir::numbering::key::Number"]

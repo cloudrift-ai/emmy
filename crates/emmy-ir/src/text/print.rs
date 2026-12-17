@@ -1,5 +1,6 @@
 //! The printer: a statement to its line, a block's statements indented under its header, a body to its lines.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::INDENT;
@@ -257,23 +258,10 @@ pub fn body_lines(body: &Body, indent: &str, out: &mut Vec<String>) -> Result<()
 /// A body's whole text: the subroutines its calls name, each once and ahead of its callers, then its statements.
 pub fn body_text(body: &Body) -> Result<String> {
     let mut out = Vec::new();
-    let mut found: Vec<Arc<Subroutine>> = Vec::new();
-    subroutines(body, &mut found)?;
-    for sub in &found {
+    for sub in &subroutines(body)? {
         definition(sub, &mut out)?;
     }
     body_lines(body, "", &mut out)?;
-    Ok(out.join("\n"))
-}
-
-/// The text of `target`'s definition, after those of its seed and of the subroutines its body calls.
-pub fn definitions_text(target: &Arc<Subroutine>) -> Result<String> {
-    let mut found: Vec<Arc<Subroutine>> = Vec::new();
-    defined(target, &mut found)?;
-    let mut out = Vec::new();
-    for sub in &found {
-        definition(sub, &mut out)?;
-    }
     Ok(out.join("\n"))
 }
 
@@ -286,11 +274,6 @@ pub fn statement_text(stmt: &Arc<Statement>) -> Result<String> {
 /// backtick), which is as structural.
 pub fn structural_text(stmt: &Arc<Statement>) -> String {
     statement_text(stmt).unwrap_or_else(|_| format!("{stmt:?}"))
-}
-
-/// A body's text as digest material (`structural_text` over a body).
-pub fn structural_body_text(body: &Body) -> String {
-    body_text(body).unwrap_or_else(|_| format!("{body:?}"))
 }
 
 fn definition(sub: &Subroutine, out: &mut Vec<String>) -> Result<()> {
@@ -324,40 +307,25 @@ pub(crate) fn definition_text(sub: &Subroutine) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// The subroutines `body` calls, a callee ahead of its caller, each name once; two subroutines of one name are
+/// The subroutines `body` reaches, a callee ahead of its caller, each name once; two subroutines of one name are
 /// refused unless they are one definition bound to other buffers.
-fn subroutines(body: &Body, found: &mut Vec<Arc<Subroutine>>) -> Result<()> {
-    for here in body.of_types(&[StatementType::Call]) {
-        let Statement::Call(call) = &**here.stmt() else {
-            continue;
+fn subroutines(body: &Body) -> Result<Vec<Arc<Subroutine>>> {
+    let mut found: Vec<Arc<Subroutine>> = Vec::new();
+    let mut at: HashMap<Name, usize> = HashMap::new();
+    body.map_reached(&mut |sub| {
+        let Some(first) = at.get(&sub.name) else {
+            at.insert(sub.name, found.len());
+            found.push(sub.clone());
+            return Ok(sub);
         };
-        // The recurrence a call names stands above the call, and so does the value of its step it calls.
-        for sub in call.subroutines().collect::<Vec<_>>().into_iter().rev() {
-            defined(sub, found)?;
+        let first = found[*first].with_buffers(sub.buffers.clone());
+        match definition_text(&first)? == definition_text(&sub)? {
+            true => Ok(sub),
+            false => Err(Error::Value(format!(
+                "two subroutines are named {}: a body's text defines a name once",
+                crate::expr::python_repr(&sub.name)
+            ))),
         }
-    }
-    Ok(())
-}
-
-/// `target` among the subroutines `found`, after its seed and the subroutines its body calls.
-fn defined(target: &Arc<Subroutine>, found: &mut Vec<Arc<Subroutine>>) -> Result<()> {
-    if let Some(seed) = &target.seed {
-        defined(seed, found)?;
-    }
-    subroutines(&target.body, found)?;
-    match found.iter().find(|sub| sub.name == target.name) {
-        None => found.push(target.clone()),
-        Some(first) if Arc::ptr_eq(first, target) => {}
-        Some(first) => {
-            if definition_text(&first.with_buffers(target.buffers.clone()))?
-                != definition_text(target)?
-            {
-                return Err(Error::Value(format!(
-                    "two subroutines are named {}: a body's text defines a name once",
-                    crate::expr::python_repr(&first.name)
-                )));
-            }
-        }
-    }
-    Ok(())
+    })?;
+    Ok(found)
 }
