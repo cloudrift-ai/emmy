@@ -1578,7 +1578,8 @@ for r in 0..4:
             chosen("2 * i + 1 < j")
         );
         let value = |of: &str| {
-            let given = format!("for i in 0..5:\n  for j in 0..5:\n    v = {of}\n    O[i, j] = v");
+            let given =
+                format!("for i in 0..5:\n  for j in 0..5:\n    f32 v = {of}\n    O[i, j] = v");
             text(&normalize_uncached(&body(&given)).unwrap())
         };
         assert_eq!(value("(j + 3 - j) / 2 + i"), value("1 + i"));
@@ -1697,7 +1698,7 @@ for r in 0..4:
   out[a0] = o",
         );
         assert!(
-            mixed.contains("2.0 * in0") && mixed.contains("2.0 * in1"),
+            mixed.contains("v0 = 2 * in0") && mixed.contains("v1 = 2.0 * in1 + v0"),
             "{mixed}"
         );
     }

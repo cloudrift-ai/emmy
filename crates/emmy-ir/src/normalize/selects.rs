@@ -54,11 +54,11 @@ use crate::{Name, Result};
 /// its buffer. A value both branches read, or something else reads too, is computed everywhere already. A test that
 /// reads a coordinate stays a select's: a value reads values, not coordinates.
 pub fn plain_selects_as_wheres(body: &Body) -> Body {
-    plain_selects_in(body, &HashSet::new())
+    plain_selects_in(body, &HashSet::new(), &value_types(body))
 }
 
 /// [`plain_selects_as_wheres`] in a scope whose enclosing scopes define the values `outer`.
-fn plain_selects_in(body: &Body, outer: &HashSet<Name>) -> Body {
+fn plain_selects_in(body: &Body, outer: &HashSet<Name>, types: &HashMap<Name, DType>) -> Body {
     let stmts = body.stmts();
     let defined: HashMap<Name, usize> = stmts
         .iter()
@@ -122,7 +122,7 @@ fn plain_selects_in(body: &Body, outer: &HashSet<Name>) -> Body {
                     stmt,
                     nested
                         .iter()
-                        .map(|inner| plain_selects_in(inner, &values))
+                        .map(|inner| plain_selects_in(inner, &values, types))
                         .collect(),
                 );
             }
@@ -152,7 +152,7 @@ fn plain_selects_in(body: &Body, outer: &HashSet<Name>) -> Body {
                                 Expression::var(otherwise.value.as_ref()),
                             ],
                         ),
-                        dtype: None,
+                        dtype: types.get(&select.name).copied(),
                     }))
                 }
                 _ => stmt.clone(),
@@ -209,7 +209,7 @@ pub(crate) fn masks_as_selects(body: &Body) -> Body {
         }
         let tests = [test.clone(), truth(true)];
         let arms = tests.into_iter().zip(arms.iter().cloned());
-        Some(choice(mask.name, arms, dtype, &mut taken))
+        Some(choice(mask.name, arms, dtype, &types, &mut taken))
     })
 }
 
@@ -261,7 +261,13 @@ pub(crate) fn operations_into_choices(body: &Body) -> Result<Body> {
         };
         let dtype = types.get(&on.name).copied()?;
         let tests = select.branches.iter().map(|branch| branch.select.clone());
-        Some(choice(on.name, tests.zip(arms), dtype, &mut taken))
+        // What the operation gives of a literal is a literal of its type, or it is computed as any other value is.
+        let holds = |arm: &Expression| match arm.as_literal() {
+            Some(literal) => !dtype.is_whole() || dtype.holds(literal.value.as_f64()),
+            None => true,
+        };
+        (arms.iter().all(holds))
+            .then(|| choice(on.name, tests.zip(arms), dtype, &types, &mut taken))
     });
     match failed {
         Some(err) => Err(err),
@@ -280,9 +286,6 @@ fn given_by<'a>(
     let Some((op, args)) = on.value.operation() else {
         return Ok(None);
     };
-    if on.dtype.is_some() {
-        return Ok(None);
-    }
     let sum = affine_node(op, args, ExprClass::Value);
     for name in &on.value.free_vars() {
         let Some(select) = selects.get(name) else {
@@ -295,6 +298,10 @@ fn given_by<'a>(
             literal.is_some_and(|lit| lit.value.as_f64().is_infinite())
         };
         if sum && !select.branches.iter().any(infinite) {
+            continue;
+        }
+        // A quotient of integers is a whole number, which folding two literals is not.
+        if op == Operation::Divide && types.get(name).is_some_and(|dtype| dtype.is_whole()) {
             continue;
         }
         let mut arms = Vec::with_capacity(select.branches.len());
@@ -328,28 +335,29 @@ fn given_by<'a>(
 }
 
 /// The select `name` of `arms`, each with the test it is taken under, with the values it picks from defined ahead of
-/// it: a literal is one of type `dtype`.
-fn choice(
+/// it: a literal and what an arm computes say the type `dtype` of the choice, and an integer is converted ahead of a
+/// choice of floats, so a branch that is all that is left of it is a float.
+pub(crate) fn choice(
     name: Name,
     arms: impl Iterator<Item = (Expression, Expression)>,
     dtype: DType,
+    types: &HashMap<Name, DType>,
     taken: &mut HashSet<Name>,
 ) -> Body {
     let mut out: Vec<Arc<Statement>> = Vec::new();
     let mut branches: Vec<SelectBranch> = Vec::new();
     for (select, arm) in arms {
-        let value = match arm.as_var() {
-            Some(held) => *held,
-            None => fresh(&name, taken),
-        };
+        let whole = |name: &Name| types.get(name).is_some_and(|held| held.is_whole());
+        let held = (arm.as_var()).filter(|held| dtype.is_whole() || !whole(held));
+        let value = held.copied().unwrap_or_else(|| fresh(&name, taken));
         if arm.as_literal().is_some() {
             out.push(Arc::new(Statement::Let(Let {
                 name: value,
                 value: arm,
                 dtype: Some(dtype),
             })));
-        } else if arm.as_var().is_none() {
-            out.push(assign(&value, arm, None));
+        } else if held.is_none() {
+            out.push(assign(&value, arm, Some(dtype)));
         }
         branches.push(SelectBranch { value, select });
     }
@@ -361,7 +369,7 @@ fn choice(
 }
 
 /// `body` with each statement `by` gives others for those others.
-fn spliced(body: &Body, by: &mut dyn FnMut(&Arc<Statement>) -> Option<Body>) -> Body {
+pub(crate) fn spliced(body: &Body, by: &mut dyn FnMut(&Arc<Statement>) -> Option<Body>) -> Body {
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         let nested = stmt.nested();

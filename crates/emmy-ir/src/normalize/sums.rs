@@ -475,9 +475,9 @@ for j in 0..5:
         )];
         for k in taps {
             let at = *k as i64 - padded;
-            lines.push(format!("    w{k} = load W[c, {k}]"));
+            lines.push(format!("    f32 w{k} = load W[c, {k}]"));
             lines.push(format!(
-                "    r{k} = load X[0 <= t + {at} && t + {at} < 9 ? t + {at} : 0, c]"
+                "    f32 r{k} = load X[0 <= t + {at} && t + {at} < 9 ? t + {at} : 0, c]"
             ));
             lines.push("    none = 0.0".to_owned());
             let tests: Vec<String> = [
@@ -507,7 +507,9 @@ for j in 0..5:
         for padded in [0, 3] {
             let seen = normal(&convolved(&[0, 1, 2, 3], padded));
             assert_eq!(seen.matches("load W").count(), 1, "{seen}");
-            assert_eq!(seen.matches("in 0..4:").count(), 1, "{seen}");
+            // The taps the padding holds nothing under are no trips.
+            let taps = if padded == 0 { "in 0..4:" } else { " of 4:" };
+            assert_eq!(seen.matches(taps).count(), 1, "{seen}");
             assert_eq!(seen.matches("<- add(").count(), 1, "{seen}");
         }
     }
@@ -525,8 +527,8 @@ for j in 0..5:
         let folded = "for c in 0..16:
   for t in 0..6:
     for k in 0..4:
-      w = load W[c, k]
-      x = load X[t + k, c]
+      f32 w = load W[c, k]
+      f32 x = load X[t + k, c]
       p = w * x
       s <- add(s, p) over k
     out[c, t] = s";

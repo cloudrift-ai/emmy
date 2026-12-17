@@ -1737,7 +1737,6 @@ impl Reading<'_> {
                 Ok(Some(Arc::new(Statement::Load(Load {
                     input: Name::from(BACK),
                     index,
-                    dtype: None,
                     ..load.clone()
                 }))))
             }
@@ -1750,18 +1749,8 @@ impl Reading<'_> {
                         }
                         _ => call.args.to_vec(),
                     };
-                    // What the step starts from may be a buffer or a value, and is read alike.
-                    let dtype = match Some(target) == self.state {
-                        true => None,
-                        false => returned(&call.target.0, self.types),
-                    };
-                    return Ok(Some(Arc::new(Statement::Load(Load {
-                        names: Arc::from([call.name]),
-                        input: *buffer,
-                        index: index.into(),
-                        dtype,
-                        carried: Name::from(""),
-                    }))));
+                    let dtype = returned(&call.target.0, self.types);
+                    return Ok(Some(Load::of(call.name, *buffer, index.into(), dtype)));
                 }
                 call.try_map_subroutines(stmt, &mut |target| self.over(target))
                     .map(Some)
@@ -1796,6 +1785,7 @@ impl Reading<'_> {
                     start.result,
                     seed_buffer(self.seeds.len()),
                     start.its_cell(),
+                    returned(&start, self.types),
                 )]);
                 self.seeds.push(start.clone());
                 self.held.push(sub.clone());
@@ -2435,7 +2425,8 @@ for t in 0..3:
     /// A forward substitution over the rows of a five by five matrix, a row a step: row `r` takes the rows before
     /// it. The step of the first row sums over one row, so it holds no loop where the others hold one.
     fn rows() -> String {
-        let mut text = "sub start(i in 0..5, j in 0..5) -> z:\n  z = load A[i, j]\n".to_string();
+        let mut text =
+            "sub start(i in 0..5, j in 0..5) -> z:\n  f32 z = load A[i, j]\n".to_string();
         let mut before = "start".to_string();
         for row in 1..5 {
             text.push_str(&format!(

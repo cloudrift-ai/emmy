@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::Name;
 use crate::axis::{Axis, Range};
 use crate::body::{Body, Subroutine};
+use crate::dtype::DType;
 use crate::expr::Expression;
 use crate::field::{Exprs, SubroutineRef};
 use crate::statement::*;
@@ -29,13 +30,13 @@ pub fn seeded_accumulators(stmt: &Statement) -> Vec<Name> {
 }
 
 impl Load {
-    /// The load of one cell of `input`, its type left to the buffer.
-    pub fn of(name: Name, input: Name, index: Exprs) -> Arc<Statement> {
+    /// The load of one cell of `input`, of type `dtype`, or what the buffer says.
+    pub fn of(name: Name, input: Name, index: Exprs, dtype: Option<DType>) -> Arc<Statement> {
         Arc::new(Statement::Load(Load {
             names: Arc::from([name]),
             input,
             index,
-            dtype: None,
+            dtype,
             carried: Name::from(""),
         }))
     }

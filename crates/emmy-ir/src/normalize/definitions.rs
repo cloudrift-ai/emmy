@@ -9,10 +9,12 @@ use super::fold::read_counts;
 use super::{assign, folded, ties, with_bodies};
 use crate::Name;
 use crate::body::Body;
+use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression};
 use crate::normalize::canonical::{affine_node, affine_sum, affine_terms};
 use crate::statement::*;
+use crate::types::{computed_at, computes, value_types};
 
 /// Every definition one operation over names and literals: a nested operation node of an `Assign`'s value is a
 /// definition of its own ahead of its reader, and an `Accum` sums a name or a literal. An affine region (a sum with its
@@ -38,7 +40,11 @@ fn definitions(body: &Body, exposed: &HashSet<Name>, across: bool) -> Body {
     let mut taken = calls::names(body);
     let split = scope(body, &mut taken);
     let counts = read_counts(&split, exposed);
-    merge_affine(&split, &counts, across)
+    let types = match across {
+        true => value_types(&split),
+        false => HashMap::new(),
+    };
+    merge_affine(&split, &counts, across.then_some(&types))
 }
 
 /// `body` with the sign of a factor the sign of the product, and the sign of what a sum folds the sign of the sum.
@@ -69,12 +75,17 @@ pub(crate) fn signs_outwards(body: &Body) -> Body {
             }
         }
     });
+    let mut types: Option<HashMap<Name, DType>> = None;
     let mut signed: HashMap<Name, Expression> = HashMap::new();
     for stmt in body.iter_stmts() {
         if let Statement::Assign(a) = &*stmt
-            && a.dtype.is_none()
             && let Some(value) = negated(&a.value)
             && value.free_vars().iter().all(|name| !running.contains(name))
+            // The negation of an unsigned integer is no negation where another type reads it, and one that is
+            // converted is converted ahead of its readers.
+            && let types = types.get_or_insert_with(|| value_types(body))
+            && let Some(dtype) = computed_at(a, types)
+            && dtype.is_none_or(|dtype| !dtype.is_whole())
         {
             signed.insert(a.name, value);
         }
@@ -118,7 +129,6 @@ fn signs_in(
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         if let Statement::Assign(a) = &**stmt
-            && a.dtype.is_none()
             && let Some((op @ (Operation::Multiply | Operation::Divide), args)) =
                 a.value.operation()
             && let held = args.iter().map(|arg| signed.get(arg.as_var()?))
@@ -129,8 +139,11 @@ fn signs_in(
             let plain = plain.map(|(arg, held)| held.unwrap_or(arg).clone());
             let value = Expression::apply(op, plain.collect());
             let odd = held.iter().flatten().count() % 2 == 1;
-            let value = if odd { minus(value) } else { value };
-            out.push(assign(&a.name, value, None));
+            let product = if odd { fresh(&a.name, taken) } else { a.name };
+            out.push(assign(&product, value, a.dtype));
+            if odd {
+                out.push(assign(&a.name, minus(Expression::var(&product)), a.dtype));
+            }
             continue;
         }
         let given = stmt;
@@ -167,7 +180,7 @@ fn signs_in(
                     _ => Some(inner.clone()),
                 });
                 stmt = with_bodies(&stmt, vec![renamed]);
-                behind.push(assign(name, minus(Expression::var(&sum)), None));
+                behind.push(assign(name, minus(Expression::var(&sum)), accum.dtype));
             }
         }
         let nested = stmt.nested();
@@ -187,8 +200,14 @@ fn signs_in(
 /// Every affine definition read exactly once, by an expression of a later `Assign` at a place every node above which
 /// is affine, joined into that reader's region. The reader stands in the definition's scope, or with `across` in a
 /// scope under it. Nothing from the definition to the end of the statement that holds the reader may redefine a name
-/// the definition reads (a read of an accumulator between two updates observes the first).
-fn merge_affine(body: &Body, counts: &HashMap<Name, usize>, across: bool) -> Body {
+/// the definition reads (a read of an accumulator between two updates observes the first). Both compute in one float
+/// type: a definition that is converted ahead of its reader, or an integer one, keeps the rounding or the wrap it has.
+/// `across` gives the types; a kernel states its own, and there one that says a type stays.
+fn merge_affine(
+    body: &Body,
+    counts: &HashMap<Name, usize>,
+    across: Option<&HashMap<Name, DType>>,
+) -> Body {
     let mut stmts: Vec<Arc<Statement>> = body
         .stmts()
         .iter()
@@ -213,14 +232,13 @@ fn merge_affine(body: &Body, counts: &HashMap<Name, usize>, across: bool) -> Bod
             index += 1;
             continue;
         };
-        let joins = definition.dtype.is_none()
-            && counts.get(&definition.name).copied() == Some(1)
-            && affine_node_of(&definition.value);
+        let joins =
+            counts.get(&definition.name).copied() == Some(1) && affine_node_of(&definition.value);
         let reader = stmts
             .iter()
             .enumerate()
             .skip(index + 1)
-            .find_map(|(at, stmt)| Some((at, reader_of(stmt, definition.name, across)?)));
+            .find_map(|(at, stmt)| Some((at, reader_of(stmt, definition.name, across.is_some())?)));
         let Some((at, reader)) = reader.filter(|_| joins) else {
             index += 1;
             continue;
@@ -233,8 +251,15 @@ fn merge_affine(body: &Body, counts: &HashMap<Name, usize>, across: bool) -> Bod
         for stmt in &stmts[index + 1..=at] {
             defined(stmt, &mut between);
         }
+        let one_type = match across {
+            Some(types) => computed_at(definition, types).is_some_and(|own| match own {
+                Some(own) => !own.is_whole() && computes(target, types) == Some(own),
+                None => true,
+            }),
+            None => definition.dtype.is_none(),
+        };
         let redefined = between.iter().any(|name| definition.value.reads(*name));
-        if redefined || !affine_path(&target.value, definition.name) {
+        if redefined || !one_type || !affine_path(&target.value, definition.name) {
             index += 1;
             continue;
         }

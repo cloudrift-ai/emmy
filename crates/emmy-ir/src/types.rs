@@ -10,6 +10,7 @@
 //! the property as a check, and its error names the statement.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::body::{Body, Subroutine};
 use crate::dtype::{DType, promote};
@@ -23,7 +24,8 @@ use crate::{Error, Name, Result};
 /// promotion of its operands' dtypes ([`promote`]). A literal contributes no dtype (`2 * x` computes at `x`'s, as
 /// `x + x` does), so a value of literals alone is f32, or i32 where every literal is an integer; but a float literal
 /// over integer operands alone makes the operation a float one (`0.5 * code`). A choice promotes its two sides, and a
-/// cast to `int` is i32.
+/// cast to `int` is i32. A square and a power of f16 are f32: either passes what f16 holds at operands it holds, as the
+/// squares of a norm do.
 pub fn promoted<E>(
     value: &Expression,
     of: &mut dyn FnMut(&Name) -> std::result::Result<Option<DType>, E>,
@@ -46,12 +48,19 @@ pub fn promoted<E>(
         for operand in &operands {
             held.extend(named(operand, of)?);
         }
-        let integer = |dtype: &DType| dtype.is_integer() || *dtype == DType::Bool;
         let floats = |e: &Expression| matches!(&**e, Expr::Literal(literal) if literal.dtype == LitType::Float);
-        if !held.is_empty() && held.iter().all(integer) && operands.iter().any(floats) {
+        if !held.is_empty()
+            && held.iter().all(|dtype| dtype.is_whole())
+            && operands.iter().any(floats)
+        {
             held.push(DType::F32);
         }
-        Ok((!held.is_empty()).then(|| promote(Some(op), &held)))
+        let overflows = op == Operation::Pow
+            || matches!((op, &operands[..]), (Operation::Multiply, [one, other]) if one == other);
+        Ok((!held.is_empty()).then(|| match promote(Some(op), &held) {
+            DType::F16 if overflows => DType::F32,
+            dtype => dtype,
+        }))
     }
     fn integers(value: &Expression) -> bool {
         !matches!(&**value, Expr::Literal(literal) if literal.dtype == LitType::Float)
@@ -65,23 +74,48 @@ pub fn promoted<E>(
 
 /// The type of each value `body` defines, at any depth: the one its statement says, else the one its operands give it
 /// together. A reduction that says none and picks no value of those it folds adds at f32. A name the body only reads is
-/// a coordinate, an integer. A value whose operands do not all say their types has none here: a load says its buffer's
-/// once the loops are joined.
+/// a coordinate, an integer. A float literal is spelled into the operations that read its name, so it gives them no type
+/// there either. A value whose operands do not all say their types has none here, but where the others decide it
+/// ([`type_under`]): a load says its buffer's once the loops are joined.
 pub fn value_types(body: &Body) -> HashMap<Name, DType> {
-    types_of(body, &mut Returned::new())
+    types_of(body, &mut Returned::new(), &mut |_, _| ())
+}
+
+/// The type each statement of `body` that says one would have if it said none, by its object, with those ahead of it
+/// as they are.
+pub(crate) fn given_types(body: &Body) -> HashMap<*const Statement, DType> {
+    let mut given = HashMap::new();
+    types_of(body, &mut Returned::new(), &mut |stmt, dtype| {
+        given.extend(dtype().map(|dtype| (Arc::as_ptr(stmt), dtype)));
+    });
+    given
 }
 
 /// The types of what subroutines return, each read once, by its object.
 pub(crate) type Returned = HashMap<usize, Option<DType>>;
 
-fn types_of(body: &Body, made: &mut Returned) -> HashMap<Name, DType> {
+/// [`value_types`], which tells `said` each statement that says its type, with the type its operands give it.
+fn types_of(
+    body: &Body,
+    made: &mut Returned,
+    said: &mut dyn FnMut(&Arc<Statement>, &mut dyn FnMut() -> Option<DType>),
+) -> HashMap<Name, DType> {
     let coordinates = body.axis_names().iter().chain(body.free());
     let mut types: HashMap<Name, DType> = coordinates.map(|name| (*name, DType::I32)).collect();
+    let mut literals: HashMap<Name, Expression> = HashMap::new();
     body.walk(&mut |here| {
         let stmt = here.stmt();
-        let of = |value: &Expression| type_under(value, &types);
-        let dtype = match &**stmt {
-            _ if stmt.dtype().is_some() => stmt.dtype().copied(),
+        if let Some((name, literal)) = literal_binding(stmt) {
+            literals.insert(*name, literal.clone());
+        }
+        let of = |value: &Expression| {
+            let names = value.free_vars();
+            match names.iter().any(|name| literals.contains_key(name)) {
+                true => type_under(&value.substitute(&literals), &types),
+                false => type_under(value, &types),
+            }
+        };
+        let mut given = || match &**stmt {
             Statement::Call(call) => returned(&call.target.0, made),
             Statement::Assign(assign) => of(&assign.value),
             Statement::Let(held) => of(&held.value),
@@ -90,14 +124,18 @@ fn types_of(body: &Body, made: &mut Returned) -> HashMap<Name, DType> {
                 of(&accum.value)
             }
             Statement::Accum(_) => Some(DType::F32),
-            Statement::Select(select) => {
-                let held = select.branches.iter();
-                let held: Option<Vec<DType>> = held
-                    .map(|branch| types.get(&branch.value).copied())
-                    .collect();
-                held.map(|held| promote(Some(Operation::Add), &held))
-            }
+            Statement::Select(select) => whatever(&types, &mut |of| {
+                let held = select.branches.iter().map(|branch| of(&branch.value));
+                promote(Some(Operation::Add), &held.collect::<Vec<_>>())
+            }),
             _ => None,
+        };
+        let dtype = match stmt.dtype() {
+            Some(dtype) => {
+                said(stmt, &mut given);
+                Some(*dtype)
+            }
+            None => given(),
         };
         if let Some(dtype) = dtype {
             types.extend(stmt.defines().into_iter().map(|name| (name, dtype)));
@@ -106,26 +144,87 @@ fn types_of(body: &Body, made: &mut Returned) -> HashMap<Name, DType> {
     types
 }
 
+/// The literal a `Let`, or a value that is no operation, binds its name to, when the literal reads through as itself: a
+/// float constant at the default precision, or an integer constant with no declared width. A typed integer carries a
+/// width the literal would lose.
+pub(crate) fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> {
+    let (name, value, dtype) = match stmt {
+        Statement::Let(held) => (&held.name, &held.value, held.dtype),
+        Statement::Assign(held) => (&held.name, &held.value, held.dtype),
+        _ => return None,
+    };
+    let through = match value.as_literal()?.dtype {
+        LitType::Float => dtype.is_none_or(|dtype| dtype == DType::F32),
+        LitType::Int => dtype.is_none(),
+        LitType::Bool => false,
+    };
+    through.then_some((name, value))
+}
+
 /// The type of what `sub` returns, read once: a recurrence starts from its seed and has its type.
-pub(crate) fn returned(sub: &std::sync::Arc<Subroutine>, made: &mut Returned) -> Option<DType> {
-    let key = std::sync::Arc::as_ptr(sub) as usize;
+pub(crate) fn returned(sub: &Arc<Subroutine>, made: &mut Returned) -> Option<DType> {
+    let key = Arc::as_ptr(sub) as usize;
     if let Some(found) = made.get(&key) {
         return *found;
     }
     let dtype = match &sub.seed {
         Some(seed) => returned(seed, made),
-        None => types_of(&sub.body, made).get(&sub.result).copied(),
+        None => types_of(&sub.body, made, &mut |_, _| ())
+            .get(&sub.result)
+            .copied(),
     };
     made.insert(key, dtype);
     dtype
 }
 
-/// The type `value` computes at where its names have the types `types`; `None` where one of them has none there.
+/// The type `value` computes at where its names have the types `types`; `None` where one of them has none there and the
+/// type follows from it.
 pub(crate) fn type_under(value: &Expression, types: &HashMap<Name, DType>) -> Option<DType> {
-    promoted(value, &mut |name| {
-        types.get(name).map(|dtype| Some(*dtype)).ok_or(())
+    whatever(types, &mut |of| {
+        let named = promoted(value, &mut |name| {
+            Ok::<_, std::convert::Infallible>(Some(of(name)))
+        });
+        match named {
+            Ok(dtype) => dtype,
+        }
     })
-    .ok()
+}
+
+/// What `promotes` gives of the types of names, whatever the ones are that `types` does not hold: a promotion of one
+/// `f32` is `f32`, and any other follows from every type in it.
+fn whatever(
+    types: &HashMap<Name, DType>,
+    promotes: &mut dyn FnMut(&mut dyn FnMut(&Name) -> DType) -> DType,
+) -> Option<DType> {
+    let mut missing = false;
+    let mut at = |unknown: DType| {
+        promotes(&mut |name| {
+            types.get(name).copied().unwrap_or_else(|| {
+                missing = true;
+                unknown
+            })
+        })
+    };
+    let (half, integer) = (at(DType::F16), at(DType::I32));
+    (!missing || (half == DType::F32 && integer == DType::F32)).then_some(half)
+}
+
+/// Whether `body`'s `assign` defines its value at the type its operation computes at, and that type: `None` where the
+/// two part, and no type where nothing says it. The operation computes at the type its operands give it, and the value
+/// is converted to the one the statement says.
+pub(crate) fn computed_at(assign: &Assign, types: &HashMap<Name, DType>) -> Option<Option<DType>> {
+    let given = type_under(&assign.value, types);
+    (assign.dtype.is_none() || assign.dtype == given).then_some(given)
+}
+
+/// The type the operation of `assign` computes at ahead of any conversion of what it gives: `f16` where its operands and
+/// its value are, and `f32` for any other floats.
+pub(crate) fn computes(assign: &Assign, types: &HashMap<Name, DType>) -> Option<DType> {
+    let given = type_under(&assign.value, types);
+    match (given, assign.dtype) {
+        (Some(DType::F16), Some(to)) if to != DType::F16 => Some(DType::F32),
+        _ => given,
+    }
 }
 
 /// Check that `body` is typed in full. `buffers` gives the element dtype of the buffers the body reads and writes by

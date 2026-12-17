@@ -17,6 +17,7 @@ use std::sync::Arc;
 use super::calls::object;
 use super::canonical_subroutine;
 use super::subroutines::{nest, unnest};
+use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
 use crate::expr::Expression;
 use crate::field::{Exprs, SubroutineRef};
@@ -41,7 +42,7 @@ fn buffer(index: usize) -> Name {
 }
 
 fn load(name: Name, index: usize, at: &Exprs) -> Arc<Statement> {
-    Load::of(name, buffer(index), at.clone())
+    Load::of(name, buffer(index), at.clone(), None)
 }
 
 impl InPlace {
@@ -169,12 +170,14 @@ impl InPlace {
         let Statement::Call(call) = &**only else {
             return Ok(None);
         };
-        let place = |arg: &Expression| {
+        // A recurrence and what it starts from are over one range of cells.
+        let place = |(arg, over): (&Expression, &Arc<Axis>)| {
             around
                 .iter()
-                .position(|axis| arg.as_var() == Some(&axis.name))
+                .position(|axis| arg.as_var() == Some(&axis.name) && axis.extent == over.extent)
         };
-        let cells: Option<Vec<usize>> = call.args.iter().map(place).collect();
+        let cells = call.args.iter().zip(call.target.axes.iter()).map(place);
+        let cells: Option<Vec<usize>> = cells.collect();
         Ok(cells
             .filter(|cells| call.name == store.values[0] && cells.len() == around.len())
             .filter(|cells| (0..cells.len()).all(|cell| cells.contains(&cell)))

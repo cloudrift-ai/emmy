@@ -20,14 +20,29 @@ impl DType {
         matches!(self, I16 | I32 | I64 | U8 | U16 | U32 | U64)
     }
 
+    /// Whether a value of this type is a whole number: an integer or a truth value.
+    pub fn is_whole(self) -> bool {
+        self.is_integer() || self == DType::Bool
+    }
+
     /// A floating dtype a literal computes at: what constant folding and the affine fold run over.
     pub fn is_float(self) -> bool {
         matches!(self, DType::F32 | DType::F16 | DType::BF16)
     }
 
     /// Whether a value of this type is known to hold `value` as it is, unrounded: a float narrower than `f32` may not,
-    /// and a number only its least or its greatest exponent reaches is taken for one it rounds.
+    /// and a number only its least or its greatest exponent reaches is taken for one it rounds. An integer holds the
+    /// whole numbers of its range.
     pub fn holds(self, value: f64) -> bool {
+        if self.is_whole() {
+            let bits = self.width().max(1) - i32::from(self.signed());
+            let least = if self.signed() {
+                -(2f64.powi(bits))
+            } else {
+                0.0
+            };
+            return value.fract() == 0.0 && (least..2f64.powi(bits)).contains(&value);
+        }
         let (digits, least) = match self {
             DType::F16 => (11, -14),
             DType::BF16 => (8, -126),

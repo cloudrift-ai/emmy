@@ -5,8 +5,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::selects::{choice, spliced};
+use super::simplify::literal_as;
 use super::{
-    AffineTerms, affine_node, affine_sum, affine_terms, assign, with_bodies, without_accum,
+    AffineTerms, affine_node, affine_sum, affine_terms, assign, calls, with_bodies, without_accum,
 };
 use crate::Name;
 use crate::body::Body;
@@ -15,27 +17,9 @@ use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, LitType, SimplifyCtx};
 use crate::numbering::Key;
 use crate::statement::*;
-use crate::types::{type_under, value_types};
+use crate::types::{given_types, literal_binding, type_under, value_types};
 
 // --- folds ----------------------------------------------------------------------------------------------
-
-/// The literal a `Let` binds its name to, when the literal reads through as itself: a float constant at the default
-/// precision, or an integer constant with no declared width.
-fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> {
-    if let Statement::Let(let_) = stmt
-        && let Expr::Literal(lit) = &*let_.value
-        && match lit.dtype {
-            // A float constant at the default precision, or an integer constant with no declared width: either reads
-            // through as the literal it is. A typed integer carries a width the literal would lose.
-            LitType::Float => let_.dtype.is_none_or(|d| d == DType::F32),
-            LitType::Int => let_.dtype.is_none(),
-            LitType::Bool => false,
-        }
-    {
-        return Some((&let_.name, &let_.value));
-    }
-    None
-}
 
 /// The infinities a body spells, and the names that may hold one: what decides where a sum is an infinity.
 ///
@@ -199,11 +183,7 @@ pub fn fold_neutral_operands(body: &Body) -> Body {
                 if let Some(value) = infinities.literal(&a.value)
                     && let Some(dtype) = a.dtype.or_else(|| type_under(&a.value, &types)) =>
             {
-                Arc::new(Statement::Let(Let {
-                    name: a.name,
-                    value,
-                    dtype: Some(dtype),
-                }))
+                literal_as(a.name, &value, Some(dtype))
             }
             Statement::Assign(a) if folds(stmt) => {
                 assign(&a.name, fold(&a.value, &kept, &types), a.dtype)
@@ -213,22 +193,64 @@ pub fn fold_neutral_operands(body: &Body) -> Body {
     })
 }
 
-/// `body` with no assignment stating the type its value computes at anyway: one states a type only where it converts.
-/// A copy at the type of what it copies then states none, and placement reads through it.
-pub fn drop_computed_types(body: &Body) -> Body {
-    let states =
-        |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Assign(a) if a.dtype.is_some());
-    if !body.iter_stmts().iter().any(states) {
-        return body.clone();
-    }
+/// `body` with every value and every total saying its type, where its operands give it one, and every branch of a
+/// choice of floats a float. The first step of the operations: a rule that gives a statement other operands then
+/// leaves its type what it was, and one that writes a statement says the type. A copy says a type only where it
+/// converts, so placement reads through any other.
+pub(crate) fn state_types(body: &Body) -> Body {
     let types = value_types(body);
+    let mut taken = calls::names(body);
+    spliced(body, &mut |stmt| match &**stmt {
+        Statement::Assign(a) => {
+            let own = a.dtype.or_else(|| types.get(&a.name).copied());
+            let copied = |name: Name| types.get(&name).copied() == own;
+            let dtype = own.filter(|_| !a.value.as_var().is_some_and(|read| copied(*read)));
+            (dtype != a.dtype).then(|| Body::new(vec![assign(&a.name, a.value.clone(), dtype)]))
+        }
+        // An integer literal is an `i32` whether its binding says so or not.
+        Statement::Let(held)
+            if held.dtype == Some(DType::I32)
+                && (held.value.as_literal()).is_some_and(|lit| lit.dtype == LitType::Int) =>
+        {
+            let literal = Let {
+                dtype: None,
+                ..held.clone()
+            };
+            Some(Body::new(vec![Arc::new(Statement::Let(literal))]))
+        }
+        // What a total of values of no known type is follows from them, where its loop has one trip.
+        Statement::Accum(a) if a.dtype.is_none() && type_under(&a.value, &types).is_some() => {
+            let dtype = Some(*types.get(&a.name)?);
+            let said = Statement::Accum(Accum { dtype, ..a.clone() });
+            Some(Body::new(vec![Arc::new(said)]))
+        }
+        Statement::Select(select) => {
+            let dtype = *types.get(&select.name)?;
+            let whole = |name: Name| types.get(&name).is_some_and(|held| held.is_whole());
+            let mixed = !dtype.is_whole() && select.branches.iter().any(|b| whole(b.value));
+            mixed.then(|| {
+                let branches = select.branches.iter();
+                let arms = branches.map(|b| (b.select.clone(), Expression::var(&b.value)));
+                choice(select.name, arms, dtype, &types, &mut taken)
+            })
+        }
+        _ => None,
+    })
+}
+
+/// `body` with no value and no total saying the type its operands give it anyway, the last step of the operations: what
+/// a source says of a type that follows is no other form.
+pub(crate) fn drop_computed_types(body: &Body) -> Body {
+    let given = given_types(body);
     body.map_stmts(&mut |stmt| {
+        let given = given.get(&Arc::as_ptr(stmt));
         Some(match &**stmt {
-            Statement::Assign(a)
-                if a.dtype.is_some() && a.dtype == type_under(&a.value, &types) =>
-            {
-                assign(&a.name, a.value.clone(), None)
-            }
+            _ if given.is_none() || stmt.dtype() != given => stmt.clone(),
+            Statement::Assign(a) => assign(&a.name, a.value.clone(), None),
+            Statement::Accum(a) => Arc::new(Statement::Accum(Accum {
+                dtype: None,
+                ..a.clone()
+            })),
             _ => stmt.clone(),
         })
     })
@@ -268,13 +290,19 @@ pub(crate) fn settled(
     infinities.literal(e).or_else(other)
 }
 
-/// A `Select` whose branches all bind one value is a copy of it.
+/// A `Select` whose branches all bind one value is a copy of it, at the type of the select.
 pub fn fold_trivial_selects(body: &Body) -> Body {
+    let mut types: Option<HashMap<Name, DType>> = None;
     body.map_stmts(&mut |stmt| {
         if let Statement::Select(s) = &**stmt
-            && s.branches.iter().all(|b| b.value == s.branches[0].value)
+            && let value = s.branches[0].value
+            && s.branches.iter().all(|b| b.value == value)
         {
-            return Some(assign(&s.name, Expression::var(&s.branches[0].value), None));
+            let types = types.get_or_insert_with(|| value_types(body));
+            let own = types
+                .get(&s.name)
+                .filter(|own| types.get(&value) != Some(own));
+            return Some(assign(&s.name, Expression::var(&value), own.copied()));
         }
         Some(stmt.clone())
     })
@@ -413,11 +441,7 @@ pub fn inline_literals(body: &Body) -> Body {
                 && made.value.operation().is_some()
                 && let Some(value) = literal_of(&made.value, !Arc::ptr_eq(given, &stmt))
             {
-                stmt = Arc::new(Statement::Let(Let {
-                    name: made.name,
-                    value,
-                    dtype: made.dtype,
-                }));
+                stmt = literal_as(made.name, &value, made.dtype);
             }
             // A float literal is an f32 whether its binding says so or not: it says so.
             if let Statement::Let(held) = &*stmt
@@ -851,7 +875,7 @@ for i in 0..4:
         .unwrap();
         assert_eq!(
             text(&normal),
-            "for a0 in 0..8:\n  in0 = load V[a0]\n  v0 = 1.0 * in0\n  O[a0] = v0"
+            "for a0 in 0..8:\n  in0 = load V[a0]\n  f32 v0 = 1.0 * in0\n  O[a0] = v0"
         );
     }
 

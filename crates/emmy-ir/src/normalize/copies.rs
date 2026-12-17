@@ -35,6 +35,7 @@ use crate::field::{Exprs, Names};
 use crate::identity::canonicalize_identity;
 use crate::numbering::Number;
 use crate::statement::*;
+use crate::types::{Returned, returned};
 use crate::{Error, Name, Result};
 
 /// The buffer a copy's value is stored to while the copies are compared: no body holds it.
@@ -345,7 +346,8 @@ impl Apart {
                     None => Name::new(&format!("_shared{}", self.shared.len())),
                 };
                 self.shared.insert(buffer, target.clone());
-                return Ok(Some(Load::of(call.name, buffer, call.args.clone())));
+                let dtype = returned(target, &mut Returned::new());
+                return Ok(Some(Load::of(call.name, buffer, call.args.clone(), dtype)));
             }
             call.try_map_subroutines(stmt, &mut |sub| {
                 if let Some(found) = done.get(&object(sub)) {

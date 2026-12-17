@@ -225,7 +225,7 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     // The split feeds the steps ahead of it, so the steps run again after a split that changed the body. The order
     // permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
     // turn spells by: the form is final when one whole round leaves the body alone.
-    until_final(first, "the normal form of the operations", |stmts| {
+    let settled = until_final(first, "the normal form of the operations", |stmts| {
         let prepared = prepare_body(stmts)?;
         let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
         if split != prepared {
@@ -233,7 +233,8 @@ fn operations_uncached(body: &Body) -> Result<Body> {
         }
         let next = drop_unread_values(&canonical_order(&prepared)?);
         Ok((next != *stmts).then_some(next))
-    })
+    })?;
+    Ok(drop_computed_types(&settled))
 }
 
 /// The exact simplifications, then every value placed once; the three run until the first two leave a placed body
@@ -248,7 +249,7 @@ pub fn prepare_body(body: &Body) -> Result<Body> {
 fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     let mut stmts = topological_sort(body)?;
     if canonical_loops {
-        stmts = drop_size_one_free_axes(&stmts);
+        stmts = drop_size_one_free_axes(&state_types(&stmts));
         stmts = drop_size_one_reduce_axes(&stmts);
     }
     stmts = fold_trivial_selects(&stmts);
@@ -256,7 +257,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     stmts = drop_unread_values(&stmts);
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
-            let stated = drop_computed_types(stmts);
+            let stated = state_types(stmts);
             merge_sibling_reduce_loops(&canonical_directions(&guards_as_ranges(
                 &canonical_ranges(&stated)?,
             )?)?)?

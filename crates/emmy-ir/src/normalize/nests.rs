@@ -1975,10 +1975,10 @@ for u in 0..8:
       acc0 <- add(acc0, in0) over a2
     in1 = load s[a0, a1]
     in2 = load x[a0, a1]
-    v0 = acc0 * in2
-    v1 = in1 + in2
-    s[a0 + 1, a1] = v1
-    out[a0, a1] = v0";
+    v0 = in1 + in2
+    v1 = acc0 * in2
+    s[a0 + 1, a1] = v0
+    out[a0, a1] = v1";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }

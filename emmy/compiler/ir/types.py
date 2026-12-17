@@ -186,27 +186,8 @@ def _stamp_assign(s: Assign, ctx: _StampCtx) -> Assign:
         ctx.ssa_dtypes[s.name] = s.dtype
         return s
     result_dt = dtype_get(promoted_dtype(s.value, lambda name: _stamped(ctx, name)))
-    # Overflow guard: a square (``x * x``) or a ``pow`` of an fp16 value can
-    # blow past fp16's 65504 ceiling, giving inf → a garbage reduction
-    # (RMSNorm's mean-of-squares). torch computes that reduction in fp32; do
-    # the same here. Matmul products already carry an explicit compute dtype;
-    # this fallback promotes only an untyped same-arg square / pow.
-    if result_dt == F16 and _is_overflow_prone(s.value):
-        result_dt = F32
     ctx.ssa_dtypes[s.name] = result_dt
     return s.replace(dtype=result_dt) if s.dtype != result_dt else s
-
-
-def _is_overflow_prone(value: Expression) -> bool:
-    """True when the value holds an operation that can overflow fp16 from in-range inputs — a square ``x * x`` or any
-    ``pow``. Distinct-operand products are excluded."""
-    for node in value.subterms():
-        op = node.operation
-        if op is None:
-            continue
-        if op.name == "pow" or (op.semiring_product and len(node.operands) == 2 and node.operands[0] == node.operands[1]):
-            return True
-    return False
 
 
 def _stamp_write(s: Write, ctx: _StampCtx) -> Write:
