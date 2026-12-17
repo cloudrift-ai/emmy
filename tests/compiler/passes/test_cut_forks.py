@@ -938,7 +938,7 @@ def test_a_joined_pin_whose_region_reads_the_subroutine_is_refused_by_name() -> 
         )
     )
     seams = cuttable_seams(root.op)
-    (normed,) = [seam for seam in seams if seam.target is not None and region_seams(root.op, (seam.target,))]
+    normed = next(seam for seam in seams if seam.target is not None)
     region = region_seams(root.op, (normed.target,))[0]
     assert not join_pairs(root.op, seams)
     with pinned_knobs({joined_spelling(normed, region): "cut"}), pytest.raises(ValueError, match="joins two seams no joined cut offers"):

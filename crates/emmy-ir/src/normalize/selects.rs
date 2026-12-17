@@ -4,7 +4,9 @@
 //!   branch's test.
 //! - A branch that reads, where it holds, the very cell the branch after it reads is that branch: where the test
 //!   says the row is `s + 2`, a read of row `s + 2` is a read of row `i`.
-//! - Two branches side by side that bind one value, the second under no test, are one.
+//! - Two branches side by side that bind one value, the second under no test, are one. So are two with a third between
+//!   them that the first keeps a part from: the third holds the rest of its own test alone, whichever side of that part
+//!   the source tested.
 //! - A branch no point reaches is gone, and the last branch left is under no test where no point is left past it.
 //! - Branches that are one body at a stride of the coordinate their tests bound are one branch: that body at the
 //!   coordinate ([`merge_select_branches`]). An edge branch is among them where it is that body at its place, with a
@@ -472,6 +474,18 @@ fn one_select(
             branches[position].value = next.value;
         }
     }
+    if let [.., kept, under, last] = &branches[..]
+        && is_true(&last.select)
+        && (kept.value == last.value || same_cell(kept, last, loads, ctx)?)
+        && let Some(test) = all_but_kept(&kept.select, &under.select, ctx)
+    {
+        let under = SelectBranch {
+            value: under.value,
+            select: test,
+        };
+        let at = branches.len() - 3;
+        branches.splice(at..at + 2, [under]);
+    }
     // Two branches side by side that bind one value, the second under no test, are the second.
     let mut position = 0;
     while position + 1 < branches.len() {
@@ -488,6 +502,36 @@ fn one_select(
         name: select.name,
         branches: reached(&branches, ctx).into(),
     })
+}
+
+/// The test that holds where `under` does and `kept`, which is `under` and one test more, does not.
+fn all_but_kept(kept: &Expression, under: &Expression, ctx: &SimplifyCtx) -> Option<Expression> {
+    let (kept, under_all) = (conjuncts(kept), conjuncts(under));
+    if !under_all.iter().all(|test| kept.contains(test)) {
+        return None;
+    }
+    let mut more = kept.iter().filter(|test| !under_all.contains(test));
+    let (Some(one), None) = (more.next(), more.next()) else {
+        return None;
+    };
+    let rest = one.failed(ctx)?;
+    Some(Expression::binary(
+        Operation::LogicalAnd,
+        under.clone(),
+        rest,
+    ))
+}
+
+/// The tests `test` holds all of.
+fn conjuncts(test: &Expression) -> Vec<Expression> {
+    match test.operation() {
+        Some((Operation::LogicalAnd, [left, right])) => {
+            let mut all = conjuncts(left);
+            all.extend(conjuncts(right));
+            all
+        }
+        _ => vec![test.clone()],
+    }
 }
 
 // --- what a branch takes ------------------------------------------------------------------------------------
@@ -1786,5 +1830,32 @@ for c in 0..4:
         // A first chunk that starts from anything else is another kernel, and stays a branch.
         let other = normal(&walk("let f32 z0 = 1.0"));
         assert_eq!(other.matches(" when ").count(), 2, "{other}");
+    }
+
+    #[test]
+    fn the_side_of_an_inner_choice_the_outer_one_gives_anyway_is_the_last() {
+        let choice = |inner: &str| {
+            let given = format!(
+                "
+for i in 0..8:
+  for j in 0..8:
+    n = load N[j]
+    new = exp(n)
+    old = load X[i, j]
+    inner = select:
+{inner}
+    v = select:
+      inner when i == 7
+      old when true
+    out[i, j] = v
+"
+            );
+            text(&crate::normalize::normalize_body(&body(&given)).unwrap())
+        };
+        let one = choice("      new when j < 7\n      old when true");
+        assert!(!one.contains("7 == a1"), "{one}");
+        assert_eq!(choice("      old when j == 7\n      new when true"), one);
+        let first = choice("      new when 0 < j\n      old when true");
+        assert_eq!(choice("      old when j == 0\n      new when true"), first);
     }
 }
