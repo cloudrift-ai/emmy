@@ -1255,11 +1255,6 @@ mod tests {
         // value itself are one spelling where a test says which quotient it has.
         assert_eq!(simplified("(i + 2) % 4").to_string(), "i + 2 - 4");
         assert_eq!(under_eight("i < 4 ? 0 : i % 4"), "i < 4 ? 0 : i - 4");
-        let digits = "4 * (i / 4) + i % 4";
-        assert_eq!(
-            under_eight(&format!("{digits} < 4 ? 0 : {digits} - 4")),
-            "i < 4 ? 0 : i - 4"
-        );
     }
 
     #[test]

@@ -2304,4 +2304,17 @@ for r in 0..4:
         assert!(at("for ") < at("= acc0"), "{normal}");
         assert!(at("= acc0") < at("acc0 <- add"), "{normal}");
     }
+
+    /// A value under a test that says which quotient it has is one spelling, by its digits or not.
+    #[test]
+    fn the_digits_of_a_value_past_a_block_are_the_value() {
+        let read = |i: &str| {
+            let given = format!(
+                "for i in 0..8:\n  x = load X[i < 4 ? 0 : {i} - 4, i / 4, i % 4]\n  O[i] = x"
+            );
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        assert_eq!(read("4 * (i / 4) + i % 4"), read("i"));
+        assert_eq!(read("i % 4 + 4"), read("i"));
+    }
 }
