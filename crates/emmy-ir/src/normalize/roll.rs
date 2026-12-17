@@ -1012,8 +1012,16 @@ impl Steps<'_> {
             // The state the proved steps start from is a step of its own where it is their body at its place
             // ([`placed`]), though the proof does not pair it with them: the first row of a walk over rows sums
             // over the one row before it, and holds no loop.
-            let mut states = states[..proved.steps].to_vec();
-            held.truncate(proved.steps);
+            // So is each state after the last of them: what a test says of the last row of all folds as no other
+            // row's does.
+            let mut steps = proved.steps;
+            while steps < bodies.len() && placed(&proved, steps as i64, &bodies[steps])? {
+                steps += 1;
+            }
+            let all_of_them = steps == bodies.len();
+            let mut states = states[..steps].to_vec();
+            held.truncate(steps);
+            bodies.truncate(steps);
             let mut ahead = 0;
             if let (false, Start::Value(first)) = (seeded, seed) {
                 let mut found = Vec::new();
@@ -1066,7 +1074,8 @@ impl Steps<'_> {
             );
             match proved.at(&By::Walk(step), states.len()) {
                 Ok(walked) => {
-                    let stopped = proved.stopped.clone().or(other).map(|why| {
+                    let stopped = proved.stopped.clone().filter(|_| !all_of_them);
+                    let stopped = stopped.or(other).map(|why| {
                         format!(
                             "the chain from {} to {last} is a recurrence as far as {}: {why}",
                             named(chain.states[0]),
@@ -2172,6 +2181,22 @@ for t in 0..3:
         let normal = normalize_body(&given).unwrap();
         let again = normalize_body(&written_out(&normal).unwrap()).unwrap();
         assert!(again == normal, "{}\n{}", text(&normal), text(&again));
+    }
+
+    /// A guard of the row a step writes is the end of a range at the last row, and no other row's.
+    #[test]
+    fn a_step_whose_guard_folds_at_the_last_row_is_a_step() {
+        let mut guarded = rows()
+            .replace("[A]", "[A, B]")
+            .replace("start[A, B]", "start[A]");
+        for row in 1..5 {
+            let own = format!("({row}, j)\n");
+            guarded = guarded.replace(&own, &format!("{own}  b = load B[{row} == i ? j : 0]\n"));
+        }
+        let guarded = guarded.replace("new = acc + own", "far = own * b\n  new = acc + far");
+        let (rolled, refused) = roll_chains(&body(&guarded)).unwrap();
+        assert!(refused.is_empty(), "{refused:?}");
+        assert!(text(&rolled).contains("_step in 0..4"), "{}", text(&rolled));
     }
 
     /// Two walks, one after the other: `columns` steps that each divide a column by its sum, then `rows` steps that
