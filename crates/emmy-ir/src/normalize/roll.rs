@@ -127,13 +127,31 @@ pub(super) fn roll_statements(body: &Body) -> Result<Body> {
     };
     let mut found: Vec<Vec<usize>> = Vec::new();
     for class in classes.into_values().filter(|class| class.len() > 1) {
-        // A state of a chain is computed from the one before it.
-        let ahead = |at: &usize| {
-            class
-                .iter()
-                .any(|held| held < at && reach(*at).contains(held))
+        // Reading the values of every class as calls is most of the work, so a class that can hold no chain is left out
+        // here. Two steps alike are the least of a chain: the one ahead holds what the later one does, and the first of
+        // a walk what it starts from as well.
+        let reached: HashMap<usize, HashSet<usize>> =
+            class.iter().map(|at| (*at, reach(*at))).collect();
+        let before = |at: usize| {
+            let ahead = class.iter().rev().filter(|held| **held < at);
+            ahead.copied().find(|held| reached[&at].contains(held))
         };
-        if class.iter().any(ahead) {
+        let holds = |at: usize| -> Vec<&str> {
+            let before = before(at).map(|before| &reached[&before]);
+            let own = |held: &&usize| before.is_none_or(|before| !before.contains(held));
+            let held = reached[&at].iter().filter(own);
+            let mut held: Vec<&str> = held.map(|held| &kinds[*held][..]).collect();
+            held.sort_unstable();
+            held
+        };
+        let steps = |at: &usize| {
+            before(*at).is_some_and(|before| {
+                let ahead = holds(before);
+                let mut left = ahead.iter();
+                (holds(*at).iter()).all(|kind| left.any(|other| other == kind))
+            })
+        };
+        if class.iter().any(steps) {
             found.push(class);
         }
     }
@@ -2921,5 +2939,32 @@ sub m{row}(r in 0..N, c in 0..N) -> v:
         let seen = given(&rows, false);
         assert_eq!(seen.matches("recur(").count(), 1, "{seen}");
         assert_eq!(seen, given(&rows, true));
+    }
+
+    #[test]
+    fn a_step_whose_reads_are_alike_moves_each_to_the_one_it_was_checked_against() {
+        // The second step reads rows 2 and 4 where the first read 2 and 1: one read stays and one moves by 3.
+        let seen = text(
+            &normalize_body(&body(
+                "for j in 0..5:
+  for k in 0..3:
+    f32 x0 = load X[2, k + j]
+    f32 x1 = load X[0, k + j]
+    y1 = exp(x1)
+    z1 = -y1
+    s1 = x0 * z1
+    f32 x2 = load X[1, k + j]
+    s2 = s1 * x2
+    f32 x3 = load X[2, k + j]
+    s3 = s2 * x3
+    f32 x4 = load X[4, k + j]
+    s4 = s3 * x4
+    acc <- maximum(acc, s4) over k
+  out[j] = acc",
+            ))
+            .unwrap(),
+        );
+        assert!(seen.contains("load X[3 * p0 + 1, p1]"), "{seen}");
+        assert!(seen.contains("load X[2, p1]"), "{seen}");
     }
 }

@@ -219,15 +219,14 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     if steps < 2 {
         return Err(stopped.unwrap_or_default());
     }
-    // The tree meets an integer that several statements read once for each.
+    // The tree may meet an integer more than once. The pairing that was checked is the last one, as above.
     let mut moves: BTreeMap<i64, (usize, i64, i64)> = BTreeMap::new();
     for (site, held) in first.sites.iter().zip(&values) {
         let place = first.numbering.sites[*site as usize].place;
-        if held[0] != held[1] {
-            moves.insert(*site, (place, held[0], held[1] - held[0]));
-        }
+        moves.insert(*site, (place, held[0], held[1] - held[0]));
     }
-    let moves = moves.into_values().collect();
+    let moves = moves.into_values().filter(|(.., delta)| *delta != 0);
+    let moves = moves.collect();
     Ok(Proved {
         step,
         moves,
