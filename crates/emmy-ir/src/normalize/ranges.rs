@@ -97,17 +97,27 @@ pub fn canonical_directions(given: &Body) -> Result<Body> {
     })
 }
 
-/// `body` with each reduction of `mixed`, an outer one ahead of those inside it, the way that stands first. The two
-/// ways of one are compared with those inside it decided under each: a test of both reads each by the other.
-fn standing_first(body: Body, mixed: &[(Path, SimplifyCtx)]) -> Result<Body> {
+/// `body` with each reduction of `mixed`, an outer one ahead of those inside it, the way that stands first. One inside
+/// that an expression reads by both axes ([`read_together`]) goes another way under each way of the outer: the two ways
+/// are compared with it decided under each. Any other goes one way whichever the outer goes, and is decided first.
+fn standing_first(mut body: Body, mixed: &[Mixed]) -> Result<Body> {
     let Some(((path, ctx), rest)) = mixed.split_first() else {
         return Ok(body);
     };
-    let inside = rest.iter().take_while(|(held, _)| held.starts_with(path));
-    let (inside, beside) = rest.split_at(inside.count());
+    let (mut inside, beside) = held(path, rest);
+    let outer = at(&body, path);
+    let mut together = Vec::new();
+    while let Some(((inner, _), more)) = inside.split_first() {
+        let (group, others) = inside.split_at(1 + held(inner, more).0.len());
+        match read_together(&outer, &at(&body, inner)) {
+            true => together.extend_from_slice(group),
+            false => body = standing_first(body, group)?,
+        }
+        inside = others;
+    }
     let turned = replaced(&body, path, &turned(&at(&body, path), ctx)?);
-    let one = standing_first(body, inside)?;
-    let other = standing_first(turned, inside)?;
+    let one = standing_first(body, &together)?;
+    let other = standing_first(turned, &together)?;
     let first = match standing(&other, path, ctx)? < standing(&one, path, ctx)? {
         true => other,
         false => one,
@@ -115,17 +125,40 @@ fn standing_first(body: Body, mixed: &[(Path, SimplifyCtx)]) -> Result<Body> {
     standing_first(first, beside)
 }
 
+/// Of `mixed`, the reductions inside the one at `path`, which it starts with, and the others.
+fn held<'a>(path: &Path, mixed: &'a [Mixed]) -> (&'a [Mixed], &'a [Mixed]) {
+    let inside = mixed.iter().take_while(|(held, _)| held.starts_with(path));
+    mixed.split_at(inside.count())
+}
+
+/// Whether an expression of `inner`, a loop inside the loop `outer`, reads the axis of `outer` beside one that `inner`
+/// or a loop in it binds. The range of a loop is read beside the loop's own axis.
+fn read_together(outer: &Arc<Statement>, inner: &Arc<Statement>) -> bool {
+    let (outer, inner) = (outer.bound_axes(), Body::new(vec![inner.clone()]));
+    let stmts = inner.iter_stmts();
+    let bound: Vec<Name> = stmts
+        .iter()
+        .flat_map(|stmt| stmt.bound_axes())
+        .map(|axis| axis.name)
+        .collect();
+    let reads = |e: &Expression, axes: &[Name]| axes.iter().any(|axis| e.reads(*axis));
+    let outer: Vec<Name> = outer.iter().map(|axis| axis.name).collect();
+    stmts.iter().any(|stmt| {
+        let walks = !stmt.bound_axes().is_empty();
+        let mut read = stmt.expressions().into_iter();
+        read.any(|e| reads(&e, &outer) && (walks || reads(&e, &bound)))
+    })
+}
+
 /// Where a statement stands: the place of each block around it and then its own.
 type Path = Vec<usize>;
 
+/// A reduction whose reads do not say which way it walks: where it stands, and what is known there.
+type Mixed = (Path, SimplifyCtx);
+
 /// `body` with each reduction all of whose reads go down turned. The ones with reads both ways, and the ones whose axis
 /// only a test reads, join `mixed`.
-fn upward(
-    body: &Body,
-    ctx: &SimplifyCtx,
-    path: &mut Path,
-    mixed: &mut Vec<(Path, SimplifyCtx)>,
-) -> Result<Body> {
+fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Mixed>) -> Result<Body> {
     let mut place = 0;
     body.try_map_each(&mut |stmt| {
         path.push(place);
