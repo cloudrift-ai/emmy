@@ -1712,4 +1712,22 @@ for t in 0..8:
             .unwrap();
         assert_eq!(product.value.text(), "v1 * v1");
     }
+
+    /// A reduction that reads another while it runs leaves the loop with it.
+    #[test]
+    fn a_reduction_leaves_its_loop_with_the_one_it_reads() {
+        let one = "for i in 0..4:
+  for j in 0..2:
+    for m in 0..3:
+      a = load Y[j, m]
+      s <- add(s, a) over m
+      b = load X[i, m]
+      t <- add(t, b) over m
+      u <- add(u, t) over m
+    v = s * u
+    O[i, j] = v";
+        let form = text(&written_out(&body(one)).unwrap());
+        let columns = form.find("in 0..2:").unwrap();
+        assert!(form.find("load X[a0, a1]").unwrap() < columns, "{form}");
+    }
 }

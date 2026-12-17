@@ -2653,4 +2653,24 @@ for i in 0..2:
             assert_eq!(operations_over_shared_loops(&one).unwrap(), one);
         }
     }
+
+    /// What a loop folds while it stores is a value to the nests behind it.
+    #[test]
+    fn a_nest_reads_a_total_stored_while_it_ran() {
+        let form = merged(
+            "for j in 0..2:
+  for i in 0..4:
+    for k in 0..3:
+      x = load X[i, k]
+      s <- add(s, x) over k
+      O[i, j, k] = s
+    y = load Y[j]
+    p = s * y
+    P[i, j] = p",
+        );
+        // The total is one value of a row, folded ahead of the columns that read it.
+        let (rows, columns) = form.split_once("  for a2 in 0..2:").unwrap();
+        assert!(rows.contains("acc0 <- add(acc0, in0) over a1"), "{form}");
+        assert!(columns.contains("v0 = acc0 * in1"), "{form}");
+    }
 }

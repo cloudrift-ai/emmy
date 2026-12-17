@@ -1022,7 +1022,8 @@ call at the same arguments reads the value of the first, since a layer reads one
 arguments are simplified first, so an index through a few reshapes does not double at each level. The rest of the
 sharing is the normal form's: placement keeps one of every equal value, the merge of sibling nests gives the stores one
 set of loops, and the merge of sibling reduce loops makes independent reductions that walk one range one loop. A loop
-that stores while it folds is the nest of its store, and no part of that merge. Two projections against one operand are
+that stores while it folds is the nest of its store, and no part of that merge: a reduction beside the store that the
+store does not read leaves it. Two projections against one operand are
 then one reduction with two accumulators, which is the loop the Tile lift forms one fold from. So the lift reads a
 kernel written out, and so do the roll's proof of a step, the host runner and the structural features. A `LoopOp` read
 so is a `WrittenOut`: the same kernel, whose body is formed written out, so a reader that rewrites it gets a kernel

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{distinct_names, with_bodies};
-use crate::body::Body;
+use crate::body::{Body, free_names};
 use crate::expr::Expression;
 use crate::numbering::{Key, expression_key};
 use crate::order::ordering_constraints;
@@ -34,8 +34,8 @@ type Walk = (
     Option<Expression>,
 );
 
-/// The walk of a reduce loop. One that stores while it folds is no loop of reductions alone: it is the nest of its store,
-/// and the nests say where it stands.
+/// The walk of a loop of reductions alone. One that stores while it folds is the nest of its store, and the nests say
+/// where it stands: a reduction it holds that the store does not read leaves it first.
 fn walk_of(stmt: &Statement) -> Option<Walk> {
     match stmt {
         Statement::Loop(l) if l.is_reduce() && l.body.writes().is_empty() => Some((
@@ -47,11 +47,17 @@ fn walk_of(stmt: &Statement) -> Option<Walk> {
     }
 }
 
-/// Whether two reduce loops of one scope of `body` walk alike.
+/// Whether `stmt` is a loop that stores while it folds.
+fn folds_and_stores(stmt: &Statement) -> bool {
+    matches!(stmt, Statement::Loop(l) if l.is_reduce() && l.body.has_side_effects())
+}
+
+/// Whether two reduce loops of one scope of `body` walk alike, or one may hold a reduction beside a store.
 fn repeats_a_walk(body: &Body) -> bool {
     let mut seen = HashSet::new();
     body.stmts().iter().any(|stmt| {
-        walk_of(stmt).is_some_and(|walk| !seen.insert(walk))
+        folds_and_stores(stmt)
+            || walk_of(stmt).is_some_and(|walk| !seen.insert(walk))
             || stmt.nested().iter().any(repeats_a_walk)
     })
 }
@@ -74,7 +80,18 @@ fn walk_key((extent, range, step): &Walk, around: &[Name]) -> Key {
     Key::Tuple(parts)
 }
 
-fn merged_under(body: &Body, around: &mut Vec<Name>) -> Result<Body> {
+fn merged_under(given: &Body, around: &mut Vec<Name>) -> Result<Body> {
+    let mut apart = Vec::with_capacity(given.len());
+    for stmt in given.stmts() {
+        match folds_and_stores(stmt) {
+            true => apart.extend(reductions_apart(stmt)?),
+            false => apart.push(stmt.clone()),
+        }
+    }
+    let body = &match apart.len() == given.len() {
+        true => given.clone(),
+        false => distinct_names(&given.rebuilt(apart)),
+    };
     let mut counts: HashMap<Walk, usize> = HashMap::new();
     for walk in body.stmts().iter().filter_map(|stmt| walk_of(stmt)) {
         *counts.entry(walk).or_default() += 1;
@@ -137,51 +154,50 @@ fn parted(body: &Body, walk: &Walk) -> Result<Body> {
     })
 }
 
-/// `stmt`, a loop with each reduction it folds in a loop of its own.
+/// `stmt`, a loop with each reduction it folds in a loop of its own, and what it stores last, with what that reads.
 pub(super) fn reductions_apart(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statement>>> {
     let parts = match &**stmt {
-        Statement::Loop(l) => reductions(&l.body)?,
+        Statement::Loop(l) if l.is_reduce() => reductions(&l.body)?,
         _ => Vec::new(),
     };
-    Ok(match parts.len() {
-        0 | 1 => vec![stmt.clone()],
-        _ => (parts.into_iter())
+    Ok(match parts.is_empty() {
+        true => vec![stmt.clone()],
+        false => (parts.into_iter())
             .map(|body| with_bodies(stmt, vec![body]))
             .collect(),
     })
 }
 
-/// `body` with every reduction in a loop of its own, at every depth, each value named once: `body` itself where each
-/// has one.
-pub(super) fn every_reduction_apart(body: &Body) -> Result<Body> {
-    fn scope(body: &Body) -> Result<Body> {
+/// `body` with every reduction of the loops `of` says in a loop of its own, at every depth, each value named once:
+/// `body` itself where each has one.
+pub(super) fn every_reduction_apart(body: &Body, of: &dyn Fn(&Loop) -> bool) -> Result<Body> {
+    fn scope(body: &Body, of: &dyn Fn(&Loop) -> bool) -> Result<Body> {
         let mut out = Vec::with_capacity(body.len());
         for stmt in body.stmts() {
-            for part in reductions_apart(stmt)? {
+            let parts = match &**stmt {
+                Statement::Loop(l) if of(l) => reductions_apart(stmt)?,
+                _ => vec![stmt.clone()],
+            };
+            for part in parts {
                 let nested = part.nested();
-                let nested = nested.iter().map(scope).collect::<Result<Vec<Body>>>()?;
+                let nested = nested.iter().map(|child| scope(child, of));
+                let nested = nested.collect::<Result<Vec<Body>>>()?;
                 out.push(with_bodies(&part, nested));
             }
         }
         Ok(body.rebuilt(out))
     }
-    let apart = scope(body)?;
+    let apart = scope(body, of)?;
     Ok(match apart == *body {
         true => body.clone(),
         false => distinct_names(&apart),
     })
 }
 
-/// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one;
-/// none where the body does more than fold.
+/// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one, and
+/// what the body stores as one with the reductions it reads and the ones that load it back, the last; none where they
+/// are one or a state is no reduction of its own.
 fn reductions(body: &Body) -> Result<Vec<Body>> {
-    if body
-        .iter_stmts()
-        .iter()
-        .any(|stmt| matches!(**stmt, Statement::Write(_)))
-    {
-        return Ok(Vec::new());
-    }
     let states = body.escaping_states();
     let folds = |stmt: &Statement| {
         stmt.defines()
@@ -212,10 +228,41 @@ fn reductions(body: &Body) -> Result<Vec<Body>> {
         parts = apart;
         parts.push(held);
     }
+    let stores = |index: &usize| body.stmts()[*index].has_side_effects();
+    let mut held: BTreeSet<usize> = (0..body.len()).filter(stores).collect();
+    if !held.is_empty() {
+        let read: Vec<Name> = (held.iter())
+            .flat_map(|index| free_names(&body.stmts()[*index]))
+            .collect();
+        held.extend(
+            body.backward_cone(&read)
+                .0
+                .iter()
+                .map(|member| member.index),
+        );
+        let loads_back = |index: &usize| {
+            let loaded = body.stmts()[*index].external_reads();
+            loaded.iter().any(|name| body.buffers().1.contains(name))
+        };
+        let (with, apart): (Vec<_>, Vec<_>) = (parts.into_iter()).partition(|(states, own)| {
+            let mut folded = held.iter().flat_map(|index| folds(&body.stmts()[*index]));
+            folded.any(|state| states.contains(&state)) || own.iter().any(loads_back)
+        });
+        parts = apart;
+        let states = with
+            .iter()
+            .flat_map(|part| part.0.iter().copied())
+            .collect();
+        held.extend(with.iter().flat_map(|part| part.1.iter()));
+        parts.push((states, held));
+    }
+    if parts.len() < 2 {
+        return Ok(Vec::new());
+    }
     let of = |(states, held): (HashSet<Name>, BTreeSet<usize>)| {
         let held = held.into_iter().map(|index| body.stmts()[index].clone());
         let states: Vec<Name> = states.into_iter().collect();
-        body.rebuilt(held.collect()).cone(&states)
+        body.rebuilt(held.collect()).pruned(&states)
     };
     parts.into_iter().map(of).collect()
 }
@@ -942,5 +989,48 @@ mod tests {
             2,
             "both score states share one inner loop"
         );
+    }
+
+    /// A reduction beside a store that does not read it has a loop of its own, and no loop of reductions takes the store.
+    #[test]
+    fn a_store_shares_its_loop_with_what_it_reads_alone() {
+        let one = "for i in 0..4:
+  for k in 0..3:
+    x = load X[i, k]
+    y = load Y[i, k]
+    s <- add(s, x) over k
+    t <- add(t, y) over k
+    O[i, k] = s
+  P[i] = t";
+        let two = "for i in 0..4:
+  for k in 0..3:
+    x = load X[i, k]
+    s <- add(s, x) over k
+    O[i, k] = s
+  for l in 0..3:
+    y = load Y[i, l]
+    t <- add(t, y) over l
+  P[i] = t";
+        let of = |source: &str| text(&written_out(&body(source)).unwrap());
+        assert_eq!(of(one), of(two));
+        assert_eq!(of(one).matches("for ").count(), 3);
+    }
+
+    /// A reduction that loads back what its loop stores stays with the store.
+    #[test]
+    fn a_reduction_of_what_its_loop_stores_stays() {
+        let given = body(
+            "for k in 0..3:
+  x = load X[k]
+  s <- add(s, x) over k
+  O[k] = s
+  y = load O[k]
+  t <- add(t, y) over k
+  z = load Z[k]
+  u <- add(u, z) over k",
+        );
+        let parts = reductions_apart(&given.stmts()[0]).unwrap();
+        let folds = |part: &Arc<Statement>| Body::new(vec![part.clone()]).accums().len();
+        assert_eq!(parts.iter().map(folds).collect::<Vec<_>>(), [1, 2]);
     }
 }

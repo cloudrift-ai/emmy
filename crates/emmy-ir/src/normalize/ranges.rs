@@ -92,24 +92,25 @@ fn scope(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
 /// infinity past the row is the one whose loops stop at the row.
 pub fn guards_as_ranges(given: &Body) -> Result<Body> {
     let mut literals: HashMap<Name, f64> = HashMap::new();
-    let mut guarded = false;
     for stmt in given.iter_stmts() {
-        match &*stmt {
-            Statement::Let(held) => {
-                let literal = held.value.as_literal();
-                literals.extend(literal.map(|lit| (held.name, lit.value.as_f64())));
-            }
-            Statement::Select(select) => {
-                guarded |= (select.branches.iter()).any(|b| literals.contains_key(&b.value))
-            }
-            _ => {}
+        if let Statement::Let(held) = &*stmt {
+            let literal = held.value.as_literal();
+            literals.extend(literal.map(|lit| (held.name, lit.value.as_f64())));
         }
     }
-    if !guarded {
+    let guarded = |l: &Loop| {
+        (l.body.stmts().iter()).any(|stmt| match &**stmt {
+            Statement::Select(select) => {
+                (select.branches.iter()).any(|branch| literals.contains_key(&branch.value))
+            }
+            _ => false,
+        })
+    };
+    if literals.is_empty() {
         return Ok(given.clone());
     }
     let values = given.definitions();
-    let apart = every_reduction_apart(given)?;
+    let apart = every_reduction_apart(given, &guarded)?;
     let bounded = apart.map_stmts(&mut |stmt| {
         let left = match &**stmt {
             Statement::Loop(l) if l.body.writes().is_empty() && read_at_its_end(stmt) => {
@@ -272,7 +273,7 @@ fn trips_left(
 /// another way than the rest stands in a loop of its own, until the loops are merged.
 pub fn canonical_directions(given: &Body) -> Result<Body> {
     let mut mixed = Vec::new();
-    let apart = every_reduction_apart(given)?;
+    let apart = every_reduction_apart(given, &|l| !goes_up(l))?;
     let body = upward(&apart, &SimplifyCtx::empty(), &mut Vec::new(), &mut mixed)?;
     let body = match mixed.is_empty() {
         true => body,
@@ -420,6 +421,21 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Mixed
         path.pop();
         Ok(stmt)
     })
+}
+
+/// Whether every reduction of `l` goes up already: each expression that reads the axis is a place that goes up with it.
+fn goes_up(l: &Loop) -> bool {
+    let axis = l.axis.name;
+    let tested = |e: &Expression| {
+        (e.subterms().iter()).any(|e| matches!(&**e, Expr::Ternary(test, ..) if test.reads(axis)))
+    };
+    let placed = |stmt: &Statement| match stmt {
+        Statement::Load(load) => !load.index.iter().any(tested),
+        Statement::Call(call) => !call.args.iter().any(tested),
+        Statement::Recur(recur) => !recur.args.iter().any(tested),
+        _ => !stmt.expressions().iter().any(|e| e.reads(axis)),
+    };
+    !ways(&l.body, axis).1 && l.body.iter_stmts().iter().all(|stmt| placed(stmt))
 }
 
 /// Whether some read of `body` goes up with `axis`, and whether some read goes down.

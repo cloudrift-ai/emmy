@@ -650,6 +650,12 @@ pub(super) fn div_mod_decompose(
             Expression::int(value.rem_euclid(n)),
         )));
     }
+    if let Some(rng) = expression.range(ctx)
+        && rng.lo >= 0
+        && rng.hi < n as i128
+    {
+        return Ok(Some((Expression::int(0), expression.clone())));
+    }
     if let Some((Operation::Multiply, left, right)) = expression.as_binary() {
         for (k_side, other_side) in [(right, left), (left, right)] {
             let Some(k) = k_side.int_literal().filter(|k| *k > 0) else {
@@ -713,12 +719,6 @@ pub(super) fn div_mod_decompose(
         }
         let q = Expression::binary(Operation::Add, ql, qr).simplify(ctx)?;
         return Ok(Some((q, r_sum)));
-    }
-    if let Some(rng) = expression.range(ctx)
-        && rng.lo >= 0
-        && rng.hi < n as i128
-    {
-        return Ok(Some((Expression::int(0), expression.clone())));
     }
     if let Some((op, left, divisor)) = expression.as_binary()
         && op.is_division()
@@ -1324,6 +1324,16 @@ mod tests {
         let (_, from_subtraction) = affine_form(&subtracted, &vars).unwrap();
         assert_eq!(from_negation, from_subtraction);
         assert_eq!(from_negation, BTreeMap::from([(row, -1), (key, 1)]));
+    }
+
+    /// What lies in one block of its divisor is its own remainder, whichever way its terms go.
+    #[test]
+    fn a_value_below_its_divisor_is_its_own_remainder() {
+        let ctx = SimplifyCtx::empty().extend("k", Interval::new(1, 2), None);
+        let down = Expression::apply(Operation::Negative, vec![Expression::var("k")]);
+        let turned = Expression::binary(Operation::Add, down, Expression::int(2));
+        let rest = Expression::binary(Operation::Remainder, turned.clone(), Expression::int(2));
+        assert_eq!(rest.simplify(&ctx).unwrap(), turned.simplify(&ctx).unwrap());
     }
 
     /// `(c·x) % (c·y)` is `c·(x % y)`: the common factor scales the remainder, it does not vanish.
