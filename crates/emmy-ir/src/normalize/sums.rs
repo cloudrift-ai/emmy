@@ -49,41 +49,12 @@ pub(super) fn terms(assign: &Assign) -> Option<AffineTerms> {
 }
 
 /// `body` with the terms of each sum that are one body at a stride one reduction. The values `elsewhere` have a reader
-/// outside `body` too. A sum that reads another sum of its scope or is read by one can be a state of a walk, and each of
-/// those would be a reduction over all the terms ahead of it: it waits until the walks are rolled, and `chained` says
-/// they are.
-pub(super) fn merge_terms(body: &Body, elsewhere: &HashSet<Name>, chained: bool) -> Result<Body> {
-    let waits = match chained {
-        true => HashSet::new(),
-        false => linked(body),
-    };
-    let sum = |stmt: &Statement| matches!(stmt, Statement::Assign(sum) if !waits.contains(&sum.name) && terms(sum).is_some());
+/// outside `body` too.
+pub(super) fn merge_terms(body: &Body, elsewhere: &HashSet<Name>) -> Result<Body> {
+    let sum = |stmt: &Statement| matches!(stmt, Statement::Assign(sum) if terms(sum).is_some());
     merged_at_each(body, &sum, &|root, site, read| {
         merged_at(root, site, elsewhere, read)
     })
-}
-
-/// The sums of `body` that read another of their scope, and those such a one reads.
-fn linked(body: &Body) -> HashSet<Name> {
-    let mut found = HashSet::new();
-    let mut sums: HashSet<Name> = HashSet::new();
-    for stmt in body.stmts() {
-        if let Statement::Assign(sum) = &**stmt
-            && let Some(form) = terms(sum)
-        {
-            let read = form.terms.iter().filter_map(|(_, term)| term.as_var());
-            let read: Vec<Name> = read.filter(|name| sums.contains(name)).copied().collect();
-            if !read.is_empty() {
-                found.insert(sum.name);
-                found.extend(read);
-            }
-            sums.insert(sum.name);
-        }
-        for child in stmt.nested() {
-            found.extend(linked(&child));
-        }
-    }
-    found
 }
 
 /// What the rule asks of the values of a body ahead of cutting any out.

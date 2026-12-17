@@ -854,7 +854,10 @@ impl SimplifyCtx {
                 let mut out = self.clone();
                 // The test as `name op value`, read from either side.
                 for (side, value, mirrored) in [(left, right, false), (right, left, true)] {
-                    let (Some(name), Some(bound)) = (side.as_var(), value.range(self)) else {
+                    let Some(name) = side.as_var() else {
+                        continue;
+                    };
+                    let Some(bound) = value.range(self) else {
                         continue;
                     };
                     let Some(held) = out.ranges.get(name).copied() else {
@@ -970,8 +973,11 @@ impl Expression {
             (None, Some(last)) => (last, left),
             _ => return self.opposite(ctx),
         };
+        if op != Operation::Equal {
+            return None;
+        }
         let range = value.range(ctx)?;
-        (op == Operation::Equal && range.hi == i128::from(last) && range.lo < range.hi)
+        (range.hi == i128::from(last) && range.lo < range.hi)
             .then(|| Expression::binary(Operation::Less, value.clone(), Expression::int(last)))
     }
 }

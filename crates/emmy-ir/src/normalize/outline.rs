@@ -11,6 +11,7 @@
 //! What a value reads beside its other readers is copied, not moved: a load or a constant is read again where the
 //! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.
 
+use std::cell::LazyCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::slice::from_ref;
@@ -251,6 +252,8 @@ impl Site {
                 tests.for_each(|test| bounds(test, &mut out));
             }
         }
+        let mut seen = HashSet::new();
+        out.retain(|test| seen.insert(test.clone()));
         out
     }
 
@@ -382,15 +385,22 @@ impl Site {
             let said = same.filter_map(|(_, held)| solved(&index, held));
             ways = joined(&ways, &said.collect::<Vec<_>>());
         }
-        let (tests, held) = (self.tests(), other.tests());
-        let said = tests
-            .iter()
-            .flat_map(|test| held.iter().map(move |held| (test, held)));
-        let said = said.filter_map(|(test, held)| solved(from_ref(test), from_ref(held)));
-        let said: Vec<Solved> = said.collect();
+        let said = LazyCell::new(|| -> Vec<Solved> {
+            let (tests, held) = (self.tests(), other.tests());
+            let pairs = tests
+                .iter()
+                .flat_map(|test| held.iter().map(move |held| (test, held)));
+            pairs
+                .filter_map(|(test, held)| solved(from_ref(test), from_ref(held)))
+                .collect()
+        });
         for open in 0..self.parameters.len() {
             let (mut next, left): (Vec<_>, Vec<_>) =
                 ways.into_iter().partition(|way| way.contains_key(&open));
+            if left.is_empty() {
+                ways = next;
+                continue;
+            }
             let told: Vec<Solved> = said
                 .iter()
                 .filter(|way| way.contains_key(&open))
@@ -400,16 +410,19 @@ impl Site {
             next.extend(told.filter(|way| !next.contains(way)).collect::<Vec<_>>());
             ways = next;
         }
-        let form = |cone: &Body, result: Name| {
-            canonical_subroutine(&subroutine(cone, result, &extents, kept_name)?)
-        };
-        let here = form(&other.at(&stands), other.result)?;
         // The other reads every coordinate of its subroutine, so a way that leaves one out is no way.
         let kept: Vec<Name> = (0..extents.len()).map(kept_name).collect();
         ways.retain(|way| {
             let read: HashSet<Name> = way.values().flat_map(Expression::free_vars).collect();
             kept.iter().all(|name| read.contains(name))
         });
+        if ways.is_empty() {
+            return Ok(None);
+        }
+        let form = |cone: &Body, result: Name| {
+            canonical_subroutine(&subroutine(cone, result, &extents, kept_name)?)
+        };
+        let here = form(&other.at(&stands), other.result)?;
         let passed = kept.into_iter().zip(places.into_iter().flatten()).collect();
         for way in ways {
             let parameters = way

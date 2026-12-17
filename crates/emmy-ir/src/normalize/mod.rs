@@ -183,8 +183,7 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
 /// nowhere. So a chain among the values the rule names is rolled too, the copies among them are merged, and the rule
 /// reads the kernel with that recurrence or that reduction. Each round takes
 /// the states of a chain out of the body, and a chain that starts from a state of another is there once that one is
-/// rolled. A chain among the statements is one the rule names nothing of, and is rolled after those; a sum in a chain
-/// that is none of them is a reduction then ([`roll_written_out`]). This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form
+/// rolled. A chain among the statements is one the rule names nothing of, and is rolled after those. This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form
 /// of what it built, and is given no recurrence the kernel does not have.
 pub fn normalize_uncached(body: &Body) -> Result<Body> {
     let mut ruled = body.clone();
@@ -201,7 +200,7 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
                 return Ok(Some(merged));
             }
         }
-        let rolled = roll_written_out(written)?;
+        let rolled = in_each(written, &roll_statements)?;
         match rolled.ptr_eq(written) {
             true => Ok(None),
             false => written_out(&rolled).map(Some),
@@ -403,7 +402,7 @@ pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 use cells::{drop_single_cells, order_cells};
 pub use congruent::*;
-use copies::{merge_copies, merge_given_copies, roll_written_out};
+use copies::{in_each, merge_copies, merge_given_copies};
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
@@ -413,7 +412,7 @@ pub use place::*;
 pub use ranges::*;
 pub use repeated::reductions_outlined;
 use repeated::repeated_work;
-use roll::{roll_chains, windows_of_one};
+use roll::{roll_chains, roll_statements, windows_of_one};
 pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;
@@ -479,6 +478,37 @@ for i in 0..8:
             body_text(&normalize_body(&twice).unwrap()).unwrap(),
             body_text(&normalize_body(&shared).unwrap()).unwrap()
         );
+    }
+
+    #[test]
+    fn copies_that_are_calls_of_one_value_are_merged_once_the_value_is_named() {
+        use crate::normalize::testing::{body, indented, text};
+        // Two taps of a window over a history and new rows. Written out, the second reads the history at two rows in
+        // three and is no copy of the first; both are the value at a slot of the window.
+        let window = |v: &str, at: &str, tap: &str| {
+            format!(
+                "  a{v} = load h[{at} < 3 ? {at} : 0]
+  b{v} = load x[{at} < 3 ? 0 : {at} - 3]
+  c{v} = select:
+    a{v} when {at} < 3
+    b{v} when true
+  d{v} = load w[{tap}]
+  p{v} = c{v} * d{v}
+"
+            )
+        };
+        let apart = format!(
+            "for i in 0..4:\n{}{}  v = p0 + p1\n  u = exp(v)\n  o[i] = u",
+            window("0", "i", "0"),
+            window("1", "i + 1", "1")
+        );
+        let summed = format!(
+            "for i in 0..4:\n  for t in 0..2:\n{}\n    s <- add(s, p0) over t\n  u = exp(s)\n  o[i] = u",
+            indented(&window("0", "i + t", "t"))
+        );
+        let seen = text(&normalize_body(&body(&apart)).unwrap());
+        assert_eq!(text(&normalize_body(&body(&summed)).unwrap()), seen);
+        assert_eq!(text(&normalize_body(&body(&seen)).unwrap()), seen);
     }
 
     #[test]

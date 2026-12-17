@@ -20,7 +20,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls::{self, object};
-use super::roll::roll_statements;
 use super::roll::stored;
 use super::selects::merge_select_branches;
 use super::subroutines::{RETURN, Unnested, nest, unnest};
@@ -473,23 +472,6 @@ pub(super) fn merge_copies(body: &Body) -> Result<Body> {
     merged_in_each(body, &HashMap::new())
 }
 
-/// `body`, a kernel written out, with the walks its statements hold rolled, each kernel it holds by itself
-/// ([`roll_statements`]), and where none holds one, the sums that waited for that one reduction each ([`merge_terms`]).
-pub(super) fn roll_written_out(body: &Body) -> Result<Body> {
-    let rolled = in_each(body, &roll_statements)?;
-    match rolled.ptr_eq(body) {
-        true => in_each(body, &|kernel| {
-            let one = one_region_per_sum(kernel);
-            let merged = merge_terms(&one, &HashSet::new(), true)?;
-            Ok(match merged.ptr_eq(&one) {
-                true => kernel.clone(),
-                false => merged,
-            })
-        }),
-        false => Ok(rolled),
-    }
-}
-
 /// `body` with its copies merged, in it and in every subroutine it reaches, each after the ones it reads. `counts`
 /// are the calls the kernel holds of each subroutine, none where it is written out. The sums and the selects are
 /// opened first, in all of them: a part of a sum is read in the one sum it is part of, not merged ahead of the rest.
@@ -502,7 +484,7 @@ fn merged_in_each(body: &Body, counts: &HashMap<Name, usize>) -> Result<Body> {
 }
 
 /// `body` and the kernel of every subroutine it reaches, each after the ones it reads, as `rule` makes them.
-fn in_each(body: &Body, rule: &dyn Fn(&Body) -> Result<Body>) -> Result<Body> {
+pub(super) fn in_each(body: &Body, rule: &dyn Fn(&Body) -> Result<Body>) -> Result<Body> {
     let reached = body.map_reached(&mut |sub: Arc<Subroutine>| {
         let kernel = nest(&sub, RETURN);
         let made = rule(&kernel)?;
@@ -553,7 +535,7 @@ fn read_elsewhere(kernel: &Body, counts: &HashMap<Name, usize>) -> HashSet<Name>
 fn merged(kernel: &Body, counts: &HashMap<Name, usize>) -> Result<Body> {
     let one = one_region_per_sum(kernel);
     let elsewhere = read_elsewhere(&one, counts);
-    let merged = merge_terms(&merge_select_branches(&one, &elsewhere)?, &elsewhere, false)?;
+    let merged = merge_terms(&merge_select_branches(&one, &elsewhere)?, &elsewhere)?;
     // What was joined alone says nothing: the writing out joins a sum again.
     Ok(match merged.ptr_eq(&one) {
         true => kernel.clone(),

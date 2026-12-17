@@ -434,6 +434,17 @@ impl Values {
         Some((held.len(), outside))
     }
 
+    /// The buffers the values `held` load, by name.
+    fn loaded(&self, held: Option<HashSet<usize>>) -> Vec<Name> {
+        let held = held.iter().flatten();
+        let mut found: Vec<Name> = held
+            .flat_map(|member| self.values[*member].loads.iter().map(|(name, _)| *name))
+            .collect();
+        found.sort_unstable_by_key(|name| name.to_string());
+        found.dedup();
+        found
+    }
+
     /// What lies between `before` and `at` where `at` is the first state of a chain and `next` the second. The
     /// first step has no state before it to tell what every step shares, so what the second step reads from
     /// outside itself, and what that reaches, is no part of the first one either.
@@ -1087,10 +1098,17 @@ impl Steps<'_> {
         next: usize,
         proved: &Proved,
     ) -> Result<Option<(Start, Step)>> {
-        let Ok(step) = self.step(first, Start::Buffer(Name::from(BACK)), Some(next)) else {
+        let (all, start) = (self.all, Start::Buffer(Name::from(BACK)));
+        // A state that loads a buffer no step does is no step, which its values tell ahead of writing it out.
+        let (own, later) = (all.first(first, start, next), all.between(next, first));
+        let (own, later) = (all.loaded(own), all.loaded(later));
+        if own.iter().any(|buffer| !later.contains(buffer)) {
+            return Ok(None);
+        }
+        let Ok(step) = self.step(first, start, Some(next)) else {
             return Ok(None);
         };
-        let Some(dtype) = returned(&self.all.values[first].sub, &mut self.types) else {
+        let Some(dtype) = returned(&all.values[first].sub, &mut self.types) else {
             return Ok(None);
         };
         let Ok(there) = proved.at(&By::Step(-1), 1) else {
@@ -1134,17 +1152,7 @@ impl Steps<'_> {
         let mut reason = String::new();
         // Steps that load other buffers are other computations: the layers of a model, each with its weights. The
         // values of each step tell that, ahead of writing any out.
-        let loaded = |at: usize, before: usize| -> Vec<Name> {
-            let mut found: Vec<Name> = all
-                .between(at, before)
-                .iter()
-                .flatten()
-                .flat_map(|member| all.values[*member].loads.iter().map(|(name, _)| *name))
-                .collect();
-            found.sort_unstable_by_key(|name| name.to_string());
-            found.dedup();
-            found
-        };
+        let loaded = |at: usize, before: usize| all.loaded(all.between(at, before));
         let mut other: Option<String> = None;
         // The states ahead of the first step are no steps of it: the proof is taken from each state on until one
         // holds.
