@@ -966,6 +966,31 @@ What the session changes for the milestones:
     request at 8 rows beside 8 solo runs; the cost of a padded request at each width; capture replays; the copies per
     step at each Qwen3.6 width written down. Needs 20.
 
+    **Built (PR #1579), with no RTX 5090.** The batched steps at the widths `SERVE_NATIVE_BATCH` names (8 and 16), their
+    native twins (`gdn8-batch-native`, `attend16-batch-long-native`), the padding region and the router's padded rows,
+    the clamp, the regime per width (`staged_widths` at export; paged through the slots otherwise), and the runtime's
+    and worker's batched step. A batched row embeds a text token, so a pack with images takes batched steps for every
+    row past the prompt. On the RTX 4080, the tiny Qwen3.5 (Gated DeltaNet and full attention, 8,192 context) and the
+    tiny Qwen3.5-MoE (32 experts, 16 resident, staged at 16, paged at 8) over 11 prompts of 1 to 19 tokens and 8 tokens
+    each: teacher-forced on the solo run's tokens, a row's log-probabilities part from solo by a median of 2.8e-4, p99
+    4.4e-4 and max 5.1e-4 nats (Gated DeltaNet) and 3.2e-8, 2.6e-4 and 1.1e-3 (MoE); no generated token differs;
+    captured and uncaptured batched steps are bit-identical. A 24-token request beside two different requests past 4,097
+    positions gives bit-identical rows beside either, within 5.0e-4 of solo; with the clamp taken out the same test
+    fails, the short row nonfinite. A one-row step is bit-identical to main in tokens and logits, captured and not, at
+    temperature zero and 0.8 (16 runs a pack); device memory at rest at one request is main's without batch widths (240
+    MiB) and 4 MiB more with them on the Gated DeltaNet surrogate. At `--target sm_120` with no card, both recipes'
+    batched twins lower with the cache and the state paged as the export pages them, and every kernel has schedules
+    offered: the 27B's 19 kernels at 8 rows and 18 at 16 (Gated DeltaNet 13, attention 3, rotary, greedy, and the final
+    norm at 8; its norm at 16 and its head are programs the pack has), Qwen3.6's 34 and 35 (Gated DeltaNet 20, router 4
+    and 5, attention 3, the expert program 2, rotary, combine, norm, head, greedy), with experts paged; the staged
+    expert programs were not traced. The long range's attention twins are the same kernels. None has a row. Waits for
+    the RTX 5090: every row of those kernels, the regime per Qwen3.6 width and its copies a step, TPOT at 8 rows beside
+    8 solo runs, the cost of a padded request, the bound from the agreement above on the two recipes, and a batched step
+    of an image request's text rows on a card. A generator that drafts loads no batched step until 24. Main's 4-row
+    Gated DeltaNet chunk of the tiny Qwen3.5 no longer fails to settle; with no evidence its program now sits over 14
+    minutes in the kernel-set pick (the greedy policy's routing arms), so the drafted verify step still does not run on
+    the RTX 4080.
+
 22. **Continuous batching proper.** The scheduler in `emmy-server`: up to `--max-num-seqs` accepted, busy above it; of
     those, as many run as the request memory holds, admitted in arrival order with no skipping; a step is one request's
     prefill chunk or a batched step of every other running request, prompt tails included, alternating while both wait;

@@ -587,9 +587,10 @@ device slots hold, so its expert kernels read their pages over the link.
 
 The owner approved this design on 2026-12-15. The request memory, its regions, their zeroing, the state blocks and the
 batched decode steps are built ("Execution and state"); the server still serves one request at a time, since the
-scheduler is not built, and neither are batched verify steps or shared chunk and verify steps. This section is the design
-the batching work follows, written first so the programs, the pack and the goldens move once. Every single-request
-program keeps its kernels and its rows. What changes under them is where a request's cache and state live.
+scheduler is not built, and neither are batched verify steps or shared chunk and verify steps. This section is the
+design the batching work follows, written first so the programs, the pack and the goldens move once. Every
+single-request program keeps its kernels and its rows. What changes under them is where a request's cache and state
+live.
 
 **The request memory.** The device memory that today holds the window's cache, the drafter's cache, the Gated DeltaNet
 state and a verify step's per-row states becomes one allocation, made at load. An admitted request takes one *region* of

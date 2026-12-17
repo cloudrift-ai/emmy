@@ -412,11 +412,12 @@ prompt token's three M-RoPE positions (little-endian i64).
 
 The worker adds `load_generation` (`draft: false` leaves a pack's verify program unloaded), `start_generation`,
 `generation_step`, `generation_batch`, `retire_generation`, `generation_memory` and `generate`. `generation_batch` runs
-one batched step of the requests it names, in order, and writes every row's logits, a row inside its prompt included. `start_generation` admits a request with an
-optional output `budget` and answers its number; it retires the request the steps took before unless `keep` holds it,
-and `generation_step` takes the request a `request` number names, so a test can keep several regions at once.
-`generation_memory` answers the request memory's free bytes and runs and the device's free memory. Prompt and result
-token arrays are little-endian i64 binary files; the `generate` response lists each token's time in `token_ms`. Step
-responses list the tokens the step generated, none during prefill; optional logits use a little-endian f32 binary output
-file, one row per generated token. Loading either a generation model or a benchmark program releases the previous
-object, and `release` handles both. These additive operations use the existing framed protocol and failure retirement.
+one batched step of the requests it names, in order, and writes every row's logits, a row inside its prompt included.
+`start_generation` admits a request with an optional output `budget` and answers its number; it retires the request the
+steps took before unless `keep` holds it, and `generation_step` takes the request a `request` number names, so a test
+can keep several regions at once. `generation_memory` answers the request memory's free bytes and runs and the device's
+free memory. Prompt and result token arrays are little-endian i64 binary files; the `generate` response lists each
+token's time in `token_ms`. Step responses list the tokens the step generated, none during prefill; optional logits use
+a little-endian f32 binary output file, one row per generated token. Loading either a generation model or a benchmark
+program releases the previous object, and `release` handles both. These additive operations use the existing framed
+protocol and failure retirement.
