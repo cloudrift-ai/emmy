@@ -5,7 +5,7 @@
 //! moves by one amount from each body to the next. A statement is paired with the statement of the next body by
 //! what it computes and where it nests, never by where it stands in the text.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::{
@@ -25,8 +25,9 @@ use crate::statement::{Loop, Statement};
 pub struct Proved {
     /// The first body, every expression node and loop axis its own, so one integer is one place.
     step: Body,
-    /// Each integer of `step`, in the order its numbering met it: where it is written, its value, its move per step.
-    moves: Vec<(usize, bool, i64, i64)>,
+    /// The integers of `step` that move, in the order its numbering met them: where each is written, its value, its
+    /// move per step.
+    moves: Vec<(usize, i64, i64)>,
     /// How many of the bodies, from the first, are that step: at least two.
     pub steps: usize,
     /// Why the body after those is no such step, where there is one.
@@ -218,12 +219,15 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     if steps < 2 {
         return Err(stopped.unwrap_or_default());
     }
-    let mut moves: Vec<(usize, bool, i64, i64)> =
-        vec![(0, false, 0, 0); first.numbering.sites.len()];
+    // The tree meets an integer that several statements read once for each.
+    let mut moves: BTreeMap<i64, (usize, i64, i64)> = BTreeMap::new();
     for (site, held) in first.sites.iter().zip(&values) {
-        let at = &first.numbering.sites[*site as usize];
-        moves[*site as usize] = (at.place, at.extent, held[0], held[1] - held[0]);
+        let place = first.numbering.sites[*site as usize].place;
+        if held[0] != held[1] {
+            moves.insert(*site, (place, held[0], held[1] - held[0]));
+        }
     }
+    let moves = moves.into_values().collect();
     Ok(Proved {
         step,
         moves,
@@ -300,21 +304,21 @@ impl Proved {
     /// second reading. Whether either reading is the step is for the caller to ask of it at the place of `beside`.
     pub fn alone(body: &Body, beside: &Body, by: i64) -> Vec<Proved> {
         let step = unshared(body);
-        let read = |body: &Body| -> Vec<(usize, Site, String)> {
+        let read = |body: &Body| -> Vec<(i64, Site, String)> {
             let (read, mut uses) = (Read::of(body), uses(body));
             let each = read.sites.iter().filter_map(|site| {
                 let held = read.numbering.sites[*site as usize];
-                Some((*site as usize, held, uses.remove(&held.place)?))
+                Some((*site, held, uses.remove(&held.place)?))
             });
             each.collect()
         };
-        let (own, mut there) = (read(&step), HashMap::<String, BTreeSet<i64>>::new());
-        let sites = Read::of(&step).numbering.sites.len();
+        let (mut own, mut there) = (read(&step), HashMap::<String, BTreeSet<i64>>::new());
+        own.sort_by_key(|(at, ..)| *at);
         for (_, site, of) in read(&unshared(beside)) {
             there.entry(of).or_default().insert(site.value);
         }
         let any: BTreeSet<i64> = there.values().flatten().copied().collect();
-        // A recurrence `before` does not read stood ahead of its first step there, at what it starts from.
+        // A recurrence `beside` does not read stood ahead of its first step there, at what it starts from.
         for (_, _, of) in &own {
             if of.starts_with(STEPS) && of.ends_with(" 0") {
                 there
@@ -322,7 +326,7 @@ impl Proved {
                     .or_insert_with(|| BTreeSet::from([-1]));
             }
         }
-        let reading = |stays: bool| -> Option<Vec<(usize, bool, i64, i64)>> {
+        let reading = |stays: bool| -> Option<Vec<(usize, i64, i64)>> {
             let holds = |of: &String, value: i64| {
                 (own.iter()).any(|(_, site, other)| other == of && site.value == value)
             };
@@ -342,24 +346,24 @@ impl Proved {
                 };
                 next.copied().unwrap_or(value)
             };
-            let mut moves = vec![(0, false, 0, 0); sites];
+            let mut moves = Vec::new();
             // Two integers read for one thing move to two: `x[7] - x[5]` read at one row twice would be nothing.
             let mut taken: HashMap<(&String, i64), i64> = HashMap::new();
-            for (at, site, of) in &own {
+            for (_, site, of) in &own {
                 let next = from(site.value, of);
-                if next != site.value
-                    && *taken.entry((of, next)).or_insert(site.value) != site.value
-                {
+                if next == site.value {
+                    continue;
+                }
+                if *taken.entry((of, next)).or_insert(site.value) != site.value {
                     return None;
                 }
-                let delta = (next - site.value) * by;
-                moves[*at] = (site.place, site.extent, site.value, delta);
+                moves.push((site.place, site.value, (next - site.value) * by));
             }
             Some(moves)
         };
         let mut readings: Vec<_> = [true, false].into_iter().filter_map(reading).collect();
         readings.dedup();
-        readings.retain(|moves| moves.iter().any(|(.., delta)| *delta != 0));
+        readings.retain(|moves| !moves.is_empty());
         let alone = |moves| Proved {
             step: step.clone(),
             moves,
@@ -373,8 +377,7 @@ impl Proved {
     pub fn moving(&self) -> Vec<(i64, i64)> {
         self.moves
             .iter()
-            .filter(|(_, _, _, delta)| *delta != 0)
-            .map(|(_, _, base, delta)| (*base, *delta))
+            .map(|(_, base, delta)| (*base, *delta))
             .collect()
     }
 
@@ -391,8 +394,7 @@ impl Proved {
         let places: HashMap<usize, (i64, i64)> = self
             .moves
             .iter()
-            .filter(|(_, _, _, delta)| *delta != 0)
-            .map(|(place, _, base, delta)| (*place, (*base, *delta)))
+            .map(|(place, base, delta)| (*place, (*base, *delta)))
             .collect();
         fn moved(
             e: &Expression,

@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::calls;
 use super::fold::read_counts;
 use super::{assign, folded, ties, with_bodies};
 use crate::Name;
@@ -34,8 +35,7 @@ pub(crate) fn one_region_per_sum(body: &Body) -> Body {
 }
 
 fn definitions(body: &Body, exposed: &HashSet<Name>, across: bool) -> Body {
-    let mut taken: HashSet<Name> = body.ssa_uses().clone();
-    body.walk(&mut |here| taken.extend(here.stmt().defines()));
+    let mut taken = calls::names(body);
     let split = scope(body, &mut taken);
     let counts = read_counts(&split, exposed);
     merge_affine(&split, &counts, across)
@@ -45,8 +45,7 @@ fn definitions(body: &Body, exposed: &HashSet<Name>, across: bool) -> Body {
 /// Rounding is symmetric, so both are exact but for the sign of a zero, which a reduction takes from its seed already.
 /// A sign moves outwards until a sum of terms takes it in, whoever else reads what it is taken off.
 pub(crate) fn signs_outwards(body: &Body) -> Body {
-    let mut taken: HashSet<Name> = body.ssa_uses().clone();
-    body.walk(&mut |here| taken.extend(here.stmt().defines()));
+    let mut taken = calls::names(body);
     // A state read while it runs has another value at each read, and is spelled into no other place.
     let mut running: HashSet<Name> = HashSet::new();
     body.walk(&mut |here| {

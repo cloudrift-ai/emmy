@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use super::calls;
 use super::{assign, canonicalize_expressions, substituted, with_bodies};
 use crate::body::{Body, free_ssa};
 use crate::expr::{Expr, Expression, affine_form};
@@ -95,8 +96,7 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
         if names.len() != accums.len() || !l.body.stmts().iter().all(|m| computes(m)) {
             return Some(vec![stmt.clone()]);
         }
-        let mut taken: HashSet<Name> = l.body.ssa_uses().clone();
-        l.body.walk(&mut |here| taken.extend(here.stmt().defines()));
+        let mut taken = calls::names(&l.body);
         let mut seeds: HashMap<Name, Name> = HashMap::new();
         let mut out: Vec<Arc<Statement>> = Vec::new();
         for a in &accums {

@@ -39,6 +39,7 @@ use std::sync::Arc;
 
 use super::calls::object;
 use super::copies::{Content, computes, content, sites};
+use super::demand::truth;
 use super::expanded;
 use super::outline::{outline_value, stored_subroutine};
 use super::selects::{alone, lies_in, placed, placed_from, taken};
@@ -47,7 +48,7 @@ use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{Expr, Expression, Interval, LitType, Num, SimplifyCtx, affine_form};
+use crate::expr::{Expr, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Exprs, SubroutineRef};
 use crate::numbering::{By, Proved, prove};
 use crate::statement::{Call, Let, Load, Recur, Select, SelectBranch, Statement, Write};
@@ -1664,7 +1665,7 @@ fn sequence(first: &Arc<Subroutine>, walk: &[&Moved]) -> Result<(Arc<Subroutine>
         branches.push(SelectBranch {
             value,
             select: match last {
-                true => Expression::literal(Num::Bool(true), LitType::Bool),
+                true => truth(true),
                 false => test,
             },
         });
@@ -2001,11 +2002,11 @@ fn recurrence(
                 let read = across(&at, &several(&ours), &theirs);
                 Some(state_read(name, &held.sub, step, read.into_iter()))
             }
-            // The load says the type the body's loads of the buffer say: one cell is one value to every reader.
             Start::Neutral(op, dtype) => {
                 let neutral = op.info().neutral.unwrap_or_default();
                 Some(neutral_value(name, neutral, dtype))
             }
+            // The load says the type the body's loads of the buffer say: one cell is one value to every reader.
             Start::Buffer(buffer) => Some(Arc::new(Statement::Load(Load {
                 names: Arc::from([name]),
                 input: buffer,

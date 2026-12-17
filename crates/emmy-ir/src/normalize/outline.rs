@@ -776,10 +776,7 @@ impl Abstraction<'_> {
     /// The argument `expression` is, in the one spelling of a sum: two places may hold one argument with its terms or
     /// its tests in another order, as a coordinate of a subroutine's call is spelled anew and an index is not.
     fn param(&mut self, expression: &Expression, level: bool) -> Expression {
-        let value = terms(expression, self.ctx).map_or_else(
-            |_| expression.clone(),
-            |(terms, offset)| sum_of(terms, offset),
-        );
+        let value = summed(expression, self.ctx);
         let held = |held: &Passed| held.value == value;
         let position = self.params.iter().position(held).unwrap_or_else(|| {
             self.params.push(Passed { value, level });

@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use super::{inner_ctx, launch_ctx, with_bodies};
-use crate::Result;
 use crate::body::Body;
 use crate::dtype::DType;
 use crate::expr::{Expr, ExprClass, Expression, LitType, SimplifyCtx};
 use crate::statement::*;
+use crate::{Name, Result};
 
 // --- expression simplification ----------------------------------------------------------------------------
 
@@ -56,17 +56,7 @@ pub(crate) fn simplify_stmt(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<
                 && let Some(opposite) = one.select.opposite(ctx)
             {
                 let select = opposite.simplify_as(ctx, ExprClass::Value)?;
-                let turned = [
-                    SelectBranch {
-                        value: other.value,
-                        select,
-                    },
-                    SelectBranch {
-                        value: one.value,
-                        select: other.select.clone(),
-                    },
-                ];
-                kept.branches = turned.into();
+                kept = sides_turned(s.name, [one, other], select);
             }
             let kept = Statement::Select(kept);
             Ok(if kept.same(&stmt) {
@@ -91,6 +81,20 @@ pub(crate) fn simplify_in(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
     let stmts: Result<Vec<Arc<Statement>>> =
         body.stmts().iter().map(|s| simplify_stmt(s, ctx)).collect();
     Ok(body.rebuilt(stmts?))
+}
+
+/// The choice of two of `name` with its sides in each other's place, where `opposite` holds where its test does not.
+pub(crate) fn sides_turned(
+    name: Name,
+    [one, other]: [&SelectBranch; 2],
+    opposite: Expression,
+) -> Select {
+    let branch = |value, select| SelectBranch { value, select };
+    let first = branch(other.value, opposite);
+    Select {
+        name,
+        branches: [first, branch(one.value, other.select.clone())].into(),
+    }
 }
 
 /// `s` without the branches its simplified predicates decide.

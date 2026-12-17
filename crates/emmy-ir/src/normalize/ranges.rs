@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::canonical::{compared_integers, stand_ins, stood_for, with_stand_ins};
+use super::copies::{read_at, replaced};
 use super::definitions::fresh;
 use super::siblings::every_reduction_apart;
 use super::{canonicalize_expressions, inner_ctx, simplify_stmt, with_bodies};
@@ -19,13 +20,16 @@ use crate::axis::{Axis, Dim, Range};
 use crate::body::Body;
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{Constraint, Expr, Expression, IntegerPolyhedron, SimplifyCtx};
-use crate::numbering::{Chains, Key, Numbering, roles, spelled_key, statement_tree, value_numbers};
+use crate::numbering::{
+    Chains, Key, Numbering, role_key, roles, spelled_key, statement_tree, value_numbers,
+};
 use crate::statement::*;
 use crate::{Name, Result};
 
-/// `l` over the canonical spelling of `range` under `ctx`: no range when it is the whole axis, and the extent the
+/// `l` over the canonical spelling of its range under `ctx`: no range when it is the whole axis, and the extent the
 /// least bound the analysis proves of the end, where that is below what the extent states.
-fn over(l: &Loop, range: Range, ctx: &SimplifyCtx) -> Result<Loop> {
+fn over(l: &Loop, ctx: &SimplifyCtx) -> Result<Loop> {
+    let range = l.walk();
     let range = Range {
         start: range.start.simplify(ctx)?,
         end: range.end.simplify(ctx)?,
@@ -64,7 +68,7 @@ fn scope(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
         if let Statement::Loop(l) = &*stmt
             && l.range.is_some()
         {
-            let ranged = over(l, l.walk(), ctx)?;
+            let ranged = over(l, ctx)?;
             if ranged != *l {
                 stmt = Arc::new(Statement::Loop(ranged));
             }
@@ -285,7 +289,7 @@ fn standing_first(mut body: Body, mixed: &[Mixed], role: &Roles) -> Result<Body>
         }
         inside = others;
     }
-    let turned = replaced(&body, path, &turned(&at(&body, path), ctx)?);
+    let turned = replaced(&body, path, vec![turned(&at(&body, path), ctx)?]);
     let one = standing_first(body, &together, role)?;
     let other = standing_first(turned, &together, role)?;
     let first = match standing(&other, path, ctx, role)? < standing(&one, path, ctx, role)? {
@@ -352,7 +356,7 @@ fn both_ways(body: &Body, mixed: &[Mixed]) -> Result<Body> {
             body: both,
             ..l.clone()
         });
-        body = replaced(&body, path, &Arc::new(both));
+        body = replaced(&body, path, vec![Arc::new(both)]);
     }
     canonicalize_expressions(&body, &[], true)
 }
@@ -449,26 +453,8 @@ fn turned(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let Statement::Loop(l) = &**stmt else {
         return Ok(stmt.clone());
     };
-    let body = read_at(&l.body, &mirrored(l));
-    simplify_stmt(&with_bodies(stmt, vec![body]), ctx)
-}
-
-/// `body` with the coordinates of `sigma` the expressions it gives, each accumulation over the axes it folds.
-fn read_at(body: &Body, sigma: &HashMap<Name, Expression>) -> Body {
-    body.map_each(&mut |stmt| match &**stmt {
-        Statement::Accum(accum) => Arc::new(Statement::Accum(Accum {
-            value: accum.value.substitute(sigma),
-            ..accum.clone()
-        })),
-        Statement::Loop(l) => {
-            let shell = with_bodies(stmt, vec![Body::empty()]);
-            with_bodies(
-                &Statement::substitute(&shell, sigma),
-                vec![read_at(&l.body, sigma)],
-            )
-        }
-        _ => Statement::substitute(stmt, sigma),
-    })
+    let read = read_at(&Body::new(vec![stmt.clone()]), &mirrored(l));
+    simplify_stmt(&read.stmts()[0], ctx)
 }
 
 /// The statement at `path`.
@@ -480,29 +466,13 @@ fn at(body: &Body, path: &[usize]) -> Arc<Statement> {
     }
 }
 
-/// `body` with `by` the statement at `path`.
-fn replaced(body: &Body, path: &[usize], by: &Arc<Statement>) -> Body {
-    let mut stmts = body.stmts().to_vec();
-    stmts[path[0]] = match &path[1..] {
-        [] => by.clone(),
-        inner => {
-            let nested = stmts[path[0]].nested();
-            with_bodies(&stmts[path[0]], vec![replaced(&nested[0], inner, by)])
-        }
-    };
-    body.rebuilt(stmts)
-}
-
 /// Where the canonical order would stand the statement of `body` at `path`: by what it computes with each buffer its
 /// role, and then with each buffer its name. The statement is read as the simplifier leaves its canonical spelling: a
 /// choice of two that asks `0 == 1 - k` once its reduction is turned asks `1 == k`, and takes its sides by that.
 fn standing(body: &Body, path: &[usize], ctx: &SimplifyCtx, role: &Roles) -> Result<[Key; 2]> {
     let body = canonicalize_expressions(body, &[], true)?;
-    let body = replaced(&body, path, &simplify_stmt(&at(&body, path), ctx)?);
-    let by_role = |name: &Name| match role.get(name) {
-        Some(role) => Key::Int(*role as i64),
-        None => Key::Str(*name),
-    };
+    let body = replaced(&body, path, vec![simplify_stmt(&at(&body, path), ctx)?]);
+    let by_role = role_key(role);
     let tree = |numbering: &Numbering| {
         let mut here = (body.clone(), body.at(path[0]));
         for place in &path[1..] {

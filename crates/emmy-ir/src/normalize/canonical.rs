@@ -5,13 +5,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::definitions::fresh;
+use super::simplify::sides_turned;
 use super::ties;
 use super::{refilled, with_bodies};
 use crate::body::{Body, free_names, unique};
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType};
 use crate::field::Rewriter;
-use crate::numbering::{Chains, Key, Numbering, roles, spelled_key, statement_tree, value_numbers};
+use crate::numbering::{
+    Chains, Key, Numbering, role_key, roles, spelled_key, statement_tree, value_numbers,
+};
 use crate::order::ordering_constraints_within;
 use crate::statement::*;
 use crate::{Name, Result};
@@ -289,10 +292,7 @@ pub fn fragment_order(body: &Body, outer: &HashSet<Name>) -> Result<Body> {
 pub fn canonical_order(body: &Body) -> Result<Body> {
     let stmts = canonicalize_expressions(body, &[], true)?;
     let role = roles(&stmts, None);
-    let by_role = |name: &Name| match role.get(name) {
-        Some(role) => Key::Int(*role as i64),
-        None => Key::Str(*name),
-    };
+    let by_role = role_key(&role);
     let mut numberings = vec![value_numbers(&stmts, &by_role, Chains::Flat)];
     // What tells two statements apart by the buffers alone, where those fill one role, is how the buffers are called.
     if role.values().collect::<HashSet<_>>().len() < role.len() {
@@ -332,15 +332,7 @@ fn canonical_fields(
         && other.select.is_truthy()
         && let Some(end) = turned(&one.select, ExprClass::Value, coordinate)
     {
-        let branch = |value, select| SelectBranch { value, select };
-        let branches = [
-            branch(other.value, end),
-            branch(one.value, other.select.clone()),
-        ];
-        new = Statement::Select(Select {
-            name: select.name,
-            branches: branches.into(),
-        });
+        new = Statement::Select(sides_turned(select.name, [one, other], end));
     }
     if new.same(stmt) {
         stmt.clone()

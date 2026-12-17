@@ -42,7 +42,6 @@ pub struct Numbering {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Site {
     pub place: usize,
-    pub extent: bool,
     pub value: i64,
 }
 
@@ -231,18 +230,14 @@ impl Context<'_> {
     /// element than the last is the same loop a step later.
     fn extent_apart(&mut self, axis: &Arc<crate::axis::Axis>, params: &mut Vec<Param>) {
         if let (true, Some(extent)) = (self.apart, Context::static_extent(axis)) {
-            params.push(self.site(Arc::as_ptr(axis) as usize, true, extent));
+            params.push(self.site(Arc::as_ptr(axis) as usize, extent));
         }
     }
 
     /// The parameter an integer taken apart is, and its record among the numbering's sites.
-    fn site(&mut self, place: usize, extent: bool, value: i64) -> Param {
+    fn site(&mut self, place: usize, value: i64) -> Param {
         let at = self.out.sites.len() as i64;
-        self.out.sites.push(Site {
-            place,
-            extent,
-            value,
-        });
+        self.out.sites.push(Site { place, value });
         Param::new(Key::tuple([
             Key::tag(Tag::Expr),
             Key::tuple([Key::str(OFFSET), Key::literal(value), Key::literal(at)]),
@@ -526,7 +521,7 @@ impl Context<'_> {
         offset: i64,
         params: &mut Vec<Param>,
     ) -> Key {
-        params.push(self.site(Arc::as_ptr(&e.0) as usize, false, offset));
+        params.push(self.site(Arc::as_ptr(&e.0) as usize, offset));
         let integer = Key::tuple([Key::tag(Tag::Coordinate), Key::Int(params.len() as i64 - 1)]);
         Key::tuple([Key::str("apart"), term, integer])
     }
@@ -578,7 +573,7 @@ impl Context<'_> {
                 offset
             }
         };
-        params.push(self.site(Arc::as_ptr(&e.0) as usize, false, offset));
+        params.push(self.site(Arc::as_ptr(&e.0) as usize, offset));
         parts.push(Key::tuple([
             Key::tag(Tag::Coordinate),
             Key::Int(params.len() as i64 - 1),

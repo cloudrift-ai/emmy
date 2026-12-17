@@ -26,18 +26,19 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::calls;
 use super::canonical::{affine_node, compared_integers, stand_ins, stood_for, with_stand_ins};
 use super::copies::{
     Apart, PLACE, Site, is_copy, merged_at_each, read_at, replaced, slice, stands_alone, taken_off,
 };
 use super::definitions::fresh;
-use super::demand::{Facts, read_under};
+use super::demand::{Facts, read_under, truth};
 use super::fold::{Infinities, settled};
 use super::{assign, coordinates, expanded, inner_ctx, read_counts, with_bodies};
 use crate::body::{Body, free_names};
 use crate::dtype::{DType, promote};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
+use crate::expr::{Expr, ExprClass, Expression, IntegerPolyhedron, SimplifyCtx};
 use crate::numbering::{By, Proved, prove};
 use crate::statement::*;
 use crate::types::value_types;
@@ -127,7 +128,7 @@ fn plain_selects_in(body: &Body, outer: &HashSet<Name>) -> Body {
             match &**stmt {
                 Statement::Select(select)
                     if select.branches.len() == 2
-                        && is_true(&select.branches[1].select)
+                        && select.branches[1].select.is_truthy()
                         && select.branches[0]
                             .select
                             .free_vars()
@@ -187,7 +188,7 @@ pub(crate) fn masks_as_selects(body: &Body) -> Body {
         return body.clone();
     }
     let types = value_types(body);
-    let mut taken = names_of(body);
+    let mut taken = calls::names(body);
     spliced(body, &mut |stmt| {
         let Statement::Assign(mask) = &**stmt else {
             return None;
@@ -205,7 +206,7 @@ pub(crate) fn masks_as_selects(body: &Body) -> Body {
         if promote(Some(Operation::Add), &given?) != dtype {
             return None;
         }
-        let tests = [test.clone(), truth()];
+        let tests = [test.clone(), truth(true)];
         let arms = tests.into_iter().zip(arms.iter().cloned());
         Some(choice(mask.name, arms, dtype, &mut taken))
     })
@@ -232,7 +233,7 @@ pub(crate) fn operations_into_choices(body: &Body) -> Result<Body> {
                 }
             }
             Statement::Select(select)
-                if select.branches.last().is_some_and(|b| is_true(&b.select)) =>
+                if select.branches.last().is_some_and(|b| b.select.is_truthy()) =>
             {
                 selects.insert(select.name, select.clone());
             }
@@ -244,7 +245,7 @@ pub(crate) fn operations_into_choices(body: &Body) -> Result<Body> {
     }
     let types = value_types(body);
     let infinities = Infinities::of(body);
-    let mut taken = names_of(body);
+    let mut taken = calls::names(body);
     let mut failed = None;
     let out = spliced(body, &mut |stmt| {
         let Statement::Assign(on) = &**stmt else {
@@ -376,21 +377,7 @@ fn spliced(body: &Body, by: &mut dyn FnMut(&Arc<Statement>) -> Option<Body>) -> 
     body.rebuilt(out)
 }
 
-fn names_of(body: &Body) -> HashSet<Name> {
-    let mut names: HashSet<Name> = body.ssa_uses().clone();
-    body.walk(&mut |here| names.extend(here.stmt().defines()));
-    names
-}
-
-fn truth() -> Expression {
-    Expression::literal(Num::Bool(true), LitType::Bool)
-}
-
 // --- one select ---------------------------------------------------------------------------------------------
-
-fn is_true(expression: &Expression) -> bool {
-    expression.is_truthy()
-}
 
 /// `body` with every select of a select written as one select, and every branch that binds what the next one binds
 /// folded into it.
@@ -463,16 +450,16 @@ fn one_select(
                 && inner
                     .branches
                     .last()
-                    .is_some_and(|last| is_true(&last.select))
+                    .is_some_and(|last| last.select.is_truthy())
         });
         let Some(inner) = inner else {
             branches.push(branch.clone());
             continue;
         };
         for held in inner.branches.iter() {
-            let select = if is_true(&held.select) {
+            let select = if held.select.is_truthy() {
                 branch.select.clone()
-            } else if is_true(&branch.select) {
+            } else if branch.select.is_truthy() {
                 held.select.clone()
             } else {
                 Expression::binary(
@@ -495,7 +482,7 @@ fn one_select(
         }
     }
     if let [.., kept, under, last] = &branches[..]
-        && is_true(&last.select)
+        && last.select.is_truthy()
         && (kept.value == last.value || same_cell(kept, last, loads, ctx)?)
         && let Some(test) = all_but_kept(&kept.select, &under.select, ctx)
     {
@@ -510,7 +497,7 @@ fn one_select(
     let mut position = 0;
     while position + 1 < branches.len() {
         if branches[position].value == branches[position + 1].value
-            && is_true(&branches[position + 1].select)
+            && branches[position + 1].select.is_truthy()
         {
             branches.remove(position);
             position = position.saturating_sub(1);
@@ -526,7 +513,8 @@ fn one_select(
 
 /// The test that holds where `under` does and `kept`, which is `under` and one test more, does not.
 fn all_but_kept(kept: &Expression, under: &Expression, ctx: &SimplifyCtx) -> Option<Expression> {
-    let (kept, under_all) = (conjuncts(kept), conjuncts(under));
+    let tests = |test: &Expression| test.chain(Operation::LogicalAnd);
+    let (kept, under_all) = (tests(kept), tests(under));
     if !under_all.iter().all(|test| kept.contains(test)) {
         return None;
     }
@@ -540,18 +528,6 @@ fn all_but_kept(kept: &Expression, under: &Expression, ctx: &SimplifyCtx) -> Opt
         under.clone(),
         rest,
     ))
-}
-
-/// The tests `test` holds all of.
-fn conjuncts(test: &Expression) -> Vec<Expression> {
-    match test.operation() {
-        Some((Operation::LogicalAnd, [left, right])) => {
-            let mut all = conjuncts(left);
-            all.extend(conjuncts(right));
-            all
-        }
-        _ => vec![test.clone()],
-    }
 }
 
 // --- what a branch takes ------------------------------------------------------------------------------------
@@ -637,7 +613,7 @@ fn reach(branches: &[SelectBranch], ctx: &SimplifyCtx) -> (Vec<Reach>, bool) {
         // The values of `before` the branch takes, or `None` where its test says something else.
         let taken = if none_left {
             Some(Vec::new())
-        } else if is_true(&branch.select) {
+        } else if branch.select.is_truthy() {
             none_left = true;
             before.map(|coordinate| left[&coordinate].clone())
         } else if let Some(test) = bounded(&branch.select, ctx) {
@@ -747,9 +723,7 @@ fn reached(branches: &[SelectBranch], ctx: &SimplifyCtx) -> Vec<SelectBranch> {
     }
     none_left |= left.is_empty();
     match kept.last_mut() {
-        Some(last) if none_left => {
-            last.select = Expression::literal(Num::Bool(true), LitType::Bool)
-        }
+        Some(last) if none_left => last.select = truth(true),
         Some(_) => {}
         // A select no point reaches binds nothing anywhere: it stays as written.
         None => return branches.to_vec(),
@@ -884,7 +858,7 @@ fn by_span(root: &Body, site: &Site, chosen: &Select, coordinate: Name) -> Optio
     let of_it = |e: &Expression| e.free_vars().into_iter().eq([coordinate]);
     // The branches a test of the coordinate alone decides, and the one no test does, which takes what they leave.
     let plain = |branch: &&SelectBranch| {
-        is_true(&branch.select) || of_it(&branch.select) && bounded(&branch.select, ctx).is_some()
+        branch.select.is_truthy() || of_it(&branch.select) && bounded(&branch.select, ctx).is_some()
     };
     let alone: Vec<SelectBranch> = chosen.branches.iter().filter(plain).cloned().collect();
     let mut spans = reach(&alone, ctx).0.into_iter().map(|reach| reach.span);
@@ -898,7 +872,7 @@ fn by_span(root: &Body, site: &Site, chosen: &Select, coordinate: Name) -> Optio
             continue;
         }
         // What each of them tests beside the range this branch takes, for as many as take it.
-        let last = is_true(&branch.select);
+        let last = branch.select.is_truthy();
         let span = spans.next().flatten();
         let beside = |of: &SelectBranch| {
             let (bounds, rest): (Vec<_>, Vec<_>) =
@@ -924,7 +898,7 @@ fn by_span(root: &Body, site: &Site, chosen: &Select, coordinate: Name) -> Optio
             held.reverse();
             held.push(SelectBranch {
                 value: branch.value,
-                select: Expression::literal(Num::Bool(true), LitType::Bool),
+                select: truth(true),
             });
             branch.value = fresh(&chosen.name, &mut taken);
             inner.push(Arc::new(Statement::Select(Select {
@@ -1024,7 +998,7 @@ fn merged_branches(
             );
             let origin = run[start].1.lo as i64 / width;
             let mut step = Expression::binary(Operation::Subtract, chunk, Expression::int(origin));
-            if !is_true(&test) {
+            if !test.is_truthy() {
                 step = Expression::new(Expr::Ternary(test.clone(), step, Expression::int(0)));
             }
             let place = Expression::binary(
@@ -1108,7 +1082,7 @@ fn covered(
     let (lo, hi) = (one.lo.min(other.lo), one.hi.max(other.hi));
     let test = lies_in(&coordinate, lo, hi).simplify(&site.ctx)?;
     // A point the two leave to another branch computes the body too: it stands at the first value they take.
-    let step = match is_true(&test) {
+    let step = match test.is_truthy() {
         true => coordinate,
         false => Expression::new(Expr::Ternary(
             test.clone(),

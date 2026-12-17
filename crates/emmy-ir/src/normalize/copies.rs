@@ -167,6 +167,11 @@ pub(super) fn read_at(kernel: &Body, sigma: &HashMap<Name, Expression>) -> Body 
     fn inside(body: &Body, sigma: &HashMap<Name, Expression>, read: bool) -> Body {
         body.map_each(&mut |stmt| match &**stmt {
             Statement::Write(_) => stmt.clone(),
+            // A reduction folds the axis whatever its value reads there.
+            Statement::Accum(accum) if read => Arc::new(Statement::Accum(Accum {
+                value: accum.value.substitute(sigma),
+                ..accum.clone()
+            })),
             Statement::Loop(l) => {
                 let shell = with_bodies(stmt, vec![Body::empty()]);
                 let shell = match read {

@@ -118,11 +118,12 @@ impl Facts {
     }
 }
 
-/// Per buffer whose shape the body states, the extent of each index position, where it is static.
-type Cells = HashMap<Name, Vec<Option<i64>>>;
+/// The extent of each index position of a buffer, where it is static.
+type Cells = Vec<Option<i64>>;
 
 /// What a body says of the buffers it reads.
 struct Extents {
+    /// The shape a subroutine's storing kernel stores, empty for any other body.
     cells: Cells,
     /// The guards in the indices of its loads: the places values are read at.
     places: HashSet<Expression>,
@@ -161,7 +162,7 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Cell
             }
             Statement::Write(write) if write.output == Name::from(RETURN) => {
                 // A subroutine's storing kernel: the parameters' loops are the shape a read of it stays inside.
-                let cells: Vec<Option<i64>> = write
+                let cells: Cells = write
                     .index
                     .iter()
                     .map(|cell| {
@@ -173,7 +174,7 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Cell
                         })
                     })
                     .collect();
-                out.insert(write.output, cells);
+                *out = cells;
             }
             _ => {
                 for child in stmt.nested() {
@@ -184,7 +185,7 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Cell
     }
 }
 
-fn truth(holds: bool) -> Expression {
+pub(super) fn truth(holds: bool) -> Expression {
     Expression::literal(Num::Bool(holds), LitType::Bool)
 }
 
@@ -486,10 +487,9 @@ fn under(
     ctx: &SimplifyCtx,
     extents: &Extents,
 ) -> Result<Arc<Statement>> {
-    let shape = |buffer: &Name| extents.cells.get(buffer).cloned().unwrap_or_default();
-    let (held_index, cells): (&Exprs, Vec<Option<i64>>) = match &**stmt {
-        Statement::Load(load) => (&load.index, shape(&load.input)),
-        Statement::Recur(recur) => (&recur.args, shape(&Name::from(RETURN))),
+    let (held_index, cells): (&Exprs, Cells) = match &**stmt {
+        Statement::Load(load) => (&load.index, Cells::new()),
+        Statement::Recur(recur) => (&recur.args, extents.cells.clone()),
         Statement::Call(call) if call.target.is_recurrence() => (
             &call.args,
             call.target
