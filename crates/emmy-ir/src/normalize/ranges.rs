@@ -62,26 +62,32 @@ fn over(l: &Loop, ctx: &SimplifyCtx) -> Result<Loop> {
 /// `body` with every range in its canonical spelling. A loop that states no range is left as it is: its extent is
 /// its spelling.
 pub fn canonical_ranges(body: &Body) -> Result<Body> {
-    scope(body, &SimplifyCtx::empty())
+    each_loop(body, &SimplifyCtx::empty(), &|_, l, ctx| {
+        l.range.is_some().then(|| over(l, ctx)).transpose()
+    })
 }
 
-fn scope(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
+/// What a rule makes of a loop under the ranges around it, where it makes another of it.
+type OfLoop<'a> = &'a dyn Fn(&Arc<Statement>, &Loop, &SimplifyCtx) -> Result<Option<Loop>>;
+
+/// `body` with each loop what `rule` makes of it, an outer one ahead of those inside it.
+fn each_loop(body: &Body, ctx: &SimplifyCtx, rule: OfLoop) -> Result<Body> {
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         let mut stmt = stmt.clone();
         if let Statement::Loop(l) = &*stmt
-            && l.range.is_some()
+            && let Some(made) = rule(&stmt, l, ctx)?
+            && made != *l
         {
-            let ranged = over(l, ctx)?;
-            if ranged != *l {
-                stmt = Arc::new(Statement::Loop(ranged));
-            }
+            stmt = Arc::new(Statement::Loop(made));
         }
         let nested = stmt.nested();
         if !nested.is_empty() {
             let inner = inner_ctx(ctx, &stmt);
-            let bodies: Result<Vec<Body>> =
-                nested.iter().map(|child| scope(child, &inner)).collect();
+            let bodies: Result<Vec<Body>> = nested
+                .iter()
+                .map(|child| each_loop(child, &inner, rule))
+                .collect();
             stmt = super::with_bodies(&stmt, bodies?);
         }
         out.push(stmt);
@@ -115,15 +121,12 @@ pub fn guards_as_ranges(given: &Body) -> Result<Body> {
     }
     let values = given.definitions();
     let apart = every_reduction_apart(given, &guarded)?;
-    let bounded = apart.map_stmts(&mut |stmt| {
-        let left = match &**stmt {
-            Statement::Loop(l) if l.body.writes().is_empty() && read_at_its_end(stmt) => {
-                trips_left(l, &literals, &|name| !values.contains_key(&name))
-            }
-            _ => None,
-        };
-        Some(left.map_or_else(|| stmt.clone(), |l| Arc::new(Statement::Loop(l))))
-    });
+    let bounded = each_loop(&apart, &SimplifyCtx::empty(), &|stmt, l, ctx| {
+        let folds = l.body.writes().is_empty() && read_at_its_end(stmt);
+        let coordinate = |name| !values.contains_key(&name);
+        let left = || trips_left(l, &inner_ctx(ctx, stmt), &literals, &coordinate);
+        Ok(folds.then(left).flatten())
+    })?;
     Ok(match bounded == apart {
         true => given.clone(),
         false => bounded,
@@ -144,9 +147,28 @@ fn read_at_its_end(stmt: &Arc<Statement>) -> bool {
         })
 }
 
-/// `l`, a loop of one reduction, over the trips its guard leaves; `None` where no guard bounds it.
+/// `test`, an equality of two integers of which `ctx` says which is never the larger, as the bound it is:
+/// `i + 1 == k` is `i + 1 <= k` for a `k` no further than `i + 1`.
+fn as_bound(test: Expression, ctx: &SimplifyCtx) -> Expression {
+    let Some((Operation::Equal, [left, right])) = test.operation() else {
+        return test;
+    };
+    let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone()).range(ctx);
+    let bound = |low: &Expression, high: &Expression| {
+        Expression::binary(Operation::LessEqual, low.clone(), high.clone())
+    };
+    match apart {
+        Some(apart) if apart.lo == 0 => bound(left, right),
+        Some(apart) if apart.hi == 0 => bound(right, left),
+        _ => test.clone(),
+    }
+}
+
+/// `l`, a loop of one reduction, over the trips its guard leaves, under the ranges `ctx`; `None` where no guard bounds
+/// it.
 fn trips_left(
     l: &Loop,
+    ctx: &SimplifyCtx,
     literals: &HashMap<Name, f64>,
     coordinates: &dyn Fn(Name) -> bool,
 ) -> Option<Loop> {
@@ -174,12 +196,17 @@ fn trips_left(
     }
     // Any other integer of coordinates a bound compares with the axis is told by name, as a coordinate is.
     let mut compared = Vec::new();
-    for test in first.select.chain(Operation::LogicalOr) {
-        compared_integers(&test, &|name| coordinates(name).then_some(0), &mut compared);
+    let mut tests = first.select.chain(Operation::LogicalOr);
+    if nothing(first) {
+        tests = tests.into_iter().map(|test| as_bound(test, ctx)).collect();
+    }
+    for test in &tests {
+        compared_integers(test, &|name| coordinates(name).then_some(0), &mut compared);
     }
     compared.retain(|(integer, _)| !integer.reads(axis));
     let stands = stand_ins(compared, first.select.free_vars());
-    let guard = with_stand_ins(&first.select, &stands);
+    let either = |one, other| Expression::binary(Operation::LogicalOr, one, other);
+    let guard = with_stand_ins(&tests.into_iter().reduce(either)?, &stands);
     let stood = stood_for(&stands);
     let coordinates = &|name| coordinates(name) || stood.contains_key(&name);
     let (folds, bounds, mut rest) = match (nothing(first), nothing(last)) {
@@ -678,6 +705,20 @@ mod tests {
             "{}",
             normal(given)
         );
+    }
+
+    /// The one trip a guard takes off the end of the last row is a bound as any other: the mask of two rows.
+    #[test]
+    fn a_guard_that_takes_off_one_trip_is_a_range() {
+        let masked = |rows: usize| {
+            normal(&format!(
+                "for i in 0..{rows}:\n  for k in 0..{rows}:\n    x = load X[i, k]\n    let f32 w = -inf\n    v = select:\n      w when i < k\n      x when true\n    s <- maximum(s, v) over k\n  O[i] = s"
+            ))
+        };
+        for rows in [2, 3] {
+            let row = masked(rows);
+            assert!(row.contains("for a1 in 0..a0 + 1 of"), "{row}");
+        }
     }
 
     /// One sum under a guard, walked up and down.
