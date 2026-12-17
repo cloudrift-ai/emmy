@@ -614,6 +614,34 @@ for i in 0..8:
         assert!(!long.contains("i < 2 ? i : 0"), "{long}");
     }
 
+    /// The range of a loop is read where every value it folds is.
+    #[test]
+    fn the_range_of_two_folds_takes_what_the_readers_of_both_say() {
+        let kernel = |other: &str| {
+            seen(&format!(
+                "
+for i in 0..8:
+  for k in 0..2 * (i < 2 ? i : 0) + 2 of 16:
+    x = load X[i, k]
+    c <- add(c, x) over k
+    d <- maximum(d, x) over k
+  y = load Y[i]
+  v = select:
+    c when i < 2
+    y when true
+  w = select:
+    d when {other}
+    y when true
+  O[i] = v
+  P[i] = w
+"
+            ))
+        };
+        let (both, one) = (kernel("i < 1"), kernel("i < 3"));
+        assert!(!both.contains("i < 2 ? i : 0"), "{both}");
+        assert!(one.contains("i < 2 ? i : 0"), "{one}");
+    }
+
     #[test]
     fn a_value_is_read_under_the_tests_of_a_scope_below_that_say_where_it_stands() {
         let kernel = |test: &str| {
