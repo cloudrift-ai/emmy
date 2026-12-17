@@ -26,7 +26,7 @@ use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, Num, SimplifyCtx};
-use crate::statement::{Assign, Loop, Statement};
+use crate::statement::{Assign, Statement};
 use crate::{Name, Result};
 
 /// `body`, a kernel written out, with every value that is repeated work a call of a subroutine; `body` itself where

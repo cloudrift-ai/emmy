@@ -31,7 +31,7 @@ use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Key, Value, expression_key, role, spelled_key, value_in};
+use crate::numbering::{Key, Value, expression_key, role, spelled_key, touches, value_in};
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
 
@@ -130,13 +130,13 @@ impl Site {
 }
 
 /// What one statement of a cone reads, and the expressions it reads that at.
-type Reading = (String, Vec<Expression>);
+type Reading = (Name, Exprs);
 
 /// The values of a site's parameters found so far, by their places.
 type Solved = BTreeMap<usize, Expression>;
 
 /// Per what is read and the place in its index, the range it is read at; `None` where that has no ends.
-type Reached = BTreeMap<(String, usize), Option<Interval>>;
+type Reached = BTreeMap<(Name, usize), Option<Interval>>;
 
 /// `ways`, each joined by every one of `more` it agrees with.
 fn joined(ways: &[Solved], more: &[Solved]) -> Vec<Solved> {
@@ -155,22 +155,6 @@ fn joined(ways: &[Solved], more: &[Solved]) -> Vec<Solved> {
         }
     }
     out
-}
-
-/// What `stmt` reads at an index, and the index: the buffer of a load, what a call calls.
-fn reading(stmt: &Statement) -> Option<Reading> {
-    match stmt {
-        Statement::Load(load) => Some((load.input.to_string(), load.index.to_vec())),
-        Statement::Call(call) => {
-            let target = &call.target.0;
-            let content = target.canonical.as_deref().unwrap_or_default();
-            Some((
-                format!("{content} {:?}", target.buffers),
-                call.args.to_vec(),
-            ))
-        }
-        _ => None,
-    }
 }
 
 /// What is below zero where `test` holds, and where it does not, of each comparison in it. An equality is two bounds,
@@ -212,17 +196,11 @@ fn summed(index: &Expression, ctx: &SimplifyCtx) -> Expression {
 
 /// How far `body` reads under `ctx`: the range of each entry of the indices it reads a buffer or a call at.
 fn reached(body: &Body, ctx: &SimplifyCtx, out: &mut Reached) {
-    for stmt in body.stmts() {
-        let inner = inner_ctx(ctx, stmt);
-        stmt.nested()
-            .iter()
-            .for_each(|child| reached(child, &inner, out));
-        if let Some((read, index)) = reading(stmt) {
-            for (place, entry) in index.iter().enumerate() {
-                let range = summed(entry, ctx).range(ctx);
-                let held = out.entry((read.clone(), place)).or_insert(range);
-                *held = held.zip(range).map(|(held, range)| held.hull(range));
-            }
+    for read in touches(body, ctx) {
+        for (place, entry) in read.index.iter().enumerate() {
+            let range = summed(entry, &read.ctx).range(&read.ctx);
+            let held = out.entry((read.of, place)).or_insert(range);
+            *held = held.zip(range).map(|(held, range)| held.hull(range));
         }
     }
 }
@@ -230,9 +208,9 @@ fn reached(body: &Body, ctx: &SimplifyCtx, out: &mut Reached) {
 impl Site {
     /// What the cone reads at an index, each once.
     fn readings(&self) -> Vec<Reading> {
-        let stmts = self.cone.iter_stmts();
         let mut out: Vec<Reading> = Vec::new();
-        for held in stmts.iter().filter_map(|stmt| reading(stmt)) {
+        for read in touches(&self.cone, &SimplifyCtx::empty()) {
+            let held = (read.of, read.index);
             if !out.contains(&held) {
                 out.push(held);
             }

@@ -33,7 +33,7 @@ use super::{
 use crate::body::{Body, Subroutine, free_names};
 use crate::expr::{Expression, SimplifyCtx};
 use crate::field::{Exprs, Names};
-use crate::numbering::{Number, block_number, spelled_key};
+use crate::numbering::{Number, block_number, spelled_key, touches};
 use crate::statement::*;
 use crate::types::{Returned, returned};
 use crate::{Error, Name, Result};
@@ -414,12 +414,11 @@ pub(super) fn is_copy(there: &Body, copy: &Body, known: &[&Body]) -> Result<bool
 /// Each coordinate of each load of `kernel`: the buffer, which of its dimensions, the index and the ranges there.
 fn reads(kernel: &Body) -> Result<Vec<(Name, usize, Expression, SimplifyCtx)>> {
     let mut read = Vec::new();
-    for site in sites(kernel, &|stmt| matches!(stmt, Statement::Load(_))) {
-        if let Statement::Load(load) = &*site.stmt {
-            for (position, index) in load.index.iter().enumerate() {
-                let index = index.simplify(&site.ctx)?;
-                read.push((load.input, position, index, site.ctx.clone()));
-            }
+    let found = touches(kernel, &SimplifyCtx::empty()).into_iter();
+    for load in found.filter(|held| matches!(*held.stmt, Statement::Load(_))) {
+        for (position, index) in load.index.iter().enumerate() {
+            let index = index.simplify(&load.ctx)?;
+            read.push((load.of, position, index, load.ctx.clone()));
         }
     }
     Ok(read)

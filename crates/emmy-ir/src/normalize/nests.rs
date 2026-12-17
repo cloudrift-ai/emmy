@@ -23,20 +23,19 @@
 //! - *A kernel with no order* of its loops that stores every cell ahead of what reads it is an error ([`circular`]): a
 //!   value of it is defined by itself.
 
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::axes::{loop_over, nest_over, storage_order};
-use super::canonical::{AffineTerms, affine_node, affine_terms};
 use super::ranges::canonical_directions;
 use super::siblings::reductions_apart;
 use super::{extend_simplify_ctx, operations, until_final};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine, exposed_defines, free_names};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Constraint, Expr, ExprClass, Expression, Interval, SimplifyCtx};
-use crate::numbering::{Chains, Key, Number, digest, expression_key};
+use crate::expr::{Affine, Expr, Expression, Interval, SimplifyCtx};
+use crate::numbering::{Chains, Form, Number, digest, touches};
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
@@ -331,7 +330,7 @@ fn cut(nests: &[Nest], read: &[Read], shared: &Shared) -> Vec<Vec<Option<Digits>
             for (position, entry) in access.index.iter().enumerate() {
                 let held = positions.entry((access.buffer, position)).or_default();
                 held.1.extend(multiples(entry, &nest.loops));
-                if let (Some(_), [one]) = (entry.as_var(), &access.shapes[position].coordinates[..])
+                if let (Some(_), [(_, one)]) = (entry.as_var(), &access.shapes[position].roles[..])
                 {
                     held.0.insert(*one);
                 }
@@ -383,145 +382,8 @@ fn affine(entry: &Expression) -> Option<Affine> {
     Affine::of(entry, &|_| true).filter(|sum| !sum.terms.is_empty())
 }
 
-/// One index of an access with every name left blank, and the coordinates of the nest among them.
-struct Shape {
-    key: Key,
-    /// The shape with the names that are no coordinate written out: two accesses touch one cell only where they read
-    /// the same values beside the coordinates.
-    values: Key,
-    coordinates: Vec<Coordinate>,
-    /// Whether two coordinates stand in it alike, so the shape does not say which is which.
-    alike: bool,
-}
-
-impl Shape {
-    fn tells(&self) -> bool {
-        !self.alike && !self.coordinates.is_empty()
-    }
-
-    /// The shape of `entry` over the names `known`. It reads no order that says nothing, at any depth: the terms
-    /// of a sum, the operands of a commutative operation and the sides of a test stand in the order of the loops,
-    /// which is what the shapes decide.
-    fn of(entry: &Expression, known: &Names) -> Shape {
-        if let Expr::Var(name) = &**entry {
-            let found = known.coordinates.get(name);
-            return Shape {
-                key: Key::Bool(found.is_some()),
-                values: found.map_or_else(|| known.value(*name), |_| Key::None),
-                coordinates: found.copied().into_iter().collect(),
-                alike: false,
-            };
-        }
-        if let Some(Constraint { sum, equality }) = Constraint::of(entry, &|_| true) {
-            let over = |sign: i64| {
-                let terms = sum.terms.iter();
-                let terms = terms.map(|(name, by)| ((sign * by) as f64, Expression::var(name)));
-                let constant = Key::literal(sign * sum.constant);
-                let head = Key::tuple([Key::str("test"), Key::Bool(equality), constant]);
-                Shape::unordered(head, terms.collect(), known)
-            };
-            let (shape, turned) = (over(1), over(-1));
-            return match shape.key.cmp(&turned.key) {
-                _ if !equality => shape,
-                Ordering::Less => shape,
-                Ordering::Greater => turned,
-                Ordering::Equal => Shape {
-                    alike: true,
-                    ..shape
-                },
-            };
-        }
-        match entry.operation() {
-            Some((op, args)) if affine_node(op, args, ExprClass::Index) => {
-                let AffineTerms { terms, offset, .. } = affine_terms(entry, ExprClass::Index);
-                let head = Key::tuple([Key::str("sum"), Key::float(offset)]);
-                Shape::unordered(head, terms, known)
-            }
-            Some((op, args)) if op.info().commutative && args.len() == 2 => {
-                let operands = match op.info().associative {
-                    true => entry.chain(op),
-                    false => args.to_vec(),
-                };
-                let operands = operands.into_iter().map(|operand| (1.0, operand));
-                Shape::unordered(Key::str(op.text()), operands.collect(), known)
-            }
-            _ => {
-                let mut inside = Vec::new();
-                let key = expression_key(entry, &mut |inner| match inner == entry {
-                    true => None,
-                    false => {
-                        inside.push(Shape::of(inner, known));
-                        inside.last().map(|shape| shape.key.clone())
-                    }
-                });
-                Shape::over(key, inside)
-            }
-        }
-    }
-
-    /// The shape of `operands`, each with its multiple, under an operation that reads them in no order.
-    fn unordered(head: Key, operands: Vec<(f64, Expression)>, known: &Names) -> Shape {
-        let mut sides: Vec<((Key, Key), Shape)> = operands
-            .iter()
-            .map(|(by, operand)| {
-                let shape = Shape::of(operand, known);
-                let key = Key::tuple([Key::float(*by), shape.key.clone()]);
-                ((key, shape.values.clone()), shape)
-            })
-            .collect();
-        sides.sort_by(|(a, _), (b, _)| a.cmp(b));
-        let key = Key::tuple([
-            head,
-            Key::tuple(sides.iter().map(|((key, _), _)| key.clone())),
-        ]);
-        let twice = sides
-            .windows(2)
-            .any(|pair| pair[0].0.0 == pair[1].0.0 && !pair[0].1.coordinates.is_empty());
-        let shape = Shape::over(key, sides.into_iter().map(|(_, side)| side).collect());
-        Shape {
-            alike: shape.alike || twice,
-            ..shape
-        }
-    }
-
-    /// The shape `key` says, over the shapes `inside` it in their order.
-    fn over(key: Key, inside: Vec<Shape>) -> Shape {
-        Shape {
-            key,
-            values: Key::tuple(inside.iter().map(|shape| shape.values.clone())),
-            alike: inside.iter().any(|shape| shape.alike),
-            coordinates: inside
-                .into_iter()
-                .flat_map(|shape| shape.coordinates)
-                .collect(),
-        }
-    }
-
-    /// Whether the two are one index where their coordinates are one.
-    fn faces(&self, other: &Shape) -> bool {
-        self.key == other.key && self.values == other.values
-    }
-}
-
-/// What the names in an index of a nest are.
-struct Names {
-    nest: usize,
-    coordinates: HashMap<Name, Coordinate>,
-    /// The names bound in the nest's loops that are none of its coordinates: another nest has no value of theirs.
-    within: HashSet<Name>,
-}
-
-impl Names {
-    fn value(&self, name: Name) -> Key {
-        match self.within.contains(&name) {
-            true => Key::tuple([Key::Str(name), Key::Int(self.nest as i64)]),
-            false => Key::Str(name),
-        }
-    }
-}
-
-/// A buffer, a position of it and a shape of index there.
-type Place = (Name, usize, Key);
+/// A buffer, a position of it and the roles of the coordinates in the index there.
+type Place = (Name, usize, Vec<String>);
 
 /// One access of a buffer, or a call of a recurrence, which is a load of its state.
 struct Access {
@@ -529,7 +391,7 @@ struct Access {
     stores: bool,
     at: usize,
     index: Vec<Expression>,
-    shapes: Vec<Shape>,
+    shapes: Vec<Form<Coordinate>>,
 }
 
 impl Access {
@@ -539,15 +401,18 @@ impl Access {
             return Vec::new();
         }
         (self.shapes.iter().zip(&other.shapes))
-            .filter(|(one, held)| one.faces(held) && !one.alike && !held.alike)
-            .flat_map(|(one, held)| {
-                one.coordinates
-                    .iter()
-                    .copied()
-                    .zip(held.coordinates.clone())
-            })
+            .filter(|(one, held)| faces(one, held) && !one.alike() && !held.alike())
+            .flat_map(|(one, held)| one.coordinates().zip(held.coordinates()))
             .collect()
     }
+}
+
+/// Whether two indices are one where their coordinates are one.
+fn faces(one: &Form<Coordinate>, other: &Form<Coordinate>) -> bool {
+    let roles = one.roles.iter().zip(&other.roles);
+    one.roles.len() == other.roles.len()
+        && one.over == other.over
+        && roles.into_iter().all(|((one, _), (other, _))| one == other)
 }
 
 /// A nest as its accesses read it, over its coordinates cut into digits.
@@ -565,12 +430,6 @@ struct Read {
     mixed: HashSet<Coordinate>,
     /// The names bound in the nest's loops that are none of its coordinates.
     within: HashSet<Name>,
-}
-
-/// A name for the state the recurrence of `call` keeps: what it computes, over the buffers it reads.
-fn state_of(call: &Call) -> Name {
-    let buffers: Vec<&str> = call.target.buffers.iter().map(|name| &**name).collect();
-    Name::from(format!("{}({})", call.target.name, buffers.join(", ")).as_str())
 }
 
 /// The index `index` holds at its last value: `i`, of `i < 3 ? i : 2`. Where it is held, `i` is past that value, so what is
@@ -632,15 +491,11 @@ fn loads_within(
         });
         entry.substitute(&names.collect())
     };
-    for stmt in &stmts {
-        match &**stmt {
-            Statement::Load(l) if stored.contains(&l.input) => {
-                out.push((l.input, l.index.iter().map(spelled).collect()));
-            }
-            Statement::Call(c) => {
-                let args: Vec<Expression> = c.args.iter().map(spelled).collect();
-                loads_within(&c.target, &args, stored, out);
-            }
+    for touch in touches(&target.body, &SimplifyCtx::empty()) {
+        let index: Vec<Expression> = touch.index.iter().map(spelled).collect();
+        match &*touch.stmt {
+            Statement::Call(c) => loads_within(&c.target, &index, stored, out),
+            _ if stored.contains(&touch.of) => out.push((touch.of, index)),
             _ => {}
         }
     }
@@ -709,43 +564,29 @@ impl Read {
                 within.extend(here.stmt().binds_axes());
             });
         }
-        let known = Names {
-            nest: at,
-            coordinates: (coordinates.iter())
-                .map(|held| (held.name, held.at))
-                .collect(),
-            within,
+        let known: HashMap<Name, Coordinate> = (coordinates.iter())
+            .map(|held| (held.name, held.at))
+            .collect();
+        // Another nest has no value of what the loops of this one bind.
+        let value = |name: &Name| match within.contains(name) {
+            true => Name::from(format!("{name}__{at}").as_str()),
+            false => *name,
         };
+        let form = |entry: &Expression| Form::of(entry, &|name| known.get(name).copied(), &value);
         let mut found: Vec<(Name, bool, usize, Vec<Expression>)> = Vec::new();
         let mut seen = HashSet::new();
         for (at, stmt) in &nest.stmts {
-            let mut take = |leaf: &Statement| {
-                let mut within = Vec::new();
-                if let Statement::Call(c) = leaf {
+            for touch in touches(&Body::new(vec![stmt.clone()]), &SimplifyCtx::empty()) {
+                if let Statement::Call(c) = &*touch.stmt {
+                    let mut within = Vec::new();
                     loads_within(&c.target, &c.args, stored, &mut within);
+                    let within = within.into_iter();
+                    found.extend(within.map(|(buffer, index)| (buffer, false, *at, index)));
                 }
-                found.extend(
-                    within
-                        .into_iter()
-                        .map(|(buffer, index)| (buffer, false, *at, index)),
-                );
-                let (buffer, stores, index) = match leaf {
-                    Statement::Load(l) => (l.input, false, &l.index),
-                    Statement::Write(w) => (w.output, true, &w.index),
-                    Statement::Call(c) => (state_of(c), false, &c.args),
-                    _ => return,
-                };
-                let index: Vec<Expression> = index.iter().cloned().collect();
-                if seen.insert((buffer, stores, *at, index.clone())) {
-                    found.push((buffer, stores, *at, index));
+                let held = (touch.of, touch.stores, *at, touch.index.to_vec());
+                if seen.insert(held.clone()) {
+                    found.push(held);
                 }
-            };
-            match stmt.nested().is_empty() {
-                true => take(stmt),
-                false => stmt
-                    .nested()
-                    .iter()
-                    .for_each(|body| body.walk(&mut |here| take(here.stmt()))),
             }
         }
         let accesses = found
@@ -768,7 +609,7 @@ impl Read {
                     buffer,
                     stores,
                     at,
-                    shapes: index.iter().map(|entry| Shape::of(entry, &known)).collect(),
+                    shapes: index.iter().map(form).collect(),
                     index,
                 })
             })
@@ -781,7 +622,7 @@ impl Read {
             steps: HashSet::new(),
             group: at,
             mixed: HashSet::new(),
-            within: known.within,
+            within,
         })
     }
 
@@ -816,14 +657,13 @@ impl Read {
         load: &Access,
         position: usize,
     ) -> Option<(Coordinate, Option<Coordinate>)> {
-        let [held] = own.shapes[position].coordinates[..] else {
+        let [(_, held)] = own.shapes[position].roles[..] else {
             return None;
         };
-        let found = &load.shapes[position].coordinates;
-        let one = found.iter().all(|at| *at == found[0])
-            && load.index[position].free_vars().len() == usize::from(!found.is_empty())
-            && (self.at != other.at || found.iter().all(|at| *at == held));
-        let facing = found.first().copied();
+        let facing = load.shapes[position].coordinates().next();
+        let one = load.shapes[position].roles.len() < 2
+            && load.index[position].free_vars().len() == usize::from(facing.is_some())
+            && (self.at != other.at || facing.is_none_or(|at| at == held));
         (one && precedes(&load.index[position], &own.index[position], &self.ctx)).then(|| {
             let own = (self.at == other.at).then_some(held);
             (held, facing.or(own))
@@ -931,21 +771,21 @@ fn read_states(read: &mut [Read]) -> Result<()> {
         let mut past: Vec<Coordinate> = Vec::new();
         let mut stepped = false;
         for (position, (stored, loaded)) in own.shapes.iter().zip(&load.shapes).enumerate() {
-            if stored.faces(loaded) && (!one_nest || stored.coordinates == loaded.coordinates) {
-                let pairs = stored.coordinates.iter().zip(&loaded.coordinates);
-                alike.extend(pairs.map(|(a, b)| (*a, *b)));
+            if faces(stored, loaded) && (!one_nest || stored.coordinates().eq(loaded.coordinates()))
+            {
+                alike.extend(stored.coordinates().zip(loaded.coordinates()));
                 continue;
             }
-            here.extend(&stored.coordinates);
+            here.extend(stored.coordinates());
             match storing.back(own, loading, load, position) {
                 Some((held, facing)) => {
                     stepped = true;
                     alike.extend(facing.map(|facing| (held, facing)));
                 }
                 None if load.index[position].int_literal().is_some() => {
-                    fixed.extend(&stored.coordinates)
+                    fixed.extend(stored.coordinates())
                 }
-                None => past.extend(&stored.coordinates),
+                None => past.extend(stored.coordinates()),
             }
         }
         match &fixed[..] {
@@ -1102,7 +942,7 @@ impl Meeting {
             return meeting;
         }
         for (position, stored) in own.index.iter().enumerate() {
-            if own.shapes[position].faces(&load.shapes[position]) {
+            if faces(&own.shapes[position], &load.shapes[position]) {
                 continue;
             }
             let Some((held, facing)) = storing.back(own, other, load, position) else {
@@ -1388,14 +1228,13 @@ impl Shared {
 
 /// The pairs of coordinates by which two nests load one cell, or store one.
 fn touched_alike(read: &[Read]) -> BTreeSet<(Coordinate, Coordinate)> {
-    let mut places: BTreeMap<(bool, Place), BTreeSet<&[Coordinate]>> = BTreeMap::new();
+    let mut places: BTreeMap<(bool, Place), BTreeSet<Vec<Coordinate>>> = BTreeMap::new();
     for access in read.iter().flat_map(|nest| &nest.accesses) {
         for (position, shape) in access.shapes.iter().enumerate() {
-            if shape.tells() {
-                places
-                    .entry((access.stores, (access.buffer, position, shape.key.clone())))
-                    .or_default()
-                    .insert(&shape.coordinates);
+            let (roles, coordinates): (Vec<_>, Vec<_>) = shape.roles.iter().cloned().unzip();
+            if !shape.alike() && !roles.is_empty() {
+                let place = (access.stores, (access.buffer, position, roles));
+                places.entry(place).or_default().insert(coordinates);
             }
         }
     }
@@ -2492,18 +2331,15 @@ for c in 0..8:
             index,
             digit: 0,
         };
-        let known = Names {
-            nest: 0,
-            coordinates: HashMap::from([(Name::from("a"), at(0)), (Name::from("b"), at(1))]),
-            within: HashSet::new(),
-        };
+        let known = HashMap::from([(Name::from("a"), at(0)), (Name::from("b"), at(1))]);
         let shape = |index: &str| {
             let source = body(&format!("x = load X[{index}]"));
             let Statement::Load(load) = &*source.stmts()[0] else {
                 unreachable!()
             };
-            let shape = Shape::of(&load.index[0], &known);
-            (shape.key, shape.values, shape.coordinates, shape.alike)
+            Form::of(&load.index[0], &|name| known.get(name).copied(), &|name| {
+                *name
+            })
         };
         for (one, other) in [
             (
@@ -2516,12 +2352,12 @@ for c in 0..8:
             ("a / 2 + 4 * b", "4 * b + a / 2"),
             ("k + a + 2 * m", "2 * m + a + k"),
         ] {
-            assert_eq!(shape(one), shape(other), "{one} and {other}");
-            assert!(!shape(one).3, "{one}");
+            assert!(shape(one) == shape(other), "{one} and {other}");
+            assert!(!shape(one).alike(), "{one}");
         }
         // Nothing says which is which here.
-        assert!(shape("minimum(a, b)").3);
-        assert!(shape("a == 1 - b ? 0 : 1").3);
+        assert!(shape("minimum(a, b)").alike());
+        assert!(shape("a == 1 - b ? 0 : 1").alike());
     }
 
     /// The digits three nests read of one another through a clamp have one order: the merge and the normal form of the
