@@ -144,11 +144,19 @@ pub(super) fn simplify_binary(
         }
         Operation::Divide | Operation::FloorDivide => {
             // A quotient of two integer literals that does not divide exactly is the field's class's to fold (an
-            // index floors it, a value makes it a float), so the index rules below leave it alone.
+            // index floors it, a value makes it a float), so the index rules below leave it alone. One of what a
+            // coordinate left is an integer's: `(i / 8 + 3) / 2` is 1 for `i` in `0..8`.
             if op == Operation::Divide
-                && left.as_literal().is_some()
-                && right.as_literal().is_some()
+                && let (Some(l), Some(r)) = (left.int_literal(), right.int_literal())
             {
+                let sides = [orig_left, orig_right];
+                if r != 0
+                    && sides.iter().any(|side| !side.free_vars().is_empty())
+                    && sides.iter().all(|side| side.has_range(ctx))
+                {
+                    let floored = apply_binop(op, Num::Int(l), Num::Int(r))?;
+                    return Ok(Expression::literal(floored, LitType::Int));
+                }
                 return Ok(Expression::binary(op, left, right));
             }
             // A true division by one is its dividend for any operand; a floor division by one only for an integer
@@ -1197,6 +1205,29 @@ mod tests {
             .unwrap()
     }
 
+    /// A value that holds one term twice is taken apart once: the search for a quotient beside its value ends.
+    #[test]
+    fn a_value_beside_its_quotient_that_holds_a_term_twice_ends() {
+        let j = Expression::var("j");
+        let of = |op, left: &Expression, right: &Expression| {
+            Expression::binary(op, left.clone(), right.clone())
+        };
+        let int = Expression::int;
+        let (times, over) = (Operation::Multiply, Operation::Divide);
+        let scaled = |by| of(over, &of(times, &int(by), &j), &int(4));
+        let one = of(Operation::Add, &scaled(3), &scaled(5));
+        let twice = of(over, &of(Operation::Add, &j, &j), &int(3));
+        let other = of(Operation::Add, &twice, &of(times, &int(4), &j));
+        let test = of(Operation::Equal, &one, &other);
+        let ctx = SimplifyCtx::empty().extend("j", Interval::new(0, 2), None);
+        let simple = test.simplify(&ctx).unwrap();
+        for value in 0..3 {
+            let env = HashMap::from([(Name::from("j"), Num::Int(value))]);
+            let (want, got) = (test.eval(&env).unwrap(), simple.eval(&env).unwrap());
+            assert_eq!(want.as_f64(), got.as_f64(), "{simple:?} at {value}");
+        }
+    }
+
     /// An identity element folds away as an integer literal and stays as a float one: the float literal is what
     /// makes `x * 1.0` a float operation over an integer `x`, and the affine form spells it `1.0 * x`.
     #[test]
@@ -1348,10 +1379,8 @@ mod tests {
             let simplified = given.simplify(&ctx).unwrap();
             assert_eq!(simplified.to_string(), simple, "{spelled} from {lo}");
             let at = |e: &Expression, i: i64| {
-                e.substitute(&HashMap::from([("i".into(), Expression::int(i))]))
-                    .simplify(&SimplifyCtx::empty())
-                    .unwrap()
-                    .int_literal()
+                let env = HashMap::from([("i".into(), Num::Int(i))]);
+                e.eval(&env).unwrap().int().unwrap()
             };
             for i in
                 (lo.max(0) as i64..41).filter(|i| *i >= 18 || !spelled.contains('-') || lo == 0)

@@ -223,6 +223,15 @@ struct Made {
 }
 
 impl Made {
+    fn from(seed: u64) -> Made {
+        Made {
+            state: (seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+            text: String::new(),
+            names: 0,
+            typed: "",
+        }
+    }
+
     /// One of `count` numbers (an xorshift generator).
     fn pick(&mut self, count: usize) -> usize {
         self.state ^= self.state << 13;
@@ -394,13 +403,41 @@ impl Made {
         }
     }
 
+    /// A sum, quotient or remainder of the coordinates `i` and `j`.
+    fn integer(&mut self, left: usize) -> String {
+        let axis = self.of(&["i", "j"]);
+        let by = self.of(&["2", "3", "4"]);
+        if left == 0 {
+            let offset = self.of(&["1", "3", "5"]);
+            return match self.pick(4) {
+                0 => format!("({axis} + {offset})"),
+                1 => format!("({offset} - {axis})"),
+                _ => axis.to_string(),
+            };
+        }
+        let (one, other) = (self.integer(left - 1), self.integer(left - 1));
+        match self.pick(6) {
+            0 => format!("({one} / {by})"),
+            1 => format!("({one} % {by})"),
+            2 => format!("({by} * {one})"),
+            3 => format!("({one} + {by} * {axis} / 4)"),
+            4 => format!("({one} - {other})"),
+            _ => format!("({one} + {other})"),
+        }
+    }
+
+    /// A choice by a test of two such integers.
+    fn test(seed: u64) -> String {
+        let mut made = Made::from(seed);
+        let (one, other) = (made.integer(3), made.integer(3));
+        let op = made.of(&["==", "!=", "<", "<="]);
+        format!(
+            "for i in 0..5:\n  for j in 0..3:\n    x = load X[i, j]\n    y = load Y[i, j]\n    v = select:\n      y when {one} {op} {other}\n      x when true\n    O[i, j] = v"
+        )
+    }
+
     fn kernel(seed: u64) -> String {
-        let mut made = Made {
-            state: (seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15),
-            text: String::new(),
-            names: 0,
-            typed: "",
-        };
+        let mut made = Made::from(seed);
         made.typed = ["", "f32 "][made.pick(2)];
         for output in ["O", "P"].iter().take(1 + made.pick(2)) {
             if made.pick(4) == 0 {
@@ -424,27 +461,31 @@ impl Made {
     }
 }
 
+/// The normal form of `given`: it stores what `given` stores, and it is its own normal form.
+fn checked(given: &str) -> String {
+    let normal = normalize_body(&body(given)).unwrap_or_else(|e| panic!("{e}\n{given}"));
+    let (want, got) = (Run::of(&body(given)).stored, Run::of(&normal).stored);
+    let told = || format!("{given}\n\n{}", text(&normal));
+    assert_eq!(want.len(), got.len(), "{}", told());
+    for (cell, want) in &want {
+        let near = *want == got[cell] || (want - got[cell]).abs() <= 1e-4 * want.abs().max(1.0);
+        assert!(
+            near || want.is_nan(),
+            "{cell:?}: {want}, {}\n{}",
+            got[cell],
+            told()
+        );
+    }
+    let again = super::normalize_uncached(&body(&text(&normal))).unwrap();
+    assert!(again == normal, "{}\nagain:\n{}", told(), text(&again));
+    text(&normal)
+}
+
 #[test]
 fn a_kernel_and_its_normal_form_give_one_answer() {
     let mut held = HashSet::new();
     for seed in 0..120 {
-        let given = Made::kernel(seed);
-        let normal = normalize_body(&body(&given)).unwrap_or_else(|e| panic!("{e}\n{given}"));
-        let (want, got) = (Run::of(&body(&given)).stored, Run::of(&normal).stored);
-        let told = || format!("kernel {seed}:\n{given}\n\n{}", text(&normal));
-        assert_eq!(want.len(), got.len(), "{}", told());
-        for (cell, want) in &want {
-            let near = *want == got[cell] || (want - got[cell]).abs() <= 1e-4 * want.abs().max(1.0);
-            assert!(
-                near || want.is_nan(),
-                "{cell:?}: {want}, {}\n{}",
-                got[cell],
-                told()
-            );
-        }
-        let again = super::normalize_uncached(&body(&text(&normal))).unwrap();
-        assert!(again == normal, "{}\nagain:\n{}", told(), text(&again));
-        let spelled = text(&normal);
+        let spelled = checked(&Made::kernel(seed));
         held.extend(
             [" seed ", " = call ", " = select:", " <- maximum("]
                 .into_iter()
@@ -456,4 +497,11 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
         4,
         "the kernels hold walks, subroutines, choices and reductions"
     );
+}
+
+#[test]
+fn a_test_of_sums_quotients_and_remainders_holds_where_it_held() {
+    for seed in 0..400 {
+        checked(&Made::test(seed));
+    }
 }

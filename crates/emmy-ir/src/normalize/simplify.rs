@@ -180,6 +180,10 @@ mod tests {
         assert!(corner.contains("j + 7 == i"), "{corner}");
         assert_eq!(chosen("i < j + 7", "x", "y"), corner);
         assert_ne!(chosen("i < j + 6", "x", "y"), corner);
+        // Two values that are one, and not two that are not.
+        let one = chosen("i + j == 4", "x", "y");
+        assert!(one.contains("x when i + j == 4"), "{one}");
+        assert_eq!(chosen("i + j != 4", "y", "x"), one);
     }
 
     #[test]

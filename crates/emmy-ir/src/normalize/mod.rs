@@ -473,6 +473,70 @@ for i in 0..8:
         assert_eq!(seen.matches('+').count(), 0, "{seen}");
     }
 
+    /// A chain of links each of which is a literal, or the link before it, once the link before is one: the whole chain
+    /// is read at once, however long it is.
+    #[test]
+    fn a_chain_of_literals_settles_at_any_length() {
+        let zero = "let f32 s0 = 0.0";
+        let loaded = "s0 = load Y[j]";
+        let row = "for c{k} in 0..3:\n    f32 w{k} = load W[{k}, c{k}]\n    f32 m{k} = w{k} * {s}\n    f32 a{k} <- add(a{k}, m{k}) over c{k}\n  f32 {o} = a{k} + 0.0";
+        for (start, link) in [
+            (zero, "f32 {o} = {s} * {x}"),
+            ("let s0 = 0.0", "{o} = {s} * {x}"),
+            (zero, "f32 {o} = {s} + 0.0"),
+            ("let f32 s0 = 1.0", "f32 {o} = {s} * 1.0"),
+            (zero, "f32 {o} = {s} * {x} + 0.0"),
+            (zero, "f32 {o} = maximum({s}, 0.0)"),
+            (zero, "f32 {o} = maximum({s}, {s} * {x})"),
+            (zero, row),
+            (zero, "f32 {o} = {s} / {x}"),
+            (loaded, "f32 {o} = maximum({s}, {s})"),
+        ] {
+            let links: Vec<String> = (0..400)
+                .map(|k| {
+                    let link = link.replace("{o}", &format!("s{}", k + 1));
+                    let link = link.replace("{s}", &format!("s{k}"));
+                    let link = link
+                        .replace("{x}", &format!("x{k}"))
+                        .replace("{k}", &k.to_string());
+                    format!("  f32 x{k} = load X[{k}, j]\n  {link}")
+                })
+                .collect();
+            let given = format!(
+                "for j in 0..5:\n  {start}\n{}\n  O[j] = s400",
+                links.join("\n")
+            );
+            let normal = normalize_body(&parse_body(&given).unwrap()).unwrap();
+            let seen = body_text(&normal).unwrap();
+            assert!(seen.lines().count() <= 4, "{link}: {seen}");
+            assert!(!seen.contains('X'), "{link}: {seen}");
+        }
+    }
+
+    /// A sum of zeros beside another sum is zero, and no subroutine is made of it.
+    #[test]
+    fn a_sum_of_zeros_beside_another_is_zero() {
+        let given = "
+for i in 0..4:
+  for k in 0..3:
+    x = load X[i, k]
+    y = exp(x)
+    s <- add(s, y) over k
+    z = x * 0.0
+    t <- add(t, z) over k
+    d = x - x
+    u <- add(u, d) over k
+  O[i] = s
+  P[i] = t
+  Q[i] = u
+";
+        let normal = normalize_body(&parse_body(given).unwrap()).unwrap();
+        let seen = body_text(&normal).unwrap();
+        assert_eq!(seen.matches("<- add").count(), 1, "{seen}");
+        assert!(!seen.contains("sub "), "{seen}");
+        assert!(normalize_uncached(&normal).unwrap() == normal, "{seen}");
+    }
+
     #[test]
     fn a_value_two_readers_share_is_one_form_written_once_or_once_per_reader() {
         // The expansion of a subroutine at two calls writes its value once per reader. Read under what each

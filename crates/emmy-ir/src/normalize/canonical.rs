@@ -364,6 +364,16 @@ fn turned(
         .then(|| Expression::apply(Operation::Less, vec![i.clone(), start.clone()]))
 }
 
+/// Whether `e` compares two integers of coordinates, or is a quotient of two that reads one: it is an index's wherever
+/// it stands, and stays one where its coordinates leave it. `(j + 3 - j) / 2` is 1.
+fn integers(e: &Expression, coordinate: Option<Coordinate>) -> bool {
+    let (Some((op, args)), Some(coordinate)) = (e.operation(), coordinate) else {
+        return false;
+    };
+    (op.is_comparison() || (op == Operation::Divide && !e.free_vars().is_empty()))
+        && (args.iter()).all(|arg| integer_depth(arg, coordinate).is_some())
+}
+
 /// A value's canonical form: comparisons as `<` and `<=`, a commutative node's operands by rank, every sum in
 /// affine form — its terms `coefficient * operand` collected through additions, subtractions, negations and literal
 /// factors or divisors, like terms merged, zero terms dropped, the terms by the rank of their operands and the
@@ -377,6 +387,11 @@ pub(crate) fn value_canonical(
     class: ExprClass,
     coordinate: Option<Coordinate>,
 ) -> Expression {
+    let class = if integers(e, coordinate) {
+        ExprClass::Index
+    } else {
+        class
+    };
     let e = e.map_children(&mut |child| value_canonical(child, rank, class, coordinate));
     if let Expr::Ternary(test, if_true, if_false) = &*e
         && let Some(end) = turned(test, class, coordinate)
@@ -1544,6 +1559,30 @@ for r in 0..4:
             "{listing}"
         );
         assert!(listing.contains("= 2.0 * in0"), "{listing}");
+    }
+
+    /// A quotient of integers a test compares with a coordinate is an integer, and so is a value's quotient that reads
+    /// one, also where the coordinates of the dividend cancel.
+    #[test]
+    fn a_quotient_of_coordinates_is_an_integer_where_they_cancel() {
+        let chosen = |test: &str| {
+            let given = format!(
+                "for i in 0..5:\n  for j in 0..5:\n    x = load X[i, j]\n    y = load Y[i, j]\n    v = select:\n      x when {test}\n      y when true\n    O[i, j] = v"
+            );
+            text(&normalize_uncached(&body(&given)).unwrap())
+        };
+        assert_eq!(chosen("5 / 3 == j"), chosen("1 == j"));
+        assert_eq!(chosen("(j + 3 - j) / 2 == i"), chosen("1 == i"));
+        assert_eq!(
+            chosen("(4 * i + j + 3 - j) / 2 < j"),
+            chosen("2 * i + 1 < j")
+        );
+        let value = |of: &str| {
+            let given = format!("for i in 0..5:\n  for j in 0..5:\n    v = {of}\n    O[i, j] = v");
+            text(&normalize_uncached(&body(&given)).unwrap())
+        };
+        assert_eq!(value("(j + 3 - j) / 2 + i"), value("1 + i"));
+        assert_eq!(value("(i / 8 + 3) / 2 + i"), value("1 + i"));
     }
 
     /// A literal's integer kind reaches only what an integer may: an inexact quotient of integer literals is the
