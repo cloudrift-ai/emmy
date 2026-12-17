@@ -153,7 +153,9 @@ pub(super) fn simplify_binary(
                     )
                     .simplify(ctx);
                 }
-                if let Some((q, _)) = div_mod_decompose(&left, n, ctx)? {
+                if non_negative(&left, ctx)
+                    && let Some((q, _)) = div_mod_decompose(&left, n, ctx)?
+                {
                     return Ok(q);
                 }
                 if op == Operation::FloorDivide
@@ -184,7 +186,9 @@ pub(super) fn simplify_binary(
                     return Expression::binary(Operation::Remainder, x.clone(), right.clone())
                         .simplify(ctx);
                 }
-                if let Some((_, r)) = div_mod_decompose(&left, n, ctx)? {
+                if non_negative(&left, ctx)
+                    && let Some((_, r)) = div_mod_decompose(&left, n, ctx)?
+                {
                     return Ok(r);
                 }
             } else if let Some(below) = mod_below_divisor(&left, &right, ctx)? {
@@ -242,6 +246,11 @@ pub(super) fn simplify_binary(
                 }
                 if let Some((low, high)) = met(op, la, lb) {
                     return Ok(pinned_sides(left, right, la, lb, low, high));
+                }
+                // A test reads how far its sides are apart: a value on one and its quotient on the other are its digits.
+                let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
+                if integer && let Some(digits) = fold_digits(&apart, ctx)? {
+                    return Expression::binary(op, digits, Expression::int(0)).simplify(ctx);
                 }
             }
         }
@@ -541,11 +550,42 @@ fn digit_pair(
     None
 }
 
-/// `sum` with two of its terms that are digits of one value recombined (`digit_pair`), then simplified again so
-/// the next pair can meet; `None` when no two terms recombine.
+/// The sum of `terms`, each with how often it is taken.
+fn summed(terms: impl IntoIterator<Item = (i64, Expression)>) -> Expression {
+    terms
+        .into_iter()
+        .map(|(k, e)| match k {
+            1 => e,
+            k => Expression::binary(Operation::Multiply, Expression::int(k), e),
+        })
+        .reduce(|sum, term| Expression::binary(Operation::Add, sum, term))
+        .unwrap_or_else(|| Expression::int(0))
+}
+
+/// `terms` with a value that stands beside its own quotient its two digits: `i - i / 2` is `i / 2 + i % 2`.
+fn in_digits(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Vec<(i64, Expression)>> {
+    terms.iter().enumerate().find_map(|(at, (by, quotient))| {
+        let (x, k) = int_quotient(quotient).filter(|(x, _)| x.as_literal().is_none())?;
+        let whole = terms.iter().position(|(_, term)| term == x)?;
+        let often = terms[whole].0.checked_mul(k)?.checked_add(*by)?;
+        let low = Expression::binary(Operation::Remainder, x.clone(), Expression::int(k));
+        let mut digits = terms.to_vec();
+        digits[at].0 = often;
+        digits[whole].1 = low;
+        digits.retain(|(by, _)| *by != 0);
+        non_negative(x, ctx).then_some(digits)
+    })
+}
+
+/// `sum` with two of its terms that are digits of one value recombined (`digit_pair`), or a value beside its own
+/// quotient taken apart (`in_digits`), then simplified again so the next pair can meet; `None` when no two terms
+/// meet so.
 pub(super) fn fold_digits(sum: &Expression, ctx: &SimplifyCtx) -> Result<Option<Expression>> {
     let mut terms = Vec::new();
     signed_terms(sum, 1, &mut terms);
+    if let Some(digits) = in_digits(&terms, ctx) {
+        return Ok(Some(summed(digits).simplify(ctx)?));
+    }
     for i in 0..terms.len() {
         for j in 0..terms.len() {
             if i == j {
@@ -559,27 +599,21 @@ pub(super) fn fold_digits(sum: &Expression, ctx: &SimplifyCtx) -> Result<Option<
                 .enumerate()
                 .filter(|(at, _)| *at != i && *at != j)
                 .map(|(_, term)| term.clone());
-            let folded = std::iter::once(merged)
-                .chain(rest)
-                .map(|(k, e)| match k {
-                    1 => e,
-                    k => Expression::binary(Operation::Multiply, Expression::int(k), e),
-                })
-                .reduce(|sum, term| Expression::binary(Operation::Add, sum, term))
-                .unwrap_or_else(|| Expression::int(0));
+            let folded = summed(std::iter::once(merged).chain(rest));
             return Ok(Some(folded.simplify(ctx)?));
         }
     }
     Ok(None)
 }
 
-/// `expression` as `n * q + r` with `0 <= r < n`, both proven from operand ranges.
+/// `expression` as `n * q + r` with `0 <= r < n`, both proven from operand ranges: its quotient and its remainder by
+/// `n` where it is not below zero.
 pub(super) fn div_mod_decompose(
     expression: &Expression,
     n: i64,
     ctx: &SimplifyCtx,
 ) -> Result<Option<(Expression, Expression)>> {
-    if let Some(value) = expression.int_literal().filter(|v| *v >= 0) {
+    if let Some(value) = expression.int_literal() {
         return Ok(Some((
             Expression::int(value.div_euclid(n)),
             Expression::int(value.rem_euclid(n)),
@@ -615,6 +649,12 @@ pub(super) fn div_mod_decompose(
                 return Ok(Some((q, r)));
             }
         }
+    }
+    if let Some((Operation::Subtract, left, right)) = expression.as_binary()
+        && let Some(less) = right.int_literal().and_then(i64::checked_neg)
+    {
+        let sum = Expression::binary(Operation::Add, left.clone(), Expression::int(less));
+        return div_mod_decompose(&sum, n, ctx);
     }
     if let Some((Operation::Add, left, right)) = expression.as_binary() {
         let mut l = div_mod_decompose(left, n, ctx)?;
@@ -652,6 +692,7 @@ pub(super) fn div_mod_decompose(
     if let Some((op, left, divisor)) = expression.as_binary()
         && op.is_division()
         && let Some(d) = divisor.int_literal().filter(|d| *d > 0)
+        && non_negative(left, ctx)
         && let Some(nd) = n.checked_mul(d)
         && let Some((q_inner, r_inner)) = div_mod_decompose(left, nd, ctx)?
     {
@@ -1173,10 +1214,44 @@ mod tests {
         assert_eq!(seen("i / 2 < i + 1"), "1");
         assert_eq!(seen("3 * (i / 2) < 2 * i + 1"), "1");
         assert_eq!(seen("(i + j) / 4 <= i + j"), "1");
-        // At zero the two are one value, so which is the larger is the coordinate's to say.
-        assert_eq!(seen("i / 2 < i"), "i / 2 < i");
-        assert_eq!(seen("3 * (i / 2) < i"), "3 * (i / 2) < i");
+        // At zero the two are one value, so which is the larger is the coordinate's to say, by its digits.
+        assert_eq!(seen("i / 2 < i"), "-1 * (i / 2) + -1 * (i % 2) < 0");
         assert_eq!(seen("i / 2 < j"), "i / 2 < j");
+        assert_eq!(seen("i < 4 * (i / 4) + 2"), "i % 4 + -2 < 0");
+        assert_eq!(seen("i - 4 * (i / 4) < 2"), "i % 4 < 2");
+    }
+
+    /// A value beside its own quotient is its two digits, and a multiple of the divisor goes out of a quotient and a
+    /// remainder whichever its sign, where what is divided is not below zero.
+    #[test]
+    fn a_quotient_and_its_value_are_two_digits() {
+        for (spelled, lo, simple) in [
+            ("i - i / 2", 0, "i % 2 + i / 2"),
+            ("i + 2 * (i / 3)", 0, "i % 3 + 5 * (i / 3)"),
+            ("i - i / 2", -3, "i - i / 2"),
+            ("(i - 18) / 9", 18, "i / 9 + -2"),
+            ("(i - 18) % 9", 18, "i % 9"),
+            ("(i - 18) / 9", 17, "(i - 18) / 9"),
+            ("(i - 18) % 9", 17, "(i - 18) % 9"),
+            ("(i - 17) / 9", 18, "(i - 17) / 9"),
+        ] {
+            let mut ctx = SimplifyCtx::empty();
+            ctx.ranges.insert("i".into(), Interval::new(lo, 40));
+            let given = crate::expr::parse(spelled).unwrap();
+            let simplified = given.simplify(&ctx).unwrap();
+            assert_eq!(simplified.to_string(), simple, "{spelled} from {lo}");
+            let at = |e: &Expression, i: i64| {
+                e.substitute(&HashMap::from([("i".into(), Expression::int(i))]))
+                    .simplify(&SimplifyCtx::empty())
+                    .unwrap()
+                    .int_literal()
+            };
+            for i in
+                (lo.max(0) as i64..41).filter(|i| *i >= 18 || !spelled.contains('-') || lo == 0)
+            {
+                assert_eq!(at(&given, i), at(&simplified, i), "{spelled} at {i}");
+            }
+        }
     }
 
     #[test]
