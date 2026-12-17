@@ -8,16 +8,19 @@
 //! The trips of a reduction are taken in no order, so it walks its range either way: [`canonical_directions`] walks it
 //! upward. A total read while it runs is read trip by trip, so its loop keeps its way and its range.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::calls;
 use super::canonical::{
     affine_sum, affine_terms, compared_integers, stand_ins, stood_for, with_stand_ins,
 };
 use super::copies::{read_at, replaced};
 use super::definitions::fresh;
 use super::siblings::every_reduction_apart;
-use super::{canonicalize_expressions, inner_ctx, simplify_stmt, with_bodies, without_accum};
+use super::{
+    canonicalize_expressions, inner_ctx, simplify_stmt, substituted, with_bodies, without_accum,
+};
 use crate::axis::{Axis, Dim, Range};
 use crate::body::Body;
 use crate::elementwise::{AffineRole, Operation};
@@ -31,7 +34,8 @@ use crate::statement::*;
 use crate::{Name, Result};
 
 /// `l` over the canonical spelling of its range under `ctx`: no range when it is the whole axis, and the extent the
-/// least bound the analysis proves of the end, where that is below what the extent states.
+/// least bound the analysis proves of the end, where that is below what the extent states. Where the range leaves its
+/// axis one value, the statements read that value.
 fn over(l: &Loop, ctx: &SimplifyCtx) -> Result<Loop> {
     let range = l.walk();
     let range = Range {
@@ -40,7 +44,20 @@ fn over(l: &Loop, ctx: &SimplifyCtx) -> Result<Loop> {
     };
     let whole = range.start.int_literal() == Some(0) && range.end == l.axis.extent.expression;
     let mut axis = l.axis.clone();
-    let reached = range.interval(ctx).hi + 1;
+    let at = range.interval(ctx);
+    let reached = at.hi + 1;
+    let body = match i64::try_from(at.lo) {
+        // What folds over the axis keeps it, and reads its values alone.
+        Ok(only) if !whole && at.lo == at.hi => l.body.map(&mut |stmt| {
+            let folds = |inner: &Arc<Statement>| matches!(&**inner, Statement::Accum(accum) if accum.axes.contains(&l.axis.name));
+            let holds = Body::new(vec![stmt.clone()]).iter_stmts().iter().any(folds);
+            Some(vec![match holds {
+                true => stmt.clone(),
+                false => substituted(stmt, &l.axis.name, Expression::int(only)),
+            }])
+        }),
+        _ => l.body.clone(),
+    };
     if !whole
         && let Some(stated) = l.axis.extent.as_static()
         && reached >= 1
@@ -54,6 +71,7 @@ fn over(l: &Loop, ctx: &SimplifyCtx) -> Result<Loop> {
     }
     Ok(Loop {
         axis,
+        body,
         range: (!whole).then_some((range.start, range.end)),
         ..l.clone()
     })
@@ -62,13 +80,13 @@ fn over(l: &Loop, ctx: &SimplifyCtx) -> Result<Loop> {
 /// `body` with every range in its canonical spelling. A loop that states no range is left as it is: its extent is
 /// its spelling.
 pub fn canonical_ranges(body: &Body) -> Result<Body> {
-    each_loop(body, &SimplifyCtx::empty(), &|_, l, ctx| {
+    each_loop(body, &SimplifyCtx::empty(), &mut |_, l, ctx| {
         l.range.is_some().then(|| over(l, ctx)).transpose()
     })
 }
 
 /// What a rule makes of a loop under the ranges around it, where it makes another of it.
-type OfLoop<'a> = &'a dyn Fn(&Arc<Statement>, &Loop, &SimplifyCtx) -> Result<Option<Loop>>;
+type OfLoop<'a> = &'a mut dyn FnMut(&Arc<Statement>, &Loop, &SimplifyCtx) -> Result<Option<Loop>>;
 
 /// `body` with each loop what `rule` makes of it, an outer one ahead of those inside it.
 fn each_loop(body: &Body, ctx: &SimplifyCtx, rule: OfLoop) -> Result<Body> {
@@ -119,13 +137,15 @@ pub fn guards_as_ranges(given: &Body) -> Result<Body> {
     if literals.is_empty() {
         return Ok(given.clone());
     }
-    let values = given.definitions();
     let apart = every_reduction_apart(given, &guarded)?;
-    let bounded = each_loop(&apart, &SimplifyCtx::empty(), &|stmt, l, ctx| {
-        let folds = l.body.writes().is_empty() && read_at_its_end(stmt);
-        let coordinate = |name| !values.contains_key(&name);
-        let left = || trips_left(l, &inner_ctx(ctx, stmt), &literals, &coordinate);
-        Ok(folds.then(left).flatten())
+    let values = apart.definitions();
+    let coordinate = |name| !values.contains_key(&name);
+    let mut names = calls::names(&apart);
+    let bounded = each_loop(&apart, &SimplifyCtx::empty(), &mut |stmt, l, ctx| {
+        Ok(match walks_freely(stmt) {
+            true => trips_left(l, &inner_ctx(ctx, stmt), &literals, &coordinate, &mut names),
+            false => None,
+        })
     })?;
     Ok(match bounded == apart {
         true => given.clone(),
@@ -133,10 +153,17 @@ pub fn guards_as_ranges(given: &Body) -> Result<Body> {
     })
 }
 
-/// Whether what the loop `stmt` folds is read after its last trip alone. A total that is read or stored while the loop
-/// runs is every total on the way: the loop keeps its order and its trips.
-fn read_at_its_end(stmt: &Arc<Statement>) -> bool {
+/// Whether the loop `stmt` may take its trips in another order, or leave out those that fold nothing: it stores nothing,
+/// and what it folds is read after its last trip alone. A total that is read while the loop runs, by a second
+/// statement that folds it among others, is every total on the way.
+fn walks_freely(stmt: &Arc<Statement>) -> bool {
     let axes = stmt.bound_axes();
+    let Statement::Loop(l) = &**stmt else {
+        return false;
+    };
+    if l.step.is_some() || !l.body.writes().is_empty() {
+        return false;
+    }
     let folds = |accum: &Accum| axes.iter().any(|axis| accum.axes.contains(&axis.name));
     Body::new(vec![stmt.clone()])
         .iter_stmts()
@@ -165,12 +192,13 @@ fn as_bound(test: Expression, ctx: &SimplifyCtx) -> Expression {
 }
 
 /// `l`, a loop of one reduction, over the trips its guard leaves, under the ranges `ctx`; `None` where no guard bounds
-/// it.
+/// it. Where the guard leaves none, every trip folds nothing. `names` are those of the body, for a value of its own.
 fn trips_left(
     l: &Loop,
     ctx: &SimplifyCtx,
     literals: &HashMap<Name, f64>,
     coordinates: &dyn Fn(Name) -> bool,
+    names: &mut HashSet<Name>,
 ) -> Option<Loop> {
     let axis = l.axis.name;
     let stmts = l.body.stmts();
@@ -187,11 +215,27 @@ fn trips_left(
         _ => None,
     })?;
     let neutral = accum.op.known()?.info().neutral?;
+    // The loop over `range` of the statements `out`, the reduction folding `value`.
+    let folding = |value: Name, range, mut out: Vec<Arc<Statement>>| {
+        for stmt in &mut out {
+            if Arc::ptr_eq(stmt, &stmts[at]) {
+                *stmt = Arc::new(Statement::Accum(Accum {
+                    value: Expression::var(&value),
+                    ..accum.clone()
+                }));
+            }
+        }
+        Loop {
+            range,
+            body: l.body.rebuilt(out),
+            ..l.clone()
+        }
+    };
     let nothing = |branch: &SelectBranch| literals.get(&branch.value) == Some(&neutral);
     let [first, last] = &select.branches[..] else {
         return None;
     };
-    if l.step.is_some() || !last.select.is_truthy() {
+    if !last.select.is_truthy() {
         return None;
     }
     // Any other integer of coordinates a bound compares with the axis is told by name, as a coordinate is.
@@ -209,10 +253,13 @@ fn trips_left(
     let guard = with_stand_ins(&tests.into_iter().reduce(either)?, &stands);
     let stood = stood_for(&stands);
     let coordinates = &|name| coordinates(name) || stood.contains_key(&name);
-    let (folds, bounds, mut rest) = match (nothing(first), nothing(last)) {
+    let (folds, fill, bounds, mut rest) = match (nothing(first), nothing(last)) {
         (false, true) => {
             let (held, rest) = IntegerPolyhedron::of(&guard, coordinates);
-            (first.value, held.constraints().to_vec(), rest)
+            if held.is_empty() {
+                return Some(folding(last.value, l.range.clone(), stmts.to_vec()));
+            }
+            (first.value, last.value, held.constraints().to_vec(), rest)
         }
         // Folding nothing where one of some bounds holds is folding where each fails.
         (true, false) => {
@@ -222,7 +269,8 @@ fn trips_left(
                 _ => None,
             };
             let tests = guard.chain(Operation::LogicalOr).into_iter();
-            (last.value, tests.map(fails).collect::<Option<_>>()?, vec![])
+            let bounds = tests.map(fails).collect::<Option<_>>()?;
+            (last.value, first.value, bounds, vec![])
         }
         _ => return None,
     };
@@ -265,34 +313,39 @@ fn trips_left(
         }
         bounded = true;
     }
+    let range = Range {
+        start: start.substitute(&stood),
+        end: end.substitute(&stood),
+    };
     if !bounded {
         return None;
+    }
+    if range.is_empty(ctx) {
+        return Some(folding(fill, l.range.clone(), stmts.to_vec()));
     }
     let mut out = stmts.to_vec();
     let mut value = folds;
     let all = |all, test| Expression::binary(Operation::LogicalAnd, all, test);
     if let Some(select) = rest.into_iter().reduce(all) {
-        value = fresh(read, &mut l.body.defined().iter().copied().collect());
+        value = fresh(read, names);
         let first = SelectBranch {
             value: folds,
             select: select.substitute(&stood),
         };
         let left = Select {
             name: value,
-            branches: vec![first, last.clone()].into(),
+            branches: vec![
+                first,
+                SelectBranch {
+                    value: fill,
+                    select: last.select.clone(),
+                },
+            ]
+            .into(),
         };
         out.insert(at, Arc::new(Statement::Select(left)));
     }
-    let place = out.iter().position(|stmt| Arc::ptr_eq(stmt, &stmts[at]))?;
-    out[place] = Arc::new(Statement::Accum(Accum {
-        value: Expression::var(&value),
-        ..accum.clone()
-    }));
-    Some(Loop {
-        range: Some((start.substitute(&stood), end.substitute(&stood))),
-        body: l.body.rebuilt(out),
-        ..l.clone()
-    })
+    Some(folding(value, Some((range.start, range.end)), out))
 }
 
 // --- which way a reduction walks --------------------------------------------------------------------------
@@ -308,13 +361,7 @@ pub fn canonical_directions(given: &Body) -> Result<Body> {
     let mut body = upward(&apart, &SimplifyCtx::empty(), &mut Vec::new(), &mut mixed)?;
     if !mixed.is_empty() {
         let role = roles(&both_ways(&body, &mixed)?, None);
-        // One inside another is decided ahead of it.
-        for (path, ctx) in mixed.iter().rev() {
-            let other = replaced(&body, path, vec![turned(&at(&body, path), ctx)?]);
-            if standing(&other, path, ctx, &role)? < standing(&body, path, ctx, &role)? {
-                body = other;
-            }
-        }
+        body = standing_first(body, &mixed, &role)?;
     }
     Ok(match body == apart {
         true => given.clone(),
@@ -322,11 +369,25 @@ pub fn canonical_directions(given: &Body) -> Result<Body> {
     })
 }
 
+/// `body` with each reduction of `mixed`, an outer one ahead of those inside it, the way that stands first. Which way
+/// one inside stands first may wait on the one around it, so the two ways of that one are compared with the inside
+/// decided under each.
+fn standing_first(body: Body, mixed: &[Path], role: &Roles) -> Result<Body> {
+    let Some((path, rest)) = mixed.split_first() else {
+        return Ok(body);
+    };
+    let inside = rest.iter().take_while(|held| held.starts_with(path));
+    let (inside, beside) = rest.split_at(inside.count());
+    let (stmt, ctx) = at(&body, path);
+    let other = replaced(&body, path, vec![turned(&stmt, &ctx)?]);
+    let one = standing_first(body, inside, role)?;
+    let other = standing_first(other, inside, role)?;
+    let turns = standing(&other, path, role)? < standing(&one, path, role)?;
+    standing_first(if turns { other } else { one }, beside, role)
+}
+
 /// Where a statement stands: the place of each block around it and then its own.
 type Path = Vec<usize>;
-
-/// A reduction whose reads do not say which way it walks: where it stands, and what is known there.
-type Mixed = (Path, SimplifyCtx);
 
 /// The role of each buffer of a body.
 type Roles = HashMap<Name, usize>;
@@ -334,10 +395,10 @@ type Roles = HashMap<Name, usize>;
 /// `body` with each expression that reads the axis of a reduction of `mixed` the larger of what it is each way the
 /// reduction walks. What role a buffer has is told by it: no role waits on a direction that is not decided yet, and
 /// the roles of a body are read once.
-fn both_ways(body: &Body, mixed: &[Mixed]) -> Result<Body> {
+fn both_ways(body: &Body, mixed: &[Path]) -> Result<Body> {
     let mut body = body.clone();
-    for (path, _) in mixed {
-        let Statement::Loop(l) = &*at(&body, path) else {
+    for path in mixed {
+        let Statement::Loop(l) = &*at(&body, path).0 else {
             continue;
         };
         let sigma = mirrored(l);
@@ -374,23 +435,27 @@ fn mirrored(l: &Loop) -> HashMap<Name, Expression> {
 }
 
 /// `body` with each reduction all of whose reads go down turned. The ones with reads both ways, and the ones whose axis
-/// only a test reads, join `mixed`.
-fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Mixed>) -> Result<Body> {
+/// only a test reads, join `mixed`. So does one around them: turned, they may read by its axis the other way.
+fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Path>) -> Result<Body> {
     let mut place = 0;
     body.try_map_each(&mut |stmt| {
         path.push(place);
         place += 1;
         let mut stmt = stmt.clone();
+        let first = mixed.len();
+        let mut walks = false;
         if let Statement::Loop(l) = &*stmt
             && l.is_reduce()
-            && l.step.is_none()
-            && read_at_its_end(&stmt)
+            // One trip goes no way. Its axis is a number, which a turned read would take for a place past it.
+            && inner_ctx(ctx, &stmt).ranges.get(&l.axis.name).is_none_or(|at| at.lo < at.hi)
+            // It folds one value every trip, whichever way it walks.
+            && l.body.free().contains(&l.axis.name)
+            && walks_freely(&stmt)
         {
+            walks = true;
             match ways(&l.body, l.axis.name) {
                 (false, true) => stmt = turned(&stmt, ctx)?,
                 (true, false) => {}
-                // It folds one value every trip, whichever way it walks.
-                (false, false) if !l.body.free().contains(&l.axis.name) => {}
                 // No place it reads says where its range stands: it counts its trips from 0.
                 _ => {
                     let start = l.walk().start;
@@ -398,7 +463,7 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Mixed
                         let back = Expression::apply(Operation::Negative, vec![start]);
                         stmt = moved(&stmt, &back, ctx)?;
                     }
-                    mixed.push((path.clone(), ctx.clone()));
+                    mixed.push(path.clone());
                 }
             }
         }
@@ -406,6 +471,9 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Mixed
         if let [child] = &nested[..] {
             let child = upward(child, &inner_ctx(ctx, &stmt), path, mixed)?;
             stmt = with_bodies(&stmt, vec![child]);
+        }
+        if walks && mixed.get(first).is_some_and(|held| held != path) {
+            mixed.insert(first, path.clone());
         }
         path.pop();
         Ok(stmt)
@@ -481,10 +549,27 @@ fn turned(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let Statement::Loop(l) = &*read else {
         return Ok(read);
     };
-    match l.range.is_some() && ways(&l.body, l.axis.name) == (true, false) {
-        true => read_past(l, ctx).map_or(Ok(read.clone()), |past| moved(&read, &past, ctx)),
-        false => Ok(read),
-    }
+    let past = match l.range.is_some() && ways(&l.body, l.axis.name) == (true, false) {
+        true => read_past(l, ctx),
+        false => None,
+    };
+    let Some(past) = past else {
+        return Ok(read);
+    };
+    // What the loops around do not say it stays inside of may be no coordinate, or past the axis.
+    let moved = moved(&read, &past, ctx)?;
+    let inside = |l: &Loop| {
+        let Range { start, end } = l.walk();
+        let holds = |low: Expression, high: Expression| {
+            let test = Expression::binary(Operation::LessEqual, low, high).simplify(ctx);
+            test.map(|test| test.is_truthy())
+        };
+        Ok(holds(Expression::int(0), start)? && holds(end, l.axis.extent.expression.clone())?)
+    };
+    Ok(match &*moved {
+        Statement::Loop(l) if inside(l)? => moved,
+        _ => read,
+    })
 }
 
 /// `stmt`, a reduction over a range, over the range that stands `by` further along its axis.
@@ -537,23 +622,35 @@ fn read_past(l: &Loop, ctx: &SimplifyCtx) -> Option<Expression> {
     past
 }
 
-/// The statement at `path`.
-fn at(body: &Body, path: &[usize]) -> Arc<Statement> {
-    let stmt = body.stmts()[path[0]].clone();
-    match &path[1..] {
-        [] => stmt,
-        inner => at(&stmt.nested()[0], inner),
+/// The statement at `path`, and what is known there.
+fn at(body: &Body, path: &[usize]) -> (Arc<Statement>, SimplifyCtx) {
+    let mut stmt = body.stmts()[path[0]].clone();
+    let mut ctx = SimplifyCtx::empty();
+    for place in &path[1..] {
+        ctx = inner_ctx(&ctx, &stmt);
+        stmt = stmt.nested()[0].stmts()[*place].clone();
     }
+    (stmt, ctx)
 }
 
-/// Where the canonical order would stand the statement of `body` at `path`: by what it computes with each buffer its
+/// Where the canonical order would stand the reduction of `body` at `path`: one whose reads all go up ahead of one with
+/// reads both ways, and that ahead of one whose reads all go down. Between two of a kind by what it computes with each buffer its
 /// role, and then with each buffer its name. The statement is read as the normal form spells it: a choice of two that
 /// asks `0 == 1 - k` once its reduction is turned asks `1 == k`, which the simplifier turns to `k == 0` and the sides
 /// with it.
-fn standing(body: &Body, path: &[usize], ctx: &SimplifyCtx, role: &Roles) -> Result<[Key; 2]> {
+fn standing(body: &Body, path: &[usize], role: &Roles) -> Result<(usize, [Key; 2])> {
     let body = canonicalize_expressions(body, &[], true)?;
-    let body = replaced(&body, path, vec![simplify_stmt(&at(&body, path), ctx)?]);
+    let (stmt, ctx) = at(&body, path);
+    let body = replaced(&body, path, vec![simplify_stmt(&stmt, &ctx)?]);
     let body = canonicalize_expressions(&body, &[], true)?;
+    let kind = match &*at(&body, path).0 {
+        Statement::Loop(l) => match ways(&l.body, l.axis.name) {
+            (true, false) => 0,
+            (false, true) => 2,
+            _ => 1,
+        },
+        _ => 0,
+    };
     let by_role = role_key(role);
     let tree = |numbering: &Numbering| {
         let mut here = (body.clone(), body.at(path[0]));
@@ -564,10 +661,13 @@ fn standing(body: &Body, path: &[usize], ctx: &SimplifyCtx, role: &Roles) -> Res
         }
         Key::Num(statement_tree(numbering, &here.1, &mut HashMap::new()))
     };
-    Ok([
-        tree(&value_numbers(&body, &by_role, Chains::Flat)),
-        tree(&value_numbers(&body, &spelled_key, Chains::Flat)),
-    ])
+    Ok((
+        kind,
+        [
+            tree(&value_numbers(&body, &by_role, Chains::Flat)),
+            tree(&value_numbers(&body, &spelled_key, Chains::Flat)),
+        ],
+    ))
 }
 
 #[cfg(test)]

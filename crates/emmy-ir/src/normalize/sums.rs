@@ -182,10 +182,30 @@ fn merged_at(
         })
         .collect();
     found.sort_by(|one, other| one.told.cmp(&other.told));
-    let Some((members, total)) = one_more(&found)?.map_or_else(|| run(&found), |m| Ok(Some(m)))?
+    let Some((mut members, mut total)) =
+        one_more(&found)?.map_or_else(|| run(&found), |m| Ok(Some(m)))?
     else {
         return Ok(None);
     };
+    // What the reduction would fold past its ends joins it here: in the body, a test of its terms is soon its range.
+    loop {
+        found.retain(|term| !members.contains(&term.name));
+        let name = members[0];
+        let reduction = Term {
+            told: told(&total),
+            name,
+            kernel: total.clone(),
+        };
+        found.push(reduction);
+        let Some((more, longer)) = one_more(&found)? else {
+            break;
+        };
+        if !more.contains(&name) {
+            break;
+        }
+        members.extend(more.into_iter().filter(|other| *other != name));
+        total = longer;
+    }
     Ok(Some(with_total(
         root,
         site,

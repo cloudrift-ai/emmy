@@ -59,11 +59,13 @@ fn at_trip(stmt: &Arc<Statement>, axis: &Name, only: &Expression) -> Arc<Stateme
     substituted(&stmt, axis, only.clone())
 }
 
-/// Whether `stmt` computes values and does nothing else, the reductions inside it among them.
+/// Whether `stmt` computes or stores values and does nothing else, the reductions inside it among them.
 fn computes(stmt: &Statement) -> bool {
     match stmt {
         Statement::Loop(l) => l.body.stmts().iter().all(|inner| computes(inner)),
-        Statement::Accum(_) | Statement::Call(_) | Statement::Recur(_) => true,
+        Statement::Accum(_) | Statement::Call(_) | Statement::Recur(_) | Statement::Write(_) => {
+            true
+        }
         _ => stmt.is_pure(),
     }
 }

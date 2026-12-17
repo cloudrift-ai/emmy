@@ -195,7 +195,7 @@ pub(super) fn every_reduction_apart(body: &Body, of: &dyn Fn(&Loop) -> bool) -> 
 }
 
 /// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one, and
-/// what the body stores as one with the reductions it reads and the ones that load it back, the last; none where they
+/// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none where they
 /// are one or a state is no reduction of its own.
 fn reductions(body: &Body) -> Result<Vec<Body>> {
     let states = body.escaping_states();
@@ -246,7 +246,8 @@ fn reductions(body: &Body) -> Result<Vec<Body>> {
         };
         let (with, apart): (Vec<_>, Vec<_>) = (parts.into_iter()).partition(|(states, own)| {
             let mut folded = held.iter().flat_map(|index| folds(&body.stmts()[*index]));
-            folded.any(|state| states.contains(&state)) || own.iter().any(loads_back)
+            folded.any(|state| states.contains(&state))
+                || own.iter().any(|index| stores(index) || loads_back(index))
         });
         parts = apart;
         let states = with

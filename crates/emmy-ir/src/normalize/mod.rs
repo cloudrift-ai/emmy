@@ -347,15 +347,19 @@ pub(crate) fn folded(l: &Loop, name: Name) -> Option<&Accum> {
 }
 
 /// `stmt`, a loop that folds `name`, without that accumulation; `None` where another statement of the loop reads
-/// the accumulator while it runs, which no value read after the loop stands for.
+/// the accumulator while it runs, which no value read after the loop stands for. A second statement that folds it
+/// reads what the first left.
 pub(crate) fn without_accum(stmt: &Arc<Statement>, name: Name) -> Option<Arc<Statement>> {
-    let mut running = false;
+    let (mut running, mut updates) = (false, 0);
     let bodies = stmt
         .nested()
         .iter()
         .map(|child| {
             child.map_stmts(&mut |inner| match &**inner {
-                Statement::Accum(a) if a.name == name => None,
+                Statement::Accum(a) if a.name == name => {
+                    updates += 1;
+                    None
+                }
                 _ => {
                     running |= inner.nested().is_empty() && inner.deps().contains(&name);
                     Some(inner.clone())
@@ -363,7 +367,7 @@ pub(crate) fn without_accum(stmt: &Arc<Statement>, name: Name) -> Option<Arc<Sta
             })
         })
         .collect();
-    (!running).then(|| with_bodies(stmt, bodies))
+    (!running && updates < 2).then(|| with_bodies(stmt, bodies))
 }
 
 fn substituted(stmt: &Arc<Statement>, name: &Name, value: Expression) -> Arc<Statement> {

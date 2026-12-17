@@ -301,6 +301,19 @@ pub(super) fn simplify_binary(
                 }
             }
         }
+        // Two values are apart where the test that they are one fails.
+        Operation::NotEqual => {
+            let one = Expression::binary(Operation::Equal, left.clone(), right.clone());
+            let read = one.simplify_as(ctx, class)?;
+            if read.is_truthy() || read.is_falsy() {
+                return Ok(Expression::int(i64::from(read.is_falsy())));
+            }
+            if read != one
+                && let Some((Operation::Equal, left, right)) = read.as_binary()
+            {
+                return Ok(Expression::binary(op, left.clone(), right.clone()));
+            }
+        }
         _ => {}
     }
     Ok(rebuilt(this, op, left, right, orig_left, orig_right))

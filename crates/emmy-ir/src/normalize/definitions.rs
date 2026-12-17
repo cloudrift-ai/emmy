@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::calls;
 use super::fold::read_counts;
-use super::{assign, folded, ties, with_bodies};
+use super::{assign, folded, ties, with_bodies, without_accum};
 use crate::Name;
 use crate::body::Body;
 use crate::dtype::DType;
@@ -14,7 +14,7 @@ use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression};
 use crate::normalize::canonical::{affine_node, affine_sum, affine_terms};
 use crate::statement::*;
-use crate::types::{computed_at, computes, value_types};
+use crate::types::{computed_at, computes, type_under, value_types};
 
 /// Every definition one operation over names and literals: a nested operation node of an `Assign`'s value is a
 /// definition of its own ahead of its reader, and an `Accum` sums a name or a literal. An affine region (a sum with its
@@ -56,23 +56,11 @@ pub(crate) fn signs_outwards(body: &Body) -> Body {
     let mut running: HashSet<Name> = HashSet::new();
     body.walk(&mut |here| {
         if let Statement::Loop(l) = &**here.stmt() {
-            let stmts = l.body.iter_stmts();
-            let folds: HashSet<Name> = (stmts.iter())
-                .filter_map(|stmt| match &**stmt {
-                    Statement::Accum(a) if a.axes.contains(&l.axis.name) => Some(a.name),
-                    _ => None,
-                })
-                .collect();
-            for stmt in stmts.iter().filter(|_| !folds.is_empty()) {
-                let own = match &**stmt {
-                    Statement::Accum(accum) => Some(accum.name),
-                    _ => None,
-                };
-                if stmt.nested().is_empty() {
-                    let read = stmt.deps().into_iter();
-                    running.extend(read.filter(|name| own != Some(*name) && folds.contains(name)));
-                }
-            }
+            let runs = |name: &&Name| {
+                folded(l, **name).is_some_and(|accum| accum.axes.contains(&l.axis.name))
+                    && without_accum(here.stmt(), **name).is_none()
+            };
+            running.extend(l.body.defined_states().iter().filter(runs));
         }
     });
     let mut types: Option<HashMap<Name, DType>> = None;
@@ -202,6 +190,7 @@ fn signs_in(
 /// scope under it. Nothing from the definition to the end of the statement that holds the reader may redefine a name
 /// the definition reads (a read of an accumulator between two updates observes the first). Both compute in one float
 /// type: a definition that is converted ahead of its reader, or an integer one, keeps the rounding or the wrap it has.
+/// What they read may have another type where [`sums_at`] says so.
 /// `across` gives the types; a kernel states its own, and there one that says a type stays.
 fn merge_affine(
     body: &Body,
@@ -251,10 +240,16 @@ fn merge_affine(
         for stmt in &stmts[index + 1..=at] {
             defined(stmt, &mut between);
         }
+        let held = HashMap::from([(definition.name, definition.value.clone())]);
+        let joined = target.value.substitute(&held);
         let one_type = match across {
             Some(types) => computed_at(definition, types).is_some_and(|own| match own {
-                Some(own) => !own.is_whole() && computes(target, types) == Some(own),
-                None => true,
+                Some(own) => {
+                    !own.is_whole()
+                        && computes(target, types) == Some(own)
+                        && sums_at(&joined, Some(own), types)
+                }
+                None => sums_at(&joined, None, types),
             }),
             None => definition.dtype.is_none(),
         };
@@ -263,14 +258,30 @@ fn merge_affine(
             index += 1;
             continue;
         }
-        let joined = Statement::substitute(
-            &stmts[at],
-            &HashMap::from([(definition.name, definition.value.clone())]),
-        );
-        stmts[at] = joined;
+        stmts[at] = Statement::substitute(&stmts[at], &held);
         stmts.remove(index);
     }
     body.rebuilt(stmts)
+}
+
+/// Whether the sum `value` computes at `own` in whatever order its terms are added. Two terms of another type would meet
+/// at that type, and one is negated and scaled by an integer at its own: a byte wraps. So one may be added as it is, or
+/// subtracted behind a term that is added, and any may be scaled by a float. Where the sum's own type is not known yet,
+/// a whole number is of another.
+fn sums_at(value: &Expression, own: Option<DType>, types: &HashMap<Name, DType>) -> bool {
+    let form = affine_terms(value, ExprClass::Value);
+    let other: Vec<f64> = form
+        .terms
+        .iter()
+        .filter(|(_, term)| {
+            let held = type_under(term, types);
+            held.is_some_and(|held| own.map_or(held.is_whole(), |own| held != own))
+        })
+        .map(|(times, _)| *times)
+        .filter(|times| times.abs() == 1.0 || !form.float && times.fract() == 0.0)
+        .collect();
+    let adds = form.terms.iter().any(|(times, _)| *times > 0.0);
+    matches!(other[..], [] | [1.0]) || other == [-1.0] && adds
 }
 
 /// The statement an expression of whose reads `name`: `stmt`, or with `under` the first one under it.

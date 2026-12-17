@@ -403,11 +403,13 @@ fn neutral_totals(stmt: &Arc<Statement>) -> Vec<(Name, Arc<Statement>)> {
 
 /// Every `Let` of a float literal at the default precision, or of an integer literal with no declared width, spelled
 /// into the expressions that read it, in its scope and the scopes under it: a constant is a literal, not a binding.
-/// The `Let` stays until nothing reads it. What the literals make a literal is one to the readers behind it, so a chain
+/// The `Let` stays until nothing reads it. A whole number or a boolean of another type is one to a conversion to a float
+/// alone. What the literals make a literal is one to the readers behind it, so a chain
 /// of any length settles at once.
 pub fn inline_literals(body: &Body) -> Body {
-    fn scope(body: &Body, env: &HashMap<Name, Expression>) -> Body {
-        let mut env = env.clone();
+    type Held = HashMap<Name, Expression>;
+    fn scope(body: &Body, env: &Held, whole: &Held) -> Body {
+        let (mut env, mut whole) = (env.clone(), whole.clone());
         let mut out = Vec::new();
         for stmt in body.stmts() {
             let given = stmt;
@@ -420,11 +422,12 @@ pub fn inline_literals(body: &Body) -> Body {
             if !nested.is_empty() {
                 stmt = with_bodies(
                     &stmt,
-                    nested.iter().map(|child| scope(child, &env)).collect(),
+                    (nested.iter().map(|child| scope(child, &env, &whole))).collect(),
                 );
             }
             for name in stmt.defines() {
                 env.remove(&name);
+                whole.remove(&name);
             }
             for (name, total) in neutral_totals(&stmt) {
                 if let Some((name, value)) = literal_binding(&total) {
@@ -443,6 +446,12 @@ pub fn inline_literals(body: &Body) -> Body {
             {
                 stmt = literal_as(made.name, &value, made.dtype);
             }
+            if let Statement::Assign(made) = &*stmt
+                && made.dtype.is_some_and(|dtype| dtype.is_float())
+                && let Some(value) = made.value.as_var().and_then(|read| whole.get(read))
+            {
+                stmt = literal_as(made.name, value, made.dtype);
+            }
             // A float literal is an f32 whether its binding says so or not: it says so.
             if let Statement::Let(held) = &*stmt
                 && held.dtype.is_none()
@@ -455,12 +464,16 @@ pub fn inline_literals(body: &Body) -> Body {
             }
             if let Some((name, value)) = literal_binding(&stmt) {
                 env.insert(*name, value.clone());
+            } else if let Statement::Let(held) = &*stmt
+                && (held.value.as_literal()).is_some_and(|lit| lit.dtype != LitType::Float)
+            {
+                whole.insert(held.name, held.value.clone());
             }
             out.push(stmt);
         }
         body.rebuilt(out)
     }
-    scope(body, &HashMap::new())
+    scope(body, &Held::new(), &Held::new())
 }
 
 /// A `where` whose test is a literal is the operand it takes, as a ternary of a literal test is its branch and a

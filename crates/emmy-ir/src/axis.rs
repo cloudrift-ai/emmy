@@ -266,6 +266,12 @@ impl Range {
         )
     }
 
+    /// Whether the range holds no trip, whatever the loops around it are at.
+    pub fn is_empty(&self, ctx: &SimplifyCtx) -> bool {
+        let trips = self.interval(ctx);
+        trips.hi < trips.lo
+    }
+
     /// `ctx` inside a loop that walks `axis` over this range, the axis of extent `extent`: the axis's interval (the
     /// range's, inside `0..extent`), and the end as the axis's symbolic bound where it is one expression.
     pub fn extend(&self, ctx: &SimplifyCtx, axis: Name, extent: &Dim) -> SimplifyCtx {
