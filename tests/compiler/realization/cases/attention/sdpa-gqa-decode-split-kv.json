@@ -76,14 +76,13 @@
     "          v5 = acc1 * v3",
     "          v6 = v0 - v1",
     "          v7 = exp(v6)",
-    "          v8 = 1.0 * v7",
     "          f16 in0 = load v[0, a1, a4, a3]",
-    "          v9 = in0 * v7",
-    "          acc0 <- add(v4, v9) over a4",
+    "          v8 = in0 * v7",
+    "          acc0 <- add(v4, v7) over a4",
     "          acc1 <- add(v5, v8) over a4",
     "          acc2 <- maximum(acc2, v0) over a4",
-    "        reshape_3__partial[2, a0, a1, a2, a3] = acc0",
-    "        reshape_3__partial[1, a0, a1, a2, a3] = acc1",
+    "        reshape_3__partial[2, a0, a1, a2, a3] = acc1",
+    "        reshape_3__partial[1, a0, a1, a2, a3] = acc0",
     "        reshape_3__partial[0, a0, a1, a2, a3] = acc2"
    ]},"inputs":["q","k","v"],"outputs":[["reshape_3__partial","f32",[3,16,8,8,128]]]}
   ]},"formed":false},

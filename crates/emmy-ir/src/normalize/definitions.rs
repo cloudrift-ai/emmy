@@ -247,9 +247,9 @@ fn merge_affine(
                 Some(own) => {
                     !own.is_whole()
                         && computes(target, types) == Some(own)
-                        && sums_at(&joined, Some(own), types)
+                        && sums_at(&joined, types)
                 }
-                None => sums_at(&joined, None, types),
+                None => sums_at(&joined, types),
             }),
             None => definition.dtype.is_none(),
         };
@@ -264,19 +264,15 @@ fn merge_affine(
     body.rebuilt(stmts)
 }
 
-/// Whether the sum `value` computes at `own` in whatever order its terms are added. Two terms of another type would meet
-/// at that type, and one is negated and scaled by an integer at its own: a byte wraps. So one may be added as it is, or
-/// subtracted behind a term that is added, and any may be scaled by a float. Where the sum's own type is not known yet,
-/// a whole number is of another.
-fn sums_at(value: &Expression, own: Option<DType>, types: &HashMap<Name, DType>) -> bool {
+/// Whether the float sum `value` computes what it does in whatever order its terms are added. Two whole-number terms
+/// would meet as whole numbers, and one is negated and scaled by an integer as one: a byte wraps. So one may be added
+/// as it is, or subtracted behind a term that is added, and any may be scaled by a float.
+fn sums_at(value: &Expression, types: &HashMap<Name, DType>) -> bool {
     let form = affine_terms(value, ExprClass::Value);
     let other: Vec<f64> = form
         .terms
         .iter()
-        .filter(|(_, term)| {
-            let held = type_under(term, types);
-            held.is_some_and(|held| own.map_or(held.is_whole(), |own| held != own))
-        })
+        .filter(|(_, term)| type_under(term, types).is_some_and(|held| held.is_whole()))
         .map(|(times, _)| *times)
         .filter(|times| times.abs() == 1.0 || !form.float && times.fract() == 0.0)
         .collect();
