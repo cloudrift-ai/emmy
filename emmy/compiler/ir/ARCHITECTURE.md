@@ -1304,18 +1304,18 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   one a second loop folds too. Division keeps its own rounding even when its
   denominator is invariant; reciprocal multiplication is not a normalization. Names are distinct across scopes when it
   runs, as the sequential renaming leaves them.
-- `merge_congruent_states` — two accumulators whose seeds agree and whose updates compute one value once the states
-  are assumed equal hold one value at every step, and are one state. `congruent_states` in the numbering finds them:
-  candidates are accumulators updated directly in a seeded loop, each defined by one statement;
-  groups start from the update's statement type, operation, dtype and scope, and split by their members' update
-  numbers, every grouped state numbered by its group, until no group splits (optimistic value numbering; groups never
-  come from names, and a body with no two candidates in one scope is not numbered again). Placement numbers the group
-  alike (it takes the numbering that found the groups stable), so it merges the cones the members compute: the twin
-  pivots and denominators of two online softmaxes over one row become one pair. A member then goes when nothing reads
-  it in its own scope but its update, its reads after the loop reading the group's first member. Two seeded
-  reductions of one value, each read only after the loop, are the simplest case. Two recurrences that compute one
-  value need no step of their own: a subroutine is named by its content, seed included, so they are one subroutine,
-  and their calls one value.
+- `merge_congruent_states` — two accumulators whose seeds agree and whose updates compute one value once the states are
+  assumed equal hold one value at every step, and are one state. `congruent_states` in the numbering finds them:
+  candidates are accumulators updated directly in a seeded loop, each defined by one statement; groups start from the
+  update's statement type, operation, dtype and scope, and split by their members' update numbers, every grouped state
+  numbered by its group, until no group splits (optimistic value numbering; groups never come from names, and a body
+  with no two candidates in one scope is not numbered again). Placement numbers the group alike (it takes the numbering
+  that found the groups stable), so it merges the cones the members compute: the twin pivots and denominators of two
+  online softmaxes over one row become one pair. A member then goes when nothing reads it in its own scope but its
+  update, its reads after the loop reading the member that stays: the one the loop reads while it runs, or else the
+  first. Two seeded reductions of one value, each read only after the loop, are the simplest case. Two recurrences that
+  compute one value need no step of their own: a subroutine is named by its content, seed included, so they are one
+  subroutine, and their calls one value.
 - `rename_ssa_sequential` — `Load` names become `in0, in1, …`, accumulator state becomes `acc0, …`, and every other
   definition becomes `v0, v1, …`, in lexical definition order. Names stay globally unique while each nested body tracks
   its own binders, so sibling scopes may reuse the same source spelling without collapsing. Scalar accumulators bind
@@ -1352,7 +1352,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   spelling. A value beside its own quotient is the two digits it is, in a sum and between the two sides of a test:
   `x - 8 * (x / 8)` is `x % 8`. A quotient or a remainder the ranges leave one value is that value, and the remainder
   beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first block
-  of two. Unsupported expressions compare structurally after these rewrites.
+  of two. The constant of a dividend keeps no divisor that every value has to spare: for `k` in `0..4`, `(5 - k) / 2` is
+  `(3 - k) / 2 + 1`. Unsupported expressions compare structurally after these rewrites.
 - The canonical order comes from the value numbering. Within a scope, blocks without a side effect come first, then
   values, then every store, alone or in a block; ties break by the value — a leaf by its number and its coordinates
   spelled by binding depth, a block by its scope tree — with every buffer spelled by the role the body gives it
