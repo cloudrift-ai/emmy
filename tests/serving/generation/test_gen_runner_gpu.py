@@ -508,6 +508,42 @@ def test_paged_experts_combine_identically_and_keep_the_budget(monkeypatch, buil
             torch.testing.assert_close(runner._moe_combine(m, xn), reference._moe_combine(reference._moe[layer], xn), rtol=0, atol=0)
 
 
+def test_an_expert_order_names_the_resident_experts_and_changes_no_bit(monkeypatch, tmp_path, built, build_runner):
+    """``EMMY_GEN_EXPERTS_ORDER`` stores each paged layer's experts in the file's order, so the resident experts are
+    the order's first and the pinned host pages hold the rest, and the router's picks are mapped to their stored
+    places. The output does not change by a bit against the all-resident runner in the checkpoint's order: the
+    fixed-slot decode, and the routed combine on one row and on many."""
+    import json
+
+    import torch
+
+    reference = built("olmoe.l2.b16").runner
+    reference._ensure_device()  # before the budget and the order
+    num_e, k = reference._moe[0]["num_experts"], reference._moe[0]["top_k"]
+    torch.manual_seed(5)
+    orders = {str(m["layer"]): torch.randperm(num_e).tolist() for m in reference._moe}
+    (path := tmp_path / "order.json").write_text(json.dumps({"layers": orders}))
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_GPU", str(k + 3))
+    monkeypatch.setenv("EMMY_GEN_EXPERTS_ORDER", str(path))
+    pair = build_runner("olmoe.l2.b16")
+    runner, config = pair.runner, pair.config
+    runner._ensure_device()
+
+    resident = 3
+    for m, ref in zip(runner._moe, reference._moe, strict=True):
+        order = orders[str(m["layer"])]
+        assert m["paging"] == (k, resident) and m["position"].tolist() == torch.argsort(torch.tensor(order)).tolist()
+        for n, (on_device, raw, _) in m["inputs"].items():
+            checkpoint = ref["inputs"][n][order]
+            torch.testing.assert_close(on_device, checkpoint[:resident], rtol=0, atol=0)
+            host = checkpoint[resident:].cpu().contiguous()
+            assert torch.equal(raw[: host.numel() * host.element_size()], host.view(-1).view(torch.uint8))
+        for rows in (1, 1, 1, 1, 5, 5):
+            xn = torch.randn(rows, config.hidden_size, device="cuda")
+            torch.testing.assert_close(runner._moe_combine(m, xn), reference._moe_combine(ref, xn), rtol=0, atol=0)
+            torch.testing.assert_close(runner._moe_combine_slots(m, xn[:1]), reference._moe_combine_slots(ref, xn[:1]), rtol=0, atol=0)
+
+
 def test_a_streamed_expert_load_reads_shapes_first_and_places_each_layer_as_it_reads_it(tmp_path):
     """Under an expert budget a quantized checkpoint's routed experts load as their headers alone, the shapes and
     dtypes a full read gives, and the device path reads one MoE layer's values at a time and places it before the

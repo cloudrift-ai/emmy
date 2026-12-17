@@ -259,7 +259,7 @@ def test_routing_histogram_discards_capture_warmup_and_counts_outer_replays():
     from emmy.serving.gen_runner import EmmyGenRunner
 
     runner = EmmyGenRunner.__new__(EmmyGenRunner)
-    runner._routing_histogram_counts = torch.zeros((1, 4), dtype=torch.int64, device="cuda")
+    runner._routing_histogram_counts = torch.zeros((2, 1, 4), dtype=torch.int64, device="cuda")
     runner._routing_histogram_interval = 1
     runner._routing_histogram_calls = 0
     runner._routing_histogram_capture_seen = False
@@ -269,7 +269,7 @@ def test_routing_histogram_discards_capture_warmup_and_counts_outer_replays():
 
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        runner._record_routing(moe, indices)
+        runner._record_routing(moe, indices, 1)
 
     assert runner._routing_histogram_capture_seen
     runner.maybe_log_routing_histogram()
@@ -279,7 +279,7 @@ def test_routing_histogram_discards_capture_warmup_and_counts_outer_replays():
     graph.replay()
     torch.cuda.synchronize()
 
-    assert runner._routing_histogram_counts.cpu().tolist() == [[0, 4, 2, 2]]
+    assert runner._routing_histogram_counts.cpu().tolist() == [[[0, 0, 0, 0]], [[0, 4, 2, 2]]]
 
 
 def test_run_device_sym_aliased_input_backing_replays_live():
