@@ -14,7 +14,8 @@
 //! Copies are merged where one statement alone reads them, so the rules ask who reads a value. They ask it of a kernel
 //! and never of one subroutine: another body may call the same value, or load what this one loads
 //! ([`read_elsewhere`]). So the merge is a step of the written-out form, and the operations taken after the rule has
-//! made its subroutines merge nothing.
+//! made its subroutines merge nothing. The values the rule names are read for copies as the join's are
+//! ([`normalize_uncached`](super::normalize_uncached)).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

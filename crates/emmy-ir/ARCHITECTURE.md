@@ -172,7 +172,8 @@ The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.m
 values that are one step rolled into a recurrence, every call but a recurrence's expanded, the normal form of the
 operations taken (`operations`, which is private) and the copies of one computation merged, and the rule for what is a
 subroutine (`normalize/repeated.rs`), read off that; `normalize_body` is both, with a chain among the values the rule
-names rolled and the rule read again. The rule names values and respells none, so the kept form written out is the
+names or among the statements (`roll_statements`) rolled, the copies among those values merged, and the rule read
+again. The rule names values and respells none, so the kept form written out is the
 kernel the rule read. The operations layer keeps that true by its order: each round places its values, so equal values
 are one, and only then reads what a value is read under (`simplify_under_demand`). A value written once per reader, as
 a subroutine expanded at two calls writes it, would otherwise take each reader's spelling and stay two values.
@@ -188,11 +189,16 @@ that guards a load stays a select, since a `where` reads both sides everywhere, 
 coordinate. A chain may start from the state another
 recurrence holds at one step, and the two roll into one text whichever rolls first. A read of that state is carried
 across by the cells of more than one value (`across`): either side may stand over a cell of one value the other
-does not have. It returns why it left each chain, which the error of a chain that cannot be written out carries.
+does not have. A first state is asked whether it is the step from the neutral value of its operation
+(`neutral_start`). A chain no cell reads twice, and one whose steps read the state before at the cell they store alone,
+is left. `windows_of_one` runs ahead: values that are each a choice between the one before, moved on, and rows of their
+own are windows of one sequence. The roll returns why it left each chain, which the error of a chain that cannot be
+written out carries.
 
 `normalize/copies.rs` is what the two other families of the step proof share: the branches of a select
 (`normalize/selects.rs`) and the terms of a sum (`normalize/sums.rs`). A statement under loops is a `Site`. Its copies
-are cut out of the body as kernels (`slice`), read with what two of them share as buffers (`Apart`), and the one body
+are cut out of the body as kernels (`slice`), read with what two of them share as buffers (`Apart`, which knows a
+shared value by its content), and the one body
 they are is written back at the site (`Site::with`). `merge_given_copies` runs the two rules on the body as the join
 gives it, between the roll and the writing out, and `merge_copies` on the body written out. Both ask who reads a copy
 of the whole kernel, so the operations, which take one body at a time, merge none.
@@ -208,32 +214,41 @@ value of the first for as long as the scope that holds it is open, since a layer
 paths. A nest that would grow past 256 statements for each statement the body has is refused: a chain of subroutines
 each read at several cells, which only a recurrence holds. The bound is one nest's, since the nests beside it are work
 of their own. Placement and the merges of sibling loops then share what two expanded bodies have in common. The merge
-of reduce loops (`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step) and makes
-the loops at one place of their chain of dependences one loop. The merge of nests (`normalize/nests.rs`) is the step
+of reduce loops (`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step), parts a
+loop whose reductions stand at places of their own (`reductions_apart`) and makes the loops at one place of their chain
+of dependences one loop. `normalize/ranges.rs` gives each reduction its direction with every one in a loop of its own,
+and hands the body back as it was where none turns. The merge of nests (`normalize/nests.rs`) is the step
 between two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over
 the loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree`
-which nests stand in one loop.
+which nests stand in one loop. A nest is compared by its reductions each in its own loop and direction, since the loop
+they stand in holds other nests' too.
+
+`normalize/demand.rs` gathers what every value is read under from the whole body first, its readers in the scopes below
+among them (`Facts`: a polyhedron beside the tests that are no constraint), and simplifies after. `selects.rs` reads a
+branch beside the facts the tests ahead of it leave. A bound has one spelling because `Constraint::scaled` divides it
+by the factor its coefficients share.
 
 `normalize/repeated.rs` is the rule: the values of the written-out body in groups, each the values that are one
-subroutine, and each group asked whether it is repeated work (`repeated`). A group that is the subroutine of a
-repeated one over other buffers is a call of it too. Beside the rule stands the kernel the cut reads, with every
-reduction a call as its reader takes it (`reductions_outlined`). `normalize/outline.rs` makes a value a subroutine, in
-two layers as well: `value_subroutine`, the value over the bare coordinates it reads, and `outline_values`, the
-canonical subroutines of values read at other places. `normalize/arguments.rs` says what the arguments of one value
-are made of: the digits of the coordinates they read, the parameters those are, and the offset, which is the call's
-(`made_of`). Two values are one subroutine where the computation and its arguments over the parameters are equal
-(`Way`). A value that stands under a condition, that is an accumulation a later loop goes on folding, that reads an
-accumulator while it runs or that reads a recurrence a step back by `Recur` is no subroutine. `normalize/in_place.rs`
-gives the rule the one body it reads: each recurrence and its seed as the nest that stores them, a read of a
-recurrence a load of that nest's buffer. Read back, a subroutine a step reaches that reads the step's state is a value
-of the step. `expand_step_values` writes those out again and leaves every other call, which is the kernel the cut
-reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form of a subroutine and the one object
-per content and buffer binding; a body's text does not say which of its subroutines are canonical, so
+subroutine, and each group asked whether it is repeated work (`repeated`). A group that is the subroutine of a repeated
+one over other buffers is a call of it too. Beside the rule stands the kernel the cut reads, with every reduction a call
+as its reader takes it (`reductions_outlined`). `normalize/outline.rs` makes a value a subroutine, in two layers as
+well: `value_subroutine`, the value over the bare coordinates it reads, and `outline_values`, the canonical subroutines
+of values read at other places. `normalize/arguments.rs` says what the arguments of one value are made of: the digits of
+the coordinates they read, the parameters those are, and the offset, which is the call's (`made_of`). Two values are one
+subroutine where the computation and its arguments over the parameters are equal (`Way`), or where one is the other at a
+place (`Site::placed_at`, `by_subroutine`): each index of the one solved for the parameters the other reads there, and
+the two held to one canonical subroutine. A value that stands under a condition, that is an accumulation a later loop
+goes on folding, that reads an accumulator while it runs or that reads a recurrence a step back by `Recur` is no
+subroutine. `normalize/in_place.rs` gives the rule the one body it reads: each recurrence and its seed as the nest that
+stores them, a read of a recurrence a load of that nest's buffer. Read back, a subroutine a step reaches that reads the
+step's state is a value of the step. `expand_step_values` writes those out again and leaves every other call, which is
+the kernel the cut reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form of a subroutine and
+the one object per content and buffer binding; a body's text does not say which of its subroutines are canonical, so
 `canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is the crate's
-because the normal form runs it: no knob, pin or evidence reaches it. Under the numbering with integers apart the
-order reads an integer taken apart as one mark first, whatever it is, so the copies of one step lay their sides alike;
-the integer added to a choice between coordinates (`c ? i : 0`) or to a loaded value (`k + 1`) is taken apart as an
-affine form's is. The proof tells a place by its expression node, so it first gives every place a node of its own
+because the normal form runs it: no knob, pin or evidence reaches it. Under the numbering with integers apart the order
+reads an integer taken apart as one mark first, whatever it is, so the copies of one step lay their sides alike; the
+integer added to a choice between coordinates (`c ? i : 0`) or to a loaded value (`k + 1`) is taken apart as an affine
+form's is. The proof tells a place by its expression node, so it first gives every place a node of its own
 (`Statement::copy_expressions`, which keeps an equal expression as another object).
 
 ## Kernel IR bodies

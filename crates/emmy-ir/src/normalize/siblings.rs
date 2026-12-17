@@ -1,4 +1,5 @@
-//! Sibling reduce loops: the loops of one scope that walk one range are one loop wherever none waits on another.
+//! Sibling reduce loops: the loops of one scope that walk one range are one loop wherever none waits on another. Which
+//! loop of the source held a reduction says nothing: one that could stand ahead of the others of its loop does.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;

@@ -1,5 +1,6 @@
 //! The folds: a select whose branches bind one value, a condition its test decides and conditions side by side that
-//! test the same thing, a literal into the expressions that read it, and a value nothing reads.
+//! test the same thing, a literal into the expressions that read it, an operation on its neutral value, and a value
+//! nothing reads.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

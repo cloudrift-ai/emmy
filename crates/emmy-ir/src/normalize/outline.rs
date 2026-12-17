@@ -6,7 +6,8 @@
 //! A parameter is an expression, not a coordinate: a key head read at `h / 2` is a value over the key heads, and a
 //! column read at `j + 8` a value over the columns. What an expression is made of is read off each value alone
 //! ([`super::arguments`]), and values that are one computation read one way are one subroutine, called at the place of
-//! each, its parameters over what the calls read between them.
+//! each, its parameters over what the calls read between them. So is a value that is another at one place, or at places
+//! that move together ([`Site::placed_at`]): a reduction at token 0, its tests folded, is the reduction at any token.
 //!
 //! What a value reads beside its other readers is copied, not moved: a load or a constant is read again where the
 //! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.

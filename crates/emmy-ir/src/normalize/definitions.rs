@@ -1,4 +1,5 @@
-//! One operation per definition: the granularity every definition of the normal form has.
+//! One operation per definition: the granularity every definition of the normal form has, a sum one region of terms
+//! and a sign on the product and not on a factor of it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

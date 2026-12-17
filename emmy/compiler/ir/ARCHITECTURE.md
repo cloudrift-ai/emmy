@@ -808,22 +808,30 @@ and again rolled into one recurrence (the roll, below), the copies of one comput
 made that computation (the merge of copies, below), every call but a recurrence's expanded (`expand_calls`), then the
 normal form of the operations: every exact simplification, every value once at the shallowest scope that can hold it,
 sibling reduce loops over one range merged, the nests of the stores over the loops they share, the canonical order and
-names. The second is the rule for what is a subroutine, which reads the first and makes each value that is repeated
-work a subroutine. Where those values hold a chain, it is rolled and the rule reads the kernel with it.
-`normalize_body` is both; `written_out` is the first alone. The form is read off the computation alone: the subroutines
-a body was given are written out before the rule reads it, so they decide nothing, and one kernel has one form whatever
-it was joined from. Written out and formed again, a kernel is the kernel it was: the rule names values and never
-respells one, so the rule finds the same ones again. What a value is read under is read only once equal values are one,
-so a value two readers share and the same value written once per reader are one kernel.
+names. The second is the rule for what is a subroutine, which reads the first and makes each value that is repeated work
+a subroutine. Where those values hold a chain it is rolled, where they hold copies these are merged, and the rule reads
+the kernel again. `normalize_body` is both; `written_out` is the first alone. The form is read off the computation
+alone: the subroutines a body was given are written out before the rule reads it, so they decide nothing, and one kernel
+has one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was: the rule names
+values and never respells one, so the rule finds the same ones again. What a value is read under is read only once equal
+values are one, so a value two readers share and the same value written once per reader are one kernel.
+
+So one computation has one form however its source spells it. `tests/compiler/passes/test_one_form_per_computation.py`
+holds 21 spellings of a causal convolution with a carried history to one kernel, at two to nine tokens, and
+`normalize/random.rs` runs small random kernels as given and in their normal form and asks for one answer. Two things
+are left as they are written. One chain of operations over other buffers stays written once for each, since one name
+for both would be a call of code no loop repeats. The factor of a scaled sum stays where its source put it, on each
+term or on the sum.
 
 **The roll: a chain of values that are one step is one recurrence.** A Python loop leaves the tracer unrolled: the
 value step `j` computes reads the value step `j - 1` computed. Joined, each is a subroutine that calls the one before,
 and written out the chain doubles at every link a step reads at more than one cell. So the roll is the first step of
 the written-out form, and reads the body as it is given. The roll and the merge of copies right after it are the two
 places where what the join gives is read. A body may also be given with its repeated work named nowhere. So the normal
-form rolls the chains among the values the rule for what is a subroutine names as well, until none is left: a chain is
-one recurrence whether or not the join named its values. The written-out form alone does not: the lift takes it of
-kernels whose states it has put in buffers, and they gain no recurrence by it.
+form rolls the chains among the values the rule for what is a subroutine names as well, and then those among the
+statements of the kernel written out (`roll_statements`), until none is left: a chain is one recurrence whether or not
+the join named its values. The written-out form alone does not: the lift takes it of kernels whose states it has put in
+buffers, and they gain no recurrence by it.
 - **The values** are the subroutines the body reaches and the values it stores, each over its cells. The states of a
   chain are values alike but for their integers, each reaching the one before, one after another or every second one
   (a row step, then a column step). Of two readings that take as much of the body, the one of more steps is taken.
@@ -840,15 +848,25 @@ kernels whose states it has put in buffers, and they gain no recurrence by it.
   not one step advanced is left alone: a recurrence rolled wrongly is a wrong answer.
 - **An edge step.** The proof pairs steps by their integers, and a step at the edge of a walk holds another text:
   the first row of a forward substitution sums over one row, and holds no loop. The state the proved steps start
-  from is a step of its own where it is their body at its place, the two one kernel there. A test at the edge of a
+  from is a step of its own where it is their body at its place, the two one kernel there. So is a state after the
+  last of them. A test at the edge of a
   range has one spelling for that: a bound that leaves one point is the equality it is (`7 <= i` under a loop of
   eight is `7 == i`), so the last row is the others' step by the proof.
 - **The order.** The chains stand in the order of what they take of the body, then of their content, and a chain is
   asked for its reading in that order, the chains its steps hold too. A chain read every second state is another
   reading of the same chain, and no recurrence it holds.
-- **What it leaves.** A chain no cell reads twice derives no state again when it is written out, so it is
-  straight-line code. A chain of values that load no buffer is arithmetic on sizes and coordinates, which every
-  place states from what it has: it holds no data to carry. A state of any type that reads data rolls.
+- **The start.** A first state that is the step from the neutral value of the operation that takes the state before
+  is a step too, and the walk starts from that value: a running sum whose first state is its first row is the running
+  sum from zero. A seed that only passes on another value, at the cells of the recurrence in some order, is that value,
+  and the recurrence stands over its cells in that order. A seed that reads the value at another place stays a
+  subroutine of its own.
+- **A window that moves** takes in a row and lets one go at each step. Its states are windows of the rows one after
+  another (`windows_of_one`, ahead of the roll), so it is a read at `step + row` and carries nothing.
+- **What it leaves.** A chain no cell reads twice derives no state again when it is written out. It waits for the
+  kernel written out, where a chain of additions is the terms of one sum. What is a chain of steps there still is
+  rolled, so a walk is one recurrence at any number of steps and whichever of its states are read. A chain whose steps
+  read every place where the step before reads it walks over nothing: one function applied again and again to a cell
+  is the operations it is (`x * x * x`).
 - **A recurrence inside a step** rolls first, and the chain whose steps hold it waits for it. It is then closed over
   the outer step: the step is a cell of it, after its own, and its seed the value the outer step starts it from.
 - **Cells of one value** are no cells of a recurrence, whoever wrote it: a state over a size-one dimension is stored
@@ -885,7 +903,8 @@ moved by one amount from each to the next, and both take that proof: the branche
 - **Who reads a copy is asked of the kernel.** A merge takes out of the kernel the copies one statement alone reads.
   Another subroutine may call the same value, or load what this one loads. Written out, every reader is in sight. As
   the join gives it, a value another body may read counts as read there too. The operations taken after the rule made
-  its subroutines merge no copies: each body would be asked alone.
+  its subroutines merge no copies, since each body would be asked alone. The values the rule names are read for copies
+  in the kernel that calls them, as they are read for chains.
 - **It follows from the computation.** What two copies share is told by its content, and a body read back holds the
   merged form, so it stays as it is. A chunk of two steps and one of three have one set of subroutines. A test that
   every step passes, or none, still folds, so their texts may differ in that.
@@ -894,8 +913,9 @@ moved by one amount from each to the next, and both take that proof: the branche
 parameters and captured input buffers; a symbolic dim an index names is no coordinate, so the definition reads it free,
 as it reads a buffer. Repeated work is:
 - a recurrence, with its seed, which stay what they are;
-- a value more than one statement reads. Every reader counts, two at one cell are two, a store is one, and a copy
-  passes its readers on to what it copies. A conversion that loses nothing is a copy. One that rounds to a narrower
+- a value that goes into more than one of the computations made of it, the kernel's own nest or a subroutine each. How
+  many statements read it is not asked: what one computation holds, it computes once. A copy passes its readers on to
+  what it copies. A conversion that loses nothing is a copy. One that rounds to a narrower
   type computes: a square rounded to `bf16` is the rounded square to every reader, a sum rounded to `f16` the
   rounded sum, and that is the seam's value;
 - a value a loop repeats that placement cannot move out of that loop. It reads a coordinate bound further in, and that
@@ -904,14 +924,16 @@ as it reads a buffer. Repeated work is:
   its quotient by one load and as its remainder by another is read at every row, and repeats nothing. Its reader
   does move with that loop: where the reader is repeated with it, the repeated work is the reader's.
 
-Values are one computation where they number alike with their coordinates left out, and such a group is one question:
-it is repeated work where its values are read twice between them, or a loop repeats one. It is not where another
-computation carries it: each value has one reader, and the readers are one computation themselves. A number leaves
-out the tests a value takes, which the outline does not: the values it makes one subroutine are repeated work between
-them on the same terms, so three reads of a padded row, each under its own test and each read once, are no
-subroutine. A load, a constant and a copy compute nothing and are never a subroutine. A loop of one trip repeats
-nothing. The groups are made subroutines in the order of what they read, so a subroutine calls the ones its value
-reads.
+Values are one computation where they number alike with their coordinates left out, and such a group is one question: it
+is repeated work where its values go into two computations between them, or a loop repeats one. It is not where another
+computation carries it: each value has one reader, and the readers are one computation themselves. Over other buffers it
+is one computation still: a reduction over two weights is two readings of one, and is a subroutine called twice. The
+state of a recurrence is no buffer a caller passes, so a reduction a step folds over the state before it and one the
+kernel folds over the state are two. A number leaves out the tests a value takes, which the outline does not: the values
+it makes one subroutine are repeated work between them on the same terms, so three reads of a padded row, each under its
+own test and each read once, are no subroutine. A load, a constant and a copy compute nothing and are never a
+subroutine. A loop of one trip repeats nothing. The groups are made subroutines in the order of what they read, so a
+subroutine calls the ones its value reads.
 
 **The rule reads a kernel as one body.** A kernel written out calls its recurrences alone. Each stands in the body
 the rule reads as the nest that stores it: its step under loops over its parameters with one store of its result,
@@ -960,7 +982,13 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   are the columns, read in one way.
 - **One way of reading is one subroutine.** The computation, its arguments over the parameters, and nothing else tell
   two values apart, and all of it is read off one value alone: no order of the values, no size and no count of cells
-  decides it. Values that are read in other ways are always other subroutines.
+  decides it.
+- **A value at a place of another is a call of it.** A reduction at token `0`, where the tests and the offsets of the
+  token have folded, is read in another way than the reduction at any token, and is that one there. So is a value over
+  a row that is another value at a row of two coordinates that move together. The place is read off the indices and
+  the tests of the two (`Site::placed_at`), over the digits of the parameters, and that the two compute one thing there
+  is proved: they are one canonical subroutine. Of two that are each the other's, the one of fewer parameters is the
+  call. A parameter that stands for a whole axis of symbolic extent is given no place.
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
   greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where the calls read one part
   of each multiple and nothing between (the first three rows of every 64), the multiple is one side of the box and the
@@ -1050,10 +1078,18 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 - `fold_literal_wheres` — a `where` whose test is a literal, in place or by a `Let`, is the operand it takes, as a
   ternary of a literal test is its branch: `where(false, -inf, x)` is `x`. A mask leaves one where a test above it
   decides every cell, the lower triangle of a decay masked through its exponential.
-- `fold_typed_zeros` — an integer zero with a declared width, added to a value that declares the same type, is that
-  value. A fused kernel's loads say their buffer's type (`loop/fusion/020_type_loads`), so the sum of a loaded `i64`
-  position and an `i64` zero is the position. Where the value declares no type the width of the `Let` is what makes
-  the sum that wide, and the sum stays.
+- `fold_neutral_operands` — an operation on its neutral value is its other operand, and the larger of a value and
+  itself is the value: `0.0 + x`, `1.0 * x`, `max(-inf, x)`, `max(x, x)`. The type stays what it is. A fused kernel's
+  loads say their buffer's type (`loop/fusion/020_type_loads`), so the sum of a loaded `i64` position and an `i64` zero
+  is the position. A value whose type nothing says keeps its operation, and so does one the constant gives its width.
+- `fold_neutral_reductions` — a reduction that folds nothing but the neutral value of its operation is that value.
+- `signs_outwards` — the sign of a factor is the sign of its product, and the sign of what a sum folds the sign of the
+  sum, out to the sum of terms that takes it in. Rounding is symmetric, so both are exact but for the sign of a zero.
+- `masks_as_selects` — a `where` by a test of coordinates is a select by that test, since a value reads values and not
+  coordinates. A choice of two plain values by a test of values is a `where` (`plain_selects_as_wheres`).
+- `operations_into_choices` — an operation on a choice is the choice of what it gives, where every branch but at most
+  one gives a literal or a value that is there already: `exp(i < j ? -inf : x)` is `i < j ? 0 : exp(x)`. No branch is
+  computed twice by it. A sum and a scale stay outside.
 - `drop_unread_values` — a pure statement whose values nothing reads is dropped, and a loop or branch left with
   no statement goes with it: the work reached no output. The one-key softmax weight leaves its whole score behind
   this way, the dot product that fed it and the loop that summed it included: a dropped value leaves its operands
@@ -1081,42 +1117,53 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   its reader in its own scope alone.
 - `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
   it, no range where it is the whole axis, and the extent the least bound the analysis proves of the end.
+- `canonical_directions` — the trips of a reduction are taken in no order, so it walks its range the way every read by
+  its axis goes up in: `x[7 - k]` over `0..8` is `x[k]`. Where some reads go up and some down either way (a convolution
+  as it is defined), or a test alone reads the axis, it takes the one of the two bodies that stands first in the
+  canonical order, with the reductions inside it decided under each. Each reduction goes its own way, whichever others
+  its loop folds.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
-  `canonicalize_expressions` collects the comparisons of loop coordinates a condition joins with `&&` a constraint at
-  a time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are
-  (`i < s + 3 && s + 2 <= i` is `s + 2 == i`), and two that leave no point are the literal `0`. Each constraint has
-  one spelling, read as a constraint on its innermost coordinate: an inclusive start (`s + 2 <= i`), an exclusive end
-  (`i < s + 3`), or an equality with that coordinate on the right, the constant on the other side. No part of the
-  shape reads the constant, so one test at another offset is the same test with another integer: the copies of an
-  unrolled step stay one tree once their integers are left out (`value_numbers_apart`), which is how the roll finds
-  them. The price is one addition where an end has no offset (`j <= i` is `j < i + 1`). The equalities stand first,
-  then the bounds, by the coordinates they name from the outermost; a test that is no constraint follows, once, by
-  rank. A coordinate is an axis a loop binds. An integer of coordinates that is no sum of them (a clamp, a
-  remainder, an index's quotient) stands in a constraint as a coordinate does, bound inside the innermost coordinate
-  it reads: `clamp + 1 < 4` is `clamp < 3`, as `p + 1 < 4` is `p < 3`. So a test has one spelling whether it
-  compares a coordinate or what a subroutine's parameter stands for, and a kernel written out again keeps its tests.
-  A comparison that reads any other name is no constraint and stays as it
-  was written: a loaded value may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`; a symbolic size is
-  an integer no loop binds, and is not read as a coordinate yet. The spelling is one per set of constraints, not per
-  set of points: a bound that follows from two others on different sums stays, and a bound is not rewritten through
-  an equality beside it. Every question a step or a pass has of a condition is asked of the polyhedron and never of
-  the spelling: the range a test leaves a coordinate, the row a step's test pins to the step, whether a test follows
-  from the tests around it. The spelling is a Loop IR body's, where it is part of the identity. A kernel body keeps
-  the tests its passes wrote, as it keeps its loops: no identity reads it, and a test spelled another way is other
-  code under a schedule that was measured.
+  `canonicalize_expressions` collects the comparisons of loop coordinates a condition joins with `&&` a constraint at a
+  time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are (`i < s + 3
+  && s + 2 <= i` is `s + 2 == i`), and two that leave no point are the literal `0`. Each constraint has one spelling,
+  read as a constraint on its innermost coordinate: an inclusive start (`s + 2 <= i`), an exclusive end (`i < s + 3`),
+  or an equality with that coordinate on the right, the constant on the other side. No part of the shape reads the
+  constant, so one test at another offset is the same test with another integer: the copies of an unrolled step stay one
+  tree once their integers are left out (`value_numbers_apart`), which is how the roll finds them. The price is one
+  addition where an end has no offset (`j <= i` is `j < i + 1`). The equalities stand first, then the bounds, by the
+  coordinates they name from the outermost; a test that is no constraint follows, once, by rank. A coordinate is an axis
+  a loop binds. An integer of coordinates that is no sum of them (a clamp, a remainder, an index's quotient) stands in a
+  constraint as a coordinate does, bound inside the innermost coordinate it reads: `clamp + 1 < 4` is `clamp < 3`, as `p
+  + 1 < 4` is `p < 3`. So a test has one spelling whether it compares a coordinate or what a subroutine's parameter
+  stands for, and a kernel written out again keeps its tests. A comparison that reads any other name is no constraint
+  and stays as it was written: a loaded value may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`; a
+  symbolic size is an integer no loop binds, and is not read as a coordinate yet. The spelling is one per set of
+  constraints, not per set of points: a bound that follows from two others on different sums stays, and a bound is not
+  rewritten through an equality beside it. A bound is divided by what its coefficients share, its constant rounded down:
+  `2 * i < 7` is `i < 4`. A choice of two reads the end of a range and never the start of the rest (`3 <= i ? b : a` is
+  `i < 3 ? a : b`), and the one value of a range ahead of the others. Every question a step or a pass has of a condition
+  is asked of the polyhedron and never of the spelling: the range a test leaves a coordinate, the row a step's test pins
+  to the step, whether a test follows from the tests around it. The spelling is a Loop IR body's, where it is part of
+  the identity. A kernel body keeps the tests its passes wrote, as it keeps its loops: no identity reads it, and a test
+  spelled another way is other code under a schedule that was measured.
 - `simplify_under_demand` — a value is simplified under the tests it is read under. A select reads its first branch's
   value only where that branch's test holds, and what the value is computed from is read only there too. What holds
-  there is the integer polyhedron of the tests over coordinates beside the tests that are no constraint; readers
-  share what their polyhedra both say. A comparison inside the value is true where the polyhedron implies it and
-  false where it refutes it, however either is spelled. A pure value takes the simpler spelling at once. A load reads
-  memory on every trip, so its index drops a guard (`p ? i : 0`, what a scatter's lowering writes so a read no branch
-  takes stays inside its buffer) only where the unguarded index is proved inside the buffer. A body states no shape
-  of a buffer, and a guard on one stays. A masked step and its unmasked twin are one body after this
-  step, so they have one schedule space.
+  there is the integer polyhedron of the tests over coordinates beside the tests that are no constraint; readers share
+  what their polyhedra both say, wherever they stand: a value an outer loop computes is read under what the scopes below
+  say of the coordinates around it, and the range of a loop under what the readers of every value it folds say. A
+  comparison inside the value is true where the polyhedron implies it and false where it refutes it, however either is
+  spelled. A pure value takes the simpler spelling at once. A load reads memory on every trip, so its index drops a
+  guard (`p ? i : 0`, what a scatter's lowering writes so a read no branch takes stays inside its buffer) only where the
+  unguarded index is proved inside the buffer. A body states no shape of a buffer but what its indices say: the guarded
+  index reads inside it at every point, and so does every index between two it takes. A guard of the place the whole
+  value is read at stays, where the reads beside this one keep it. A step reads a recurrence, and a loop walks its
+  range, on the same terms. A masked step and its unmasked twin are one body after this step, so they have one schedule
+  space.
 - `flatten_selects` — a select says each thing it tests once. A select that picks another select nothing else reads
   holds that select's branches, each under its own test; a branch that reads, where it holds, the cell the branch
   after it reads binds that branch's value (where the test's polyhedron pins the row to `s + 2`, a read of row
-  `s + 2` is a read of row `i`); two branches side by side that bind one value, the second under no test, are one.
+  `s + 2` is a read of row `i`); two branches side by side that bind one value, the second under no test, are one, and
+  so are two with a third between them that the first keeps a part from.
   A scatter of a row into a matrix is lowered as a test on the row inside a test on the columns, each with its own
   copy of what stays: it becomes one select, the new cells under both tests, else the cell as it was. A select is
   read in order, so a branch takes the points its test holds for that no branch before it took. A branch no point
@@ -1125,25 +1172,28 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   any other test takes no value away. An integer of coordinates a test compares (a chunk's number, `t // 64`) is
   tracked as a coordinate is, so a select drops the branches it would drop as a subroutine over that integer.
 - `merge_select_branches` — the branches of a select that are one body at a stride are that body at the coordinate. A
-  Python loop over chunks traces unrolled: one copy of the chunk's work per chunk, each a branch of a select that
-  tests the chunk. The branches stand side by side and take successive ranges of one width of one coordinate, each
-  from a multiple of the width: successive values (`1 == c`, `2 == c`), or the chunks of a concatenation (`t < 8`, `t
-  < 16`), in whatever order they are written. A coordinate's place in its range is then its remainder by the width,
-  never the remainder of a negative value, which generated code truncates where the normal form floors it. Each branch
-  is cut out as a body of its own, with the coordinate at the values the branch takes, and `numbering::prove` decides
-  which of them are one body with every integer moving by one amount from each to the next. Those become one branch:
-  the first one's body with its integers at the coordinate (the quotient of the coordinate by the width, where the
-  ranges are wider than one value), written once however many chunks there are. The one body is computed at every
-  point, as each copy was. Where its branch does not take every value of the coordinate, it reads at the other values
-  where the first copy read (`1 <= c ? c - 1 : 0` chunks on from the first), so a read no branch takes stays inside
-  its buffer, as the guard a scatter's lowering writes keeps it. A copy another statement reads stays in the body
-  whatever the select does, so copies merge only where the select alone reads two of them: the merge then takes more
-  out of the body than it adds. A branch that is another body, reads another buffer or calls another subroutine stays
-  a branch. The first chunk of a loop that carries a state reads the zero the state starts from, folded in, so no
-  stride pairs it with the others; it joins them where their body at its place, with the seed written in, is one
-  kernel with it (`placed`). The merge has one cost. A value of the chunk that stood outside the loop over the
-  coordinate reads the coordinate's quotient once merged, and placement cannot hoist what reads it: where the chunk is
-  the quotient of the row, a sum each chunk computed once is computed at every row of the chunk.
+  Python loop over chunks traces unrolled: one copy of the chunk's work per chunk, each a branch of a select that tests
+  the chunk. The branches stand side by side and take successive ranges of one width of one coordinate, each from a
+  multiple of the width: successive values (`1 == c`, `2 == c`), or the chunks of a concatenation (`t < 8`, `t < 16`),
+  in whatever order they are written. A coordinate's place in its range is then its remainder by the width, never the
+  remainder of a negative value, which generated code truncates where the normal form floors it. Each branch is cut out
+  as a body of its own, with the coordinate at the values the branch takes, and `numbering::prove` decides which of them
+  are one body with every integer moving by one amount from each to the next. Those become one branch: the first one's
+  body with its integers at the coordinate (the quotient of the coordinate by the width, where the ranges are wider than
+  one value), written once however many chunks there are. The one body is computed at every point, as each copy was.
+  Where its branch does not take every value of the coordinate, it reads at the other values where the first copy read
+  (`1 <= c ? c - 1 : 0` chunks on from the first), so a read no branch takes stays inside its buffer, as the guard a
+  scatter's lowering writes keeps it. A copy another statement reads stays in the body whatever the select does, so
+  copies merge only where the select alone reads two of them: the merge then takes more out of the body than it adds. A
+  branch that is another body, reads another buffer or calls another subroutine stays a branch. The first chunk of a
+  loop that carries a state reads the zero the state starts from, folded in, so no stride pairs it with the others; it
+  joins them where their body at its place, with the seed written in, is one kernel with it (`placed`). An edge branch
+  the source writes apart joins the branch beside it on the same terms (`is_copy`): the last steps of a causal
+  convolution, which read none of the history, are the body that reads either. A branch that is a choice itself gives
+  the select its own branches, and the branches that take one range under tests of something else are one branch that
+  holds a select. The merge has one cost. A value of the chunk that stood outside the loop over the coordinate reads the
+  coordinate's quotient once merged, and placement cannot hoist what reads it: where the chunk is the quotient of the
+  row, a sum each chunk computed once is computed at every row of the chunk.
 - `merge_terms` — the terms of a sum that are one body at a stride are one reduction over their place: four taps of a
   convolution are a sum over the taps. The terms are taken in the order of their integers, so the order they were
   added in decides nothing. A term whose tests folded at an end of the window is no copy by the proof. It joins where
@@ -1200,19 +1250,20 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 
   The merge runs between two runs of the other steps, since a merged loop makes equal values one and a placed value can
   free a loop, until neither changes the body.
-- `merge_sibling_reduce_loops` — the reduce loops of one scope that walk alike (one extent, one range, one step) are
-  one loop wherever none waits on another. A scope is read one walk at a time, in an order of the walks that compares
-  their shapes first and their sizes last: two walks of one shape stand by their sizes. Each loop of the walk stands at
-  its place: how many loops of the walk the longest chain of dependences that ends in it holds, through any statement
+- `merge_sibling_reduce_loops` — the reduce loops of one scope that walk alike (one extent, one range, one step) are one
+  loop wherever none waits on another. A scope is read one walk at a time, in an order of the walks that compares their
+  shapes first and their sizes last: two walks of one shape stand by their sizes. Each loop of the walk stands at its
+  place: how many loops of the walk the longest chain of dependences that ends in it holds, through any statement
   (`ordering_constraints`: names, a buffer's version, accumulator and carried state, protocols). The loops at one place
   are one loop, whatever they load, and count as one for the next walk. So the result does not depend on the order the
-  statements were written in, and a second reading changes nothing. Softmax's sum reads its maximum and stands at the
-  second place, so the two loops stay two, each with an axis of its own: an axis name says nothing about a loop beside
-  it. The two matmuls of `silu(x@Wg) * (x@Wu)` stand at one place, and so do the statistics of two inputs. What a loop
-  waits on moves above the merged loop. Two bodies that bind one name for two values, as copies of one computation do,
-  get names of their own first. A parent merge exposes the child reductions to the same rule, so parents go before
-  children. The merge removes the second traversal, normalization then the duplicate loads, and the lowering passes
-  stage both weight tensors alike.
+  statements were written in, and a second reading changes nothing. A loop whose reductions stand at places of their own
+  is a loop for each first, so a reduction stands where what it reads lets it, whichever loop held it. Softmax's sum
+  reads its maximum and stands at the second place, so the two loops stay two, each with an axis of its own: an axis
+  name says nothing about a loop beside it. The two matmuls of `silu(x@Wg) * (x@Wu)` stand at one place, and so do the
+  statistics of two inputs. What a loop waits on moves above the merged loop. Two bodies that bind one name for two
+  values, as copies of one computation do, get names of their own first. A parent merge exposes the child reductions to
+  the same rule, so parents go before children. The merge removes the second traversal, normalization then the duplicate
+  loads, and the lowering passes stage both weight tensors alike.
 - `place_values` — every pure value once, at the shallowest loop scope on its consumers' path that binds its
   coordinates and holds its operands. Values are told apart by number (the value numbering below): the same function
   of the same coordinate expressions is one value whatever it is called, so a second computation a scope can already

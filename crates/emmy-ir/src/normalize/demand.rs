@@ -9,6 +9,9 @@
 //! polyhedron, and a comparison inside the value is true where the polyhedron implies it and false where it refutes
 //! it, however either is spelled. A test that is no constraint on coordinates is known by the conjunct it is.
 //!
+//! Who reads a value is asked of the whole body first, so a reader in a scope below counts as one beside it, and the
+//! order of two loops does not decide what a value between them is read under.
+//!
 //! A pure value takes the simpler spelling at once: where nothing reads it, what it holds is nobody's. A load reads
 //! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer, and a
 //! fold that walks a range makes the trips, so its bounds drop one only where the walk is proved inside the axis.

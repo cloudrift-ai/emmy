@@ -12,6 +12,10 @@
 //!   coordinate ([`merge_select_branches`]). An edge branch is among them where it is that body at its place, with a
 //!   state read before its first step written as its seed.
 //!
+//! What a choice is made of has one spelling too: a mask by coordinates is a select ([`masks_as_selects`]), a choice of
+//! two plain values by their own values a `where` ([`plain_selects_as_wheres`]), and an operation on a choice of
+//! literals the choice of what it gives ([`operations_into_choices`]).
+//!
 //! A scatter of a row into a matrix is lowered as a test on the row inside a test on the columns, each with its own
 //! copy of what stays. After this step it is one select: the new cells under both tests, else the cell as it was.
 //! A Python loop over chunks leaves the tracer unrolled: one copy of the chunk's work per chunk, each a branch of a

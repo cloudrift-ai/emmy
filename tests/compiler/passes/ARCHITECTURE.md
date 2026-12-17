@@ -49,6 +49,7 @@ tests/compiler/passes/
 ├── test_chunk_early_stop.py        # the chunk tier's stream bounds, read off the coordinate masks where the loop opens
 ├── test_chunk_loop.py              # an unrolled loop over chunks fuses into one copy of its work, and matches eager
 ├── test_grouped_decode_attention.py # native decode attention: one cache read per key-value group, split over partials
+├── test_one_form_per_computation.py # 21 spellings of a causal convolution are one kernel, at 2 to 9 tokens, one answer each
 ├── test_stage_inputs_classify.py   # Stage-input classifier
 ├── test_lowering_accuracy.py       # 040 / 060 / 070 + TMA end-to-end CUDA accuracy
 ├── test_knob_pinning.py            # EMMY_KNOBS-pinned regression configs (article-reproduction tile/transport sweep)

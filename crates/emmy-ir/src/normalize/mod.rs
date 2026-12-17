@@ -5,9 +5,9 @@
 //! The normal form is two layers. The first is the body written out ([`written_out`]): every call of a subroutine
 //! expanded and the operations in normal form (`operations`, which takes a body's calls as they are and is what an
 //! identity digests). The second is the rule for what is a subroutine ([`repeated`]), which reads the first and makes
-//! the subroutines: [`normalize_body`]. A chain among the values it names is a recurrence too, and the rule then
-//! reads the body with it. So the form follows from the computation alone, whatever calls the body was given. A
-//! reader that needs every operation takes the first layer.
+//! the subroutines: [`normalize_body`]. A chain among the values it names is a recurrence too, and copies among them
+//! are one body, and the rule then reads the body again. So the form follows from the computation alone, whatever
+//! calls the body was given. A reader that needs every operation takes the first layer.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -181,10 +181,12 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
 ///
 /// The roll and the merge of copies read the values a body names, and a body may be given with its repeated work named
 /// nowhere. So a chain among the values the rule names is rolled too, the copies among them are merged, and the rule
-/// reads the kernel with that recurrence or that reduction. Each round takes
-/// the states of a chain out of the body, and a chain that starts from a state of another is there once that one is
-/// rolled. A chain among the statements is one the rule names nothing of, and is rolled after those. This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form
-/// of what it built, and is given no recurrence the kernel does not have.
+/// reads the kernel with that recurrence or that reduction. A chain among the statements is one the rule names nothing
+/// of, and is rolled after those. Each round takes the states of a chain out of the body, and a chain that starts from
+/// a state of another is there once that one is rolled.
+///
+/// This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form of what
+/// it built, and is given no recurrence the kernel does not have.
 pub fn normalize_uncached(body: &Body) -> Result<Body> {
     let mut ruled = body.clone();
     let written = until_final(written_out(body)?, "the roll of repeated work", |written| {
