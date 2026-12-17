@@ -981,6 +981,26 @@ impl SimplifyCtx {
 }
 
 impl Expression {
+    /// What an equality with a number compares, and the number it is where the equality fails, for one of two values.
+    pub(super) fn other_of_two(&self, ctx: &SimplifyCtx) -> Option<(&Expression, Expression)> {
+        let Some((Operation::Equal, [left, right])) = self.operation() else {
+            return None;
+        };
+        let (side, value) = match (left.int_literal(), right.int_literal()) {
+            (Some(value), None) => (right, value),
+            (None, Some(value)) => (left, value),
+            _ => return None,
+        };
+        let range = side.range(ctx)?;
+        let (low, high) = (i64::try_from(range.lo).ok()?, i64::try_from(range.hi).ok()?);
+        let other = match high.checked_sub(low) {
+            Some(1) if value == low => high,
+            Some(1) if value == high => low,
+            _ => return None,
+        };
+        Some((side, Expression::int(other)))
+    }
+
     /// The comparison that holds where this one fails: the other bound, or for an equality with the one value at an end
     /// of a range the bound that leaves it out.
     pub(crate) fn failed(&self, ctx: &SimplifyCtx) -> Option<Expression> {
