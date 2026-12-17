@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn reductions_of_two_values_stay_two() {
-        let (accums, listing) = states(
+        let (_, listing) = states(
             "
       for r in 0..4:
         for k in 0..16:
@@ -199,7 +199,8 @@ mod tests {
         Z[r] = m2
             ",
         );
-        assert_eq!(accums, 2, "{listing}");
+        // One subroutine folds them, called over each of the two buffers.
+        assert_eq!(listing.matches(" = call s_").count(), 2, "{listing}");
     }
 
     /// An unseeded loop's accumulators start from whatever they held before it, which need not agree.

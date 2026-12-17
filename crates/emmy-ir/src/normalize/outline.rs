@@ -124,11 +124,17 @@ impl Site {
     pub(super) fn read(&self) -> Option<Way> {
         self.way(&spelled_key)
     }
+}
 
-    /// How the value is read whatever its buffers are called, and how many it reads.
-    pub(super) fn shape(&self) -> Option<(Way, usize)> {
-        Some((self.way(&|_| Key::None)?, self.cone.buffers().0.len()))
-    }
+/// What values that are read one way have in common with those of a subroutine over other buffers: how they are read
+/// whatever the buffers are called, how many those are, and what each parameter stands over.
+pub(super) type Shape = (Way, usize, Vec<Dim>);
+
+/// The [`Shape`] of the values `sites`, which are read one way.
+pub(super) fn shape(sites: &[&Site]) -> Option<Shape> {
+    let way = sites[0].way(&|_| Key::None)?;
+    let (extents, _, _) = parameters_of(sites);
+    Some((way, sites[0].cone.buffers().0.len(), extents))
 }
 
 /// The places of the arguments `passed` of the value `name` of `cone`, each a coordinate `_q<n>`, in the order of their
@@ -619,10 +625,11 @@ pub(super) fn sum_of(
     affine_sum(form, &|_| unranked())
 }
 
-/// The values `sites`, which are read one way, as calls of one subroutine: the subroutine, canonical, and what each
-/// passes. A parameter stands over the values the sites read of it between them ([`boxed`]) and counts them from the
-/// first: the body has the least and the step, and a call takes them off.
-pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Exprs>)> {
+/// The parameters of the one subroutine of the values `sites`, which are read one way: what each stands over, what each
+/// parameter of the way is made of them, and what each site passes. A parameter stands over the values the sites read
+/// of it between them ([`boxed`]) and counts them from the first: the body has the least and the step, and a call takes
+/// them off.
+fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<Vec<Expression>>) {
     let first = sites[0];
     let mut extents: Vec<Dim> = Vec::new();
     let mut stands: HashMap<Name, Expression> = HashMap::new();
@@ -653,6 +660,14 @@ pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Ex
         }
         stands.insert(parameter(place), sum_of(terms, least));
     }
+    (extents, stands, passed)
+}
+
+/// The values `sites`, which are read one way, as calls of one subroutine: the subroutine, canonical, and what each
+/// passes.
+pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Exprs>)> {
+    let first = sites[0];
+    let (extents, stands, passed) = parameters_of(sites);
     let stated: HashMap<Name, Expression> = first
         .arguments
         .iter()
@@ -682,7 +697,7 @@ pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Ex
 /// `body`. [`value_subroutine`] is the layer under this one, the making alone.
 ///
 /// `kept` says whether the values that would be calls of one subroutine are to be: the rule asks whether they are
-/// repeated work between them or a subroutine it has made, and a value that is neither stays where it is.
+/// repeated work between them, and a value that is none stays where it is.
 ///
 /// `None` where no value is made a subroutine: the first stands under a condition, it is an accumulator another
 /// statement reads while it runs or a later loop goes on folding, it reads such an accumulator as far as its loop
@@ -692,7 +707,7 @@ pub(super) fn outline_values(
     names: &[Name],
     around: &[Arc<Axis>],
     roots: &[Name],
-    kept: &dyn Fn(&[Name], &Arc<Subroutine>) -> bool,
+    kept: &dyn Fn(&[Name]) -> bool,
 ) -> Result<Option<Outlined>> {
     let mut sites = Vec::with_capacity(names.len());
     let mut reading = Sites::of(body, around);
@@ -718,10 +733,10 @@ pub(super) fn outline_values(
     let mut made = Vec::with_capacity(ways.len());
     for (_, sites) in &ways {
         let values: Vec<Name> = sites.iter().map(|site| site.name).collect();
-        let (target, passed) = one_subroutine(sites)?;
-        if !kept(&values, &target) {
+        if !kept(&values) {
             continue;
         }
+        let (target, passed) = one_subroutine(sites)?;
         for (name, args) in values.iter().zip(passed) {
             let call = Call::of(*name, &target, args);
             rewritten = called(&rewritten, *name, call);
@@ -856,7 +871,7 @@ pub(super) fn outline_value(
     around: &[Arc<Axis>],
     roots: &[Name],
 ) -> Result<Option<(Body, Arc<Subroutine>)>> {
-    Ok(outline_values(body, &[name], around, roots, &|_, _| true)?
+    Ok(outline_values(body, &[name], around, roots, &|_| true)?
         .and_then(|(kept, made)| Some((kept, made.into_iter().next()?.0))))
 }
 
@@ -962,7 +977,7 @@ for a3 in 0..8:
     two[a3, a10] = w",
         );
         let names = [Name::from("v"), Name::from("w")];
-        let outlined = outline_values(&given, &names, &[], &[], &|_, _| true).unwrap();
+        let outlined = outline_values(&given, &names, &[], &[], &|_| true).unwrap();
         let (_, made) = outlined.unwrap();
         assert_eq!(made.len(), 1);
     }
