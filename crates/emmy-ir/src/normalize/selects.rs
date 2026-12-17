@@ -927,19 +927,27 @@ fn merged_branches(
                 return Ok(None);
             }
         }
-        // The copies from the first one that are one body at a stride, else those from the next one.
-        for start in 0..run.len() - 1 {
-            let Ok(proved) = prove(&slices[start..]) else {
-                continue;
-            };
-            let copies = &run[start..start + proved.steps];
+        // The copies from the first one that are one body at a stride, else those from the next one, and where no two
+        // stand so, one and the copy ahead of it: the first chunk of two reads what the walk starts from.
+        let mut found: Vec<(usize, Proved)> = (0..run.len() - 1)
+            .filter_map(|start| Some((start, prove(&slices[start..]).ok()?)))
+            .collect();
+        if found.is_empty() {
+            for (ahead, pair) in slices.windows(2).enumerate() {
+                found.extend(alone(&pair[0], &pair[1])?.map(|proved| (ahead, proved)));
+            }
+        }
+        for (start, proved) in found {
+            let ahead = usize::from(proved.steps == 1);
+            let steps = proved.steps + ahead;
+            let copies = &run[start..start + steps];
             // The merge takes out of the body the copies the select alone reads. A copy another statement reads
             // stays, so merging fewer than two of the others would add the one body and take none away.
             let reads = reads.get_or_insert_with(|| read_counts(root, elsewhere));
-            let alone = |(position, _): &&(usize, Span)| {
+            let its = |(position, _): &&(usize, Span)| {
                 reads.get(&chosen.branches[*position].value) == Some(&1)
             };
-            if copies.iter().filter(alone).count() < 2 {
+            if copies.iter().filter(its).count() < 2 {
                 continue;
             }
             let (lo, hi) = (copies[0].1.lo, copies[copies.len() - 1].1.hi);
@@ -957,8 +965,12 @@ fn merged_branches(
             if !is_true(&test) {
                 step = Expression::new(Expr::Ternary(test.clone(), step, Expression::int(0)));
             }
-            let place = Expression::var(PLACE);
-            let Ok(moved) = proved.at(&By::Walk(place), proved.steps) else {
+            let place = Expression::binary(
+                Operation::Subtract,
+                Expression::var(PLACE),
+                Expression::int(ahead as i64),
+            );
+            let Ok(moved) = proved.at(&By::Walk(place), steps) else {
                 continue;
             };
             let merged: Vec<usize> = copies.iter().map(|(position, _)| *position).collect();
@@ -1109,6 +1121,16 @@ pub(super) fn placed_from(
     }
 }
 
+/// The step `body` is, told from `before`, which is that step at the place ahead of it and another body as it stands.
+pub(super) fn alone(before: &Body, body: &Body) -> Result<Option<Proved>> {
+    for proved in Proved::alone(before, body) {
+        if placed(&proved, -1, before)? {
+            return Ok(Some(proved));
+        }
+    }
+    Ok(None)
+}
+
 /// The coordinate of `span` at the values of the span: its place in a range of that width, past the start of the
 /// span.
 fn within_span(span: &Span) -> HashMap<Name, Expression> {
@@ -1216,6 +1238,48 @@ for c in 0..5:
         // The edge is read where the others are and the others at the edge, whichever of the two is written out whole.
         let guarded = EDGE.replace("c + k", "(c < 3 ? c : 0) + k");
         assert_eq!(normal(&guarded), whole);
+    }
+
+    #[test]
+    fn the_second_chunk_of_two_is_the_chunk_it_is_in_a_walk_of_more() {
+        // The first chunk reads what the state starts from, so the two are no two copies. The second alone says what a
+        // chunk is, and at the place ahead it is the first.
+        let walk = |first: &str, steps: usize| {
+            let (mut more, mut tests) = (String::new(), String::new());
+            for n in 1..steps {
+                more.push_str(&format!(
+                    "    q{n} = load q[8 * {n} + i]
+    s{n} = call S[a, z]({n} - 1, i)
+    p{n} = q{n} * s{n}
+"
+                ));
+                tests.push_str(&format!("      p{n} when {n} == c\n"));
+            }
+            normal(&format!(
+                "sub start(i in 0..8) -> s:
+  s = load z[i]
+sub S(t in 0..{steps}, i in 0..8) -> s seed start[z]:
+  x = load a[8 * t + i]
+  back = recur(t - 1, i)
+  s = x * back
+for c in 0..{steps}:
+  for i in 0..8:
+    q0 = load q[{first}]
+    s0 = load z[i]
+    p0 = q0 * s0
+{more}    v = select:
+{tests}      p0 when true
+    out[c, i] = v"
+            ))
+        };
+        for steps in [2, 3] {
+            let seen = walk("i", steps);
+            assert!(!seen.contains("select"), "{steps} {seen}");
+            assert!(seen.contains("](a0 - 1, a1)"), "{steps} {seen}");
+            // A first chunk that reads its input elsewhere is another body, and stays a branch.
+            let other = walk("7 - i", steps);
+            assert!(other.contains("select"), "{steps} {other}");
+        }
     }
 
     #[test]

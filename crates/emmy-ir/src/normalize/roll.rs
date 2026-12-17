@@ -40,7 +40,7 @@ use super::calls::object;
 use super::copies::{Content, computes, content, sites};
 use super::expanded;
 use super::outline::{outline_value, stored_subroutine};
-use super::selects::{lies_in, placed, placed_from, taken};
+use super::selects::{alone, lies_in, placed, placed_from, taken};
 use super::subroutines::{RETURN, is_store, nest, unnest};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
@@ -1205,7 +1205,20 @@ impl Steps<'_> {
                 }
                 before = Start::Value(*at);
             }
-            let proved = match prove(&bodies) {
+            let mut proof = prove(&bodies);
+            // Where one step alone reads as it stands, the state ahead of it says what moves: a walk of two steps
+            // whose first sums over one row holds no loop there.
+            if let (false, [body], Start::Value(first)) = (seeded, &bodies[..], seed) {
+                for start in starts.iter().copied() {
+                    if let Ok(step) = self.step(first, start, Some(states[0]))
+                        && let Some(proved) = alone(&step.body, body)?
+                    {
+                        proof = Ok(proved);
+                        break;
+                    }
+                }
+            }
+            let proved = match proof {
                 Ok(proved) => proved,
                 Err(refused) => {
                     reason = refused;
@@ -2665,6 +2678,80 @@ for t in 0..3:
         let seen = walk("s - y", None);
         assert!(seen.contains("(p0 in 0..4, p1 in 0..8)"), "{seen}");
         assert_ne!(seen, walk("s - y", Some("0.0")));
+    }
+
+    /// A triangular solve in place over `rows` rows: row `r` gains its product with the rows ahead of it, of which row 1
+    /// has one, taken as `first` says.
+    fn solve(rows: usize, first: &str) -> String {
+        let mut text = "sub m0(r in 0..N, c in 0..N) -> v:\n  f32 v = load X[r, c]\n".to_string();
+        for row in 1..rows {
+            let before = row - 1;
+            let sum = match row {
+                1 => format!("  a = call m0[X](0, c)\n  b = call m0[X](1, 0)\n  s = {first}\n"),
+                _ => format!(
+                    "  for k in 0..{row}:
+    a = call m{before}[X](k, c)
+    b = call m{before}[X]({row}, k)
+    p = a * b
+    s <- add(s, p) over k
+"
+                ),
+            };
+            text.push_str(&format!(
+                "sub t{row}(c in 0..{row}) -> v:
+{sum}  x = call m{before}[X]({row}, c)
+  v = x + s
+sub m{row}(r in 0..N, c in 0..N) -> v:
+  x = call m{before}[X](r, c)
+  y = call t{row}[X](r == {row} && c < {row} ? c : 0)
+  v = select:
+    y when r == {row} && c < {row}
+    x when true
+"
+            ));
+        }
+        text.push_str(&format!(
+            "for r in 0..N:\n  for c in 0..N:\n    v = call m{}[X](r, c)\n    out[r, c] = v\n",
+            rows - 1
+        ));
+        text.replace('N', &rows.to_string())
+    }
+
+    #[test]
+    fn a_walk_of_two_steps_is_the_walk_of_more() {
+        // The form with its integers and the names that follow from them left out.
+        let bare = |text: &str| -> Vec<String> {
+            text.split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|word| !word.starts_with("s_") && word.parse::<i64>().is_err())
+                .map(str::to_owned)
+                .collect()
+        };
+        let held = normal(&solve(5, "a * b"));
+        for rows in [3, 4, 6] {
+            let seen = normal(&solve(rows, "a * b"));
+            assert_eq!(bare(&seen), bare(&held), "{rows} rows: {seen}");
+        }
+        // One whose first row is another computation is no walk of two steps.
+        let seen = normal(&solve(3, "a + b"));
+        assert!(!seen.contains("recur("), "{seen}");
+    }
+
+    #[test]
+    fn a_step_that_would_read_one_row_twice_is_no_step_ahead() {
+        // `s3` is `x7 - x5 + s1`, and `s1` is the start. `x0 - x0` added to the start is the start too, of a row the
+        // kernel does not read.
+        let mut source = "for j in 0..5:\n  s = load S[j]\n".to_string();
+        for (at, row) in [3, 3, 5, 7].iter().enumerate() {
+            let before = match at {
+                0 => "s".to_string(),
+                _ => format!("s{}", at - 1),
+            };
+            source.push_str(&format!(
+                "  x{at} = load X[{row}, j]\n  s{at} = x{at} - {before}\n  out[{at}, j] = s{at}\n"
+            ));
+        }
+        let seen = normal(&source);
+        assert!(!seen.contains("* p0, p1]"), "{seen}");
     }
 
     /// Two walks, one after the other: `columns` steps that each divide a column by its sum, then `rows` steps that
