@@ -10,16 +10,21 @@ use crate::body::Body;
 use crate::statement::Statement;
 
 /// `body` with every congruent state that can go gone: its update dropped and its reads reading the member of its group
-/// that stays, the first one that cannot go, or else the first. Congruent states hold one value at every step, so a
-/// read is another member's wherever its value is the same version. An accumulator read in its own scope reads the old
-/// value ahead of its update and the new one behind it, which another member's update may not match; such a member stays
-/// until placement, numbering the group alike, has merged those reads into the first member's, and its reads after the
-/// loop then read the first member's final value.
+/// that stays. That is the first member, or else the first its loop folds beside it that cannot go: a member of another
+/// loop may not be there for the first one's readers. Congruent states hold one value at every step, so a read is
+/// another member's wherever its value is the same version. An accumulator read in its own scope reads the old value
+/// ahead of its update and the new one behind it, which another member's update may not match; such a member stays until
+/// placement, numbering the group alike, has merged those reads into the first member's, and its reads after the loop
+/// then read the first member's final value.
 pub fn merge_congruent_states(body: &Body, groups: &[Vec<Name>]) -> Body {
     let mut alias: HashMap<Name, Name> = HashMap::new();
     for group in groups {
-        let stays = group.iter().find(|member| !can_go(body, **member));
-        let stays = *stays.unwrap_or(&group[0]);
+        let Some(scope) = scope_of(body, group[0]) else {
+            continue;
+        };
+        let beside = |name: Name| scope.stmts().iter().any(|stmt| updates(stmt, name));
+        let mut read = group.iter().filter(|member| !can_go(body, **member));
+        let stays = *read.find(|member| beside(**member)).unwrap_or(&group[0]);
         for member in group {
             if *member != stays && can_go(body, *member) {
                 alias.insert(*member, stays);
@@ -102,6 +107,7 @@ fn without(body: &Body, alias: &HashMap<Name, Name>) -> Body {
 
 #[cfg(test)]
 mod tests {
+    use super::merge_congruent_states;
     use crate::normalize::normalize_uncached;
     use crate::normalize::testing::*;
     use crate::statement::Statement;
@@ -205,6 +211,31 @@ mod tests {
             "
             ));
             assert_eq!(accums, 2, "{listing}");
+        }
+    }
+
+    /// What reads the first total is outside a deeper loop that folds it again, and nothing reads a total that placement
+    /// has merged away: neither stands in for the first.
+    #[test]
+    fn a_total_the_readers_of_the_first_do_not_reach_does_not_stay() {
+        let kernel = body(
+            "
+      for i in 0..4:
+        for k in 0..16:
+          x = load X[i, k]
+          s <- add(s, x) over k
+        for j in 0..4:
+          for l in 0..16:
+            y = load X[i, l]
+            r <- add(r, y) over l
+            t <- add(t, r) over l
+          P[i, j] = t
+        Y[i] = s
+            ",
+        );
+        for other in ["r", "gone"] {
+            let group = ["s", other].map(crate::Name::from).to_vec();
+            assert_eq!(merge_congruent_states(&kernel, &[group]), kernel);
         }
     }
 
