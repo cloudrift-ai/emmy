@@ -602,12 +602,15 @@ fn summed(terms: impl IntoIterator<Item = (i64, Expression)>) -> Expression {
 }
 
 /// `terms` with a value that stands beside its own quotient its two digits: `i - i / 2` is `i / 2 + i % 2`. The value
-/// may be a sum, whose terms then all stand there as often as it does: `(3 - i) / 3 - i` goes by `3 - i`.
+/// may be a sum, whose terms then all stand there as often as it does: `(3 - i) / 3 - i` goes by `3 - i`. Every term of
+/// the value leaves the sum, so this ends: a value comes back only where [`digit_pair`] takes its quotient out of the
+/// sum, and no quotient is new here.
 fn in_digits(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Vec<(i64, Expression)>> {
     terms.iter().find_map(|(_, quotient)| {
         let (x, k) = int_quotient(quotient).filter(|(x, _)| x.as_literal().is_none())?;
         let mut parts = Vec::new();
         signed_terms(x, 1, &mut parts);
+        let parts = collected(parts)?;
         let times = |(by, part): &(i64, Expression)| {
             let (there, _) = terms.iter().find(|(_, term)| term == part)?;
             (there % by == 0).then_some(there / by)
@@ -634,6 +637,9 @@ fn in_digits(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Vec<(i64,
 pub(super) fn fold_digits(sum: &Expression, ctx: &SimplifyCtx) -> Result<Option<Expression>> {
     let mut terms = Vec::new();
     signed_terms(sum, 1, &mut terms);
+    let Some(terms) = collected(terms) else {
+        return Ok(None);
+    };
     if let Some(digits) = in_digits(&terms, ctx) {
         return Ok(Some(summed(digits).simplify(ctx)?));
     }
