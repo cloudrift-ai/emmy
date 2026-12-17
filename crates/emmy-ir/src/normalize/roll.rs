@@ -153,9 +153,22 @@ pub(super) fn roll_statements(body: &Body) -> Result<Body> {
             found.push(class);
         }
     }
-    // Of two chains through the same statements (`x = a * x + b` has its products and its sums) the states of the one
-    // are what the last of the other is computed into.
-    found.sort_by_key(|class| std::cmp::Reverse(class.last().copied()));
+    // A walk that starts from a step of another is read after it, as one from that step. Of two chains through the same
+    // statements (`x = a * x + b` has its products and its sums) the states of the one are what the last of the other is
+    // computed into.
+    let reached: Vec<HashSet<usize>> = (found.iter())
+        .map(|class| class.iter().flat_map(|at| reach(*at)).collect())
+        .collect();
+    let from = |one: usize, other: usize| found[other].iter().any(|at| reached[one].contains(at));
+    let mut order: Vec<usize> = (0..found.len()).collect();
+    order.sort_by_cached_key(|one| {
+        let ahead = (0..found.len()).filter(|other| from(*one, *other) && !from(*other, *one));
+        (
+            ahead.count(),
+            std::cmp::Reverse(found[*one].last().copied()),
+        )
+    });
+    let found = order.into_iter().map(|one| found[one].clone());
     for class in found {
         // The first of a walk reads what it starts from where the others read the state before: it is of another kind
         // than they, and is offered with them, as what they read is.
@@ -2649,6 +2662,38 @@ for t in 0..3:
         assert_eq!(both.matches("recur(").count(), 2, "{both}");
         let turned = "for j in 0..8:\n".to_string() + &other + &lines(&one);
         assert_eq!(normal(&turned), both);
+    }
+
+    /// A walk that starts from one of the states of another starts from that state, whichever it is, and no step of the
+    /// other is spelled again.
+    #[test]
+    fn a_walk_that_starts_from_a_step_of_another_is_read_after_it() {
+        fn walk(
+            text: &mut String,
+            (name, buffer): (&str, &str),
+            rows: usize,
+            from: &str,
+            step: &str,
+        ) {
+            let mut state = from.to_string();
+            for row in 0..rows {
+                let read = format!("{name}x{row}");
+                let next = step.replace('s', &state).replace('y', &read);
+                state = format!("{name}{row}");
+                text.push_str(&format!(
+                    "  {read} = load {buffer}[{row}, j]\n  {state} = {next}\n  {buffer}_out[{row}, j] = {state}\n"
+                ));
+            }
+        }
+        for at in 0..5 {
+            let mut text = "for j in 0..5:\n  z = load Z[j]\n".to_string();
+            walk(&mut text, ("a", "X"), 5, "z", "y + y * s");
+            walk(&mut text, ("b", "Y"), 4, &format!("a{at}"), "maximum(s, y)");
+            let seen = normal(&text);
+            let counted = |what: &str| seen.matches(what).count();
+            assert_eq!((counted(" seed "), counted(" = load X[")), (2, 1), "{seen}");
+            assert!(seen.contains(&format!("({at}, p0)")), "{seen}");
+        }
     }
 
     #[test]
