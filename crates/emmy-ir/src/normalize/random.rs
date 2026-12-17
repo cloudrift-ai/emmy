@@ -317,20 +317,24 @@ impl Made {
                 let weight = self.load(depth + 1, &[axes[0], axis]);
                 let term = self.named(depth + 1, &format!("{value} * {weight}"));
                 let op = self.of(&["add", "add", "maximum"]);
-                self.line(
-                    depth + 1,
-                    &format!("{total} <- {op}({total}, {term}) over {axis}"),
-                );
-                if self.pick(3) > 0 {
+                let update = format!("{total} <- {op}({total}, {term}) over {axis}");
+                let way = self.pick(6);
+                if way != 1 {
+                    self.line(depth + 1, &update);
+                }
+                if way > 1 {
                     return total;
                 }
-                // Another reduction reads the total while it runs.
+                // Another reduction reads the total while it runs, behind its update or ahead of it.
                 let weight = self.load(depth + 1, &[axis]);
                 let term = self.named(depth + 1, &format!("{total} * {weight}"));
                 self.line(
                     depth + 1,
                     &format!("{total}r <- add({total}r, {term}) over {axis}"),
                 );
+                if way == 1 {
+                    self.line(depth + 1, &update);
+                }
                 format!("{total}r")
             }
             4 => {

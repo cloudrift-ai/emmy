@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::definitions::fresh;
-use super::{folded, refilled, with_bodies};
+use super::siblings::reductions_apart;
+use super::{refilled, with_bodies};
 use crate::body::{Body, free_names};
 use crate::expr::Expression;
 use crate::numbering::{Key, Number, Numbering, Param, value_numbers};
@@ -14,31 +15,6 @@ use crate::statement::*;
 use crate::{Error, Name, Result};
 
 // --- placement -----------------------------------------------------------------------------------------------
-
-/// The states of the loop over `axis` that `cone`, what the reduction `name` of it is folded from, folds: `name` and
-/// the ones it reads while they run. `None` where the cone holds a state that is neither one of these nor folded whole
-/// by a loop inside it. A sum of sums is such a reduction, and leaves its loop with the sums it folds.
-fn folded_together(cone: &Body, name: Name, axis: Name) -> Option<Vec<Name>> {
-    let stmts = cone.iter_stmts();
-    let over = |state: Name| {
-        (stmts.iter()).any(|stmt| match &**stmt {
-            Statement::Accum(a) => a.name == state && a.axes.contains(&axis),
-            _ => false,
-        })
-    };
-    let accums = cone.accums();
-    let (together, inside): (Vec<Name>, Vec<Name>) =
-        (cone.defined_states().iter()).partition(|state| over(**state));
-    let folds = |state: &Name| {
-        accums
-            .iter()
-            .any(|accum| accum.stmt().defines().contains(state))
-    };
-    (together.contains(&name)
-        && inside.iter().all(folds)
-        && !(stmts.iter()).any(|stmt| matches!(&**stmt, Statement::Loop(l) if !l.seed)))
-    .then_some(together)
-}
 
 /// `rewrite` under an alias map, made hygienic: the rename stops at a nested scope that re-binds an aliased name.
 pub fn rename_free(stmt: &Arc<Statement>, alias: &HashMap<Name, Name>) -> Arc<Statement> {
@@ -426,46 +402,32 @@ impl Placer<'_> {
     /// `built`, a loop placed at `where_`, less each reduction it folds that can stand further out: a reduction is
     /// placed as a value is, at the shallowest scope that binds what it reads. A loop that folds several holds
     /// them side by side (sibling reduce loops over one range are one loop) and moves no further than the one that
-    /// reads most, so each of the others leaves it for `up`, in a loop of its own over what it folds, and with it the
-    /// ones it reads while they run. The loop keeps the one that reads most with those, and one a second loop folds too: that
-    /// is one value computed twice (congruent states are one name), which leaves the body where nothing reads it.
+    /// reads most, so each of the others leaves it for `up`, in a loop of its own, the ones that read one another
+    /// while they run as one. The loop keeps the one that reads most, and one a second loop folds too: that is one
+    /// value computed twice (congruent states are one name), which leaves the body where nothing reads it.
     fn reductions_out(
         &mut self,
-        mut built: Arc<Statement>,
+        built: Arc<Statement>,
         depth: usize,
         where_: usize,
         up: &mut Vec<(usize, Arc<Statement>)>,
     ) -> Result<Arc<Statement>> {
-        let whole = built.clone();
-        let Statement::Loop(l) = &*whole else {
+        let Statement::Loop(l) = &*built else {
             return Ok(built);
         };
         if !l.seed || built.has_side_effects() {
             return Ok(built);
         }
-        let folds: Vec<Name> = l
-            .body
-            .defined_states()
-            .iter()
-            .copied()
-            .filter(|name| folded(l, *name).is_some())
-            .collect();
-        for name in folds.iter().copied() {
-            let cone = l.body.cone(&[name])?;
-            let Some(names) = folded_together(&cone, name, l.axis.name) else {
-                continue;
-            };
-            if !names.iter().all(|name| self.folded_once.contains(name))
-                || cone.iter_stmts().iter().any(|m| is_protocol(m))
-            {
-                continue;
-            }
-            let alone = Arc::new(Statement::Loop(Loop {
-                body: cone.clone(),
-                ..l.clone()
-            }));
+        let mut kept: Vec<Name> = Vec::new();
+        let mut moved = false;
+        for alone in reductions_apart(&built)? {
+            let names: Vec<Name> = (alone.nested().iter())
+                .flat_map(|body| body.escaping_states())
+                .collect();
+            let of = Body::new(vec![alone.clone()]);
+            let members = of.iter_stmts();
             // What the reduction itself reads, not what the others of the loop do.
-            let marks: Marks = (cone.iter_stmts().iter())
+            let marks: Marks = (members.iter())
                 .filter(|member| !matches!(***member, Statement::Accum(_)))
                 .flat_map(|member| member.defines())
                 .filter_map(|held| self.taint.get(&held))
@@ -473,44 +435,35 @@ impl Placer<'_> {
                 .copied()
                 .collect();
             let target = self.target(depth, &free_names(&alone).into_iter().collect(), &marks);
-            let Statement::Loop(held) = &*built else {
-                break;
-            };
-            let others: Vec<Name> = (folds.iter().copied())
-                .filter(|other| {
-                    !names.contains(other) && held.body.defined_states().contains(other)
-                })
-                .collect();
-            if target < where_ {
-                // What the loop keeps reads none of them while they run.
-                let rest = held.body.cone(&others)?;
-                if names
-                    .iter()
-                    .any(|name| rest.defined_states().contains(name))
-                {
-                    continue;
-                }
-                // The loop it leaves keeps the statements both read, and may come to stand in a loop beside this
-                // one: this one binds names of its own, so no later step takes one loop's names for the other's.
-                let mut bound: Vec<Name> = cone
-                    .definitions()
-                    .keys()
-                    .chain(cone.axis_names())
-                    .chain([&l.axis.name])
-                    .filter(|held| !names.contains(held))
-                    .copied()
-                    .collect();
-                bound.sort_unstable();
-                let own: HashMap<Name, Name> = bound
-                    .into_iter()
-                    .map(|held| (held, fresh(&held, &mut self.spelled)))
-                    .collect();
-                self.settle(&names, target, &marks);
-                up.push((target, Statement::rename(&alone, &own)));
-                built = with_bodies(&built, vec![rest]);
+            if target >= where_
+                || !names.iter().all(|name| self.folded_once.contains(name))
+                || members.iter().any(|member| is_protocol(member))
+            {
+                kept.extend(names);
+                continue;
             }
+            // The loop it leaves keeps the statements both read, and may come to stand in a loop beside this
+            // one: this one binds names of its own, so no later step takes one loop's names for the other's.
+            let mut bound: Vec<Name> = of
+                .definitions()
+                .keys()
+                .chain(of.axis_names())
+                .filter(|held| !names.contains(held))
+                .copied()
+                .collect();
+            bound.sort_unstable();
+            let own: HashMap<Name, Name> = bound
+                .into_iter()
+                .map(|held| (held, fresh(&held, &mut self.spelled)))
+                .collect();
+            self.settle(&names, target, &marks);
+            up.push((target, Statement::rename(&alone, &own)));
+            moved = true;
         }
-        Ok(built)
+        Ok(match moved {
+            true => with_bodies(&built, vec![l.body.cone(&kept)?]),
+            false => built,
+        })
     }
     /// Values both branches of a condition compute, with their operands held ahead of it, move ahead of it.
     fn common(&mut self, children: &mut [Walked], depth: usize) -> Vec<(usize, Arc<Statement>)> {
@@ -1726,8 +1679,17 @@ for t in 0..8:
       u <- add(u, t) over m
     v = s * u
     O[i, j] = v";
-        let form = text(&written_out(&body(one)).unwrap());
-        let columns = form.find("in 0..2:").unwrap();
-        assert!(form.find("load X[a0, a1]").unwrap() < columns, "{form}");
+        // The update of the one read stands ahead of the read, or behind it.
+        let (update, read) = (
+            "      t <- add(t, b) over m\n",
+            "      u <- add(u, t) over m\n",
+        );
+        let other = one.replace(&format!("{update}{read}"), &format!("{read}{update}"));
+        for given in [one, &other] {
+            let form = text(&written_out(&body(given)).unwrap());
+            let columns = form.find("in 0..2:").unwrap();
+            assert!(form.find("load X[a0, a1]").unwrap() < columns, "{form}");
+            assert_eq!(form.matches(" over ").count(), 3, "{form}");
+        }
     }
 }

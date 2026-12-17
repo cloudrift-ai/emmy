@@ -621,7 +621,9 @@ fn by_role(
 /// The number of the value `name` of `cone` and the coordinate expressions it is read at, where loops over `around`
 /// stand around the cone, each a coordinate of any extent, and `buffer` spells a buffer. The numbering reads what a
 /// value is computed from, and not where its statements stand or what they are called: it is what the normal form
-/// shares equal values by.
+/// shares equal values by. A state read ahead of its update is what that update computes, which may read another state
+/// so: the cone is numbered again under what the states were found to be, twice for each of them, as many times as it
+/// takes to tell two cones of that many states apart.
 pub(super) fn numbered(
     cone: &Body,
     name: Name,
@@ -633,17 +635,31 @@ pub(super) fn numbered(
         .map(|name| Axis::new(name, Dim::static_(ANY_EXTENT), None))
         .collect();
     let framed = under(cone, &around);
-    let numbering = value_numbers(&framed, buffer, Chains::Flat);
-    let mut found = None;
-    framed.walk(&mut |here| {
-        if here.stmt().defines().contains(&name) {
-            found = numbering
-                .ordinal_of(here)
-                .and_then(|ordinal| numbering.instance(ordinal))
-                .cloned();
+    let mut states: HashMap<Name, Key> = (cone.defined_states().iter())
+        .map(|name| (*name, Key::None))
+        .collect();
+    let mut round = 0;
+    loop {
+        let key = |name: &Name| states.get(name).cloned().unwrap_or_else(|| buffer(name));
+        let numbering = value_numbers(&framed, &key, Chains::Flat);
+        let mut found: HashMap<Name, Content> = HashMap::new();
+        framed.walk(&mut |here| {
+            let content = (numbering.ordinal_of(here)).and_then(|at| numbering.instance(at));
+            for name in here.stmt().defines() {
+                found.extend(content.map(|content| (name, content.clone())));
+            }
+        });
+        if round == 2 * numbering.states.len() {
+            return found.remove(&name);
         }
-    });
-    found
+        round += 1;
+        for name in &numbering.states {
+            let (number, params) = found.get(name)?;
+            let params = params.iter().cloned().map(Key::Param).collect();
+            let update = Key::tuple([Key::Num(number.clone()), Key::Tuple(params)]);
+            states.insert(*name, update);
+        }
+    }
 }
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
@@ -1658,5 +1674,33 @@ for t in 0..4:
                 .any(|stmt| matches!(**stmt, Statement::Call(_)))
         );
         assert_eq!(text(&kept).matches("call s_").count(), 2, "{}", text(&kept));
+    }
+
+    /// A total read ahead of its update is told from another by what it folds: here one of each loop.
+    #[test]
+    fn totals_read_ahead_of_their_updates_are_told_apart() {
+        let given = "for i in 0..6:
+  for j in 0..4:
+    for k in 0..2:
+      for m in 0..2:
+        a = load X[j < 2 ? 0 : j - 2]
+        b = load X[2 * ((1 <= i ? m : 0) / 2) + i % 2]
+        c = a * b
+        d = load X[m % 2, m]
+        e = t * d
+        r <- add(r, e) over m
+        t <- add(t, c) over m
+      f = load X[i + 2]
+      g = r * f
+      h = load X[k, k]
+      p = u * h
+      s <- add(s, p) over k
+      u <- add(u, g) over k
+    O[i, j] = s";
+        let form = normalize_body(&body(given)).unwrap();
+        assert_eq!(
+            text(&normalize_body(&body(&text(&form))).unwrap()),
+            text(&form)
+        );
     }
 }
