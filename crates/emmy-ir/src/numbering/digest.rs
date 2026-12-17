@@ -1,105 +1,11 @@
-//! The identity: the scope-tree hash over a numbering, with the buffers and carried states keyed by use.
+//! The identity: the number of what a kernel stores, its buffers keyed by use.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use super::values::numbered;
-use super::{Chains, Key, Number, Numbering, Param, Tag, hash_parts, params_key};
-use crate::body::{Body, StmtRef};
-use crate::order::ordering_constraints;
-use crate::{Name, locked};
-
-/// Per member of `body`, the members it must follow for an effect and not for a value.
-pub fn effect_order(body: &Body) -> Vec<HashSet<usize>> {
-    let ordered = ordering_constraints(body, true);
-    let dataflow = ordering_constraints(body, false);
-    ordered
-        .into_iter()
-        .zip(dataflow)
-        .map(|(o, d)| o.difference(&d).copied().collect())
-        .collect()
-}
-
-/// Memoized effect orders, by scope, across the numberings of one body.
-pub type Effects = HashMap<usize, Vec<HashSet<usize>>>;
-
-fn body_key(body: &Body) -> usize {
-    Arc::as_ptr(&body.0) as usize
-}
-
-/// The hash of `body`'s scope tree: each block by its header and its children, each leaf by its number and its
-/// coordinates, each scope's members sorted.
-pub fn scope_tree(numbering: &Numbering, body: &Body, effects: &mut Effects) -> Number {
-    let order = effects
-        .entry(body_key(body))
-        .or_insert_with(|| effect_order(body))
-        .clone();
-    let mut members: Vec<Number> = Vec::with_capacity(body.len());
-    for (index, sources) in order.iter().enumerate() {
-        let mut preceding: Vec<Key> = sources
-            .iter()
-            .map(|source| Key::Num(members[*source].clone()))
-            .collect();
-        preceding.sort();
-        members.push(member_tree(numbering, &body.at(index), preceding, effects));
-    }
-    members.sort_unstable();
-    hash_parts(members.into_iter().map(Key::Num))
-}
-
-/// The scope tree of a body holding `here` alone.
-pub fn statement_tree(numbering: &Numbering, here: &StmtRef, effects: &mut Effects) -> Number {
-    hash_parts([Key::Num(member_tree(numbering, here, Vec::new(), effects))])
-}
-
-/// One member of a scope: a block by its header, its children's trees and the members it follows for an effect, a
-/// leaf by its number, its coordinates and those members.
-fn member_tree(
-    numbering: &Numbering,
-    here: &StmtRef,
-    preceding: Vec<Key>,
-    effects: &mut Effects,
-) -> Number {
-    let ordinal = numbering.ordinal(here);
-    match &numbering.blocks[ordinal] {
-        Some((header, params)) => {
-            let children = locked(&numbering.trees).get(&ordinal).cloned();
-            let children = match children {
-                Some(children) => children,
-                None => {
-                    let children: Vec<Number> = here
-                        .stmt()
-                        .nested()
-                        .iter()
-                        .map(|child| scope_tree(numbering, child, effects))
-                        .collect();
-                    locked(&numbering.trees).insert(ordinal, children.clone());
-                    children
-                }
-            };
-            hash_parts([
-                Key::tag(Tag::Block),
-                header.clone(),
-                params_key(params),
-                Key::Tuple(children.into_iter().map(Key::Num).collect()),
-                Key::Tuple(preceding),
-            ])
-        }
-        None => {
-            let (number, params) = numbering.numbers[ordinal]
-                .as_ref()
-                .map_or((Key::None, Vec::new()), |(n, p)| {
-                    (Key::Num(n.clone()), p.clone())
-                });
-            hash_parts([
-                Key::tag(Tag::Stmt),
-                number,
-                params_key(&params),
-                Key::Tuple(preceding),
-            ])
-        }
-    }
-}
+use super::{Chains, Key, Number, Numbering, Param, Tag};
+use crate::Name;
+use crate::body::Body;
 
 /// Every resource's forward cone at statement grain: the sorted numbers of every statement that reads, directly or
 /// through others, a statement touching it.
@@ -267,9 +173,6 @@ pub fn role_key(role: &HashMap<Name, usize>) -> impl Fn(&Name) -> Key + '_ {
 pub fn digest(body: &Body, colors: Colors, chains: Chains) -> (Number, Vec<Name>) {
     let mut rank: HashMap<Name, usize> = HashMap::new();
     let mut cell: Cells = HashMap::new();
-    let mut effects: Effects = HashMap::new();
-    let hashed =
-        |numbering: &Numbering, effects: &mut Effects| scope_tree(numbering, body, effects);
     let numbering = cells(body, colors, &rank, &mut cell, chains);
     let names = numbering.buffers.clone();
     while rank.len() < names.len() {
@@ -304,7 +207,7 @@ pub fn digest(body: &Body, colors: Colors, chains: Chains) -> (Number, Vec<Name>
                         pick: Some(name),
                     };
                     let numbering = numbered(body, &|n| keyed.key(n), chains, false);
-                    (*name, hashed(&numbering, &mut effects))
+                    (*name, numbering.number())
                 })
                 .collect();
             group.sort_by(|a, b| certificate[a].cmp(&certificate[b]).then_with(|| a.cmp(b)));
@@ -332,7 +235,7 @@ pub fn digest(body: &Body, colors: Colors, chains: Chains) -> (Number, Vec<Name>
         pick: None,
     };
     let final_numbering = numbered(body, &|n| keyed.key(n), chains, false);
-    let tree = hashed(&final_numbering, &mut effects);
+    let tree = final_numbering.number();
     let mut buffers = final_numbering.buffers.clone();
     buffers.sort_by_key(|name| rank[name]);
     (tree, buffers)

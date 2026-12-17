@@ -10,18 +10,58 @@
 //! neither where a statement stands nor what it is called is read.
 
 use super::values::numbered;
-use super::{Chains, Key, Number, Site, hash_parts, offset_of, params_key};
+use super::{Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key};
 use crate::Name;
-use crate::body::Body;
+use crate::body::{Body, StmtRef};
+use crate::statement::Statement;
 
-/// What `body` stores, as one number: its stores, each by what it computes and where, its buffers spelled by `input`.
+impl Numbering {
+    /// What the statements numbered `from..to` give, sorted: what they store, or where they store nothing what they
+    /// fold, or every value there is.
+    fn given(&self, from: usize, to: usize) -> Vec<&Value> {
+        let held = |wanted: &dyn Fn(&Statement) -> bool| -> Vec<&Value> {
+            let refs = (from..to).filter(|at| wanted(self.refs[*at].stmt()));
+            refs.filter_map(|at| self.numbers[at].as_ref()).collect()
+        };
+        let stores = |stmt: &Statement| stmt.has_side_effects();
+        let folds = |stmt: &Statement| matches!(stmt, Statement::Accum(_));
+        let mut given = held(&stores);
+        if from > 0 || given.is_empty() {
+            given.extend(held(&folds));
+        }
+        if given.is_empty() {
+            given = held(&|_| true);
+        }
+        given.sort();
+        given
+    }
+
+    /// What the whole body gives, as one number.
+    pub fn number(&self) -> Number {
+        hash_parts(self.given(0, self.refs.len()).into_iter().map(value_key))
+    }
+
+    /// What the statement `here` gives, as one number: a value, or what the block of a loop does.
+    pub fn statement(&self, here: &StmtRef) -> Number {
+        let at = self.ordinal(here);
+        match (&self.blocks[at], &self.numbers[at]) {
+            (Some((header, params)), _) => {
+                let given = self.given(at + 1, self.ends[at]);
+                let given = given.into_iter().map(value_key).collect();
+                hash_parts([header.clone(), params_key(params), Key::Tuple(given)])
+            }
+            (None, value) => hash_parts(value.iter().map(value_key)),
+        }
+    }
+}
+
+fn value_key((number, params): &Value) -> Key {
+    Key::tuple([Key::Num(number.clone()), params_key(params)])
+}
+
+/// What `body` gives, as one number, its buffers spelled by `input`.
 pub fn block_number(body: &Body, input: &dyn Fn(&Name) -> Key) -> Number {
-    let numbering = numbered(body, input, Chains::Flat, false);
-    let mut stores: Vec<Key> = (numbering.stores.iter())
-        .map(|(number, params)| Key::tuple([Key::Num(number.clone()), params_key(params)]))
-        .collect();
-    stores.sort();
-    hash_parts(stores)
+    numbered(body, input, Chains::Flat, false).number()
 }
 
 /// A block with its integers apart: the integer every coordinate expression adds and the extent of every loop. Two
@@ -36,7 +76,8 @@ pub struct Apart {
 impl Apart {
     pub fn of(body: &Body, input: &dyn Fn(&Name) -> Key) -> Apart {
         let numbering = numbered(body, input, Chains::Flat, true);
-        let mut stores: Vec<(Number, Vec<Site>)> = (numbering.stores.iter())
+        let mut stores: Vec<(Number, Vec<Site>)> = (numbering.given(0, numbering.refs.len()))
+            .into_iter()
             .map(|(number, params)| {
                 let mut integers = Vec::new();
                 let form = params.iter().map(|param| match offset_of(param) {
