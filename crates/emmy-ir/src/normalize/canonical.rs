@@ -460,16 +460,7 @@ fn condition_canonical(
     let mut compared: Vec<(Expression, usize)> = Vec::new();
     compared_integers(e, coordinate, &mut compared);
     compared.sort_by_cached_key(|(integer, _)| ranked(integer, rank));
-    // Each under a name the test does not read, in the order of their ranks.
-    let mut taken: HashSet<Name> = e.free_vars().into_iter().collect();
-    let stands: Vec<(Name, Expression, usize)> = compared
-        .into_iter()
-        .enumerate()
-        .map(|(place, (integer, depth))| {
-            let stand = fresh(&Name::new(&format!("t{place:03}")), &mut taken);
-            (stand, integer, depth)
-        })
-        .collect();
+    let stands = stand_ins(compared, e.free_vars());
     // Where each name of a constraint is bound: a compared integer inside the innermost coordinate it reads.
     let bound = |name: Name| {
         coordinate(name).map(|depth| 2 * depth).or_else(|| {
@@ -477,10 +468,7 @@ fn condition_canonical(
             held.map(|(_, _, depth)| 2 * depth + 1)
         })
     };
-    let named = match stands.is_empty() {
-        true => e.clone(),
-        false => with_stand_ins(e, &stands),
-    };
+    let named = with_stand_ins(e, &stands);
     let (held, mut rest) = IntegerPolyhedron::of(&named, &|name| bound(name).is_some());
     if held.is_empty() {
         return Some(Expression::int(0));
@@ -496,10 +484,7 @@ fn condition_canonical(
         .collect();
     constraints.sort_by(|(a, _), (b, _)| a.cmp(b));
     rest.sort_by_cached_key(|test| ranked(test, rank));
-    let back: HashMap<Name, Expression> = stands
-        .into_iter()
-        .map(|(stand, integer, _)| (stand, integer))
-        .collect();
+    let back = stood_for(&stands);
     constraints
         .into_iter()
         .map(|(_, spelled)| spelled)
@@ -581,8 +566,33 @@ fn integer_depth(e: &Expression, coordinate: Coordinate) -> Option<usize> {
     }
 }
 
+/// An integer a test compares under the name that stands for it, with how deep it is bound.
+pub(crate) type StandIn = (Name, Expression, usize);
+
+/// Each of the integers `compared` under a name that is none of `taken`, the names in their order.
+pub(crate) fn stand_ins(compared: Vec<(Expression, usize)>, taken: Vec<Name>) -> Vec<StandIn> {
+    let mut taken: HashSet<Name> = taken.into_iter().collect();
+    let named = compared
+        .into_iter()
+        .enumerate()
+        .map(|(place, (integer, depth))| {
+            let stand = fresh(&Name::new(&format!("t{place:03}")), &mut taken);
+            (stand, integer, depth)
+        });
+    named.collect()
+}
+
+/// What each name of `stands` stands for.
+pub(crate) fn stood_for(stands: &[StandIn]) -> HashMap<Name, Expression> {
+    let stood = stands.iter().map(|(stand, held, _)| (*stand, held.clone()));
+    stood.collect()
+}
+
 /// `e` with each compared integer of `stands` the name that stands for it.
-pub(crate) fn with_stand_ins(e: &Expression, stands: &[(Name, Expression, usize)]) -> Expression {
+pub(crate) fn with_stand_ins(e: &Expression, stands: &[StandIn]) -> Expression {
+    if stands.is_empty() {
+        return e.clone();
+    }
     match stands.iter().find(|(_, integer, _)| integer == e) {
         Some((stand, _, _)) => Expression::var(stand),
         None => e.map_children(&mut |child| with_stand_ins(child, stands)),
@@ -901,6 +911,9 @@ pub fn canonical_values(body: &Body) -> Body {
 /// whether a condition takes the spelling of its integer polyhedron. A Loop IR body's does: the spelling is part of
 /// its identity. A kernel body keeps the tests its passes wrote, as it keeps its loops: no identity reads it, and a
 /// test spelled another way is other code under a measured schedule.
+///
+/// The names a store outside every loop is indexed by are coordinates nothing in the body binds, the parameters of a
+/// subroutine: a test over one is spelled as under the loop that binds it.
 pub fn canonicalize_expressions(body: &Body, axes: &[Name], conditions: bool) -> Result<Body> {
     Ok(canonical_under(
         body,
@@ -913,6 +926,22 @@ pub fn canonicalize_expressions(body: &Body, axes: &[Name], conditions: bool) ->
     ))
 }
 
+/// The names the stores of `body` outside every loop are indexed by.
+fn stored_at(body: &Body) -> Vec<Name> {
+    let mut names = Vec::new();
+    for stmt in body.stmts() {
+        if let Statement::Write(write) = &**stmt {
+            names.extend(
+                write
+                    .index
+                    .iter()
+                    .filter_map(|entry| entry.as_var().copied()),
+            );
+        }
+    }
+    names
+}
+
 /// Every expression of `body` in canonical form with its names ranked by `rank`, which is told where a name that is
 /// an axis is bound; `axes` are the ones bound around the body, from the outermost.
 fn canonical_under(
@@ -921,6 +950,12 @@ fn canonical_under(
     rank: &dyn Fn(&Name, Option<usize>) -> Key,
     conditions: bool,
 ) -> Body {
+    let parameters = match axes {
+        [] => stored_at(body),
+        _ => Vec::new(),
+    };
+    let axes = [axes, &parameters].concat();
+    let axes = &axes[..];
     let coordinate = |name: Name| axes.iter().rposition(|axis| *axis == name);
     let out: Vec<Arc<Statement>> = body
         .stmts()

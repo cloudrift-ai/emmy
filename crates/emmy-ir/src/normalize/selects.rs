@@ -26,7 +26,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::canonical::{affine_node, compared_integers, with_stand_ins};
+use super::canonical::{affine_node, compared_integers, stand_ins, stood_for, with_stand_ins};
 use super::copies::{
     Apart, PLACE, Site, is_copy, merged_at_each, read_at, replaced, slice, stands_alone, taken_off,
 };
@@ -685,16 +685,14 @@ fn reach_through(
     for branch in branches {
         compared_integers(&branch.select, &coordinate, &mut compared);
     }
-    let mut taken: HashSet<Name> = ctx.ranges.keys().copied().collect();
+    let mut taken: Vec<Name> = ctx.ranges.keys().copied().collect();
     taken.extend(branches.iter().flat_map(|branch| branch.select.free_vars()));
+    compared.retain(|(integer, _)| integer.range(ctx).is_some());
+    let stands = stand_ins(compared, taken);
     let mut told = ctx.clone();
-    let mut stands = Vec::with_capacity(compared.len());
-    for (integer, depth) in compared {
-        if let Some(range) = integer.range(ctx) {
-            let stand = fresh(&Name::new("t"), &mut taken);
-            told.ranges.insert(stand, range);
-            stands.push((stand, integer, depth));
-        }
+    for (stand, integer, _) in &stands {
+        told.ranges
+            .extend(integer.range(ctx).map(|range| (*stand, range)));
     }
     let tested: Vec<SelectBranch> = branches
         .iter()
@@ -704,11 +702,7 @@ fn reach_through(
         })
         .collect();
     let (reach, none_left) = reach(&tested, &told);
-    let stood = stands
-        .into_iter()
-        .map(|(stand, integer, _)| (stand, integer))
-        .collect();
-    (reach, none_left, stood)
+    (reach, none_left, stood_for(&stands))
 }
 
 /// `span` as a range of a coordinate of `ctx`: itself where it is one, and where its coordinate stands for the
@@ -1783,7 +1777,7 @@ for i in 0..8:
         // The one sum is read at the quotient of the joined coordinate, which every chunk's rows share: it is
         // repeated work, a subroutine over the four chunks.
         assert!(seen.contains("(p0 in 0..4) -> acc0:"), "{seen}");
-        assert!(seen.contains("load k[a0 + 8 * p0]"), "{seen}");
+        assert!(seen.contains("load k[8 * p0 + a0]"), "{seen}");
         assert!(seen.contains("](a0 / 8)"), "{seen}");
         assert_eq!(normal(&chunks(&sums(""), "")), seen);
         // A test that compares the chunk's number, the coordinate's quotient, says the same ranges: one form.

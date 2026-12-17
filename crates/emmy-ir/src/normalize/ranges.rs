@@ -8,10 +8,10 @@
 //! The trips of a reduction are taken in no order, so it walks its range either way: [`canonical_directions`] walks it
 //! upward.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::canonical::{compared_integers, with_stand_ins};
+use super::canonical::{compared_integers, stand_ins, stood_for, with_stand_ins};
 use super::definitions::fresh;
 use super::siblings::every_reduction_apart;
 use super::{canonicalize_expressions, inner_ctx, simplify_stmt, with_bodies};
@@ -152,19 +152,11 @@ fn trips_left(
     for test in first.select.chain(Operation::LogicalOr) {
         compared_integers(&test, &|name| coordinates(name).then_some(0), &mut compared);
     }
-    let mut taken: HashSet<Name> = first.select.free_vars().into_iter().collect();
-    let stands: Vec<(Name, Expression, usize)> = compared
-        .into_iter()
-        .filter(|(integer, _)| !integer.free_vars().contains(&axis))
-        .map(|(integer, depth)| (fresh(&Name::new("t"), &mut taken), integer, depth))
-        .collect();
+    compared.retain(|(integer, _)| !integer.reads(axis));
+    let stands = stand_ins(compared, first.select.free_vars());
     let guard = with_stand_ins(&first.select, &stands);
-    let named = |name| coordinates(name) || stands.iter().any(|(stand, ..)| *stand == name);
-    let coordinates: &dyn Fn(Name) -> bool = &named;
-    let back = |e: &Expression| {
-        let stood = stands.iter().map(|(stand, held, _)| (*stand, held.clone()));
-        e.substitute(&stood.collect())
-    };
+    let stood = stood_for(&stands);
+    let coordinates = &|name| coordinates(name) || stood.contains_key(&name);
     let (folds, bounds, mut rest) = match (nothing(first), nothing(last)) {
         (false, true) => {
             let (held, rest) = IntegerPolyhedron::of(&guard, coordinates);
@@ -231,7 +223,7 @@ fn trips_left(
         value = fresh(read, &mut l.body.defined().iter().copied().collect());
         let first = SelectBranch {
             value: folds,
-            select: back(&select),
+            select: select.substitute(&stood),
         };
         let left = Select {
             name: value,
@@ -245,7 +237,7 @@ fn trips_left(
         ..accum.clone()
     }));
     Some(Loop {
-        range: Some((back(&start), back(&end))),
+        range: Some((start.substitute(&stood), end.substitute(&stood))),
         body: l.body.rebuilt(out),
         ..l.clone()
     })
