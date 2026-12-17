@@ -175,6 +175,30 @@ def test_a_paged_buffer_with_slots_takes_its_inspector_and_the_paging_program_ah
     assert view.alias is None and view.resolve_shape({}) == (ROWS, COLS * 4 // 8)
 
 
+def test_a_kernel_that_reads_a_paged_buffer_twice_takes_one_inspector_per_read():
+    """Two reads of ``w`` in one kernel may mark one page, and a kernel stores each cell once (the normal form refuses
+    two stores of one buffer it cannot keep apart): each read takes an inspector of its own, the first clearing the
+    page list and the second adding to it, ahead of one paging run."""
+    import torch.nn as nn
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.plan import plan_from_graph
+    from emmy.compiler.trace.torch import trace_module
+
+    class Toy(nn.Module):
+        def forward(self, w, sel, other, x):
+            return w[sel] * x + w[other]
+
+    w = torch.arange(ROWS * COLS, dtype=torch.float32).reshape(ROWS, COLS)
+    graph = trace_module(Toy(), (w, torch.tensor([5, 1]), torch.tensor([2, 3]), torch.full((2, COLS), 2.0)))
+    graph.hints.set("cuda.paged_buffers", (("w", 0, 1, PAGE_SLOTS),))
+    plan = plan_from_graph(CudaBackend().compile(graph))
+    inspectors = [lc for lc in plan.launches if ".inspect." in lc.node_id]
+    assert sorted(lc.arg_names for lc in inspectors) == [("other", "add__w__marks"), ("sel", "add__w__marks")]
+    assert [lc.zero_outputs for lc in inspectors] == [("add__w__marks",), ()]
+    assert plan.launches[:2] == inspectors and plan.launches[-1].node_id == "add"
+
+
 def test_a_paged_buffer_with_no_slots_takes_no_paging_program():
     """Nothing can move without a slot: the plan is the kernel alone, reading the buffer through its page table,
     and takes none of the pager's tables."""
