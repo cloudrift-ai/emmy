@@ -7,6 +7,8 @@ token to the next. Each lowers to the same Loop kernel, at any number of tokens,
 
 Two reductions over different buffers, the history and the new tokens each summed whole and then added, are not in the
 list: they are two computations of other cells, and the form does not join them.
+
+The second computation is causal attention: the mask filled in, added, or built into the operation.
 """
 
 import numpy as np
@@ -164,9 +166,8 @@ class _Layer(torch.nn.Module):
         return heads * torch.rsqrt((heads * heads).sum(1, keepdim=True) + 1e-6)
 
 
-def _kernels(spelled, args, read: bool) -> tuple[str, ...]:
-    """The Loop kernels of one spelling, each output under one name, after they gave what eager PyTorch does."""
-    layer = _Layer(spelled, read)
+def _kernels(layer, args) -> tuple[str, ...]:
+    """The Loop kernels of ``layer``, each output under one name, after they gave what eager PyTorch does."""
     backend = LoopBackend()
     compiled = backend.compile(trace_module(layer, args))
     feeds = {name: value.numpy() for name, value in zip(compiled.inputs, args, strict=True)}
@@ -188,6 +189,39 @@ def test_every_spelling_of_the_convolution_is_one_kernel(tokens, read):
     )
     # A walk of fewer tokens than taps has no token that reads new tokens alone.
     spellings = {name: spelled for name, spelled in SPELLINGS.items() if name != "history apart" or tokens >= TAPS}
-    forms = {name: _kernels(spelled, args, read) for name, spelled in spellings.items()}
+    forms = {name: _kernels(_Layer(spelled, read), args) for name, spelled in spellings.items()}
     assert len(forms["conv"]) == 1
     assert {name for name, kernels in forms.items() if kernels != forms["conv"]} == set()
+
+
+def _scores(query, key):
+    return query @ key.transpose(-1, -2)
+
+
+def _past(query):
+    """The keys each row must not read."""
+    return torch.ones(query.shape[-2], query.shape[-2], dtype=torch.bool).triu(1)
+
+
+ATTENTIONS = {
+    "filled": lambda q, k, v: _scores(q, k).masked_fill(_past(q), float("-inf")).softmax(-1) @ v,
+    "added": lambda q, k, v: (_scores(q, k) + torch.full((q.shape[-2],) * 2, float("-inf")).triu(1)).softmax(-1) @ v,
+    "built in": lambda q, k, v: F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=1.0),
+}
+
+
+class _Attention(torch.nn.Module):
+    def __init__(self, spelled):
+        super().__init__()
+        self.spelled = spelled
+
+    def forward(self, query, key, value):
+        return self.spelled(query, key, value)
+
+
+@pytest.mark.parametrize("rows", [1, 2, 3, 5, 16])
+def test_every_spelling_of_the_causal_mask_is_one_kernel(rows):
+    torch.manual_seed(0)
+    args = tuple(torch.randn(1, 2, rows, 8) for _ in range(3))
+    forms = {name: _kernels(_Attention(spelled), args) for name, spelled in ATTENTIONS.items()}
+    assert {name for name, kernels in forms.items() if kernels != forms["filled"]} == set()
