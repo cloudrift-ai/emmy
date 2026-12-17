@@ -254,7 +254,9 @@ them pages them all. One run serves every later launch of the group whose inspec
 first: its inspector marks the same page list ahead of the run, and the launch takes no run of its own. A MoE layer's
 gate-up and down launches read one selection, so they take one run; a run per launch paged the layer twice, the
 second moving nothing. The programs are compiled at one fixed set of sizes (`paging.HINTS`), and the card's hardware
-golden holds their rows at those sizes, so a serving compile picks the recorded kernels whatever its geometry. Each
+golden holds their rows at those sizes, so a serving compile picks the recorded kernels whatever its geometry. A
+launch takes an inspector per read or write of a paged buffer, each cut to what its own index reads: a kernel stores
+each cell once, and two reads may mark one page. The first clears the page list and the rest add to it. Each
 launch's inspector is a slice of a kernel, with no program a record run could bench. The pager's kernels lower with
 strict evidence off: a fork no row decides — an inspector's, or a kernel with nothing to re-bench alone — takes the
 prior, under a scope that refuses that for the kernels they serve. A host whose launches run in an order it knows

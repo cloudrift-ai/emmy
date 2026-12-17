@@ -244,10 +244,11 @@ def _paging_plan(word):
     return plans
 
 
-def _inspector_plan(graph, node, name: str, axis: int, page: int, pages: int, marks: str):
-    """The launch's inspector — the kernel's Loop IR cut to what the index along ``name``'s paged axis is computed
-    from, each access replaced by a mark in ``marks`` of the page it touches, compiled like any kernel — and the
-    most pages the launch can touch: per access, the iterations of the loops its index depends on."""
+def _inspector_plans(graph, node, name: str, axis: int, page: int, pages: int, marks: str) -> list:
+    """The launch's inspectors, one per access of ``name``: the kernel's Loop IR cut to what the index along
+    ``name``'s paged axis is computed from, the access replaced by a mark in ``marks`` of the page it touches, compiled
+    like any kernel; each with the most pages it can mark, the iterations of the loops its index depends on. One
+    kernel per access, since a kernel stores each cell once and two accesses may mark one page."""
     from math import prod  # noqa: PLC0415
 
     from emmy.compiler.dtype import I32  # noqa: PLC0415
@@ -269,60 +270,66 @@ def _inspector_plan(graph, node, name: str, axis: int, page: int, pages: int, ma
         raise ValueError(f"launch {node.id!r} reads the paged buffer {name!r} but has no Loop IR to inspect")
     body = tile.loop_body
     accesses = [s for s in body.iter() if (isinstance(s, Load) and s.input == name) or (isinstance(s, Write) and s.output == name)]
-    # What the indices read, closed over the statements defining it.
-    needed = {var for s in accesses for var in s.index[axis].free_vars()}
-    changed = True
-    while changed:
-        changed = False
-        for s in body.iter():
-            if set(s.defines()) & needed:
-                more = set(s.deps()) | {var for expression in s.expressions() for var in expression.free_vars()}
-                if more - needed:
-                    needed |= more
-                    changed = True
-    kept = {id(s) for s in body.iter() if set(s.defines()) & needed}
 
     def mark(stmt):
         page_of = BinaryExpression("//", CastExpression("int", stmt.index[axis]), Literal(page, "int"))
         return (Let("one", Literal(1, "int"), dtype=I32), Write(output=marks, index=(page_of,), values=("one",)))
 
-    def prune(stmts) -> tuple:
-        out: list = []
-        for s in stmts:
-            if any(s is a for a in accesses):
-                out.extend(mark(s))
-            elif isinstance(s, Loop):
-                inner = prune(s.body)
-                # A loop the index does not depend on marks the same pages on every iteration: its body runs once.
-                if inner and s.axis.name in needed:
-                    out.append(s.with_bodies((Body(inner),)))
-                else:
-                    out.extend(inner)
-            elif id(s) in kept:
-                out.append(s)
-        return tuple(out)
+    def inspector(access):
+        # What the index reads, closed over the statements defining it and the ranges of the loops it varies over.
+        needed = set(access.index[axis].free_vars())
+        changed = True
+        while changed:
+            changed = False
+            for s in body.iter():
+                if set(s.defines()) & needed or (isinstance(s, Loop) and s.axis.name in needed):
+                    more = set(s.deps()) | {var for expression in s.expressions() for var in expression.free_vars()}
+                    if more - needed:
+                        needed |= more
+                        changed = True
+        kept = {id(s) for s in body.iter() if set(s.defines()) & needed}
+        if any(id(other) in kept for other in accesses):
+            raise ValueError(f"launch {node.id!r} indexes the paged buffer {name!r} by a value read from it, which no inspector can mark")
 
-    def touched(stmts, extents: tuple) -> int:
-        count = 0
-        for s in stmts:
-            if any(s is a for a in accesses):
-                count += prod(extents)
-            elif isinstance(s, Loop):
-                extent = s.axis.extent
-                varies = s.axis.name in needed
-                if varies and not extent.is_static:
-                    return pages
-                count += touched(s.body, (*extents, extent.as_static() if varies else 1))
-        return count
+        def prune(stmts) -> tuple:
+            out: list = []
+            for s in stmts:
+                if s is access:
+                    out.extend(mark(s))
+                elif isinstance(s, Loop):
+                    inner = prune(s.body)
+                    # A loop the index does not depend on marks the same pages on every iteration: its body runs once.
+                    if inner and s.axis.name in needed:
+                        out.append(s.with_bodies((Body(inner),)))
+                    else:
+                        out.extend(inner)
+                elif id(s) in kept:
+                    out.append(s)
+            return tuple(out)
 
-    inspector = LoopOp(body=Body(prune(body)))
-    frag = Graph()
-    for buf in inspector.inputs:
-        tensor = graph.buffer(buf)
-        frag.add_node(InputOp(), [], Tensor(buf, tensor.shape, tensor.dtype), node_id=buf)
-    frag.add_node(inspector, list(inspector.inputs), Tensor(marks, (pages + 1,), "i32"), node_id=marks)
-    frag.inputs, frag.outputs = list(inspector.inputs), [marks]
-    return _lower(frag, LOWERING_PASSES), touched(body, ())
+        def touched(stmts, extents: tuple) -> int:
+            count = 0
+            for s in stmts:
+                if s is access:
+                    count += prod(extents)
+                elif isinstance(s, Loop):
+                    extent = s.axis.extent
+                    varies = s.axis.name in needed
+                    if varies and not extent.is_static:
+                        return pages
+                    count += touched(s.body, (*extents, extent.as_static() if varies else 1))
+            return count
+
+        op = LoopOp(body=Body(prune(body)))
+        frag = Graph()
+        for buf in op.inputs:
+            tensor = graph.buffer(buf)
+            frag.add_node(InputOp(), [], Tensor(buf, tensor.shape, tensor.dtype), node_id=buf)
+        frag.add_node(op, list(op.inputs), Tensor(marks, (pages + 1,), "i32"), node_id=marks)
+        frag.inputs, frag.outputs = list(op.inputs), [marks]
+        return _lower(frag, LOWERING_PASSES), touched(body, ())
+
+    return [inspector(access) for access in accesses]
 
 
 def _declare(plan, name: str, pages: int, slots: int, elements: int, dtype):
@@ -460,17 +467,21 @@ def with_paging(plan, graph):
                 later = plan.launches[later_at]
                 touched = [name for name in names if f"{name}__pages" in later.arg_names]
                 node = graph.nodes[later.node_id]
-                inspectors = [(name, *_inspector_plan(graph, node, name, *managed[name][:2], geometry[name][0], marks)) for name in touched]
+                inspectors = [
+                    (name, inspector, most)
+                    for name in touched
+                    for inspector, most in _inspector_plans(graph, node, name, *managed[name][:2], geometry[name][0], marks)
+                ]
                 if any({stored(buffer) for buffer in inspector.inputs} & written for _, inspector, _ in inspectors):
                     break
-                for name, inspector, most in inspectors:
+                for n, (name, inspector, most) in enumerate(inspectors):
                     key = (tuple(inspector.inputs), tuple((lc.kernel_name, lc.arg_names) for lc in inspector.launches))
                     if key in inspected:
                         continue
                     # The inspector reads the plan's own buffers, under their own names; the first clears the page list.
                     renames = {**{buffer: buffer for buffer in inspector.inputs}, inspector.outputs[0]: marks}
                     zero = () if inspected else (marks,)
-                    prefix = f"{later.node_id}.{name}.inspect"
+                    prefix = f"{later.node_id}.{name}.inspect.{n}"
                     spliced.launches.extend(splice(spliced, inspector, prefix=prefix, renames=renames, zero=zero))
                     inspected.add(key)
                     moved += most

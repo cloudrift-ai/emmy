@@ -175,6 +175,50 @@ def test_a_paged_buffer_with_slots_takes_its_inspector_and_the_paging_program_ah
     assert view.alias is None and view.resolve_shape({}) == (ROWS, COLS * 4 // 8)
 
 
+def test_a_kernel_that_reads_a_paged_buffer_twice_takes_one_inspector_per_read():
+    """Two reads of ``w`` in one kernel may mark one page, and a kernel stores each cell once (the normal form refuses
+    two stores of one buffer it cannot keep apart): each read takes an inspector of its own, the first clearing the
+    page list and the second adding to it, ahead of one paging run."""
+    import torch.nn as nn
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.plan import plan_from_graph
+    from emmy.compiler.trace.torch import trace_module
+
+    class Toy(nn.Module):
+        def forward(self, w, sel, other, x):
+            return w[sel] * x + w[other]
+
+    w = torch.arange(ROWS * COLS, dtype=torch.float32).reshape(ROWS, COLS)
+    graph = trace_module(Toy(), (w, torch.tensor([5, 1]), torch.tensor([2, 3]), torch.full((2, COLS), 2.0)))
+    graph.hints.set("cuda.paged_buffers", (("w", 0, 1, PAGE_SLOTS),))
+    plan = plan_from_graph(CudaBackend().compile(graph))
+    inspectors = [lc for lc in plan.launches if ".inspect." in lc.node_id]
+    assert sorted(lc.arg_names for lc in inspectors) == [("other", "add__w__marks"), ("sel", "add__w__marks")]
+    assert [lc.zero_outputs for lc in inspectors] == [("add__w__marks",), ()]
+    assert plan.launches[:2] == inspectors and plan.launches[-1].node_id == "add"
+
+
+def test_a_paged_buffer_indexed_by_a_value_read_from_it_is_refused():
+    """``w[w[sel, 0]]``: the inspector of the outer read would need the page the inner one reads, which only the run it
+    plans would move in, so the compile refuses it by name."""
+    import torch.nn as nn
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.plan import plan_from_graph
+    from emmy.compiler.trace.torch import trace_module
+
+    class Toy(nn.Module):
+        def forward(self, w, sel, x):
+            return w[w[sel, 0].long()] * x
+
+    w = torch.arange(ROWS * COLS, dtype=torch.float32).reshape(ROWS, COLS) % ROWS
+    graph = trace_module(Toy(), (w, torch.tensor([5, 1]), torch.full((2, COLS), 2.0)))
+    graph.hints.set("cuda.paged_buffers", (("w", 0, 1, PAGE_SLOTS),))
+    with pytest.raises(ValueError, match="indexes the paged buffer 'w' by a value read from it"):
+        plan_from_graph(CudaBackend().compile(graph))
+
+
 def test_a_paged_buffer_with_no_slots_takes_no_paging_program():
     """Nothing can move without a slot: the plan is the kernel alone, reading the buffer through its page table,
     and takes none of the pager's tables."""
@@ -424,3 +468,33 @@ def test_launches_of_one_page_list_take_one_run_while_their_selection_stands():
     sel = next(b for b in plan.buffers if b.name == "sel")
     plan = replace(plan, buffers=[*plan.buffers, replace(sel, name="sel_out", role="scratch", alias="sel")])
     assert runs(launch, replace(launch, writes=("sel_out",)), launch) == [launch.node_id] * 2
+
+
+def test_every_page_list_of_a_launch_takes_its_inspector_after_a_launch_that_writes_the_selector():
+    """Two stacks of different page counts are two page lists. A launch reading both, after one that writes their
+    selector, takes an inspector and a run for each list, between the two launches."""
+    from dataclasses import replace
+
+    import torch.nn as nn
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.paging import with_paging
+    from emmy.compiler.backend.plan import plan_from_graph
+    from emmy.compiler.trace.torch import trace_module
+
+    class Toy(nn.Module):
+        def forward(self, w, v, sel, x):
+            return w[sel] * x + v[sel][:, :1]
+
+    w, v = torch.arange(ROWS * COLS, dtype=torch.float32).reshape(ROWS, COLS), -torch.arange(ROWS + 0.0).reshape(ROWS // 2, 2)
+    graph = trace_module(Toy(), (w, v, torch.tensor([3, 1]), torch.full((2, COLS), 2.0)))
+    graph.hints.set("cuda.paged_buffers", (("w", 0, 1, 0), ("v", 0, 1, 0)))
+    compiled = CudaBackend().compile(graph)
+    plan = plan_from_graph(compiled)
+    (launch,) = plan.launches
+    paged = {name: (axis, page, PAGE_SLOTS) for name, (axis, page, _) in plan.paged.items()}
+    writer = replace(launch, arg_names=("sel",), writes=("sel",))
+    spliced = with_paging(replace(plan, launches=[writer, launch], paged=paged), compiled)
+    ids = [lc.node_id for lc in spliced.launches]
+    assert ids[0] == launch.node_id and ids[-1] == launch.node_id
+    assert {lc.node_id.split(".")[1] for lc in spliced.launches[1:-1] if ".inspect." in lc.node_id} == {"w", "v"}
