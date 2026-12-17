@@ -435,6 +435,9 @@ CASES = [
     Case("vector_vector", _traced_product(lambda v, w: v @ w[2], (8,), (8, 8)), 5e-5, 2e-6),
     Case("linear", _linear, 1e-4, 2e-6),
     Case("linear_with_bias", _linear_with_bias, 1e-4, 2e-6),
+    # A one-dimensional weight has no out_features axis, so the product has no last axis.
+    Case("linear_vector_weight", _traced_product(torch.nn.functional.linear, (2, 4, 8), (8,)), 5e-5, 2e-6),
+    Case("linear_vector_weight_scalar", _traced_product(torch.nn.functional.linear, (8,), (8,)), 5e-5, 2e-6),
     Case("sdpa", _sdpa((1, 2, 4, 8)), 5e-5, 2e-6),
     # Causal masking: future positions must be masked out.
     Case("sdpa_causal", _sdpa((1, 2, 8, 16), causal=True), 1e-4, 1e-5),
