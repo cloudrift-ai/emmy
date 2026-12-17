@@ -36,8 +36,8 @@ fn param(value: &Bound<'_, PyAny>) -> PyResult<Param> {
         dtype,
         page: value
             .getattr("page")?
-            .extract::<Option<(usize, i64)>>()?
-            .map(|(axis, size)| Page { axis, size }),
+            .extract::<Option<(usize, i64, bool)>>()?
+            .map(|(axis, size, whole)| Page { axis, size, whole }),
         align: value.getattr("align")?.extract()?,
         shape: shape?,
         pair_table: value.getattr("pair_table")?.extract()?,

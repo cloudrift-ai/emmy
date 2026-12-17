@@ -910,11 +910,11 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
     #: A split's finalize tolerates a bare WORK / RASTER / REDUCE pin its own domain cannot take:
     #: it may name the partial's row, so the finalize keeps its catalog instead of offering nothing.
     tolerate_kernel_pins: bool = False
-    #: The kernel's paged buffers, ``{name: (axis, page)}`` — the graph's ``cuda.paged_buffers``
+    #: The kernel's paged buffers, ``{name: (axis, page, bound)}`` — the graph's ``cuda.paged_buffers``
     #: hint, which the lowering virtualizes into a page table. No fixed base address stands behind
     #: such an operand, so the stage catalog keeps the transports that need one off it
     #: (:func:`~.refusals._stage_candidates`).
-    paged: Mapping[str, tuple[int, int]] = field(default_factory=frozendict)
+    paged: Mapping[str, tuple[int, int, int | None]] = field(default_factory=frozendict)
     #: The fragment geometries a state in registers may take, offered on the state's shape alone: a step the
     #: fragments cannot evaluate declines the row where it is lowered. Empty where :attr:`state_stages` holds no
     #: register storage.

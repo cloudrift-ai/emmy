@@ -27,7 +27,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from emmy.compiler.dim import spans_one_page
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.address import flat_accesses, flat_index
 from emmy.compiler.ir.expression import Expression, FlatIndex
@@ -44,7 +43,7 @@ def rewrite(match: Match, root: Node) -> KernelOp:
     kernel: KernelOp = root.op
     shapes = {name: tensor.shape for name, tensor in (*kernel.inputs.items(), *kernel.outputs.items())}
     shapes.update((stmt.name, stmt.extents) for stmt in kernel.body.iter_of_type(Smem))
-    paged = {name for name, axis, page in paged_buffers(kernel, match.graph) if not spans_one_page(shapes[name], axis, page)}
+    paged = {name for name, _, _, whole in paged_buffers(kernel, match.graph) if not whole}
 
     def keeps(stmt: Statement) -> bool:
         if isinstance(stmt, Write):

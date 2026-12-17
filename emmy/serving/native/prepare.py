@@ -19,7 +19,7 @@ from emmy.serving.twins import LayoutScope, plan_layouts
 
 #: The longest context native serves: the window of the checkpoints it has served.
 MAX_CONTEXT = 262144
-GENERATION_VERSION = 16
+GENERATION_VERSION = 17
 PREFILL_SIZE = 16
 MASK_FILL = -1e9
 #: The symbolic axis attention reads the cache to: how many of its leading positions a step attends over, which the
@@ -336,28 +336,6 @@ def unfold_module(kv_heads, rows):
     return Unfold()
 
 
-def carry_module(select=False):
-    """A Gated DeltaNet layer's next state and history written over the ones the step carries. The
-    layer's program is the plugin's, which writes them apart from what it reads, since some of its
-    kernels read the old state after another wrote the new one; each is spelled as the carried
-    buffer with every row replaced (a scatter), which the compiler stores into its memory. With
-    ``select`` the program kept the state and history after each row of a verify step, and the carry
-    takes the ones after the last accepted row: ``accepted`` indexes them, as the plugin reads the state
-    block of a request's last accepted token."""
-    import torch
-
-    class Carry(torch.nn.Module):
-        def forward(self, state_next, history_next, state, history):
-            rows = torch.arange(state.shape[0])
-            return state.index_copy(0, rows, state_next), history.index_copy(0, rows, history_next)
-
-    class SelectCarry(Carry):
-        def forward(self, states_next, histories_next, accepted, state, history):
-            return super().forward(states_next[accepted], histories_next[accepted], state, history)
-
-    return SelectCarry() if select else Carry()
-
-
 def accept_module(drafts):
     """How many of a verify step's ``drafts`` draft tokens the target's greedy choice confirms, decided on the device:
     the step's tokens are the token it continues from and the drafts, and draft ``j`` stands when the target's pick
@@ -638,8 +616,14 @@ class _Step:
         # The buffers the pager holds: a function returning their bytes, page after page, and how many of their first
         # pages are resident; the pack keeps them once for every program.
         self.pages = {}
-        # The buffers a step writes in place and carries to the next position; a request starts them at zero.
-        self.state = []
+        # The request memory (runtime ``ARCHITECTURE.md``, "Cached generation"): the cache buffers, every program reaching
+        # a request's cache through their one-page tables; and each Gated DeltaNet state buffer with the buffer its next
+        # value is written into, which a step reads from one block of the request's and writes into the next.
+        self.cache = []
+        self.state = {}
+        # How every program pages a buffer of the request memory: ``(axis, page, bound)``, the bound the runtime caps a
+        # symbolic extent at (``cuda.paged_buffers``).
+        self.memory = {}
         # The kernels whose evidence the step's compiles read (``evidence_reads``), which the pack keeps.
         self.reads = set()
         # The buffers :meth:`buffer` declared, by name.
@@ -783,6 +767,14 @@ class _Step:
             name = f"{prefix.rsplit('.', 1)[-1].rstrip('0123456789')}{width}{priced.name if priced else ''}"
             self.traced.setdefault(binding_neutral_key(graph), (name, graph, scope is not None if plugin is None else plugin))
             return
+        # A buffer of the request memory has no memory of its own in any program: each reaches it through its table,
+        # which the runtime writes with the step's inputs, the page pointing into the request's region. The traced
+        # program is the one without it, since paging re-keys no kernel.
+        ends = [*zip(graph.inputs, inputs, strict=False), *zip(graph.outputs, outputs, strict=False)]
+        memory = tuple((name, *self.memory[step][:2], 0, self.memory[step][2]) for name, step in ends if step in self.memory)
+        if memory:
+            paged = (*paged, *memory)
+            graph.hints.set("cuda.paged_buffers", tuple(paged))
         prefix += priced.name if priced else ""
         settled = tuple(scope.settled().items()) if scope is not None else ()
 
@@ -905,10 +897,10 @@ def _program(
     chunks=(),
 ):
     """One program of ``kind``: ``decode``, the one-token step at ``rows == 1``; ``prefill``, a chunk of ``rows``
-    prompt tokens that writes the cache and the carried state and ends at its last row's logits and greedy token, the
+    prompt tokens that writes the cache and the next state and ends at its last row's logits and greedy token, the
     first generated token where that row is the prompt's last; or ``verify``, a speculative step over the token it
     continues from and ``drafter``'s drafts, ``rows`` in all, which takes the drafts the target's greedy choice
-    confirms, carries the state after the last accepted row and drafts the next step's tokens. The trunk is the vLLM
+    confirms, keeps the state after each row and drafts the next step's tokens. The trunk is the vLLM
     plugin's: its serving twins, in the model dtype, the attention halves at ``width`` rows (the width the plugin runs
     one token at: its decode bucket without its M=1 tier; the chunk itself for prefill) and a Gated DeltaNet layer at
     the step's own rows, as the plugin decomposes a step, so the recipe golden's rows are the trunk's. Native's own
@@ -1128,8 +1120,8 @@ def _program(
         examples = (torch.zeros(rows, h, dtype=td), torch.zeros(images, h, dtype=td), torch.zeros(rows, dtype=torch.int64))
         step.compiled("merge", merge_module(), examples, [embedded, "images", "image_rows"], [hidden], cache)
     # The rotary tables, one copy for every layer, from the checkpoint's own module in FP32; and the cache, a key and
-    # a value buffer per attention layer, token-major and allocated for the whole context. It is paged along its
-    # positions only when a page is shorter than the context: a page spanning it is the flat buffer.
+    # a value buffer per attention layer, token-major and sized for the whole context, in the request memory: a page
+    # spans the context unless one is shorter, and the window a step reads is never longer than the context.
     with torch.no_grad():
         tables = [t[0] for t in decoder.rotary_emb(torch.zeros(1, 1, h, dtype=torch.float32), torch.arange(context_length).reshape(1, -1))]
     rotary = [step.buffer(f"rope.{n}", tuple(t.shape), F32, "constant", t.numpy) for n, t in zip(("cosine", "sine"), tables, strict=True)]
@@ -1137,7 +1129,6 @@ def _program(
         from emmy.serving.native.vision import mrope_axes
 
     axes = mrope_axes(cfg.rope_parameters, tables[0].shape[-1]) if images else None
-    pages = page_tokens < context_length
     cache_type = get(str(kv_dtype).removeprefix("torch."))
 
     def attention(
@@ -1165,7 +1156,8 @@ def _program(
         # The cache, written a chunk at a time at ``position`` — a scatter into the cache the rope program takes in
         # and hands back — and read to the window.
         keys, values = (step.buffer(f"{home}.{name}", (context_length, kv, d), cache_type, "output") for name in ("keys", "values"))
-        paging = ((name, 0, page_tokens) for name in ("keys", "values", "keys_next", "values_next")) if pages else ()
+        step.cache += [name for name in (keys, values) if name not in step.cache]
+        step.memory.update({name: (0, page_tokens, context_length) for name in (keys, values)})
         examples = (head_rows(n, heads), head_rows(n, kv), head_rows(n, kv), scalar(), *map(torch.zeros_like, tables))
         examples += (torch.zeros(context_length, kv, d, dtype=kv_dtype), torch.zeros(context_length, kv, d, dtype=kv_dtype))
         examples += (torch.zeros(n, 3, dtype=torch.int64),) if images else ()
@@ -1177,7 +1169,6 @@ def _program(
             [rotated, keys, values],
             cache,
             output_names=("rotated", "keys_next", "values_next"),
-            paged=tuple(paging),
             rows=n,
         )
         if cache_only:
@@ -1196,7 +1187,6 @@ def _program(
                 [rotated, keys, values, position],
                 [written],
                 cache,
-                paged=(("keys", 0, page_tokens), ("values", 0, page_tokens)) if pages else (),
                 window=("keys", "values"),
                 priced=priced,
                 rows=n,
@@ -1211,9 +1201,6 @@ def _program(
         )
         return experts(label, home, prefix, routed, split[2], *outputs, out, n, read, weights, paged) if routed else outputs[0]
 
-    # A verify step keeps each Gated DeltaNet layer's state after every row and carries the one after the last
-    # accepted row once the step has decided.
-    carries = []
     for index, layer in enumerate(decoder.layers):
         # A MoE layer's split, built once: its attention ``pre`` and ``post`` (none for a Gated
         # DeltaNet layer) and its experts' form.
@@ -1226,9 +1213,9 @@ def _program(
             return f"{kind}{index}"
 
         if selected_layer_type(decoder, layer, index) == "linear_attention":
-            # The plugin's program writes the next state and history apart from the ones it reads; the carry writes
-            # them over the ones the step carries. A verify step runs the plugin's program that keeps them after each
-            # row.
+            # The plugin's program writes the next state and history apart from the ones it reads: it reads them from the
+            # request's current block and writes them into the next, each a page of one row. A verify step runs the
+            # plugin's program that keeps them after each row, each row's into a block of its own.
             mixer = layer.linear_attn
             shapes = {
                 "state": ((1, mixer.num_v_heads, mixer.head_k_dim, mixer.head_v_dim), F32, torch.float32),
@@ -1236,19 +1223,13 @@ def _program(
             }
             kept = rows if verify else 1
             state = [step.buffer(f"{label}.{name}", shape, dtype, role="output") for name, (shape, dtype, _) in shapes.items()]
-            nexts = [step.buffer(f"{label}.{name}_next", (kept, *shape[1:]), dtype) for name, (shape, dtype, _) in shapes.items()]
-            step.state += state
+            nexts = [step.buffer(f"{label}.{name}_next", (kept, *shape[1:]), dtype, "output") for name, (shape, dtype, _) in shapes.items()]
+            step.state.update(zip(state, nexts, strict=True))
+            step.memory.update({name: (0, 1, None) for name in (*state, *nexts)})
             outputs = mixer_outputs(label, out, routed, rows)
             examples = [torch.zeros(1, rows, h, dtype=td), *(torch.zeros(shape, dtype=dtype) for shape, _, dtype in shapes.values())]
             wrapper = build_gdn_state_wrapper(layer, rows=verify)
             step.compiled(f"gdn{index}", wrapper, examples, [hidden, *state], [*outputs, *nexts], cache, twin=True)
-            examples = [torch.zeros((kept, *shape[1:]), dtype=dtype) for shape, _, dtype in shapes.values()]
-            examples += [*([scalar()] if verify else []), *(torch.zeros(shape, dtype=dtype) for shape, _, dtype in shapes.values())]
-            carry = (f"carry{index}", carry_module(select=verify), examples, [*nexts, *(["accepted"] if verify else []), *state], state)
-            if verify:
-                carries.append(carry)
-            else:
-                step.compiled(*carry, cache)
             hidden = experts(label, label, prefix, routed, split[2], *outputs, out, rows, read) if routed else outputs[0]
             continue
         hidden = attention(label, label, prefix, layer, split, hidden, rows, "position", out, read=read)
@@ -1338,14 +1319,12 @@ def _program(
         draft(f"mtp.{kind}", nexts, normed, rows, "position", cache_only=True)
     if not verify:
         return step
-    # The drafts the target confirms, decided on the device, then each Gated DeltaNet layer's state after the last
-    # accepted row, and the next step's drafts: the drafter's first step over every row, as its cache needs the rows
-    # the target confirmed, from its row past the last accepted one; each later step over that row's draft.
+    # The drafts the target confirms, decided on the device, then the next step's drafts: the drafter's first step over
+    # every row, as its cache needs the rows the target confirmed, from its row past the last accepted one; each later
+    # step over that row's draft. The block a Gated DeltaNet layer wrote after the last accepted row becomes current.
     positions = [step.buffer(f"position{j}", (1,), I64) for j in range(2, drafts + 1)]
     examples = (torch.zeros(rows, dtype=torch.int64), torch.zeros(rows, dtype=torch.int64), scalar())
     step.compiled("accept", accept_module(drafts), examples, ["token", "tokens", "position"], ["accepted", *positions], cache)
-    for carry in carries:
-        step.compiled(*carry, cache)
     rows_out = draft("mtp1", "token", normed, rows, "position")
     picked = step.buffer("mtp1.picked", (1, h))
     mropes = [step.buffer(f"mrope{j}", (1, 3), I64) if images else None for j in range(2, drafts + 1)]
@@ -1408,7 +1387,9 @@ def export_model(
                 "eos_ids": list(eos_ids),
                 # The prefill chunk widths, widest first; none at a prefill size of 1.
                 "prefill_sizes": prefill_sizes,
-                # The buffers each step writes in place and carries to the next; a request zeroes them.
+                # The request memory: the cache buffers, and each state buffer with the one its next value is
+                # written into. A request's region holds them; it is zeroed at admission.
+                "cache": programs["decode"].cache,
                 "state": programs["decode"].state,
                 # The tokens the verify step drafts; none without one.
                 "drafts": 0 if drafter is None else drafter.drafts,

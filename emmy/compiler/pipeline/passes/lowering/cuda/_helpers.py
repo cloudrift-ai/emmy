@@ -7,7 +7,7 @@ walk, so it is defined once here.
 
 from __future__ import annotations
 
-from emmy.compiler.dim import paged_declarations
+from emmy.compiler.dim import paged_declarations, spans_one_page
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.kernel.ir import RegStore
@@ -29,11 +29,17 @@ def atomic_outputs(kernel: KernelOp) -> tuple[str, ...]:
     return tuple(seen)
 
 
-def paged_buffers(kernel: KernelOp, graph: Graph) -> tuple[tuple[str, int, int], ...]:
-    """The kernel's buffers the graph declares paged, each as ``(name, axis, page)``: a device table of equal-sized
+def paged_buffers(kernel: KernelOp, graph: Graph) -> tuple[tuple[str, int, int, bool], ...]:
+    """The kernel's buffers the graph declares paged, each as ``(name, axis, page, whole)``, ``whole`` when one page
+    holds the buffer (:func:`~emmy.compiler.dim.spans_one_page`): a device table of equal-sized
     pages rather than one allocation, so each read and write resolves its page first — the KV cache, whose pages
     belong to a request rather than to one contiguous slab. A graph-level hint, set by the caller before compile and
     ABI-level only: shapes are untouched, so the schedule search and the kernel cache never see it."""
     scope = {*kernel.inputs, *kernel.outputs}
     declared = paged_declarations(graph.hints.get("cuda.paged_buffers", ()), graph)
-    return tuple((name, axis, page) for name, (axis, page, _) in declared.items() if name in scope)
+    shapes = {name: tensor.shape for name, tensor in (*kernel.inputs.items(), *kernel.outputs.items())}
+    return tuple(
+        (name, axis, page, spans_one_page(shapes[name], axis, page, bound))
+        for name, (axis, page, _, bound) in declared.items()
+        if name in scope
+    )

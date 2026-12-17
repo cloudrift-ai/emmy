@@ -166,6 +166,38 @@ def test_one_page_buffer_resolves_its_base_once(monkeypatch):
     assert _page_reads(kernel) == 2
 
 
+def test_a_symbolic_extent_is_one_page_when_its_bound_fits_the_page(monkeypatch):
+    """A windowed cache's extent is symbolic, so only the bound its declaration carries — the most the runtime sets
+    the window to — says whether one page holds it. Bounded by the page, it is one page: its base is read once and
+    the kernel keeps the name it has flat, so paging re-keys nothing. Bounded past the page, every access resolves
+    its page."""
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.dim import Dim, spans_one_page
+    from emmy.compiler.trace.torch import trace_module
+
+    monkeypatch.setenv("EMMY_PLACE", "fuse")
+    monkeypatch.setenv("EMMY_REDUCE", "")
+    window = torch.export.Dim("cache_tokens", max=SEQ)
+    shapes = {"q": {2: window}, "k": {2: window}, "v": {2: window}, "mask": {2: window, 3: window}}
+
+    def kernel(*entries):
+        graph = trace_module(_attention(), _inputs(), dynamic_shapes=shapes)
+        if entries:
+            graph.hints.set("cuda.paged_buffers", entries)
+        (op,) = _kernels(CudaBackend().compile(graph))
+        return op
+
+    flat = kernel()
+    whole = kernel(*((name, 2, SEQ, 0, SEQ) for name in ("k", "v")))
+    split = kernel(*((name, 2, PAGE, 0, SEQ) for name in ("k", "v")))
+    assert whole.kernel_name == flat.kernel_name == split.kernel_name
+    assert _page_reads(flat) == 0 and _page_reads(whole) == 2 and _page_reads(split) > 2
+    shape = (1, KV_HEADS, Dim("cache_tokens"), HEAD_DIM)
+    assert not spans_one_page(shape, 2, SEQ) and spans_one_page(shape, 2, SEQ, SEQ) and not spans_one_page(shape, 2, PAGE, SEQ)
+
+
 def test_a_paged_weight_is_one_page_in_the_layout_its_kernel_reads():
     """A weight the compiler re-lays — a linear's folded transpose, pinned so the placement prior's layout pick
     does not decide what is tested — is bound under another buffer: its declaration pages that buffer, one page, the

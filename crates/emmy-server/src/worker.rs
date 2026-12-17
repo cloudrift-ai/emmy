@@ -5,7 +5,11 @@ use crate::{
     vision::Processor,
 };
 use anyhow::{Result, anyhow, ensure};
-use emmy_runtime::{cuda::Device, generation::Generator, vision::Image};
+use emmy_runtime::{
+    cuda::Device,
+    generation::{Generator, Request as GenerationRequest},
+    vision::Image,
+};
 use std::{
     path::Path,
     sync::{
@@ -42,7 +46,7 @@ impl Worker {
         let eos = serde_json::from_value(config["eos_ids"].clone())?;
         let text = Text::load(root)?;
         let images = Processor::load(root, serde_json::from_value(config["vision"].clone())?)?;
-        let generator = Generator::load(&Device::new(0)?, root, draft)?;
+        let generator = Generator::load(&Device::new(0)?, root, draft, None)?;
         Ok(Self {
             generator,
             text,
@@ -134,11 +138,13 @@ impl Worker {
             );
             return Ok(());
         }
-        match &image {
+        let budget = Some(r.budget());
+        let mut request = match &image {
             Some(image) => {
                 let prepared = started.elapsed();
-                self.generator
-                    .start_image(&ids, image, true, r.sampling())?;
+                let request =
+                    self.generator
+                        .admit_image(&ids, image, true, r.sampling(), budget)?;
                 // What an image costs before prefill: the adapter's processing and the tower's run.
                 eprintln!(
                     "image: {} tokens, prepared in {:.1} ms, tower {:.1} ms",
@@ -146,19 +152,27 @@ impl Worker {
                     prepared.as_secs_f64() * 1e3,
                     (started.elapsed() - prepared).as_secs_f64() * 1e3
                 );
+                request
             }
-            None => self.generator.start(&ids, r.sampling())?,
-        }
-        self.generate(job, shutdown)
+            None => self.generator.admit(&ids, r.sampling(), budget)?,
+        };
+        let generated = self.generate(&mut request, job, shutdown);
+        self.generator.retire(request);
+        generated
     }
 
-    fn generate(&mut self, job: &Job, shutdown: &AtomicBool) -> Result<()> {
+    fn generate(
+        &mut self,
+        request: &mut GenerationRequest,
+        job: &Job,
+        shutdown: &AtomicBool,
+    ) -> Result<()> {
         let r = &job.request;
         let eos = if r.ignore_eos { &[][..] } else { &self.eos };
         let mut decoder = Decoder::new(&self.text.tokenizer, eos, r.stops());
         // A verify step may return several tokens; the output budget takes only the leading ones.
         'steps: while decoder.token_count() < r.budget() && !cancelled(job, shutdown) {
-            for token in self.generator.advance(true, r.ignore_eos)? {
+            for token in self.generator.advance(request, true, r.ignore_eos)? {
                 if decoder.token_count() == r.budget() {
                     break 'steps;
                 }

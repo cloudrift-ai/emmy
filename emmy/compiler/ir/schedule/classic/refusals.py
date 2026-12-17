@@ -602,7 +602,7 @@ def _stage_candidates(tile: TileOp, target, node, choice: NodeSchedule, paged: M
 
         read = {load.input for load in loaded_buffers(node)} & paged.keys()
         if read:
-            split = any(not spans_one_page(tile.inputs[n].shape, axis, page) for n, (axis, page) in paged.items() if n in read)
+            split = any(not spans_one_page(tile.inputs[n].shape, *paging) for n, paging in paged.items() if n in read)
             banned = {"smem-tma", "smem-async"} if split else {"smem-tma"}
             candidates = tuple(stage for stage in candidates if stage.transport not in banned)
     return candidates
