@@ -960,8 +960,8 @@ def _program(
     takes images: the step then also takes each row's M-RoPE position (``mrope``, ``[rows, 3]``) and the image row it
     takes in place of its embedding (``image_rows``, -1 for none), which the host uploads with the tokens, and
     reads the tower's output (``images``, a buffer decode owns and the tower writes). A verify step's rows are past
-    the prompt: it takes their positions and no image rows. The drafter embeds an image token as its token, as the
-    plugin's drafter does."""
+    the prompt: it takes their positions and no image rows, and so does a batched step, whose rows embed text tokens.
+    The drafter embeds an image token as its token, as the plugin's drafter does."""
     import torch
 
     from emmy import config
@@ -985,9 +985,9 @@ def _program(
     # previous step's selection; a verify step's are the token it continues from and the drafts. Past a verify step
     # the drafter needs no token from the host: it embeds the target's picks, then its own drafts.
     inputs = ["position", "tokens", *(["next_tokens"] if drafter is not None and kind in ("decode", "prefill") else [])]
-    inputs += ["count"] if batch and routed_layers else []
-    merged = bool(images) and not verify
+    merged = bool(images) and not verify and not batch
     inputs += ["mrope", "image_rows"] if merged else ["mrope"] if images else []
+    inputs += ["count"] if batch and routed_layers else []
     drafted = [f"draft{j}" for j in range(1, drafts + 1)]
     outputs = ["logits", "token", *(["accepted", *drafted] if verify else [])]
     # The model dtype: every 16-bit activation, cache and weight the step holds, as the plugin serves it.
@@ -1618,8 +1618,8 @@ def _steps(
 
     if not set(staged_widths) <= set(batch_widths) or any(b < 2 for b in batch_widths):
         raise ValueError("batch widths are two rows or more, and only a batch width stages its experts")
-    if batch_widths and (vision is not None or page_tokens != context_length):
-        raise ValueError("a batched step takes no images and reads one page of cache a request")
+    if batch_widths and page_tokens != context_length:
+        raise ValueError("a batched step reads one page of cache a request")
     if drafter is not None and drafter.drafts + 1 > decode_width:
         raise ValueError(f"a verify step of {drafter.drafts + 1} rows does not fit the decode width {decode_width}")
     towers, contract = {}, None

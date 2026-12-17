@@ -757,8 +757,9 @@ fn load_verify(root: &Path, config: &Config, vocab: i64) -> Result<Artifact> {
 }
 
 /// Load the pack's batched programs, narrowest first, and check each one's interface: a step of
-/// one token for each of its rows, each at its own position, with routed experts also the count of
-/// the step's requests, writing every row's logits and greedy token.
+/// one token for each of its rows, each at its own position, in a pack with a tower also each row's
+/// M-RoPE position, with routed experts also the count of the step's requests, writing every row's
+/// logits and greedy token.
 fn load_batches(root: &Path, config: &Config, vocab: i64) -> Result<Vec<(usize, Artifact)>> {
     config
         .batch_sizes
@@ -772,12 +773,24 @@ fn load_batches(root: &Path, config: &Config, vocab: i64) -> Result<Vec<(usize, 
             if counted {
                 check_buffer(&batch, "count", "i64", "input", &[1])?;
             }
+            if config.vision.is_some() {
+                check_buffer(
+                    &batch,
+                    STEP_INPUTS[0],
+                    "i64",
+                    "input",
+                    &input_shape(STEP_INPUTS[0], rows),
+                )?;
+            }
             check_buffer(&batch, "logits", "f32", "output", &[rows, vocab])?;
             check_buffer(&batch, "token", "i64", "output", &[rows])?;
-            let inputs = ["position", "tokens", "count"];
+            let inputs: Vec<&str> = ["position", "tokens"]
+                .into_iter()
+                .chain(config.vision.iter().map(|_| STEP_INPUTS[0]))
+                .chain(counted.then_some("count"))
+                .collect();
             ensure!(
-                batch.program.inputs == inputs[..2 + counted as usize]
-                    && batch.program.outputs == ["logits", "token"],
+                batch.program.inputs == inputs && batch.program.outputs == ["logits", "token"],
                 "invalid batched generation interface"
             );
             Ok((size, batch))
@@ -1395,11 +1408,15 @@ impl Generator {
             .iter()
             .position(|(rows, ..)| *rows >= count)
             .with_context(|| format!("no batched program holds {count} requests"))?;
+        // A row embeds a text token: an image request's prompt runs to its end alone.
         ensure!(
             requests.iter().all(|request| !request.stopped
                 && request.position < request.capacity()
-                && request.rows.is_none()),
-            "a request of the batch is stopped, its region is full or it holds an image"
+                && request
+                    .rows
+                    .as_ref()
+                    .is_none_or(|rows| rows.row(request.position).1 < 0)),
+            "a request of the batch is stopped, its region is full or its next token is an image's"
         );
         let padding = self.padding.as_ref().context("no padding region")?;
         let (rows, executor, tables) = &mut self.batches[index];
@@ -1433,6 +1450,18 @@ impl Generator {
             |values: &[i64]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
         executor.bind("position", &words_of(&positions))?;
         executor.bind("tokens", &words_of(&tokens))?;
+        if self.tower.is_some() {
+            // A padded row rotates at position zero.
+            let mrope: Vec<i64> = held
+                .iter()
+                .enumerate()
+                .flat_map(|(row, request)| match (row < count, &request.rows) {
+                    (true, Some(rows)) => rows.row(request.position).0,
+                    _ => [0; 3],
+                })
+                .collect();
+            executor.bind(STEP_INPUTS[0], &words_of(&mrope))?;
+        }
         if executor.program().inputs.iter().any(|name| name == "count") {
             executor.bind("count", &(count as i64).to_le_bytes())?;
         }
