@@ -888,8 +888,8 @@ impl SimplifyCtx {
             .collect()
     }
 
-    /// The ranges where the test `cond` holds, or fails: each name the test compares with a value of known range is
-    /// held to the side the test says. `None` where no value is left to a name, so the side is never reached. A
+    /// The ranges where the test `cond` holds, or fails: each name the two sides of the test are a sum of is held to
+    /// what the test and the ranges of the rest of the sum leave it. `None` where no value is left to a name, so the side is never reached. A
     /// test that bounds no name (a disjunction that holds, a comparison of two expressions) leaves the ranges as
     /// they are.
     pub fn assuming(&self, cond: &Expression, holds: bool) -> Option<SimplifyCtx> {
@@ -902,56 +902,66 @@ impl SimplifyCtx {
             }
             (Operation::LogicalAnd, false) | (Operation::LogicalOr, true) => Some(self.clone()),
             _ => {
+                let mut terms = Vec::new();
+                signed_terms(left, 1, &mut terms);
+                signed_terms(right, -1, &mut terms);
+                let Some(sum) = collected(terms) else {
+                    return Some(self.clone());
+                };
+                // Where the test puts `left - right`: what is not the first value of a range, or not the last, is past it.
+                let apart = || sum_range(&sum, self).filter(|range| range.lo * range.hi == 0);
+                let (low, high) = match (op, holds) {
+                    (Operation::Less, true) | (Operation::GreaterEqual, false) => (None, Some(-1)),
+                    (Operation::LessEqual, true) | (Operation::Greater, false) => (None, Some(0)),
+                    (Operation::Greater, true) | (Operation::LessEqual, false) => (Some(1), None),
+                    (Operation::GreaterEqual, true) | (Operation::Less, false) => (Some(0), None),
+                    (Operation::Equal, true) | (Operation::NotEqual, false) => (Some(0), Some(0)),
+                    (Operation::Equal, false) | (Operation::NotEqual, true) => match apart() {
+                        Some(range) if range.lo == range.hi => return None,
+                        Some(range) if range.lo == 0 => (Some(1), None),
+                        Some(_) => (None, Some(-1)),
+                        None => return Some(self.clone()),
+                    },
+                    _ => return Some(self.clone()),
+                };
                 let mut out = self.clone();
-                // The test as `name op value`, read from either side.
-                for (side, value, mirrored) in [(left, right, false), (right, left, true)] {
-                    let Some(name) = side.as_var() else {
-                        continue;
-                    };
-                    let Some(bound) = value.range(self) else {
-                        continue;
-                    };
-                    let Some(held) = out.ranges.get(name).copied() else {
-                        continue;
-                    };
-                    // What the name is to the value on this side of the test: `value < name` is `name > value`,
-                    // and where `name < value` fails `name >= value`.
-                    let relation = match (op, mirrored) {
-                        (Operation::Less, true) => Operation::Greater,
-                        (Operation::LessEqual, true) => Operation::GreaterEqual,
-                        (Operation::Greater, true) => Operation::Less,
-                        (Operation::GreaterEqual, true) => Operation::LessEqual,
-                        _ => op,
-                    };
-                    let relation = match (relation, holds) {
-                        (Operation::Less, false) => Operation::GreaterEqual,
-                        (Operation::LessEqual, false) => Operation::Greater,
-                        (Operation::Greater, false) => Operation::LessEqual,
-                        (Operation::GreaterEqual, false) => Operation::Less,
-                        // What is not the first value of a range, or not the last, is past it.
-                        (Operation::Equal, false) | (Operation::NotEqual, true) => match bound {
-                            _ if bound.lo != bound.hi => continue,
-                            _ if bound.lo == held.lo => Operation::Greater,
-                            _ if bound.hi == held.hi => Operation::Less,
-                            _ => continue,
-                        },
-                        (Operation::NotEqual, false) => Operation::Equal,
-                        _ => relation,
-                    };
-                    let narrowed = match relation {
-                        Operation::Less => Interval::new(held.lo, held.hi.min(bound.hi - 1)),
-                        Operation::LessEqual => Interval::new(held.lo, held.hi.min(bound.hi)),
-                        Operation::Greater => Interval::new(held.lo.max(bound.lo + 1), held.hi),
-                        Operation::GreaterEqual => Interval::new(held.lo.max(bound.lo), held.hi),
-                        Operation::Equal => {
-                            Interval::new(held.lo.max(bound.lo), held.hi.min(bound.hi))
+                // Each coordinate is held to what the others leave it, as often as one can say something of another.
+                for _ in &sum {
+                    let before = out.ranges.clone();
+                    for (at, (by, term)) in sum.iter().enumerate() {
+                        let Some((name, held)) = term
+                            .as_var()
+                            .and_then(|name| Some((name, *out.ranges.get(name)?)))
+                        else {
+                            continue;
+                        };
+                        let mut others = sum.clone();
+                        others.remove(at);
+                        let Some(others) = sum_range(&others, &out) else {
+                            continue;
+                        };
+                        // `by` times the coordinate lies between the two.
+                        let low = low.map(|low: i128| low - others.hi);
+                        let high = high.map(|high: i128| high - others.lo);
+                        let by = i128::from(*by);
+                        let (low, high) = match by > 0 {
+                            true => (low, high),
+                            false => (high.map(|end| -end), low.map(|end| -end)),
+                        };
+                        let low = low.map(|low| -(-low).div_euclid(by.abs()));
+                        let high = high.map(|high| high.div_euclid(by.abs()));
+                        let narrowed = Interval::new(
+                            low.map_or(held.lo, |low| low.max(held.lo)),
+                            high.map_or(held.hi, |high| high.min(held.hi)),
+                        );
+                        if narrowed.lo > narrowed.hi {
+                            return None;
                         }
-                        _ => continue,
-                    };
-                    if narrowed.lo > narrowed.hi {
-                        return None;
+                        out.ranges.insert(*name, narrowed);
                     }
-                    out.ranges.insert(*name, narrowed);
+                    if out.ranges == before {
+                        break;
+                    }
                 }
                 Some(out)
             }
@@ -1192,6 +1202,36 @@ mod tests {
         assert_eq!(under_eight("i < 1 ? i : 0"), "0");
         assert_eq!(under_eight("3 == i ? i + 1 : 0"), "3 == i ? 4 : 0");
         assert_eq!(under_eight("i < 3 ? i : 0"), "i < 3 ? i : 0");
+    }
+
+    /// `2 * h + l` is a value of four by its digits: where it is at least two, its high digit is one.
+    #[test]
+    fn a_test_of_a_sum_bounds_each_coordinate_of_it() {
+        let mut ctx = SimplifyCtx::empty();
+        ctx.ranges.insert("h".into(), Interval::new(0, 1));
+        ctx.ranges.insert("l".into(), Interval::new(0, 1));
+        let under = |test: &str, holds| {
+            let held = ctx.assuming(&crate::expr::parse(test).unwrap(), holds)?;
+            let ends = |name: &str| held.ranges[&Name::new(name)];
+            let (h, l) = (ends("h"), ends("l"));
+            Some([h.lo, h.hi, l.lo, l.hi])
+        };
+        assert_eq!(under("2 * h + l < 2", false), Some([1, 1, 0, 1]));
+        assert_eq!(under("2 * h + l < 2", true), Some([0, 0, 0, 1]));
+        for one in ["2 * h + l == 1", "1 == l + 2 * h", "1 - l == 2 * h"] {
+            assert_eq!(under(one, true), Some([0, 0, 1, 1]));
+        }
+        assert_eq!(under("h + l == 0", false), Some([0, 1, 0, 1]));
+        assert_eq!(under("l < h", true), Some([1, 1, 0, 0]));
+        assert_eq!(under("h + l <= 2", false), None);
+        assert_eq!(
+            crate::expr::parse("2 * h + l < 2 ? 0 : 2 * h + l - 2")
+                .unwrap()
+                .simplify(&ctx)
+                .unwrap()
+                .to_string(),
+            "2 * h + l < 2 ? 0 : 2 + l - 2"
+        );
     }
 
     #[test]
