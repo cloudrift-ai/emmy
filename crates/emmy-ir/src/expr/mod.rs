@@ -1522,7 +1522,7 @@ impl Expression {
                 if cond.is_falsy() {
                     return if_false.simplify_as(ctx, class);
                 }
-                if let Some(opposite) = cond.opposite(ctx) {
+                if let Some(opposite) = cond.opposite_of_a_guard(ctx) {
                     let (one, other) = (if_false.clone(), if_true.clone());
                     return Expression::new(Expr::Ternary(opposite, one, other))
                         .simplify_as(ctx, class);

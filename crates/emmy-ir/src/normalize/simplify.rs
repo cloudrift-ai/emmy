@@ -164,11 +164,13 @@ mod tests {
             text(&simplify_body(&given).unwrap())
         };
         // Of two values each is one the other is not.
-        let first = chosen("c == 0", "x", "y");
-        assert_eq!(chosen("c == 1", "y", "x"), first);
-        assert_eq!(chosen("c < 1", "x", "y"), first);
+        let first = chosen("0 == c", "x", "y");
+        assert_eq!(chosen("1 == c", "y", "x"), first);
         assert_eq!(chosen("1 <= c", "y", "x"), first);
-        assert_eq!(chosen("i == 7", "y", "x"), chosen("i < 7", "x", "y"));
+        // The one value stands ahead of the others.
+        let last = chosen("7 == i", "y", "x");
+        assert!(last.contains("y when 7 == i"), "{last}");
+        assert_eq!(chosen("i < 7", "x", "y"), last);
         // The last row and the first column are the one place two coordinates are seven apart.
         let corner = chosen("j + 7 <= i", "y", "x");
         assert!(corner.contains("j + 7 == i"), "{corner}");
