@@ -528,7 +528,7 @@ struct Chain {
 
 impl Chain {
     /// The most of the body the chain takes as a recurrence: every state a step, and what it starts from one more
-    /// ([`Steps::from_neutral`]).
+    /// ([`Steps::neutral_start`]).
     fn most(&self) -> usize {
         (self.states.len() + 1) * self.step
     }
@@ -1065,7 +1065,7 @@ impl Steps<'_> {
                     else {
                         return Ok(false);
                     };
-                    Ok(self.from_neutral(*value, first, &proved)?.is_some())
+                    Ok(self.neutral_start(*value, first, &proved)?.is_some())
                 };
                 steps.push(own().map_err(|err| err.to_string())?);
             }
@@ -1086,7 +1086,7 @@ impl Steps<'_> {
 
     /// The neutral value the state `first` is the proved step from, the one ahead of the state `next`, and that step: the
     /// first of a running sum is the row it adds, as a sum from zero has it.
-    fn from_neutral(
+    fn neutral_start(
         &mut self,
         first: usize,
         next: usize,
@@ -1263,7 +1263,7 @@ impl Steps<'_> {
                 }
             }
             if let (0, Start::Value(first)) = (ahead, seed)
-                && let Some((start, step)) = self.from_neutral(first, states[0], &proved)?
+                && let Some((start, step)) = self.neutral_start(first, states[0], &proved)?
             {
                 seed = start;
                 states.insert(0, first);

@@ -27,7 +27,7 @@ use super::copies::{
     Apart, PLACE, Site, is_copy, merged_at_each, read_at, replaced, slice, stands_alone, taken_off,
 };
 use super::definitions::fresh;
-use super::demand::read_under;
+use super::demand::{Facts, read_under};
 use super::{assign, coordinates, expanded, inner_ctx, read_counts, with_bodies};
 use crate::body::{Body, free_names};
 use crate::dtype::{DType, promote};
@@ -309,7 +309,7 @@ fn choice(
     arms: impl Iterator<Item = (Expression, Expression)>,
     dtype: DType,
     taken: &mut HashSet<Name>,
-) -> Vec<Arc<Statement>> {
+) -> Body {
     let mut out: Vec<Arc<Statement>> = Vec::new();
     let mut branches: Vec<SelectBranch> = Vec::new();
     for (select, arm) in arms {
@@ -332,14 +332,11 @@ fn choice(
         name,
         branches: branches.into(),
     })));
-    out
+    Body::new(out)
 }
 
 /// `body` with each statement `by` gives others for those others.
-fn spliced(
-    body: &Body,
-    by: &mut dyn FnMut(&Arc<Statement>) -> Option<Vec<Arc<Statement>>>,
-) -> Body {
+fn spliced(body: &Body, by: &mut dyn FnMut(&Arc<Statement>) -> Option<Body>) -> Body {
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         let nested = stmt.nested();
@@ -349,7 +346,7 @@ fn spliced(
             continue;
         }
         match by(stmt) {
-            Some(others) => out.extend(others),
+            Some(others) => out.extend(others.stmts().iter().cloned()),
             None => out.push(stmt.clone()),
         }
     }
@@ -719,15 +716,19 @@ pub(super) fn taken(chosen: &Select, ctx: &SimplifyCtx) -> Vec<Option<(Name, i12
 }
 
 /// `branches` without those no point reaches, the last of the rest under no test where no point is left past it,
-/// each integer of coordinates the tests compare read as a coordinate ([`reach_through`]).
+/// each integer of coordinates the tests compare read as a coordinate ([`reach_through`]), and each test beside what
+/// the ones ahead of it leave (`j < i` after `j < i`).
 fn reached(branches: &[SelectBranch], ctx: &SimplifyCtx) -> Vec<SelectBranch> {
-    let (reach, none_left, _) = reach_through(branches, ctx);
-    let mut kept: Vec<SelectBranch> = branches
-        .iter()
-        .zip(&reach)
-        .filter(|(_, reach)| reach.reached)
-        .map(|(branch, _)| branch.clone())
-        .collect();
+    let (reach, mut none_left, _) = reach_through(branches, ctx);
+    let mut left = Facts::default();
+    let mut kept = Vec::with_capacity(branches.len());
+    for (branch, reach) in branches.iter().zip(&reach) {
+        if reach.reached && !left.with(&branch.select, ctx).is_empty() {
+            kept.push(branch.clone());
+            left = left.without(&branch.select, ctx);
+        }
+    }
+    none_left |= left.is_empty();
     match kept.last_mut() {
         Some(last) if none_left => {
             last.select = Expression::literal(Num::Bool(true), LitType::Bool)
@@ -1490,15 +1491,16 @@ for i in 0..8:
         let chosen = |tests: [&str; 3]| {
             let seen = text(
                 &flatten_selects(&body(&format!(
-                    "for c in 0..12:
-  a = load A[c]
-  b = load B[c]
-  d = load D[c]
-  v = select:
-    a when {}
-    b when {}
-    d when {}
-  out[c] = v",
+                    "for r in 0..12:
+  for c in 0..12:
+    a = load A[c]
+    b = load B[c]
+    d = load D[c]
+    v = select:
+      a when {}
+      b when {}
+      d when {}
+    out[r, c] = v",
                     tests[0], tests[1], tests[2]
                 )))
                 .unwrap(),
@@ -1525,6 +1527,15 @@ for i in 0..8:
         );
         // A test that says something else takes no value away.
         assert_eq!(chosen(["c < 4", "c % 2 == 0", "true"]).len(), 3);
+        // A test of two coordinates leaves the points it fails at to the ones after it.
+        assert_eq!(
+            chosen(["c < r", "c < r", "true"]),
+            ["a when c < r", "d when true"]
+        );
+        assert_eq!(
+            chosen(["c < r", "r <= c", "true"]),
+            ["a when c < r", "b when true"]
+        );
         // A chunk's number is read as a coordinate is: the tests of the quotient leave no point.
         assert_eq!(
             chosen(["1 <= c / 4", "c / 4 < 1", "true"]),

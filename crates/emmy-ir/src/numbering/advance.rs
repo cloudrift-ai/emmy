@@ -303,8 +303,8 @@ impl Proved {
         let read = |body: &Body| -> Vec<(usize, Site, String)> {
             let (read, mut uses) = (Read::of(body), uses(body));
             let each = read.sites.iter().filter_map(|site| {
-                let held = read.numbering.sites[*site as usize].clone();
-                Some((*site as usize, held.clone(), uses.remove(&held.place)?))
+                let held = read.numbering.sites[*site as usize];
+                Some((*site as usize, held, uses.remove(&held.place)?))
             });
             each.collect()
         };

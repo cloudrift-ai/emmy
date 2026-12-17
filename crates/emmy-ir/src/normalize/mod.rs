@@ -386,6 +386,8 @@ mod in_place;
 pub mod nests;
 pub mod outline;
 pub mod place;
+#[cfg(test)]
+mod random;
 pub mod ranges;
 pub mod repeated;
 pub mod roll;

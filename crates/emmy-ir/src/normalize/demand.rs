@@ -33,21 +33,21 @@ use crate::{Name, Result};
 /// What holds wherever something is read: the integer polyhedron of the tests over coordinates, and the tests that
 /// are no constraint on them, each a conjunct.
 #[derive(Clone, Default, PartialEq)]
-struct Facts {
+pub(super) struct Facts {
     held: IntegerPolyhedron,
     rest: Vec<Expression>,
 }
 
 impl Facts {
     /// These facts and what `condition` says over the coordinates of `ctx`.
-    fn with(&self, condition: &Expression, ctx: &SimplifyCtx) -> Facts {
+    pub(super) fn with(&self, condition: &Expression, ctx: &SimplifyCtx) -> Facts {
         let (held, rest) = IntegerPolyhedron::of(condition, &coordinates(ctx));
         self.and(&Facts { held, rest })
     }
 
     /// These facts and that `condition` does not hold, where it is one test: what fails of two says nothing of
     /// either.
-    fn without(&self, condition: &Expression, ctx: &SimplifyCtx) -> Facts {
+    pub(super) fn without(&self, condition: &Expression, ctx: &SimplifyCtx) -> Facts {
         let mut out = self.clone();
         if let Some(test) = Constraint::of(condition, &coordinates(ctx)) {
             // A point that fails an equality lies to one side of it or to the other, where the ranges leave both.
@@ -61,6 +61,11 @@ impl Facts {
             }
         }
         out
+    }
+
+    /// Whether they hold at no point.
+    pub(super) fn is_empty(&self) -> bool {
+        self.held.is_empty()
     }
 
     /// These facts and `other`'s.

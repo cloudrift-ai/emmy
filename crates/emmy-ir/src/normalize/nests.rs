@@ -29,6 +29,8 @@ use std::sync::Arc;
 
 use super::axes::{loop_over, nest_over, storage_order};
 use super::canonical::{AffineTerms, affine_node, affine_terms};
+use super::ranges::canonical_directions;
+use super::siblings::reductions_apart;
 use super::{extend_simplify_ctx, operations, until_final};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine, exposed_defines, free_names};
@@ -161,8 +163,9 @@ fn gather(
     Ok(())
 }
 
-/// What `store` needs of the statements `above`, then `store`. A reduce loop is cut to the reductions it needs: one
-/// that two nests share holds another's.
+/// What `store` needs of the statements `above`, then `store`. A reduce loop is cut to the reductions it needs, each a
+/// loop of its own: which ones stand in one loop, and the way that loop walks, is what the loops around them let, and
+/// those are what the nests are asked for.
 fn needed(
     above: &[(usize, Arc<Statement>)],
     store: (usize, Arc<Statement>),
@@ -174,11 +177,14 @@ fn needed(
             .iter()
             .any(|name| wanted.contains(name))
         {
-            let cut = Body::new(vec![stmt.clone()]).cone(&wanted)?;
-            for stmt in cut.stmts() {
-                wanted.extend(free_names(stmt));
-                kept.push((*at, stmt.clone()));
+            let mut read = Vec::new();
+            for part in reductions_apart(stmt)? {
+                for stmt in Body::new(vec![part]).cone(&wanted)?.stmts() {
+                    read.extend(free_names(stmt));
+                    kept.push((*at, stmt.clone()));
+                }
             }
+            wanted.extend(read);
         }
     }
     kept.reverse();
@@ -191,9 +197,13 @@ impl Nest {
     }
 
     /// The nest with its loops in storage order, and what it computes: the key the nests are ordered by. Two nests
-    /// that compute alike are told apart by the buffers they store.
+    /// that compute alike are told apart by the buffers they store. Its reductions walk
+    /// the way their own reads go from here on: the loop they stand in holds other nests' too, and walks the way theirs go.
     fn in_storage_order(mut self) -> Result<((Number, Vec<Name>), Nest)> {
-        let flat = self.flat();
+        let flat = canonical_directions(&self.flat())?;
+        for ((_, held), turned) in self.stmts.iter_mut().zip(flat.stmts()) {
+            *held = turned.clone();
+        }
         let chain: Vec<Loop> = self
             .loops
             .iter()
@@ -2580,5 +2590,59 @@ for i in 0..4:
         assert_eq!(key("k + i + 4 * j"), key("k + 4 * j + i"));
         assert_eq!(key("k < i ? i + 4 * j : 0"), key("k < i ? 4 * j + i : 0"));
         assert_ne!(key("k + i + 4 * j"), key("k + 2 * i + j"));
+    }
+
+    #[test]
+    fn a_nests_reductions_are_read_the_way_its_own_reads_go() {
+        // Two sums of four rows share a loop, and the second reads both ways: the first is the same nest either way.
+        let shared = "for i in 0..6:
+  for j in 0..2:
+    for k in 0..4:
+      x = load X[j + k, 5 - i]
+      w = load W[k]
+      p = x * w
+      s <- add(s, p) over k
+    O[i, j] = s
+for i in 0..6:
+  for j in 0..2:
+    for k in 0..2:
+      u = load X[j + k, j / 2]
+      t <- add(t, u) over k
+    for k in 0..4:
+      y = load Y[2 * k, 1 <= i ? i - 1 : 0]
+      z = load Y[5 - k, 1]
+      q = y * z
+      m <- maximum(m, q) over k
+    v = t + m
+    P[i, j] = v";
+        // Of one nest too: whether its two reductions share a loop is what the loops around them let.
+        let parted = "w0 = load W[0]
+for i in 0..6:
+  for j in 0..2:
+    for k in 0..3:
+      a = load X[j + k, i]
+      b = a * w0
+      s <- add(s, b) over k
+    for l in 0..3:
+      for m in 0..3:
+        c = load X[i % 2, i]
+        d = load Y[5 - m, 2 * m + 2]
+        e = c * d
+        t <- maximum(t, e) over m
+      u <- maximum(u, t) over l
+    v = s - u
+    O[i, j] = v
+for i in 0..2:
+  for j in 0..4:
+    for l in 0..3:
+      for k in 0..2:
+        f = load X[i + k, 1]
+        x <- add(x, f) over k
+      z <- add(z, x) over l
+    P[i, j] = z";
+        for given in [shared, parted] {
+            let one = operations_over_shared_loops(&body(given)).unwrap();
+            assert_eq!(operations_over_shared_loops(&one).unwrap(), one);
+        }
     }
 }

@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::siblings::every_reduction_apart;
 use super::{canonicalize_expressions, inner_ctx, simplify_stmt, with_bodies};
 use crate::axis::{Axis, Dim, Range};
 use crate::body::Body;
@@ -83,18 +84,23 @@ fn scope(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
 /// `body` with every reduction over its range in the direction every read by its axis goes up in: `x[7 - k]` over
 /// `0..8` is `x[k]`. Where some reads go up and some down whichever way it walks (a convolution as it is defined), it
 /// is the one of the two bodies that stands first in the canonical order. How many reads go which way says nothing: a
-/// read spelled twice is one read.
-pub fn canonical_directions(body: &Body) -> Result<Body> {
+/// read spelled twice is one read. Each reduction goes its own way, whichever others its loop folds: one that goes
+/// another way than the rest stands in a loop of its own, until the loops are merged.
+pub fn canonical_directions(given: &Body) -> Result<Body> {
     let mut mixed = Vec::new();
-    let mut body = upward(body, &SimplifyCtx::empty(), &mut Vec::new(), &mut mixed)?;
+    let apart = every_reduction_apart(given)?;
+    let mut body = upward(&apart, &SimplifyCtx::empty(), &mut Vec::new(), &mut mixed)?;
     for (path, ctx) in mixed {
         let here = at(&body, &path);
         let other = replaced(&body, &path, &turned(&here, &ctx)?);
-        if standing(&other, &path)? < standing(&body, &path)? {
+        if standing(&other, &path, &ctx)? < standing(&body, &path, &ctx)? {
             body = other;
         }
     }
-    Ok(body)
+    Ok(match body == apart {
+        true => given.clone(),
+        false => body,
+    })
 }
 
 /// Where a statement stands: the place of each block around it and then its own.
@@ -234,9 +240,11 @@ fn replaced(body: &Body, path: &[usize], by: &Arc<Statement>) -> Body {
 }
 
 /// Where the canonical order would stand the statement of `body` at `path`: by what it computes with each buffer its
-/// role, and then with each buffer its name.
-fn standing(body: &Body, path: &[usize]) -> Result<[Key; 2]> {
+/// role, and then with each buffer its name. The statement is read as the simplifier leaves its canonical spelling: a
+/// choice of two that asks `0 == 1 - k` once its reduction is turned asks `1 == k`, and takes its sides by that.
+fn standing(body: &Body, path: &[usize], ctx: &SimplifyCtx) -> Result<[Key; 2]> {
     let body = canonicalize_expressions(body, &[], true)?;
+    let body = replaced(&body, path, &simplify_stmt(&at(&body, path), ctx)?);
     let role = roles(&body, None);
     let by_role = |name: &Name| match role.get(name) {
         Some(role) => Key::Int(*role as i64),
@@ -323,5 +331,26 @@ mod tests {
         // A test says nothing of the way.
         let tested = walked("0..4", "k < 3 ? k : 0", "k");
         assert!(tested.contains("[a0 < 3 ? a0 : 0]"), "{tested}");
+    }
+
+    #[test]
+    fn a_choice_of_two_under_a_reduction_that_reads_both_ways_is_one_choice() {
+        let walked = |first: &str, test: &str, second: &str, weight: &str| {
+            normal(&format!(
+                "for i in 0..6:\n  for k in 0..2:\n    x = load X[{first}]\n    n = -(x)\n    y = load Y[{second}]\n    c = select:\n      n when {test}\n      y when true\n    z = load Z[{weight}, i]\n    p = c * z\n    s <- maximum(s, p) over k\n  O[i] = s"
+            ))
+        };
+        let one = walked("k", "1 <= k", "1 - k", "k");
+        assert_eq!(walked("1 - k", "k < 1", "k", "1 - k"), one);
+    }
+
+    #[test]
+    fn each_reduction_of_a_loop_walks_its_own_way() {
+        let walked = |read: &str| {
+            normal(&format!(
+                "for i in 0..6:\n  for k in 0..4:\n    x = load X[{read}]\n    s <- add(s, x) over k\n    y = load Y[k / 2, k]\n    z = load Z[5 - k, 2 * i]\n    p = y * z\n    t <- add(t, p) over k\n  v = s - t\n  O[i] = v"
+            ))
+        };
+        assert_eq!(walked("i + 3 - k"), walked("i + k"));
     }
 }

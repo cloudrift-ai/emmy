@@ -110,19 +110,12 @@ fn parted(body: &Body, walk: &Walk) -> Result<Body> {
     let mut strands: Vec<std::ops::Range<usize>> = Vec::new();
     for stmt in body.stmts() {
         let from = out.len();
-        match &**stmt {
-            Statement::Loop(l) if walk_of(stmt).as_ref() == Some(walk) => {
-                let parts = reductions(&l.body).into_iter();
-                out.extend(parts.map(|body| Arc::new(Statement::Loop(Loop { body, ..l.clone() }))));
-            }
-            _ => {}
+        match walk_of(stmt).as_ref() == Some(walk) {
+            true => out.extend(reductions_apart(stmt)?),
+            false => out.push(stmt.clone()),
         }
-        match out.len() - from {
-            0 | 1 => {
-                out.truncate(from);
-                out.push(stmt.clone());
-            }
-            _ => strands.push(from..out.len()),
+        if out.len() - from > 1 {
+            strands.push(from..out.len());
         }
     }
     if strands.is_empty() {
@@ -141,15 +134,50 @@ fn parted(body: &Body, walk: &Walk) -> Result<Body> {
     })
 }
 
+/// `stmt`, a loop with each reduction it folds in a loop of its own.
+pub(super) fn reductions_apart(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statement>>> {
+    let parts = match &**stmt {
+        Statement::Loop(l) => reductions(&l.body)?,
+        _ => Vec::new(),
+    };
+    Ok(match parts.len() {
+        0 | 1 => vec![stmt.clone()],
+        _ => (parts.into_iter())
+            .map(|body| with_bodies(stmt, vec![body]))
+            .collect(),
+    })
+}
+
+/// `body` with every reduction in a loop of its own, at every depth, each value named once: `body` itself where each
+/// has one.
+pub(super) fn every_reduction_apart(body: &Body) -> Result<Body> {
+    fn scope(body: &Body) -> Result<Body> {
+        let mut out = Vec::with_capacity(body.len());
+        for stmt in body.stmts() {
+            for part in reductions_apart(stmt)? {
+                let nested = part.nested();
+                let nested = nested.iter().map(scope).collect::<Result<Vec<Body>>>()?;
+                out.push(with_bodies(&part, nested));
+            }
+        }
+        Ok(body.rebuilt(out))
+    }
+    let apart = scope(body)?;
+    Ok(match apart == *body {
+        true => body.clone(),
+        false => distinct_names(&apart),
+    })
+}
+
 /// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one;
 /// none where the body does more than fold.
-fn reductions(body: &Body) -> Vec<Body> {
+fn reductions(body: &Body) -> Result<Vec<Body>> {
     if body
         .iter_stmts()
         .iter()
         .any(|stmt| matches!(**stmt, Statement::Write(_)))
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let states = body.escaping_states();
     let folds = |stmt: &Statement| {
@@ -160,7 +188,7 @@ fn reductions(body: &Body) -> Vec<Body> {
     let order: Vec<Name> = body.stmts().iter().flat_map(|stmt| folds(stmt)).collect();
     // A state two statements fold is no reduction of its own.
     if order.len() != states.len() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut parts: Vec<(HashSet<Name>, BTreeSet<usize>)> = Vec::new();
     for state in order {
@@ -181,12 +209,10 @@ fn reductions(body: &Body) -> Vec<Body> {
         parts = apart;
         parts.push(held);
     }
-    let of = |(_, held): (_, BTreeSet<usize>)| {
-        body.rebuilt(
-            held.into_iter()
-                .map(|index| body.stmts()[index].clone())
-                .collect(),
-        )
+    let of = |(states, held): (HashSet<Name>, BTreeSet<usize>)| {
+        let held = held.into_iter().map(|index| body.stmts()[index].clone());
+        let states: Vec<Name> = states.into_iter().collect();
+        body.rebuilt(held.collect()).cone(&states)
     };
     parts.into_iter().map(of).collect()
 }
