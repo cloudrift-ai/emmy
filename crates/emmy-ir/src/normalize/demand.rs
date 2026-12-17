@@ -16,7 +16,7 @@
 //! parameters' loops. Of a buffer a body knows no shape but what the index says itself: it reads inside the buffer at
 //! every point, so every place between two it takes is one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::subroutines::RETURN;
@@ -92,18 +92,39 @@ impl Facts {
 }
 
 /// Per buffer whose shape the body states, the extent of each index position, where it is static.
-type Extents = HashMap<Name, Vec<Option<i64>>>;
+type Cells = HashMap<Name, Vec<Option<i64>>>;
+
+/// What a body says of the buffers it reads.
+struct Extents {
+    cells: Cells,
+    /// The guards in the indices of its loads: the places values are read at.
+    places: HashSet<Expression>,
+}
 
 /// `body` with every value simplified under the predicates it is read under.
 pub fn simplify_under_demand(body: &Body) -> Result<Body> {
-    let mut extents = Extents::new();
-    cell_extents(body, &mut Vec::new(), &mut extents);
+    let mut extents = Extents {
+        cells: Cells::new(),
+        places: HashSet::new(),
+    };
+    cell_extents(body, &mut Vec::new(), &mut extents.cells);
+    fn guards(e: &Expression, out: &mut HashSet<Expression>) {
+        if matches!(&**e, Expr::Ternary(..)) {
+            out.insert(e.clone());
+        }
+        e.children().iter().for_each(|child| guards(child, out));
+    }
+    for stmt in body.iter_stmts() {
+        if let Statement::Load(load) = &*stmt {
+            (load.index.iter()).for_each(|at| guards(at, &mut extents.places));
+        }
+    }
     let empty = SimplifyCtx::empty();
     scope(body, &Facts::default(), &HashMap::new(), &empty, &extents)
 }
 
 /// The shape of every subroutine's storing kernel in `body`: the loops over its parameters.
-fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Extents) {
+fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Cells) {
     for stmt in body.stmts() {
         match &**stmt {
             Statement::Loop(l) => {
@@ -169,6 +190,37 @@ fn assume(
             false => seen.simplify_as(ctx, class).map(Some),
         }
     })
+}
+
+/// `expression` as [`assume`] has it, but where a test of one of `places` stays open: it goes on reading the place, as
+/// the load beside it does whatever its readers say. A guard of nothing but the axes `walked` is that read's own, and
+/// no place.
+fn tested(
+    expression: &Expression,
+    facts: &Facts,
+    walked: &[Name],
+    ctx: &SimplifyCtx,
+    class: ExprClass,
+    places: &HashSet<Expression>,
+) -> Result<Expression> {
+    let seen = assume(expression, facts, ctx, class)?;
+    let place = |e: &Expression| {
+        places.contains(e) && !e.free_vars().iter().all(|name| walked.contains(name))
+    };
+    fn reads(e: &Expression, place: &dyn Fn(&Expression) -> bool) -> bool {
+        place(e) || e.children().iter().any(|child| reads(child, place))
+    }
+    if seen.as_literal().is_some() || !reads(expression, &place) {
+        return Ok(seen);
+    }
+    match expression.operation() {
+        Some((op @ (Operation::LogicalAnd | Operation::LogicalOr), [left, right])) => {
+            let left = tested(left, facts, walked, ctx, class, places)?;
+            let right = tested(right, facts, walked, ctx, class, places)?;
+            Expression::binary(op, left, right).simplify_as(ctx, class)
+        }
+        _ => Ok(expression.clone()),
+    }
 }
 
 /// `body` with every expression read under `test`, and every guard `test` decides gone with it: what `body` computes
@@ -394,7 +446,7 @@ fn under(
     ctx: &SimplifyCtx,
     extents: &Extents,
 ) -> Result<Arc<Statement>> {
-    let shape = |buffer: &Name| extents.get(buffer).cloned().unwrap_or_default();
+    let shape = |buffer: &Name| extents.cells.get(buffer).cloned().unwrap_or_default();
     let (held_index, cells): (&Exprs, Vec<Option<i64>>) = match &**stmt {
         Statement::Load(load) => (&load.index, shape(&load.input)),
         Statement::Recur(recur) => (&recur.args, shape(&Name::from(RETURN))),
@@ -408,7 +460,7 @@ fn under(
         ),
         _ => {
             let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {
-                assume(expression, facts, ctx, class)
+                tested(expression, facts, walked, ctx, class, &extents.places)
             })?;
             let inside = match &*seen {
                 Statement::Loop(l) if l.range.is_some() => {
@@ -523,6 +575,51 @@ for i in 0..8:
         let (short, long) = (seen(&kernel(4)), seen(&kernel(16)));
         assert!(short.contains("i < 2 ? i : 0"), "{short}");
         assert!(!long.contains("i < 2 ? i : 0"), "{long}");
+    }
+
+    #[test]
+    fn a_test_of_the_place_a_load_is_read_at_goes_on_reading_it() {
+        // A padded read of a padded row: the load keeps its guard, for no one says how long `H` is, and so does the
+        // test beside it. The reader that decides the test outright still does.
+        let padded = |reader: &str| {
+            seen(&format!(
+                "
+for i in 0..8:
+  h = load H[i < 4 ? i : 0]
+  z = load Z[0]
+  v = select:
+    h when (i < 4 ? i : 0) < 3
+    z when true
+  w = select:
+    v when {reader}
+    z when true
+  out[i] = w
+"
+            ))
+        };
+        let open = padded("i < 4");
+        assert!(open.contains("h when (i < 4 ? i : 0) < 3"), "{open}");
+        let decided = padded("i < 2");
+        assert!(!decided.contains("< 3"), "{decided}");
+        // What a sum walks is where its own reads are, not where the value is read: the test takes what its reader
+        // says.
+        let walked = seen(
+            "
+for i in 0..8:
+  for k in 0..4:
+    h = load H[i, k < 3 ? k : 0]
+    z = load Z[i]
+    v = select:
+      h when (k < 3 ? k : 0) < 2
+      z when true
+    w = select:
+      v when k < 3
+      z when true
+    s <- add(s, w) over k
+  out[i] = s
+",
+        );
+        assert!(walked.contains("h when k < 2"), "{walked}");
     }
 
     #[test]
