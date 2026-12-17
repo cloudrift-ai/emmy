@@ -262,9 +262,11 @@ impl Proved {
             places: &HashMap<usize, (i64, i64)>,
             add: &dyn Fn(i64) -> Expression,
         ) -> Expression {
+            // A sum that moves holds the integers of a choice it reads, and each of those moves too.
+            let within = e.map_children(&mut |child| moved(child, places, add));
             match places.get(&(Arc::as_ptr(&e.0) as usize)) {
-                Some((_, delta)) => Expression::binary(Operation::Add, e.clone(), add(*delta)),
-                None => e.map_children(&mut |child| moved(child, places, add)),
+                Some((_, delta)) => Expression::binary(Operation::Add, within, add(*delta)),
+                None => within,
             }
         }
         let mut refused = None;
@@ -362,6 +364,29 @@ mod tests {
                 shared(e, &mut held)
             })])
         })
+    }
+
+    #[test]
+    fn a_choice_moves_inside_a_sum_that_moves() {
+        // Row `k` on of a solve by columns: the clamp and what is added to it read the step each.
+        let column = |k: i64| {
+            step(&format!(
+                "for a0 in 0..6:
+  in0 = load x[(a0 < {k} ? 0 : a0 - {k}) + {k}]
+  in1 = load s[a0]
+  v0 = select:
+    in1 when a0 < {k}
+    in0 when true
+  out[a0] = v0"
+            ))
+        };
+        let copies = [column(2), column(3), column(4)];
+        let proved = prove(&copies).unwrap();
+        assert_eq!(proved.steps, 3);
+        for (index, copy) in copies.iter().enumerate() {
+            let there = proved.at(&By::Step(index as i64), 3).unwrap();
+            assert_eq!(normal(&there), normal(copy));
+        }
     }
 
     #[test]
