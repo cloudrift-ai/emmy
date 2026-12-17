@@ -1057,11 +1057,19 @@ impl Expression {
 
     /// The test that holds where this one fails, where a choice of two is read by it and not by this one: the one value
     /// of a range ahead of all the others (`7 == i` for `i < 7`, where `7` is the last value `i` takes, and `j + 7 == i`
-    /// for `i < j + 7`, where the two go no further apart), and of two values the first (`0 == i` for `1 == i`).
+    /// for `i < j + 7`, where the two go no further apart), and of two values the first (`0 == i` for `1 == i`). Two
+    /// values that are one is the test of two that are not.
     pub(crate) fn opposite(&self, ctx: &SimplifyCtx) -> Option<Expression> {
         let (op, [left, right]) = self.operation()? else {
             return None;
         };
+        if op == Operation::NotEqual {
+            return Some(Expression::binary(
+                Operation::Equal,
+                left.clone(),
+                right.clone(),
+            ));
+        }
         let (la, lb) = (left.range(ctx)?, right.range(ctx)?);
         let one =
             |low: i128, high: i128| pinned_sides(right.clone(), left.clone(), lb, la, low, high);
@@ -1091,8 +1099,10 @@ impl Expression {
             (None, Some(last)) => (last, left),
             _ => return self.opposite(ctx),
         };
-        if op != Operation::Equal {
-            return None;
+        match op {
+            Operation::NotEqual => return self.opposite(ctx),
+            Operation::Equal => {}
+            _ => return None,
         }
         let range = value.range(ctx)?;
         (range.hi == i128::from(last) && range.lo < range.hi)
