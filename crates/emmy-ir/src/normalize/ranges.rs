@@ -89,24 +89,37 @@ fn scope(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
 pub fn canonical_directions(given: &Body) -> Result<Body> {
     let mut mixed = Vec::new();
     let apart = every_reduction_apart(given)?;
-    let mut body = upward(&apart, &SimplifyCtx::empty(), &mut Vec::new(), &mut mixed)?;
-    for (path, ctx) in mixed {
-        let here = at(&body, &path);
-        let other = replaced(&body, &path, &turned(&here, &ctx)?);
-        if standing(&other, &path, &ctx)? < standing(&body, &path, &ctx)? {
-            body = other;
-        }
-    }
+    let body = upward(&apart, &SimplifyCtx::empty(), &mut Vec::new(), &mut mixed)?;
+    let body = standing_first(body, &mixed)?;
     Ok(match body == apart {
         true => given.clone(),
         false => body,
     })
 }
 
+/// `body` with each reduction of `mixed`, an outer one ahead of those inside it, the way that stands first. The two
+/// ways of one are compared with those inside it decided under each: a test of both reads each by the other.
+fn standing_first(body: Body, mixed: &[(Path, SimplifyCtx)]) -> Result<Body> {
+    let Some(((path, ctx), rest)) = mixed.split_first() else {
+        return Ok(body);
+    };
+    let inside = rest.iter().take_while(|(held, _)| held.starts_with(path));
+    let (inside, beside) = rest.split_at(inside.count());
+    let turned = replaced(&body, path, &turned(&at(&body, path), ctx)?);
+    let one = standing_first(body, inside)?;
+    let other = standing_first(turned, inside)?;
+    let first = match standing(&other, path, ctx)? < standing(&one, path, ctx)? {
+        true => other,
+        false => one,
+    };
+    standing_first(first, beside)
+}
+
 /// Where a statement stands: the place of each block around it and then its own.
 type Path = Vec<usize>;
 
-/// `body` with each reduction all of whose reads go down turned. The ones with reads both ways join `mixed`.
+/// `body` with each reduction all of whose reads go down turned. The ones with reads both ways, and the ones whose axis
+/// only a test reads, join `mixed`.
 fn upward(
     body: &Body,
     ctx: &SimplifyCtx,
@@ -124,8 +137,8 @@ fn upward(
         {
             match ways(&l.body, l.axis.name) {
                 (false, true) => stmt = turned(&stmt, ctx)?,
-                (true, true) => mixed.push((path.clone(), ctx.clone())),
-                _ => {}
+                (true, false) => {}
+                _ => mixed.push((path.clone(), ctx.clone())),
             }
         }
         let nested = stmt.nested();
@@ -352,5 +365,26 @@ mod tests {
             ))
         };
         assert_eq!(walked("i + 3 - k"), walked("i + k"));
+    }
+
+    #[test]
+    fn two_reductions_one_inside_the_other_take_their_ways_together() {
+        // The inner axis is read by a test alone, which reads the outer one too: each way of one has a way of the other.
+        let one = normal(
+            "for i in 0..4:
+  for k in 0..4:
+    for l in 0..2:
+      a = load X[k / 2, 5 - k]
+      b = load Y[0]
+      c = select:
+        a when l < k + 1
+        b when true
+      d = load Z[5 - i, 2 * i + 2]
+      e = c * d
+      s <- add(s, e) over l
+    t <- maximum(t, s) over k
+  O[i] = t",
+        );
+        assert_eq!(normal(&one), one);
     }
 }
