@@ -1311,7 +1311,7 @@ for i in 0..8:
             "{seen}"
         );
         assert!(
-            seen.contains("load q[8 * (2 <= a0 ? a0 - 2 : 0) + a1 + 16]"),
+            seen.contains("load q[8 * (a0 < 2 ? 0 : a0 - 2) + a1 + 16]"),
             "{seen}"
         );
     }

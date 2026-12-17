@@ -1038,6 +1038,14 @@ impl PyIntegerPolyhedron {
         });
         Ok(constraint.is_some_and(|constraint| self.held.implies(&constraint)))
     }
+
+    /// Whether `comparison` holds at no point; `false` where this does not see it.
+    fn refutes(&self, comparison: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let constraint = emmy_ir::expr::Constraint::of(&expression_from_py(comparison)?, &|name| {
+            self.coordinates.contains(&name)
+        });
+        Ok(constraint.is_some_and(|constraint| self.held.refutes(&constraint)))
+    }
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

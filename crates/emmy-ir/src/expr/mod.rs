@@ -1522,6 +1522,11 @@ impl Expression {
                 if cond.is_falsy() {
                     return if_false.simplify_as(ctx, class);
                 }
+                if let Some(ahead) = cond.ahead_of_the_last(ctx) {
+                    let (first, last) = (if_false.clone(), if_true.clone());
+                    return Expression::new(Expr::Ternary(ahead, first, last))
+                        .simplify_as(ctx, class);
+                }
                 // Each side is read where its test holds or fails: what that pins to a number is that number there,
                 // and the ranges it leaves decide the tests and the remainders of the side.
                 let mut held = if_true.clone();

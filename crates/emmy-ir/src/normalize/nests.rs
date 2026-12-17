@@ -1854,7 +1854,7 @@ for d in 0..4:
     copy[d, i] = v";
         let shared = "for a0 in 0..4:
   for a1 in 0..8:
-    in0 = load s[1 <= a1 ? a1 - 1 : 0, a0]
+    in0 = load s[0 == a1 ? 0 : a1 - 1, a0]
     in1 = load x[a0, a1]
     v0 = in0 + in1
     s[a1, a0] = v0
@@ -1886,7 +1886,7 @@ for w in 0..3:
         let shared = "for a0 in 0..3:
   in0 = load y[a0]
   for a1 in 0..4:
-    in1 = load s[1 <= a0 ? a0 - 1 : 0, a1]
+    in1 = load s[0 == a0 ? 0 : a0 - 1, a1]
     in2 = load x[a0, a1]
     v0 = in1 + in2
     s[a0, a1] = v0
@@ -1918,7 +1918,7 @@ for d in 0..4:
         let shared = "for a0 in 0..8:
   for a1 in 0..4:
     for a2 in 0..4:
-      in0 = load s[1 <= a0 ? a0 - 1 : 0, a2]
+      in0 = load s[0 == a0 ? 0 : a0 - 1, a2]
       in1 = load m[a1, a2]
       v0 = in0 * in1
       acc0 <- add(acc0, v0) over a2
@@ -1985,12 +1985,12 @@ for u in 0..8:
     out[u, c] = r";
         let shared = "for a0 in 0..8:
   for a1 in 0..4:
-    in0 = load s[1 <= a0 ? a0 - 1 : 0, a1]
+    in0 = load s[0 == a0 ? 0 : a0 - 1, a1]
     in1 = load x[a0, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
   for a2 in 0..4:
-    in2 = load s[1 <= a0 ? a0 - 1 : 0, a2]
+    in2 = load s[0 == a0 ? 0 : a0 - 1, a2]
     acc0 <- add(acc0, in2) over a2
   for a3 in 0..4:
     in3 = load x[a0, a3]
@@ -2162,7 +2162,7 @@ for u in 0..8:
   r = v * w
   out[u] = r";
         let shared = "for a0 in 0..8:
-  in0 = load s[1 <= a0 ? a0 - 1 : 0]
+  in0 = load s[0 == a0 ? 0 : a0 - 1]
   in1 = load y[a0 / 4]
   in2 = load x[a0]
   v0 = in0 + in2
@@ -2188,7 +2188,7 @@ for c in 0..8:
   out[c] = last";
         let shared = "for a0 in 0..8:
   for a1 in 0..8:
-    in0 = load s[1 <= a0 ? a0 - 1 : 0, 2 * (a1 % 4) + 1]
+    in0 = load s[0 == a0 ? 0 : a0 - 1, 2 * (a1 % 4) + 1]
     in1 = load x[a0, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
@@ -2217,7 +2217,7 @@ for c in 0..4:
   out[c] = last";
         let shared = "for a0 in 0..4:
   for a1 in 0..8:
-    in0 = load s[1 <= a1 ? a1 - 1 : 0, a0]
+    in0 = load s[0 == a1 ? 0 : a1 - 1, a0]
     v0 = exp(in0)
     in1 = load x[a1, a0]
     kept[a1, a0] = v0
@@ -2283,13 +2283,13 @@ for c in 0..4:
   out[c] = y0";
         let shared = "for a0 in 0..8:
   for a1 in 0..4:
-    in0 = load s[1 <= a0 ? a0 - 1 : 0, -a1 + 3]
+    in0 = load s[0 == a0 ? 0 : a0 - 1, -a1 + 3]
     in1 = load x[a0, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
 for a2 in 0..4:
   in2 = load s[7, a2]
-  in3 = load r[1 <= a2 ? a2 - 1 : 0]
+  in3 = load r[0 == a2 ? 0 : a2 - 1]
   v1 = in2 * in3
   r[a2] = v1
   in4 = load r[a2]
@@ -2325,8 +2325,8 @@ for d in 0..8:
   p[d] = v";
         let shared = "for a0 in 0..5:
   for a1 in 0..8:
-    in0 = load s[1 <= a0 ? a0 - 1 : 0, a1]
-    in1 = load r[1 <= a0 ? a0 - 1 : 0, a1]
+    in0 = load s[0 == a0 ? 0 : a0 - 1, a1]
+    in1 = load r[0 == a0 ? 0 : a0 - 1, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
   for a2 in 0..8:
@@ -2335,7 +2335,7 @@ for d in 0..8:
       in3 = load w[a2, a3]
       v1 = in2 * in3
       acc0 <- add(acc0, v1) over a3
-    in4 = load r[1 <= a0 ? a0 - 1 : 0, a2]
+    in4 = load r[0 == a0 ? 0 : a0 - 1, a2]
     v2 = acc0 + in4
     r[a0, a2] = v2
 for a4 in 0..8:

@@ -352,6 +352,18 @@ pub(crate) fn value_canonical(
     coordinate: Option<Coordinate>,
 ) -> Expression {
     let e = e.map_children(&mut |child| value_canonical(child, rank, class, coordinate));
+    // A choice by a bound on coordinates reads the end of a range, never the start of the rest: `i < 3 ? a : b` is
+    // `3 <= i ? b : a`. A test of two floats has no such complement.
+    if let Expr::Ternary(test, if_true, if_false) = &*e
+        && let Some((Operation::LessEqual, [start, i])) = test.operation()
+        && [start, i].iter().all(|side| match coordinate {
+            Some(coordinate) => integer_depth(side, coordinate).is_some(),
+            None => class == ExprClass::Index,
+        })
+    {
+        let end = Expression::apply(Operation::Less, vec![i.clone(), start.clone()]);
+        return Expression::new(Expr::Ternary(end, if_false.clone(), if_true.clone()));
+    }
     let Some((op, args)) = e.operation() else {
         return e;
     };

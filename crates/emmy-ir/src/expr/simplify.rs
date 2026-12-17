@@ -854,6 +854,24 @@ impl SimplifyCtx {
     }
 }
 
+impl Expression {
+    /// What this test leaves where it fails, as the end of a range: `i < 3` for `3 == i`, where `3` is the last value
+    /// `i` takes and not its first.
+    pub(super) fn ahead_of_the_last(&self, ctx: &SimplifyCtx) -> Option<Expression> {
+        let Some((Operation::Equal, [left, right])) = self.operation() else {
+            return None;
+        };
+        let (last, value) = match (left.int_literal(), right.int_literal()) {
+            (Some(last), None) => (last, right),
+            (None, Some(last)) => (last, left),
+            _ => return None,
+        };
+        let range = value.range(ctx)?;
+        (range.hi == i128::from(last) && range.lo < range.hi)
+            .then(|| Expression::binary(Operation::Less, value.clone(), Expression::int(last)))
+    }
+}
+
 // --- the affine form ------------------------------------------------------------------------------
 
 /// `expression` as `anchor + Σ coeffs[v]·v` over `vars`; `None` when it is not affine in them.
