@@ -54,8 +54,45 @@ pub(super) struct Digit {
 }
 
 impl Parameter {
+    /// The parameter that is `value`, an expression of the coordinates `ctx` holds the ranges of; `None` where a term
+    /// of it has no end.
+    pub(super) fn of(value: &Expression, ctx: &SimplifyCtx) -> Option<Parameter> {
+        let (terms, offset) = terms(value, ctx).ok()?;
+        let digit = |(by, value): (i64, Expression)| {
+            let span = value.exact_range(ctx).and_then(cells_of)?;
+            Some(Digit { by, value, span })
+        };
+        Some(Parameter {
+            digits: terms.into_iter().map(digit).collect::<Option<_>>()?,
+            offset,
+        })
+    }
+
+    /// The parameter as one expression of the coordinates around the value.
+    pub(super) fn value(&self) -> Expression {
+        let digits = self.digits.iter();
+        sum_of(
+            digits.map(|digit| (digit.by, digit.value.clone())),
+            self.offset,
+        )
+    }
+
+    /// The axis it stands over and the coordinate it is, where it is one read as it is.
+    pub(super) fn axis(&self) -> Option<(&Dim, &Expression)> {
+        match &self.digits[..] {
+            [
+                Digit {
+                    span: Span::Axis(extent),
+                    value,
+                    ..
+                },
+            ] => Some((extent, value)),
+            _ => None,
+        }
+    }
+
     /// The least and the greatest value.
-    fn ends(&self) -> (i64, i64) {
+    pub(super) fn ends(&self) -> (i64, i64) {
         let ends = self.digits.iter().map(|digit| match digit.span {
             Span::Cells(lo, hi) if digit.by > 0 => (digit.by * lo, digit.by * hi),
             Span::Cells(lo, hi) => (digit.by * hi, digit.by * lo),

@@ -179,8 +179,9 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
 /// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it, and the
 /// operations of the body the rule leaves in normal form.
 ///
-/// The roll reads the values a body names, and a body may be given with its repeated work named nowhere. So a chain
-/// among the values the rule names is rolled too, and the rule reads the kernel with that recurrence. Each round takes
+/// The roll and the merge of copies read the values a body names, and a body may be given with its repeated work named
+/// nowhere. So a chain among the values the rule names is rolled too, the copies among them are merged, and the rule
+/// reads the kernel with that recurrence or that reduction. Each round takes
 /// the states of a chain out of the body, and a chain that starts from a state of another is there once that one is
 /// rolled. A chain among the statements is one the rule names nothing of, and is rolled after those; a sum in a chain
 /// that is none of them is a reduction then ([`roll_written_out`]). This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form
@@ -192,6 +193,13 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
         let (rolled, _) = roll_chains(&ruled)?;
         if !rolled.ptr_eq(&ruled) {
             return written_out(&rolled).map(Some);
+        }
+        let merged = merge_given_copies(&ruled)?;
+        if !merged.ptr_eq(&ruled) {
+            let merged = written_out(&merged)?;
+            if merged != *written {
+                return Ok(Some(merged));
+            }
         }
         let rolled = roll_written_out(written)?;
         match rolled.ptr_eq(written) {

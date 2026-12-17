@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use super::affine_terms;
 use super::in_place::InPlace;
-use super::outline::{Shape, Site, Sites, Way, outline_value, outline_values, shape};
+use super::outline::{Shape, Site, Sites, by_subroutine, outline_value, outline_values, shape};
 use super::{canonical_subroutine, folded, inner_ctx, without_accum};
 use crate::axis::Axis;
 use crate::body::Body;
@@ -464,7 +464,7 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
     }
     // The groups, by the place of their first value. A value whose sketch no other has is one of its own.
     let mut groups: Vec<(Vec<Name>, Vec<Site>)> = Vec::new();
-    let mut ways: HashMap<u64, Vec<(Way, usize)>> = HashMap::new();
+    let mut several: Vec<(u64, Vec<Site>)> = Vec::new();
     let mut sites = Sites::of(body, &[]);
     for (name, _) in &values {
         let sketch = sketches[name];
@@ -472,19 +472,18 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
             true => sites.at(*name)?,
             false => None,
         };
-        let way = site.as_ref().and_then(Site::read);
-        let held = ways.entry(sketch).or_default();
-        let group = match held.iter().find(|(held, _)| way.as_ref() == Some(held)) {
-            Some((_, group)) => *group,
-            None => {
-                held.extend(way.map(|way| (way, groups.len())));
-                groups.push(Default::default());
-                groups.len() - 1
-            }
-        };
-        groups[group].0.push(*name);
-        groups[group].1.extend(site);
+        match (site, several.iter_mut().find(|(held, _)| *held == sketch)) {
+            (None, _) => groups.push((vec![*name], Vec::new())),
+            (Some(site), Some((_, held))) => held.push(site),
+            (Some(site), None) => several.push((sketch, vec![site])),
+        }
     }
+    for (_, sites) in several {
+        let held = by_subroutine(sites)?.into_iter();
+        groups.extend(held.map(|sites| (sites.iter().map(Site::name).collect(), sites)));
+    }
+    let places: HashMap<Name, usize> = values.iter().map(|(name, _)| *name).zip(0..).collect();
+    groups.sort_by_key(|(names, _)| names.iter().map(|name| places[name]).min());
     let shape_of = |(_, sites): &(Vec<Name>, Vec<Site>)| -> Option<Shape> {
         (!sites.is_empty()).then(|| shape(&sites.iter().collect::<Vec<_>>()))?
     };
@@ -1399,10 +1398,10 @@ for m in 0..3:
     fn a_flat_index_a_site_writes_whole_is_its_row_and_its_column() {
         // One site reads the flat index as a row and a column, beside the row; the other reads it whole, beside its
         // quotient. Of whole rows the flat index is a row and a column there too. One cell less is no whole rows: a
-        // subroutine over rows and columns would read past the buffers, so that site is read another way.
-        let given = |rows: usize| {
+        // subroutine over rows and columns would read past the buffers, and the row and the column are a flat index.
+        let given = |whole: usize, rows: usize| {
             formed(&format!(
-                "for i in 0..4:
+                "for i in 0..{whole}:
   for j in 0..8:
     for k in 0..8:
       a = load A[8 * i + j, k]
@@ -1423,14 +1422,17 @@ for n in 0..3:
   out2[n] = r"
             ))
         };
-        let seen = given(32);
+        let seen = given(4, 32);
         assert!(seen.contains("(p0 in 0..4, p1 in 0..8) -> acc0:"), "{seen}");
         assert!(seen.contains("load A[8 * p0 + p1, "), "{seen}");
         assert!(seen.contains("out[a2, a3] = v2"), "{seen}");
-        let seen = given(31);
+        // The other site reads the cell that is left out.
+        let seen = given(4, 31);
+        assert!(seen.contains("](a1 / 8, a1 % 8)"), "{seen}");
+        let seen = given(3, 31);
         assert!(seen.contains("(p0 in 0..31) -> acc0:"), "{seen}");
         assert!(seen.contains("load B[p0 / 8, "), "{seen}");
-        assert_eq!(seen.matches(" = call ").count(), 1, "{seen}");
+        assert!(seen.contains("](8 * a0 + a2)"), "{seen}");
     }
 
     #[test]
@@ -1462,5 +1464,181 @@ for n in 0..3:
             between.contains("for a0 in 0..8:\n  for a1 in 0..4:"),
             "{between}"
         );
+    }
+
+    /// Two sums of products over a row of `X` and a row of `Y`, at the rows `one` and at the rows `other`.
+    fn two_sums(one: [&str; 2], other: [&str; 2]) -> String {
+        formed(&format!(
+            "for i in 0..8:
+  for j in 0..8:
+    for k in 0..16:
+      a = load X[{}, k]
+      b = load Y[{}, k]
+      p = a * b
+      s <- add(s, p) over k
+      c = load X[{}, k]
+      d = load Y[{}, k]
+      q = c * d
+      t <- add(t, q) over k
+    v = s - t
+    out[i, j] = v",
+            one[0], one[1], other[0], other[1]
+        ))
+    }
+
+    #[test]
+    fn a_value_at_one_place_is_a_call_of_the_value_at_any() {
+        // The product of any row with a row of `Y`, and the product of the last row with it.
+        let seen = two_sums(["i", "j"], ["7", "j"]);
+        assert_eq!(seen.matches("sub ").count(), 1, "{seen}");
+        assert!(
+            seen.contains("](7, a1)") || seen.contains("](a1, 7)"),
+            "{seen}"
+        );
+        // The box spans what its calls read, so the row after the last widens it.
+        let seen = two_sums(["i", "j"], ["8", "j"]);
+        assert!(seen.contains("p0 in 0..9, p1 in 0..8) -> acc0:"), "{seen}");
+        // One row of both, and the two rows 3 and 4: no row is both.
+        let seen = two_sums(["i", "i"], ["3", "3"]);
+        assert_eq!(seen.matches("-> acc0:").count(), 1, "{seen}");
+        let seen = two_sums(["i", "i"], ["3", "4"]);
+        assert!(!seen.contains("](3)") && !seen.contains("](4)"), "{seen}");
+    }
+
+    #[test]
+    fn a_value_at_places_that_move_together_is_a_call_of_the_value_at_any() {
+        // Any row of `X` with any of `Y`, beside the rows of one number.
+        let seen = two_sums(["i", "j"], ["j", "j"]);
+        assert_eq!(seen.matches("-> acc0:").count(), 1, "{seen}");
+        assert!(seen.contains("](a1, a1)"), "{seen}");
+        // A row in two digits that the other reads apart.
+        let seen = two_sums(["i", "j"], ["8 * i + j", "j"]);
+        assert_eq!(seen.matches("-> acc0:").count(), 1, "{seen}");
+        assert!(seen.contains("(8 * a0 + a1, a1)"), "{seen}");
+        // Neither is the other: the rows of one number, and a row beside the next.
+        let seen = two_sums(["j", "j"], ["j", "j + 1"]);
+        assert_eq!(seen.matches(" <- add(").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn a_window_at_one_token_is_the_window_at_any_token_there() {
+        // A causal window reads the history where `a + t < 3` and the tokens behind it. At token 2 one slot reads the
+        // history, at a cell of its own, and the test is an equality: the same computation all the same.
+        let window = |v: &str, t: &str, bound: i64| {
+            format!(
+                "    for a{v} in 0..4:
+      h{v} = load H[i, a{v} + {t} < {bound} ? a{v} + {t} : 0]
+      x{v} = load X[a{v} + {t} < {bound} ? 0 : a{v} + {t} - {bound}, i]
+      c{v} = load C[i, a{v}]
+      w{v} = select:
+        h{v} when a{v} + {t} < {bound}
+        x{v} when true
+      p{v} = c{v} * w{v}
+      s{v} <- add(s{v}, p{v}) over a{v}
+    y{v} = exp(s{v})
+"
+            )
+        };
+        let nest = |last: String| {
+            let (any, first) = (window("g", "j", 3), window("k", "0", 3));
+            formed(&format!(
+                "for i in 0..8:\n  for j in 0..9:\n{any}{first}{last}    r = yg * yk\n    q = r * yl\n    out[i, j] = q"
+            ))
+        };
+        let seen = nest(window("l", "2", 3));
+        assert_eq!(
+            (
+                seen.matches(") -> ").count(),
+                seen.matches(" <- add(").count()
+            ),
+            (1, 1),
+            "{seen}"
+        );
+        assert!(
+            seen.contains("(a0, 0)") && seen.contains("(a0, 2)"),
+            "{seen}"
+        );
+        // A window over another history is another computation, whichever token it is read at.
+        let seen = nest(window("l", "2", 4));
+        assert_eq!(seen.matches(" <- add(").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn a_read_that_says_a_part_of_a_parameter_agrees_with_the_one_that_says_it_whole() {
+        // A head is scaled by the norm of its group of six: one read says the head, the other its group alone.
+        let nest = |group: &str| {
+            let scaled = |v: &str, head: &str, group: &str, row: &str| {
+                format!(
+                    "    x{v} = load X[{head}, {row}]\n    w{v} = load W[{row}, {group}]\n    m{v} = x{v} * w{v}\n    y{v} = exp(m{v})\n"
+                )
+            };
+            let any = scaled("g", "h", "h / 6", "i");
+            let there = scaled("k", "6 * (j / 2) + a + 12", group, "0");
+            formed(&format!(
+                "for i in 0..3:\n  for h in 0..24:\n{any}    out[i, h] = yg\nfor j in 0..4:\n  for a in 0..6:\n{there}    \
+                 last[j, a] = yk"
+            ))
+        };
+        let seen = nest("j / 2 + 2");
+        assert_eq!(
+            (seen.matches(") -> ").count(), seen.matches("exp(").count()),
+            (1, 1),
+            "{seen}"
+        );
+        // Scaled by the norm of another group it is another computation.
+        let seen = nest("j / 2 + 1");
+        assert_eq!(seen.matches("exp(").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn a_value_read_backwards_is_the_value_read_forwards() {
+        let nest = |x: &str, y: &str| {
+            let one = |v: &str, x: &str, y: &str| {
+                format!(
+                    "  x{v} = load X[{x}]\n  y{v} = load Y[{y}]\n  p{v} = x{v} * y{v}\n  e{v} = exp(p{v})\n"
+                )
+            };
+            formed(&format!(
+                "for i in 0..8:\n{}{}  r = ea / eb\n  out[i] = r",
+                one("a", "i", "i"),
+                one("b", x, y)
+            ))
+        };
+        let seen = nest("7 - i", "7 - i");
+        assert_eq!(
+            (seen.matches(") -> ").count(), seen.matches("exp(").count()),
+            (1, 1),
+            "{seen}"
+        );
+        // One buffer backwards and the other forwards is another computation.
+        let seen = nest("7 - i", "i");
+        assert_eq!(
+            (seen.matches(") -> ").count(), seen.matches("exp(").count()),
+            (0, 2),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_value_whose_test_never_holds_is_at_no_place_of_another() {
+        // A product of two rows, summed where the first is the lower. Where that never holds the sum is zero, and
+        // zero says nothing of which rows it would read: they could lie outside the buffer.
+        let nest = |one: &str, other: &str| {
+            let summed = |v: &str, one: &str, other: &str| {
+                format!(
+                    "    for e{v} in 0..4:\n      x{v} = load X[{one}, e{v}]\n      y{v} = load X[{other}, e{v}]\n      m{v} = x{v} \
+                     * y{v}\n      h{v} = select:\n        m{v} when {one} < {other}\n        z when true\n      s{v} <- add(s{v}, h{v}) over e{v}\n"
+                )
+            };
+            let (any, there) = (summed("a", "(j + 1)", "(i + 8)"), summed("b", one, other));
+            formed(&format!(
+                "let f32 z = 0.0\nfor i in 0..4:\n  for j in 0..8:\n{any}{there}    p = exp(sa)\n    q = sigmoid(sb)\n    r = p * q\n    \
+                 out[i, j] = r"
+            ))
+        };
+        let never = nest("(i + j)", "(i / 2)");
+        assert_eq!(never.matches(") -> ").count(), 0, "{never}");
+        let sometimes = nest("(i + j)", "(j + 2)");
+        assert_eq!(sometimes.matches(" <- add(").count(), 1, "{sometimes}");
     }
 }
