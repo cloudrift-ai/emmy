@@ -1,0 +1,215 @@
+"""Batched decode: several requests a step, one row each, against each request's solo run."""
+
+import asyncio
+import shutil
+
+import numpy as np
+import pytest
+import torch
+
+from emmy.compiler.backend.gpu_lock import gpu_lock
+from emmy.compiler.backend.native import NativeWorker
+from emmy.serving.native.prepare import export_model
+from tests.compiler.helpers import requires_cuda
+from tests.serving.helpers import evidence_scope, qwen3_5_model, qwen3_5_moe_model
+
+pytestmark = [requires_cuda, pytest.mark.xdist_group("cuda")]
+
+#: Device memory for the regions of every request a test holds at once: the tiny models take a few hundred bytes a
+#: position and a few KiB a state block.
+MEMORY = 1 << 28
+#: How far a batched row's log-probabilities may part from its solo run's here. A batched step runs other kernels than
+#: the solo step, with another order of reduction; this bound catches a broken row, not the serving gate's bound.
+LOOSE = 0.05
+
+
+def _log_softmax(logits):
+    rows = torch.from_numpy(logits).double()
+    return torch.log_softmax(rows, dim=-1).numpy()
+
+
+class _Worker:
+    """The native worker over a pack, one job at a time."""
+
+    def __init__(self, worker, tmp_path):
+        self.worker, self.tmp_path = worker, tmp_path
+
+    async def job(self, **command):
+        return await self.worker.run_job(command, wall_timeout_s=120)
+
+    async def admit(self, prompt, budget=None):
+        path = self.tmp_path / "prompt.bin"
+        np.asarray(prompt, np.int64).tofile(path)
+        result = await self.job(op="start_generation", prompt=str(path), keep=True, budget=budget)
+        return result["request"]
+
+    async def solo(self, request, capture, prefill=True):
+        """One step of ``request`` alone: its tokens and its rows of logits."""
+        logits = self.tmp_path / "logits.bin"
+        step = {"op": "generation_step", "prefill": prefill, "capture": capture, "logits": str(logits), "request": request}
+        result = await self.worker.run_job(step, wall_timeout_s=120)
+        rows = np.fromfile(logits, np.float32) if result["tokens"] or not prefill else None
+        return result["tokens"], rows
+
+    async def batch(self, requests, capture):
+        """One batched step of ``requests``: each one's token (``None`` inside its prompt) and its row of logits."""
+        logits = self.tmp_path / "batch.bin"
+        result = await self.job(op="generation_batch", requests=requests, capture=capture, logits=str(logits))
+        return result["tokens"], np.fromfile(logits, np.float32).reshape(len(requests), -1)
+
+
+def _run(root, tmp_path, scenario):
+    async def run():
+        worker = NativeWorker(executable=shutil.which("emmy-runtime-worker"))
+        try:
+            await worker.run_job({"op": "load_generation", "root": str(root), "memory": MEMORY}, wall_timeout_s=120)
+            return await scenario(_Worker(worker, tmp_path))
+        finally:
+            await worker.aclose()
+
+    return asyncio.run(run())
+
+
+async def _teacher_forced(worker, sequences, capture, solo):
+    """Every position of each sequence, one row a request, as its prompt: alone (``solo``) through the one-token step,
+    else in batched steps of every request with positions left, the longest first, so the width narrows as the short
+    ones end and the last request's tail runs alone. Returns each sequence's rows of logits."""
+    requests = [await worker.admit(sequence) for sequence in sequences]
+    rows = [[] for _ in sequences]
+    if solo:
+        for index, (request, sequence) in enumerate(zip(requests, sequences, strict=True)):
+            for _ in sequence:
+                rows[index].append((await worker.solo(request, capture, prefill=False))[1])
+    else:
+        for at in range(max(map(len, sequences))):
+            live = [i for i, sequence in enumerate(sequences) if at < len(sequence)]
+            _, logits = await worker.batch([requests[i] for i in live], capture)
+            for i, row in zip(live, logits, strict=True):
+                rows[i].append(row)
+    for request in requests:
+        await worker.job(op="retire_generation", request=request)
+    return [np.stack(r) for r in rows]
+
+
+def _parted(solo, batched):
+    """Each position's largest difference in log-probability over the vocabulary, every sequence's together."""
+    return np.concatenate([np.abs(_log_softmax(b) - _log_softmax(s)).max(axis=-1) for s, b in zip(solo, batched, strict=True)])
+
+
+@pytest.fixture(scope="module", params=["gdn", "paged-experts"])
+def pack(request, tmp_path_factory):
+    """A tiny Qwen3.5 with a Gated DeltaNet layer beside an attention layer, one-row prefill, at a context past the
+    window step, so a long request's window passes a short one's region; or a Qwen3.5-MoE of three attention layers,
+    32 experts a layer and two picks a row, like Qwen3.6 in the fixed-slot form at both widths, its experts paged at
+    16 of 32 a layer, so the slots hold one row's picks, the batched steps read the misses in place at width 8 and
+    stage at width 16, and the router's padded rows pick the two resident experts it starts with. Both batch at
+    widths 8 and 16 over the trunk's 16-row decode width."""
+    if not shutil.which("emmy-runtime-worker"):
+        pytest.skip("build native worker and add it to PATH")
+    tmp_path = tmp_path_factory.mktemp(request.param)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("EMMY_REDUCE", "")
+        patch.setenv("EMMY_GEN_M1_TIER", "0")
+        patch.setenv("EMMY_GEN_DECODE_BUCKET", "16")
+        if request.param == "gdn":
+            context, prefill, staged = 8192, 1, ()
+            model = qwen3_5_model(max_position_embeddings=context, layer_types=["linear_attention", "full_attention"]).to(torch.float16)
+        else:
+            patch.setenv("EMMY_GEN_EXPERTS_GPU", "16")
+            context, prefill, staged = 64, 4, (16,)
+            model = qwen3_5_moe_model(
+                max_position_embeddings=context, num_hidden_layers=3, layer_types=["full_attention"] * 3, num_experts=32
+            )
+            model = model.to(torch.bfloat16)
+        model.config._attn_implementation = "eager"
+        with gpu_lock(), evidence_scope(strict=False):
+            root = export_model(
+                model, tmp_path / "pack", context_length=context, prefill_size=prefill, batch_widths=(8, 16), staged_widths=staged
+            )
+    return request.param, root, tmp_path
+
+
+def test_batched_steps_agree_with_solo_steps(pack):
+    """Eleven requests of mixed prompt lengths, each teacher-forced on its solo run's tokens: every position in batched
+    steps of every request with positions left (eleven rows at width 16, then fewer at width 8, then one alone) gives
+    the solo one-token step's log-probabilities within a loose bound, captured and not, and the captured steps replay
+    the uncaptured ones bit for bit. Then each request prefills alone, as a running request does, and decodes in
+    batched steps: a generated token differs from its solo run's only where the solo run's top two are near tied."""
+    kind, root, tmp_path = pack
+    new, rng = 8, np.random.default_rng(0)
+    prompts = [rng.integers(2, 64, size=n).tolist() for n in (1, 2, 3, 4, 5, 7, 9, 11, 13, 16, 19)]
+
+    async def scenario(worker):
+        # Each request's solo run: chunked prefill, then a decode step a token.
+        greedy, solo_logits = [], []
+        for prompt in prompts:
+            request, tokens, rows = await worker.admit(prompt), [], []
+            while len(tokens) < new:
+                generated, logits = await worker.solo(request, capture=True)
+                tokens += generated
+                rows += [] if logits is None else [logits]
+            await worker.job(op="retire_generation", request=request)
+            greedy.append(tokens[:new])
+            solo_logits.append(np.stack(rows)[:new])
+        sequences = [p + g[:-1] for p, g in zip(prompts, greedy, strict=True)]
+        solo = await _teacher_forced(worker, sequences, capture=True, solo=True)
+        batched = {c: await _teacher_forced(worker, sequences, capture=c, solo=False) for c in (True, False)}
+        # The same requests decoding in batched steps after a solo prefill.
+        requests = [await worker.admit(prompt) for prompt in prompts]
+        decoded = [[] for _ in prompts]
+        for index, request in enumerate(requests):
+            while not decoded[index]:
+                decoded[index] += (await worker.solo(request, capture=True))[0]
+        while min(map(len, decoded)) < new:
+            live = [i for i in range(len(prompts)) if len(decoded[i]) < new]
+            tokens, _ = await worker.batch([requests[i] for i in live], capture=True)
+            for i, token in zip(live, tokens, strict=True):
+                decoded[i].append(token)
+        return greedy, solo_logits, solo, batched, decoded
+
+    greedy, solo_logits, solo, batched, decoded = _run(root, tmp_path, scenario)
+    for captured, replayed in zip(batched[True], batched[False], strict=True):
+        np.testing.assert_array_equal(captured, replayed)
+    parted = _parted(solo, batched[True])
+    print(f"{kind}: {parted.size} rows, log-probability parted by median {np.median(parted):.2e}, "
+          f"p99 {np.percentile(parted, 99):.2e}, max {parted.max():.2e}")  # fmt: skip
+    assert np.isfinite(parted).all() and parted.max() < LOOSE
+    for tokens, expected, logits in zip(decoded, greedy, solo_logits, strict=True):
+        differ = next((j for j, (a, b) in enumerate(zip(tokens, expected, strict=False)) if a != b), None)
+        if differ is not None:
+            top = np.sort(_log_softmax(logits[differ]))[-2:]
+            print(f"{kind}: token {differ} differs, solo top two {top[1] - top[0]:.2e} apart")
+            assert top[1] - top[0] < LOOSE
+
+
+def test_a_short_request_beside_a_long_one_reads_its_own_region(pack):
+    """A short request's region ends at the window step, 4,096 positions, and a long request past it sets the step's
+    window to the context, so the short row's window runs past its region, into its state blocks and the next region.
+    The row reads only the positions it wrote: its logits agree with its solo steps' and are the same bit for bit
+    beside another long request, whose region and whose padded rows' garbage differ."""
+    kind, root, tmp_path = pack
+    if kind != "gdn":
+        pytest.skip("the window passes a region only past the window step")
+    rng = np.random.default_rng(1)
+    short = rng.integers(2, 64, size=24).tolist()
+    longs = [rng.integers(2, 64, size=4100 + n).tolist() for n in (0, 7)]
+
+    async def scenario(worker):
+        solo = (await _teacher_forced(worker, [short], capture=True, solo=True))[0]
+        beside = []
+        for long in longs:
+            request, other = await worker.admit(short, budget=8), await worker.admit(long)
+            # The long request runs alone up to past the window step, then beside the short one.
+            for _ in range(4097):
+                await worker.solo(other, capture=True, prefill=False)
+            rows = [(await worker.batch([request, other], capture=True))[1][0] for _ in short]
+            beside.append(np.stack(rows))
+            for r in (request, other):
+                await worker.job(op="retire_generation", request=r)
+        return solo, beside
+
+    solo, beside = _run(root, tmp_path, scenario)
+    np.testing.assert_array_equal(beside[0], beside[1])
+    parted = _parted([solo], [beside[0]])
+    print(f"{kind} short beside long: parted by max {parted.max():.2e}")
+    assert np.isfinite(parted).all() and parted.max() < LOOSE

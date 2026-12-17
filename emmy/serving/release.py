@@ -94,6 +94,9 @@ class ServingConfig:
     #: the plugin's, which it keeps for a prompt's tail; 0 when it runs the plugin's. The trunk's twins at it are rows
     #: of the server's lane.
     native_prefill: int = 0
+    #: Native generation's batched steps' widths (``SERVE_NATIVE_BATCH``, e.g. ``"8 16"``): each adds its own programs,
+    #: whose twins take their width's row in the server's lane; the trunk runs at the widths above.
+    native_batch: tuple[int, ...] = ()
     #: The decode bucket (``SERVE_DECODE_BUCKET``): on experts sliced across ranks, the fixed-slot program's width.
     decode_bucket: int = 0
     #: Whether the server runs the fast-math lane (``SERVE_ENV`` sets ``EMMY_FAST_MATH=1``), the one lane native
@@ -320,6 +323,17 @@ def _realizations(values: dict[str, str], source: Path, *, static_only: bool) ->
     return tuple(sorted(rows, key=lambda row: (row.pins, not row.bindings, row.bindings, row.name)))
 
 
+def _widths(value: str, source: Path) -> tuple[int, ...]:
+    """Whitespace-separated widths of two rows or more, narrowest first."""
+    try:
+        widths = tuple(sorted({int(word) for word in value.split()}))
+    except ValueError:
+        widths = (0,)
+    if any(width < 2 for width in widths):
+        raise ValueError(f"{source}: SERVE_NATIVE_BATCH holds widths of two rows or more, got {value!r}")
+    return widths
+
+
 def load_serving_config(path: str | Path) -> ServingConfig:
     """Parse a pinned release env without evaluating it as shell code."""
     source = Path(path).resolve()
@@ -367,6 +381,7 @@ def load_serving_config(path: str | Path) -> ServingConfig:
         decode_width=1 if _integer(values, "SERVE_M1_TIER", default=1) else max(1, _integer(values, "SERVE_DECODE_BUCKET", minimum=0)),
         prefill_width=_integer(values, "SERVE_PREFILL_BUCKET", default=0, minimum=0),
         native_prefill=_integer(values, "SERVE_NATIVE_PREFILL", default=0, minimum=0),
+        native_batch=_widths(values.get("SERVE_NATIVE_BATCH", ""), source),
         decode_bucket=_integer(values, "SERVE_DECODE_BUCKET", minimum=0),
         fast_math=_serve_env_flag(values, source, FAST_MATH),
         experts_gpu=_integer(values, "SERVE_EXPERTS_GPU", minimum=1) if values.get("SERVE_EXPERTS_GPU") else None,
