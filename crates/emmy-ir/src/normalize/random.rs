@@ -321,7 +321,17 @@ impl Made {
                     depth + 1,
                     &format!("{total} <- {op}({total}, {term}) over {axis}"),
                 );
-                total
+                if self.pick(3) > 0 {
+                    return total;
+                }
+                // Another reduction reads the total while it runs.
+                let weight = self.load(depth + 1, &[axis]);
+                let term = self.named(depth + 1, &format!("{total} * {weight}"));
+                self.line(
+                    depth + 1,
+                    &format!("{total}r <- add({total}r, {term}) over {axis}"),
+                );
+                format!("{total}r")
             }
             4 => {
                 let one = self.value(depth, axes, left - 1);
@@ -388,7 +398,14 @@ impl Made {
             made.line(0, &format!("for i in 0..{rows}:"));
             made.line(1, &format!("for j in 0..{columns}:"));
             let value = made.value(2, &["i", "j"], 3);
-            made.line(2, &format!("{output}[i, j] = {value}"));
+            match made.pick(4) {
+                // A total of the row, stored while it runs.
+                0 => {
+                    made.line(2, &format!("{output}t <- add({output}t, {value}) over j"));
+                    made.line(2, &format!("{output}[i, j] = {output}t"));
+                }
+                _ => made.line(2, &format!("{output}[i, j] = {value}")),
+            }
         }
         made.text.trim_end().to_string()
     }

@@ -155,6 +155,14 @@ fn gather(
                 loops: loops.clone(),
                 stmts: needed(above, (at, stmt.clone()))?,
             });
+            // What a loop folds while it stores is a value to the nests behind it.
+            if !exposed_defines(stmt).is_empty() {
+                let value = Body::new(vec![stmt.clone()]).map_stmts(&mut |inner| match &**inner {
+                    Statement::Write(_) => None,
+                    _ => Some(inner.clone()),
+                });
+                above.extend(value.stmts().iter().map(|value| (at, value.clone())));
+            }
         } else {
             above.push((at, stmt.clone()));
         }

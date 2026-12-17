@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::definitions::fresh;
-use super::{folded, refilled, with_bodies, without_accum};
+use super::{folded, refilled, with_bodies};
 use crate::body::{Body, free_names};
 use crate::expr::Expression;
 use crate::numbering::{Key, Number, Numbering, Param, value_numbers};
@@ -15,26 +15,29 @@ use crate::{Error, Name, Result};
 
 // --- placement -----------------------------------------------------------------------------------------------
 
-/// Whether `cone`, what the reduction `name` of a loop over `axis` is folded from, holds no other state of that
-/// loop: every other accumulator in it is folded whole by a loop inside it, seeded there and not over `axis`. A sum
-/// of sums is such a reduction, and leaves its loop with the sums it folds.
-fn folds_alone(cone: &Body, name: Name, axis: Name) -> bool {
+/// The states of the loop over `axis` that `cone`, what the reduction `name` of it is folded from, folds: `name` and
+/// the ones it reads while they run. `None` where the cone holds a state that is neither one of these nor folded whole
+/// by a loop inside it. A sum of sums is such a reduction, and leaves its loop with the sums it folds.
+fn folded_together(cone: &Body, name: Name, axis: Name) -> Option<Vec<Name>> {
     let stmts = cone.iter_stmts();
-    let inside: HashSet<Name> = stmts
-        .iter()
-        .filter_map(|stmt| match &**stmt {
-            Statement::Accum(a) if a.name != name && !a.axes.contains(&axis) => Some(a.name),
-            _ => None,
+    let over = |state: Name| {
+        (stmts.iter()).any(|stmt| match &**stmt {
+            Statement::Accum(a) => a.name == state && a.axes.contains(&axis),
+            _ => false,
         })
-        .collect();
-    let states = cone.defined_states();
-    states.contains(&name)
-        && states
+    };
+    let accums = cone.accums();
+    let (together, inside): (Vec<Name>, Vec<Name>) =
+        (cone.defined_states().iter()).partition(|state| over(**state));
+    let folds = |state: &Name| {
+        accums
             .iter()
-            .all(|state| *state == name || inside.contains(state))
-        && !stmts
-            .iter()
-            .any(|stmt| matches!(&**stmt, Statement::Loop(l) if !l.seed))
+            .any(|accum| accum.stmt().defines().contains(state))
+    };
+    (together.contains(&name)
+        && inside.iter().all(folds)
+        && !(stmts.iter()).any(|stmt| matches!(&**stmt, Statement::Loop(l) if !l.seed)))
+    .then_some(together)
 }
 
 /// `rewrite` under an alias map, made hygienic: the rename stops at a nested scope that re-binds an aliased name.
@@ -423,8 +426,8 @@ impl Placer<'_> {
     /// `built`, a loop placed at `where_`, less each reduction it folds that can stand further out: a reduction is
     /// placed as a value is, at the shallowest scope that binds what it reads. A loop that folds several holds
     /// them side by side (sibling reduce loops over one range are one loop) and moves no further than the one that
-    /// reads most, so each of the others leaves it for `up`, in a loop of its own over what it folds. The loop keeps
-    /// the one that reads most, one another statement reads while it runs, and one a second loop folds too: that
+    /// reads most, so each of the others leaves it for `up`, in a loop of its own over what it folds, and with it the
+    /// ones it reads while they run. The loop keeps the one that reads most with those, and one a second loop folds too: that
     /// is one value computed twice (congruent states are one name), which leaves the body where nothing reads it.
     fn reductions_out(
         &mut self,
@@ -447,15 +450,12 @@ impl Placer<'_> {
             .copied()
             .filter(|name| folded(l, *name).is_some())
             .collect();
-        for name in folds {
-            if !self.folded_once.contains(&name) {
-                continue;
-            }
-            let Some(rest) = without_accum(&built, name) else {
+        for name in folds.iter().copied() {
+            let cone = l.body.cone(&[name])?;
+            let Some(names) = folded_together(&cone, name, l.axis.name) else {
                 continue;
             };
-            let cone = l.body.cone(&[name])?;
-            if !folds_alone(&cone, name, l.axis.name)
+            if !names.iter().all(|name| self.folded_once.contains(name))
                 || cone.iter_stmts().iter().any(|m| is_protocol(m))
             {
                 continue;
@@ -473,7 +473,23 @@ impl Placer<'_> {
                 .copied()
                 .collect();
             let target = self.target(depth, &free_names(&alone).into_iter().collect(), &marks);
+            let Statement::Loop(held) = &*built else {
+                break;
+            };
+            let others: Vec<Name> = (folds.iter().copied())
+                .filter(|other| {
+                    !names.contains(other) && held.body.defined_states().contains(other)
+                })
+                .collect();
             if target < where_ {
+                // What the loop keeps reads none of them while they run.
+                let rest = held.body.cone(&others)?;
+                if names
+                    .iter()
+                    .any(|name| rest.defined_states().contains(name))
+                {
+                    continue;
+                }
                 // The loop it leaves keeps the statements both read, and may come to stand in a loop beside this
                 // one: this one binds names of its own, so no later step takes one loop's names for the other's.
                 let mut bound: Vec<Name> = cone
@@ -481,7 +497,7 @@ impl Placer<'_> {
                     .keys()
                     .chain(cone.axis_names())
                     .chain([&l.axis.name])
-                    .filter(|held| **held != name)
+                    .filter(|held| !names.contains(held))
                     .copied()
                     .collect();
                 bound.sort_unstable();
@@ -489,9 +505,9 @@ impl Placer<'_> {
                     .into_iter()
                     .map(|held| (held, fresh(&held, &mut self.spelled)))
                     .collect();
-                self.settle(&[name], target, &marks);
+                self.settle(&names, target, &marks);
                 up.push((target, Statement::rename(&alone, &own)));
-                built = rest;
+                built = with_bodies(&built, vec![rest]);
             }
         }
         Ok(built)

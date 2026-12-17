@@ -34,9 +34,11 @@ type Walk = (
     Option<Expression>,
 );
 
+/// The walk of a reduce loop. One that stores while it folds is no loop of reductions alone: it is the nest of its store,
+/// and the nests say where it stands.
 fn walk_of(stmt: &Statement) -> Option<Walk> {
     match stmt {
-        Statement::Loop(l) if l.is_reduce() => Some((
+        Statement::Loop(l) if l.is_reduce() && l.body.writes().is_empty() => Some((
             l.axis.extent.expression.clone(),
             l.range.clone(),
             l.step.clone(),

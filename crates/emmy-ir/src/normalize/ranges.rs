@@ -6,7 +6,7 @@
 //! and shortens a static extent no trip reaches.
 //!
 //! The trips of a reduction are taken in no order, so it walks its range either way: [`canonical_directions`] walks it
-//! upward.
+//! upward. A total read while it runs is read trip by trip, so its loop keeps its way and its range.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use super::canonical::{compared_integers, stand_ins, stood_for, with_stand_ins};
 use super::copies::{read_at, replaced};
 use super::definitions::fresh;
 use super::siblings::every_reduction_apart;
-use super::{canonicalize_expressions, inner_ctx, simplify_stmt, with_bodies};
+use super::{canonicalize_expressions, inner_ctx, simplify_stmt, with_bodies, without_accum};
 use crate::axis::{Axis, Dim, Range};
 use crate::body::Body;
 use crate::elementwise::{AffineRole, Operation};
@@ -111,16 +111,32 @@ pub fn guards_as_ranges(given: &Body) -> Result<Body> {
     let values = given.definitions();
     let apart = every_reduction_apart(given)?;
     let bounded = apart.map_stmts(&mut |stmt| {
-        let Statement::Loop(l) = &**stmt else {
-            return Some(stmt.clone());
+        let left = match &**stmt {
+            Statement::Loop(l) if l.body.writes().is_empty() && read_at_its_end(stmt) => {
+                trips_left(l, &literals, &|name| !values.contains_key(&name))
+            }
+            _ => None,
         };
-        let left = trips_left(l, &literals, &|name| !values.contains_key(&name));
         Some(left.map_or_else(|| stmt.clone(), |l| Arc::new(Statement::Loop(l))))
     });
     Ok(match bounded == apart {
         true => given.clone(),
         false => bounded,
     })
+}
+
+/// Whether what the loop `stmt` folds is read after its last trip alone. A total that is read or stored while the loop
+/// runs is every total on the way: the loop keeps its order and its trips.
+fn read_at_its_end(stmt: &Arc<Statement>) -> bool {
+    let axes = stmt.bound_axes();
+    let folds = |accum: &Accum| axes.iter().any(|axis| accum.axes.contains(&axis.name));
+    Body::new(vec![stmt.clone()])
+        .iter_stmts()
+        .iter()
+        .all(|inner| match &**inner {
+            Statement::Accum(accum) if folds(accum) => without_accum(stmt, accum.name).is_some(),
+            _ => true,
+        })
 }
 
 /// `l`, a loop of one reduction, over the trips its guard leaves; `None` where no guard bounds it.
@@ -386,6 +402,7 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Mixed
         if let Statement::Loop(l) = &*stmt
             && l.is_reduce()
             && l.step.is_none()
+            && read_at_its_end(&stmt)
         {
             match ways(&l.body, l.axis.name) {
                 (false, true) => stmt = turned(&stmt, ctx)?,
@@ -467,11 +484,13 @@ fn at(body: &Body, path: &[usize]) -> Arc<Statement> {
 }
 
 /// Where the canonical order would stand the statement of `body` at `path`: by what it computes with each buffer its
-/// role, and then with each buffer its name. The statement is read as the simplifier leaves its canonical spelling: a
-/// choice of two that asks `0 == 1 - k` once its reduction is turned asks `1 == k`, and takes its sides by that.
+/// role, and then with each buffer its name. The statement is read as the normal form spells it: a choice of two that
+/// asks `0 == 1 - k` once its reduction is turned asks `1 == k`, which the simplifier turns to `k == 0` and the sides
+/// with it.
 fn standing(body: &Body, path: &[usize], ctx: &SimplifyCtx, role: &Roles) -> Result<[Key; 2]> {
     let body = canonicalize_expressions(body, &[], true)?;
     let body = replaced(&body, path, vec![simplify_stmt(&at(&body, path), ctx)?]);
+    let body = canonicalize_expressions(&body, &[], true)?;
     let by_role = role_key(role);
     let tree = |numbering: &Numbering| {
         let mut here = (body.clone(), body.at(path[0]));
@@ -517,6 +536,46 @@ mod tests {
             "{}",
             normal(given)
         );
+    }
+
+    /// Of two values each way turns a test into the other, and the choice by it: whichever way the source walks them, one
+    /// is first.
+    #[test]
+    fn a_reduction_of_two_values_under_a_test_walks_one_way() {
+        let of = |index: &str| {
+            normal(&format!(
+                "for i in 0..4:\n  for k in 0..2:\n    for l in 0..4:\n      x = load X[i, ({index}) / 2]\n      m <- maximum(m, x) over l\n    s <- add(s, m) over k\n  O[i] = s"
+            ))
+        };
+        assert_eq!(of("0 == k ? l : 0"), of("0 == k ? 0 : l"));
+    }
+
+    /// A total read or stored while it runs is every total on the way: its loop is not turned, and takes every trip.
+    #[test]
+    fn a_total_read_while_it_runs_keeps_its_loop() {
+        for read in [
+            "    O[i, k] = s",
+            "    y = load Y[k]\n    p = s * y\n    t <- add(t, p) over k",
+        ] {
+            let after = if read.contains('t') {
+                "\n  P[i] = t"
+            } else {
+                ""
+            };
+            let of = |value: &str| {
+                let form = normal(&format!(
+                    "for i in 0..4:\n  for k in 0..6:\n{value}\n    s <- add(s, x) over k\n{read}{after}"
+                ));
+                assert!(form.contains("for a1 in 0..6:"), "{form}");
+                form
+            };
+            let down = of("    x = load X[i, 5 - k]");
+            assert!(down.contains("load X[a0, -a1 + 5]"), "{down}");
+            let guarded = of(
+                "    v = load X[i, k]\n    let zero = 0.0\n    x = select:\n      v when k < 3\n      zero when true",
+            );
+            assert!(guarded.contains("when a1 < 3"), "{guarded}");
+        }
     }
 
     #[test]
