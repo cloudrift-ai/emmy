@@ -246,6 +246,7 @@ pub(super) fn made_of(
     let mut reading = Reading {
         arguments: Vec::new(),
         coordinates: Vec::new(),
+        made: 0,
         ctx: ctx.clone(),
     };
     for name in passed.iter().flat_map(|held| held.value.free_vars()) {
@@ -285,6 +286,8 @@ struct Coordinate {
 struct Reading {
     arguments: Vec<Expression>,
     coordinates: Vec<Coordinate>,
+    /// How many coordinates were made: each is named by its number, so no two that ever stood share a name.
+    made: usize,
     ctx: SimplifyCtx,
 }
 
@@ -336,6 +339,11 @@ impl Reading {
         }
     }
 
+    /// The name of the coordinate made after `more` others.
+    fn fresh(&self, more: usize) -> Name {
+        Name::new(&format!("_d{:04}", self.made + more))
+    }
+
     /// The arguments with the coordinate `gone` read through `made`, coordinates of its own.
     fn replace(&mut self, gone: &Expression, by: &Expression, made: Vec<Coordinate>) {
         for held in &made {
@@ -344,6 +352,7 @@ impl Reading {
                 self.ctx = self.ctx.extend(&held.name, range, None);
             }
         }
+        self.made += made.len();
         self.coordinates.extend(made);
         self.arguments = self
             .arguments
@@ -362,7 +371,6 @@ impl Reading {
     /// or its quotient where nothing reads what that leaves out. Any other coordinate is read as it is. `false`
     /// where there is none.
     fn cut(&mut self) -> bool {
-        let next = self.coordinates.len();
         for held in &self.coordinates {
             let Span::Cells(lo, hi) = held.span else {
                 continue;
@@ -387,7 +395,7 @@ impl Reading {
             if quotients.is_empty() && others.is_empty() {
                 continue;
             }
-            let fresh = |at: usize| Name::new(&format!("_d{}_{at}", self.ctx.ranges.len() + next));
+            let fresh = |at: usize| self.fresh(at);
             let (gone, value) = (Expression::var(&held.name), held.value.clone());
             let shared = quotients.iter().fold(0, |held, by| gcd(held, *by));
             if !plain && others.is_empty() && shared > 1 {
@@ -469,7 +477,7 @@ impl Reading {
         for argument in &self.arguments {
             candidates(argument, false, &mut found);
         }
-        let name = Name::new(&format!("_d{}", self.ctx.ranges.len()));
+        let name = self.fresh(0);
         let stands = Expression::var(&name);
         let values: HashMap<Name, Expression> = self
             .coordinates

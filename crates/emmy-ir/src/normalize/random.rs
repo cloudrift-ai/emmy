@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use super::normalize_body;
 use super::testing::{body, text};
+use super::{normalize_body, written_out};
 use crate::Name;
 use crate::body::{Body, Subroutine};
 use crate::elementwise::{ElementwiseOp, Eval, Operation};
@@ -412,6 +412,18 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
         let again = super::normalize_uncached(&body(&text(&normal))).unwrap();
         assert!(again == normal, "{}\nagain:\n{}", told(), text(&again));
         let spelled = text(&normal);
+        // The subroutines say what is computed once and never what is computed. A walk is rolled by the rule alone.
+        if !spelled.contains(" seed ") {
+            let (given, formed) = (written_out(&body(&given)), written_out(&normal));
+            let (given, formed) = (given.unwrap(), formed.unwrap());
+            assert!(
+                given == formed,
+                "{}\nwritten out:\n{}\n\n{}",
+                told(),
+                text(&given),
+                text(&formed)
+            );
+        }
         held.extend(
             [" seed ", " = call ", " = select:", " <- maximum("]
                 .into_iter()

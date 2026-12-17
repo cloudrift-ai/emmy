@@ -1305,7 +1305,7 @@ mod tests {
     use crate::Name;
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
-    use crate::normalize::written_out;
+    use crate::normalize::{normalize_body, written_out};
     use crate::statement::Statement;
 
     /// `given` with `name` outlined, as text, beside `given` written out; the outlined body written out again is
@@ -1497,6 +1497,32 @@ for a3 in 0..8:
                 || kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
                     && kept.contains("load B[p0 + 8 * p1 + 3]"),
             "{kept}"
+        );
+    }
+
+    /// Arguments made of many digits keep each apart: the column's group of 128 and the guarded group a weight is read
+    /// at were once one parameter, and the weight was read at another cell.
+    #[test]
+    fn two_digits_of_two_coordinates_are_two_parameters() {
+        let given = body(
+            "for i in 0..8:
+  for h in 0..3:
+    for g in 0..8:
+      for c in 0..64:
+        for r in 0..5120:
+          x = load N[r / 8, r % 8]
+          f32 w = load F[r / 128, 128 * ((0 == i ? h + 3 * g : 0) / 3) + c]
+          f16 v = w
+          p = x * v
+          s <- add(s, p) over r
+        e = exp(s)
+        t <- add(t, e) over c
+      O[i, h, g] = t",
+        );
+        let normal = normalize_body(&given).unwrap();
+        assert_eq!(
+            text(&written_out(&normal).unwrap()),
+            text(&written_out(&given).unwrap())
         );
     }
 
