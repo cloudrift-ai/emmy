@@ -1520,7 +1520,7 @@ def test_a_cut_of_a_recurrence_whose_seed_says_no_type_is_refused_by_name() -> N
     _, root = _lifted(
         """
 sub zero(p0 in 0..4) -> v0:
-  let v0 = 0.0
+  let v0 = 0
 sub walk(p0 in 0..3, p1 in 0..4) -> v1 seed zero[]:
   back = recur(p0 - 1, p1)
   x = load a[p0, p1]

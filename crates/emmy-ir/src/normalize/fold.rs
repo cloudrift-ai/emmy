@@ -596,6 +596,9 @@ mod tests {
         // Where the mask is minus infinity the sum is no number.
         let met = normal(&format!("{mask}    y = x + k + inf"));
         assert!(met.contains("= nan"), "{met}");
+        // Multiplied out, an infinity times a sum could be a sum of two of opposite signs.
+        let spread = normal("    f32 z = load Z[i]\n    y = -inf * (x + z)");
+        assert_eq!(spread.matches("inf").count(), 1, "{spread}");
     }
 
     /// A chain of products from zero is zero however long it is, read in one pass; from a load it is none.

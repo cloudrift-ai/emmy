@@ -1,5 +1,5 @@
 //! Random small kernels, run as they are given and in their normal form: one answer, and a form that is final. They
-//! read rows twice, at places that move together, under tests and through windows, fold, and walk over rows.
+//! read rows twice, at places that move together, under tests, masks and through windows, fold, and walk over rows.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -10,7 +10,7 @@ use super::normalize_body;
 use super::testing::{body, text};
 use crate::Name;
 use crate::body::{Body, Subroutine};
-use crate::elementwise::{ElementwiseOp, Operation};
+use crate::elementwise::{ElementwiseOp, Eval, Operation};
 use crate::expr::{Expr, Expression, LitType, Num};
 use crate::statement::{Loop, Statement};
 
@@ -41,7 +41,12 @@ fn evaluated(e: &Expression, at: &Values) -> Num {
             .unwrap_or_else(|| panic!("{name} has no value")),
         Expr::Apply(ElementwiseOp::Known(op), args) => {
             let args: Vec<Num> = args.iter().map(|arg| evaluated(arg, at)).collect();
+            let float = args.iter().any(|arg| arg.int().is_none());
             match (op, &args[..]) {
+                // Arithmetic as a card does it: the simplifier's takes zero times an infinity for zero.
+                (Operation::Add, [a, b]) if float => Num::Float(a.as_f64() + b.as_f64()),
+                (Operation::Subtract, [a, b]) if float => Num::Float(a.as_f64() - b.as_f64()),
+                (Operation::Multiply, [a, b]) if float => Num::Float(a.as_f64() * b.as_f64()),
                 (Operation::Negative, [x]) => evaluated(
                     &Expression::binary(Operation::Subtract, Expression::int(0), literal(*x)),
                     at,
@@ -53,7 +58,11 @@ fn evaluated(e: &Expression, at: &Values) -> Num {
                 }
                 _ => {
                     let args: Vec<f32> = args.iter().map(|arg| arg.as_f64() as f32).collect();
-                    Num::Float(f64::from(op.evaluate_f32(&args).unwrap_or(f32::NAN)))
+                    Num::Float(f64::from(match (op.info().eval, &args[..]) {
+                        (Eval::Unary(f), [x]) => f(*x),
+                        (Eval::Binary(f), [a, b]) => f(*a, *b),
+                        _ => panic!("{} is not run here", op.text()),
+                    }))
                 }
             }
         }
@@ -138,10 +147,12 @@ impl Run {
                 }
                 Statement::Accum(accum) => {
                     let term = evaluated(&accum.value, at);
-                    let total = match at.get(&accum.name) {
-                        None => term,
-                        Some(held) => {
-                            let both = [*held, term].map(|value| Expression::float(value.as_f64()));
+                    let held = at[&accum.name];
+                    // An extremum keeps a NaN whichever of its terms comes first.
+                    let total = match held.as_f64().is_nan() || term.as_f64().is_nan() {
+                        true => Num::Float(f64::NAN),
+                        false => {
+                            let both = [held, term].map(|value| Expression::float(value.as_f64()));
                             evaluated(
                                 &Expression::apply(accum.op.known().unwrap(), both.to_vec()),
                                 at,
@@ -178,13 +189,14 @@ impl Run {
         open: &mut Vec<Name>,
         walk: Option<&Arc<Subroutine>>,
     ) {
-        // The reductions whose outermost axis this is start again.
+        // The reductions whose outermost axis this is start again, each from what folding nothing gives.
         for stmt in l.body.iter_stmts() {
             if let Statement::Accum(accum) = &*stmt
                 && accum.axes.contains(&l.axis.name)
                 && !accum.axes.iter().any(|axis| open.contains(axis))
             {
-                at.remove(&accum.name);
+                let nothing = accum.op.known().unwrap().info().neutral.unwrap();
+                at.insert(accum.name, Num::Float(nothing));
             }
         }
         let (from, to) = match &l.range {
@@ -206,6 +218,8 @@ struct Made {
     state: u64,
     text: String,
     names: usize,
+    /// What a load says of its type, as the loads of a joined kernel do: the rules that read a type need it.
+    typed: &'static str,
 }
 
 impl Made {
@@ -256,7 +270,23 @@ impl Made {
     fn load(&mut self, depth: usize, axes: &[&str]) -> String {
         let (row, column) = (self.index(axes), self.index(axes));
         let buffer = self.of(&["X", "X", "Y"]);
-        self.named(depth, &format!("load {buffer}[{row}, {column}]"))
+        self.loaded(depth, &format!("{buffer}[{row}, {column}]"))
+    }
+
+    fn loaded(&mut self, depth: usize, cell: &str) -> String {
+        self.names += 1;
+        let name = format!("v{}", self.names);
+        self.line(depth, &format!("{}{name} = load {cell}", self.typed));
+        name
+    }
+
+    /// What a mask puts in the place of a value, or adds to it.
+    fn masking(&mut self, depth: usize) -> String {
+        self.names += 1;
+        let name = format!("v{}", self.names);
+        let literal = self.of(&["-inf", "-inf", "0.0", "inf"]);
+        self.line(depth, &format!("let f32 {name} = {literal}"));
+        name
     }
 
     fn value(&mut self, depth: usize, axes: &[&str], left: usize) -> String {
@@ -292,7 +322,10 @@ impl Made {
             }
             4 => {
                 let one = self.value(depth, axes, left - 1);
-                let other = self.value(depth, axes, left - 1);
+                let other = match self.pick(3) {
+                    0 => self.value(depth, axes, left - 1),
+                    _ => self.masking(depth),
+                };
                 let (axis, other_axis) = (self.of(axes), self.of(axes));
                 let test = match self.pick(3) {
                     0 => format!("{axis} < {other_axis} + 1"),
@@ -308,8 +341,8 @@ impl Made {
                 // The taps of a window, each written out.
                 let (row, column) = (self.of(axes), self.index(axes));
                 let taps = (0..2 + self.pick(3)).map(|tap| {
-                    let read = self.named(depth, &format!("load X[{row} + {tap}, {column}]"));
-                    let weight = self.named(depth, &format!("load W[{tap}]"));
+                    let read = self.loaded(depth, &format!("X[{row} + {tap}, {column}]"));
+                    let weight = self.loaded(depth, &format!("W[{tap}]"));
                     self.named(depth, &format!("{read} * {weight}"))
                 });
                 let taps: Vec<String> = taps.collect();
@@ -321,12 +354,12 @@ impl Made {
     /// A walk over two to five rows, each step a statement, of which some states are stored.
     fn walk(&mut self, output: &str) {
         self.line(0, "for j in 0..3:");
-        let mut state = self.named(1, "load S[j]");
+        let mut state = self.loaded(1, "S[j]");
         let steps = 2 + self.pick(4);
         let (function, every) = (self.of(&["", "tanh"]), 1 + self.pick(3));
         for step in 0..steps {
-            let by = self.named(1, &format!("load A[{step}, j]"));
-            let add = self.named(1, &format!("load B[{}, j]", 2 * step));
+            let by = self.loaded(1, &format!("A[{step}, j]"));
+            let add = self.loaded(1, &format!("B[{}, j]", 2 * step));
             let moved = self.named(1, &format!("{function}({by} * {state})"));
             state = self.named(1, &format!("{moved} + {add}"));
             if (steps - 1 - step).is_multiple_of(every) {
@@ -340,7 +373,9 @@ impl Made {
             state: (seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15),
             text: String::new(),
             names: 0,
+            typed: "",
         };
+        made.typed = ["", "f32 "][made.pick(2)];
         for output in ["O", "P"].iter().take(1 + made.pick(2)) {
             if made.pick(4) == 0 {
                 made.walk(output);
@@ -366,7 +401,7 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
         let told = || format!("kernel {seed}:\n{given}\n\n{}", text(&normal));
         assert_eq!(want.len(), got.len(), "{}", told());
         for (cell, want) in &want {
-            let near = (want - got[cell]).abs() <= 1e-4 * want.abs().max(1.0);
+            let near = *want == got[cell] || (want - got[cell]).abs() <= 1e-4 * want.abs().max(1.0);
             assert!(
                 near || want.is_nan(),
                 "{cell:?}: {want}, {}\n{}",

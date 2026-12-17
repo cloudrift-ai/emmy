@@ -738,6 +738,11 @@ fn exact_reciprocal(divisor: &Expression) -> bool {
         && value.abs().log2().abs() <= 126.0
 }
 
+/// Whether `form` adds anything up: it has more than one term, or one beside an offset.
+fn adds(form: &AffineTerms) -> bool {
+    form.terms.len() + usize::from(form.offset != 0.0) > 1
+}
+
 /// The affine form's terms: collected through additions, subtractions, negations and literal factors or divisors.
 pub fn affine_terms(e: &Expression, class: ExprClass) -> AffineTerms {
     fn collect(e: &Expression, scale: f64, class: ExprClass, out: &mut AffineTerms) {
@@ -778,8 +783,17 @@ pub fn affine_terms(e: &Expression, class: ExprClass) -> AffineTerms {
                             },
                         );
                     if let Some((operand, lit)) = factor {
+                        let factor = lit.value.as_f64();
                         out.float |= lit.dtype == LitType::Float;
-                        collect(operand, scale * lit.value.as_f64(), class, out);
+                        // An infinity times a sum is not the sum of its products: two of those can be infinities of
+                        // opposite signs.
+                        if factor.is_infinite() && adds(&affine_terms(operand, class)) {
+                            let whole = vec![Expression::float(f64::INFINITY), operand.clone()];
+                            let whole = Expression::apply(Operation::Multiply, whole);
+                            out.terms.push((scale * factor.signum(), whole));
+                            return;
+                        }
+                        collect(operand, scale * factor, class, out);
                         return;
                     }
                 }
