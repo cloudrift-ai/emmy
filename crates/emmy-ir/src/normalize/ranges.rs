@@ -8,9 +8,10 @@
 //! The trips of a reduction are taken in no order, so it walks its range either way: [`canonical_directions`] walks it
 //! upward.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::canonical::{compared_integers, with_stand_ins};
 use super::definitions::fresh;
 use super::siblings::every_reduction_apart;
 use super::{canonicalize_expressions, inner_ctx, simplify_stmt, with_bodies};
@@ -146,9 +147,27 @@ fn trips_left(
     if l.step.is_some() || !last.select.is_truthy() {
         return None;
     }
+    // Any other integer of coordinates a bound compares with the axis is told by name, as a coordinate is.
+    let mut compared = Vec::new();
+    for test in first.select.chain(Operation::LogicalOr) {
+        compared_integers(&test, &|name| coordinates(name).then_some(0), &mut compared);
+    }
+    let mut taken: HashSet<Name> = first.select.free_vars().into_iter().collect();
+    let stands: Vec<(Name, Expression, usize)> = compared
+        .into_iter()
+        .filter(|(integer, _)| !integer.free_vars().contains(&axis))
+        .map(|(integer, depth)| (fresh(&Name::new("t"), &mut taken), integer, depth))
+        .collect();
+    let guard = with_stand_ins(&first.select, &stands);
+    let named = |name| coordinates(name) || stands.iter().any(|(stand, ..)| *stand == name);
+    let coordinates: &dyn Fn(Name) -> bool = &named;
+    let back = |e: &Expression| {
+        let stood = stands.iter().map(|(stand, held, _)| (*stand, held.clone()));
+        e.substitute(&stood.collect())
+    };
     let (folds, bounds, mut rest) = match (nothing(first), nothing(last)) {
         (false, true) => {
-            let (held, rest) = IntegerPolyhedron::of(&first.select, coordinates);
+            let (held, rest) = IntegerPolyhedron::of(&guard, coordinates);
             (first.value, held.constraints().to_vec(), rest)
         }
         // Folding nothing where one of some bounds holds is folding where each fails.
@@ -158,7 +177,7 @@ fn trips_left(
                 [one] => Some(one.clone()),
                 _ => None,
             };
-            let tests = first.select.chain(Operation::LogicalOr).into_iter();
+            let tests = guard.chain(Operation::LogicalOr).into_iter();
             (last.value, tests.map(fails).collect::<Option<_>>()?, vec![])
         }
         _ => return None,
@@ -212,7 +231,7 @@ fn trips_left(
         value = fresh(read, &mut l.body.defined().iter().copied().collect());
         let first = SelectBranch {
             value: folds,
-            select,
+            select: back(&select),
         };
         let left = Select {
             name: value,
@@ -226,7 +245,7 @@ fn trips_left(
         ..accum.clone()
     }));
     Some(Loop {
-        range: Some((start, end)),
+        range: Some((back(&start), back(&end))),
         body: l.body.rebuilt(out),
         ..l.clone()
     })
@@ -584,6 +603,14 @@ mod tests {
                 guarded(op, nothing, "k < 2 || i < k", true),
                 ranged(op, "2..i + 1")
             );
+            // The end may be any integer of coordinates.
+            let row = "(1 <= i ? i : 0)";
+            for end in ["i / 2", "i % 4", row] {
+                let shorter = guarded(op, nothing, &format!("k < {end} + 1"), false);
+                assert_eq!(shorter, ranged(op, &format!("0..{end} + 1")));
+            }
+            let own = guarded(op, nothing, "k < k / 2 + i", false);
+            assert!(own.contains("a1 in 0..8:"), "{own}");
             let kept = guarded(op, "0.5", "k <= i", false);
             assert!(kept.contains("a1 in 0..8:"), "{kept}");
         }
