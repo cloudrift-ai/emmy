@@ -64,8 +64,9 @@ pub fn promoted<E>(
 }
 
 /// The type of each value `body` defines, at any depth: the one its statement says, else the one its operands give it
-/// together. A reduction that says none and picks no value of those it folds adds at f32. A value whose operands do
-/// not all say their types has none here: a load says its buffer's once the loops are joined.
+/// together. A reduction that says none and picks no value of those it folds adds at f32. A name the body only reads is
+/// a coordinate, an integer. A value whose operands do not all say their types has none here: a load says its buffer's
+/// once the loops are joined.
 pub fn value_types(body: &Body) -> HashMap<Name, DType> {
     types_of(body, &mut Returned::new())
 }
@@ -74,7 +75,8 @@ pub fn value_types(body: &Body) -> HashMap<Name, DType> {
 pub(crate) type Returned = HashMap<usize, Option<DType>>;
 
 fn types_of(body: &Body, made: &mut Returned) -> HashMap<Name, DType> {
-    let mut types: HashMap<Name, DType> = HashMap::new();
+    let coordinates = body.axis_names().iter().chain(body.free());
+    let mut types: HashMap<Name, DType> = coordinates.map(|name| (*name, DType::I32)).collect();
     body.walk(&mut |here| {
         let stmt = here.stmt();
         let of = |value: &Expression| type_under(value, &types);

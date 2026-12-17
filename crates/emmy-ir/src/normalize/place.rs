@@ -618,7 +618,7 @@ fn updates(stmt: &Statement, name: Name) -> bool {
 }
 
 /// The name a value is an alias of: the name itself, or the one operand of a copy.
-pub(crate) fn alias_read(value: &Expression) -> Option<Name> {
+fn alias_read(value: &Expression) -> Option<Name> {
     if let Some(name) = value.as_var() {
         return Some(*name);
     }

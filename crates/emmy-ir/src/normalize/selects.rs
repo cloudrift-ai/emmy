@@ -32,6 +32,7 @@ use super::copies::{
 };
 use super::definitions::fresh;
 use super::demand::{Facts, read_under};
+use super::fold::{Infinities, settled};
 use super::{assign, coordinates, expanded, inner_ctx, read_counts, with_bodies};
 use crate::body::{Body, free_names};
 use crate::dtype::{DType, promote};
@@ -212,7 +213,8 @@ pub(crate) fn masks_as_selects(body: &Body) -> Body {
 
 /// `body` with an operation on a choice the choice of what the operation gives, where every branch but at most one
 /// gives a literal or a value that is there already: `exp(i < j ? -inf : x)` is `i < j ? 0 : exp(x)`, and a `where` by a
-/// choice of true and false is the choice by its test. A sum and a scale stay outside, and a sum takes them in. A
+/// choice of true and false is the choice by its test. A sum and a scale stay outside, and a sum takes them in, but for
+/// a choice of an infinity: the sum is that infinity there, and no term of it can be taken out. A
 /// literal its type rounds is a value like any other: the operation reads what it was rounded to. What the operation
 /// gives of a literal has the type the operation computes at, so one the body says none of stays outside.
 pub(crate) fn operations_into_choices(body: &Body) -> Result<Body> {
@@ -241,13 +243,14 @@ pub(crate) fn operations_into_choices(body: &Body) -> Result<Body> {
         return Ok(body.clone());
     }
     let types = value_types(body);
+    let infinities = Infinities::of(body);
     let mut taken = names_of(body);
     let mut failed = None;
     let out = spliced(body, &mut |stmt| {
         let Statement::Assign(on) = &**stmt else {
             return None;
         };
-        let (select, arms) = match given_by(on, &selects, &literals) {
+        let (select, arms) = match given_by(on, &selects, &literals, &infinities, &types) {
             Ok(found) => found?,
             Err(err) => {
                 failed.get_or_insert(err);
@@ -269,17 +272,29 @@ fn given_by<'a>(
     on: &Assign,
     selects: &'a HashMap<Name, Select>,
     literals: &HashMap<Name, Expression>,
+    infinities: &Infinities,
+    types: &HashMap<Name, DType>,
 ) -> Result<Option<(&'a Select, Vec<Expression>)>> {
     let Some((op, args)) = on.value.operation() else {
         return Ok(None);
     };
-    if on.dtype.is_some() || affine_node(op, args, ExprClass::Value) {
+    if on.dtype.is_some() {
         return Ok(None);
     }
-    for name in args.iter().filter_map(|arg| arg.as_var()) {
+    let sum = affine_node(op, args, ExprClass::Value);
+    for name in &on.value.free_vars() {
         let Some(select) = selects.get(name) else {
             continue;
         };
+        let infinite = |branch: &SelectBranch| {
+            let literal = literals
+                .get(&branch.value)
+                .and_then(|value| value.as_literal());
+            literal.is_some_and(|lit| lit.value.as_f64().is_infinite())
+        };
+        if sum && !select.branches.iter().any(infinite) {
+            continue;
+        }
         let mut arms = Vec::with_capacity(select.branches.len());
         let mut computed = 0;
         for branch in select.branches.iter() {
@@ -291,11 +306,15 @@ fn given_by<'a>(
                 Some((Operation::Where, [test, yes, no])) if test.as_literal().is_some() => {
                     if test.is_truthy() { yes } else { no }.clone()
                 }
-                _ => arm.simplify_as(&SimplifyCtx::empty(), ExprClass::Value)?,
+                _ => match settled(&arm, infinities, types) {
+                    Some(value) => value,
+                    None => arm.simplify_as(&SimplifyCtx::empty(), ExprClass::Value)?,
+                },
             };
             if arm.as_var().is_none() && arm.as_literal().is_none() {
-                // An operation on a literal and a value is one more than the choice took.
-                computed += if literal.is_some() { 2 } else { 1 };
+                // An operation on a literal and a value is one more than the choice took, but for a sum, which takes
+                // every term anyway.
+                computed += if literal.is_some() && !sum { 2 } else { 1 };
             }
             arms.push(arm);
         }

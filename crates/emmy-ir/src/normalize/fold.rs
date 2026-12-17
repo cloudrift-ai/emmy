@@ -5,11 +5,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::place::alias_read;
-use super::{affine_sum, affine_terms, assign, with_bodies};
+use super::{AffineTerms, affine_node, affine_sum, affine_terms, assign, with_bodies};
 use crate::Name;
 use crate::body::Body;
 use crate::dtype::DType;
+use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, LitType};
 use crate::numbering::Key;
 use crate::statement::*;
@@ -35,11 +35,124 @@ fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> {
     None
 }
 
+/// The infinities a body spells, and the names that may hold one: what decides where a sum is an infinity.
+///
+/// A value a kernel loads or computes is taken to be finite, so an infinity added to it is that infinity, and nothing
+/// over it is nothing. An infinity the body spells is no such value: it keeps its exact arithmetic, so a name it may
+/// reach is never taken to be finite.
+pub(crate) struct Infinities(HashMap<Name, [bool; 2]>);
+
+impl Infinities {
+    pub(crate) fn of(body: &Body) -> Infinities {
+        let mut held = Infinities(HashMap::new());
+        let stmts = body.iter_stmts();
+        // A state may be read ahead of its update, so what a name may hold is read until nothing is added.
+        loop {
+            let mut grown = false;
+            for stmt in &stmts {
+                let (name, signs) = match &**stmt {
+                    Statement::Let(a) => (a.name, held.signs(&a.value)),
+                    Statement::Assign(a) => (a.name, held.signs(&a.value)),
+                    Statement::Select(a) => {
+                        let picked = a.branches.iter().map(|branch| held.held(branch.value));
+                        (a.name, picked.fold([false; 2], either))
+                    }
+                    // The larger of two values is minus infinity only where a seed of its own is, which none is.
+                    Statement::Accum(a) => {
+                        let [minus, plus] = held.signs(&a.value);
+                        let signs = match a.op.known() {
+                            Some(Operation::Maximum) => [false, plus],
+                            Some(Operation::Minimum) => [minus, false],
+                            _ => [minus || plus; 2],
+                        };
+                        (a.name, signs)
+                    }
+                    // What a subroutine spells is not read here.
+                    Statement::Call(_) | Statement::Recur(_) => {
+                        for name in stmt.defines() {
+                            held.0.insert(name, [true; 2]);
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let before = held.held(name);
+                let signs = either(before, signs);
+                grown |= signs != before;
+                held.0.insert(name, signs);
+            }
+            if !grown {
+                return held;
+            }
+        }
+    }
+
+    fn held(&self, name: Name) -> [bool; 2] {
+        self.0.get(&name).copied().unwrap_or_default()
+    }
+
+    /// Whether `value` may be minus infinity, and whether it may be infinity, by what the body spells.
+    fn signs(&self, value: &Expression) -> [bool; 2] {
+        match &**value {
+            Expr::Var(name) => self.held(*name),
+            Expr::Literal(lit) => {
+                let value = lit.value.as_f64();
+                [value == f64::NEG_INFINITY, value == f64::INFINITY]
+            }
+            _ => {
+                let mut signs = value.children().into_iter().map(|child| self.signs(&child));
+                match value.operation() {
+                    Some((op, _)) if op.info().copies => signs.fold([false; 2], either),
+                    Some((Operation::Where, _)) => signs.skip(1).fold([false; 2], either),
+                    _ => [signs.any(|[minus, plus]| minus || plus); 2],
+                }
+            }
+        }
+    }
+
+    /// The literal `value` is whatever it reads: a sum that adds an infinity is that infinity where no term may hold the
+    /// other, and no times a value, or nothing over it, is nothing.
+    pub(crate) fn literal(&self, value: &Expression) -> Option<Expression> {
+        let (op, args) = value.operation()?;
+        if !affine_node(op, args, ExprClass::Value) {
+            let nothing =
+                |e: &Expression| e.as_literal().is_some_and(|lit| lit.value.as_f64() == 0.0);
+            return match args {
+                [over, by] if op == Operation::Divide && nothing(over) => {
+                    by.as_literal().is_none().then(|| over.clone())
+                }
+                _ => None,
+            };
+        }
+        let sum = affine_terms(value, ExprClass::Value);
+        let against = |(by, term): &(f64, Expression)| {
+            let [minus, plus] = self.signs(term);
+            let same = (sum.offset > 0.0) == (*by > 0.0);
+            by.is_infinite() || if same { minus } else { plus }
+        };
+        if sum.offset.is_nan() || (sum.offset.is_infinite() && !sum.terms.iter().any(against)) {
+            return Some(Expression::float(sum.offset));
+        }
+        constant(sum)
+    }
+}
+
+/// The literal `sum` spells, where every term of it cancels or is taken no times.
+fn constant(sum: AffineTerms) -> Option<Expression> {
+    Some(affine_sum(sum, &|_| Key::None)).filter(|sum| sum.as_literal().is_some())
+}
+
+fn either(one: [bool; 2], other: [bool; 2]) -> [bool; 2] {
+    [one[0] || other[0], one[1] || other[1]]
+}
+
 /// An operation on its neutral value is its other operand, and the larger of a value and itself is the value: `0.0 + x`,
 /// `1.0 * x`, `max(-inf, x)`, `max(x, x)`. The type must stay what it is. A float literal makes an operation over
 /// integers a float one, and a typed constant gives it its width, so an operation another type comes of stays as
-/// written. So does one over a value whose type nothing says (a load ahead of the join). A copy at the type of what it
-/// copies is that value: it states no type of its own, and placement reads through it.
+/// written. So does one over a value whose type nothing says (a load ahead of the join). An assignment states a
+/// type only where the value computes at another: a copy that states none is the value it copies, and placement reads
+/// through it. A value that is a literal
+/// whatever it reads ([`Infinities::literal`]) is that literal, at the type it computes at.
 pub fn fold_neutral_operands(body: &Body) -> Body {
     // The names bound to a constant: one with a type of its own is not spelled into its readers.
     let mut constants: HashMap<Name, f64> = HashMap::new();
@@ -55,25 +168,16 @@ pub fn fold_neutral_operands(body: &Body) -> Body {
         Expr::Var(name) => constants.get(name).copied(),
         _ => None,
     };
-    let kept = |e: &Expression| -> Option<Expression> {
-        let (op, [one, other]) = e.operation()? else {
-            return None;
-        };
-        let neutral =
-            |e: &Expression| literal(e).is_some_and(|value| op.info().neutral == Some(value));
-        match () {
-            _ if op.info().selecting && one == other => Some(one.clone()),
-            _ if neutral(one) => Some(other.clone()),
-            _ if neutral(other) => Some(one.clone()),
-            _ => None,
-        }
-    };
+    let kept = |e: &Expression| other_operand(e, &literal);
     fn any(e: &Expression, kept: &dyn Fn(&Expression) -> Option<Expression>) -> bool {
         kept(e).is_some() || e.children().iter().any(|child| any(child, kept))
     }
+    let infinities = Infinities::of(body);
     let folds = |stmt: &Arc<Statement>| {
         matches!(&**stmt, Statement::Assign(a)
-            if any(&a.value, &kept) || (a.dtype.is_some() && alias_read(&a.value).is_some()))
+            if any(&a.value, &kept)
+                || infinities.literal(&a.value).is_some()
+                || a.dtype.is_some())
     };
     if !body.iter_stmts().iter().any(folds) {
         return body.clone();
@@ -85,22 +189,63 @@ pub fn fold_neutral_operands(body: &Body) -> Body {
         types: &HashMap<Name, DType>,
     ) -> Expression {
         let e = e.map_children(&mut |child| fold(child, kept, types));
-        let dtype = |e: &Expression| type_under(e, types);
-        match kept(&e) {
-            Some(value) if dtype(&value).is_some() && dtype(&value) == dtype(&e) => value,
-            _ => e,
-        }
+        let value = kept(&e).filter(|value| one_type(value, &e, types));
+        value.unwrap_or(e)
     }
     body.map_stmts(&mut |stmt| {
         Some(match &**stmt {
+            Statement::Assign(a)
+                if let Some(value) = infinities.literal(&a.value)
+                    && let Some(dtype) = a.dtype.or_else(|| type_under(&a.value, &types)) =>
+            {
+                Arc::new(Statement::Let(Let {
+                    name: a.name,
+                    value,
+                    dtype: Some(dtype),
+                }))
+            }
             Statement::Assign(a) if folds(stmt) => {
                 let value = fold(&a.value, &kept, &types);
-                let copied = alias_read(&value).and_then(|name| types.get(&name).copied());
-                assign(&a.name, value, a.dtype.filter(|_| a.dtype != copied))
+                let computed = type_under(&value, &types);
+                assign(&a.name, value, a.dtype.filter(|_| a.dtype != computed))
             }
             _ => stmt.clone(),
         })
     })
+}
+
+/// The operand an operation is: the other one where one is its neutral value, and either of two equal ones of an
+/// operation that picks one. `literal` gives the number an operand is.
+fn other_operand(
+    e: &Expression,
+    literal: &dyn Fn(&Expression) -> Option<f64>,
+) -> Option<Expression> {
+    let (op, [one, other]) = e.operation()? else {
+        return None;
+    };
+    let neutral = |e: &Expression| literal(e).is_some_and(|value| op.info().neutral == Some(value));
+    match () {
+        _ if op.info().selecting && one == other => Some(one.clone()),
+        _ if neutral(one) => Some(other.clone()),
+        _ if neutral(other) => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// Whether `value` computes at the type `e` does, where both are known.
+fn one_type(value: &Expression, e: &Expression, types: &HashMap<Name, DType>) -> bool {
+    type_under(value, types).is_some_and(|dtype| type_under(e, types) == Some(dtype))
+}
+
+/// `e`, an operation on literals and names, as the literal or the name it is whatever the names hold.
+pub(crate) fn settled(
+    e: &Expression,
+    infinities: &Infinities,
+    types: &HashMap<Name, DType>,
+) -> Option<Expression> {
+    let number = |e: &Expression| e.as_literal().map(|lit| lit.value.as_f64());
+    let other = || other_operand(e, &number).filter(|value| one_type(value, e, types));
+    infinities.literal(e).or_else(other)
 }
 
 /// A `Select` whose branches all bind one value is a copy of it.
@@ -191,9 +336,7 @@ pub fn inline_literals(body: &Body) -> Body {
             // What the literals make a literal is read in the same pass: a chain of products from zero is zero.
             if let Statement::Assign(made) = &*stmt
                 && made.value.operation().is_some()
-                && let value =
-                    affine_sum(affine_terms(&made.value, ExprClass::Value), &|_| Key::None)
-                && value.as_literal().is_some()
+                && let Some(value) = constant(affine_terms(&made.value, ExprClass::Value))
             {
                 stmt = Arc::new(Statement::Let(Let {
                     name: made.name,
@@ -370,18 +513,63 @@ mod tests {
     use crate::normalize::testing::*;
     use crate::normalize::{normalize_body, optimize_body};
 
-    /// A copy at the type of what it copies is that value; one at another type converts it.
+    /// An assignment states a type only where the value computes at another, so a copy at the type of what it copies is
+    /// that value.
     #[test]
-    fn a_copy_at_its_own_type_is_the_value() {
-        let copied = |dtype: &str| {
+    fn a_type_a_value_computes_at_is_not_stated() {
+        let normal = |product: &str, copy: &str| {
             let given = format!(
-                "for j in 0..5:\n  f32 y = load Y[j]\n  f32 w = exp(y)\n  {dtype} z = copy(w)\n  f32 q = z * w\n  O[j] = q"
+                "for j in 0..5:
+  f32 y = load Y[j]
+  {product} w = y * y
+  {copy} z = copy(w)
+  f32 q = exp(z)
+  O[j] = q"
             );
             text(&normalize_body(&body(&given)).unwrap())
         };
-        let squared = "for a0 in 0..5:\n  f32 in0 = load Y[a0]\n  f32 v0 = exp(in0)\n  f32 v1 = v0 * v0\n  O[a0] = v1";
-        assert_eq!(copied("f32"), squared);
-        assert!(copied("f16").contains("f16 v1 = v0"), "{}", copied("f16"));
+        let plain = "for a0 in 0..5:
+  f32 in0 = load Y[a0]
+  v0 = in0 * in0
+  v1 = exp(v0)
+  O[a0] = v1";
+        assert_eq!(normal("f32", "f32"), plain);
+        let narrowed = normal("f32", "f16");
+        assert!(narrowed.contains("f16 v1 = v0"), "{narrowed}");
+        assert!(narrowed.contains("f32 v2 = exp(v1)"), "{narrowed}");
+    }
+
+    /// An infinity added to a value is that infinity, so a mask added to the scores is the scores filled by it. An
+    /// infinity the body spells keeps its exact arithmetic: a value it may reach is not taken to be finite.
+    #[test]
+    fn a_sum_with_an_infinity_is_that_infinity_over_finite_values_alone() {
+        let normal = |lines: &str| {
+            let given = format!(
+                "for i in 0..8:
+  for j in 0..8:
+    f32 x = load X[i, j]
+    let f32 low = -inf
+    let f32 none = 0.0
+{lines}
+    O[i, j] = y"
+            );
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        let filled = normal("    y = select:\n      low when i < j\n      x when true");
+        let mask = "    k = select:\n      low when i < j\n      none when true\n";
+        assert_eq!(normal(&format!("{mask}    y = x + k")), filled);
+        // Two masks of one sign are one infinity, and a sum takes the choice in whatever else it adds.
+        let twice =
+            "    h = select:\n      low when j < 2\n      none when true\n    y = x + k + h";
+        let twice = normal(&format!("{mask}{twice}"));
+        assert!(twice.contains("in0 when a1 < a0 + 1 && 2 <= a1"), "{twice}");
+        let shifted = normal(&format!("{mask}    y = 2.0 * x + k - 3.0"));
+        assert_eq!(shifted.matches("select:").count(), 1, "{shifted}");
+        assert!(shifted.contains("v1 when a1 < a0 + 1"), "{shifted}");
+        assert!(!normal("    y = x + low").contains("load"));
+        // Where the mask is minus infinity the sum is no number.
+        let met = normal(&format!("{mask}    y = x + k + inf"));
+        assert!(met.contains("= nan"), "{met}");
     }
 
     /// A chain of products from zero is zero however long it is, read in one pass; from a load it is none.
