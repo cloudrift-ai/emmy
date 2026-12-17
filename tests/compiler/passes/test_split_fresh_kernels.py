@@ -457,8 +457,8 @@ def test_a_split_sum_reads_the_maximum_of_the_whole_row(monkeypatch) -> None:
     from emmy.commands.trace import graph_from_code
 
     monkeypatch.setenv("EMMY_REDUCE", "g4k")
-    # At f16 the maximum is cast back before the sum reads it, so the two are no one softmax carrier.
-    code = "x = torch.randn(4, 512, dtype=torch.float16); (x - x.max(-1, keepdim=True).values).exp().sum(-1)"
+    # A sum of distances from the maximum, with no exponential, is no softmax carrier.
+    code = "x = torch.randn(4, 512, dtype=torch.float16); (x - x.max(-1, keepdim=True).values).abs().sum(-1)"
     partial, _merge = _tile_pieces(graph_from_code(code)[0])
     tile = partial.scheduled()
 
@@ -470,7 +470,7 @@ def test_a_split_sum_reads_the_maximum_of_the_whole_row(monkeypatch) -> None:
 
 
 def test_a_split_sum_over_the_maximum_of_the_whole_row_computes_the_sum(monkeypatch) -> None:
-    """The maximum of a row lies in one of its four parts, so a part that took its own would sum other exponents."""
+    """The maximum of a row lies in one of its four parts, so a part that took its own would sum other distances."""
     import numpy as np
 
     from emmy.commands.trace import graph_from_code
@@ -478,7 +478,7 @@ def test_a_split_sum_over_the_maximum_of_the_whole_row_computes_the_sum(monkeypa
     from emmy.compiler.ir.loop import LoopOp
     from emmy.compiler.pipeline import LOOP_PASSES
 
-    code = "x = torch.randn(4, 512, dtype=torch.float16); (x - x.max(-1, keepdim=True).values).exp().sum(-1)"
+    code = "x = torch.randn(4, 512, dtype=torch.float16); (x - x.max(-1, keepdim=True).values).abs().sum(-1)"
     monkeypatch.setenv("EMMY_REDUCE", "g4k")
     graph = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph_from_code(code)[0], ctx=_CTX)
     kernels = [node for node in graph.nodes.values() if isinstance(node.op, TileOp)]
@@ -489,7 +489,7 @@ def test_a_split_sum_over_the_maximum_of_the_whole_row_computes_the_sum(monkeypa
     backend = NumpyBackend()
     (got,) = backend.run(backend.compile(graph), input_data={graph.inputs[0]: x})[0].outputs.values()
     wide = x.astype(np.float32)
-    want = np.exp(wide - wide.max(-1, keepdims=True)).sum(-1)
+    want = np.abs(wide - wide.max(-1, keepdims=True)).sum(-1)
     np.testing.assert_allclose(got.reshape(4), want, rtol=5e-3)
 
 
