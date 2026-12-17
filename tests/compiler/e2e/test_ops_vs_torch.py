@@ -308,6 +308,18 @@ def _traced_product(fn, *shapes):
     return build
 
 
+def _solve_by_columns(rows):
+    """A unit lower triangular solve, a column a step: each step clears one column of the rows below it. Only the cells
+    of the matrix below its diagonal are read."""
+
+    def solve(lower, b):
+        for c in range(rows - 1):
+            b = torch.cat([b[: c + 1], b[c + 1 :] - lower[c + 1 :, c : c + 1] * b[c : c + 1]], 0)
+        return b
+
+    return _traced_product(solve, (rows, rows), (rows, 8))
+
+
 def _matmul_with_bias():
     a, b, bias = _normal(4, 8), _normal(8, 3), _normal(3)
     nodes = [_in("a", (4, 8)), _in("b", (8, 3)), _in("bias", (3,)), (MatmulOp(has_bias=True), ["a", "b", "bias"], "c", (4, 3))]
@@ -433,6 +445,9 @@ CASES = [
     Case("vector_matrix_scaled", _traced_product(lambda v, w, u: (v @ w) * u, (8,), (8, 3), (3,)), 5e-5, 2e-6),
     Case("vector_batched_matrix", _traced_product(lambda v, w: v @ w, (8,), (2, 8, 3)), 5e-5, 2e-6),
     Case("vector_vector", _traced_product(lambda v, w: v @ w[2], (8,), (8, 8)), 5e-5, 2e-6),
+    # The steps roll into one recurrence, whose step reads its state through a clamped row that moves with the step.
+    Case("solve_by_columns_5", _solve_by_columns(5), 1e-4, 1e-5),
+    Case("solve_by_columns_6", _solve_by_columns(6), 1e-4, 1e-5),
     Case("linear", _linear, 1e-4, 2e-6),
     Case("linear_with_bias", _linear_with_bias, 1e-4, 2e-6),
     # A one-dimensional weight has no out_features axis, so the product has no last axis.
