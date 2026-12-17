@@ -20,18 +20,20 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::canonical::{compared_integers, with_stand_ins};
+use super::canonical::{affine_node, compared_integers, with_stand_ins};
 use super::copies::{
     Apart, PLACE, Site, is_copy, merged_at_each, read_at, replaced, slice, stands_alone, taken_off,
 };
 use super::definitions::fresh;
 use super::demand::read_under;
-use super::{coordinates, expanded, inner_ctx, read_counts, with_bodies};
+use super::{assign, coordinates, expanded, inner_ctx, read_counts, with_bodies};
 use crate::body::{Body, free_names};
+use crate::dtype::{DType, promote};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
+use crate::expr::{Expr, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
 use crate::numbering::{By, Proved, prove};
 use crate::statement::*;
+use crate::types::value_types;
 use crate::{Name, Result};
 
 // --- a choice of two plain values -----------------------------------------------------------------------------
@@ -157,6 +159,209 @@ fn plain_selects_in(body: &Body, outer: &HashSet<Name>) -> Body {
     } else {
         Body::new(out)
     }
+}
+
+// --- what a choice is made of ---------------------------------------------------------------------------------
+
+/// `body` with each `where` by a test of coordinates a select by that test: a value reads values and not coordinates,
+/// so a mask is one spelling whether a comparison of two ranges makes it or a select. It stays a `where` where a
+/// select of what it picks from would have another type.
+pub(crate) fn masks_as_selects(body: &Body) -> Body {
+    let mut tests: HashMap<Name, Expression> = HashMap::new();
+    for stmt in body.iter_stmts() {
+        if let Statement::Let(held) = &*stmt
+            && let Some((op, _)) = held.value.operation()
+            && (op.is_comparison() || op == Operation::LogicalAnd)
+        {
+            tests.insert(held.name, held.value.clone());
+        }
+    }
+    if tests.is_empty() {
+        return body.clone();
+    }
+    let types = value_types(body);
+    let mut taken = names_of(body);
+    spliced(body, &mut |stmt| {
+        let Statement::Assign(mask) = &**stmt else {
+            return None;
+        };
+        let Some((Operation::Where, [test, arms @ ..])) = mask.value.operation() else {
+            return None;
+        };
+        let test = tests.get(test.as_var()?)?;
+        let dtype = *types.get(&mask.name)?;
+        let given = arms.iter().map(|arm| match arm.as_var() {
+            Some(name) => types.get(name).copied(),
+            None => arm.as_literal().map(|_| dtype),
+        });
+        let given: Option<Vec<DType>> = given.collect();
+        if promote(Some(Operation::Add), &given?) != dtype {
+            return None;
+        }
+        let tests = [test.clone(), truth()];
+        let arms = tests.into_iter().zip(arms.iter().cloned());
+        Some(choice(mask.name, arms, dtype, &mut taken))
+    })
+}
+
+/// `body` with an operation on a choice the choice of what the operation gives, where every branch but at most one
+/// gives a literal or a value that is there already: `exp(i < j ? -inf : x)` is `i < j ? 0 : exp(x)`, and a `where` by a
+/// choice of true and false is the choice by its test. A sum and a scale stay outside, and a sum takes them in. A
+/// literal its type rounds is a value like any other: the operation reads what it was rounded to. What the operation
+/// gives of a literal has the type the operation computes at, so one the body says none of stays outside.
+pub(crate) fn operations_into_choices(body: &Body) -> Result<Body> {
+    let mut literals: HashMap<Name, Expression> = HashMap::new();
+    let mut selects: HashMap<Name, Select> = HashMap::new();
+    for stmt in body.iter_stmts() {
+        match &*stmt {
+            Statement::Let(held) => {
+                if let Some(literal) = held.value.as_literal()
+                    && held
+                        .dtype
+                        .is_none_or(|dtype| dtype.holds(literal.value.as_f64()))
+                {
+                    literals.insert(held.name, held.value.clone());
+                }
+            }
+            Statement::Select(select)
+                if select.branches.last().is_some_and(|b| is_true(&b.select)) =>
+            {
+                selects.insert(select.name, select.clone());
+            }
+            _ => {}
+        }
+    }
+    if selects.is_empty() {
+        return Ok(body.clone());
+    }
+    let types = value_types(body);
+    let mut taken = names_of(body);
+    let mut failed = None;
+    let out = spliced(body, &mut |stmt| {
+        let Statement::Assign(on) = &**stmt else {
+            return None;
+        };
+        let (select, arms) = match given_by(on, &selects, &literals) {
+            Ok(found) => found?,
+            Err(err) => {
+                failed.get_or_insert(err);
+                return None;
+            }
+        };
+        let dtype = types.get(&on.name).copied()?;
+        let tests = select.branches.iter().map(|branch| branch.select.clone());
+        Some(choice(on.name, tests.zip(arms), dtype, &mut taken))
+    });
+    match failed {
+        Some(err) => Err(err),
+        None => Ok(out),
+    }
+}
+
+/// The choice the operation `on` reads and what the operation gives of each branch, where it computes at most one.
+fn given_by<'a>(
+    on: &Assign,
+    selects: &'a HashMap<Name, Select>,
+    literals: &HashMap<Name, Expression>,
+) -> Result<Option<(&'a Select, Vec<Expression>)>> {
+    let Some((op, args)) = on.value.operation() else {
+        return Ok(None);
+    };
+    if on.dtype.is_some() || affine_node(op, args, ExprClass::Value) {
+        return Ok(None);
+    }
+    for name in args.iter().filter_map(|arg| arg.as_var()) {
+        let Some(select) = selects.get(name) else {
+            continue;
+        };
+        let mut arms = Vec::with_capacity(select.branches.len());
+        let mut computed = 0;
+        for branch in select.branches.iter() {
+            let literal = literals.get(&branch.value);
+            let held = literal.cloned();
+            let held = held.unwrap_or_else(|| Expression::var(&branch.value));
+            let arm = on.value.substitute(&HashMap::from([(*name, held)]));
+            let arm = match arm.operation() {
+                Some((Operation::Where, [test, yes, no])) if test.as_literal().is_some() => {
+                    if test.is_truthy() { yes } else { no }.clone()
+                }
+                _ => arm.simplify_as(&SimplifyCtx::empty(), ExprClass::Value)?,
+            };
+            if arm.as_var().is_none() && arm.as_literal().is_none() {
+                // An operation on a literal and a value is one more than the choice took.
+                computed += if literal.is_some() { 2 } else { 1 };
+            }
+            arms.push(arm);
+        }
+        if computed <= 1 {
+            return Ok(Some((select, arms)));
+        }
+    }
+    Ok(None)
+}
+
+/// The select `name` of `arms`, each with the test it is taken under, with the values it picks from defined ahead of
+/// it: a literal is one of type `dtype`.
+fn choice(
+    name: Name,
+    arms: impl Iterator<Item = (Expression, Expression)>,
+    dtype: DType,
+    taken: &mut HashSet<Name>,
+) -> Vec<Arc<Statement>> {
+    let mut out: Vec<Arc<Statement>> = Vec::new();
+    let mut branches: Vec<SelectBranch> = Vec::new();
+    for (select, arm) in arms {
+        let value = match arm.as_var() {
+            Some(held) => *held,
+            None => fresh(&name, taken),
+        };
+        if arm.as_literal().is_some() {
+            out.push(Arc::new(Statement::Let(Let {
+                name: value,
+                value: arm,
+                dtype: Some(dtype),
+            })));
+        } else if arm.as_var().is_none() {
+            out.push(assign(&value, arm, None));
+        }
+        branches.push(SelectBranch { value, select });
+    }
+    out.push(Arc::new(Statement::Select(Select {
+        name,
+        branches: branches.into(),
+    })));
+    out
+}
+
+/// `body` with each statement `by` gives others for those others.
+fn spliced(
+    body: &Body,
+    by: &mut dyn FnMut(&Arc<Statement>) -> Option<Vec<Arc<Statement>>>,
+) -> Body {
+    let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
+    for stmt in body.stmts() {
+        let nested = stmt.nested();
+        if !nested.is_empty() {
+            let bodies = nested.iter().map(|child| spliced(child, by)).collect();
+            out.push(with_bodies(stmt, bodies));
+            continue;
+        }
+        match by(stmt) {
+            Some(others) => out.extend(others),
+            None => out.push(stmt.clone()),
+        }
+    }
+    body.rebuilt(out)
+}
+
+fn names_of(body: &Body) -> HashSet<Name> {
+    let mut names: HashSet<Name> = body.ssa_uses().clone();
+    body.walk(&mut |here| names.extend(here.stmt().defines()));
+    names
+}
+
+fn truth() -> Expression {
+    Expression::literal(Num::Bool(true), LitType::Bool)
 }
 
 // --- one select ---------------------------------------------------------------------------------------------
@@ -1001,6 +1206,77 @@ for c in 0..5:
         // The edge is read where the others are and the others at the edge, whichever of the two is written out whole.
         let guarded = EDGE.replace("c + k", "(c < 3 ? c : 0) + k");
         assert_eq!(normal(&guarded), whole);
+    }
+
+    #[test]
+    fn an_operation_goes_into_a_choice_of_literals() {
+        let chosen = |literal: &str, load: &str| {
+            let source = format!(
+                "let {literal}\nfor i in 0..8:\n  {load}x = load X[i]\n  c = select:\n    a when i < 3\n    x when true\n  e = exp(c)\n  out[i] = e"
+            );
+            let formed = crate::normalize::written_out(&body(&source)).unwrap();
+            text(&formed)
+        };
+        let mask = chosen("a = -inf", "f32 ");
+        assert!(
+            mask.contains("let f32 v") && mask.contains("= 0.0"),
+            "{mask}"
+        );
+        assert!(mask.contains("= exp(in0)"), "{mask}");
+        // What it gives of a literal has the type it computes at: f16 over f16, f32 over bf16.
+        for (literal, load, dtype) in [
+            ("f16 a = 0.5", "f16 ", "let f16 v"),
+            ("bf16 a = 0.5", "bf16 ", "let f32 v"),
+        ] {
+            let seen = chosen(literal, load);
+            assert!(
+                seen.contains(dtype) && seen.contains("= exp(in0)"),
+                "{seen}"
+            );
+        }
+        // A tenth is not a tenth in f16, f16 does not reach the next, and the last says no type.
+        for (literal, load) in [
+            ("f16 a = 0.1", "f16 "),
+            ("f16 a = -100000.0", "f16 "),
+            ("f16 a = 0.5", ""),
+        ] {
+            let seen = chosen(literal, load);
+            assert!(!seen.contains("= exp(in0)"), "{seen}");
+        }
+    }
+
+    #[test]
+    fn an_operation_on_two_values_stays_outside_their_choice() {
+        let seen = normal(
+            "for i in 0..8:\n  f32 x = load X[i]\n  f32 y = load Y[i]\n  c = select:\n    y when i < 3\n    x when true\n  e = exp(c)\n  out[i] = e",
+        );
+        assert_eq!(seen.matches("exp(").count(), 1, "{seen}");
+    }
+
+    #[test]
+    fn a_mask_is_one_choice_however_it_is_spelled() {
+        // A causal mask over scores: a test of the two coordinates, its opposite with the branches turned, a select.
+        let masked = |mask: &str| {
+            normal(&format!(
+                "for i in 0..4:\n  for j in 0..4:\n    f32 x = load X[i, j]\n    f32 y = load Y[i, j]\n{mask}    out[i, j] = v"
+            ))
+        };
+        let select = masked(
+            "    let f32 n = -2.5\n    v = select:\n      x when j <= i\n      n when true\n",
+        );
+        for mask in [
+            "    let f32 n = -2.5\n    v = select:\n      n when i < j\n      x when true\n",
+            "    let bool t = j <= i\n    v = where(t, x, -2.5)\n",
+            "    let bool t = i < j\n    v = where(t, -2.5, x)\n",
+        ] {
+            assert_eq!(masked(mask), select);
+        }
+        // A test of two values is a value: what it picks stays an operation.
+        let values = masked("    t = y <= x\n    v = where(t, x, -2.5)\n");
+        assert!(
+            values.contains("where(") && !values.contains("select"),
+            "{values}"
+        );
     }
 
     #[test]

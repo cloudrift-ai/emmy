@@ -265,7 +265,8 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             // spelling. They read a body whose equal values are one: what a value is read under is what every reader of
             // it says, and a value written once per reader, as a subroutine expanded at two calls writes it, would take
             // each reader's spelling and stay two values.
-            next = plain_selects_as_wheres(&flatten_selects(&simplify_under_demand(&next)?)?);
+            let chosen = flatten_selects(&masks_as_selects(&simplify_under_demand(&next)?))?;
+            next = plain_selects_as_wheres(&operations_into_choices(&chosen)?);
         }
         Ok(Some(next))
     };

@@ -326,7 +326,22 @@ fn canonical_fields(
             )
         }
     }
-    let new = stmt.rewrite_fields(&mut Canonical(rank, coordinate));
+    let mut new = stmt.rewrite_fields(&mut Canonical(rank, coordinate));
+    if let Statement::Select(select) = &new
+        && let [one, other] = &select.branches[..]
+        && other.select.is_truthy()
+        && let Some(end) = turned(&one.select, ExprClass::Value, coordinate)
+    {
+        let branch = |value, select| SelectBranch { value, select };
+        let branches = [
+            branch(other.value, end),
+            branch(one.value, other.select.clone()),
+        ];
+        new = Statement::Select(Select {
+            name: select.name,
+            branches: branches.into(),
+        });
+    }
     if new.same(stmt) {
         stmt.clone()
     } else {
@@ -337,6 +352,25 @@ fn canonical_fields(
 /// Where an axis is bound, counted from the outermost, for a name that is one: the integer coordinates a condition
 /// is read over.
 type Coordinate<'a> = &'a dyn Fn(Name) -> Option<usize>;
+
+/// The test that holds where `test` fails, where `test` is the start of a range of an integer: a choice of two reads
+/// the end of a range, never the start of the rest, so `3 <= i ? b : a` is `i < 3 ? a : b`. A test of two floats has no
+/// such complement.
+fn turned(
+    test: &Expression,
+    class: ExprClass,
+    coordinate: Option<Coordinate>,
+) -> Option<Expression> {
+    let (Operation::LessEqual, [start, i]) = test.operation()? else {
+        return None;
+    };
+    let integer = |side: &Expression| match coordinate {
+        Some(coordinate) => integer_depth(side, coordinate).is_some(),
+        None => class == ExprClass::Index,
+    };
+    (integer(start) && integer(i))
+        .then(|| Expression::apply(Operation::Less, vec![i.clone(), start.clone()]))
+}
 
 /// A value's canonical form: comparisons as `<` and `<=`, a commutative node's operands by rank, every sum in
 /// affine form — its terms `coefficient * operand` collected through additions, subtractions, negations and literal
@@ -352,16 +386,9 @@ pub(crate) fn value_canonical(
     coordinate: Option<Coordinate>,
 ) -> Expression {
     let e = e.map_children(&mut |child| value_canonical(child, rank, class, coordinate));
-    // A choice by a bound on coordinates reads the end of a range, never the start of the rest: `i < 3 ? a : b` is
-    // `3 <= i ? b : a`. A test of two floats has no such complement.
     if let Expr::Ternary(test, if_true, if_false) = &*e
-        && let Some((Operation::LessEqual, [start, i])) = test.operation()
-        && [start, i].iter().all(|side| match coordinate {
-            Some(coordinate) => integer_depth(side, coordinate).is_some(),
-            None => class == ExprClass::Index,
-        })
+        && let Some(end) = turned(test, class, coordinate)
     {
-        let end = Expression::apply(Operation::Less, vec![i.clone(), start.clone()]);
         return Expression::new(Expr::Ternary(end, if_false.clone(), if_true.clone()));
     }
     let Some((op, args)) = e.operation() else {
@@ -1696,16 +1723,17 @@ for r in 0..4:
         }
     }
 
-    /// The test of a select under loops over `s`, `i` and `j`, with `k`, `y` and `m` loaded, in canonical form.
+    /// The test of a condition under loops over `s`, `i` and `j`, with `k`, `y` and `m` loaded, in canonical form.
     fn condition(test: &str) -> String {
         let source = format!(
-            "for s in 0..5:\n  for i in 0..8:\n    for j in 0..8:\n      x = load X[s, i, j]\n      y = load Y[s, i, j]\n      k = load K[s, i, j]\n      m = load M[s, i, j]\n      v = select:\n        x when {test}\n        y when true\n      out[s, i, j] = v"
+            "for s in 0..5:\n  for i in 0..8:\n    for j in 0..8:\n      x = load X[s, i, j]\n      y = load Y[s, i, j]\n      k = load K[s, i, j]\n      m = load M[s, i, j]\n      if {test}:\n        out[s, i, j] = x"
         );
         let seen = text(&canonicalize_expressions(&body(&source), &[], true).unwrap());
-        let line = seen.lines().find(|line| line.contains("x when "));
+        let line = seen.lines().find(|line| line.contains("if "));
         line.unwrap_or_else(|| panic!("{seen}"))
             .trim()
-            .trim_start_matches("x when ")
+            .trim_start_matches("if ")
+            .trim_end_matches(':')
             .to_string()
     }
 
@@ -1748,6 +1776,29 @@ for r in 0..4:
         assert_eq!(condition("i + 3 < j"), "i + 4 <= j");
         assert_eq!(condition("i == 3"), "3 == i");
         assert_eq!(condition("j + 1 == i"), "i - 1 == j");
+    }
+
+    #[test]
+    fn a_choice_of_two_reads_the_end_of_a_range() {
+        let seen = |source: &str| {
+            let seen = canonicalize_expressions(&body(source), &[], true).unwrap();
+            text(&seen)
+        };
+        let guarded = |index: &str| {
+            seen(&format!(
+                "for i in 0..8:\n  x = load X[{index}]\n  o[i] = x"
+            ))
+        };
+        assert_eq!(guarded("3 <= i ? i - 3 : 0"), guarded("i < 3 ? 0 : i - 3"));
+        assert!(guarded("3 <= i ? i - 3 : 0").contains("i < 3 ? 0 : i - 3"));
+        let chosen = |test: &str, one: &str, other: &str| {
+            seen(&format!(
+                "for i in 0..8:\n  x = load X[i]\n  y = load Y[i]\n  v = select:\n    {one} when {test}\n    {other} when true\n  o[i] = v"
+            ))
+        };
+        assert_eq!(chosen("3 <= i", "x", "y"), chosen("i < 3", "y", "x"));
+        // Where one of two floats is no number, neither comparison holds.
+        assert_ne!(chosen("x <= y", "x", "y"), chosen("y < x", "y", "x"));
     }
 
     #[test]

@@ -25,6 +25,25 @@ impl DType {
         matches!(self, DType::F32 | DType::F16 | DType::BF16)
     }
 
+    /// Whether a value of this type is known to hold `value` as it is, unrounded: a float narrower than `f32` may not,
+    /// and a number only its least or its greatest exponent reaches is taken for one it rounds.
+    pub fn holds(self, value: f64) -> bool {
+        let (digits, least) = match self {
+            DType::F16 => (11, -14),
+            DType::BF16 => (8, -126),
+            DType::F8E4M3 => (4, -6),
+            DType::F8E5M2 => (3, -14),
+            _ => return true,
+        };
+        // The digits of the mantissa `value` uses, the leading one among them, and the exponent of that one.
+        let bits = value.to_bits();
+        let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023;
+        let used = 53 - ((bits & ((1 << 52) - 1)) | (1 << 52)).trailing_zeros() as i32;
+        value == 0.0
+            || (value.is_infinite() && self != DType::F8E4M3)
+            || (used <= digits && (least..=-least).contains(&exponent))
+    }
+
     fn width(self) -> i32 {
         use DType::*;
         match self {
