@@ -863,11 +863,12 @@ buffers, and they gain no recurrence by it.
   subroutine of its own.
 - **A window that moves** takes in a row and lets one go at each step. Its states are windows of the rows one after
   another (`windows_of_one`, ahead of the roll), so it is a read at `step + row` and carries nothing.
-- **What it leaves.** A chain no cell reads twice derives no state again when it is written out. It waits for the
-  kernel written out, where a chain of additions is the terms of one sum. What is a chain of steps there still is
-  rolled, so a walk is one recurrence at any number of steps and whichever of its states are read. A chain whose steps
-  read every place where the step before reads it walks over nothing: one function applied again and again to a cell
-  is the operations it is (`x * x * x`).
+- **What it leaves.** A chain no cell reads twice derives no state again when it is written out. It waits for the kernel
+  written out, where a chain of additions is the terms of one sum. What is a chain of steps there still is rolled, so a
+  walk is one recurrence at any number of steps and whichever of its states are read. Among the statements two steps
+  must be alike, so a walk of two stored rows, the first computed from a buffer, stays the two operations it is. A chain
+  whose steps read every place where the step before reads it walks over nothing: one function applied again and again
+  to a cell is the operations it is (`x * x * x`).
 - **A recurrence inside a step** rolls first, and the chain whose steps hold it waits for it. It is then closed over
   the outer step: the step is a cell of it, after its own, and its seed the value the outer step starts it from.
 - **Cells of one value** are no cells of a recurrence, whoever wrote it: a state over a size-one dimension is stored
@@ -1151,20 +1152,21 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   tree once their integers are left out (`value_numbers_apart`), which is how the roll finds them. The price is one
   addition where an end has no offset (`j <= i` is `j < i + 1`). The equalities stand first, then the bounds, by the
   coordinates they name from the outermost; a test that is no constraint follows, once, by rank. A coordinate is an axis
-  a loop binds. An integer of coordinates that is no sum of them (a clamp, a remainder, an index's quotient) stands in a
-  constraint as a coordinate does, bound inside the innermost coordinate it reads: `clamp + 1 < 4` is `clamp < 3`, as `p
-  + 1 < 4` is `p < 3`. So a test has one spelling whether it compares a coordinate or what a subroutine's parameter
-  stands for, and a kernel written out again keeps its tests. A comparison that reads any other name is no constraint
-  and stays as it was written: a loaded value may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`; a
-  symbolic size is an integer no loop binds, and is not read as a coordinate yet. The spelling is one per set of
-  constraints, not per set of points: a bound that follows from two others on different sums stays, and a bound is not
-  rewritten through an equality beside it. A bound is divided by what its coefficients share, its constant rounded down:
-  `2 * i < 7` is `i < 4`. A choice of two reads the end of a range and never the start of the rest (`3 <= i ? b : a` is
-  `i < 3 ? a : b`), and the one value of a range ahead of the others. Every question a step or a pass has of a condition
-  is asked of the polyhedron and never of the spelling: the range a test leaves a coordinate, the row a step's test pins
-  to the step, whether a test follows from the tests around it. The spelling is a Loop IR body's, where it is part of
-  the identity. A kernel body keeps the tests its passes wrote, as it keeps its loops: no identity reads it, and a test
-  spelled another way is other code under a schedule that was measured.
+  a loop binds, or a parameter of a subroutine, which the subroutine's result is stored at. An integer of coordinates
+  that is no sum of them (a clamp, a remainder, an index's quotient) stands in a constraint as a coordinate does, bound
+  inside the innermost coordinate it reads: `clamp + 1 < 4` is `clamp < 3`, as `p + 1 < 4` is `p < 3`. So a test has one
+  spelling whether it compares a coordinate or what a subroutine's parameter stands for, and a kernel written out again
+  keeps its tests. A comparison that reads any other name is no constraint and stays as it was written: a loaded value
+  may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`; a symbolic size is an integer no loop binds, and is
+  not read as a coordinate yet. The spelling is one per set of constraints, not per set of points: a bound that follows
+  from two others on different sums stays, and a bound is not rewritten through an equality beside it. A bound is
+  divided by what its coefficients share, its constant rounded down: `2 * i < 7` is `i < 4`. A choice of two reads the
+  end of a range and never the start of the rest (`3 <= i ? b : a` is `i < 3 ? a : b`), and the one value of a range
+  ahead of the others. Every question a step or a pass has of a condition is asked of the polyhedron and never of the
+  spelling: the range a test leaves a coordinate, the row a step's test pins to the step, whether a test follows from
+  the tests around it. The spelling is a Loop IR body's, where it is part of the identity. A kernel body keeps the tests
+  its passes wrote, as it keeps its loops: no identity reads it, and a test spelled another way is other code under a
+  schedule that was measured.
 - `simplify_under_demand` — a value is simplified under the tests it is read under. A select reads its first branch's
   value only where that branch's test holds, and what the value is computed from is read only there too. What holds
   there is the integer polyhedron of the tests over coordinates beside the tests that are no constraint; readers share
