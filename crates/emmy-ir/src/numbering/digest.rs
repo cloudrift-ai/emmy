@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::values::numbered;
-use super::{Chains, Key, Number, Numbering, Param, Tag, hash_parts, offset_of, params_key};
+use super::{Chains, Key, Number, Numbering, Param, Tag, hash_parts, params_key};
 use crate::body::{Body, StmtRef};
 use crate::order::ordering_constraints;
 use crate::{Name, locked};
@@ -99,86 +99,6 @@ fn member_tree(
             ])
         }
     }
-}
-
-/// The scope tree of `body` under a numbering with its integers apart (`value_numbers_apart`), as [`scope_tree`]
-/// builds it: each block by its header, its parameters, its children and the members it follows for an effect, each
-/// leaf by its number and its parameters, each scope's members sorted. An integer taken apart is keyed as `integer`
-/// keys it, and `sites` takes every one in the order of the sorted tree. Two members that key alike keep the order
-/// they are written in.
-pub fn scope_tree_apart(
-    numbering: &Numbering,
-    body: &Body,
-    integer: &dyn Fn(i64, i64) -> Key,
-    effects: &mut Effects,
-    sites: &mut Vec<i64>,
-) -> Number {
-    let order = effects
-        .entry(body_key(body))
-        .or_insert_with(|| effect_order(body))
-        .clone();
-    let mut members: Vec<(Number, Vec<i64>)> = Vec::with_capacity(body.len());
-    for (index, sources) in order.iter().enumerate() {
-        let mut preceding: Vec<Key> = sources
-            .iter()
-            .map(|source| Key::Num(members[*source].0.clone()))
-            .collect();
-        preceding.sort();
-        let here = body.at(index);
-        let ordinal = numbering.ordinal(&here);
-        let mut own = Vec::new();
-        let keyed = |params: &[Param], own: &mut Vec<i64>| {
-            Key::Tuple(
-                params
-                    .iter()
-                    .map(|param| match offset_of(param) {
-                        Some((value, site)) => {
-                            own.push(site);
-                            integer(site, value)
-                        }
-                        None => Key::Param(param.clone()),
-                    })
-                    .collect(),
-            )
-        };
-        let number = match &numbering.blocks[ordinal] {
-            Some((header, params)) => {
-                let params = keyed(params, &mut own);
-                let children: Vec<Key> = here
-                    .stmt()
-                    .nested()
-                    .iter()
-                    .map(|child| {
-                        Key::Num(scope_tree_apart(
-                            numbering, child, integer, effects, &mut own,
-                        ))
-                    })
-                    .collect();
-                hash_parts([
-                    Key::tag(Tag::Block),
-                    header.clone(),
-                    params,
-                    Key::Tuple(children),
-                    Key::Tuple(preceding),
-                ])
-            }
-            None => {
-                let (number, params) = match &numbering.numbers[ordinal] {
-                    Some((number, params)) => (Key::Num(number.clone()), keyed(params, &mut own)),
-                    None => (Key::None, Key::Tuple(Vec::new())),
-                };
-                hash_parts([Key::tag(Tag::Stmt), number, params, Key::Tuple(preceding)])
-            }
-        };
-        members.push((number, own));
-    }
-    members.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut numbers = Vec::with_capacity(members.len());
-    for (number, own) in members {
-        numbers.push(Key::Num(number));
-        sites.extend(own);
-    }
-    hash_parts(numbers)
 }
 
 /// Every resource's forward cone at statement grain: the sorted numbers of every statement that reads, directly or

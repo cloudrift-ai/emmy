@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{Effects, Key, Number, Param, Tag, expression_key, hash_parts, params_key, scope_tree};
+use super::{Key, Number, Param, Tag, block_number, expression_key, hash_parts};
 use crate::Name;
 use crate::body::{Body, StmtRef, Subroutine};
 use crate::elementwise::Operation;
@@ -31,13 +31,13 @@ pub struct Numbering {
     pub buffers: Vec<Name>,
     pub states: Vec<Name>,
     pub operands: HashMap<Number, Vec<Number>>,
-    /// The integers taken apart ([`value_numbers_apart`]), in the order they were met: a parameter names one by
+    /// The integers taken apart ([`numbered`]), in the order they were met: a parameter names one by
     /// its place in this list.
     pub sites: Vec<Site>,
     pub(super) trees: std::sync::Mutex<HashMap<usize, Vec<Number>>>,
 }
 
-/// One integer [`value_numbers_apart`] took apart: the node that holds it — the affine coordinate expression that
+/// One integer [`numbered`] took apart: the node that holds it — the affine coordinate expression that
 /// adds it, or the axis of the loop whose static extent it is — and its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Site {
@@ -144,8 +144,11 @@ struct Context<'a> {
     binding: Vec<Name>,
     defined_by: HashMap<Name, usize>,
     depths_of: HashMap<Param, Vec<usize>>,
-    /// Whether the integer a coordinate expression adds is a parameter of its own ([`value_numbers_apart`]).
+    /// Whether the integer a coordinate expression adds is a parameter of its own ([`Apart`](super::Apart)).
     apart: bool,
+    /// With integers apart, the static extent of each loop around the statement: a parameter of what folds over the
+    /// loop and of what is stored in it.
+    extents: HashMap<Name, Param>,
 }
 
 /// What an axis is: its extent and, where it walks a window, the axis it windows.
@@ -197,8 +200,7 @@ impl Context<'_> {
         let Statement::Loop(l) = stmt else {
             return plain;
         };
-        // With offsets apart a loop's static extent is one more integer: the loop keys by the rest, and the extent
-        // is a parameter of the loop ([`Context::extent_apart`]).
+        // With integers apart a loop's static extent is one more integer: the loop keys by the rest.
         if self.apart
             && Context::static_extent(axis).is_some()
             && let Key::Tuple(parts) = &mut plain
@@ -224,14 +226,6 @@ impl Context<'_> {
 
     fn static_extent(axis: &crate::axis::Axis) -> Option<i64> {
         axis.extent.expression.as_literal()?.value.int()
-    }
-
-    /// With offsets apart, the static extent of a loop as a parameter of the loop: a reduction over one more
-    /// element than the last is the same loop a step later.
-    fn extent_apart(&mut self, axis: &Arc<crate::axis::Axis>, params: &mut Vec<Param>) {
-        if let (true, Some(extent)) = (self.apart, Context::static_extent(axis)) {
-            params.push(self.site(Arc::as_ptr(axis) as usize, extent));
-        }
     }
 
     /// The parameter an integer taken apart is, and its record among the numbering's sites.
@@ -953,6 +947,11 @@ impl Context<'_> {
                         .iter()
                         .map(|axis| self.axes.get(axis).cloned().unwrap_or(Key::None))
                         .collect();
+                    params.extend(
+                        bound
+                            .iter()
+                            .filter_map(|axis| self.extents.get(axis).cloned()),
+                    );
                     let payload = Key::tuple([
                         Key::str(s.op.name()),
                         Key::option(s.dtype.as_ref().map(|d| d.text())),
@@ -1005,6 +1004,8 @@ impl Context<'_> {
                     } else {
                         self.resource(&s.output, Tag::Buffer, &mut touched)
                     };
+                    let around = self.loops.iter();
+                    params.extend(around.filter_map(|axis| self.extents.get(axis).cloned()));
                     let payload = Key::tuple([
                         buffer,
                         Key::Tuple(index),
@@ -1020,7 +1021,12 @@ impl Context<'_> {
                 _ if !stmt.nested().is_empty() => {
                     let header = match &*stmt {
                         Statement::Loop(l) => {
-                            self.extent_apart(&l.axis, &mut params);
+                            if let (true, Some(extent)) =
+                                (self.apart, Context::static_extent(&l.axis))
+                            {
+                                let site = self.site(Arc::as_ptr(&l.axis) as usize, extent);
+                                self.extents.insert(l.axis.name, site);
+                            }
                             Key::tuple([Key::tag(Tag::Loop), self.descriptor(&l.axis, &stmt)])
                         }
                         Statement::Cond(c) => {
@@ -1133,10 +1139,10 @@ pub fn value_numbers(
 }
 
 /// What marks a parameter as the integer a coordinate expression adds, beside the integer and the place it is
-/// written at ([`value_numbers_apart`]).
+/// written at ([`numbered`]).
 const OFFSET: &str = "offset";
 
-/// The integer a parameter of [`value_numbers_apart`] stands for and the place it is written at, in the order the
+/// The integer a parameter of [`numbered`] stands for and the place it is written at, in the order the
 /// body's statements are numbered; `None` for a parameter that is a coordinate form.
 pub fn offset_of(param: &Param) -> Option<(i64, i64)> {
     match param.key() {
@@ -1155,17 +1161,9 @@ pub fn offset_of(param: &Param) -> Option<(i64, i64)> {
     }
 }
 
-/// [`value_numbers`] with the integer every affine coordinate expression adds taken apart, as a parameter of its
-/// own: the copies of one step, which read at successive offsets and mask at successive bounds, number alike and
-/// differ in those parameters. No identity reads these numbers.
-pub fn value_numbers_apart(
-    body: &Body,
-    resource_key: &dyn Fn(&Name) -> Key,
-    chains: Chains,
-) -> Numbering {
-    numbered(body, resource_key, chains, true)
-}
-
+/// [`value_numbers`], and where `apart`, with the integer every affine coordinate expression adds and every static extent
+/// a parameter of its own: the copies of one step, which read at successive offsets and mask at successive bounds,
+/// number alike and differ in those parameters.
 pub(super) fn numbered(
     body: &Body,
     resource_key: &dyn Fn(&Name) -> Key,
@@ -1186,21 +1184,20 @@ pub(super) fn numbered(
         defined_by: HashMap::new(),
         depths_of: HashMap::new(),
         apart,
+        extents: HashMap::new(),
     };
     context.visit(body);
     context.out
 }
 
-/// What a subroutine is: the kernel that stores it at its parameters and the seed it starts from, its buffers by their
+/// What a subroutine is: the block that stores it at its parameters and the seed it starts from, its buffers by their
 /// places, so one definition bound to other buffers keeps its number.
 pub fn subroutine_number(sub: &Subroutine) -> Number {
     let place = |name: &Name| match sub.buffers.iter().position(|held| held == name) {
         Some(place) => Key::Int(place as i64),
         None => Key::Str(*name),
     };
-    let stored = nest(sub, RETURN);
-    let numbering = value_numbers(&stored, &place, Chains::Flat);
-    let tree = scope_tree(&numbering, &stored, &mut Effects::new());
+    let stored = block_number(&nest(sub, RETURN), &place);
     let seed = match &sub.seed {
         Some(seed) => Key::tuple([
             Key::Num(seed.number()),
@@ -1208,7 +1205,7 @@ pub fn subroutine_number(sub: &Subroutine) -> Number {
         ]),
         None => Key::None,
     };
-    hash_parts([Key::tag(Tag::Call), Key::Num(tree), seed])
+    hash_parts([Key::tag(Tag::Call), Key::Num(stored), seed])
 }
 
 /// The stand-in name of the operand `key` in a shell's text: one name for one key, of a bounded set.
@@ -1218,6 +1215,14 @@ fn placeholder(operands: &mut Vec<Key>, key: Key) -> Name {
         operands.push(key);
     }
     Name::new(&format!("$o{}", at.unwrap_or(operands.len() - 1)))
+}
+
+/// The key of a parameter whatever place it is written at: an integer taken apart is its value.
+fn unplaced(param: &Param) -> Key {
+    match offset_of(param) {
+        Some((value, _)) => Key::literal(value),
+        None => Key::Param(param.clone()),
+    }
 }
 
 /// `key` with every operand placeholder replaced by the number of the value it stands for, and every coordinate
@@ -1230,12 +1235,15 @@ fn by_content(key: &Key, ops: &[Value], params: &[Param]) -> Key {
             [tag, Key::Int(index)] if *tag == Key::tag(Tag::Operand) => {
                 ops.get(*index as usize).map_or_else(
                     || key.clone(),
-                    |value| Key::tuple([Key::Num(value.0.clone()), params_key(&value.1)]),
+                    |value| {
+                        let params = value.1.iter().map(unplaced).collect();
+                        Key::tuple([Key::Num(value.0.clone()), Key::Tuple(params)])
+                    },
                 )
             }
             [tag, Key::Int(index)] if *tag == Key::tag(Tag::Coordinate) => params
                 .get(*index as usize)
-                .map_or_else(|| key.clone(), |param| Key::Param(param.clone())),
+                .map_or_else(|| key.clone(), unplaced),
             _ => Key::Tuple(
                 parts
                     .iter()

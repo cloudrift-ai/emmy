@@ -1,17 +1,12 @@
 //! The proof that bodies are one step taken again and again, and that step at any place in the walk.
 //!
-//! The bodies are numbered with the integer of every affine coordinate expression apart ([`value_numbers_apart`]).
-//! They are one step where their scope trees are one tree once those integers are left out, and where every integer
-//! moves by one amount from each body to the next. A statement is paired with the statement of the next body by
-//! what it computes and where it nests, never by where it stands in the text.
+//! The bodies are read with their integers apart ([`Apart`]). They are one step where they are one block once those
+//! integers are left out, and where every integer moves by one amount from each body to the next.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use super::{
-    Chains, Effects, Key, Number, Numbering, Site, scope_tree_apart, spelled_key,
-    value_numbers_apart,
-};
+use super::{Apart, Number, Site, spelled_key};
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
@@ -61,53 +56,12 @@ fn unshared(body: &Body) -> Body {
     })
 }
 
-/// A body as the proof reads it: its apart numbering, its tree with the integers left out, and its integers in
-/// the order of that tree.
-struct Read<'a> {
-    body: &'a Body,
-    numbering: Numbering,
-    shape: Number,
-    sites: Vec<i64>,
-}
-
-impl Read<'_> {
-    fn of(body: &Body) -> Read<'_> {
-        let numbering = value_numbers_apart(body, &spelled_key, Chains::Flat);
-        let mut sites = Vec::new();
-        let shape = scope_tree_apart(
-            &numbering,
-            body,
-            &|_, _| Key::None,
-            &mut Effects::new(),
-            &mut sites,
-        );
-        Read {
-            body,
-            numbering,
-            shape,
-            sites,
-        }
-    }
-
-    /// The tree with every integer keyed by the value `value` gives its site.
-    fn valued(&self, value: &dyn Fn(i64) -> i64) -> Number {
-        scope_tree_apart(
-            &self.numbering,
-            self.body,
-            &|site, _| Key::Int(value(site)),
-            &mut Effects::new(),
-            &mut Vec::new(),
-        )
-    }
-}
-
-/// What tells `body` from another once the integers are left out, and its integers in the order its tree holds them:
-/// two bodies the proof may pair agree in the first, and the second says which stands ahead.
+/// What tells `body` from another once the integers are left out, and its integers in the order its number fixes: two
+/// bodies the proof may pair agree in the first, and the second says which stands ahead.
 pub fn told(body: &Body) -> (Number, Vec<i64>) {
-    let read = Read::of(body);
-    let integers = read.sites.iter();
-    let value = |site: &i64| read.numbering.sites[*site as usize].value;
-    (read.shape, integers.map(value).collect())
+    let read = Apart::of(body, &spelled_key);
+    let integers = read.values();
+    (read.number, integers)
 }
 
 /// What the proof says of a body whose tree is not the first one's.
@@ -156,25 +110,21 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
         return Err(stopped.unwrap_or_default());
     }
     let step = unshared(&bodies[0]);
-    let first = Read::of(&step);
-    // Each integer of the first body, by where the tree holds it: its value at every step so far.
+    let first = Apart::of(&step, &spelled_key);
+    // Each integer of the first body: its value at every step so far.
     let mut values: Vec<Vec<i64>> = first
-        .sites
-        .iter()
-        .map(|site| vec![first.numbering.sites[*site as usize].value])
+        .values()
+        .into_iter()
+        .map(|value| vec![value])
         .collect();
     let mut steps = 1;
     for (index, body) in bodies.iter().enumerate().skip(1) {
-        let other = Read::of(body);
-        let why = if other.shape != first.shape || other.sites.len() != first.sites.len() {
+        let other = Apart::of(body, &spelled_key);
+        let its = other.values();
+        let why = if other.number != first.number || its.len() != values.len() {
             Some(another(index))
         } else {
-            let its: Vec<i64> = other
-                .sites
-                .iter()
-                .map(|site| other.numbering.sites[*site as usize].value)
-                .collect();
-            let off = values.iter().zip(&its).find_map(|(held, value)| {
+            values.iter().zip(&its).find_map(|(held, value)| {
                 let delta = if index == 1 {
                     value - held[0]
                 } else {
@@ -187,46 +137,23 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
                         held[0]
                     )
                 })
-            });
-            match off {
-                Some(why) => Some(why),
-                None => {
-                    // The pairing above is the trees' order, which two members that key alike share by the order
-                    // they are written in. The first body with its integers moved to this step is this body exactly
-                    // when their trees agree with every integer keyed by its value.
-                    let moved: HashMap<i64, i64> = first
-                        .sites
-                        .iter()
-                        .zip(&its)
-                        .map(|(site, value)| (*site, *value))
-                        .collect();
-                    let own = |site: i64| other.numbering.sites[site as usize].value;
-                    (first.valued(&|site| moved[&site]) != other.valued(&own)).then(|| {
-                        format!("step {index} pairs its integers with the first step's another way")
-                    })
-                }
-            }
+            })
         };
         if let Some(why) = why {
             stopped = Some(why);
             break;
         }
-        for (held, site) in values.iter_mut().zip(&other.sites) {
-            held.push(other.numbering.sites[*site as usize].value);
+        for (held, value) in values.iter_mut().zip(its) {
+            held.push(value);
         }
         steps += 1;
     }
     if steps < 2 {
         return Err(stopped.unwrap_or_default());
     }
-    // The tree may meet an integer more than once. The pairing that was checked is the last one, as above.
-    let mut moves: BTreeMap<i64, (usize, i64, i64)> = BTreeMap::new();
-    for (site, held) in first.sites.iter().zip(&values) {
-        let place = first.numbering.sites[*site as usize].place;
-        moves.insert(*site, (place, held[0], held[1] - held[0]));
-    }
-    let moves = moves.into_values().filter(|(.., delta)| *delta != 0);
-    let moves = moves.collect();
+    let moves = (first.integers.iter().zip(&values))
+        .map(|(site, held)| (site.place, held[0], held[1] - held[0]));
+    let moves = moves.filter(|(.., delta)| *delta != 0).collect();
     Ok(Proved {
         step,
         moves,
@@ -303,22 +230,20 @@ impl Proved {
     /// second reading. Whether either reading is the step is for the caller to ask of it at the place of `beside`.
     pub fn alone(body: &Body, beside: &Body, by: i64) -> Vec<Proved> {
         let step = unshared(body);
-        let read = |body: &Body| -> Vec<(i64, Site, String)> {
-            let (read, mut uses) = (Read::of(body), uses(body));
-            let each = read.sites.iter().filter_map(|site| {
-                let held = read.numbering.sites[*site as usize];
-                Some((*site, held, uses.remove(&held.place)?))
-            });
-            each.collect()
+        let read = |body: &Body| -> Vec<(Site, String)> {
+            let mut uses = uses(body);
+            let integers = Apart::of(body, &spelled_key).integers.into_iter();
+            integers
+                .filter_map(|site| Some((site, uses.remove(&site.place)?)))
+                .collect()
         };
-        let (mut own, mut there) = (read(&step), HashMap::<String, BTreeSet<i64>>::new());
-        own.sort_by_key(|(at, ..)| *at);
-        for (_, site, of) in read(&unshared(beside)) {
+        let (own, mut there) = (read(&step), HashMap::<String, BTreeSet<i64>>::new());
+        for (site, of) in read(&unshared(beside)) {
             there.entry(of).or_default().insert(site.value);
         }
         let any: BTreeSet<i64> = there.values().flatten().copied().collect();
         // A recurrence `beside` does not read stood ahead of its first step there, at what it starts from.
-        for (_, _, of) in &own {
+        for (_, of) in &own {
             if of.starts_with(STEPS) && of.ends_with(" 0") {
                 there
                     .entry(of.clone())
@@ -327,7 +252,7 @@ impl Proved {
         }
         let reading = |stays: bool| -> Option<Vec<(usize, i64, i64)>> {
             let holds = |of: &String, value: i64| {
-                (own.iter()).any(|(_, site, other)| other == of && site.value == value)
+                (own.iter()).any(|(site, other)| other == of && site.value == value)
             };
             let from = |value: i64, of: &String| -> i64 {
                 // What `beside` reads for nothing the same is told by the integers it holds at all.
@@ -348,7 +273,7 @@ impl Proved {
             let mut moves = Vec::new();
             // Two integers read for one thing move to two: `x[7] - x[5]` read at one row twice would be nothing.
             let mut taken: HashMap<(&String, i64), i64> = HashMap::new();
-            for (_, site, of) in &own {
+            for (site, of) in &own {
                 let next = from(site.value, of);
                 if next == site.value {
                     continue;
@@ -726,7 +651,8 @@ mod tests {
     #[test]
     fn the_default_numbering_takes_no_integer_apart() {
         let body = read_at(8, 2);
-        let plain = super::super::value_numbers(&body, &spelled_key, Chains::Flat);
+        let plain =
+            super::super::value_numbers(&body, &spelled_key, crate::numbering::Chains::Flat);
         assert!(plain.sites.is_empty());
         let none = plain
             .numbers
