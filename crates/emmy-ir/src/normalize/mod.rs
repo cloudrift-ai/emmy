@@ -182,18 +182,23 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
 /// The roll reads the values a body names, and a body may be given with its repeated work named nowhere. So a chain
 /// among the values the rule names is rolled too, and the rule reads the kernel with that recurrence. Each round takes
 /// the states of a chain out of the body, and a chain that starts from a state of another is there once that one is
-/// rolled. This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form
+/// rolled. A chain among the statements is one the rule names nothing of, and is rolled after those; a sum in a chain
+/// that is none of them is a reduction then ([`roll_written_out`]). This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form
 /// of what it built, and is given no recurrence the kernel does not have.
 pub fn normalize_uncached(body: &Body) -> Result<Body> {
+    let mut ruled = body.clone();
     let written = until_final(written_out(body)?, "the roll of repeated work", |written| {
-        let ruled = repeated_work(written)?;
+        ruled = repeated_work(written)?;
         let (rolled, _) = roll_chains(&ruled)?;
-        match rolled.ptr_eq(&ruled) {
+        if !rolled.ptr_eq(&ruled) {
+            return written_out(&rolled).map(Some);
+        }
+        let rolled = roll_written_out(written)?;
+        match rolled.ptr_eq(written) {
             true => Ok(None),
             false => written_out(&rolled).map(Some),
         }
     })?;
-    let ruled = repeated_work(&written)?;
     if ruled.ptr_eq(&written) {
         return Ok(written);
     }
@@ -390,7 +395,7 @@ pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 use cells::{drop_single_cells, order_cells};
 pub use congruent::*;
-use copies::{merge_copies, merge_given_copies};
+use copies::{merge_copies, merge_given_copies, roll_written_out};
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;

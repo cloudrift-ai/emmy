@@ -1092,9 +1092,19 @@ fn one_branch(
 /// seed written in, the normal form folds it the same way. An edge the source writes another way is another kernel,
 /// and stays a branch.
 pub(super) fn placed(proved: &Proved, step: i64, copy: &Body) -> Result<bool> {
+    placed_from(proved, step, copy, &Ok)
+}
+
+/// [`placed`], where `copy` is what `from` makes of the proved body at its step.
+pub(super) fn placed_from(
+    proved: &Proved,
+    step: i64,
+    copy: &Body,
+    from: &dyn Fn(Body) -> Result<Body>,
+) -> Result<bool> {
     let at = |step: i64| proved.at(&By::Step(step), 1);
     match (at(step), at(0), at(proved.steps as i64 - 1)) {
-        (Ok(there), Ok(first), Ok(last)) => is_copy(&there, copy, &[&first, &last]),
+        (Ok(there), Ok(first), Ok(last)) => is_copy(&from(there)?, copy, &[&first, &last]),
         _ => Ok(false),
     }
 }

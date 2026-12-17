@@ -23,8 +23,13 @@
 //! from another walk's state is a recurrence whichever of the two rolls first: the one that rolls second finds the
 //! first as a recurrence read at one step, or as the seed the other already starts from, and both leave one text.
 //!
-//! A chain no cell reads twice is left as it is: written out it derives no state again, so it is straight-line code.
-//! So is a chain of values that load no buffer: arithmetic on sizes holds no data to carry.
+//! A chain no cell reads twice is left as it is until the kernel is written out: a chain of additions is the terms of one
+//! sum there. What still stands as a chain then, its steps statements among the others, is rolled too
+//! ([`roll_statements`]), so a walk is one recurrence at any number of steps, whichever of its states are read. A chain
+//! of values that load no buffer is none: arithmetic on sizes holds no data to carry.
+//!
+//! A walk whose first state is its step from the neutral value of the operation that takes the state before starts
+//! from that value: a running sum whose first state is the first row is the running sum from zero.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -34,8 +39,8 @@ use std::sync::Arc;
 use super::calls::object;
 use super::copies::{Content, computes, content, sites};
 use super::expanded;
-use super::outline::stored_subroutine;
-use super::selects::{lies_in, placed, taken};
+use super::outline::{outline_value, stored_subroutine};
+use super::selects::{lies_in, placed, placed_from, taken};
 use super::subroutines::{RETURN, is_store, nest, unnest};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
@@ -43,8 +48,9 @@ use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, Interval, LitType, Num, SimplifyCtx, affine_form};
 use crate::field::{Exprs, SubroutineRef};
-use crate::numbering::{By, prove};
-use crate::statement::{Call, Load, Recur, Select, SelectBranch, Statement, Write};
+use crate::numbering::{By, Proved, prove};
+use crate::statement::{Call, Let, Load, Recur, Select, SelectBranch, Statement, Write};
+use crate::types::{Returned, returned};
 use crate::{Error, Name, Result};
 
 /// The buffer a step's read of the state before it is spelled as a load of, while the steps are compared.
@@ -58,16 +64,125 @@ const STRIDES: [usize; 2] = [1, 2];
 
 /// `body` with every chain of values that is a recurrence rolled into one, and why each chain it left is none.
 pub(crate) fn roll_chains(body: &Body) -> Result<(Body, Vec<String>)> {
+    rolled(body, false)
+}
+
+/// [`roll_chains`], where `flat` says that the states are statements of a kernel written out ([`roll_statements`]).
+fn rolled(body: &Body, flat: bool) -> Result<(Body, Vec<String>)> {
     let mut current = body.clone();
     // Each roll takes two states or more out of the body, so the rolls end. The chains left are the ones the last
     // round read, and their reasons are that round's.
     loop {
         let mut why = Vec::new();
-        match rolled_once(&current, &mut why)? {
+        match rolled_once(&current, flat, &mut why)? {
             Some(next) => current = next,
             None => return Ok((current, why)),
         }
     }
+}
+
+/// `body`, a kernel written out, with a chain of its statements that is a recurrence rolled into one; `body` itself where
+/// none is. A walk of which only the last state is read derives none again, so the roll left it as it was joined, and
+/// written out its steps are statements among the others. The values that can be its states are made subroutines here
+/// for the roll to read: those of one operation over the same kinds of values, some of them computed from others.
+pub(super) fn roll_statements(body: &Body) -> Result<Body> {
+    let stmts = body.iter_stmts();
+    let mut places: HashMap<Name, usize> = HashMap::new();
+    let mut reads: Vec<Vec<usize>> = Vec::with_capacity(stmts.len());
+    let mut kinds: Vec<String> = Vec::with_capacity(stmts.len());
+    let mut classes: HashMap<String, Vec<usize>> = HashMap::new();
+    for (at, stmt) in stmts.iter().enumerate() {
+        let read = stmt.deps();
+        let read: Vec<usize> = (read.iter())
+            .filter_map(|name| places.get(name).copied())
+            .collect();
+        let kind = match &**stmt {
+            Statement::Assign(assign) => {
+                format!("{:?}", assign.value.operation().map(|(op, _)| op))
+            }
+            Statement::Select(select) => format!("select {}", select.branches.len()),
+            Statement::Load(load) => format!("load {}", load.input),
+            other => format!("{:?}", other.ty()),
+        };
+        if matches!(&**stmt, Statement::Assign(_) | Statement::Select(_)) {
+            let mut of: Vec<&str> = read.iter().map(|at| &kinds[*at][..]).collect();
+            of.sort_unstable();
+            let class = format!("{kind} of {of:?}");
+            classes.entry(class).or_default().push(at);
+        }
+        kinds.push(kind);
+        reads.push(read);
+        places.extend(stmt.defines().into_iter().map(|name| (name, at)));
+    }
+    // What the value `at` is computed from, itself among them.
+    let reach = |at: usize| -> HashSet<usize> {
+        let mut found = HashSet::from([at]);
+        let mut open = vec![at];
+        while let Some(at) = open.pop() {
+            open.extend(reads[at].iter().filter(|read| found.insert(**read)));
+        }
+        found
+    };
+    let mut found: Vec<Vec<usize>> = Vec::new();
+    for class in classes.into_values().filter(|class| class.len() > 1) {
+        // Two steps alike are the least of a chain: the one ahead holds what the later one does, and the first of a walk
+        // what it starts from as well.
+        let reached: HashMap<usize, HashSet<usize>> =
+            class.iter().map(|at| (*at, reach(*at))).collect();
+        let before = |at: usize| {
+            let ahead = class.iter().rev().filter(|held| **held < at);
+            ahead.copied().find(|held| reached[&at].contains(held))
+        };
+        let holds = |at: usize| -> Vec<&str> {
+            let before = before(at).map(|before| &reached[&before]);
+            let own = |held: &&usize| before.is_none_or(|before| !before.contains(held));
+            let held = reached[&at].iter().filter(own);
+            let mut held: Vec<&str> = held.map(|held| &kinds[*held][..]).collect();
+            held.sort_unstable();
+            held
+        };
+        let steps = |at: &usize| {
+            before(*at).is_some_and(|before| {
+                let ahead = holds(before);
+                let mut left = ahead.iter();
+                (holds(*at).iter()).all(|kind| left.any(|other| other == kind))
+            })
+        };
+        if class.iter().any(steps) {
+            found.push(class);
+        }
+    }
+    // Of two chains through the same statements (`x = a * x + b` has its products and its sums) the states of the one
+    // are what the last of the other is computed into.
+    found.sort_by_key(|class| std::cmp::Reverse(class.last().copied()));
+    for class in found {
+        // The first of a walk reads what it starts from where the others read the state before: it is of another kind
+        // than they, and is offered with them, as what they read is.
+        let mut offered: Vec<usize> = Vec::new();
+        let mut open = class.clone();
+        while let Some(at) = open.pop() {
+            if offered.contains(&at) {
+                continue;
+            }
+            offered.push(at);
+            if kinds[at] == kinds[class[0]] {
+                let computed = |at: &&usize| matches!(&*stmts[**at], Statement::Assign(_));
+                open.extend(reads[at].iter().filter(computed));
+            }
+        }
+        offered.sort_unstable();
+        let mut called = body.clone();
+        for name in offered.iter().flat_map(|at| stmts[*at].defines()) {
+            if let Some((next, _)) = outline_value(&called, name, &[], &[])? {
+                called = next;
+            }
+        }
+        let (rolled, _) = rolled(&called, true)?;
+        if !rolled.ptr_eq(&called) {
+            return Ok(rolled);
+        }
+    }
+    Ok(body.clone())
 }
 
 /// One value the roll reads: a subroutine the body reaches, or a value the body stores.
@@ -108,6 +223,8 @@ enum Start {
     Value(usize),
     Buffer(Name),
     State(usize, i64),
+    /// The neutral value of the operation that takes the state before, at the type of the states: a sum from zero.
+    Neutral(Operation, DType),
 }
 
 impl Start {
@@ -115,7 +232,7 @@ impl Start {
     fn value(self) -> Option<usize> {
         match self {
             Start::Value(value) | Start::State(value, _) => Some(value),
-            Start::Buffer(_) => None,
+            Start::Buffer(_) | Start::Neutral(..) => None,
         }
     }
 }
@@ -405,9 +522,10 @@ struct Chain {
 }
 
 impl Chain {
-    /// The most of the body the chain takes as a recurrence: every state a step.
+    /// The most of the body the chain takes as a recurrence: every state a step, and what it starts from one more
+    /// ([`Steps::from_neutral`]).
     fn most(&self) -> usize {
-        self.states.len() * self.step
+        (self.states.len() + 1) * self.step
     }
 }
 
@@ -512,7 +630,7 @@ fn chains(all: &Values, class: &[usize]) -> Vec<Chain> {
     found
 }
 
-fn rolled_once(body: &Body, why: &mut Vec<String>) -> Result<Option<Body>> {
+fn rolled_once(body: &Body, flat: bool, why: &mut Vec<String>) -> Result<Option<Body>> {
     // A chain is states that call one another: a body that calls nothing holds none.
     if !body
         .iter_stmts()
@@ -597,7 +715,9 @@ fn rolled_once(body: &Body, why: &mut Vec<String>) -> Result<Option<Body>> {
     let mut readings = Readings {
         steps: Steps {
             all: &all,
+            flat,
             bodies: HashMap::new(),
+            types: Returned::new(),
         },
         found: &found,
         holds: &holds,
@@ -703,9 +823,13 @@ struct Read {
 /// The steps of one body's chains, each written out once.
 struct Steps<'a> {
     all: &'a Values,
+    /// Whether the states are statements of a kernel written out ([`rolled`]).
+    flat: bool,
     /// The step that takes what `before` holds to the state `at`, by `(at, before)` and the state after `at` where
     /// the step is read as a chain's first ([`Values::first`]): the kernel that stores it, or why it has none.
     bodies: HashMap<(usize, Start, Option<usize>), std::result::Result<Step, String>>,
+    /// The types of what the body's subroutines return.
+    types: Returned,
 }
 
 /// One step written out: the kernel that stores its state, and the recurrences it holds as the body holds them, in
@@ -749,9 +873,11 @@ impl Steps<'_> {
                 (Some(state), None)
             }
             Start::Buffer(buffer) => (None, Some(buffer)),
+            Start::Neutral(..) => unreachable!("no step is read from a neutral value"),
         };
         let mut reading = Reading {
             read: &read,
+            types: &mut self.types,
             state,
             stepped: match before {
                 Start::State(held, _) => Some(several(&all.values[held].cells()[1..])),
@@ -924,6 +1050,25 @@ impl Steps<'_> {
                 prove(&walk).is_ok_and(|proved| proved.steps == walk.len())
             });
         }
+        // Where they do not, it starts from the one that is a step of its own.
+        if found.len() > 1 {
+            let mut steps = Vec::new();
+            for (start, body) in &found {
+                let mut own = || -> Result<bool> {
+                    let (Start::Value(value), Ok(proved)) =
+                        (start, prove(&[body.clone(), bodies[0].clone()]))
+                    else {
+                        return Ok(false);
+                    };
+                    Ok(self.from_neutral(*value, first, &proved)?.is_some())
+                };
+                steps.push(own().map_err(|err| err.to_string())?);
+            }
+            if steps.iter().filter(|step| **step).count() == 1 {
+                let mut steps = steps.into_iter();
+                found.retain(|_| steps.next().unwrap_or_default());
+            }
+        }
         match &found[..] {
             [] => Ok(None),
             [(seed, _)] => Ok(Some(*seed)),
@@ -932,6 +1077,53 @@ impl Steps<'_> {
                 found.len()
             )),
         }
+    }
+
+    /// The neutral value the state `first` is the proved step from, the one ahead of the state `next`, and that step: the
+    /// first of a running sum is the row it adds, as a sum from zero has it.
+    fn from_neutral(
+        &mut self,
+        first: usize,
+        next: usize,
+        proved: &Proved,
+    ) -> Result<Option<(Start, Step)>> {
+        let Ok(step) = self.step(first, Start::Buffer(Name::from(BACK)), Some(next)) else {
+            return Ok(None);
+        };
+        let Some(dtype) = returned(&self.all.values[first].sub, &mut self.types) else {
+            return Ok(None);
+        };
+        let Ok(there) = proved.at(&By::Step(-1), 1) else {
+            return Ok(None);
+        };
+        let back = |stmt: &Statement| matches!(stmt, Statement::Load(load) if load.input == Name::from(BACK));
+        let stmts = there.iter_stmts();
+        let held: Vec<Name> = (stmts.iter().filter(|stmt| back(stmt)))
+            .flat_map(|stmt| stmt.defines())
+            .collect();
+        let takes = stmts.iter().find_map(|stmt| match &**stmt {
+            Statement::Assign(takes) if stmt.deps().iter().any(|name| held.contains(name)) => {
+                let (op, _) = takes.value.operation()?;
+                op.info().neutral.map(|neutral| (op, neutral))
+            }
+            _ => None,
+        });
+        let Some((op, neutral)) = takes else {
+            return Ok(None);
+        };
+        // An operation on its neutral value is its other operand, which the normal form says.
+        let from = |body: Body| {
+            expanded(&body.map_stmts(&mut |stmt| {
+                Some(match &**stmt {
+                    Statement::Load(load) if back(stmt) => {
+                        neutral_value(load.names[0], neutral, dtype)
+                    }
+                    _ => stmt.clone(),
+                })
+            }))
+        };
+        let same = placed_from(proved, -1, &step.body, &from)?;
+        Ok(same.then_some((Start::Neutral(op, dtype), step)))
     }
 
     /// `chain` as a recurrence, or why it is none.
@@ -1051,6 +1243,15 @@ impl Steps<'_> {
                     ahead = 1;
                 }
             }
+            if let (0, Start::Value(first)) = (ahead, seed)
+                && let Some((start, step)) = self.from_neutral(first, states[0], &proved)?
+            {
+                seed = start;
+                states.insert(0, first);
+                held.insert(0, step.held);
+                bodies.insert(0, step.body);
+                ahead = 1;
+            }
             let states = &states[..];
             // Written out, a chain derives a state again only where a step reads it at another cell than the one
             // it stores, or where anything but the next step reads a state. Without either it is straight-line
@@ -1065,7 +1266,8 @@ impl Steps<'_> {
                         .iter()
                         .any(|caller| !within.contains(caller))
             });
-            if !read_outside && bodies[..states.len()].iter().all(reads_its_own_cell) {
+            if !self.flat && !read_outside && bodies[..states.len()].iter().all(reads_its_own_cell)
+            {
                 return Ok(Err(format!(
                     "the chain that ends in {last} derives no state again when it is written out"
                 )));
@@ -1110,6 +1312,15 @@ impl Steps<'_> {
             other.unwrap_or(reason)
         )))
     }
+}
+
+/// `name`, the neutral value `neutral` of an operation, at the type `dtype`.
+fn neutral_value(name: Name, neutral: f64, dtype: DType) -> Arc<Statement> {
+    Arc::new(Statement::Let(Let {
+        name,
+        value: Expression::float(neutral),
+        dtype: Some(dtype),
+    }))
 }
 
 /// Whether `step`, the kernel that stores a state, reads the state before it only at the cell it stores.
@@ -1452,6 +1663,8 @@ fn seeded_from(sub: &Subroutine) -> Option<usize> {
 struct Reading<'a> {
     /// The buffer each subroutine outside the step is read from, by object: [`BACK`] for the state before.
     read: &'a HashMap<usize, Name>,
+    /// The types of what those return.
+    types: &'a mut Returned,
     /// The state before, where it is a value, and the buffer the step starts from, where it is one.
     state: Option<usize>,
     /// Where the state before is a recurrence's at one step, which of its cells hold more than one value: a read of it
@@ -1495,7 +1708,18 @@ impl Reading<'_> {
                         }
                         _ => call.args.to_vec(),
                     };
-                    return Ok(Some(Load::of(call.name, *buffer, index.into())));
+                    // What the step starts from may be a buffer or a value, and is read alike.
+                    let dtype = match Some(target) == self.state {
+                        true => None,
+                        false => returned(&call.target.0, self.types),
+                    };
+                    return Ok(Some(Arc::new(Statement::Load(Load {
+                        names: Arc::from([call.name]),
+                        input: *buffer,
+                        index: index.into(),
+                        dtype,
+                        carried: Name::from(""),
+                    }))));
                 }
                 call.try_map_subroutines(stmt, &mut |target| self.over(target))
                     .map(Some)
@@ -1738,6 +1962,10 @@ fn recurrence(
                 Some(state_read(name, &held.sub, step, read.into_iter()))
             }
             // The load says the type the body's loads of the buffer say: one cell is one value to every reader.
+            Start::Neutral(op, dtype) => {
+                let neutral = op.info().neutral.unwrap_or_default();
+                Some(neutral_value(name, neutral, dtype))
+            }
             Start::Buffer(buffer) => Some(Arc::new(Statement::Load(Load {
                 names: Arc::from([name]),
                 input: buffer,
@@ -2303,18 +2531,140 @@ for t in 0..3:
             );
             crate::normalize::testing::text(&roll_chains(&body(&given)).unwrap().0)
         };
-        for (rows, start) in [
-            ([0, 1, 2, 3, 4], "y0"),
-            ([1, 0, 2, 4, 6], "y1"),
-            ([5, 1, 2, 3, 4], "y5"),
-        ] {
+        for (rows, start) in [([1, 0, 2, 4, 6], "y1"), ([5, 1, 2, 3, 4], "y5")] {
             let seen = sums(rows);
             assert!(seen.contains("_step in 0..4"), "{seen}");
             assert!(seen.contains(&format!(" seed {start}[")), "{seen}");
         }
+        // The row ahead of the others is a step too: the walk starts from zero.
+        assert!(sums([0, 1, 2, 3, 4]).contains("_step in 0..5"));
         // Rows at no stride are no steps of one walk, whichever of the two it would start from.
         let seen = sums([0, 1, 2, 4, 7]);
         assert!(!seen.contains("_step in 0..4"), "{seen}");
+    }
+
+    /// `steps` of `x = A[t] * x + B[t]` from `S`, of which the last `kept` states are stored, as statements.
+    fn statements(steps: usize, kept: usize) -> String {
+        let mut text = "for j in 0..8:\n  q = load S[j]\n".to_string();
+        let mut before = "q".to_string();
+        for t in 0..steps {
+            text.push_str(&format!(
+                "  a{t} = load A[{t}, j]\n  b{t} = load B[{t}, j]\n  p{t} = a{t} * {before}\n  q{t} = p{t} + b{t}\n"
+            ));
+            before = format!("q{t}");
+        }
+        for at in 0..kept {
+            text.push_str(&format!("  out[{at}, j] = q{}\n", steps - 1 - at));
+        }
+        text
+    }
+
+    fn normal(given: &str) -> String {
+        let once = normalize_body(&body(given)).unwrap();
+        assert_eq!(
+            crate::normalize::normalize_uncached(&once).unwrap(),
+            once,
+            "{}",
+            text(&once)
+        );
+        text(&once)
+    }
+
+    #[test]
+    fn a_walk_is_one_recurrence_at_any_number_of_steps_and_states_read() {
+        let joined = |steps: usize, kept: usize| {
+            let mut text = String::new();
+            let mut before = "load S[j]".to_string();
+            for t in 0..steps {
+                text.push_str(&format!(
+                    "sub q{t}(j in 0..8) -> q:\n  a = load A[{t}, j]\n  x = {before}\n  p = a * x\n  b = load B[{t}, j]\n  q = p + b\n"
+                ));
+                before = format!("call q{t}[A, S, B](j)");
+            }
+            text.push_str("for j in 0..8:\n");
+            for at in 0..kept {
+                let t = steps - 1 - at;
+                text.push_str(&format!(
+                    "  v{at} = call q{t}[A, S, B](j)\n  out[{at}, j] = v{at}\n"
+                ));
+            }
+            text
+        };
+        for steps in [2, 3, 4, 6] {
+            for kept in [1, 2] {
+                let seen = normal(&statements(steps, kept));
+                assert_eq!(seen, normal(&joined(steps, kept)), "{steps} steps, {kept}");
+                assert_eq!(seen.matches(" = load A[").count(), 1, "{seen}");
+            }
+        }
+        // Steps that each read a buffer of their own are no steps of one walk.
+        let other = statements(3, 1).replace("load A[1", "load C[1");
+        let seen = normal(&other.replace("load A[2", "load D[2"));
+        assert!(!seen.contains("recur("), "{seen}");
+    }
+
+    #[test]
+    fn every_walk_of_a_kernel_rolls_whichever_stands_first() {
+        let one = statements(4, 1);
+        let lines = |text: &str| text.split_once('\n').unwrap().1.to_string();
+        let mut other = lines(&statements(6, 1));
+        for (from, to) in [
+            ("out[", "far["),
+            ("load A", "load C"),
+            (" b", " e"),
+            (" a", " c"),
+            (" p", " r"),
+            (" q", " t"),
+        ] {
+            other = other.replace(from, to);
+        }
+        let both = normal(&(one.clone() + &other));
+        assert_eq!(both.matches("recur(").count(), 2, "{both}");
+        let turned = "for j in 0..8:\n".to_string() + &other + &lines(&one);
+        assert_eq!(normal(&turned), both);
+    }
+
+    #[test]
+    fn a_walk_whose_first_state_is_its_step_from_the_neutral_value_starts_there() {
+        // Each row taken into the one state, every state stored: from the first row, and from a value before it.
+        let walk = |op: &str, start: Option<&str>| {
+            let taken =
+                |before: &str, row: usize| op.replace('s', before).replace('y', &format!("y{row}"));
+            let mut text = "for j in 0..8:\n".to_string();
+            for row in 0..5 {
+                text.push_str(&format!(
+                    "  f32 x{row} = load X[{row}, j]\n  y{row} = exp(x{row})\n"
+                ));
+            }
+            match start {
+                None => text.push_str("  s0 = y0\n"),
+                Some(start) => {
+                    let first = taken("z", 0);
+                    text.push_str(&format!("  let f32 z = {start}\n  s0 = {first}\n"));
+                }
+            }
+            for row in 1..5 {
+                let next = taken(&format!("s{}", row - 1), row);
+                text.push_str(&format!("  s{row} = {next}\n"));
+            }
+            for row in 0..5 {
+                text.push_str(&format!("  out[{row}, j] = s{row}\n"));
+            }
+            normal(&text)
+        };
+        for (op, neutral) in [
+            ("s + y", "0.0"),
+            ("y * s", "1.0"),
+            ("maximum(s, y)", "-inf"),
+        ] {
+            let seen = walk(op, None);
+            assert_eq!(seen, walk(op, Some(neutral)), "{op}");
+            assert!(seen.contains("(p0 in 0..5, p1 in 0..8)"), "{seen}");
+        }
+        // Less each row, the first state is no step from zero: that is the first row with its sign turned.
+        let seen = walk("s - y", None);
+        assert!(seen.contains("(p0 in 0..4, p1 in 0..8)"), "{seen}");
+        assert_ne!(seen, walk("s - y", Some("0.0")));
     }
 
     /// Two walks, one after the other: `columns` steps that each divide a column by its sum, then `rows` steps that
