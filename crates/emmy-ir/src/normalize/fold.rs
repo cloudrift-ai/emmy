@@ -5,12 +5,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{AffineTerms, affine_node, affine_sum, affine_terms, assign, with_bodies};
+use super::{
+    AffineTerms, affine_node, affine_sum, affine_terms, assign, with_bodies, without_accum,
+};
 use crate::Name;
 use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, LitType};
+use crate::expr::{Expr, ExprClass, Expression, LitType, SimplifyCtx};
 use crate::numbering::Key;
 use crate::statement::*;
 use crate::types::{type_under, value_types};
@@ -115,14 +117,7 @@ impl Infinities {
     pub(crate) fn literal(&self, value: &Expression) -> Option<Expression> {
         let (op, args) = value.operation()?;
         if !affine_node(op, args, ExprClass::Value) {
-            let nothing =
-                |e: &Expression| e.as_literal().is_some_and(|lit| lit.value.as_f64() == 0.0);
-            return match args {
-                [over, by] if op == Operation::Divide && nothing(over) => {
-                    by.as_literal().is_none().then(|| over.clone())
-                }
-                _ => None,
-            };
+            return nothing_over(value);
         }
         let sum = affine_terms(value, ExprClass::Value);
         let against = |(by, term): &(f64, Expression)| {
@@ -135,6 +130,15 @@ impl Infinities {
         }
         constant(sum)
     }
+}
+
+/// Nothing, where `value` is nothing over a value.
+fn nothing_over(value: &Expression) -> Option<Expression> {
+    let (Operation::Divide, [over, by]) = value.operation()? else {
+        return None;
+    };
+    let nothing = over.as_literal()?.value.as_f64() == 0.0 && by.as_literal().is_none();
+    nothing.then(|| over.clone())
 }
 
 /// The literal `sum` spells, where every term of it cancels or is taken no times.
@@ -326,14 +330,59 @@ pub fn fold_conditions(body: &Body) -> Body {
     body.rebuilt(out)
 }
 
+/// The literal `value` is: the sum it is, or, where its operands `read` a literal now, what the operation gives of it.
+fn literal_of(value: &Expression, read: bool) -> Option<Expression> {
+    let sum = constant(affine_terms(value, ExprClass::Value));
+    if sum.is_some() || !read {
+        return sum;
+    }
+    let inner = value.map_children(&mut |child| match child.operation() {
+        Some(_) => literal_of(child, true).unwrap_or_else(|| child.clone()),
+        None => child.clone(),
+    });
+    nothing_over(&inner).or_else(|| {
+        let given = inner.simplify_as(&SimplifyCtx::empty(), ExprClass::Value);
+        given.ok().filter(|value| value.as_literal().is_some())
+    })
+}
+
+/// The totals of the loop `stmt` that fold nothing but the neutral element of their operation, from that element, each
+/// bound to the element: a sum of zeros is zero, however many of them the loop walks. An operation a kernel seeds with a
+/// stand-in for its neutral element (a maximum, from `-1e30`) folds to the stand-in there, and is left as it is.
+fn neutral_totals(stmt: &Arc<Statement>) -> Vec<(Name, Arc<Statement>)> {
+    let Statement::Loop(l) = &**stmt else {
+        return Vec::new();
+    };
+    let total = |inner: &Arc<Statement>| {
+        let Statement::Accum(a) = &**inner else {
+            return None;
+        };
+        let op = a.op.known().filter(|_| l.seed && a.base.is_none())?;
+        let neutral = op.info().neutral.filter(|by| op.seed() == Some(*by))?;
+        let folded = a.value.as_literal()?.value.as_f64();
+        if folded != neutral || without_accum(stmt, a.name).is_none() {
+            return None;
+        }
+        let total = Let {
+            name: a.name,
+            value: Expression::float(neutral),
+            dtype: a.dtype,
+        };
+        Some((a.name, Arc::new(Statement::Let(total))))
+    };
+    l.body.stmts().iter().filter_map(total).collect()
+}
+
 /// Every `Let` of a float literal at the default precision, or of an integer literal with no declared width, spelled
 /// into the expressions that read it, in its scope and the scopes under it: a constant is a literal, not a binding.
-/// The `Let` stays until nothing reads it.
+/// The `Let` stays until nothing reads it. What the literals make a literal is one to the readers behind it, so a chain
+/// of any length settles at once.
 pub fn inline_literals(body: &Body) -> Body {
     fn scope(body: &Body, env: &HashMap<Name, Expression>) -> Body {
         let mut env = env.clone();
         let mut out = Vec::new();
         for stmt in body.stmts() {
+            let given = stmt;
             let mut stmt = if env.is_empty() {
                 stmt.clone()
             } else {
@@ -349,10 +398,20 @@ pub fn inline_literals(body: &Body) -> Body {
             for name in stmt.defines() {
                 env.remove(&name);
             }
-            // What the literals make a literal is read in the same pass: a chain of products from zero is zero.
+            for (name, total) in neutral_totals(&stmt) {
+                if let Some((name, value)) = literal_binding(&total) {
+                    env.insert(*name, value.clone());
+                }
+                out.push(total);
+                let left = without_accum(&stmt, name);
+                stmt = left.expect("a neutral total is read behind its loop alone");
+            }
+            if !stmt.nested().is_empty() && stmt.nested().iter().all(Body::is_empty) {
+                continue;
+            }
             if let Statement::Assign(made) = &*stmt
                 && made.value.operation().is_some()
-                && let Some(value) = constant(affine_terms(&made.value, ExprClass::Value))
+                && let Some(value) = literal_of(&made.value, !Arc::ptr_eq(given, &stmt))
             {
                 stmt = Arc::new(Statement::Let(Let {
                     name: made.name,
@@ -476,33 +535,6 @@ pub(crate) fn is_droppable_pure(stmt: &Statement) -> bool {
     }
 }
 
-/// A reduction that folds nothing but its operation's neutral element, from that element, is the element: a sum of
-/// zeros is zero, however many of them the loop walks. An operation a kernel seeds with a stand-in for its neutral
-/// element (a maximum, from `-1e30`) folds to the stand-in there, and is left as it is.
-pub fn fold_neutral_reductions(body: &Body) -> Body {
-    body.map_stmts(&mut |stmt| {
-        if let Statement::Loop(l) = &**stmt
-            && l.seed
-            && let [only] = l.body.stmts()
-            && let Statement::Accum(a) = &**only
-            && a.base.is_none()
-            && let Some(op) = a.op.known()
-            && let Some(neutral) = op.info().neutral
-            && op.seed() == Some(neutral)
-            && a.value
-                .as_literal()
-                .is_some_and(|lit| lit.value.as_f64() == neutral)
-        {
-            return Some(Arc::new(Statement::Let(Let {
-                name: a.name,
-                value: Expression::float(neutral),
-                dtype: a.dtype,
-            })));
-        }
-        Some(stmt.clone())
-    })
-}
-
 /// Drop every pure statement whose values nothing reads, and a loop or branch left with no statement. A body that
 /// stores nothing is a fragment whose values are all its reader's, so nothing is dropped from it.
 pub fn drop_unread_values(body: &Body) -> Body {
@@ -534,7 +566,7 @@ pub fn drop_unread_values(body: &Body) -> Body {
 
 #[cfg(test)]
 mod tests {
-    use super::{drop_unread_values, fold_literal_wheres, fold_neutral_reductions};
+    use super::{drop_unread_values, fold_literal_wheres, inline_literals};
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
     use crate::normalize::{normalize_body, optimize_body};
@@ -903,7 +935,7 @@ for i in 0..4:
         let zeros = body(&format!(
             "for k in 0..8:\n  s <- add(s, 0.0) over k\n{reader}"
         ));
-        let seen = text(&fold_neutral_reductions(&zeros));
+        let seen = text(&inline_literals(&zeros));
         assert!(
             seen.starts_with("let s = 0.0\n") && !seen.contains("<- add"),
             "{seen}"
@@ -920,7 +952,7 @@ for i in 0..4:
             "s <- multiply(s, 0.0) over k",
         ] {
             let other = body(&format!("for k in 0..8:\n  {kept}\n{reader}"));
-            assert_eq!(fold_neutral_reductions(&other), other, "{kept}");
+            assert_eq!(inline_literals(&other), other, "{kept}");
         }
     }
 }

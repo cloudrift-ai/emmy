@@ -264,7 +264,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             stmts.clone()
         };
         let read = fold_neutral_operands(&fold_literal_wheres(&inline_literals(&merged)));
-        let simplified = fold_neutral_reductions(&simplify_body(&read)?);
+        let simplified = simplify_body(&read)?;
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
         if settled && simplified == *stmts {
