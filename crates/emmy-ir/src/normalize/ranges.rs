@@ -11,12 +11,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::definitions::fresh;
 use super::siblings::every_reduction_apart;
 use super::{canonicalize_expressions, inner_ctx, simplify_stmt, with_bodies};
 use crate::axis::{Axis, Dim, Range};
 use crate::body::Body;
 use crate::elementwise::{AffineRole, Operation};
-use crate::expr::{Expr, Expression, SimplifyCtx};
+use crate::expr::{Constraint, Expr, Expression, IntegerPolyhedron, SimplifyCtx};
 use crate::numbering::{Chains, Key, Numbering, roles, spelled_key, statement_tree, value_numbers};
 use crate::statement::*;
 use crate::{Name, Result};
@@ -79,6 +80,158 @@ fn scope(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
     Ok(body.rebuilt(out))
 }
 
+// --- the trips a guard leaves ---------------------------------------------------------------------------------
+
+/// `body` with every reduction over the trips at which it folds something: one that folds its neutral value wherever a
+/// bound on its axis fails runs over the part the bound leaves. The causal softmax that fills its scores with minus
+/// infinity past the row is the one whose loops stop at the row.
+pub fn guards_as_ranges(given: &Body) -> Result<Body> {
+    let mut literals: HashMap<Name, f64> = HashMap::new();
+    let mut guarded = false;
+    for stmt in given.iter_stmts() {
+        match &*stmt {
+            Statement::Let(held) => {
+                let literal = held.value.as_literal();
+                literals.extend(literal.map(|lit| (held.name, lit.value.as_f64())));
+            }
+            Statement::Select(select) => {
+                guarded |= (select.branches.iter()).any(|b| literals.contains_key(&b.value))
+            }
+            _ => {}
+        }
+    }
+    if !guarded {
+        return Ok(given.clone());
+    }
+    let values = given.definitions();
+    let apart = every_reduction_apart(given)?;
+    let bounded = apart.map_stmts(&mut |stmt| {
+        let Statement::Loop(l) = &**stmt else {
+            return Some(stmt.clone());
+        };
+        let left = trips_left(l, &literals, &|name| !values.contains_key(&name));
+        Some(left.map_or_else(|| stmt.clone(), |l| Arc::new(Statement::Loop(l))))
+    });
+    Ok(match bounded == apart {
+        true => given.clone(),
+        false => bounded,
+    })
+}
+
+/// `l`, a loop of one reduction, over the trips its guard leaves; `None` where no guard bounds it.
+fn trips_left(
+    l: &Loop,
+    literals: &HashMap<Name, f64>,
+    coordinates: &dyn Fn(Name) -> bool,
+) -> Option<Loop> {
+    let axis = l.axis.name;
+    let stmts = l.body.stmts();
+    let (at, accum) = stmts
+        .iter()
+        .enumerate()
+        .find_map(|(at, stmt)| match &**stmt {
+            Statement::Accum(accum) => Some((at, accum)),
+            _ => None,
+        })?;
+    let read = accum.value.as_var()?;
+    let select = stmts[..at].iter().find_map(|stmt| match &**stmt {
+        Statement::Select(select) if select.name == *read => Some(select),
+        _ => None,
+    })?;
+    let neutral = accum.op.known()?.info().neutral?;
+    let nothing = |branch: &SelectBranch| literals.get(&branch.value) == Some(&neutral);
+    let [first, last] = &select.branches[..] else {
+        return None;
+    };
+    if l.step.is_some() || !last.select.is_truthy() {
+        return None;
+    }
+    let (folds, bounds, mut rest) = match (nothing(first), nothing(last)) {
+        (false, true) => {
+            let (held, rest) = IntegerPolyhedron::of(&first.select, coordinates);
+            (first.value, held.constraints().to_vec(), rest)
+        }
+        // Folding nothing where one of some bounds holds is folding where each fails.
+        (true, false) => {
+            let fails = |test: Expression| match &Constraint::of(&test, coordinates)?.failures()[..]
+            {
+                [one] => Some(one.clone()),
+                _ => None,
+            };
+            let tests = first.select.chain(Operation::LogicalOr).into_iter();
+            (last.value, tests.map(fails).collect::<Option<_>>()?, vec![])
+        }
+        _ => return None,
+    };
+    let Range { mut start, mut end } = l.walk();
+    let mut bounded = false;
+    for bound in bounds {
+        let mut other = bound.sum.clone();
+        let by = other
+            .terms
+            .remove(&axis)
+            .filter(|by| !bound.equality && by.abs() == 1);
+        let side = other.expression();
+        let both = |op, one: &Expression, other| Expression::binary(op, one.clone(), other);
+        match by {
+            // `axis + side >= 0`: the walk starts at `-side`.
+            Some(1) => {
+                let from = Expression::apply(Operation::Negative, vec![side]);
+                start = both(Operation::Maximum, &start, from);
+            }
+            Some(_) => {
+                end = both(
+                    Operation::Minimum,
+                    &end,
+                    Expression::binary(Operation::Add, side, Expression::int(1)),
+                )
+            }
+            None => {
+                let op = if bound.equality {
+                    Operation::Equal
+                } else {
+                    Operation::LessEqual
+                };
+                rest.push(Expression::binary(
+                    op,
+                    Expression::int(0),
+                    bound.sum.expression(),
+                ));
+                continue;
+            }
+        }
+        bounded = true;
+    }
+    if !bounded {
+        return None;
+    }
+    let mut out = stmts.to_vec();
+    let mut value = folds;
+    let all = |all, test| Expression::binary(Operation::LogicalAnd, all, test);
+    if let Some(select) = rest.into_iter().reduce(all) {
+        value = fresh(read, &mut l.body.defined().iter().copied().collect());
+        let first = SelectBranch {
+            value: folds,
+            select,
+        };
+        let left = Select {
+            name: value,
+            branches: vec![first, last.clone()].into(),
+        };
+        out.insert(at, Arc::new(Statement::Select(left)));
+    }
+    let place = out.iter().position(|stmt| Arc::ptr_eq(stmt, &stmts[at]))?;
+    out[place] = Arc::new(Statement::Accum(Accum {
+        value: Expression::var(&value),
+        ..accum.clone()
+    }));
+    Some(Loop {
+        range: Some((start, end)),
+        body: l.body.rebuilt(out),
+        ..l.clone()
+    })
+}
+
 // --- which way a reduction walks --------------------------------------------------------------------------
 
 /// `body` with every reduction over its range in the direction every read by its axis goes up in: `x[7 - k]` over
@@ -90,7 +243,13 @@ pub fn canonical_directions(given: &Body) -> Result<Body> {
     let mut mixed = Vec::new();
     let apart = every_reduction_apart(given)?;
     let body = upward(&apart, &SimplifyCtx::empty(), &mut Vec::new(), &mut mixed)?;
-    let body = standing_first(body, &mixed)?;
+    let body = match mixed.is_empty() {
+        true => body,
+        false => {
+            let role = roles(&both_ways(&body, &mixed)?, None);
+            standing_first(body, &mixed, &role)?
+        }
+    };
     Ok(match body == apart {
         true => given.clone(),
         false => body,
@@ -100,7 +259,7 @@ pub fn canonical_directions(given: &Body) -> Result<Body> {
 /// `body` with each reduction of `mixed`, an outer one ahead of those inside it, the way that stands first. One inside
 /// that an expression reads by both axes ([`read_together`]) goes another way under each way of the outer: the two ways
 /// are compared with it decided under each. Any other goes one way whichever the outer goes, and is decided first.
-fn standing_first(mut body: Body, mixed: &[Mixed]) -> Result<Body> {
+fn standing_first(mut body: Body, mixed: &[Mixed], role: &Roles) -> Result<Body> {
     let Some(((path, ctx), rest)) = mixed.split_first() else {
         return Ok(body);
     };
@@ -111,18 +270,18 @@ fn standing_first(mut body: Body, mixed: &[Mixed]) -> Result<Body> {
         let (group, others) = inside.split_at(1 + held(inner, more).0.len());
         match read_together(&outer, &at(&body, inner)) {
             true => together.extend_from_slice(group),
-            false => body = standing_first(body, group)?,
+            false => body = standing_first(body, group, role)?,
         }
         inside = others;
     }
     let turned = replaced(&body, path, &turned(&at(&body, path), ctx)?);
-    let one = standing_first(body, &together)?;
-    let other = standing_first(turned, &together)?;
-    let first = match standing(&other, path, ctx)? < standing(&one, path, ctx)? {
+    let one = standing_first(body, &together, role)?;
+    let other = standing_first(turned, &together, role)?;
+    let first = match standing(&other, path, ctx, role)? < standing(&one, path, ctx, role)? {
         true => other,
         false => one,
     };
-    standing_first(first, beside)
+    standing_first(first, beside, role)
 }
 
 /// Of `mixed`, the reductions inside the one at `path`, which it starts with, and the others.
@@ -155,6 +314,51 @@ type Path = Vec<usize>;
 
 /// A reduction whose reads do not say which way it walks: where it stands, and what is known there.
 type Mixed = (Path, SimplifyCtx);
+
+/// The role of each buffer of a body.
+type Roles = HashMap<Name, usize>;
+
+/// `body` with each expression that reads the axis of a reduction of `mixed` the larger of what it is each way the
+/// reduction walks. What role a buffer has is told by it: no role waits on a direction that is not decided yet, and
+/// the roles of a body are read once.
+fn both_ways(body: &Body, mixed: &[Mixed]) -> Result<Body> {
+    let mut body = body.clone();
+    for (path, _) in mixed {
+        let Statement::Loop(l) = &*at(&body, path) else {
+            continue;
+        };
+        let sigma = mirrored(l);
+        let both = l.body.map_stmts(&mut |stmt| {
+            Some(Statement::map_expressions(
+                stmt,
+                &mut |e| match e.reads(l.axis.name) {
+                    true => Expression::binary(Operation::Maximum, e.clone(), e.substitute(&sigma)),
+                    false => e.clone(),
+                },
+            ))
+        });
+        let both = Statement::Loop(Loop {
+            body: both,
+            ..l.clone()
+        });
+        body = replaced(&body, path, &Arc::new(both));
+    }
+    canonicalize_expressions(&body, &[], true)
+}
+
+/// The axis of `l` as the coordinate its walk the other way takes.
+fn mirrored(l: &Loop) -> HashMap<Name, Expression> {
+    let walk = l.walk();
+    // The last value of the range less the place in it.
+    let ends = Expression::binary(
+        Operation::Subtract,
+        Expression::binary(Operation::Add, walk.start, walk.end),
+        Expression::int(1),
+    );
+    let axis = l.axis.name;
+    let mirrored = Expression::binary(Operation::Subtract, ends, Expression::var(&axis));
+    HashMap::from([(axis, mirrored)])
+}
 
 /// `body` with each reduction all of whose reads go down turned. The ones with reads both ways, and the ones whose axis
 /// only a test reads, join `mixed`.
@@ -232,16 +436,7 @@ fn turned(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let Statement::Loop(l) = &**stmt else {
         return Ok(stmt.clone());
     };
-    let (walk, axis) = (l.walk(), l.axis.name);
-    // The last value of the range less the place in it.
-    let ends = Expression::binary(
-        Operation::Subtract,
-        Expression::binary(Operation::Add, walk.start, walk.end),
-        Expression::int(1),
-    );
-    let mirrored = Expression::binary(Operation::Subtract, ends, Expression::var(&axis));
-    let sigma = HashMap::from([(axis, mirrored)]);
-    let body = read_at(&l.body, &sigma);
+    let body = read_at(&l.body, &mirrored(l));
     simplify_stmt(&with_bodies(stmt, vec![body]), ctx)
 }
 
@@ -288,10 +483,9 @@ fn replaced(body: &Body, path: &[usize], by: &Arc<Statement>) -> Body {
 /// Where the canonical order would stand the statement of `body` at `path`: by what it computes with each buffer its
 /// role, and then with each buffer its name. The statement is read as the simplifier leaves its canonical spelling: a
 /// choice of two that asks `0 == 1 - k` once its reduction is turned asks `1 == k`, and takes its sides by that.
-fn standing(body: &Body, path: &[usize], ctx: &SimplifyCtx) -> Result<[Key; 2]> {
+fn standing(body: &Body, path: &[usize], ctx: &SimplifyCtx, role: &Roles) -> Result<[Key; 2]> {
     let body = canonicalize_expressions(body, &[], true)?;
     let body = replaced(&body, path, &simplify_stmt(&at(&body, path), ctx)?);
-    let role = roles(&body, None);
     let by_role = |name: &Name| match role.get(name) {
         Some(role) => Key::Int(*role as i64),
         None => Key::Str(*name),
@@ -356,6 +550,65 @@ mod tests {
             "{}",
             normal(given)
         );
+    }
+
+    /// A reduction that folds nothing where a bound on its axis fails runs over what the bound leaves, and any other
+    /// test stays. One that folds another value there runs over its whole axis.
+    #[test]
+    fn a_guard_on_the_axis_of_a_reduction_is_its_range() {
+        let guarded = |op: &str, other: &str, test: &str, flipped: bool| {
+            let (first, last) = if flipped { ("w", "x") } else { ("x", "w") };
+            normal(&format!(
+                "for i in 0..8:\n  for k in 0..8:\n    f32 x = load X[i, k]\n    let f32 w = {other}\n    v = select:\n      {first} when {test}\n      {last} when true\n    s <- {op}(s, v) over k\n  O[i] = s"
+            ))
+        };
+        let ranged = |op: &str, range: &str| {
+            normal(&format!(
+                "for i in 0..8:\n  for k in {range} of 8:\n    f32 x = load X[i, k]\n    s <- {op}(s, x) over k\n  O[i] = s"
+            ))
+        };
+        for (op, nothing) in [("add", "0.0"), ("maximum", "-inf"), ("minimum", "inf")] {
+            let row = ranged(op, "0..i + 1");
+            assert_eq!(guarded(op, nothing, "k <= i", false), row);
+            assert_eq!(guarded(op, nothing, "i < k", true), row);
+            let past = ranged(op, "i + 1..8");
+            assert_eq!(guarded(op, nothing, "i < k", false), past);
+            assert_eq!(
+                guarded(op, nothing, "k < 4 && 2 <= k", false),
+                ranged(op, "2..4")
+            );
+            let other = guarded(op, nothing, "k <= i && 2 <= i", false);
+            assert!(other.contains("a1 in 0..a0 + 1 of 8:"), "{other}");
+            assert!(other.contains("when a0 < 2"), "{other}");
+            assert_eq!(
+                guarded(op, nothing, "k < 2 || i < k", true),
+                ranged(op, "2..i + 1")
+            );
+            let kept = guarded(op, "0.5", "k <= i", false);
+            assert!(kept.contains("a1 in 0..8:"), "{kept}");
+        }
+    }
+
+    /// Causal attention is one form whether its scores are filled with minus infinity past the row, take a mask of minus
+    /// infinity added, or its loops stop at the row.
+    #[test]
+    fn a_causal_softmax_is_one_form_however_it_is_masked() {
+        let attention = |range: &str, masked: &str| {
+            let scores = format!(
+                "  for k in {range}:\n    f32 x = load X[i, k]\n    let f32 low = -inf\n    let f32 none = 0.0\n{masked}\n"
+            );
+            normal(&format!(
+                "for i in 0..8:\n{scores}    m <- maximum(m, y) over k\n{scores}    e = exp(y - m)\n    s <- add(s, e) over k\n{scores}    e = exp(y - m)\n    q = e / s\n    f32 v = load V[k]\n    p = q * v\n    r <- add(r, p) over k\n  O[i] = r"
+            ))
+        };
+        let filled = attention(
+            "0..8",
+            "    y = select:\n      low when i < k\n      x when true",
+        );
+        let mask = "    h = select:\n      none when k <= i\n      low when true\n    y = h + x";
+        assert_eq!(attention("0..8", mask), filled);
+        assert_eq!(attention("0..i + 1 of 8", "    y = copy(x)"), filled);
+        assert!(!filled.contains("inf"), "{filled}");
     }
 
     #[test]

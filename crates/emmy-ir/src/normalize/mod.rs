@@ -256,7 +256,10 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     stmts = drop_unread_values(&stmts);
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
-            merge_sibling_reduce_loops(&canonical_directions(&canonical_ranges(stmts)?)?)?
+            let stated = drop_computed_types(stmts);
+            merge_sibling_reduce_loops(&canonical_directions(&guards_as_ranges(
+                &canonical_ranges(&stated)?,
+            )?)?)?
         } else {
             stmts.clone()
         };

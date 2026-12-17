@@ -149,10 +149,8 @@ fn either(one: [bool; 2], other: [bool; 2]) -> [bool; 2] {
 /// An operation on its neutral value is its other operand, and the larger of a value and itself is the value: `0.0 + x`,
 /// `1.0 * x`, `max(-inf, x)`, `max(x, x)`. The type must stay what it is. A float literal makes an operation over
 /// integers a float one, and a typed constant gives it its width, so an operation another type comes of stays as
-/// written. So does one over a value whose type nothing says (a load ahead of the join). An assignment states a
-/// type only where the value computes at another: a copy that states none is the value it copies, and placement reads
-/// through it. A value that is a literal
-/// whatever it reads ([`Infinities::literal`]) is that literal, at the type it computes at.
+/// written. So does one over a value whose type nothing says (a load ahead of the join). A value that is a
+/// literal whatever it reads ([`Infinities::literal`]) is that literal, at the type it computes at.
 pub fn fold_neutral_operands(body: &Body) -> Body {
     // The names bound to a constant: one with a type of its own is not spelled into its readers.
     let mut constants: HashMap<Name, f64> = HashMap::new();
@@ -176,8 +174,7 @@ pub fn fold_neutral_operands(body: &Body) -> Body {
     let folds = |stmt: &Arc<Statement>| {
         matches!(&**stmt, Statement::Assign(a)
             if any(&a.value, &kept)
-                || infinities.literal(&a.value).is_some()
-                || a.dtype.is_some())
+                || infinities.literal(&a.value).is_some())
     };
     if !body.iter_stmts().iter().any(folds) {
         return body.clone();
@@ -205,9 +202,28 @@ pub fn fold_neutral_operands(body: &Body) -> Body {
                 }))
             }
             Statement::Assign(a) if folds(stmt) => {
-                let value = fold(&a.value, &kept, &types);
-                let computed = type_under(&value, &types);
-                assign(&a.name, value, a.dtype.filter(|_| a.dtype != computed))
+                assign(&a.name, fold(&a.value, &kept, &types), a.dtype)
+            }
+            _ => stmt.clone(),
+        })
+    })
+}
+
+/// `body` with no assignment stating the type its value computes at anyway: one states a type only where it converts.
+/// A copy at the type of what it copies then states none, and placement reads through it.
+pub fn drop_computed_types(body: &Body) -> Body {
+    let states =
+        |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Assign(a) if a.dtype.is_some());
+    if !body.iter_stmts().iter().any(states) {
+        return body.clone();
+    }
+    let types = value_types(body);
+    body.map_stmts(&mut |stmt| {
+        Some(match &**stmt {
+            Statement::Assign(a)
+                if a.dtype.is_some() && a.dtype == type_under(&a.value, &types) =>
+            {
+                assign(&a.name, a.value.clone(), None)
             }
             _ => stmt.clone(),
         })
@@ -342,6 +358,16 @@ pub fn inline_literals(body: &Body) -> Body {
                     name: made.name,
                     value,
                     dtype: made.dtype,
+                }));
+            }
+            // A float literal is an f32 whether its binding says so or not: it says so.
+            if let Statement::Let(held) = &*stmt
+                && held.dtype.is_none()
+                && (held.value.as_literal()).is_some_and(|lit| lit.dtype == LitType::Float)
+            {
+                stmt = Arc::new(Statement::Let(Let {
+                    dtype: Some(DType::F32),
+                    ..held.clone()
                 }));
             }
             if let Some((name, value)) = literal_binding(&stmt) {
