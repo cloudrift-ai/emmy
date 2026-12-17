@@ -193,6 +193,19 @@ fn bounds(test: &Expression, out: &mut Vec<Expression>) {
     }
 }
 
+/// The quotient of `sum` and `offset` by `size`: what `size` divides of it, term by term, and the quotient of the
+/// rest.
+fn quotient(sum: &Expression, offset: i64, size: i64) -> Expression {
+    let form = affine_terms(sum, ExprClass::Index);
+    let offset = form.offset as i64 + offset;
+    let terms = form.terms.into_iter().map(|(by, term)| (by as i64, term));
+    let (whole, rest): (Vec<_>, Vec<_>) = terms.partition(|(by, _)| by % size == 0);
+    let whole = whole.into_iter().map(|(by, term)| (by / size, term));
+    let rest = sum_of(rest, offset.rem_euclid(size));
+    let rest = Expression::binary(Operation::Divide, rest, Expression::int(size));
+    sum_of(whole.chain([(1, rest)]), offset.div_euclid(size))
+}
+
 /// `index` in the one spelling of a sum ([`terms`]).
 fn summed(index: &Expression, ctx: &SimplifyCtx) -> Expression {
     let one = |(terms, offset)| sum_of(terms, offset);
@@ -247,13 +260,19 @@ impl Site {
         self.arguments.iter().map(terms).sum()
     }
 
-    /// What the parameters are, over those of `other`, where `index` of this value is `held` of `other`, entry by
-    /// entry: what `held` reads of the outside is the argument, which is taken apart into its parameters. An entry
-    /// that is no such sum says nothing. `None` where two entries say two things.
-    fn solved(&self, index: &[Expression], other: &Site, held: &[Expression]) -> Option<Solved> {
+    /// What the parameters are where `index` of this value is `held` of another, entry by entry: what `held` reads of
+    /// the outside, `stated` over coordinates of `ctx`, is the argument, which is taken apart into its parameters. An
+    /// entry that is no such sum says nothing. `None` where two entries say two things.
+    fn solved(
+        &self,
+        index: &[Expression],
+        held: &[Expression],
+        stated: &HashMap<Name, Expression>,
+        ctx: &SimplifyCtx,
+    ) -> Option<Solved> {
         // The terms that read an argument, and the offset.
-        let outside = |site: &Site, expression: &Expression| {
-            let arguments: Vec<Name> = (0..site.arguments.len()).map(argument).collect();
+        let outside = |count: usize, expression: &Expression| {
+            let arguments: Vec<Name> = (0..count).map(argument).collect();
             let form = affine_terms(expression, ExprClass::Index);
             let reads =
                 |term: &Expression| term.free_vars().iter().any(|name| arguments.contains(name));
@@ -261,26 +280,21 @@ impl Site {
             let read: Vec<(i64, Expression)> = read.map(|(by, term)| (by as i64, term)).collect();
             (read, form.offset as i64)
         };
-        let ctx = other.over_parameters();
-        let stated = other.arguments.iter().enumerate();
-        let stated = stated
-            .map(|(place, held)| (argument(place), held.clone()))
-            .collect();
         let mut found = Solved::new();
         for (index, held) in index.iter().zip(held) {
-            let (own, offset) = outside(self, index);
+            let (own, offset) = outside(self.arguments.len(), index);
             let places = 0..self.arguments.len();
             let is_read = |place: &usize| own == [(1, Expression::var(&argument(*place)))];
             let Some(own) = places.into_iter().find(is_read) else {
                 continue;
             };
-            let (there, at) = outside(other, held);
-            let there = sum_of(there, at - offset).substitute(&stated);
+            let (there, at) = outside(stated.len(), held);
+            let there = sum_of(there, at - offset).substitute(stated);
             for (place, value) in self
                 .taken_apart(&self.arguments[own], there)
                 .unwrap_or_default()
             {
-                let value = summed(&value, &ctx);
+                let value = summed(&value, ctx);
                 if *found.entry(place).or_insert_with(|| value.clone()) != value {
                     return None;
                 }
@@ -289,47 +303,35 @@ impl Site {
         Some(found)
     }
 
-    /// The ranges of the parameters, by their names in the arguments.
-    fn over_parameters(&self) -> SimplifyCtx {
-        let places = self.parameters.iter().enumerate();
-        places.fold(SimplifyCtx::empty(), |ctx, (place, held)| {
-            let (lo, hi) = held.ends();
-            ctx.extend(&parameter(place), Interval::new(lo.into(), hi.into()), None)
-        })
-    }
-
-    /// The parameters of the sum `stated` where it is `value`: each the quotient by its multiple of what the larger
-    /// ones leave. `None` where the sum reads more than parameters, or the smaller multiples reach past a larger one.
+    /// The parameters of the sum `stated` where it is `value`: each from its least value up in its own step, which is
+    /// the quotient, by the multiple of that step, of what the larger ones leave. `None` where the sum reads more than
+    /// parameters, or the smaller multiples reach past a larger one.
     fn taken_apart(&self, stated: &Expression, value: Expression) -> Option<Solved> {
         let form = affine_terms(stated, ExprClass::Index);
-        let place = |term: &Expression| {
-            (0..self.parameters.len()).find(|place| term.as_var() == Some(&parameter(*place)))
-        };
-        let terms = form
-            .terms
-            .iter()
-            .map(|(by, term)| Some((*by as i64, place(term)?)));
-        let mut terms: Vec<(i64, usize)> = terms.collect::<Option<_>>()?;
-        terms.sort_by_key(|(by, place)| (Reverse(by.abs()), *place));
-        let mut rest = sum_of([(1, value)], -(form.offset as i64));
+        let mut offset = form.offset as i64;
+        // Per parameter, the multiple of its step, its place, its least value, its step, and how far the term goes.
+        let mut terms: Vec<(i64, usize, i64, i64, i64)> = Vec::new();
+        for (by, term) in &form.terms {
+            let is_read = |place: &usize| term.as_var() == Some(&parameter(*place));
+            let place = (0..self.parameters.len()).find(is_read)?;
+            let ((lo, hi), step) = (self.parameters[place].ends(), self.parameters[place].step());
+            let by = *by as i64;
+            offset += by * lo;
+            terms.push((by * step, place, lo, step, by * (hi - lo)));
+        }
+        terms.sort_by_key(|(size, place, ..)| (Reverse(size.abs()), *place));
+        let mut rest = sum_of([(1, value)], -offset);
         let mut found = Solved::new();
-        for (at, (by, place)) in terms.iter().enumerate() {
-            let (mut least, mut most) = (0, 0);
-            for (by, place) in &terms[at + 1..] {
-                let (lo, hi) = self.parameters[*place].ends();
-                least += (by * lo).min(by * hi);
-                most += (by * lo).max(by * hi);
-            }
-            if most - least >= by.abs() {
+        for (at, (size, place, lo, step, _)) in terms.iter().enumerate() {
+            let below = || terms[at + 1..].iter().map(|term| term.4);
+            let least: i64 = below().map(|far| far.min(0)).sum();
+            let most: i64 = below().map(|far| far.max(0)).sum();
+            if most - least >= size.abs() {
                 return None;
             }
-            let above = sum_of([(1, rest.clone())], -least);
-            let size = Expression::int(by.abs());
-            let quotient = Expression::binary(Operation::Divide, above.clone(), size);
-            let value = if by.abs() == 1 { above } else { quotient };
-            let value = sum_of([(by.signum(), value)], 0);
-            rest = sum_of([(1, rest), (-by, value.clone())], 0);
-            found.insert(*place, value);
+            let steps = sum_of([(size.signum(), quotient(&rest, -least, size.abs()))], 0);
+            rest = sum_of([(1, rest), (-size, steps.clone())], 0);
+            found.insert(*place, sum_of([(*step, steps)], *lo));
         }
         Some(found)
     }
@@ -362,21 +364,29 @@ impl Site {
         {
             return Ok(None);
         }
+        // The other over the coordinates of its subroutine.
+        let (extents, stands, places) = parameters_of(&[other]);
+        let ctx = over(&extents);
+        let stated = other.arguments.iter().enumerate();
+        let stated = stated
+            .map(|(place, held)| (argument(place), held.substitute(&stands)))
+            .collect();
+        let solved =
+            |index: &[Expression], held: &[Expression]| self.solved(index, held, &stated, &ctx);
         let theirs = other.readings();
         let mut ways = vec![Solved::new()];
         for (read, index) in self.readings() {
             let same = theirs
                 .iter()
                 .filter(|(held, at)| *held == read && at.len() == index.len());
-            let said = same.filter_map(|(_, held)| self.solved(&index, other, held));
+            let said = same.filter_map(|(_, held)| solved(&index, held));
             ways = joined(&ways, &said.collect::<Vec<_>>());
         }
         let (tests, held) = (self.tests(), other.tests());
         let said = tests
             .iter()
             .flat_map(|test| held.iter().map(move |held| (test, held)));
-        let said =
-            said.filter_map(|(test, held)| self.solved(from_ref(test), other, from_ref(held)));
+        let said = said.filter_map(|(test, held)| solved(from_ref(test), from_ref(held)));
         let said: Vec<Solved> = said.collect();
         for open in 0..self.parameters.len() {
             let (mut next, left): (Vec<_>, Vec<_>) =
@@ -386,15 +396,21 @@ impl Site {
                 .filter(|way| way.contains_key(&open))
                 .cloned()
                 .collect();
-            next.extend(joined(&left, &told));
+            let told = joined(&left, &told).into_iter();
+            next.extend(told.filter(|way| !next.contains(way)).collect::<Vec<_>>());
             ways = next;
         }
-        let (extents, stands, _) = parameters_of(&[other]);
         let form = |cone: &Body, result: Name| {
             canonical_subroutine(&subroutine(cone, result, &extents, kept_name)?)
         };
         let here = form(&other.at(&stands), other.result)?;
-        let passed = other.passed();
+        // The other reads every coordinate of its subroutine, so a way that leaves one out is no way.
+        let kept: Vec<Name> = (0..extents.len()).map(kept_name).collect();
+        ways.retain(|way| {
+            let read: HashSet<Name> = way.values().flat_map(Expression::free_vars).collect();
+            kept.iter().all(|name| read.contains(name))
+        });
+        let passed = kept.into_iter().zip(places.into_iter().flatten()).collect();
         for way in ways {
             let parameters = way
                 .values()
@@ -404,7 +420,7 @@ impl Site {
             };
             let at = way
                 .into_iter()
-                .map(|(place, value)| (parameter(place), value.substitute(&stands)));
+                .map(|(place, value)| (parameter(place), value));
             let there = self.at(&at.collect());
             if Arc::ptr_eq(&form(&there, self.result)?, &here) {
                 return Ok(Some(Site {
@@ -421,6 +437,14 @@ impl Site {
     }
 }
 
+/// The ranges of the parameters of a subroutine over `extents`, while it is built.
+fn over(extents: &[Dim]) -> SimplifyCtx {
+    let axes = extents.iter().enumerate();
+    axes.fold(SimplifyCtx::empty(), |ctx, (place, extent)| {
+        extend_simplify_ctx(&ctx, &Axis::new(&kept_name(place), extent.clone(), None))
+    })
+}
+
 /// Whether the subroutine of `moved` and of the values `sites`, which are read one way, reads no further than the sites
 /// and the values `given`, which `moved` are, do between them. Its box spans what each passes, and a cell of the box
 /// that none of them is at, or one read under a test that does not hold there, could lie outside the buffer.
@@ -431,12 +455,8 @@ fn within(sites: &[Site], given: &[Site], moved: &[Site]) -> bool {
     }
     let all: Vec<&Site> = sites.iter().chain(moved).collect();
     let (extents, stands, _) = parameters_of(&all);
-    let axes = extents.iter().enumerate();
-    let ctx = axes.fold(SimplifyCtx::empty(), |ctx, (place, extent)| {
-        extend_simplify_ctx(&ctx, &Axis::new(&kept_name(place), extent.clone(), None))
-    });
     let mut whole = Reached::new();
-    reached(&sites[0].at(&stands), &ctx, &mut whole);
+    reached(&sites[0].at(&stands), &over(&extents), &mut whole);
     whole.iter().all(|(read, whole)| {
         let each = each.get(read).copied().flatten();
         each.zip(*whole)

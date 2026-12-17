@@ -77,6 +77,25 @@ impl Facts {
         out
     }
 
+    /// Of these facts, the ones of the coordinates `known` and of nothing inside them.
+    fn over(&self, known: &dyn Fn(Name) -> bool) -> Facts {
+        let mut out = Facts::default();
+        for constraint in self.held.constraints() {
+            if constraint
+                .sum
+                .expression()
+                .free_vars()
+                .into_iter()
+                .all(known)
+            {
+                out.held.constrain(constraint.clone());
+            }
+        }
+        let outside = |fact: &&Expression| fact.free_vars().into_iter().all(known);
+        out.rest = self.rest.iter().filter(outside).cloned().collect();
+        out
+    }
+
     /// What both these facts and `other` say: what two readers of one value share.
     fn shared(&self, other: &Facts) -> Facts {
         Facts {
@@ -120,7 +139,7 @@ pub fn simplify_under_demand(body: &Body) -> Result<Body> {
         }
     }
     let empty = SimplifyCtx::empty();
-    scope(body, &Facts::default(), &HashMap::new(), &empty, &extents)
+    scope(body, &Facts::default(), &Demand::new(), &empty, &extents)
 }
 
 /// The shape of every subroutine's storing kernel in `body`: the loops over its parameters.
@@ -318,48 +337,44 @@ fn gives(stmt: &Statement) -> Vec<Name> {
     }
 }
 
-/// Every name `stmt` reads, its nested statements' among them.
-fn reads(stmt: &Statement, out: &mut Vec<Name>) {
-    out.extend(stmt.deps());
-    for child in stmt.nested() {
-        for inner in child.stmts() {
-            reads(inner, out);
-        }
+/// What each value is read under, beyond what its scope is: the facts every reader of it shares.
+type Demand = HashMap<Name, Facts>;
+
+/// One more reader of `name`, under `facts`.
+fn meet(demand: &mut Demand, name: Name, facts: &Facts) {
+    match demand.get_mut(&name) {
+        Some(held) => *held = held.shared(facts),
+        None => drop(demand.insert(name, facts.clone())),
     }
 }
 
-/// `body`, read under the facts `outer`, with every value simplified under what it is read under: what the loop `body`
-/// is one of folds is read under `folded`.
-fn scope(
-    body: &Body,
-    outer: &Facts,
-    folded: &HashMap<Name, Facts>,
-    ctx: &SimplifyCtx,
-    extents: &Extents,
-) -> Result<Body> {
-    // What each value of this scope is read under, beyond what the scope itself is: the facts every reader shares.
-    let mut demand: HashMap<Name, Facts> = HashMap::new();
-    let meet = |demand: &mut HashMap<Name, Facts>, name: Name, facts: &Facts| match demand
-        .get_mut(&name)
-    {
-        Some(held) => *held = held.shared(facts),
-        None => {
-            demand.insert(name, facts.clone());
-        }
-    };
-    let shared = |demand: &HashMap<Name, Facts>, stmt: &Statement| -> Option<Facts> {
-        gives(stmt)
-            .iter()
-            .filter_map(|name| demand.get(name).cloned())
-            .reduce(|held, other| held.shared(&other))
-    };
-    let nothing = Facts::default();
+/// What the readers of `stmt` share; `None` where nothing reads it.
+fn shared(demand: &Demand, stmt: &Statement) -> Option<Facts> {
+    let read = gives(stmt).into_iter();
+    let read = read.filter_map(|name| demand.get(&name).cloned());
+    read.reduce(|held, other| held.shared(&other))
+}
+
+/// What each value a loop folds is read under where `demand` is of the scope around the loop. Each is read where its
+/// own readers read it, so two reductions one loop holds tell each other nothing.
+fn of_folds(demand: &Demand, stmt: &Statement) -> Demand {
+    let read = |name: &Name| demand.get(name).cloned().unwrap_or_default();
+    gives(stmt)
+        .into_iter()
+        .map(|name| (name, read(&name)))
+        .collect()
+}
+
+/// What every value `body` reads is read under, its own and those of the scopes around it, what the loop `body` is
+/// one of folds being read under `folded`.
+fn demanded(body: &Body, folded: &Demand, ctx: &SimplifyCtx) -> Demand {
+    let mut demand = Demand::new();
     for stmt in body.stmts().iter().rev() {
         let read = match &**stmt {
             here if read_where_demanded(here) => shared(&demand, stmt),
             Statement::Accum(accum) => folded.get(&accum.name).cloned(),
             Statement::Loop(l) if folds(l) => shared(&demand, stmt),
-            _ => Some(nothing.clone()),
+            _ => Some(Facts::default()),
         };
         // A value nothing reads is read under nothing known: what it reads keeps what its other readers say.
         let Some(read) = read else { continue };
@@ -375,13 +390,35 @@ fn scope(
             }
             continue;
         }
-        let mut names = Vec::new();
-        reads(stmt, &mut names);
-        for name in names {
+        for name in stmt.deps() {
             meet(&mut demand, name, &read);
         }
+        // Of what holds where a scope below reads a value, what is said of the coordinates around this one.
+        let folded = of_folds(&demand, stmt);
+        let inner = inner_ctx(ctx, stmt);
+        let known = coordinates(ctx);
+        for child in stmt.nested() {
+            let own = child.local_defs();
+            for (name, facts) in demanded(&child, &folded, &inner) {
+                if !own.contains(&name) {
+                    meet(&mut demand, name, &read.and(&facts.over(&known)));
+                }
+            }
+        }
     }
+    demand
+}
 
+/// `body`, read under the facts `outer`, with every value simplified under what it is read under: what the loop `body`
+/// is one of folds is read under `folded`.
+fn scope(
+    body: &Body,
+    outer: &Facts,
+    folded: &Demand,
+    ctx: &SimplifyCtx,
+    extents: &Extents,
+) -> Result<Body> {
+    let demand = demanded(body, folded, ctx);
     let walked: Vec<Name> = (body.stmts().iter())
         .filter_map(|stmt| match &**stmt {
             Statement::Accum(accum) => Some(accum.axes.iter().copied()),
@@ -405,12 +442,7 @@ fn scope(
         let nested = stmt.nested();
         if !nested.is_empty() {
             let inner = inner_ctx(ctx, &stmt);
-            // Each value a loop folds is read where its own readers read it, so two reductions one loop holds tell
-            // each other nothing.
-            let unread = || nothing.clone();
-            let folded: HashMap<Name, Facts> = (gives(&stmt).into_iter())
-                .map(|name| (name, demand.get(&name).cloned().unwrap_or_else(unread)))
-                .collect();
+            let folded = of_folds(&demand, &stmt);
             // A loop that runs as far as a coordinate around it has come says so to its body.
             let below = match &*stmt {
                 Statement::Loop(l) if l.step.is_none() && l.range.is_some() => {
@@ -575,6 +607,35 @@ for i in 0..8:
         let (short, long) = (seen(&kernel(4)), seen(&kernel(16)));
         assert!(short.contains("i < 2 ? i : 0"), "{short}");
         assert!(!long.contains("i < 2 ? i : 0"), "{long}");
+    }
+
+    #[test]
+    fn a_value_is_read_under_the_tests_of_a_scope_below_that_say_where_it_stands() {
+        let kernel = |test: &str| {
+            seen(&format!(
+                "
+for i in 0..8:
+  x = load X[i]
+  y = load Y[i]
+  v = select:
+    x when i < 2
+    y when true
+  e = exp(v)
+  for j in 0..8:
+    z = load Z[j]
+    w = select:
+      z when {test}
+      e when true
+    O[i, j] = w
+"
+            ))
+        };
+        // Nothing reads the value at a row before the second: it is `y`.
+        let seen = kernel("i < 2");
+        assert!(seen.contains("x when false"), "{seen}");
+        // A test of the column says nothing of the row.
+        let seen = kernel("i + j < 2");
+        assert!(seen.contains("x when i < 2"), "{seen}");
     }
 
     #[test]

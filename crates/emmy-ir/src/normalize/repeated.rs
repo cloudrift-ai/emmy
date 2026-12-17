@@ -1521,6 +1521,34 @@ for n in 0..3:
     }
 
     #[test]
+    fn a_value_of_two_rows_of_a_block_is_the_value_of_the_two_swapped() {
+        // A row of a block is `8 * b + i`: the block and the row in it are read apart, though no index reads either
+        // alone.
+        let product = |v: &str, i: &str, j: &str| {
+            format!(
+                "      for k in 0..16:
+        q{v} = load X[8 * b + {i}, c + 4, k]
+        r{v} = load X[8 * b + {j}, c, k]
+        p{v} = q{v} * r{v}
+        s{v} <- add(s{v}, p{v}) over k
+"
+            )
+        };
+        let seen = formed(&format!(
+            "for b in 0..4:
+ for c in 0..4:
+  for i in 0..8:
+    for j in 0..8:
+{}{}      e = exp(sa)
+      v = e - sb
+      out[b, c, i, j] = v",
+            product("a", "i", "j"),
+            product("b", "j", "i")
+        ));
+        assert_eq!(seen.matches(" <- add(").count(), 1, "{seen}");
+    }
+
+    #[test]
     fn a_window_at_one_token_is_the_window_at_any_token_there() {
         // A causal window reads the history where `a + t < 3` and the tokens behind it. At token 2 one slot reads the
         // history, at a cell of its own, and the test is an equality: the same computation all the same.

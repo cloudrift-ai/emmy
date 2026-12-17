@@ -1,6 +1,6 @@
 //! Sibling reduce loops: the loops of one scope that walk one range are one loop wherever none waits on another.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{distinct_names, with_bodies};
@@ -83,7 +83,7 @@ fn merged_under(body: &Body, around: &mut Vec<Name>) -> Result<Body> {
     walks.sort_by_cached_key(|walk| walk_key(walk, around));
     let mut merged = body.clone();
     for walk in walks {
-        merged = merged_at(&merged, &walk)?;
+        merged = merged_at(&parted(&merged, &walk)?, &walk)?;
     }
     merged.try_map_each(&mut |stmt| {
         let nested = stmt.nested();
@@ -101,29 +101,122 @@ fn merged_under(body: &Body, around: &mut Vec<Name>) -> Result<Body> {
     })
 }
 
-/// `body` with its loops of `walk` that stand at one place merged. The place of a loop is the number of loops of the
-/// walk on the longest chain of dependences that ends in it.
+/// `body` with each loop of `walk` whose reductions stand at places of their own a loop for each. A reduction stands
+/// where what it reads lets it, whichever loop holds it: beside one that waits, it would not meet its equal in an
+/// earlier loop.
+fn parted(body: &Body, walk: &Walk) -> Result<Body> {
+    let mut out: Vec<Arc<Statement>> = Vec::new();
+    // Per loop that holds several reductions, where the loops of them stand.
+    let mut strands: Vec<std::ops::Range<usize>> = Vec::new();
+    for stmt in body.stmts() {
+        let from = out.len();
+        match &**stmt {
+            Statement::Loop(l) if walk_of(stmt).as_ref() == Some(walk) => {
+                let parts = reductions(&l.body).into_iter();
+                out.extend(parts.map(|body| Arc::new(Statement::Loop(Loop { body, ..l.clone() }))));
+            }
+            _ => {}
+        }
+        match out.len() - from {
+            0 | 1 => {
+                out.truncate(from);
+                out.push(stmt.clone());
+            }
+            _ => strands.push(from..out.len()),
+        }
+    }
+    if strands.is_empty() {
+        return Ok(body.clone());
+    }
+    let parts = distinct_names(&body.rebuilt(out));
+    let place = places(&parts, walk, &ordering_constraints(&parts, true))?;
+    let moves = |held: std::ops::Range<usize>| {
+        place[held.clone()]
+            .iter()
+            .any(|at| *at != place[held.start])
+    };
+    Ok(match strands.into_iter().any(moves) {
+        true => parts,
+        false => body.clone(),
+    })
+}
+
+/// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one;
+/// none where the body does more than fold.
+fn reductions(body: &Body) -> Vec<Body> {
+    if body
+        .iter_stmts()
+        .iter()
+        .any(|stmt| matches!(**stmt, Statement::Write(_)))
+    {
+        return Vec::new();
+    }
+    let states = body.escaping_states();
+    let folds = |stmt: &Statement| {
+        stmt.defines()
+            .into_iter()
+            .filter(|name| states.contains(name))
+    };
+    let order: Vec<Name> = body.stmts().iter().flat_map(|stmt| folds(stmt)).collect();
+    // A state two statements fold is no reduction of its own.
+    if order.len() != states.len() {
+        return Vec::new();
+    }
+    let mut parts: Vec<(HashSet<Name>, BTreeSet<usize>)> = Vec::new();
+    for state in order {
+        let (cone, _) = body.backward_cone(&[state]);
+        let mut held: (HashSet<Name>, BTreeSet<usize>) = (
+            cone.iter()
+                .flat_map(|member| folds(member.stmt()))
+                .collect(),
+            cone.iter().map(|member| member.index).collect(),
+        );
+        let (joined, apart): (Vec<_>, Vec<_>) = parts
+            .into_iter()
+            .partition(|part| !part.0.is_disjoint(&held.0));
+        for part in joined {
+            held.0.extend(part.0);
+            held.1.extend(part.1);
+        }
+        parts = apart;
+        parts.push(held);
+    }
+    let of = |(_, held): (_, BTreeSet<usize>)| {
+        body.rebuilt(
+            held.into_iter()
+                .map(|index| body.stmts()[index].clone())
+                .collect(),
+        )
+    };
+    parts.into_iter().map(of).collect()
+}
+
+/// Per statement of `body`, how many loops of `walk` the longest chain of dependences that ends in it has.
+fn places(body: &Body, walk: &Walk, before: &[HashSet<usize>]) -> Result<Vec<usize>> {
+    let stmts = body.stmts();
+    let mut place = vec![0; stmts.len()];
+    for index in body.topological_permutation::<()>(before, None)? {
+        let waits = before[index].iter().map(|source| place[*source]).max();
+        let own = walk_of(&stmts[index]).as_ref() == Some(walk);
+        place[index] = waits.unwrap_or(0) + usize::from(own);
+    }
+    Ok(place)
+}
+
+/// `body` with its loops of `walk` that stand at one place ([`places`]) merged.
 fn merged_at(body: &Body, walk: &Walk) -> Result<Body> {
     let stmts = body.stmts();
     let before = ordering_constraints(body, true);
-    let mut place = vec![0; stmts.len()];
-    let mut places: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for index in body.topological_permutation::<()>(&before, None)? {
-        place[index] = before[index]
-            .iter()
-            .map(|source| place[*source])
-            .max()
-            .unwrap_or(0);
+    let mut places_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, place) in places(body, walk, &before)?.into_iter().enumerate() {
         if walk_of(&stmts[index]).as_ref() == Some(walk) {
-            place[index] += 1;
-            places.entry(place[index]).or_default().push(index);
+            places_of.entry(place).or_default().push(index);
         }
     }
     // The statement each one stands in afterwards: itself, or the first loop of its place.
     let mut held: Vec<usize> = (0..stmts.len()).collect();
     let mut out = stmts.to_vec();
-    for mut members in places.into_values() {
-        members.sort_unstable();
+    for members in places_of.into_values() {
         let Statement::Loop(first) = &*stmts[members[0]] else {
             continue;
         };
@@ -264,6 +357,39 @@ mod tests {
                 .collect();
             assert_eq!(extents, ["8", "4", "8"], "{}", text(&out));
         }
+    }
+
+    #[test]
+    fn a_reduction_stands_where_what_it_reads_lets_it_whichever_loop_holds_it() {
+        // `c` waits on `b`. The second `a` waits on nothing, so it is the first, though its loop waits.
+        let parts = |again: &str| {
+            looped(
+                "for i in 0..8:",
+                &[
+                    looped(
+                        "for k in 0..8:",
+                        &[
+                            "x1 = load A[k]",
+                            "a <- add(a, x1)",
+                            "x2 = load B[k]",
+                            "b <- add(b, x2)",
+                        ],
+                    ),
+                    looped(
+                        "for l in 0..8:",
+                        &["x3 = load A[l]", again, "c <- add(c, b)"],
+                    ),
+                    "v = a * c".to_string(),
+                    "w = v / d".to_string(),
+                    "O[i] = w".to_string(),
+                ],
+            )
+        };
+        let seen = normal(&parts("d <- add(d, x3)"));
+        assert_eq!(seen.matches("load A[").count(), 1, "{seen}");
+        // A fold that reads the one beside it while that runs waits with it.
+        let seen = normal(&parts("e <- add(e, x3)\nm = e * c\nd <- add(d, m)"));
+        assert_eq!(seen.matches("load A[").count(), 2, "{seen}");
     }
 
     #[test]
