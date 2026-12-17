@@ -59,6 +59,16 @@ pub(super) fn simplify_binary(
     {
         return Ok(folded);
     }
+    // A quotient and a remainder the ranges leave one value are that value. One of two literals is the field's to fold.
+    if integer
+        && left.as_literal().is_none()
+        && (op.is_division() || op == Operation::Remainder)
+        && let Some(span) = Expression::binary(op, left.clone(), right.clone()).spanned(ctx, false)
+        && span.lo == span.hi
+        && let Ok(value) = i64::try_from(span.lo)
+    {
+        return Ok(Expression::int(value));
+    }
     // An identity element folds away only as an INTEGER literal: `x * 1.0` and `x + 0.0` keep their float literal,
     // which is what makes the operation a float one over an integer `x`; the affine form spells them `1.0 * x`.
     let int_zero = |e: &Expression| e.int_literal() == Some(0);
@@ -1223,6 +1233,16 @@ mod tests {
 
     /// A value beside its own quotient is its two digits, and a multiple of the divisor goes out of a quotient and a
     /// remainder whichever its sign, where what is divided is not below zero.
+    #[test]
+    fn a_quotient_the_ranges_leave_one_value_is_that_value() {
+        let ctx = digits_ctx(2, 4);
+        let simplified = |text: &str| crate::expr::parse(text).unwrap().simplify(&ctx).unwrap();
+        assert_eq!(simplified("(5 - i) / 2").to_string(), "1");
+        assert_eq!(simplified("(5 - i) / 2 - 1").to_string(), "0");
+        assert_eq!(simplified("(i - 2) / 2 + 3").to_string(), "3");
+        assert_ne!(simplified("(6 - i) / 2").to_string(), "1");
+    }
+
     #[test]
     fn a_quotient_and_its_value_are_two_digits() {
         for (spelled, lo, simple) in [

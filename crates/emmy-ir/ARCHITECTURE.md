@@ -217,7 +217,8 @@ of their own. Placement and the merges of sibling loops then share what two expa
 of reduce loops (`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step), parts a
 loop whose reductions stand at places of their own (`reductions_apart`) and makes the loops at one place of their chain
 of dependences one loop. `normalize/ranges.rs` gives each reduction its direction with every one in a loop of its own,
-and hands the body back as it was where none turns. The merge of nests (`normalize/nests.rs`) is the step
+and hands the body back as it was where none turns. It also gives a guarded reduction the range its guard leaves
+(`guards_as_ranges`). The merge of nests (`normalize/nests.rs`) is the step
 between two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over
 the loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree`
 which nests stand in one loop. A nest is compared by its reductions each in its own loop and direction, since the loop

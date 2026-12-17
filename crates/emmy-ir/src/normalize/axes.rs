@@ -62,15 +62,15 @@ fn at_trip(stmt: &Arc<Statement>, axis: &Name, only: &Expression) -> Arc<Stateme
 fn computes(stmt: &Statement) -> bool {
     match stmt {
         Statement::Loop(l) => l.body.stmts().iter().all(|inner| computes(inner)),
-        Statement::Accum(_) => true,
+        Statement::Accum(_) | Statement::Call(_) | Statement::Recur(_) => true,
         _ => stmt.is_pure(),
     }
 }
 
-/// Inline a canonical extent-one reduction as its single update, the reductions inside it as they are. The update folds the seed a kernel starts the
-/// reduction from into its value, as the loop did (a base names the step's own running value instead), and a read of
-/// the accumulator ahead of the update reads the step before, which the one step has none of: the seed, bound by a
-/// `Let` the reads ahead are renamed to.
+/// Inline a canonical extent-one reduction as its single update, the reductions inside it as they are. The update folds
+/// the seed a kernel starts the reduction from into its value, as the loop did (a base names the step's own running
+/// value instead), and a read of the accumulator ahead of the update reads the step before, which the one step has none
+/// of: the seed, bound by a `Let` the reads ahead are renamed to.
 pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
     body.map(&mut |stmt| {
         let Statement::Loop(l) = &**stmt else {
@@ -473,6 +473,27 @@ mod tests {
   O[i] = t",
         );
         assert_eq!(around, alone);
+        // A value it reads off a recurrence is one like any other.
+        let walked = |sum: &str| {
+            normal(&format!(
+                "sub start(i in 0..4) -> z:
+  let f32 z = 1.0
+sub walk(t in 0..8, i in 0..4) -> s seed start[]:
+  f32 x = load X[t, i]
+  back = recur(t - 1, i)
+  s = x * back
+for i in 0..4:
+  last = call walk[X](7, i)
+{sum}
+  O[i] = u"
+            ))
+        };
+        assert_eq!(
+            walked(
+                "  for k in 2..3 of 8:\n    v = call walk[X](k, i)\n    d = last - v\n    t <- add(t, d) over k\n  u = exp(t)"
+            ),
+            walked("  v = call walk[X](2, i)\n  d = last - v\n  u = exp(d)")
+        );
         // One that goes on from row to row folds over its own axis alone.
         let both = normal(
             "for i in 0..8:
