@@ -1078,7 +1078,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   spells a `Let` of a float literal at the default precision, or of an integer literal with no declared width, into the
   expressions that read it, and the `Let` goes once nothing reads it; a `Let` at another precision stays a binding. With
   `x - x → 0` from the affine fold, the one-key softmax weight `exp(s - s) / exp(s - s)` is the literal `1.0` and the
-  product by it is `1.0 * v`.
+  product by it is `1.0 * v`. A reduction that folds nothing but the neutral value of its operation is that value, and
+  zero over a value is zero: both are read as literals in the same pass, so a chain of them settles at any length.
 - `fold_trivial_selects` — a `Select` whose branches all bind one value is a copy of it.
 - `fold_literal_wheres` — a `where` whose test is a literal, in place or by a `Let`, is the operand it takes, as a
   ternary of a literal test is its branch: `where(false, -inf, x)` is `x`. A mask leaves one where a test above it
@@ -1092,11 +1093,10 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   A literal's binding always states its own. A kernel body keeps every type stated, since its readers look there.
 - **The values a kernel computes are finite** (`Infinities`). A sum of one and an infinity the kernel spells is that
   infinity, so a mask of minus infinity added to the scores and the scores filled with it are one kernel. The infinity
-  is the literal: one a buffer holds is a load like any other. A value that goes on from an infinity is not taken to be
-  finite, and two infinities of opposite signs are no number. A kernel whose own arithmetic overflows may so give
-  another wrong answer than the source does. An infinity times a sum stays one product: multiplied out, its terms could
-  be infinities of opposite signs.
-- `fold_neutral_reductions` — a reduction that folds nothing but the neutral value of its operation is that value.
+  is the literal: one a buffer holds is a load like any other. A value that goes on from an infinity is not taken to
+  be finite, and two infinities of opposite signs are no number. An infinity times a sum stays one product: multiplied
+  out, its terms could be infinities of opposite signs. The cost is that a score that overflows may give another wrong
+  answer than the source does, and that a NaN may be hidden.
 - `signs_outwards` — the sign of a factor is the sign of its product, and the sign of what a sum folds the sign of the
   sum, out to the sum of terms that takes it in. Rounding is symmetric, so both are exact but for the sign of a zero.
 - `masks_as_selects` — a `where` by a test of coordinates is a select by that test, since a value reads values and not
@@ -1132,18 +1132,21 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 - `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
   it, no range where it is the whole axis, and the extent the least bound the analysis proves of the end.
 - `guards_as_ranges` — a reduction that folds nothing where a bound on its axis fails runs over the range the bound
-  leaves. The causal softmax that fills its scores past the row is the one whose loops stop at the row. The bound may be
-  any integer of coordinates that does not read the axis, so a row spelled `i % 64` and a row that is a parameter of a
-  subroutine leave one range. What nothing is follows from the operation: zero for a sum, minus infinity for a maximum.
-  A test that is no bound on the axis stays, and so does every test of a reduction that folds another value there. A
-  range may be empty, and the reduction is then its neutral value.
+  leaves. The causal softmax that fills its scores past the row is the one whose loops stop at the row. A test that
+  takes one trip off the end (`i + 1 == k`, where `k` goes no further) is the bound it is. The bound may be any
+  integer of coordinates that does not read the axis, so a row spelled `i % 64` and a row that is a parameter of a
+  subroutine leave one range. What nothing is follows from the operation: zero for a sum, minus infinity for a
+  maximum. A test that is no bound on the axis stays, and so does every test of a reduction that folds another value
+  there. A range may be empty, and the reduction is then its neutral value.
 - `canonical_directions` — the trips of a reduction are taken in no order, so it walks its range the way every read by
-  its axis goes up in: `x[7 - k]` over `0..8` is `x[k]`. Where some reads go up and some down either way (a convolution
-  as it is defined), or a test alone reads the axis, it takes the one of the two bodies that stands first in the
-  canonical order, with the reductions inside it decided under each. Each reduction goes its own way, whichever others
-  its loop folds. The order asks what role each buffer has in the body, and a role is read with each undecided
-  reduction both ways at once (`both_ways`), so it waits on no direction. A total that is read or stored while its loop
-  runs is every total on the way: that loop keeps its way, and `guards_as_ranges` leaves it all its trips.
+  its axis goes up in: `x[7 - k]` over `0..8` is `x[k]`. Where some reads go up and some down either way (a
+  convolution as it is defined), or a test alone reads the axis, it takes the one of the two bodies that stands first
+  in the canonical order, with the reductions inside it decided under each. Each reduction goes its own way, whichever
+  others its loop folds. A reduction over a range that turns walks the places it reads, and one whose reads go both
+  ways starts its range at 0; a range nothing turns stands where the body put it. The order asks what role each buffer
+  has in the body, and a role is read with each undecided reduction both ways at once (`both_ways`), so it waits on no
+  direction. A total that is read or stored while its loop runs is every total on the way: that loop keeps its way,
+  and `guards_as_ranges` leaves it all its trips.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
   `canonicalize_expressions` collects the comparisons of loop coordinates a condition joins with `&&` a constraint at a
   time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are (`i < s + 3
@@ -1349,11 +1352,12 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   through mutable loop-carried state may remain, and loads are invalidated by writes to any element of their buffer.
   Affine integer expressions over bound loop coordinates have a unique coefficient form in lexical axis order; for
   proven nonnegative indices, positive constant quotient chains collapse to one divisor, and `/` and `//` share that
-  spelling. A value beside its own quotient is the two digits it is, in a sum and between the two sides of a test:
-  `x - 8 * (x / 8)` is `x % 8`. A quotient or a remainder the ranges leave one value is that value, and the remainder
-  beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first block
-  of two. The constant of a dividend keeps no divisor that every value has to spare: for `k` in `0..4`, `(5 - k) / 2` is
-  `(3 - k) / 2 + 1`. Unsupported expressions compare structurally after these rewrites.
+  spelling. A value beside its own quotient is the two digits it is, in a sum and between the two sides of a test: `x
+  - 8 * (x / 8)` is `x % 8`. A quotient or a remainder the ranges leave one value is that value, and the remainder
+  beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first
+  block of two. The constant of a dividend keeps no divisor that every value has to spare: for `k` in `0..4`, `(5 - k)
+  / 2` is `(3 - k) / 2 + 1`. A quotient of coordinates is an integer in a test as it is in an index: `5 / 3 == j` is
+  `1 == j`. Unsupported expressions compare structurally after these rewrites.
 - The canonical order comes from the value numbering. Within a scope, blocks without a side effect come first, then
   values, then every store, alone or in a block; ties break by the value — a leaf by its number and its coordinates
   spelled by binding depth, a block by its scope tree — with every buffer spelled by the role the body gives it

@@ -208,21 +208,21 @@ parameter, its argument in every call and in every read a step back, and the cel
 written out, so one the lowering wrote would keep the cell and one the roll formed never had it.
 
 `normalize/calls.rs` expands a call (`expand_calls`): the subroutine's body in place of the call, at its arguments,
-under names of its own, each statement at the outermost loop around the call that binds what it reads. A subroutine
-is expanded once per demand: a second call at the same arguments, simplified under the loops around it, reads the
-value of the first for as long as the scope that holds it is open, since a layer reads one producer along many
-paths. A nest that would grow past 256 statements for each statement the body has is refused: a chain of subroutines
-each read at several cells, which only a recurrence holds. The bound is one nest's, since the nests beside it are work
-of their own. Placement and the merges of sibling loops then share what two expanded bodies have in common. The merge
-of reduce loops (`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step), parts a
-loop whose reductions stand at places of their own (`reductions_apart`) and makes the loops at one place of their chain
-of dependences one loop. `normalize/ranges.rs` gives each reduction its direction with every one in a loop of its own,
-and hands the body back as it was where none turns. It also gives a guarded reduction the range its guard leaves
-(`guards_as_ranges`). The merge of nests (`normalize/nests.rs`) is the step
-between two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over
-the loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree`
-which nests stand in one loop. A nest is compared by its reductions each in its own loop and direction, since the loop
-they stand in holds other nests' too.
+under names of its own, each statement at the outermost loop around the call that binds what it reads. A subroutine is
+expanded once per demand: a second call at the same arguments, simplified under the loops around it, reads the value
+of the first for as long as the scope that holds it is open, since a layer reads one producer along many paths. A nest
+that would grow past 256 statements for each statement the body has is refused: a chain of subroutines each read at
+several cells, which only a recurrence holds. The bound is one nest's, since the nests beside it are work of their
+own. Placement and the merges of sibling loops then share what two expanded bodies have in common. The merge of reduce
+loops (`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step), parts a loop whose
+reductions stand at places of their own (`reductions_apart`) and makes the loops at one place of their chain of
+dependences one loop. `normalize/ranges.rs` gives each reduction its direction with every one in a loop of its own,
+and hands the body back as it was where none turns. One over a range turns over the places it reads (`turned`). It
+also gives a guarded reduction the range its guard leaves (`guards_as_ranges`). The merge of nests
+(`normalize/nests.rs`) is the step between two runs of the operations: it takes what each store computes as a nest of
+its own and puts the nests back over the loops they share, `cut` giving each coordinate its digits, `Shared` saying
+which coordinates are one, and `Tree` which nests stand in one loop. A nest is compared by its reductions each in its
+own loop and direction, since the loop they stand in holds other nests' too.
 
 `normalize/demand.rs` gathers what every value is read under from the whole body first, its readers in the scopes below
 among them (`Facts`: a polyhedron beside the tests that are no constraint), and simplifies after. `selects.rs` reads a
