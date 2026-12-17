@@ -333,18 +333,9 @@ impl Values {
                 .flat_map(|index| index.iter().cloned())
                 .chain(others.iter().cloned())
                 .collect();
+            let of = content(&sub);
             let twin = values.iter().position(|held| {
-                held.stored.is_none()
-                    && held.sub.seed.is_none()
-                    && held.sub.axes.len() == sub.axes.len()
-                    && held
-                        .sub
-                        .axes
-                        .iter()
-                        .zip(sub.axes.iter())
-                        .all(|(ours, theirs)| ours.extent == theirs.extent)
-                    && held.sub.body == sub.body
-                    && held.sub.result == sub.result
+                held.stored.is_none() && held.sub.seed.is_none() && content(&held.sub) == of
             });
             match twin {
                 Some(at) => values[at].stored = Some((output, cell)),

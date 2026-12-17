@@ -393,13 +393,6 @@ fn repeating(
 
 // --- which values are made subroutines ------------------------------------------------------------------
 
-/// `body` under loops over `around`, outermost first: the kernel a place's statements run in.
-pub(super) fn under(body: &Body, around: &[Arc<Axis>]) -> Body {
-    around.iter().rev().fold(body.clone(), |inner, axis| {
-        Body::new(vec![Loop::over(axis.clone(), inner)])
-    })
-}
-
 /// The values of `body` that are repeated work, each group the values that are one subroutine, in an order that puts
 /// a group after the groups its values are computed from, and how every value is read ([`Reads`]). `states` is the
 /// reading `body` is the one body of. Values are one subroutine where they are read one way ([`Site::read`]), or one of

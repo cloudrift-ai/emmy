@@ -11,9 +11,18 @@
 
 use super::values::numbered;
 use super::{Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key};
-use crate::Name;
+use std::collections::HashMap;
+
+use crate::axis::{Axis, Dim};
 use crate::body::{Body, StmtRef};
-use crate::statement::Statement;
+use crate::expr::Expression;
+use crate::normalize::canonicalize_expressions;
+use crate::statement::{Loop, Statement};
+use crate::{Name, Result};
+
+/// The extent of a coordinate that stands for any: wider than any the program has, so that no simplification holds
+/// for it alone.
+const ANY_EXTENT: i64 = 1 << 40;
 
 impl Numbering {
     /// What the statements numbered `from..to` give, sorted: what they store, or where they store nothing what they
@@ -62,6 +71,58 @@ fn value_key((number, params): &Value) -> Key {
 /// What `body` gives, as one number, its buffers spelled by `input`.
 pub fn block_number(body: &Body, input: &dyn Fn(&Name) -> Key) -> Number {
     numbered(body, input, Chains::Flat, false).number()
+}
+
+/// The value `name` of `body` as the block that stores it at the coordinates `around`, each of any extent: its number
+/// and the coordinate expressions it is read at. Where its statements stand and what they are called is not read: it is
+/// what the normal form shares equal values by.
+pub fn value_in(
+    body: &Body,
+    name: Name,
+    around: &[Name],
+    input: &dyn Fn(&Name) -> Key,
+) -> Option<Value> {
+    let mut numbering = numbered(&over_any(body, around), input, Chains::Flat, false);
+    numbering.values.remove(&name)
+}
+
+fn over_any(body: &Body, around: &[Name]) -> Body {
+    let axes = around.iter().rev();
+    axes.fold(body.clone(), |inner, name| {
+        let axis = Axis::new(name, Dim::static_(ANY_EXTENT), None);
+        Body::new(vec![Loop::over(axis, inner)])
+    })
+}
+
+/// What the coordinate at `place` of `coordinates` is to `body`: what the body gives, the value `gives` or all it
+/// stores, where that coordinate is one, each of `kept` is one, and a third stands for all the others, with no buffer
+/// named. Two coordinates of one role are the block's to swap, as far as that tells. The sums are spelled again, so a
+/// sum of two coordinates is one spelling whichever they were.
+pub fn role(
+    body: &Body,
+    gives: Option<Name>,
+    coordinates: &[Name],
+    place: usize,
+    kept: &[Name],
+) -> Result<Option<Value>> {
+    let [own, rest] = [Name::from("_self"), Name::from("_rest")];
+    let stands: HashMap<Name, Expression> = (coordinates.iter().enumerate())
+        .filter(|(_, name)| !kept.contains(name))
+        .map(|(other, name)| {
+            let stand = if other == place { own } else { rest };
+            (*name, Expression::var(&stand))
+        })
+        .collect();
+    let around: Vec<Name> = kept.iter().copied().chain([own, rest]).collect();
+    let singled = body.map_each(&mut |stmt| Statement::substitute(stmt, &stands));
+    let singled = canonicalize_expressions(&singled, &around, true)?;
+    Ok(match gives {
+        Some(name) => value_in(&singled, name, &around, &|_| Key::None),
+        None => {
+            let number = block_number(&over_any(&singled, &around), &|_| Key::None);
+            Some((number, Vec::new()))
+        }
+    })
 }
 
 /// A block with its integers apart: the integer every coordinate expression adds and the extent of every loop. Two

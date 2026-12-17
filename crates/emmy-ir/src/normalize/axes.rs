@@ -9,7 +9,7 @@ use super::{assign, canonicalize_expressions, substituted, with_bodies};
 use crate::body::{Body, free_ssa};
 use crate::expr::{Expr, Expression, affine_form};
 use crate::field::AxisRef;
-use crate::numbering::{Chains, Key, descriptor, digest};
+use crate::numbering::{Chains, Key, descriptor, digest, role};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -343,26 +343,11 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
                     role_of.insert(focus.axis.name, place.clone());
                     continue;
                 }
-                let mapping: HashMap<Name, Name> = chain
-                    .iter()
-                    .map(|l| {
-                        (
-                            l.axis.name,
-                            Name::from(if l.axis.name == focus.axis.name {
-                                "__self__"
-                            } else {
-                                "__other__"
-                            }),
-                        )
-                    })
-                    .collect();
-                // The current nest orders affine sums too; compare roles independently of that order to avoid cycles.
-                let focused = canonicalize_expressions(
-                    &rename_axes(terminal, &mapping),
-                    &[Name::from("__self__"), Name::from("__other__")],
-                    true,
-                )?;
-                let role = Key::tuple([place.clone(), content_key(&focused)]);
+                let axes: Vec<Name> = chain.iter().map(|l| l.axis.name).collect();
+                let at = axes.iter().position(|name| *name == focus.axis.name);
+                let role = role(terminal, None, &axes, at.unwrap_or_default(), &[])?;
+                let role = role.map_or(Key::None, |(number, _)| Key::Num(number));
+                let role = Key::tuple([place.clone(), role]);
                 role_of.insert(focus.axis.name, role);
             }
             let mut groups: BTreeMap<Key, Vec<Loop>> = BTreeMap::new();

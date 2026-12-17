@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls::{self, object};
+use super::nests::operations_over_shared_loops;
 use super::roll::stored;
 use super::selects::merge_select_branches;
 use super::subroutines::{RETURN, Unnested, nest, unnest};
@@ -32,8 +33,7 @@ use super::{
 use crate::body::{Body, Subroutine, free_names};
 use crate::expr::{Expression, SimplifyCtx};
 use crate::field::{Exprs, Names};
-use crate::identity::canonicalize_identity;
-use crate::numbering::Number;
+use crate::numbering::{Number, block_number, spelled_key};
 use crate::statement::*;
 use crate::types::{Returned, returned};
 use crate::{Error, Name, Result};
@@ -425,12 +425,11 @@ fn reads(kernel: &Body) -> Result<Vec<(Name, usize, Expression, SimplifyCtx)>> {
     Ok(read)
 }
 
-/// Whether `one` and `other` are one kernel over the same buffers, each in the same place: an identity tells a
-/// buffer by its use alone. A body that is no kernel (an extent below one) is no copy of anything.
+/// Whether `one` and `other` are one kernel over the same buffers. A body that is no kernel (an extent below one) is no copy of anything.
 pub(super) fn one_kernel(one: &Body, other: &Body) -> Result<bool> {
-    let kernel = |body: &Body| -> Result<(String, Vec<Name>)> {
-        let identity = canonicalize_identity(&expand_calls(body)?, false, None)?;
-        Ok((identity.key, identity.arguments))
+    let kernel = |body: &Body| -> Result<Number> {
+        let body = operations_over_shared_loops(&expand_calls(body)?)?;
+        Ok(block_number(&body, &spelled_key))
     };
     let Ok(one) = kernel(one) else {
         return Ok(false);
