@@ -17,7 +17,7 @@ use crate::body::Body;
 use crate::dtype::DType;
 use crate::expr::{Expression, Interval, SimplifyCtx};
 use crate::memo::Forms;
-use crate::numbering::{congruent_states, group_keys};
+use crate::numbering::{Chains, congruent_states, spelled_key, value_numbers};
 use crate::order::topological_sort;
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -271,11 +271,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         if settled && simplified == *stmts {
             return Ok(None);
         }
-        let (groups, numbering) = congruent_states(&simplified);
-        let placed_values = match &numbering {
-            Some(numbering) => place_values_numbered(&simplified, numbering)?,
-            None => place_values_keyed(&simplified, &group_keys(&groups))?,
-        };
+        let numbering = value_numbers(&simplified, &spelled_key, Chains::Flat);
+        let groups = congruent_states(&simplified, &numbering);
+        let placed_values = place_values_numbered(&simplified, &numbering)?;
         let mut next = merge_congruent_states(&placed_values, &groups);
         if canonical_loops {
             // What a Loop IR body says of its selects, each once: a value under the tests it is read under, and a

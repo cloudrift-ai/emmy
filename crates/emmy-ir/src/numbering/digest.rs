@@ -225,7 +225,6 @@ fn cells(
         let fresh: Cells = numbering
             .buffers
             .iter()
-            .chain(numbering.states.iter())
             .filter(|name| !rank.contains_key(*name))
             .map(|name| {
                 // Shared: a cell is as long as the body, and every read of the buffer keys it.
@@ -272,12 +271,7 @@ pub fn digest(body: &Body, colors: Colors, chains: Chains) -> (Number, Vec<Name>
     let hashed =
         |numbering: &Numbering, effects: &mut Effects| scope_tree(numbering, body, effects);
     let numbering = cells(body, colors, &rank, &mut cell, chains);
-    let names: Vec<Name> = numbering
-        .buffers
-        .iter()
-        .chain(numbering.states.iter())
-        .cloned()
-        .collect();
+    let names = numbering.buffers.clone();
     while rank.len() < names.len() {
         // One round ranks every cell in cell order: a singleton outright, a tie by the certificates of its members
         // under this round's coloring; only a member interchangeable with another sends the round back to refine.
