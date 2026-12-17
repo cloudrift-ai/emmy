@@ -933,12 +933,12 @@ def test_a_joined_pin_whose_region_reads_the_subroutine_is_refused_by_name() -> 
     the normalized row, so a key that joins it with either region names two seams no joined cut offers."""
     lifted, root = _lifted(
         _traced(
-            "(lambda x, a, b: (lambda h: (h * a, h + b))(x * torch.rsqrt((x * x).mean(-1, keepdim=True))))"
-            "(torch.randn(4, 64), torch.randn(64), torch.randn(64))"
+            "(lambda x, a, b: (lambda h: (h @ a, h + b))(x * torch.rsqrt((x * x).mean(-1, keepdim=True))))"
+            "(torch.randn(4, 64), torch.randn(64, 8), torch.randn(64))"
         )
     )
     seams = cuttable_seams(root.op)
-    (normed,) = [seam for seam in seams if region_seams(root.op, (seam.target,))]
+    (normed,) = [seam for seam in seams if seam.target is not None and region_seams(root.op, (seam.target,))]
     region = region_seams(root.op, (normed.target,))[0]
     assert not join_pairs(root.op, seams)
     with pinned_knobs({joined_spelling(normed, region): "cut"}), pytest.raises(ValueError, match="joins two seams no joined cut offers"):

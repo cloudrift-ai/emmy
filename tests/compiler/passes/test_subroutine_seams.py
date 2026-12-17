@@ -161,14 +161,14 @@ for i in 0..4:
 """
 
 
-def test_a_value_the_kernel_stores_and_reads_is_one_seam():
-    """The kernel stores the sum and reads it: it computes the sum once, and its store and its reader call one
-    subroutine, the kernel's one seam."""
+def test_a_value_the_kernel_stores_and_reads_is_computed_once_and_is_no_seam():
+    """The kernel stores the sum and reads it, in one nest: it computes the sum once there, and there is no repeated
+    work to cut."""
     loops = {"h": LoopOp(body=parse_body(_SUM)), "y": LoopOp(body=parse_body(_SQUARE))}
     kernel = splice_loops(loops, {("y", "h"): ("h", "h")}, roots=(("h", "h"), ("y", "y")))
     assert str(kernel.body).count(" + ") == 1
-    (total,) = definitions(outlined(_tile(kernel)))
-    assert [seam.target for seam in cuttable_seams(_tile(kernel))] == [total]
+    assert not definitions(outlined(_tile(kernel)))
+    assert not cuttable_seams(_tile(kernel))
 
 
 def test_a_cut_stores_the_subroutine_and_every_call_reads_the_store():
