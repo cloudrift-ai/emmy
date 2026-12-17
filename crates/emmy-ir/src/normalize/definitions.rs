@@ -51,15 +51,21 @@ pub(crate) fn signs_outwards(body: &Body) -> Body {
     let mut running: HashSet<Name> = HashSet::new();
     body.walk(&mut |here| {
         if let Statement::Loop(l) = &**here.stmt() {
-            let folds = |name: &Name| folded(l, *name).is_some();
-            for stmt in l.body.iter_stmts() {
-                let own = match &*stmt {
+            let stmts = l.body.iter_stmts();
+            let folds: HashSet<Name> = (stmts.iter())
+                .filter_map(|stmt| match &**stmt {
+                    Statement::Accum(a) if a.axes.contains(&l.axis.name) => Some(a.name),
+                    _ => None,
+                })
+                .collect();
+            for stmt in stmts.iter().filter(|_| !folds.is_empty()) {
+                let own = match &**stmt {
                     Statement::Accum(accum) => Some(accum.name),
                     _ => None,
                 };
                 if stmt.nested().is_empty() {
                     let read = stmt.deps().into_iter();
-                    running.extend(read.filter(|name| own != Some(*name) && folds(name)));
+                    running.extend(read.filter(|name| own != Some(*name) && folds.contains(name)));
                 }
             }
         }

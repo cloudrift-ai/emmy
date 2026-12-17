@@ -59,15 +59,25 @@ pub(super) fn simplify_binary(
     {
         return Ok(folded);
     }
-    // A quotient and a remainder the ranges leave one value are that value. One of two literals is the field's to fold.
-    if integer
-        && left.as_literal().is_none()
-        && (op.is_division() || op == Operation::Remainder)
-        && let Some(span) = Expression::binary(op, left.clone(), right.clone()).spanned(ctx, false)
-        && span.lo == span.hi
-        && let Ok(value) = i64::try_from(span.lo)
-    {
-        return Ok(Expression::int(value));
+    // A quotient and a remainder the ranges leave one value are that value, and the remainder beside such a quotient is
+    // what the quotient leaves: `i % 2` is `i - 2` for `i` in `2..4`. One of two literals is the field's to fold.
+    if integer && left.as_literal().is_none() && (op.is_division() || op == Operation::Remainder) {
+        let one = |op| {
+            let span = Expression::binary(op, left.clone(), right.clone()).spanned(ctx, false)?;
+            let value = i64::try_from(span.lo).ok()?;
+            (span.lo == span.hi).then_some(value)
+        };
+        if let Some(value) = one(op) {
+            return Ok(Expression::int(value));
+        }
+        if op == Operation::Remainder
+            && let Some(by) = right.int_literal().filter(|by| *by > 0)
+            && let Some(past) = one(Operation::Divide).filter(|past| *past > 0)
+            && let Some(past) = past.checked_mul(by)
+        {
+            let left = Expression::binary(Operation::Subtract, left, Expression::int(past));
+            return left.simplify_as(ctx, class);
+        }
     }
     // An identity element folds away only as an INTEGER literal: `x * 1.0` and `x + 0.0` keep their float literal,
     // which is what makes the operation a float one over an integer `x`; the affine form spells them `1.0 * x`.
@@ -1241,6 +1251,15 @@ mod tests {
         assert_eq!(simplified("(5 - i) / 2 - 1").to_string(), "0");
         assert_eq!(simplified("(i - 2) / 2 + 3").to_string(), "3");
         assert_ne!(simplified("(6 - i) / 2").to_string(), "1");
+        // The remainder beside such a quotient is the value less a constant, so the two digits of one value and the
+        // value itself are one spelling where a test says which quotient it has.
+        assert_eq!(simplified("(i + 2) % 4").to_string(), "i + 2 - 4");
+        assert_eq!(under_eight("i < 4 ? 0 : i % 4"), "i < 4 ? 0 : i - 4");
+        let digits = "4 * (i / 4) + i % 4";
+        assert_eq!(
+            under_eight(&format!("{digits} < 4 ? 0 : {digits} - 4")),
+            "i < 4 ? 0 : i - 4"
+        );
     }
 
     #[test]

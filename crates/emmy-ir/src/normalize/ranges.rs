@@ -394,6 +394,8 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Mixed
             match ways(&l.body, l.axis.name) {
                 (false, true) => stmt = turned(&stmt, ctx)?,
                 (true, false) => {}
+                // It folds one value every trip, whichever way it walks.
+                (false, false) if !l.body.free().contains(&l.axis.name) => {}
                 _ => mixed.push((path.clone(), ctx.clone())),
             }
         }
