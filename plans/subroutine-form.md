@@ -463,8 +463,8 @@ way that fails without it. What the design asks of them beyond the prototype:
 2. One chain of operations over different buffers stays written twice: no seam goes on what is computed once.
 3. `where` on two `f16` values gives `f16`. That is a small PR of its own.
 4. A subroutine that only passes on another's result is merged into it (32 of the Gated DeltaNet chunks have one).
-5. A rewrite may assume that the values a kernel loads or computes are finite. Main already does where it folds `x -
-   x` and `x * 0` to 0.
+5. A rewrite may assume that the values a kernel loads or computes are finite. Main already does where it folds
+   `x - x` and `x * 0` to 0.
 
 What the fifth decision joins, so that causal attention takes one form for its three spellings:
 
@@ -632,8 +632,8 @@ commit, and gets a PR of its own or none.
   run ahead of the store.
 - **What a walk starts from is proved, not asked for** (`811520682`, `8c8b0efac`, `126ef3fec`, `9aaca01bf`). Every
   value, recurrence and buffer ahead of the first state is tried, and the proof says which is the start. About 200
-  lines of conditions go. One has to stay: a buffer with other coordinates than the state has is no start (`load X[1,
-  0]` became `load X[]` without it).
+  lines of conditions go. One has to stay: a buffer with other coordinates than the state has is no start
+  (`load X[1, 0]` became `load X[]` without it).
 - **A row a walk starts from is a value like a computed row** (`0bc6906be`, `d0417739c`). A running maximum, sum or
   product over loaded rows is one walk from 3 rows on, as over computed rows.
 - **Any step that is the proved body at its place is a step of the walk** (`88989919f`). Where two rows a step reads
@@ -688,8 +688,9 @@ off, and its lines (`PROPOSALS.md` in the notes, "The rules of the form, one by 
 
 - Four rules, 301 lines, change none of the 700 programs, also with all four off: a reduction stands outside a loop it
   does not read; a reduction that could stand in two loops stands in the first; a sum of a sum over two axes read only
-  together is one loop; two ranges that together are one range are one. Each joins two spellings someone can write. To
-  decide: keep them, or let them go.
+  together is one loop; two ranges that together are one range are one. Each joins two spellings someone can write.
+  The user decided on 2026-12-17 to keep them, since one computation has one form whatever its spelling. Neither main
+  nor PR 9b has them, so they come in a PR of their own.
 - The first two say for a reduction what placement says for a value. Next to try: one rule for both.
 
 **Still open in the form:** rotary embedding and the running sum have 3 forms, the triangular solve 2 (3 at 5 tokens),
