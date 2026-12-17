@@ -52,8 +52,7 @@ pub(super) fn simplify_binary(
     let right = right.simplify_as(ctx, class)?;
     // The integer rules hold over integers: an index's operands, or a value's the ranges prove integer (a float has
     // no range), as a predicate over coordinates is.
-    let integer =
-        class == ExprClass::Index || (left.range(ctx).is_some() && right.range(ctx).is_some());
+    let integer = class == ExprClass::Index || (left.has_range(ctx) && right.has_range(ctx));
     if let (Some(l), Some(r)) = (left.as_literal(), right.as_literal())
         && let Some(folded) = fold_binop_literals(op, l, r)?
     {
@@ -135,7 +134,7 @@ pub(super) fn simplify_binary(
             // A true division by one is its dividend for any operand; a floor division by one only for an integer
             // one (a float's `x // 1` is its floor), which a ranged dividend is — an index under its loops; the
             // canonical form folds an index read through an unranged name.
-            if int_one(&right) && (op == Operation::Divide || left.range(ctx).is_some()) {
+            if int_one(&right) && (op == Operation::Divide || left.has_range(ctx)) {
                 return Ok(left);
             }
             if int_zero(&left) {
@@ -191,7 +190,7 @@ pub(super) fn simplify_binary(
         Operation::Remainder => {
             // A zero dividend leaves zero, and so does a remainder by one of an integer dividend (a ranged one is);
             // a float's `x % 1` is its fraction, so an unranged value keeps it.
-            if int_zero(&left) || (int_one(&right) && left.range(ctx).is_some()) {
+            if int_zero(&left) || (int_one(&right) && left.has_range(ctx)) {
                 return Ok(Expression::int(0));
             }
             if !integer {

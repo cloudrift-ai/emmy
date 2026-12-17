@@ -29,7 +29,8 @@ use std::sync::Arc;
 use super::calls;
 use super::canonical::{affine_node, compared_integers, stand_ins, stood_for, with_stand_ins};
 use super::copies::{
-    Apart, PLACE, Site, is_copy, merged_at_each, read_at, replaced, slice, stands_alone, taken_off,
+    Apart, PLACE, Site, is_copy, merged_at_each, one_kernel, read_at, replaced, slice,
+    stands_alone, taken_off,
 };
 use super::definitions::fresh;
 use super::demand::{Facts, read_under, truth};
@@ -663,7 +664,7 @@ fn reach_through(
     }
     let mut taken: Vec<Name> = ctx.ranges.keys().copied().collect();
     taken.extend(branches.iter().flat_map(|branch| branch.select.free_vars()));
-    compared.retain(|(integer, _)| integer.range(ctx).is_some());
+    compared.retain(|(integer, _)| integer.has_range(ctx));
     let stands = stand_ins(compared, taken);
     let mut told = ctx.clone();
     for (stand, integer, _) in &stands {
@@ -1074,8 +1075,13 @@ fn covered(
         };
         expanded(&read_at(mine, &within_span(&here)))
     };
-    let (here, there, theirs) = (there(&one)?, there(&other)?, expanded(theirs)?);
-    if !stands_alone(&here)? || !stands_alone(&theirs)? || !is_copy(&there, &theirs, &[&here])? {
+    // Most edges are another kernel, which the body at their values tells alone.
+    let (edge, theirs) = (there(&other)?, expanded(theirs)?);
+    if !stands_alone(&theirs)? || !one_kernel(&edge, &theirs)? {
+        return Ok(None);
+    }
+    let here = there(&one)?;
+    if !stands_alone(&here)? || !is_copy(&edge, &theirs, &[&here])? {
         return Ok(None);
     }
     let mine = read_at(mine, &HashMap::from([(named, Expression::var(PLACE))]));

@@ -425,7 +425,7 @@ fn reads(kernel: &Body) -> Result<Vec<(Name, usize, Expression, SimplifyCtx)>> {
 
 /// Whether `one` and `other` are one kernel over the same buffers, each in the same place: an identity tells a
 /// buffer by its use alone. A body that is no kernel (an extent below one) is no copy of anything.
-fn one_kernel(one: &Body, other: &Body) -> Result<bool> {
+pub(super) fn one_kernel(one: &Body, other: &Body) -> Result<bool> {
     let kernel = |body: &Body| -> Result<(String, Vec<Name>)> {
         let identity = canonicalize_identity(&expand_calls(body)?, false, None)?;
         Ok((identity.key, identity.arguments))
