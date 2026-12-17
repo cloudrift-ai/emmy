@@ -97,7 +97,7 @@ impl Value {
     }
 
     fn cells(&self) -> Vec<&Dim> {
-        self.sub.axes.iter().map(|axis| &axis.extent).collect()
+        extents(&self.sub.axes)
     }
 }
 
@@ -261,6 +261,13 @@ impl Values {
         })
     }
 
+    /// How many entries an index of `buffer` has.
+    fn entries(&self, buffer: Name) -> usize {
+        let mut loads = self.values.iter().flat_map(|value| &value.loads);
+        let found = loads.find(|(name, _)| *name == buffer);
+        found.map_or(0, |(_, entries)| *entries)
+    }
+
     /// The type the values' loads of `buffer` say, where one says any.
     fn said(&self, buffer: Name) -> Option<DType> {
         self.values.iter().find_map(|value| {
@@ -341,20 +348,18 @@ impl Values {
 
 /// What a value is apart from its integers, the buffers it loads and the subroutines it calls, as one number: its
 /// cells, and the statements of its body by their type and what they apply. The states of one chain agree in it. A
-/// load and a call are one kind of read: the first step of a chain loads the buffer the next ones read by a call. A
-/// call of a recurrence is read by its cell, the step apart, at the value's own cells.
+/// load and a call are one kind of read: the first step of a chain loads the buffer the next ones read by a call, or
+/// calls the recurrence it goes on from.
 fn shape(sub: &Subroutine) -> u64 {
-    let params: HashSet<Name> = sub.axes.iter().map(|axis| axis.name).collect();
-    // Which coordinates of a read are the value's own cell: a row step and a column step differ in it.
+    // Which of the value's own cells a read names, in its order: a row step and a column step differ in it. A cell of
+    // one value is none, for a state's buffer may hold it or not.
+    let cells: Vec<Name> = (sub.axes.iter())
+        .zip(several(&extents(&sub.axes)))
+        .filter_map(|(axis, several)| several.then_some(axis.name))
+        .collect();
     let read = |at: &[Expression]| -> String {
-        let bare: String = at
-            .iter()
-            .map(|entry| match entry.as_var() {
-                Some(name) if params.contains(name) => 'p',
-                _ => 'e',
-            })
-            .collect();
-        format!("read {bare}")
+        let own = |entry: &Expression| cells.iter().position(|name| entry.as_var() == Some(name));
+        format!("read {:?}", at.iter().filter_map(own).collect::<Vec<_>>())
     };
     let mut tags: Vec<String> = sub
         .body
@@ -362,20 +367,8 @@ fn shape(sub: &Subroutine) -> u64 {
         .iter()
         .map(|stmt| match &**stmt {
             Statement::Load(load) => read(&load.index),
-            // A read of a recurrence names the step ahead of the cell, and names no cell of one value: the first
-            // step of a chain that starts from another walk's state reads that state where the next ones read a
-            // value over the cells of its buffer. It is read at the value's own cells, as a state's would be.
-            Statement::Call(call) if call.target.is_recurrence() => {
-                let cells = |axes: &[Arc<Axis>]| -> Vec<bool> {
-                    several(&axes.iter().map(|axis| &axis.extent).collect::<Vec<_>>())
-                };
-                let (theirs, ours) = (cells(&call.target.axes[1..]), cells(&sub.axes));
-                let told = |cells: &[bool]| cells.iter().filter(|kept| **kept).count();
-                match told(&theirs) == told(&ours) {
-                    true => read(&across(&call.args[1..], &theirs, &ours)),
-                    false => read(&call.args[1..]),
-                }
-            }
+            // A read of a recurrence names the step ahead of the cell.
+            Statement::Call(call) if call.target.is_recurrence() => read(&call.args[1..]),
             Statement::Call(call) => read(&call.args),
             Statement::Assign(assign) => match assign.value.operation() {
                 Some((op, _)) => format!("assign {op:?} {:?}", assign.dtype),
@@ -761,13 +754,11 @@ impl Steps<'_> {
             read: &read,
             state,
             stepped: match before {
-                Start::State(held, _) => Some((
-                    several(&all.values[held].cells()[1..]),
-                    several(&all.values[at].cells()),
-                )),
+                Start::State(held, _) => Some(several(&all.values[held].cells()[1..])),
                 _ => None,
             },
             buffer,
+            cells: several(&all.values[at].cells()),
             done: HashMap::new(),
             seeds: Vec::new(),
             held: Vec::new(),
@@ -818,8 +809,10 @@ impl Steps<'_> {
             .map(Start::Value)
             .filter(|before| like(*before))
             .collect();
-        // A buffer the first step loads at a cell of the state and the second step does not load at all.
-        let cells = all.values[first].sub.axes.len();
+        // A buffer the first step loads at a cell of the state, with or without the cells of one value, and the second
+        // step does not load at all.
+        let cells = several(&all.values[first].cells());
+        let wide = cells.iter().filter(|several| **several).count();
         let loaded = |held: &HashSet<usize>| -> Vec<(Name, usize)> {
             let mut found: Vec<(Name, usize)> = held
                 .iter()
@@ -836,7 +829,10 @@ impl Steps<'_> {
             .map(|held| loaded(&held))
             .unwrap_or_default()
         {
-            if at == cells && !again.contains(&buffer) && !buffers.contains(&buffer) {
+            if (at == cells.len() || at == wide)
+                && !again.contains(&buffer)
+                && !buffers.contains(&buffer)
+            {
                 buffers.push(buffer);
             }
         }
@@ -903,19 +899,34 @@ impl Steps<'_> {
                 _ => Ok(None),
             };
         }
-        let next = self.step(second, Start::Value(first), None)?.body;
-        let mut found = Vec::new();
+        let mut bodies = vec![self.step(second, Start::Value(first), None)?.body];
+        let mut found: Vec<(Start, Body)> = Vec::new();
         for candidate in candidates.iter().copied() {
             let Ok(step) = self.step(first, candidate, Some(second)) else {
                 continue;
             };
-            if prove(&[step.body, next.clone()]).is_ok_and(|proved| proved.steps == 2) {
-                found.push(candidate);
+            if prove(&[step.body.clone(), bodies[0].clone()]).is_ok_and(|proved| proved.steps == 2)
+            {
+                found.push((candidate, step.body));
             }
+        }
+        // Of a sum of two values either may be what the walk starts from: the steps after the second say which.
+        for pair in states[1..].windows(2) {
+            if found.len() < 2 {
+                break;
+            }
+            let Ok(step) = self.step(pair[1], Start::Value(pair[0]), None) else {
+                break;
+            };
+            bodies.push(step.body);
+            found.retain(|(_, first)| {
+                let walk = [std::slice::from_ref(first), &bodies[..]].concat();
+                prove(&walk).is_ok_and(|proved| proved.steps == walk.len())
+            });
         }
         match &found[..] {
             [] => Ok(None),
-            [seed] => Ok(Some(*seed)),
+            [(seed, _)] => Ok(Some(*seed)),
             _ => Err(format!(
                 "{} values of the state's cells leave a first step like the others",
                 found.len()
@@ -1443,10 +1454,12 @@ struct Reading<'a> {
     read: &'a HashMap<usize, Name>,
     /// The state before, where it is a value, and the buffer the step starts from, where it is one.
     state: Option<usize>,
-    /// Where the state before is a recurrence's at one step, which of its cells and of the state's own hold more
-    /// than one value: a read of it names the step ahead of the cell, and the step reads it at the state's cells.
-    stepped: Option<(Vec<bool>, Vec<bool>)>,
+    /// Where the state before is a recurrence's at one step, which of its cells hold more than one value: a read of it
+    /// names the step ahead of the cell, and the step reads it at the state's cells.
+    stepped: Option<Vec<bool>>,
     buffer: Option<Name>,
+    /// Which of the state's cells hold more than one value.
+    cells: Vec<bool>,
     done: HashMap<usize, Arc<Subroutine>>,
     /// The seed of each recurrence the step holds, in the order the step meets them: the step stores it, and the
     /// recurrence starts from the buffer ([`seed_buffer`]).
@@ -1461,8 +1474,14 @@ impl Reading<'_> {
     fn body(&mut self, body: &Body) -> Result<Body> {
         body.try_map_stmts(&mut |stmt| match &**stmt {
             Statement::Load(load) if Some(load.input) == self.buffer => {
+                // A buffer without the state's cells of one value is read at zero there.
+                let index = match load.index.len() == self.cells.len() {
+                    true => load.index.clone(),
+                    false => across(&load.index, &vec![true; load.index.len()], &self.cells).into(),
+                };
                 Ok(Some(Arc::new(Statement::Load(Load {
                     input: Name::from(BACK),
+                    index,
                     dtype: None,
                     ..load.clone()
                 }))))
@@ -1471,8 +1490,8 @@ impl Reading<'_> {
                 let target = object(&call.target.0);
                 if let Some(buffer) = self.read.get(&target) {
                     let index = match &self.stepped {
-                        Some((theirs, ours)) if Some(target) == self.state => {
-                            across(&call.args[1..], theirs, ours)
+                        Some(theirs) if Some(target) == self.state => {
+                            across(&call.args[1..], theirs, &self.cells)
                         }
                         _ => call.args.to_vec(),
                     };
@@ -1722,7 +1741,10 @@ fn recurrence(
             Start::Buffer(buffer) => Some(Arc::new(Statement::Load(Load {
                 names: Arc::from([name]),
                 input: buffer,
-                index: at,
+                index: match all.entries(buffer) == at.len() {
+                    true => at,
+                    false => among(&at, &cells).collect(),
+                },
                 dtype: all.said(buffer),
                 carried: Name::from(""),
             }))),
@@ -1761,6 +1783,10 @@ fn recurrence(
         cells,
         held: places,
     })
+}
+
+fn extents(axes: &[Arc<Axis>]) -> Vec<&Dim> {
+    axes.iter().map(|axis| &axis.extent).collect()
 }
 
 /// Which of `cells` hold more than one value. A cell of one value is no cell of a recurrence the roll forms, and it
@@ -2197,6 +2223,98 @@ for t in 0..3:
         let (rolled, refused) = roll_chains(&body(&guarded)).unwrap();
         assert!(refused.is_empty(), "{refused:?}");
         assert!(text(&rolled).contains("_step in 0..4"), "{}", text(&rolled));
+    }
+
+    /// A select of the values `r0`, `r1` and so on by the coordinate `t`.
+    fn stacked(count: usize) -> String {
+        let last = count - 1;
+        let row = |t| format!("      r{t} when {t} == t\n");
+        let rows: String = (0..last).map(row).collect();
+        format!("    v = select:\n{rows}      r{last} when true\n")
+    }
+
+    #[test]
+    fn a_cell_of_one_value_is_no_cell_of_a_walks_state() {
+        // `s = a[t] * s + u[t]` from a row of `S`: states that are rows, as a stack takes them, and tables of one row, as
+        // a concatenation does.
+        let walk = |axis: &str, at: &str, start: &str| {
+            let mut text = String::new();
+            let mut before = format!("load S[{start}]");
+            for t in 0..4 {
+                text.push_str(&format!(
+                    "sub s{t}({axis}j in 0..8) -> v:
+  x = {before}
+  a = load A[{t}, j]
+  u = load U[{t}, j]
+  y = a * x
+  v = u + y
+"
+                ));
+                before = format!("call s{t}[S, A, U]({at}j)");
+            }
+            let read = |t| format!("    r{t} = call s{t}[S, A, U]({at}j)\n");
+            let reads: String = (0..4).map(read).collect();
+            let given = format!(
+                "{text}for t in 0..4:\n  for j in 0..8:\n{reads}{}    out[t, j] = v",
+                stacked(4)
+            );
+            crate::normalize::testing::text(&normalize_body(&body(&given)).unwrap())
+        };
+        let stack = walk("", "", "j");
+        assert_eq!(stack.matches(" = load A[").count(), 1, "{stack}");
+        assert_eq!(walk("i in 0..1, ", "0, ", "j"), stack);
+        // From the row turned around it is another walk: the first step reads no cell of the state.
+        let turned = walk("i in 0..1, ", "0, ", "7 - j");
+        assert_eq!(turned.matches(" = load A[").count(), 2, "{turned}");
+    }
+
+    #[test]
+    fn the_later_steps_say_which_of_two_values_a_walk_starts_from() {
+        // A running sum of rows of a product. Its first state is the sum of two of them: either could be the start.
+        let sums = |rows: [usize; 5]| {
+            let mut text = String::new();
+            for row in rows {
+                text.push_str(&format!(
+                    "sub y{row}(j in 0..8) -> s:
+  for k in 0..4:
+    a = load A[{row}, k]
+    b = load B[k, j]
+    p = a * b
+    s <- add(s, p) over k
+"
+                ));
+            }
+            let mut before = format!("y{}", rows[0]);
+            for (t, row) in rows[1..].iter().enumerate() {
+                text.push_str(&format!(
+                    "sub t{t}(j in 0..8) -> v:
+  x = call {before}[A, B](j)
+  y = call y{row}[A, B](j)
+  v = x + y
+"
+                ));
+                before = format!("t{t}");
+            }
+            let read = |t| format!("    r{t} = call t{t}[A, B](j)\n");
+            let reads: String = (0..4).map(read).collect();
+            let given = format!(
+                "{text}for t in 0..4:\n  for j in 0..8:\n{reads}{}    out[t, j] = v",
+                stacked(4)
+            );
+            crate::normalize::testing::text(&roll_chains(&body(&given)).unwrap().0)
+        };
+        for (rows, start) in [
+            ([0, 1, 2, 3, 4], "y0"),
+            ([1, 0, 2, 4, 6], "y1"),
+            ([5, 1, 2, 3, 4], "y5"),
+        ] {
+            let seen = sums(rows);
+            assert!(seen.contains("_step in 0..4"), "{seen}");
+            assert!(seen.contains(&format!(" seed {start}[")), "{seen}");
+        }
+        // Rows at no stride are no steps of one walk, whichever of the two it would start from.
+        let seen = sums([0, 1, 2, 4, 7]);
+        assert!(!seen.contains("_step in 0..4"), "{seen}");
     }
 
     /// Two walks, one after the other: `columns` steps that each divide a column by its sum, then `rows` steps that
