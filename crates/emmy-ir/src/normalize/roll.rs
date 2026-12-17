@@ -127,9 +127,9 @@ pub(super) fn roll_statements(body: &Body) -> Result<Body> {
     };
     let mut found: Vec<Vec<usize>> = Vec::new();
     for class in classes.into_values().filter(|class| class.len() > 1) {
-        // Reading the values of every class as calls is most of the work, so a class that can hold no chain is left out
-        // here. Two steps alike are the least of a chain: the one ahead holds what the later one does, and the first of
-        // a walk what it starts from as well.
+        // Two steps alike are the least of a chain: the one ahead holds what the later one does, and the first of a walk
+        // what it starts from as well. A class without them is left out, which spares most of the work: no value of it
+        // is read as a call.
         let reached: HashMap<usize, HashSet<usize>> =
             class.iter().map(|at| (*at, reach(*at))).collect();
         let before = |at: usize| {
