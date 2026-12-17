@@ -582,18 +582,30 @@ fn summed(terms: impl IntoIterator<Item = (i64, Expression)>) -> Expression {
         .unwrap_or_else(|| Expression::int(0))
 }
 
-/// `terms` with a value that stands beside its own quotient its two digits: `i - i / 2` is `i / 2 + i % 2`.
+/// `terms` with a value that stands beside its own quotient its two digits: `i - i / 2` is `i / 2 + i % 2`. The value
+/// may be a sum, whose terms then all stand there as often as it does: `(3 - i) / 3 - i` goes by `3 - i`.
 fn in_digits(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Vec<(i64, Expression)>> {
-    terms.iter().enumerate().find_map(|(at, (by, quotient))| {
+    terms.iter().find_map(|(_, quotient)| {
         let (x, k) = int_quotient(quotient).filter(|(x, _)| x.as_literal().is_none())?;
-        let whole = terms.iter().position(|(_, term)| term == x)?;
-        let often = terms[whole].0.checked_mul(k)?.checked_add(*by)?;
+        let mut parts = Vec::new();
+        signed_terms(x, 1, &mut parts);
+        let times = |(by, part): &(i64, Expression)| {
+            let (there, _) = terms.iter().find(|(_, term)| term == part)?;
+            (there % by == 0).then_some(there / by)
+        };
+        let mut read = parts.iter().filter(|(_, part)| part.as_literal().is_none());
+        let often = times(read.next()?)?;
+        if !read.all(|part| times(part) == Some(often)) || !non_negative(x, ctx) {
+            return None;
+        }
         let low = Expression::binary(Operation::Remainder, x.clone(), Expression::int(k));
-        let mut digits = terms.to_vec();
-        digits[at].0 = often;
-        digits[whole].1 = low;
-        digits.retain(|(by, _)| *by != 0);
-        non_negative(x, ctx).then_some(digits)
+        let mut digits = vec![(often, low)];
+        digits.extend_from_slice(terms);
+        digits.push((often.checked_mul(k)?, quotient.clone()));
+        for (by, part) in parts {
+            digits.push((often.checked_mul(by)?.checked_neg()?, part));
+        }
+        collected(digits)
     })
 }
 
@@ -1235,7 +1247,7 @@ mod tests {
         assert_eq!(seen("3 * (i / 2) < 2 * i + 1"), "1");
         assert_eq!(seen("(i + j) / 4 <= i + j"), "1");
         // At zero the two are one value, so which is the larger is the coordinate's to say, by its digits.
-        assert_eq!(seen("i / 2 < i"), "-1 * (i / 2) + -1 * (i % 2) < 0");
+        assert_eq!(seen("i / 2 < i"), "-1 * (i % 2) + -1 * (i / 2) < 0");
         assert_eq!(seen("i / 2 < j"), "i / 2 < j");
         assert_eq!(seen("i < 4 * (i / 4) + 2"), "i % 4 + -2 < 0");
         assert_eq!(seen("i - 4 * (i / 4) < 2"), "i % 4 < 2");
@@ -1263,6 +1275,12 @@ mod tests {
             ("i - i / 2", 0, "i % 2 + i / 2"),
             ("i + 2 * (i / 3)", 0, "i % 3 + 5 * (i / 3)"),
             ("i - i / 2", -3, "i - i / 2"),
+            (
+                "(42 - i) / 4 - i",
+                0,
+                "(42 - i) % 4 + 5 * ((42 - i) / 4) + -42",
+            ),
+            ("(42 - 2 * i) / 4 - i", 0, "(42 - 2 * i) / 4 - i"),
             ("(i - 18) / 9", 18, "i / 9 + -2"),
             ("(i - 18) % 9", 18, "i % 9"),
             ("(i - 18) / 9", 17, "(i - 18) / 9"),
