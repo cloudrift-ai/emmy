@@ -6,7 +6,7 @@ use super::{inner_ctx, launch_ctx, with_bodies};
 use crate::Result;
 use crate::body::Body;
 use crate::dtype::DType;
-use crate::expr::{Expr, Expression, LitType, SimplifyCtx};
+use crate::expr::{Expr, ExprClass, Expression, LitType, SimplifyCtx};
 use crate::statement::*;
 
 // --- expression simplification ----------------------------------------------------------------------------
@@ -50,7 +50,25 @@ pub(crate) fn simplify_stmt(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<
             })))
         }
         Statement::Select(s) => {
-            let kept = Statement::Select(decided(s));
+            let mut kept = decided(s);
+            if let [one, other] = &kept.branches[..]
+                && other.select.is_truthy()
+                && let Some(opposite) = one.select.opposite(ctx)
+            {
+                let select = opposite.simplify_as(ctx, ExprClass::Value)?;
+                let turned = [
+                    SelectBranch {
+                        value: other.value,
+                        select,
+                    },
+                    SelectBranch {
+                        value: one.value,
+                        select: other.select.clone(),
+                    },
+                ];
+                kept.branches = turned.into();
+            }
+            let kept = Statement::Select(kept);
             Ok(if kept.same(&stmt) {
                 stmt
             } else {
@@ -127,6 +145,35 @@ mod tests {
             .filter(|line| line.contains(" when "))
             .map(|line| line.trim().to_string())
             .collect()
+    }
+
+    #[test]
+    fn a_choice_of_two_has_one_test_however_it_is_spelled() {
+        let chosen = |test: &str, one: &str, other: &str| {
+            let given = body(&format!(
+                "for c in 0..2:
+  for i in 0..8:
+    for j in 0..8:
+      x = load X[i, j]
+      y = load Y[i, j]
+      v = select:
+        {one} when {test}
+        {other} when true
+      o[c, i, j] = v"
+            ));
+            text(&simplify_body(&given).unwrap())
+        };
+        // Of two values each is one the other is not.
+        let first = chosen("c == 0", "x", "y");
+        assert_eq!(chosen("c == 1", "y", "x"), first);
+        assert_eq!(chosen("c < 1", "x", "y"), first);
+        assert_eq!(chosen("1 <= c", "y", "x"), first);
+        assert_eq!(chosen("i == 7", "y", "x"), chosen("i < 7", "x", "y"));
+        // The last row and the first column are the one place two coordinates are seven apart.
+        let corner = chosen("j + 7 <= i", "y", "x");
+        assert!(corner.contains("j + 7 == i"), "{corner}");
+        assert_eq!(chosen("i < j + 7", "x", "y"), corner);
+        assert_ne!(chosen("i < j + 6", "x", "y"), corner);
     }
 
     #[test]

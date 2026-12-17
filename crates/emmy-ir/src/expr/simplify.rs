@@ -906,20 +906,32 @@ impl SimplifyCtx {
 }
 
 impl Expression {
-    /// What this test leaves where it fails, as the end of a range: `i < 3` for `3 == i`, where `3` is the last value
-    /// `i` takes and not its first.
-    pub(super) fn ahead_of_the_last(&self, ctx: &SimplifyCtx) -> Option<Expression> {
-        let Some((Operation::Equal, [left, right])) = self.operation() else {
+    /// The test that holds where this one fails, where a choice of two is read by it and not by this one: of a bound and
+    /// the rest of its range, the end of a range (`i < 3` for `3 == i`, where `3` is the last value `i` takes and not
+    /// its first), and of two coordinates the one place they meet (`j + 7 == i` for `i < j + 7`, where they go no
+    /// further apart).
+    pub(crate) fn opposite(&self, ctx: &SimplifyCtx) -> Option<Expression> {
+        let (op, [left, right]) = self.operation()? else {
             return None;
         };
-        let (last, value) = match (left.int_literal(), right.int_literal()) {
-            (Some(last), None) => (last, right),
-            (None, Some(last)) => (last, left),
-            _ => return None,
-        };
-        let range = value.range(ctx)?;
-        (range.hi == i128::from(last) && range.lo < range.hi)
-            .then(|| Expression::binary(Operation::Less, value.clone(), Expression::int(last)))
+        let (la, lb) = (left.range(ctx)?, right.range(ctx)?);
+        match (op, left.int_literal(), right.int_literal()) {
+            (Operation::Equal, Some(last), None) if lb.hi == last.into() && lb.lo < lb.hi => Some(
+                Expression::binary(Operation::Less, right.clone(), left.clone()),
+            ),
+            (Operation::Equal, None, Some(last)) if la.hi == last.into() && la.lo < la.hi => Some(
+                Expression::binary(Operation::Less, left.clone(), right.clone()),
+            ),
+            (Operation::Less | Operation::LessEqual, None, None) => {
+                let fails = match op {
+                    Operation::Less => Operation::LessEqual,
+                    _ => Operation::Less,
+                };
+                let (low, high) = met(fails, lb, la)?;
+                Some(pinned_sides(right.clone(), left.clone(), lb, la, low, high))
+            }
+            _ => None,
+        }
     }
 }
 

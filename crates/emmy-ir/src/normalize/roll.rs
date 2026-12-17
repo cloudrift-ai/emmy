@@ -1206,13 +1206,17 @@ impl Steps<'_> {
                 before = Start::Value(*at);
             }
             let mut proof = prove(&bodies);
-            // Where one step alone reads as it stands, the state ahead of it says what moves: a walk of two steps
-            // whose first sums over one row holds no loop there.
-            if let (false, [body], Start::Value(first)) = (seeded, &bodies[..], seed) {
-                for start in starts.iter().copied() {
-                    if let Ok(step) = self.step(first, start, Some(states[0]))
-                        && let Some(proved) = alone(&step.body, body)?
-                    {
+            // Where no two steps read alike as they stand, the one beside a step says what moves in it: the first of a
+            // walk that sums over one row holds no loop, and what a test says of the last row folds.
+            if let (Err(_), false, Start::Value(first)) = (&proof, seeded, seed) {
+                let ahead = starts.iter().filter_map(|start| {
+                    let step = self.step(first, *start, Some(states[0])).ok()?;
+                    Some((step.body, -1))
+                });
+                let mut beside = ahead.collect::<Vec<_>>();
+                beside.extend(bodies.get(1).map(|next| (next.clone(), 1)));
+                for (other, by) in &beside {
+                    if let Some(proved) = alone(&bodies[0], other, *by)? {
                         proof = Ok(proved);
                         break;
                     }

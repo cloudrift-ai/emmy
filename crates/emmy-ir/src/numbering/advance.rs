@@ -293,12 +293,12 @@ fn uses(body: &Body) -> HashMap<usize, String> {
 const STEPS: &str = "step ";
 
 impl Proved {
-    /// `body` as one step taken alone, where `before`, the step ahead of it, is another body as it stands: a walk of two
-    /// steps whose first sums over one row holds no loop there, and no integer of the two is paired. An integer is told
-    /// by what it is read for ([`uses`]) and moves from the largest below it that `before` holds for the same. One that
-    /// `before` holds as it is stays, or moves too in the second reading. Whether either reading is the step is for the
-    /// caller to ask of it at the place of `before`.
-    pub fn alone(before: &Body, body: &Body) -> Vec<Proved> {
+    /// `body` as one step taken alone, where `beside`, the step `by` from it (`1` or `-1`), is another body as it stands:
+    /// the first of a walk that sums over one row holds no loop, and what a test says of the last row folds, so no
+    /// integer of the two is paired. An integer is told by what it is read for ([`uses`]), and moves to the nearest on
+    /// that side of it that `beside` holds for the same. One that `beside` holds as it is stays, or moves too in the
+    /// second reading. Whether either reading is the step is for the caller to ask of it at the place of `beside`.
+    pub fn alone(body: &Body, beside: &Body, by: i64) -> Vec<Proved> {
         let step = unshared(body);
         let read = |body: &Body| -> Vec<(usize, Site, String)> {
             let (read, mut uses) = (Read::of(body), uses(body));
@@ -308,16 +308,16 @@ impl Proved {
             });
             each.collect()
         };
-        let (own, mut ahead) = (read(&step), HashMap::<String, BTreeSet<i64>>::new());
+        let (own, mut there) = (read(&step), HashMap::<String, BTreeSet<i64>>::new());
         let sites = Read::of(&step).numbering.sites.len();
-        for (_, site, of) in read(&unshared(before)) {
-            ahead.entry(of).or_default().insert(site.value);
+        for (_, site, of) in read(&unshared(beside)) {
+            there.entry(of).or_default().insert(site.value);
         }
-        let any: BTreeSet<i64> = ahead.values().flatten().copied().collect();
+        let any: BTreeSet<i64> = there.values().flatten().copied().collect();
         // A recurrence `before` does not read stood ahead of its first step there, at what it starts from.
         for (_, _, of) in &own {
             if of.starts_with(STEPS) && of.ends_with(" 0") {
-                ahead
+                there
                     .entry(of.clone())
                     .or_insert_with(|| BTreeSet::from([-1]));
             }
@@ -327,8 +327,8 @@ impl Proved {
                 (own.iter()).any(|(_, site, other)| other == of && site.value == value)
             };
             let from = |value: i64, of: &String| -> i64 {
-                // What `before` reads for nothing the same is told by the integers it holds at all.
-                let (held, met) = match ahead.get(of) {
+                // What `beside` reads for nothing the same is told by the integers it holds at all.
+                let (held, met) = match there.get(of) {
                     Some(held) => (held, true),
                     None => (&any, false),
                 };
@@ -336,20 +336,24 @@ impl Proved {
                     return value;
                 }
                 let open = |other: &&i64| !(stays && met && holds(of, **other));
-                let below = held.range(..value).rev().find(open);
-                below.copied().unwrap_or(value)
+                let next = match by < 0 {
+                    true => held.range(..value).rev().find(open),
+                    false => held.range(value + 1..).find(open),
+                };
+                next.copied().unwrap_or(value)
             };
             let mut moves = vec![(0, false, 0, 0); sites];
-            // Two integers read for one thing come from two: `x[7] - x[5]` read at one row twice would be nothing.
-            let mut came: HashMap<(&String, i64), i64> = HashMap::new();
+            // Two integers read for one thing move to two: `x[7] - x[5]` read at one row twice would be nothing.
+            let mut taken: HashMap<(&String, i64), i64> = HashMap::new();
             for (at, site, of) in &own {
-                let before = from(site.value, of);
-                if before != site.value
-                    && *came.entry((of, before)).or_insert(site.value) != site.value
+                let next = from(site.value, of);
+                if next != site.value
+                    && *taken.entry((of, next)).or_insert(site.value) != site.value
                 {
                     return None;
                 }
-                moves[*at] = (site.place, site.extent, site.value, site.value - before);
+                let delta = (next - site.value) * by;
+                moves[*at] = (site.place, site.extent, site.value, delta);
             }
             Some(moves)
         };

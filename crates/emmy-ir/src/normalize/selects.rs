@@ -934,7 +934,7 @@ fn merged_branches(
             .collect();
         if found.is_empty() {
             for (ahead, pair) in slices.windows(2).enumerate() {
-                found.extend(alone(&pair[0], &pair[1])?.map(|proved| (ahead, proved)));
+                found.extend(alone(&pair[1], &pair[0], -1)?.map(|proved| (ahead, proved)));
             }
         }
         for (start, proved) in found {
@@ -1121,10 +1121,10 @@ pub(super) fn placed_from(
     }
 }
 
-/// The step `body` is, told from `before`, which is that step at the place ahead of it and another body as it stands.
-pub(super) fn alone(before: &Body, body: &Body) -> Result<Option<Proved>> {
-    for proved in Proved::alone(before, body) {
-        if placed(&proved, -1, before)? {
+/// The step `body` is, told from `beside`, which is that step at the place `by` from it and another body as it stands.
+pub(super) fn alone(body: &Body, beside: &Body, by: i64) -> Result<Option<Proved>> {
+    for proved in Proved::alone(body, beside, by) {
+        if placed(&proved, by, beside)? {
             return Ok(Some(proved));
         }
     }
