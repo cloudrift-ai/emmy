@@ -1015,20 +1015,20 @@ form writes its subroutines out at once and naming each loop of a region costs t
 the forming of a recurrence from its storing kernel: the step is the value the kernel stores (`stored_subroutine`).
 
 **A reader that needs every operation reads the kernel written out** (`written_out`). It is no switch on the normal
-form: the reader takes the form one layer earlier. The expansion puts the subroutine's body in place of the call, at
-the call's arguments, under names of its own. Each statement of the body stands at the outermost loop around the call
-that binds every coordinate it reads, and no further out than a condition. A subroutine is expanded once per demand:
-a second call at the same arguments reads the value of the first, since a layer reads one producer along many paths.
-The arguments are simplified first, so an index through a few reshapes does not double at each level. The rest of
-the sharing is the normal form's: placement keeps one of every equal value, the merge of sibling nests gives the stores
-one set of loops, and the merge of sibling reduce loops makes independent reductions that walk one range one loop. Two
-projections against one operand are then one reduction
-with two accumulators, which is the loop the Tile lift forms one fold from. So the lift reads a kernel written out,
-and so do the roll's proof of a step, the host runner and the structural features. A `LoopOp` read so is a
-`WrittenOut`: the same kernel, whose body is formed written out, so a reader that rewrites it gets a kernel written
-out back. No graph node and no stored file holds one. A statement keeps the place it has among the others: a call that
-stands after a store reads the buffer as the store left it. A call of a recurrence stays (its steps are a loop), and the
-calls its body and its seed hold are expanded.
+form: the reader takes the form one layer earlier. The expansion puts the subroutine's body in place of the call, at the
+call's arguments, under names of its own. Each statement of the body stands at the outermost loop around the call that
+binds every coordinate it reads, and no further out than a condition. A subroutine is expanded once per demand: a second
+call at the same arguments reads the value of the first, since a layer reads one producer along many paths. The
+arguments are simplified first, so an index through a few reshapes does not double at each level. The rest of the
+sharing is the normal form's: placement keeps one of every equal value, the merge of sibling nests gives the stores one
+set of loops, and the merge of sibling reduce loops makes independent reductions that walk one range one loop. A loop
+that stores while it folds is the nest of its store, and no part of that merge. Two projections against one operand are
+then one reduction with two accumulators, which is the loop the Tile lift forms one fold from. So the lift reads a
+kernel written out, and so do the roll's proof of a step, the host runner and the structural features. A `LoopOp` read
+so is a `WrittenOut`: the same kernel, whose body is formed written out, so a reader that rewrites it gets a kernel
+written out back. No graph node and no stored file holds one. A statement keeps the place it has among the others: a
+call that stands after a store reads the buffer as the store left it. A call of a recurrence stays (its steps are a
+loop), and the calls its body and its seed hold are expanded.
 
 **Identity.** A Tile kernel is lifted from the written-out body, so its term holds no call but a recurrence's, and its
 identity, the key of measured evidence, is the lowering of that term: the rule moves no Tile kernel's identity. A
@@ -1141,7 +1141,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   as it is defined), or a test alone reads the axis, it takes the one of the two bodies that stands first in the
   canonical order, with the reductions inside it decided under each. Each reduction goes its own way, whichever others
   its loop folds. The order asks what role each buffer has in the body, and a role is read with each undecided
-  reduction both ways at once (`both_ways`), so it waits on no direction.
+  reduction both ways at once (`both_ways`), so it waits on no direction. A total that is read or stored while its loop
+  runs is every total on the way: that loop keeps its way, and `guards_as_ranges` leaves it all its trips.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
   `canonicalize_expressions` collects the comparisons of loop coordinates a condition joins with `&&` a constraint at a
   time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are (`i < s + 3
@@ -1298,7 +1299,7 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   behind it, and a binding rebound later represents no other value. A reduction is placed as a value is: a loop
   that folds several (sibling reduce loops over one range are one loop) moves no further than the one that reads
   most, so each of the others leaves it for the shallowest scope that binds what it reads, in a loop of its own
-  under names of its own. The loop keeps one reduction at the least, one another statement reads while it runs, and
+  under names of its own, with the reductions it reads while they run. The loop keeps one reduction at the least, and
   one a second loop folds too. Division keeps its own rounding even when its
   denominator is invariant; reciprocal multiplication is not a normalization. Names are distinct across scopes when it
   runs, as the sequential renaming leaves them.
