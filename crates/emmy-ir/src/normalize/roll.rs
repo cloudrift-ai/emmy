@@ -127,30 +127,13 @@ pub(super) fn roll_statements(body: &Body) -> Result<Body> {
     };
     let mut found: Vec<Vec<usize>> = Vec::new();
     for class in classes.into_values().filter(|class| class.len() > 1) {
-        // Two steps alike are the least of a chain: the one ahead holds what the later one does, and the first of a walk
-        // what it starts from as well.
-        let reached: HashMap<usize, HashSet<usize>> =
-            class.iter().map(|at| (*at, reach(*at))).collect();
-        let before = |at: usize| {
-            let ahead = class.iter().rev().filter(|held| **held < at);
-            ahead.copied().find(|held| reached[&at].contains(held))
+        // A state of a chain is computed from the one before it.
+        let ahead = |at: &usize| {
+            class
+                .iter()
+                .any(|held| held < at && reach(*at).contains(held))
         };
-        let holds = |at: usize| -> Vec<&str> {
-            let before = before(at).map(|before| &reached[&before]);
-            let own = |held: &&usize| before.is_none_or(|before| !before.contains(held));
-            let held = reached[&at].iter().filter(own);
-            let mut held: Vec<&str> = held.map(|held| &kinds[*held][..]).collect();
-            held.sort_unstable();
-            held
-        };
-        let steps = |at: &usize| {
-            before(*at).is_some_and(|before| {
-                let ahead = holds(before);
-                let mut left = ahead.iter();
-                (holds(*at).iter()).all(|kind| left.any(|other| other == kind))
-            })
-        };
-        if class.iter().any(steps) {
+        if class.iter().any(ahead) {
             found.push(class);
         }
     }

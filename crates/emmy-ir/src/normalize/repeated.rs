@@ -401,9 +401,9 @@ pub(super) fn under(body: &Body, around: &[Arc<Axis>]) -> Body {
 }
 
 /// The values of `body` that are repeated work, each group the values that are one subroutine, in an order that puts
-/// a group after the groups its values are computed from, and how every value is read ([`Reads`]). `states` is the reading
-/// `body` is the one body of. Values are one
-/// subroutine where they are read one way ([`Site::read`]).
+/// a group after the groups its values are computed from, and how every value is read ([`Reads`]). `states` is the
+/// reading `body` is the one body of. Values are one subroutine where they are read one way ([`Site::read`]), or one of
+/// them is another at a place of its own ([`Site::placed_at`]).
 fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     let reading = Readers::of(body);
     // Every value that computes, with the coordinates around it.

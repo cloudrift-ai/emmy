@@ -1091,8 +1091,8 @@ pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Ex
 /// `roots` and its stores still read. `around` are the coordinates bound around `body`: the parameters of the
 /// subroutine it is the body of, none for a kernel's own.
 ///
-/// Values are one subroutine where they are read one way ([`Way`]), which is told from each alone: no order of them
-/// and no size decides it. The parameters are what the arguments of the way are made of ([`super::arguments`]): a key
+/// Values are one subroutine where they are read one way ([`Way`]), which is told from each alone, or where one is
+/// another at a place of its own ([`Site::placed_at`]): no order of them and no size decides it. The parameters are what the arguments of the way are made of ([`super::arguments`]): a key
 /// head read at `h / 2` is a value over the key heads, and a column read at `2 * c + 1` a value over the columns.
 ///
 /// Each subroutine is canonical: named by its content, its parameters in the order its arguments read them, which
