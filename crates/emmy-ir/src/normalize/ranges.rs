@@ -55,6 +55,33 @@ fn over(l: &Loop, ctx: &SimplifyCtx) -> Result<Loop> {
     })
 }
 
+/// `stmt`, a reduction over a range, as the one that counts its trips from 0: `x[k]` over `i..8` is `x[k + i]` over
+/// `0..8 - i`. A window on another axis states where it stands there.
+fn from_zero(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
+    let Statement::Loop(l) = &**stmt else {
+        return Ok(stmt.clone());
+    };
+    let Range { start, end } = l.walk();
+    let stays = l.axis.window.is_some() || l.step.is_some() || !l.body.writes().is_empty();
+    if stays || start.int_literal() == Some(0) {
+        return Ok(stmt.clone());
+    }
+    let trips = Expression::binary(Operation::Subtract, end, start.clone());
+    let place = Expression::binary(Operation::Add, Expression::var(&l.axis.name), start);
+    let read = read_at(
+        &Body::new(vec![stmt.clone()]),
+        &HashMap::from([(l.axis.name, place)]),
+    );
+    let Statement::Loop(read) = &*read.stmts()[0] else {
+        return Ok(stmt.clone());
+    };
+    let moved = Loop {
+        range: Some((Expression::int(0), trips)),
+        ..read.clone()
+    };
+    simplify_stmt(&Arc::new(Statement::Loop(over(&moved, ctx)?)), ctx)
+}
+
 /// `body` with every range in its canonical spelling. A loop that states no range is left as it is: its extent is
 /// its spelling.
 pub fn canonical_ranges(body: &Body) -> Result<Body> {
@@ -69,8 +96,9 @@ fn scope(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
             && l.range.is_some()
         {
             let ranged = over(l, ctx)?;
-            if ranged != *l {
-                stmt = Arc::new(Statement::Loop(ranged));
+            let ranged = from_zero(&Arc::new(Statement::Loop(ranged)), ctx)?;
+            if ranged != stmt {
+                stmt = ranged;
             }
         }
         let nested = stmt.nested();
@@ -595,19 +623,25 @@ mod tests {
     }
 
     #[test]
-    fn a_static_end_narrows_the_extent_too() {
-        let given = "
-      for i in 0..8:
-        for k in 2..6 of 8:
-          x = load X[i, k]
-          s <- add(s, x) over k
-        O[i] = s
-            ";
-        assert!(
-            normal(given).contains("for a1 in 2..6:"),
-            "{}",
-            normal(given)
-        );
+    fn a_range_counts_its_trips_from_0() {
+        let summed = |range: &str, read: &str| {
+            normal(&format!(
+                "for i in 0..8:\n  for k in {range}:\n    x = load X[i, {read}]\n    s <- add(s, x) over k\n  O[i] = s"
+            ))
+        };
+        assert_eq!(summed("2..6 of 8", "k"), summed("0..4", "k + 2"));
+        assert_eq!(summed("i..8 of 8", "k"), summed("0..8 - i of 8", "k + i"));
+    }
+
+    /// One sum under a guard, walked up and down.
+    #[test]
+    fn a_guarded_sum_is_one_form_up_and_down() {
+        let summed = |at: &str| {
+            normal(&format!(
+                "for i in 0..3:\n  for k in 0..6:\n    x = load X[2 * ({at})]\n    let zero = 0.0\n    m = select:\n      x when {at} < i\n      zero when true\n    s <- add(s, m) over k\n  O[i] = s"
+            ))
+        };
+        assert_eq!(summed("k"), summed("(5 - k)"));
     }
 
     /// A reduction that folds nothing where a bound on its axis fails runs over what the bound leaves, and any other
