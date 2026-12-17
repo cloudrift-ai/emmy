@@ -236,8 +236,11 @@ impl Placer<'_> {
             if let Statement::Assign(a) = &**stmt
                 && a.dtype.is_none()
                 && let Some(read) = alias_read(&a.value)
+                && let source = self.alias.get(&read).copied().unwrap_or(read)
+                && !body.stmts()[index + 1..]
+                    .iter()
+                    .any(|after| updates(after, source))
             {
-                let source = self.alias.get(&read).copied().unwrap_or(read);
                 self.alias.insert(a.name, source);
                 let (depth_of, marks) = (
                     self.depth_of(&source),
@@ -606,8 +609,16 @@ pub fn place_values_numbered(body: &Body, numbering: &Numbering) -> Result<Body>
     Ok(body.rebuilt(kept.into_iter().map(|(stmt, _)| stmt).collect()))
 }
 
+/// Whether `stmt`, or one under it, updates `name`: a copy taken ahead of it does not see the update.
+fn updates(stmt: &Statement, name: Name) -> bool {
+    let under = |body: &Body| body.stmts().iter().any(|inner| updates(inner, name));
+    matches!(stmt, Statement::Accum(a) if a.name == name)
+        || stmt.updates().contains(&name)
+        || stmt.nested().iter().any(under)
+}
+
 /// The name a value is an alias of: the name itself, or the one operand of a copy.
-fn alias_read(value: &Expression) -> Option<Name> {
+pub(crate) fn alias_read(value: &Expression) -> Option<Name> {
     if let Some(name) = value.as_var() {
         return Some(*name);
     }
@@ -914,6 +925,18 @@ mod tests {
     #[test]
     fn typed_copy_is_a_cast_not_an_alias() {
         unchanged("f32 wide = copy(narrow)");
+    }
+
+    /// A copy of a running state taken ahead of its update is the state before it, not after.
+    #[test]
+    fn a_copy_of_a_state_ahead_of_its_update_stays() {
+        unchanged(
+            "for i in 0..8:
+  x = load X[i]
+  p = copy(s)
+  s <- add(s, x) over i
+  O[i] = p",
+        );
     }
 
     #[test]

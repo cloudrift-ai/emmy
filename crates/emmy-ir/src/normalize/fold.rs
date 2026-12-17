@@ -5,11 +5,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{assign, with_bodies};
+use super::place::alias_read;
+use super::{affine_sum, affine_terms, assign, with_bodies};
 use crate::Name;
 use crate::body::Body;
 use crate::dtype::DType;
-use crate::expr::{Expr, Expression, LitType};
+use crate::expr::{Expr, ExprClass, Expression, LitType};
+use crate::numbering::Key;
 use crate::statement::*;
 use crate::types::{type_under, value_types};
 
@@ -36,7 +38,8 @@ fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> {
 /// An operation on its neutral value is its other operand, and the larger of a value and itself is the value: `0.0 + x`,
 /// `1.0 * x`, `max(-inf, x)`, `max(x, x)`. The type must stay what it is. A float literal makes an operation over
 /// integers a float one, and a typed constant gives it its width, so an operation another type comes of stays as
-/// written. So does one over a value whose type nothing says (a load ahead of the join).
+/// written. So does one over a value whose type nothing says (a load ahead of the join). A copy at the type of what it
+/// copies is that value: it states no type of its own, and placement reads through it.
 pub fn fold_neutral_operands(body: &Body) -> Body {
     // The names bound to a constant: one with a type of its own is not spelled into its readers.
     let mut constants: HashMap<Name, f64> = HashMap::new();
@@ -68,8 +71,10 @@ pub fn fold_neutral_operands(body: &Body) -> Body {
     fn any(e: &Expression, kept: &dyn Fn(&Expression) -> Option<Expression>) -> bool {
         kept(e).is_some() || e.children().iter().any(|child| any(child, kept))
     }
-    let folds =
-        |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Assign(a) if any(&a.value, &kept));
+    let folds = |stmt: &Arc<Statement>| {
+        matches!(&**stmt, Statement::Assign(a)
+            if any(&a.value, &kept) || (a.dtype.is_some() && alias_read(&a.value).is_some()))
+    };
     if !body.iter_stmts().iter().any(folds) {
         return body.clone();
     }
@@ -89,7 +94,9 @@ pub fn fold_neutral_operands(body: &Body) -> Body {
     body.map_stmts(&mut |stmt| {
         Some(match &**stmt {
             Statement::Assign(a) if folds(stmt) => {
-                assign(&a.name, fold(&a.value, &kept, &types), a.dtype)
+                let value = fold(&a.value, &kept, &types);
+                let copied = alias_read(&value).and_then(|name| types.get(&name).copied());
+                assign(&a.name, value, a.dtype.filter(|_| a.dtype != copied))
             }
             _ => stmt.clone(),
         })
@@ -180,6 +187,19 @@ pub fn inline_literals(body: &Body) -> Body {
             }
             for name in stmt.defines() {
                 env.remove(&name);
+            }
+            // What the literals make a literal is read in the same pass: a chain of products from zero is zero.
+            if let Statement::Assign(made) = &*stmt
+                && made.value.operation().is_some()
+                && let value =
+                    affine_sum(affine_terms(&made.value, ExprClass::Value), &|_| Key::None)
+                && value.as_literal().is_some()
+            {
+                stmt = Arc::new(Statement::Let(Let {
+                    name: made.name,
+                    value,
+                    dtype: made.dtype,
+                }));
             }
             if let Some((name, value)) = literal_binding(&stmt) {
                 env.insert(*name, value.clone());
@@ -349,6 +369,37 @@ mod tests {
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
     use crate::normalize::{normalize_body, optimize_body};
+
+    /// A copy at the type of what it copies is that value; one at another type converts it.
+    #[test]
+    fn a_copy_at_its_own_type_is_the_value() {
+        let copied = |dtype: &str| {
+            let given = format!(
+                "for j in 0..5:\n  f32 y = load Y[j]\n  f32 w = exp(y)\n  {dtype} z = copy(w)\n  f32 q = z * w\n  O[j] = q"
+            );
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        let squared = "for a0 in 0..5:\n  f32 in0 = load Y[a0]\n  f32 v0 = exp(in0)\n  f32 v1 = v0 * v0\n  O[a0] = v1";
+        assert_eq!(copied("f32"), squared);
+        assert!(copied("f16").contains("f16 v1 = v0"), "{}", copied("f16"));
+    }
+
+    /// A chain of products from zero is zero however long it is, read in one pass; from a load it is none.
+    #[test]
+    fn a_chain_of_products_from_zero_is_zero_at_any_length() {
+        let chain = |start: &str| {
+            let mut given = format!("for j in 0..5:\n  {start}\n");
+            for k in 0..300 {
+                let next = k + 1;
+                given += &format!("  f32 x{k} = load X[{k}, j]\n  f32 s{next} = s{k} * x{k}\n");
+            }
+            let given = format!("{given}  f32 y = load Y[j]\n  f32 z = y + s300\n  O[j] = z");
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        let copied = "for a0 in 0..5:\n  f32 in0 = load Y[a0]\n  O[a0] = in0";
+        assert_eq!(chain("let f32 s0 = 0.0"), copied);
+        assert!(chain("f32 s0 = load Z[j]").contains("load X"));
+    }
 
     /// A combine that stays because one of its states is read still merges every state it holds, so each state's
     /// accumulator stays though nothing reads that state after the combine.

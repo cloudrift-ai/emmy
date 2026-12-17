@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::elementwise::Operation;
-use crate::expr::{Expr, Expression, Interval, Num, SimplifyCtx, spell_name};
+use crate::expr::{Affine, Expr, Expression, Interval, Num, SimplifyCtx, spell_name};
 use crate::{Name, Result};
 
 /// A name as a statement's text spells it: bare, or between backticks when it reads as a keyword or is no identifier.
@@ -232,12 +232,10 @@ impl Range {
         }
     }
 
-    /// The trip count where the range fixes it: `end - start` when that is a literal. An empty range has none.
+    /// The trip count where the range fixes it: `end - start` when what both read cancels. An empty range has none.
     pub fn trips(&self) -> Option<i64> {
-        let trips = Expression::binary(Operation::Subtract, self.end.clone(), self.start.clone())
-            .simplify(&SimplifyCtx::empty())
-            .ok()?
-            .int_literal()?;
+        let apart = Affine::difference(&self.end, &self.start, &|_| true)?;
+        let trips = apart.terms.is_empty().then_some(apart.constant)?;
         (trips > 0).then_some(trips)
     }
 
