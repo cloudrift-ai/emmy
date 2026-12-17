@@ -258,6 +258,31 @@ chunk only where every row is a prompt token, at the widest chunk that fits, and
 a prompt of whole chunks costs exactly its chunks, and without the narrower chunk a 255-token prompt ran its last 63
 tokens as 63 steps.
 
+**Batched steps.** An export may add a batched step at each of a few widths (`batch_widths`, 8 and 16 by the design;
+`batch<width>` in the pack, `batch_sizes` in its key): one token for each of up to that many admitted requests, one row
+a request, each at its own position (`position` is one word a row) over its own region and blocks. The runtime runs a
+step of several requests at the narrowest width that holds them, and a step of one request is the decode step itself.
+The rows past the step's requests are padding: they embed token zero at position zero and read and write a reserved
+region of one position and one block, which nothing reads back. The trunk's attention halves run at the narrowest
+width the pack already runs them at that holds the rows (the decode width or a chunk's), padded as the plugin pads, so
+they add no programs. The rest is the batched step's own, each a native twin named after its width and `-batch`
+(`attend8-batch-native`): each Gated DeltaNet layer over the batch, each row reading its request's current block and
+writing the next, in the layouts of the plugin's program, so the pack binds its weights once; the rotary program,
+which stores each row's key and value into its row's page of the cache, `[rows, context, kv_heads, head_dim]`, at the
+row's position; attention over those pages, grouped as a decode step's; the final norm, the head and greedy selection
+at every row; and with routed experts the router, the expert program and the combine at every row. One launch reads a
+page a row, so attention reads the cache gmem-direct, with no cp.async. The step's window is its widest row's, so a
+shorter request's region can end inside it: each row reads its key and value at its key index clamped to its own
+position, and the mask drops the clamped keys, so no read leaves what the row wrote. Without the clamp a short request
+beside one past the window step read its own state blocks as cache and its row came out nonfinite. A batched router
+also takes the step's count of requests and gives every padded row the layer's first `k` experts, which are resident,
+so padding adds no copies. Its routed experts either page through decode's slots, reading the misses past them in place
+over the link, or stage as a grouped chunk does, at the widths the export names (`staged_widths`), which the card's
+measurements choose. A batched row embeds a text token, the prompt's while it lasts or the request's last selection:
+in a pack with images it takes its M-RoPE position alone, and an image request's prompt runs to its end alone. A
+generator that drafts loads no batched step: a step of drafting requests is a verify step, which batches later. The
+worker's `generation_batch` runs one step of the requests it names.
+
 Each program has its own graph capture, recorded without executing a warmup. Replaying the graph advances the model
 exactly once,
 including when capture is first enabled during decode. All addresses remain stable across positions and requests.
@@ -560,8 +585,9 @@ device slots hold, so its expert kernels read their pages over the link.
 
 ## Concurrent requests: the design
 
-The owner approved this design on 2026-12-15. The request memory, its regions, their zeroing and the state blocks are
-built and serve one request at a time ("Execution and state"); batched steps are not built. This section is the design
+The owner approved this design on 2026-12-15. The request memory, its regions, their zeroing, the state blocks and the
+batched decode steps are built ("Execution and state"); the server still serves one request at a time, since the
+scheduler is not built, and neither are batched verify steps or shared chunk and verify steps. This section is the design
 the batching work follows, written first so the programs, the pack and the goldens move once. Every single-request
 program keeps its kernels and its rows. What changes under them is where a request's cache and state live.
 
