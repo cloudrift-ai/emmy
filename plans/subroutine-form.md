@@ -120,6 +120,10 @@ at the first re-key; and no form gate ran on a pull request.
 
 ## PR 9: the form, closed
 
+Merged as #1572. What it left to PR 9b: about 1 in 1,000 random kernels still changes when normalized again, and
+lowering takes 24% more CPU time than before it. The compiler grew by 1,025 lines, most of it the proof of which loops
+are one. Nothing ran on a GPU: the first PR with a card (PR 11) checks PR 9's kernels too.
+
 One author, in this order. The rules of 9.0, 9.1, 9.2 and 9.5 are the orchestrator's design note. Where the code shows a
 rule to be wrong, the author stops and says so; no special case goes in beside it.
 
@@ -453,6 +457,26 @@ way that fails without it. What the design asks of them beyond the prototype:
 - **The fixed point runs to its end.** A rule that needs more rounds undoes what another did: that is looked for, and no
   count is raised.
 
+**Decided by the user (2026-12-16):**
+
+1. A rewrite may change the sign of a zero in a sum.
+2. One chain of operations over different buffers stays written twice: no seam goes on what is computed once.
+3. `where` on two `f16` values gives `f16`. That is a small PR of its own.
+4. A subroutine that only passes on another's result is merged into it (32 of the Gated DeltaNet chunks have one).
+5. A rewrite may assume that the values a kernel loads or computes are finite. Main already does where it folds `x -
+   x` and `x * 0` to 0.
+
+What the fifth decision joins, so that causal attention takes one form for its three spellings:
+
+- `masked_fill` of the scores, and a mask of `-inf` added to them: `x + -inf` is `-inf`, though it is NaN where `x` is
+  `+inf`.
+- `masked_fill`, and loops that stop at the row: `exp(-inf - m)` is 0, though it is NaN where `m` is `-inf`.
+
+An infinity the body itself spells is no assumed value: it keeps its exact arithmetic, so `-inf` in a branch of a
+select is never folded as if it were finite. A mask that comes in as a buffer stays a load, and nothing is folded by
+what it may hold. The assumption is stated once in the IR `ARCHITECTURE.md`, where the folds are, and in the PR body:
+a score that overflows may give another wrong answer than PyTorch does.
+
 A short reduction costs nothing by itself: `118_unroll_by_size` writes a loop of four taps out in full. Whether the code
 is as fast as today's is measured in PR 14.
 
@@ -461,7 +485,7 @@ programs and on random bodies run before and after:
 
 - **A loop that runs as far as a coordinate has come says so to its body:** in `for j in 0..i + 1`, `j < i + 1` holds.
 - **A sign moves outwards:** the sign of a factor is the product's, the sign of what a sum folds is the sum's. Both are
-  exact but for the sign of a zero, which a reduction already takes from its seed. The user decides if that is exact.
+  exact but for the sign of a zero, which a reduction already takes from its seed.
 - **A test of the place a value is read at goes on reading that place,** unless its readers decide it outright. The load
   beside it keeps the place whatever its readers say, so a test that took what they say told two readers of one value
   apart. A guard of nothing but the axis a reduction walks is that read's own, and no place. The other lines that were
@@ -490,7 +514,7 @@ programs and on random bodies run before and after:
   - The cut: 508 of the 1230 cuts the goldens record could be compared, and one loses its seam. Three tests of the cut ask
     for a seam on a value computed once, and change: one in `test_subroutine_seams`, one in `test_cut_forks`, one in
     `test_cut_workspace_boundary_store`.
-  - **Open, for the user:** only values that hold a reduction are counted over several buffers together. A chain of
+  - Decided above: only values that hold a reduction are counted over several buffers together. A chain of
     operations alike over two pairs of buffers is therefore written twice. The goals "nothing is spelled twice" and "no
     seam on what is computed once" pull apart here.
 
@@ -504,8 +528,57 @@ programs and on random bodies run before and after:
 - **A sum on its own becomes a reduction in the rounds, sums that read one another after the chains are rolled.** With all
   of them after the chains, the guards of a window over 2 or 3 tokens are simplified apart first, and the taps unrolled
   part from the other spellings. With all of them in the rounds, a running sum of `T` rows is `T` reductions.
-- **Clamps inside clamps are not joined yet.** Joining them is right, but a chunk of 3 tokens then grows from 263 to 329
-  lines: the rule that finds a value at another place reads a clamp of one test alone. It must read several first.
+- **A walk of two steps is the walk of more steps** where its first step holds no loop, as in a triangular solve of
+  three rows: row 1 sums over one row, so its loop is gone. The one step that reads as it stands is taken back to the
+  place before it, and must give the first step there. A chunk of 3 tokens takes 228 lines where it took 263, as
+  chunks of 5 and 8 do, and 6 tokens in chunks of 3 take 230 where they took 521: a walk over chunks has the size of
+  one chunk.
+  - An integer of that step moves from the one the step before it holds for the same use, and two integers of one use
+    come from two. `x[7] - x[5]` taken back to one row twice would be nothing, and was read as the start.
+  - The second chunk of two is told the same way, so two chunks take the form of more.
+  - What to test: solves of 2 to 5 rows, half of them with one thing changed in one row. 1200 such bodies were right.
+- **A choice inside a test is read under the tests beside it:** `i == 2 && (i < 2 ? 0 : j) < 2` is `i == 2 && j < 2`.
+- **A value is told apart from its own quotient:** `i < i / 2` never holds and `i / 2 < i + 1` always does, though the
+  ranges of the two sides do not say so. The range of the difference does, with `x / k` read as `(x - x % k) / k`.
+- **No order reads a size that stands in an index or a test** either: the last row, the width of a window. Any integer
+  past zero is any integer there, and content decides what is left. One random body at four sizes, with sizes in its
+  indices and tests, has one form in 3600 of 3600 cases. On main 84 of 400 had two or more, and PR 9 at `627be6f66`
+  still has 2. Zero and an added constant are any integer too, so `x[i]` and `x[i + 1]` are ordered alike. Where two
+  values then tie, their rows order them as numbers: the first row stands ahead of the last at every size. A hash with
+  the sizes in it does not work there. Take `e6c7c6566` only together with `83cb01f2a`.
+- **Where a body reads its parameters from is solved over all of them at once.** A parameter moved by one moves every
+  read by the multiple it is read at, so two places read one value where whole moves of the parameters bring the one
+  to the other. That is one linear solve in integers, and it replaces a search that took the parameters in turn, whose
+  order showed. Of two ways to move a read, the one that moves fewer of the others. Test: one value at two random
+  places; what a whole move joins is one subroutine.
+- **A quotient and its value are two digits, and a multiple of the divisor goes out whichever its sign:** `i - i / 2` is
+  `i / 2 + i % 2`, and `(c - 36) / 18` is `c / 18 - 2` where `c` is at least 36.
+- **A walk is read after the walk it starts from,** so it starts from a step of that one and spells none of it again.
+- **A loop over one row is what it does there,** also where a reduction stands inside it.
+- **A test reads how far its sides are apart,** so a coordinate on one side and its quotient on the other are its
+  digits: 2000 tests spelled three ways part in 10 cases, where 354 did (`a09e94121`).
+- **What literals make a literal is read through in the same pass** (`80f819202`). Without it a chain of products from
+  zero takes one round per step. Main allows 256 rounds, so a chain of 40 steps passes there and one of 400 ends in an
+  error; no stored program is refused. Open: a maximum with zero and a row of reductions of zeros still take a round
+  per step.
+- **A sum of zeros is zero** in the loop of another sum too (`255eab144`).
+- **A choice and the one by the opposite test are one** (`9e8e8c24f`): `x when i <= j, else y` and `y when j < i, else
+  x`. It runs once, after the roll, since the copies of a walk must face one way until then. Open: `i == 0` against `1
+  <= i`.
+- **A test is read where the tests ahead of it fail** (`666998441`), and what a loop says of its reads reaches the
+  values ahead of the loop (`c2d7ee36e`).
+- **A quotient and the remainder beside it are ranged together** (`30814ed42`): `i - i / 3` is 5 at most for `i` below
+  8.
+- **Does not pay: one spelling for the guard of an index** (`a ? (b ? x : 0) : 0`, or the guard on the coordinate, or
+  a read past its guard at the nearest cell the guard leaves). Four versions were tried. Each took some 400 lines,
+  made 9 to 21 programs longer, and made up to 11 not final: a test that ties two coordinates (`tap + token < 3`)
+  gives one value two places. Without any of them the 700 programs take fewer lines. The last version is the best
+  start if it is tried again.
+
+At commit `83cb01f2a`, the last one accepted as a whole, all programs take 39555 lines and every form is final. Two
+A100 programs are 4 lines longer than at `0874ba458`, rightly: two projections sum one content over two weights, so
+each sum is a subroutine. The four A100 programs that are 2 lines longer than on main are still so. 13000 random
+bodies give the same answers before and after.
 
 The prototype adds 3500 lines to the crate without its tests (25121 on main, 28617 now). Take its rules, not its code:
 its switches per rule go, and the search for a digit of an index alone is 800 lines.
@@ -514,6 +587,119 @@ Done when: the 21 spellings give one form at 2, 3, 4, 5 and 9 tokens and the rig
 run before and after give one answer, rows read twice, walks and reads under tests among them, as a test; the form gates
 pass; no stored program grows without its reason written down; lowering is not slower than after PR 9 without a reason
 found by a profile.
+
+### Found after PR 9b
+
+PR 9b takes the rules up to commit `83cb01f2a`. What the search finds later stands here, each with its accepted
+commit, and gets a PR of its own or none.
+
+- **Rows computed from all the rows ahead of them are one recurrence** (`4081c14a8`), as in a triangular solve written
+  out. The state is every row made so far. It takes 20 lines at 3, 4, 5 and 6 rows, where it took 25, 39, 56 and 76.
+  Open: a source that puts a type on every assignment, and the solve by columns from 5 rows on. None of the 700
+  programs changes by it, so it waits.
+- **A dimension a kernel stores has one loop, and two where a value of a row stands between** (`fbff00470`). A source
+  that stores `out[4 * a + b]` and one that stores `out[c]` are one computation. Every step of the normal form, and
+  the join of fusion, reads one loop over each stored dimension; the last step takes the rows apart again where the
+  nest computes a value of a row alone, so it is still computed once for each row. 400 of 400 random kernels are one
+  form, where none was. Attention heads written four ways are one form, where they were two. Known gap: where the rows
+  do not divide evenly, the value of a row stays in one loop, so in this one case a size decides the form.
+- **The cells of a recurrence repeat a value only where no order of them computes each value once** (`6eacd65cf`). A
+  value that reads a part of the cell gets a name only where another reads a part that does not hold it or lie inside
+  it.
+- **A choice at every row is one choice read at the row** (`a2ad1525f`), so rotary embedding written row by row takes
+  the 26 lines of the short spelling, where it took 108.
+- **Each reduction walks its axis its own way** (`89bdf6905`, in place of `05aa45781`), read off the places it reads.
+  A sum written up and down is one form in all of 1,200 pairs; 135 of 400 parted before.
+- **A maximum of several values is one operation, and rows compared by hand are the reduction over them** (`678c23cee`,
+  `9a344e3ea`). The same rule as for a sum, and exact. Products do not pay: a row over its norm is taken apart, and 13
+  programs grow.
+- **What a branch takes as well as the last is the last's** (`0d703587a`, with `29686e04f`). Padding with zeros is one
+  form as a pad, as a concatenation and by column: 4,800 of 4,800 random kernels, where about half were. A guard goes
+  only where its test holds somewhere and shares no coordinate with what is read.
+- **Each part of a branch's test is read where the tests ahead of it fail** (`39a137aa6`), and the opposite of `!=` is
+  one test (`0da26d650`). A choice of choices and the same choices in one list are one form, in 800 of 800.
+- **A branch that computes what the next one does at its cell is that branch** (`2bff52f2e`), by the same comparison
+  as every other rule of branches. Chunks of two steps are 14 to 22 lines shorter.
+- **A walk written out is found among all its values** (`3303595d2`). The classes of values that could be states go,
+  with a rule for each shape; the one roll that reads chains of subroutines finds the states. Steps that differ only
+  in the numbers they compute with are no walk, since any two numbers lie on a line. Five programs grow by 1 to 4
+  lines.
+- **A walk is found whatever number of bodies its step takes in turn** (`8b1dd5a7f`). Only steps one or two states
+  apart were read, which is a size. A step that takes 3, 4 or 5 bodies in turn is 19, 23 or 27 lines at every number
+  of rounds, where it was 30, 38 or 46. PR 9b has this over a buffer per body; over one buffer it still writes 2
+  rounds out.
+- **A value that reads what the kernel itself stores is no state of a recurrence** (`a4c12d749`), since the steps may
+  run ahead of the store.
+- **What a walk starts from is proved, not asked for** (`811520682`, `8c8b0efac`, `126ef3fec`, `9aaca01bf`). Every
+  value, recurrence and buffer ahead of the first state is tried, and the proof says which is the start. About 200
+  lines of conditions go. One has to stay: a buffer with other coordinates than the state has is no start (`load X[1,
+  0]` became `load X[]` without it).
+- **A row a walk starts from is a value like a computed row** (`0bc6906be`, `d0417739c`). A running maximum, sum or
+  product over loaded rows is one walk from 3 rows on, as over computed rows.
+- **Any step that is the proved body at its place is a step of the walk** (`88989919f`). Where two rows a step reads
+  are one row, the step holds another text, and the walk stopped there. Now 3 to 6 steps take 12 lines wherever the
+  rows meet, where they took up to 23. Open: walks of 3 or 4 steps whose rows meet at more than one step.
+
+The search ended on 2026-12-17 at commit `88989919f`. It passes every check the search had, and still has the three
+faults below, so no commit of it is right as a whole. Do not take a commit from between `2746a4b8c` and `9aaca01bf`
+alone: those start some walks from the wrong cell. Over the 700 programs:
+
+| | subroutines | lines | crate lines without tests |
+| --- | --- | --- | --- |
+| main, before PR 9b | 4,662 | 47,227 | 26,994 |
+| `83cb01f2a`, what PR 9b takes its rules from | 4,125 | 39,555 | |
+| `88989919f` | 4,101 | 39,214 | 29,104 |
+
+Against main 294 programs are shorter and none is longer, by the search's own count. The second day took few lines off
+the stored programs. What it gave is one form for more spellings and for walks of any length, and a smaller set of
+rules.
+
+**Rules that go without a loss,** each by its checked commit: the second copy of the typing rule (`8e0748a81`); the
+mode of the rule for sums that ran in every round, which takes about 30% of the compile time of the 700 programs'
+passes with it (`d480921c9`); the reading of a guard off an index ahead of its readers, and the second place a sum was
+asked for one region (`4c8a95b49`); two of the three ways to cut a branch out of a select and write it back, 232 lines
+(`a9fd4d1b2`, `ccf4a4052`).
+
+**Two wrong answers found in the rules taken up to `83cb01f2a`.** No stored program is hit by either.
+
+- A reduction stored or read while it runs had its axis turned, so every value on the way came from the other end. PR
+  9b had it too and is mended (`f8a45afa5`): such a loop keeps its way. The search's mend is `89bdf6905`.
+- Two branches of a choice were joined over a branch between them that still held at some of their cells
+  (`cover_branches`, mended in `b4fc306b6`). PR 9b does not have this rule.
+
+**Three faults that are still in the search's last commit.** The review of PR 9b found them with kernels the random
+tests did not draw. Main is right on all three, and no stored program is hit. A PR that takes a rule from the search
+has to have them mended, each with its kernel as a test:
+
+- Two updates of one total in one loop (`s <- add(s, z)`, then `s <- add(s, x)`): one update is lost, so the answer is
+  wrong. Since the first night.
+- A loop whose reads pull it both ways (`X[1 - k, k % 2]`) turns back and forth until the compiler gives up and
+  refuses the kernel. About 3 in 100 of the review's random kernels are refused for it; more since `89bdf6905`.
+- `-x * y` with an unsigned `x` becomes `-(x * y)`. The sign of an unsigned number wraps, so the answer is wrong.
+
+One more is old and on main too: a load is moved out of a loop that may take no trip, so it reads outside its buffer. In
+`for k in 0..i: X[5 - i]` row 5 is read at `i = 0`, where the source reads nothing.
+
+The kernels and the generator are in `review9b/` beside the search's notes. What the random tests did not draw: mixed
+number types, triangles, two updates of one total, and two walks where one reads the other.
+
+**What each rule is for.** The search wrote a table of its rules: what each one says, what breaks with it alone turned
+off, and its lines (`PROPOSALS.md` in the notes, "The rules of the form, one by one"). Two findings:
+
+- Four rules, 301 lines, change none of the 700 programs, also with all four off: a reduction stands outside a loop it
+  does not read; a reduction that could stand in two loops stands in the first; a sum of a sum over two axes read only
+  together is one loop; two ranges that together are one range are one. Each joins two spellings someone can write. To
+  decide: keep them, or let them go.
+- The first two say for a reduction what placement says for a value. Next to try: one rule for both.
+
+**Still open in the form:** rotary embedding and the running sum have 3 forms, the triangular solve 2 (3 at 5 tokens),
+causal attention 3, which may be 1 now that values may be assumed finite. Rows that do not divide evenly part, as do
+`x / x` and maxima that overlap. 32 subroutines in 29 programs hold the number zero alone, each the seed of a walk: to
+write it in place is a change of the IR. A test of two written numbers, `5 / 3 == j`, is never true on main, since the
+quotient folds to 1.667; PR 9b mends it.
+
+**Not checked in the search:** nothing ran on a GPU and no kernel was measured. The whole Python suite, the goldens
+and the cuts did not run on its commits.
 
 ## PR 10: the small pairs
 
@@ -536,6 +722,10 @@ Gone: `_resident`, `_launched`, `_parallel_copy` and `_untouched` in `035_shared
 `carried_program`, `shared_state`, `serial_form`, `stored_states`, `_in_floats`, `piece_prefix`, `one_block`,
 `gridded`, and five of the six spellings of the lift. A kernel with no grid is an ordinary arm. The pick's policy
 stays until PR 14, so the default pick still cuts where nothing is measured.
+
+**A seed that is only a number is written in place.** 29 of the 700 programs hold a subroutine that is the number zero
+alone, as the seed of a walk, since a recurrence's seed must be a subroutine today. That is a change of the IR and of
+the Python modules that read a seed. This PR rewrites most of those readers, so it is made here and not in PR 9b.
 
 The row copy `_parallel_copy` makes was worth its code on the solve. It is measured on a card before it goes: either it
 is a general rule of the one path, or it is dropped and the loss is in the PR body. Register storage stays as one more
@@ -665,6 +855,11 @@ On the user's local RTX 5090 box, in
   gates as scripts), `pr6d-flashinfer-form-handover.md` (golden program 7's pins and numbers).
 
 They are copied to the CPU host at the start.
+
+On the user's Mac, in `~/Projects/emmy-worktrees/form-lab/`: the form search. `PROPOSALS.md` has its 91 entries, the
+table of the rules and the summary; `VERDICTS.md` says which commits were accepted; `cx*.py` are the tests with random
+kernels and `interp.py` runs a kernel by value. The commits are on the local branch `claude/form-search-fac8cb`, which
+is not pushed.
 
 ## Risks
 
