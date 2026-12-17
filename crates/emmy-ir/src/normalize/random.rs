@@ -335,7 +335,16 @@ impl Made {
                 if way == 1 {
                     self.line(depth + 1, &update);
                 }
-                format!("{total}r")
+                if self.pick(2) == 0 {
+                    return format!("{total}r");
+                }
+                // The total itself is read too, under a test.
+                let other = self.load(depth, axes);
+                let chosen = self.named(depth, "select:");
+                let test = self.of(axes);
+                self.line(depth + 1, &format!("{total} when {test} < 2"));
+                self.line(depth + 1, &format!("{other} when true"));
+                self.named(depth, &format!("{chosen} * {total}r"))
             }
             4 => {
                 let one = self.value(depth, axes, left - 1);

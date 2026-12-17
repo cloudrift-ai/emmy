@@ -22,6 +22,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::siblings::reductions_apart;
 use super::subroutines::RETURN;
 use super::{coordinates, inner_ctx, until_final, with_bodies};
 use crate::body::Body;
@@ -365,18 +366,46 @@ fn shared(demand: &Demand, stmt: &Statement) -> Option<Facts> {
 }
 
 /// What each value a loop folds is read under where `demand` is of the scope around the loop. Each is read where its
-/// own readers read it, so two reductions one loop holds tell each other nothing.
-fn of_folds(demand: &Demand, stmt: &Statement) -> Demand {
-    let read = |name: &Name| demand.get(name).cloned().unwrap_or_default();
-    gives(stmt)
-        .into_iter()
-        .map(|name| (name, read(&name)))
-        .collect()
+/// own readers read it, so two reductions one loop holds tell each other nothing, but for the ones that read one another
+/// while they run: each of them is read where any of them is. What a loop that stores folds is read everywhere.
+fn of_folds(demand: &Demand, stmt: &Arc<Statement>) -> Result<Demand> {
+    let states = gives(stmt);
+    let running = || {
+        let body = Body::new(vec![stmt.clone()]);
+        let stmts = body.iter_stmts();
+        let mut leaves = stmts.iter().filter(|inner| inner.nested().is_empty());
+        leaves.any(|inner| {
+            inner
+                .deps()
+                .iter()
+                .any(|name| states.contains(name) && !inner.defines().contains(name))
+        })
+    };
+    let groups: Vec<Vec<Name>> = match &**stmt {
+        Statement::Loop(l) if !states.is_empty() && running() => match folds(l) {
+            true => (reductions_apart(stmt)?.iter())
+                .map(|part| gives(part))
+                .collect(),
+            false => Vec::new(),
+        },
+        _ => states.iter().map(|name| vec![*name]).collect(),
+    };
+    let mut read: Demand = states
+        .iter()
+        .map(|name| (*name, Facts::default()))
+        .collect();
+    for group in groups {
+        let facts = group.iter().filter_map(|name| demand.get(name).cloned());
+        if let Some(facts) = facts.reduce(|held, other| held.shared(&other)) {
+            read.extend(group.into_iter().map(|name| (name, facts.clone())));
+        }
+    }
+    Ok(read)
 }
 
 /// What every value `body` reads is read under, its own and those of the scopes around it, what the loop `body` is
 /// one of folds being read under `folded`.
-fn demanded(body: &Body, folded: &Demand, ctx: &SimplifyCtx) -> Demand {
+fn demanded(body: &Body, folded: &Demand, ctx: &SimplifyCtx) -> Result<Demand> {
     let mut demand = Demand::new();
     for stmt in body.stmts().iter().rev() {
         let read = match &**stmt {
@@ -403,19 +432,19 @@ fn demanded(body: &Body, folded: &Demand, ctx: &SimplifyCtx) -> Demand {
             meet(&mut demand, name, &read);
         }
         // Of what holds where a scope below reads a value, what is said of the coordinates around this one.
-        let folded = of_folds(&demand, stmt);
+        let folded = of_folds(&demand, stmt)?;
         let inner = inner_ctx(ctx, stmt);
         let known = coordinates(ctx);
         for child in stmt.nested() {
             let own = child.local_defs();
-            for (name, facts) in demanded(&child, &folded, &inner) {
+            for (name, facts) in demanded(&child, &folded, &inner)? {
                 if !own.contains(&name) {
                     meet(&mut demand, name, &read.and(&facts.over(&known)));
                 }
             }
         }
     }
-    demand
+    Ok(demand)
 }
 
 /// `body`, read under the facts `outer`, with every value simplified under what it is read under: what the loop `body`
@@ -427,7 +456,7 @@ fn scope(
     ctx: &SimplifyCtx,
     extents: &Extents,
 ) -> Result<Body> {
-    let demand = demanded(body, folded, ctx);
+    let demand = demanded(body, folded, ctx)?;
     let walked: Vec<Name> = (body.stmts().iter())
         .filter_map(|stmt| match &**stmt {
             Statement::Accum(accum) => Some(accum.axes.iter().copied()),
@@ -451,7 +480,7 @@ fn scope(
         let nested = stmt.nested();
         if !nested.is_empty() {
             let inner = inner_ctx(ctx, &stmt);
-            let folded = of_folds(&demand, &stmt);
+            let folded = of_folds(&demand, &stmt)?;
             // A loop that runs as far as a coordinate around it has come says so to its body.
             let below = match &*stmt {
                 Statement::Loop(l) if l.step.is_none() && l.range.is_some() => {
@@ -927,5 +956,34 @@ for i in 0..8:
   out[i] = x
 ";
         assert_eq!(seen(given).trim(), given.trim());
+    }
+
+    /// What is read of a total while it runs is read whatever its readers behind the loop ask of it.
+    #[test]
+    fn a_total_read_while_it_runs_is_read_where_its_reader_is() {
+        let folded = |reads: &str, after: &str| {
+            seen(&format!(
+                "for i in 0..4:
+  for k in 0..3:
+    x = load X[i, k]
+    y = load Y[i, k]
+    v = select:
+      x when i < 2
+      y when true
+    s <- add(s, v) over k
+{reads}  z = load Z[i]
+  w = select:
+    s when i < 2
+    z when true
+{after}"
+            ))
+        };
+        let kept = |form: String| form.contains("x when i < 2");
+        assert!(!kept(folded("", "  O[i] = w")));
+        assert!(kept(folded(
+            "    t <- add(t, s) over k\n",
+            "  p = t * w\n  O[i] = p"
+        )));
+        assert!(kept(folded("    P[i, k] = s\n", "  O[i] = w")));
     }
 }

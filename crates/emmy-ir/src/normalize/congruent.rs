@@ -1,5 +1,5 @@
-//! Congruent accumulators made one: of each group `congruent_states` finds, the first member stays and every other
-//! member whose reads allow it goes, its readers reading the first.
+//! Congruent accumulators made one: of each group `congruent_states` finds, one member stays and every other member
+//! whose reads allow it goes, its readers reading the one that stays.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -9,17 +9,20 @@ use crate::Name;
 use crate::body::Body;
 use crate::statement::Statement;
 
-/// `body` with every congruent state that can go gone: its update dropped and its reads reading the group's first
-/// member. Congruent states hold one value at every step, so a read is the first member's wherever its value is the
-/// same version. An accumulator read in its own scope reads the old value ahead of its update and the new one behind it, which the
-/// first member's update may not match; such a member stays until placement, numbering the group alike, has merged
-/// those reads into the first member's, and its reads after the loop then read the first member's final value.
+/// `body` with every congruent state that can go gone: its update dropped and its reads reading the member of its group
+/// that stays, the first one that cannot go, or else the first. Congruent states hold one value at every step, so a
+/// read is another member's wherever its value is the same version. An accumulator read in its own scope reads the old
+/// value ahead of its update and the new one behind it, which another member's update may not match; such a member stays
+/// until placement, numbering the group alike, has merged those reads into the first member's, and its reads after the
+/// loop then read the first member's final value.
 pub fn merge_congruent_states(body: &Body, groups: &[Vec<Name>]) -> Body {
     let mut alias: HashMap<Name, Name> = HashMap::new();
     for group in groups {
-        for member in &group[1..] {
-            if can_go(body, *member) {
-                alias.insert(*member, group[0]);
+        let stays = group.iter().find(|member| !can_go(body, **member));
+        let stays = *stays.unwrap_or(&group[0]);
+        for member in group {
+            if *member != stays && can_go(body, *member) {
+                alias.insert(*member, stays);
             }
         }
     }
@@ -183,6 +186,26 @@ mod tests {
             ",
         );
         assert_eq!(accums, 1, "{listing}");
+    }
+
+    /// The total that is read while it runs is the one that stays, wherever it stands.
+    #[test]
+    fn a_total_beside_one_that_is_read_while_it_runs_is_that_one() {
+        for [read, other] in [["s", "r"], ["r", "s"]] {
+            let (accums, listing) = states(&format!(
+                "
+      for i in 0..4:
+        for k in 0..16:
+          x = load X[i, k]
+          s <- add(s, x) over k
+          r <- add(r, x) over k
+          t <- add(t, {read}) over k
+        v = {other} * t
+        Y[i] = v
+            "
+            ));
+            assert_eq!(accums, 2, "{listing}");
+        }
     }
 
     #[test]
