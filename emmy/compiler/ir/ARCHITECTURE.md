@@ -499,18 +499,18 @@ state a slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes those st
 buffer, or, where the row's `STAGE` keeps the state in shared memory or registers, inside a CTA as a loop.
 
 **A loop may walk a range.** A `Loop` states where its axis walks when that is not all of it: a start and an exclusive
-end (`axis::Range`), each over the coordinates around the loop and the symbolic dims, affine or a `min` / `max` of
-affine forms. The text is `for a4 in 0..a0 + 2 of 62:`. The values lie inside `0..extent`, so the extent stays the
-bound every index is analysed under, and the range says how many trips the loop takes. A condition on a coordinate is
-a select in a body or a range on a loop. A select decides what a cell computes and every trip evaluates it. A range
-says which trips there are. Three writers state ranges: the cross-CTA split (each block of the stream), the roll (a
-loop that grows with the step) and the attention decomposition (the keys a row folds). The normal form gives a range
-one spelling (`canonical_ranges`) and writes none itself: a mask a body spells as a select stays a select. The `Fold`
-term keeps the range of the axis it binds as a stored part, the lift and `Fold.lower` carry it, and the Loop IR runner
-and the CPU code generator walk it. The classic schedule and the kernel lowering read the kernel through
-`TileOp.scheduled`, in which every term keeps its range and a kernel tier reads it (`ir/tile/ARCHITECTURE.md`). A loop
-may also state a `step`, how far its axis moves each trip: a kernel loop takes one where the threads of a block stride
-through an axis, and a Loop IR body states none.
+end (`axis::Range`), each an integer of the coordinates around the loop and the symbolic dims. Its text is
+`for a4 in 0..a0 + 2 of 62:`. The values lie inside `0..extent`, so the extent stays the bound every index is analysed
+under, and the range says how many trips the loop takes. A condition on a coordinate is a select in a body or a range on
+a loop. A select decides what a cell computes and every trip evaluates it. A range says which trips there are. Three
+writers state ranges: the cross-CTA split (each block of the stream), the roll (a loop that grows with the step) and the
+attention decomposition (the keys a row folds). The normal form gives a range one spelling (`canonical_ranges`), and a
+reduction whose select folds nothing outside a bound the range that bound leaves (`guards_as_ranges`). The `Fold` term
+keeps the range of the axis it binds as a stored part, the lift and `Fold.lower` carry it, and the Loop IR runner and
+the CPU code generator walk it. The classic schedule and the kernel lowering read the kernel through `TileOp.scheduled`,
+in which every term keeps its range and a kernel tier reads it (`ir/tile/ARCHITECTURE.md`). A loop may also state a
+`step`, how far its axis moves each trip: a kernel loop takes one where the threads of a block stride through an axis,
+and a Loop IR body states none.
 
 **The algebra is in the term, not a tag.** There is no stored / derived `AlgebraKind` and no op-tree node zoo. The
 stored tile IR has exactly **ONE node kind**, `Fold` — `reduce(⊕) ∘ map(f)` in the λ-foldMap spelling:
@@ -1130,10 +1130,11 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 - `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
   it, no range where it is the whole axis, and the extent the least bound the analysis proves of the end.
 - `guards_as_ranges` — a reduction that folds nothing where a bound on its axis fails runs over the range the bound
-  leaves. The causal softmax that fills its scores past the row is the one whose loops stop at the row. What nothing is
-  follows from the operation: zero for a sum, minus infinity for a maximum. A test that is no bound on the axis stays,
-  and so does every test of a reduction that folds another value there. A range may be empty, and the reduction is then
-  its neutral value.
+  leaves. The causal softmax that fills its scores past the row is the one whose loops stop at the row. The bound may be
+  any integer of coordinates that does not read the axis, so a row spelled `i % 64` and a row that is a parameter of a
+  subroutine leave one range. What nothing is follows from the operation: zero for a sum, minus infinity for a maximum.
+  A test that is no bound on the axis stays, and so does every test of a reduction that folds another value there. A
+  range may be empty, and the reduction is then its neutral value.
 - `canonical_directions` — the trips of a reduction are taken in no order, so it walks its range the way every read by
   its axis goes up in: `x[7 - k]` over `0..8` is `x[k]`. Where some reads go up and some down either way (a convolution
   as it is defined), or a test alone reads the axis, it takes the one of the two bodies that stands first in the
@@ -1345,8 +1346,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   Affine integer expressions over bound loop coordinates have a unique coefficient form in lexical axis order; for
   proven nonnegative indices, positive constant quotient chains collapse to one divisor, and `/` and `//` share that
   spelling. A value beside its own quotient is the two digits it is, in a sum and between the two sides of a test:
-  `x - 8 * (x / 8)` is `x % 8`. A quotient or a remainder the ranges leave one value is that value. Unsupported
-  expressions compare structurally after these rewrites.
+  `x - 8 * (x / 8)` is `x % 8`. A quotient or a remainder the ranges leave one value is that value, and the remainder
+  beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first block
+  of two. Unsupported expressions compare structurally after these rewrites.
 - The canonical order comes from the value numbering. Within a scope, blocks without a side effect come first, then
   values, then every store, alone or in a block; ties break by the value — a leaf by its number and its coordinates
   spelled by binding depth, a block by its scope tree — with every buffer spelled by the role the body gives it
