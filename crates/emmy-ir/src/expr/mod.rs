@@ -1542,19 +1542,15 @@ impl Expression {
                         }
                     }
                 }
-                let mut unheld = if_false.clone();
-                if let Some((side, value)) = cond.other_of_two(ctx) {
-                    unheld = unheld.replacing(side, &value);
-                }
                 let reached = (ctx.assuming(&cond, true), ctx.assuming(&cond, false));
                 let (here, there) = match reached {
                     (Some(here), Some(there)) => (here, there),
-                    (None, _) => return unheld.simplify_as(ctx, class),
+                    (None, _) => return if_false.simplify_as(ctx, class),
                     (_, None) => return held.simplify_as(ctx, class),
                 };
                 let (pins, left) = (ctx.pinned_in(&here), ctx.pinned_in(&there));
                 let a = held.substitute(&pins).simplify_as(&here, class)?;
-                let b = unheld.substitute(&left).simplify_as(&there, class)?;
+                let b = if_false.substitute(&left).simplify_as(&there, class)?;
                 if a == b {
                     return Ok(a);
                 }
@@ -2123,23 +2119,6 @@ mod tests {
             Expression::int(1),
         );
         assert_eq!(form(digit(Operation::Divide, 5)), form(one_on));
-    }
-
-    /// Of two values, what is not the one is the other, for an expression as for a name.
-    #[test]
-    fn a_side_reads_an_expression_of_two_values_as_the_one_left() {
-        let ctx = SimplifyCtx::empty().extend("j", Interval::new(0, 3), None);
-        let bit = || {
-            Expression::binary(
-                Operation::Remainder,
-                Expression::var("j"),
-                Expression::int(2),
-            )
-        };
-        let before = Expression::binary(Operation::Subtract, bit(), Expression::int(1));
-        let first = Expression::binary(Operation::Equal, Expression::int(0), bit());
-        let clamped = Expression::new(Expr::Ternary(first, Expression::int(0), before));
-        assert_eq!(clamped.simplify(&ctx).unwrap(), Expression::int(0));
     }
 
     #[test]

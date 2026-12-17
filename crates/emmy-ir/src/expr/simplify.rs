@@ -478,39 +478,13 @@ fn signed_terms(e: &Expression, sign: i64, out: &mut Vec<(i64, Expression)>) {
     }
 }
 
-/// The range of `left - right`, or of a positive multiple of it, what both read counted once: `i + 2` is never below
-/// `i + 1`, though each takes values the other does. A quotient `x / k` is `(x - x % k) / k`, so `i / 2` is never above
-/// `i` either.
+/// The range of `left - right`, what both read counted once: `i + 2` is never below `i + 1`, though each takes values
+/// the other does.
 fn difference(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Option<Interval> {
     let mut terms = Vec::new();
     signed_terms(left, 1, &mut terms);
     signed_terms(right, -1, &mut terms);
-    let mut sum = collected(terms)?;
-    let plain = sum_range(&sum, ctx);
-    let quotient = |sum: &[(i64, Expression)]| {
-        sum.iter()
-            .position(|(_, term)| int_quotient(term).is_some_and(|(x, _)| non_negative(x, ctx)))
-    };
-    if quotient(&sum).is_none() {
-        return plain;
-    }
-    let decided = |range: &Interval| range.lo > 0 || range.hi < 0 || range.lo == range.hi;
-    if plain.as_ref().is_some_and(decided) {
-        return plain;
-    }
-    while let Some(at) = quotient(&sum) {
-        let (by, held) = sum.remove(at);
-        let (x, k) = int_quotient(&held)?;
-        for (other, _) in &mut sum {
-            *other = other.checked_mul(k)?;
-        }
-        signed_terms(x, by, &mut sum);
-        let low = Expression::binary(Operation::Remainder, x.clone(), Expression::int(k));
-        sum.push((by.checked_neg()?, low));
-        sum = collected(sum)?;
-    }
-    // Which side of nothing a multiple lies on is the side the difference does.
-    sum_range(&sum, ctx)
+    sum_range(&collected(terms)?, ctx)
 }
 
 /// The terms of a sum with the equal ones one, and none that is taken no times.
@@ -1015,26 +989,6 @@ impl SimplifyCtx {
 }
 
 impl Expression {
-    /// What an equality with a number compares, and the number it is where the equality fails, for one of two values.
-    pub(super) fn other_of_two(&self, ctx: &SimplifyCtx) -> Option<(&Expression, Expression)> {
-        let Some((Operation::Equal, [left, right])) = self.operation() else {
-            return None;
-        };
-        let (side, value) = match (left.int_literal(), right.int_literal()) {
-            (Some(value), None) => (right, value),
-            (None, Some(value)) => (left, value),
-            _ => return None,
-        };
-        let range = side.range(ctx)?;
-        let (low, high) = (i64::try_from(range.lo).ok()?, i64::try_from(range.hi).ok()?);
-        let other = match high.checked_sub(low) {
-            Some(1) if value == low => high,
-            Some(1) if value == high => low,
-            _ => return None,
-        };
-        Some((side, Expression::int(other)))
-    }
-
     /// The comparison that holds where this one fails: the other bound, or for an equality with the one value at an end
     /// of a range the bound that leaves it out.
     pub(crate) fn failed(&self, ctx: &SimplifyCtx) -> Option<Expression> {

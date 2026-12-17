@@ -1141,10 +1141,10 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 - `canonical_directions` — the trips of a reduction are taken in no order, so it walks its range the way every read by
   its axis goes up in: `x[7 - k]` over `0..8` is `x[k]`. Where some reads go up and some down either way (a
   convolution as it is defined), or a test alone reads the axis, it takes the one of the two bodies that stands first
-  in the canonical order, with the reductions inside it decided under each. Each reduction goes its own way, whichever
-  others its loop folds. A reduction over a range that turns walks the places it reads, and one whose reads go both
-  ways starts its range at 0; a range nothing turns stands where the body put it. The order asks what role each buffer
-  has in the body, and a role is read with each undecided reduction both ways at once (`both_ways`), so it waits on no
+  in the canonical order, the reductions inside it decided first. Each reduction goes its own way, whichever others
+  its loop folds. A reduction over a range that turns walks the places it reads, and one whose reads go both ways
+  starts its range at 0; a range nothing turns stands where the body put it. The order asks what role each buffer has
+  in the body, and a role is read with each undecided reduction both ways at once (`both_ways`), so it waits on no
   direction. A total that is read or stored while its loop runs is every total on the way: that loop keeps its way,
   and `guards_as_ranges` leaves it all its trips.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
@@ -1352,8 +1352,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   through mutable loop-carried state may remain, and loads are invalidated by writes to any element of their buffer.
   Affine integer expressions over bound loop coordinates have a unique coefficient form in lexical axis order; for
   proven nonnegative indices, positive constant quotient chains collapse to one divisor, and `/` and `//` share that
-  spelling. A value beside its own quotient is the two digits it is, in a sum and between the two sides of a test: `x
-  - 8 * (x / 8)` is `x % 8`. A quotient or a remainder the ranges leave one value is that value, and the remainder
+  spelling. A value beside its own quotient is the two digits it is, in a sum and between the two sides of a test:
+  `x - 8 * (x / 8)` is `x % 8`. A quotient or a remainder the ranges leave one value is that value, and the remainder
   beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first
   block of two. The constant of a dividend keeps no divisor that every value has to spare: for `k` in `0..4`, `(5 - k)
   / 2` is `(3 - k) / 2 + 1`. A quotient of coordinates is an integer in a test as it is in an index: `5 / 3 == j` is

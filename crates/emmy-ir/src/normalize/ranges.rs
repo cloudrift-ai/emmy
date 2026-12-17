@@ -305,70 +305,20 @@ fn trips_left(
 pub fn canonical_directions(given: &Body) -> Result<Body> {
     let mut mixed = Vec::new();
     let apart = every_reduction_apart(given, &|l| !goes_up(l))?;
-    let body = upward(&apart, &SimplifyCtx::empty(), &mut Vec::new(), &mut mixed)?;
-    let body = match mixed.is_empty() {
-        true => body,
-        false => {
-            let role = roles(&both_ways(&body, &mixed)?, None);
-            standing_first(body, &mixed, &role)?
+    let mut body = upward(&apart, &SimplifyCtx::empty(), &mut Vec::new(), &mut mixed)?;
+    if !mixed.is_empty() {
+        let role = roles(&both_ways(&body, &mixed)?, None);
+        // One inside another is decided ahead of it.
+        for (path, ctx) in mixed.iter().rev() {
+            let other = replaced(&body, path, vec![turned(&at(&body, path), ctx)?]);
+            if standing(&other, path, ctx, &role)? < standing(&body, path, ctx, &role)? {
+                body = other;
+            }
         }
-    };
+    }
     Ok(match body == apart {
         true => given.clone(),
         false => body,
-    })
-}
-
-/// `body` with each reduction of `mixed`, an outer one ahead of those inside it, the way that stands first. One inside
-/// that an expression reads by both axes ([`read_together`]) goes another way under each way of the outer: the two ways
-/// are compared with it decided under each. Any other goes one way whichever the outer goes, and is decided first.
-fn standing_first(mut body: Body, mixed: &[Mixed], role: &Roles) -> Result<Body> {
-    let Some(((path, ctx), rest)) = mixed.split_first() else {
-        return Ok(body);
-    };
-    let (mut inside, beside) = held(path, rest);
-    let outer = at(&body, path);
-    let mut together = Vec::new();
-    while let Some(((inner, _), more)) = inside.split_first() {
-        let (group, others) = inside.split_at(1 + held(inner, more).0.len());
-        match read_together(&outer, &at(&body, inner)) {
-            true => together.extend_from_slice(group),
-            false => body = standing_first(body, group, role)?,
-        }
-        inside = others;
-    }
-    let turned = replaced(&body, path, vec![turned(&at(&body, path), ctx)?]);
-    let one = standing_first(body, &together, role)?;
-    let other = standing_first(turned, &together, role)?;
-    let first = match standing(&other, path, ctx, role)? < standing(&one, path, ctx, role)? {
-        true => other,
-        false => one,
-    };
-    standing_first(first, beside, role)
-}
-
-/// Of `mixed`, the reductions inside the one at `path`, which it starts with, and the others.
-fn held<'a>(path: &Path, mixed: &'a [Mixed]) -> (&'a [Mixed], &'a [Mixed]) {
-    let inside = mixed.iter().take_while(|(held, _)| held.starts_with(path));
-    mixed.split_at(inside.count())
-}
-
-/// Whether an expression of `inner`, a loop inside the loop `outer`, reads the axis of `outer` beside one that `inner`
-/// or a loop in it binds. The range of a loop is read beside the loop's own axis.
-fn read_together(outer: &Arc<Statement>, inner: &Arc<Statement>) -> bool {
-    let (outer, inner) = (outer.bound_axes(), Body::new(vec![inner.clone()]));
-    let stmts = inner.iter_stmts();
-    let bound: Vec<Name> = stmts
-        .iter()
-        .flat_map(|stmt| stmt.bound_axes())
-        .map(|axis| axis.name)
-        .collect();
-    let reads = |e: &Expression, axes: &[Name]| axes.iter().any(|axis| e.reads(*axis));
-    let outer: Vec<Name> = outer.iter().map(|axis| axis.name).collect();
-    stmts.iter().any(|stmt| {
-        let walks = !stmt.bound_axes().is_empty();
-        let mut read = stmt.expressions().into_iter();
-        read.any(|e| reads(&e, &outer) && (walks || reads(&e, &bound)))
     })
 }
 
@@ -651,18 +601,6 @@ mod tests {
         );
     }
 
-    /// Of two values each way turns a test into the other, and the choice by it: whichever way the source walks them, one
-    /// is first.
-    #[test]
-    fn a_reduction_of_two_values_under_a_test_walks_one_way() {
-        let of = |index: &str| {
-            normal(&format!(
-                "for i in 0..4:\n  for k in 0..2:\n    for l in 0..4:\n      x = load X[i, ({index}) / 2]\n      m <- maximum(m, x) over l\n    s <- add(s, m) over k\n  O[i] = s"
-            ))
-        };
-        assert_eq!(of("0 == k ? l : 0"), of("0 == k ? 0 : l"));
-    }
-
     /// A total read or stored while it runs is every total on the way: its loop is not turned, and takes every trip.
     #[test]
     fn a_total_read_while_it_runs_keeps_its_loop() {
@@ -718,6 +656,18 @@ mod tests {
         let row = masked("i < k");
         assert!(row.contains("for a1 in 0..a0 + 1 of"), "{row}");
         assert_eq!(masked("i + 1 == k"), row);
+    }
+
+    /// Of two values each way turns a test into the other, and the choice by it: whichever way the source walks them, one
+    /// is first.
+    #[test]
+    fn a_reduction_of_two_values_under_a_test_walks_one_way() {
+        let of = |index: &str| {
+            normal(&format!(
+                "for i in 0..4:\n  for k in 0..2:\n    for l in 0..4:\n      x = load X[i, ({index}) / 2]\n      m <- maximum(m, x) over l\n    s <- add(s, m) over k\n  O[i] = s"
+            ))
+        };
+        assert_eq!(of("0 == k ? l : 0"), of("0 == k ? 0 : l"));
     }
 
     /// One sum under a guard, walked up and down.
@@ -850,26 +800,5 @@ mod tests {
             ))
         };
         assert_eq!(walked("i + 3 - k"), walked("i + k"));
-    }
-
-    #[test]
-    fn two_reductions_one_inside_the_other_take_their_ways_together() {
-        // The inner axis is read by a test alone, which reads the outer one too: each way of one has a way of the other.
-        let one = normal(
-            "for i in 0..4:
-  for k in 0..4:
-    for l in 0..2:
-      a = load X[k / 2, 5 - k]
-      b = load Y[0]
-      c = select:
-        a when l < k + 1
-        b when true
-      d = load Z[5 - i, 2 * i + 2]
-      e = c * d
-      s <- add(s, e) over l
-    t <- maximum(t, s) over k
-  O[i] = t",
-        );
-        assert_eq!(normal(&one), one);
     }
 }
