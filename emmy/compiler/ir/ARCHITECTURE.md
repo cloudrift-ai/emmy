@@ -387,7 +387,7 @@ expressions among other things is read by a subclass of `Parser`, which takes ea
 | `PLACEHOLDER_PREFIX`, `placeholder`                                          | Convention for output-coord placeholders in coord maps.                  |
 | `affine_terms`, `affine_sum`, `affine_node`                                  | The crate's one affine form: a value's `(coefficient, operand)` terms, offset and whether a float literal fed it, the sum they spell, and whether a node is one of the form (a sum, a difference, a negation, a literal scale or a quotient by a literal). Every reader that takes a sum apart uses these; none carries a list of operation names. |
 | `IntegerPolyhedron`                                                          | The one reading of a condition: the integer points a conjunction of affine comparisons over loop coordinates holds at, built a constraint at a time (GLOSSARY). The normal form spells a condition from it, and every step or pass that asks what a condition says (a range, a pinned coordinate, whether a test follows or cannot hold) asks it; none matches a spelling. |
-| `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. The rule is the crate's (`types.rs`), which the merge of a sum's terms asks too. |
+| `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none, and a square or a power of f16 is f32, as the squares of a norm are. The rule is the crate's (`types.rs`), which the merge of a sum's terms asks too. |
 
 ## `frontend/ir.py`
 
@@ -505,7 +505,9 @@ under, and the range says how many trips the loop takes. A condition on a coordi
 a loop. A select decides what a cell computes and every trip evaluates it. A range says which trips there are. Three
 writers state ranges: the cross-CTA split (each block of the stream), the roll (a loop that grows with the step) and the
 attention decomposition (the keys a row folds). The normal form gives a range one spelling (`canonical_ranges`), and a
-reduction whose select folds nothing outside a bound the range that bound leaves (`guards_as_ranges`). The `Fold` term
+reduction whose select folds nothing outside a bound the range that bound leaves (`guards_as_ranges`). A range that
+leaves its axis one value reads that value as a number, and a guard that leaves no trip leaves a loop that folds
+nothing. The `Fold` term
 keeps the range of the axis it binds as a stored part, the lift and `Fold.lower` carry it, and the Loop IR runner and
 the CPU code generator walk it. The classic schedule and the kernel lowering read the kernel through `TileOp.scheduled`,
 in which every term keeps its range and a kernel tier reads it (`ir/tile/ARCHITECTURE.md`). A loop may also state a
@@ -708,7 +710,9 @@ of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype
 buffer's element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number,
 it is converted once. A literal operand is spelled at its operation's dtype. A name the body only reads (an axis, a
 symbolic size, a thread coordinate) is an integer. The nodes of one affine region compute at one dtype and stay one
-definition. `check_types` (the crate's `types` module, exported by the statement package) is the same property as a
+definition. The normal form joins a definition into its reader's region only where both compute at one float type and
+no two whole-number terms would meet in it: two such terms, or one negated ahead of every added one, compute as whole
+numbers, and a byte wraps. `check_types` (the crate's `types` module, exported by the statement package) is the same property as a
 check that names the first statement leaving a type or a conversion out. A `FragmentLoad` says the element type of
 its source and of its fragment, and a `RegFragment` its own. A `RegStore` epilogue is a body of its own, typed by
 `epilogue_conversions` over the f32 elements of its accumulators (a float load widened to f32 by a conversion, a
@@ -808,8 +812,9 @@ and again rolled into one recurrence (the roll, below), the copies of one comput
 made that computation (the merge of copies, below), every call but a recurrence's expanded (`expand_calls`), then the
 normal form of the operations: every exact simplification, every value once at the shallowest scope that can hold it,
 sibling reduce loops over one range merged, the nests of the stores over the loops they share, the canonical order and
-names. The second is the rule for what is a subroutine, which reads the first and makes each value that is repeated work
-a subroutine. Where those values hold a chain it is rolled, where they hold copies these are merged, and the rule reads
+names. Every value says its type at the head of the operations, every step keeps or says the type of what it writes, and
+the types the operands give are dropped as the last step of all, so no step reads a type another dropped. The second is
+the rule for what is a subroutine, which reads the first and makes each value that is repeated work a subroutine. Where those values hold a chain it is rolled, where they hold copies these are merged, and the rule reads
 the kernel again. `normalize_body` is both; `written_out` is the first alone. The form is read off the computation
 alone: the subroutines a body was given are written out before the rule reads it, so they decide nothing, and one kernel
 has one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was: the rule names
@@ -818,8 +823,11 @@ values are one, so a value two readers share and the same value written once per
 
 So one computation has one form however its source spells it. `tests/compiler/passes/test_one_form_per_computation.py`
 holds 21 spellings of a causal convolution with a carried history to one kernel, at two to nine tokens, and
-`normalize/random.rs` runs small random kernels as given and in their normal form and asks for one answer. Two things
-are left as they are written. One chain of operations over other buffers stays written once for each, since one name
+`normalize/random.rs` runs small random kernels as given and in their normal form and asks for one answer: the same
+values, an infinity the same infinity, no read further than the given kernel's loops reach, and a form that is its own
+normal form. Two kinds of kernel may be formed again into another form: a total read while it runs and at its end,
+whose end a subroutine computes and the next round turns on its own, and a subroutine whose parameters two orders
+read alike. Two things are left as they are written. One chain of operations over other buffers stays written once for each, since one name
 for both would be a call of code no loop repeats. The factor of a scaled sum stays where its source put it, on each
 term or on the sum.
 

@@ -122,7 +122,7 @@ fn evaluated(e: &Expression, at: &Values, types: &Types, stated: Option<DType>) 
                 (Operation::Subtract, [a, b]) if float => Num::Float(sum(a.as_f64(), -b.as_f64())),
                 (Operation::Multiply, [a, b]) if float => Num::Float(a.as_f64() * b.as_f64()),
                 (Operation::Negative, [x]) => match x.int() {
-                    Some(whole) => Num::Int((-whole) as i64),
+                    Some(whole) => Num::Int(-whole),
                     None => Num::Float(0.0 - x.as_f64()),
                 },
                 (Operation::Where, [test, yes, no]) => {

@@ -94,12 +94,11 @@ pub(crate) fn given_types(body: &Body) -> HashMap<*const Statement, DType> {
 /// The types of what subroutines return, each read once, by its object.
 pub(crate) type Returned = HashMap<usize, Option<DType>>;
 
-/// [`value_types`], which tells `said` each statement that says its type, with the type its operands give it.
-fn types_of(
-    body: &Body,
-    made: &mut Returned,
-    said: &mut dyn FnMut(&Arc<Statement>, &mut dyn FnMut() -> Option<DType>),
-) -> HashMap<Name, DType> {
+/// What is told each statement that says its type, with the type its operands give it.
+type Said<'a> = &'a mut dyn FnMut(&Arc<Statement>, &mut dyn FnMut() -> Option<DType>);
+
+/// [`value_types`], which tells `said` each statement that says its type.
+fn types_of(body: &Body, made: &mut Returned, said: Said) -> HashMap<Name, DType> {
     let coordinates = body.axis_names().iter().chain(body.free());
     let mut types: HashMap<Name, DType> = coordinates.map(|name| (*name, DType::I32)).collect();
     let mut literals: HashMap<Name, Expression> = HashMap::new();
@@ -190,12 +189,12 @@ pub(crate) fn type_under(value: &Expression, types: &HashMap<Name, DType>) -> Op
     })
 }
 
+/// A promotion over the types it asks of names.
+type Promotes<'a> = &'a mut dyn FnMut(&mut dyn FnMut(&Name) -> DType) -> DType;
+
 /// What `promotes` gives of the types of names, whatever the ones are that `types` does not hold: a promotion of one
 /// `f32` is `f32`, and any other follows from every type in it.
-fn whatever(
-    types: &HashMap<Name, DType>,
-    promotes: &mut dyn FnMut(&mut dyn FnMut(&Name) -> DType) -> DType,
-) -> Option<DType> {
+fn whatever(types: &HashMap<Name, DType>, promotes: Promotes) -> Option<DType> {
     let mut missing = false;
     let mut at = |unknown: DType| {
         promotes(&mut |name| {

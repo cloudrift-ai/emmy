@@ -90,7 +90,7 @@ The split is up to five kinds of kernel, each lifted from Loop IR like the walk:
 1. **The parts' maps.** A part of several steps is probed: two walks of the part from known seeds, zero giving `b`
    and the identity packed along the kept cells giving `A` beside it, with no symbolic knowledge of the step. A
    part of ONE step is read off the step itself, with no walk: a contraction over the previous state collapses to
-   its one term at the map's column, and from zero it is nothing; any other read of the state is the identity's
+   its one term at the map's column, nothing where its range leaves the column out, and from zero it is nothing; any other read of the state is the identity's
    own entry. A step that is zero from zero has no offset at any level, and its maps are their matrices alone.
 2. **Pairs** (`<p>` of them). Affine maps compose, and the composition is a matrix product:
    `(A₁, b₁) ∘ (A₀, b₀) = (A₁·A₀, A₁·b₀ + b₁)`. Each composition is a kernel for the matrices and one for the
