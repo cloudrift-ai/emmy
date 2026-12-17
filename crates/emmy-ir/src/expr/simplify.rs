@@ -204,6 +204,20 @@ pub(super) fn simplify_binary(
             if left.is_falsy() || right.is_falsy() {
                 return Ok(Expression::int(0));
             }
+            // Each test is read where the one beside it holds, which says nothing of the points where it fails.
+            let beside = |test: &Expression, side: &Expression| match ctx.assuming(test, true) {
+                None => Ok(Expression::int(0)),
+                Some(here) if here == *ctx => Ok(side.clone()),
+                Some(here) => {
+                    let pinned = side.substitute(&ctx.pinned_in(&here));
+                    pinned.simplify_as(&here, class)
+                }
+            };
+            let read = beside(&left, &right)?;
+            let other = beside(&read, &left)?;
+            if read != right || other != left {
+                return Expression::binary(op, other, read).simplify_as(ctx, class);
+            }
         }
         Operation::LogicalOr => {
             if left.is_falsy() {
@@ -408,12 +422,43 @@ fn signed_terms(e: &Expression, sign: i64, out: &mut Vec<(i64, Expression)>) {
     }
 }
 
-/// The range of `left - right`, what both read counted once: `i + 2` is never below `i + 1`, though each takes values
-/// the other does.
+/// The range of `left - right`, or of a positive multiple of it, what both read counted once: `i + 2` is never below
+/// `i + 1`, though each takes values the other does. A quotient `x / k` is `(x - x % k) / k`, so `i / 2` is never above
+/// `i` either.
 fn difference(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Option<Interval> {
     let mut terms = Vec::new();
     signed_terms(left, 1, &mut terms);
     signed_terms(right, -1, &mut terms);
+    let mut sum = collected(terms)?;
+    let plain = sum_range(&sum, ctx);
+    let quotient = |sum: &[(i64, Expression)]| {
+        sum.iter()
+            .position(|(_, term)| int_quotient(term).is_some_and(|(x, _)| non_negative(x, ctx)))
+    };
+    if quotient(&sum).is_none() {
+        return plain;
+    }
+    let decided = |range: &Interval| range.lo > 0 || range.hi < 0 || range.lo == range.hi;
+    if plain.as_ref().is_some_and(decided) {
+        return plain;
+    }
+    while let Some(at) = quotient(&sum) {
+        let (by, held) = sum.remove(at);
+        let (x, k) = int_quotient(&held)?;
+        for (other, _) in &mut sum {
+            *other = other.checked_mul(k)?;
+        }
+        signed_terms(x, by, &mut sum);
+        let low = Expression::binary(Operation::Remainder, x.clone(), Expression::int(k));
+        sum.push((by.checked_neg()?, low));
+        sum = collected(sum)?;
+    }
+    // Which side of nothing a multiple lies on is the side the difference does.
+    sum_range(&sum, ctx)
+}
+
+/// The terms of a sum with the equal ones one, and none that is taken no times.
+fn collected(terms: Vec<(i64, Expression)>) -> Option<Vec<(i64, Expression)>> {
     let mut sum: Vec<(i64, Expression)> = Vec::with_capacity(terms.len());
     for (by, term) in terms {
         match sum.iter_mut().find(|(_, held)| *held == term) {
@@ -421,11 +466,17 @@ fn difference(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Optio
             None => sum.push((by, term)),
         }
     }
-    sum.into_iter()
-        .filter(|(by, _)| *by != 0)
+    sum.retain(|(by, _)| *by != 0);
+    Some(sum)
+}
+
+/// The range of the sum of `terms`, where each has one.
+fn sum_range(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Interval> {
+    terms
+        .iter()
         .try_fold(Interval::new(0, 0), |sum, (by, term)| {
             let range = term.range(ctx)?;
-            let [one, other] = [range.lo, range.hi].map(|end| end.checked_mul(by.into()));
+            let [one, other] = [range.lo, range.hi].map(|end| end.checked_mul((*by).into()));
             let (one, other) = (one?, other?);
             Some(Interval::new(
                 sum.lo.checked_add(one.min(other))?,
@@ -1031,6 +1082,42 @@ mod tests {
         assert_eq!(under_eight("i < 1 ? i : 0"), "0");
         assert_eq!(under_eight("3 == i ? i + 1 : 0"), "3 == i ? 4 : 0");
         assert_eq!(under_eight("i < 3 ? i : 0"), "i < 3 ? i : 0");
+    }
+
+    #[test]
+    fn a_test_is_read_under_the_tests_beside_it() {
+        let mut ctx = SimplifyCtx::empty();
+        ctx.ranges.insert("i".into(), Interval::new(0, 3));
+        ctx.ranges.insert("j".into(), Interval::new(0, 3));
+        let seen = |test: &str| {
+            let test = crate::expr::parse(test).unwrap();
+            test.simplify(&ctx).unwrap().to_string()
+        };
+        assert_eq!(seen("i == 2 && (i < 2 ? 0 : j) < 2"), "i == 2 && j < 2");
+        assert_eq!(seen("(i == 2 ? j : 0) < 2 && i == 2"), "j < 2 && i == 2");
+        assert_eq!(seen("1 <= i && i < 2"), "i == 1");
+        assert_eq!(seen("i < 3 && i == 1"), "i == 1");
+        // What the test beside it does not settle stays a choice.
+        assert!(seen("i < 3 && (i < 2 ? 0 : j) < 2").contains('?'));
+    }
+
+    #[test]
+    fn a_value_is_told_apart_from_its_own_quotient() {
+        let mut ctx = SimplifyCtx::empty();
+        ctx.ranges.insert("i".into(), Interval::new(0, 7));
+        ctx.ranges.insert("j".into(), Interval::new(0, 7));
+        let seen = |test: &str| {
+            let test = crate::expr::parse(test).unwrap();
+            test.simplify(&ctx).unwrap().to_string()
+        };
+        assert_eq!(seen("i < i / 2"), "0");
+        assert_eq!(seen("i / 2 < i + 1"), "1");
+        assert_eq!(seen("3 * (i / 2) < 2 * i + 1"), "1");
+        assert_eq!(seen("(i + j) / 4 <= i + j"), "1");
+        // At zero the two are one value, so which is the larger is the coordinate's to say.
+        assert_eq!(seen("i / 2 < i"), "i / 2 < i");
+        assert_eq!(seen("3 * (i / 2) < i"), "3 * (i / 2) < i");
+        assert_eq!(seen("i / 2 < j"), "i / 2 < j");
     }
 
     #[test]

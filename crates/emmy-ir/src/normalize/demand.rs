@@ -22,6 +22,7 @@ use std::sync::Arc;
 use super::subroutines::RETURN;
 use super::{coordinates, inner_ctx, until_final, with_bodies};
 use crate::body::Body;
+use crate::elementwise::Operation;
 use crate::expr::{
     Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
 };
@@ -358,9 +359,20 @@ fn scope(
             let folded: HashMap<Name, Facts> = (gives(&stmt).into_iter())
                 .map(|name| (name, demand.get(&name).cloned().unwrap_or_else(unread)))
                 .collect();
+            // A loop that runs as far as a coordinate around it has come says so to its body.
+            let below = match &*stmt {
+                Statement::Loop(l) if l.step.is_none() && l.range.is_some() => {
+                    let at = Expression::var(&l.axis.name);
+                    let range = l.walk();
+                    let from = Expression::binary(Operation::LessEqual, range.start, at.clone());
+                    let to = Expression::binary(Operation::Less, at, range.end);
+                    outer.with(&from, &inner).with(&to, &inner)
+                }
+                _ => outer.clone(),
+            };
             let bodies: Result<Vec<Body>> = nested
                 .iter()
-                .map(|child| scope(child, outer, &folded, &inner, extents))
+                .map(|child| scope(child, &below, &folded, &inner, extents))
                 .collect();
             stmt = with_bodies(&stmt, bodies?);
         }
@@ -601,6 +613,28 @@ for s in 0..5:
 
     /// Both reads are at the place `i` guarded: the remainder is inside its buffer without the guard, and the other
     /// read is not.
+    #[test]
+    fn a_loop_that_runs_as_far_as_a_coordinate_says_so_to_its_body() {
+        // The first test is the loop's own bound and always holds; the second stops one short of it and stays.
+        let seen = seen(
+            "for i in 0..8:
+  for j in 0..i + 1 of 8:
+    x = load X[i, j]
+    y = load Y[i, j]
+    v = select:
+      x when j < i + 1
+      y when true
+    w = select:
+      x when j < i
+      y when true
+    u = v * w
+    s <- add(s, u) over j
+  out[i] = s",
+        );
+        assert!(!seen.contains("j < i + 1\n"), "{seen}");
+        assert!(seen.contains("x when j < i\n"), "{seen}");
+    }
+
     #[test]
     fn a_guard_of_the_place_a_value_is_read_at_stays() {
         let source = "
