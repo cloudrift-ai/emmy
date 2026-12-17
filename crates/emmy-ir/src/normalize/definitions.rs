@@ -4,11 +4,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::fold::read_counts;
-use super::{assign, with_bodies};
+use super::{assign, folded, ties, with_bodies};
 use crate::Name;
 use crate::body::Body;
+use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression};
-use crate::normalize::canonical::affine_node;
+use crate::normalize::canonical::{affine_node, affine_sum, affine_terms};
 use crate::statement::*;
 
 /// Every definition one operation over names and literals: a nested operation node of an `Assign`'s value is a
@@ -37,6 +38,144 @@ fn definitions(body: &Body, exposed: &HashSet<Name>, across: bool) -> Body {
     let split = scope(body, &mut taken);
     let counts = read_counts(&split, exposed);
     merge_affine(&split, &counts, across)
+}
+
+/// `body` with the sign of a factor the sign of the product, and the sign of what a sum folds the sign of the sum.
+/// Rounding is symmetric, so both are exact but for the sign of a zero, which a reduction takes from its seed already.
+/// A sign moves outwards until a sum of terms takes it in, whoever else reads what it is taken off.
+pub(crate) fn signs_outwards(body: &Body) -> Body {
+    let mut taken: HashSet<Name> = body.ssa_uses().clone();
+    body.walk(&mut |here| taken.extend(here.stmt().defines()));
+    // A state read while it runs has another value at each read, and is spelled into no other place.
+    let mut running: HashSet<Name> = HashSet::new();
+    body.walk(&mut |here| {
+        if let Statement::Loop(l) = &**here.stmt() {
+            let folds = |name: &Name| folded(l, *name).is_some();
+            for stmt in l.body.iter_stmts() {
+                let own = match &*stmt {
+                    Statement::Accum(accum) => Some(accum.name),
+                    _ => None,
+                };
+                if stmt.nested().is_empty() {
+                    let read = stmt.deps().into_iter();
+                    running.extend(read.filter(|name| own != Some(*name) && folds(name)));
+                }
+            }
+        }
+    });
+    let mut signed: HashMap<Name, Expression> = HashMap::new();
+    for stmt in body.iter_stmts() {
+        if let Statement::Assign(a) = &*stmt
+            && a.dtype.is_none()
+            && let Some(value) = negated(&a.value)
+            && value.free_vars().iter().all(|name| !running.contains(name))
+        {
+            signed.insert(a.name, value);
+        }
+    }
+    match signed.is_empty() {
+        true => body.clone(),
+        false => signs_in(body, &signed, &running, &[], &mut taken),
+    }
+}
+
+/// What `value` is the negation of, where it is one: a sum whose every term is taken away.
+fn negated(value: &Expression) -> Option<Expression> {
+    let (op, args) = value.operation()?;
+    if !affine_node(op, args, ExprClass::Value) {
+        return None;
+    }
+    let mut form = affine_terms(value, ExprClass::Value);
+    let away = form.terms.iter().all(|(by, _)| *by < 0.0) && form.offset <= 0.0;
+    if form.terms.is_empty() || !away {
+        return None;
+    }
+    form.terms.iter_mut().for_each(|(by, _)| *by = -*by);
+    form.offset = if form.offset == 0.0 {
+        0.0
+    } else {
+        -form.offset
+    };
+    Some(affine_sum(form, &|_| ties::unranked()))
+}
+
+/// [`signs_outwards`] of one scope under loops over `around`: `signed` is what each negated value is the negation of,
+/// and `running` the states read while they run.
+fn signs_in(
+    body: &Body,
+    signed: &HashMap<Name, Expression>,
+    running: &HashSet<Name>,
+    around: &[Name],
+    taken: &mut HashSet<Name>,
+) -> Body {
+    let minus = |value: Expression| Expression::apply(Operation::Negative, vec![value]);
+    let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
+    for stmt in body.stmts() {
+        if let Statement::Assign(a) = &**stmt
+            && a.dtype.is_none()
+            && let Some((op @ (Operation::Multiply | Operation::Divide), args)) =
+                a.value.operation()
+            && let held = args.iter().map(|arg| signed.get(arg.as_var()?))
+            && let held = held.collect::<Vec<_>>()
+            && held.iter().any(Option::is_some)
+        {
+            let plain = args.iter().zip(&held);
+            let plain = plain.map(|(arg, held)| held.unwrap_or(arg).clone());
+            let value = Expression::apply(op, plain.collect());
+            let odd = held.iter().flatten().count() % 2 == 1;
+            let value = if odd { minus(value) } else { value };
+            out.push(assign(&a.name, value, None));
+            continue;
+        }
+        let given = stmt;
+        let mut stmt = given.clone();
+        let mut behind: Vec<Arc<Statement>> = Vec::new();
+        let mut within = around.to_vec();
+        if let Statement::Loop(l) = &**given {
+            within.push(l.axis.name);
+            // The reductions this loop is the outermost of.
+            for name in l.body.defined_states() {
+                let Some(accum) = folded(l, *name) else {
+                    continue;
+                };
+                let Some(value) = accum.value.as_var().and_then(|name| signed.get(name)) else {
+                    continue;
+                };
+                if accum.op.known() != Some(Operation::Add)
+                    || accum.base.is_some()
+                    || !l.seed
+                    || running.contains(name)
+                    || accum.axes.iter().any(|axis| around.contains(axis))
+                {
+                    continue;
+                }
+                let sum = fresh(name, taken);
+                let renamed = stmt.nested()[0].map_stmts(&mut |inner| match &**inner {
+                    Statement::Accum(held) if held.name == *name => {
+                        Some(Arc::new(Statement::Accum(Accum {
+                            name: sum,
+                            value: value.clone(),
+                            ..held.clone()
+                        })))
+                    }
+                    _ => Some(inner.clone()),
+                });
+                stmt = with_bodies(&stmt, vec![renamed]);
+                behind.push(assign(name, minus(Expression::var(&sum)), None));
+            }
+        }
+        let nested = stmt.nested();
+        if !nested.is_empty() {
+            let bodies = nested
+                .iter()
+                .map(|child| signs_in(child, signed, running, &within, taken));
+            let bodies = bodies.collect();
+            stmt = with_bodies(&stmt, bodies);
+        }
+        out.push(stmt);
+        out.extend(behind);
+    }
+    body.rebuilt(out)
 }
 
 /// Every affine definition read exactly once, by an expression of a later `Assign` at a place every node above which
@@ -237,6 +376,35 @@ pub(crate) fn fresh(base: &Name, taken: &mut HashSet<Name>) -> Name {
 mod tests {
     use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
+
+    #[test]
+    fn a_sign_is_the_products_and_the_sums() {
+        let seen = |source: &str| text(&normalize_body(&body(source)).unwrap());
+        let of = |value: &str| {
+            format!(
+                "for i in 0..8:
+  for j in 0..8:
+    for k in 0..4:
+      x = load X[i, k]
+      y = load Y[j, k]
+{value}
+      s <- add(s, p) over k
+    e = exp(s)
+    out[i, j] = e"
+            )
+        };
+        let sum = seen(&of("      p = x * y").replace("exp(s)", "exp(-s)"));
+        assert_eq!(seen(&of("      n = -x\n      p = n * y")), sum);
+        assert_eq!(seen(&of("      q = x * y\n      p = -q")), sum);
+        let two = seen(&of("      p = x * y"));
+        assert_eq!(
+            seen(&of("      n = -x\n      m = -y\n      p = n * m")),
+            two
+        );
+        // The largest of the negated is not the negation of the largest.
+        let most = seen(&of("      n = -x\n      p = n * y").replace("add(s", "maximum(s"));
+        assert!(!most.contains(" = -acc"), "{most}");
+    }
 
     /// A chain of named temps and one tree are one normal form: every operation a definition, an affine region one.
     #[test]

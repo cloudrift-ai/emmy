@@ -213,7 +213,7 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     // turn spells by: the form is final when one whole round leaves the body alone.
     until_final(first, "the normal form of the operations", |stmts| {
         let prepared = prepare_body(stmts)?;
-        let split = one_region_per_sum(&fold_trivial_selects(&prepared));
+        let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
         if split != prepared {
             return Ok(Some(split));
         }
