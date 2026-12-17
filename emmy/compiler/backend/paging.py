@@ -276,18 +276,20 @@ def _inspector_plans(graph, node, name: str, axis: int, page: int, pages: int, m
         return (Let("one", Literal(1, "int"), dtype=I32), Write(output=marks, index=(page_of,), values=("one",)))
 
     def inspector(access):
-        # What the index reads, closed over the statements defining it.
+        # What the index reads, closed over the statements defining it and the ranges of the loops it varies over.
         needed = set(access.index[axis].free_vars())
         changed = True
         while changed:
             changed = False
             for s in body.iter():
-                if set(s.defines()) & needed:
+                if set(s.defines()) & needed or (isinstance(s, Loop) and s.axis.name in needed):
                     more = set(s.deps()) | {var for expression in s.expressions() for var in expression.free_vars()}
                     if more - needed:
                         needed |= more
                         changed = True
         kept = {id(s) for s in body.iter() if set(s.defines()) & needed}
+        if any(id(other) in kept for other in accesses):
+            raise ValueError(f"launch {node.id!r} indexes the paged buffer {name!r} by a value read from it, which no inspector can mark")
 
         def prune(stmts) -> tuple:
             out: list = []
@@ -472,14 +474,14 @@ def with_paging(plan, graph):
                 ]
                 if any({stored(buffer) for buffer in inspector.inputs} & written for _, inspector, _ in inspectors):
                     break
-                for at, (name, inspector, most) in enumerate(inspectors):
+                for n, (name, inspector, most) in enumerate(inspectors):
                     key = (tuple(inspector.inputs), tuple((lc.kernel_name, lc.arg_names) for lc in inspector.launches))
                     if key in inspected:
                         continue
                     # The inspector reads the plan's own buffers, under their own names; the first clears the page list.
                     renames = {**{buffer: buffer for buffer in inspector.inputs}, inspector.outputs[0]: marks}
                     zero = () if inspected else (marks,)
-                    prefix = f"{later.node_id}.{name}.inspect.{at}"
+                    prefix = f"{later.node_id}.{name}.inspect.{n}"
                     spliced.launches.extend(splice(spliced, inspector, prefix=prefix, renames=renames, zero=zero))
                     inspected.add(key)
                     moved += most
