@@ -1842,8 +1842,8 @@ for u in 0..8:
     out[u, c] = r";
         let shared = "for a0 in 0..8:
   for a1 in 0..4:
-    in0 = load s[0 == a0 ? 0 : a0 - 1, a1]
-    in1 = load x[a0, a1]
+    in0 = load x[a0, a1]
+    in1 = load s[0 == a0 ? 0 : a0 - 1, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
   for a2 in 0..4:
@@ -2079,7 +2079,7 @@ for c in 0..4:
     in1 = load x[a1, a0]
     kept[a1, a0] = v0
     in2 = load kept[a1, a0]
-    v1 = in2 + in1
+    v1 = in1 + in2
     s[a1, a0] = v1
   in3 = load s[7, a0]
   out[a0] = in3";
@@ -2104,9 +2104,9 @@ for t in 0..8:
 for c in 0..4:
   e = call steps[kept, start](7, c)
   out[c] = e";
-        let shared = "sub s_73adf200b735(p0 in 0..4) -> in0:
+        let shared = "sub s_d76331f7a3a6(p0 in 0..4) -> in0:
   in0 = load start[p0]
-sub s_ff058b487f04(p0 in 0..8, p1 in 0..4) -> v1 seed s_73adf200b735[start]:
+sub s_686e31e34535(p0 in 0..8, p1 in 0..4) -> v1 seed s_d76331f7a3a6[start]:
   in0 = load kept[p0, p1]
   v0 = recur(p0 - 1, p1)
   v1 = in0 + v0
@@ -2115,7 +2115,7 @@ for a0 in 0..4:
     in0 = load x[a1, a0]
     v0 = exp(in0)
     kept[a1, a0] = v0
-  v1 = call s_ff058b487f04[kept, start](7, a0)
+  v1 = call s_686e31e34535[kept, start](7, a0)
   out[a0] = v1";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
