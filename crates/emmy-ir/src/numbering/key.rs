@@ -279,9 +279,14 @@ impl Key {
             let order = match (a, b) {
                 (Key::Literal(a), Key::Literal(b)) if literals => {
                     let exactly = || literal_bits(*a).cmp(&literal_bits(*b));
+                    // A machine decides the sign of the NaN an operation gives, and a text holds none.
+                    let read = |value: Num| match value.as_f64() {
+                        nan if nan.is_nan() => f64::NAN,
+                        value => value,
+                    };
                     match (a, b) {
                         (Num::Int(a), Num::Int(b)) => a.cmp(b),
-                        _ => a.as_f64().total_cmp(&b.as_f64()).then_with(exactly),
+                        _ => read(*a).total_cmp(&read(*b)).then_with(exactly),
                     }
                 }
                 (Key::Num(a), Key::Num(b)) => {
@@ -504,6 +509,16 @@ mod tests {
     }
 
     /// A chain of numbers as long as a body's values can read one another is dropped without a frame a link.
+    /// Every NaN is one literal, whatever its sign.
+    #[test]
+    fn every_nan_stands_past_infinity() {
+        let of = |value: f64| Key::Literal(Num::Float(value)).number();
+        for nan in [f64::NAN.copysign(1.0), f64::NAN.copysign(-1.0)] {
+            assert!(of(f64::INFINITY) < of(nan));
+            assert_eq!(of(f64::NAN).cmp(&of(nan)), std::cmp::Ordering::Equal);
+        }
+    }
+
     #[test]
     fn a_long_chain_of_numbers_is_dropped() {
         let mut held = hash_parts([]);

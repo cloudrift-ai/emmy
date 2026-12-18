@@ -4,11 +4,17 @@
 //!   branch's test.
 //! - A branch that reads, where it holds, the very cell the branch after it reads is that branch: where the test
 //!   says the row is `s + 2`, a read of row `s + 2` is a read of row `i`.
-//! - Two branches side by side that bind one value, the second under no test, are one.
+//! - Two branches side by side that bind one value, the second under no test, are one. So are two with a third between
+//!   them that the first keeps a part from: the third holds the rest of its own test alone, whichever side of that part
+//!   the source tested.
 //! - A branch no point reaches is gone, and the last branch left is under no test where no point is left past it.
 //! - Branches that are one body at a stride of the coordinate their tests bound are one branch: that body at the
 //!   coordinate ([`merge_select_branches`]). An edge branch is among them where it is that body at its place, with a
 //!   state read before its first step written as its seed.
+//!
+//! What a choice is made of has one spelling too: a mask by coordinates is a select ([`masks_as_selects`]), a choice of
+//! two plain values by their own values a `where` ([`plain_selects_as_wheres`]), and an operation on a choice of
+//! literals the choice of what it gives ([`operations_into_choices`]).
 //!
 //! A scatter of a row into a matrix is lowered as a test on the row inside a test on the columns, each with its own
 //! copy of what stays. After this step it is one select: the new cells under both tests, else the cell as it was.
@@ -20,15 +26,23 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::canonical::{compared_integers, with_stand_ins};
-use super::copies::{Apart, PLACE, Site, is_copy, merged_at_each, slice, stands_alone};
+use super::calls;
+use super::canonical::{affine_node, compared_integers, stand_ins, stood_for, with_stand_ins};
+use super::copies::{
+    Apart, PLACE, Site, is_copy, merged_at_each, one_kernel, read_at, replaced, slice,
+    stands_alone, taken_off,
+};
 use super::definitions::fresh;
-use super::{coordinates, inner_ctx, read_counts, with_bodies};
+use super::demand::{Facts, read_under, truth};
+use super::fold::{Infinities, settled};
+use super::{assign, coordinates, expanded, inner_ctx, read_counts, with_bodies};
 use crate::body::{Body, free_names};
+use crate::dtype::{DType, promote};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
+use crate::expr::{Expr, ExprClass, Expression, IntegerPolyhedron, SimplifyCtx};
 use crate::numbering::{By, Proved, prove};
 use crate::statement::*;
+use crate::types::value_types;
 use crate::{Name, Result};
 
 // --- a choice of two plain values -----------------------------------------------------------------------------
@@ -40,11 +54,11 @@ use crate::{Name, Result};
 /// its buffer. A value both branches read, or something else reads too, is computed everywhere already. A test that
 /// reads a coordinate stays a select's: a value reads values, not coordinates.
 pub fn plain_selects_as_wheres(body: &Body) -> Body {
-    plain_selects_in(body, &HashSet::new())
+    plain_selects_in(body, &HashSet::new(), &value_types(body))
 }
 
 /// [`plain_selects_as_wheres`] in a scope whose enclosing scopes define the values `outer`.
-fn plain_selects_in(body: &Body, outer: &HashSet<Name>) -> Body {
+fn plain_selects_in(body: &Body, outer: &HashSet<Name>, types: &HashMap<Name, DType>) -> Body {
     let stmts = body.stmts();
     let defined: HashMap<Name, usize> = stmts
         .iter()
@@ -108,14 +122,14 @@ fn plain_selects_in(body: &Body, outer: &HashSet<Name>) -> Body {
                     stmt,
                     nested
                         .iter()
-                        .map(|inner| plain_selects_in(inner, &values))
+                        .map(|inner| plain_selects_in(inner, &values, types))
                         .collect(),
                 );
             }
             match &**stmt {
                 Statement::Select(select)
                     if select.branches.len() == 2
-                        && is_true(&select.branches[1].select)
+                        && select.branches[1].select.is_truthy()
                         && select.branches[0]
                             .select
                             .free_vars()
@@ -138,7 +152,7 @@ fn plain_selects_in(body: &Body, outer: &HashSet<Name>) -> Body {
                                 Expression::var(otherwise.value.as_ref()),
                             ],
                         ),
-                        dtype: None,
+                        dtype: types.get(&select.name).copied(),
                     }))
                 }
                 _ => stmt.clone(),
@@ -156,22 +170,255 @@ fn plain_selects_in(body: &Body, outer: &HashSet<Name>) -> Body {
     }
 }
 
-// --- one select ---------------------------------------------------------------------------------------------
+// --- what a choice is made of ---------------------------------------------------------------------------------
 
-fn is_true(expression: &Expression) -> bool {
-    expression.is_truthy()
+/// `body` with each `where` by a test of coordinates a select by that test: a value reads values and not coordinates,
+/// so a mask is one spelling whether a comparison of two ranges makes it or a select. It stays a `where` where a
+/// select of what it picks from would have another type.
+pub(crate) fn masks_as_selects(body: &Body) -> Body {
+    let mut tests: HashMap<Name, Expression> = HashMap::new();
+    for stmt in body.iter_stmts() {
+        if let Statement::Let(held) = &*stmt
+            && let Some((op, _)) = held.value.operation()
+            && (op.is_comparison() || op == Operation::LogicalAnd)
+        {
+            tests.insert(held.name, held.value.clone());
+        }
+    }
+    if tests.is_empty() {
+        return body.clone();
+    }
+    let types = value_types(body);
+    let mut taken = calls::names(body);
+    spliced(body, &mut |stmt| {
+        let Statement::Assign(mask) = &**stmt else {
+            return None;
+        };
+        let Some((Operation::Where, [test, arms @ ..])) = mask.value.operation() else {
+            return None;
+        };
+        let test = tests.get(test.as_var()?)?;
+        let dtype = *types.get(&mask.name)?;
+        let given = arms.iter().map(|arm| match arm.as_var() {
+            Some(name) => types.get(name).copied(),
+            None => arm.as_literal().map(|_| dtype),
+        });
+        let given: Option<Vec<DType>> = given.collect();
+        if promote(Some(Operation::Add), &given?) != dtype {
+            return None;
+        }
+        let tests = [test.clone(), truth(true)];
+        let arms = tests.into_iter().zip(arms.iter().cloned());
+        Some(choice(mask.name, arms, dtype, &types, &mut taken))
+    })
 }
+
+/// `body` with an operation on a choice the choice of what the operation gives, where every branch but at most one
+/// gives a literal or a value that is there already: `exp(i < j ? -inf : x)` is `i < j ? 0 : exp(x)`, and a `where` by a
+/// choice of true and false is the choice by its test. A sum and a scale stay outside, and a sum takes them in, but for
+/// a choice of an infinity: the sum is that infinity there, and no term of it can be taken out. A
+/// literal its type rounds is a value like any other: the operation reads what it was rounded to. What the operation
+/// gives of a literal has the type the operation computes at, so one the body says none of stays outside.
+pub(crate) fn operations_into_choices(body: &Body) -> Result<Body> {
+    let mut literals: HashMap<Name, Expression> = HashMap::new();
+    let mut selects: HashMap<Name, Select> = HashMap::new();
+    for stmt in body.iter_stmts() {
+        match &*stmt {
+            Statement::Let(held) => {
+                if let Some(literal) = held.value.as_literal()
+                    && held
+                        .dtype
+                        .is_none_or(|dtype| dtype.holds(literal.value.as_f64()))
+                {
+                    literals.insert(held.name, held.value.clone());
+                }
+            }
+            Statement::Select(select)
+                if select.branches.last().is_some_and(|b| b.select.is_truthy()) =>
+            {
+                selects.insert(select.name, select.clone());
+            }
+            _ => {}
+        }
+    }
+    if selects.is_empty() {
+        return Ok(body.clone());
+    }
+    let types = value_types(body);
+    let infinities = Infinities::of(body);
+    let mut taken = calls::names(body);
+    let mut failed = None;
+    let out = spliced(body, &mut |stmt| {
+        let Statement::Assign(on) = &**stmt else {
+            return None;
+        };
+        let (select, arms) = match given_by(on, &selects, &literals, &infinities, &types) {
+            Ok(found) => found?,
+            Err(err) => {
+                failed.get_or_insert(err);
+                return None;
+            }
+        };
+        let dtype = types.get(&on.name).copied()?;
+        let tests = select.branches.iter().map(|branch| branch.select.clone());
+        // What the operation gives of a literal is a literal of its type, or it is computed as any other value is.
+        let holds = |arm: &Expression| match arm.as_literal() {
+            Some(literal) => !dtype.is_whole() || dtype.holds(literal.value.as_f64()),
+            None => true,
+        };
+        (arms.iter().all(holds))
+            .then(|| choice(on.name, tests.zip(arms), dtype, &types, &mut taken))
+    });
+    match failed {
+        Some(err) => Err(err),
+        None => Ok(out),
+    }
+}
+
+/// The choice the operation `on` reads and what the operation gives of each branch, where it computes at most one.
+fn given_by<'a>(
+    on: &Assign,
+    selects: &'a HashMap<Name, Select>,
+    literals: &HashMap<Name, Expression>,
+    infinities: &Infinities,
+    types: &HashMap<Name, DType>,
+) -> Result<Option<(&'a Select, Vec<Expression>)>> {
+    let Some((op, args)) = on.value.operation() else {
+        return Ok(None);
+    };
+    let sum = affine_node(op, args, ExprClass::Value);
+    for name in &on.value.free_vars() {
+        let Some(select) = selects.get(name) else {
+            continue;
+        };
+        let infinite = |branch: &SelectBranch| {
+            let literal = literals
+                .get(&branch.value)
+                .and_then(|value| value.as_literal());
+            literal.is_some_and(|lit| lit.value.as_f64().is_infinite())
+        };
+        if sum && !select.branches.iter().any(infinite) {
+            continue;
+        }
+        // A quotient of integers is a whole number, which folding two literals is not.
+        if op == Operation::Divide && types.get(name).is_some_and(|dtype| dtype.is_whole()) {
+            continue;
+        }
+        let mut arms = Vec::with_capacity(select.branches.len());
+        let mut computed = 0;
+        for branch in select.branches.iter() {
+            let literal = literals.get(&branch.value);
+            let held = literal.cloned();
+            let held = held.unwrap_or_else(|| Expression::var(&branch.value));
+            let arm = on.value.substitute(&HashMap::from([(*name, held)]));
+            let arm = match arm.operation() {
+                Some((Operation::Where, [test, yes, no])) if test.as_literal().is_some() => {
+                    if test.is_truthy() { yes } else { no }.clone()
+                }
+                _ => match settled(&arm, infinities, types) {
+                    Some(value) => value,
+                    None => arm.simplify_as(&SimplifyCtx::empty(), ExprClass::Value)?,
+                },
+            };
+            if arm.as_var().is_none() && arm.as_literal().is_none() {
+                // An operation on a literal and a value is one more than the choice took, but for a sum, which takes
+                // every term anyway.
+                computed += if literal.is_some() && !sum { 2 } else { 1 };
+            }
+            arms.push(arm);
+        }
+        if computed <= 1 {
+            return Ok(Some((select, arms)));
+        }
+    }
+    Ok(None)
+}
+
+/// The select `name` of `arms`, each with the test it is taken under, with the values it picks from defined ahead of
+/// it: a literal and what an arm computes say the type `dtype` of the choice, and a value the choice's type does not
+/// hold as it is (an integer of another type, a float of more bits, any float in an integer choice) is converted ahead
+/// of it, so a branch that is all that is left of an operation is at the type the operation gave.
+pub(crate) fn choice(
+    name: Name,
+    arms: impl Iterator<Item = (Expression, Expression)>,
+    dtype: DType,
+    types: &HashMap<Name, DType>,
+    taken: &mut HashSet<Name>,
+) -> Body {
+    let mut out: Vec<Arc<Statement>> = Vec::new();
+    let mut branches: Vec<SelectBranch> = Vec::new();
+    for (select, arm) in arms {
+        let other = |name: &Name| {
+            types.get(name).is_some_and(|held| {
+                let wider = !held.is_whole()
+                    && !dtype.is_whole()
+                    && promote(None, &[*held, dtype]) == dtype;
+                *held != dtype && !wider
+            })
+        };
+        let held = (arm.as_var()).filter(|held| !other(held));
+        let value = held.copied().unwrap_or_else(|| fresh(&name, taken));
+        if arm.as_literal().is_some() {
+            out.push(Arc::new(Statement::Let(Let {
+                name: value,
+                value: arm,
+                dtype: Some(dtype),
+            })));
+        } else if held.is_none() {
+            out.push(assign(&value, arm, Some(dtype)));
+        }
+        branches.push(SelectBranch { value, select });
+    }
+    out.push(Arc::new(Statement::Select(Select {
+        name,
+        branches: branches.into(),
+    })));
+    Body::new(out)
+}
+
+/// `body` with each statement `by` gives others for those others.
+pub(crate) fn spliced(body: &Body, by: &mut dyn FnMut(&Arc<Statement>) -> Option<Body>) -> Body {
+    let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
+    for stmt in body.stmts() {
+        let nested = stmt.nested();
+        if !nested.is_empty() {
+            let bodies = nested.iter().map(|child| spliced(child, by)).collect();
+            out.push(with_bodies(stmt, bodies));
+            continue;
+        }
+        match by(stmt) {
+            Some(others) => out.extend(others.stmts().iter().cloned()),
+            None => out.push(stmt.clone()),
+        }
+    }
+    body.rebuilt(out)
+}
+
+// --- one select ---------------------------------------------------------------------------------------------
 
 /// `body` with every select of a select written as one select, and every branch that binds what the next one binds
 /// folded into it.
 pub fn flatten_selects(body: &Body) -> Result<Body> {
     let reads = read_counts(body, &HashSet::new());
-    scope(body, &reads, &SimplifyCtx::empty())
+    let (mut selects, mut loads) = (HashMap::new(), HashMap::new());
+    scope(
+        body,
+        &reads,
+        &mut selects,
+        &mut loads,
+        &SimplifyCtx::empty(),
+    )
 }
 
-fn scope(body: &Body, reads: &HashMap<Name, usize>, ctx: &SimplifyCtx) -> Result<Body> {
-    let mut selects: HashMap<Name, Select> = HashMap::new();
-    let mut loads: HashMap<Name, Cell> = HashMap::new();
+/// One scope of `body`, beside the selects and the cells the scopes around it hold: a select another one picks may
+/// stand further out than it.
+fn scope(
+    body: &Body,
+    reads: &HashMap<Name, usize>,
+    selects: &mut HashMap<Name, Select>,
+    loads: &mut HashMap<Name, Cell>,
+    ctx: &SimplifyCtx,
+) -> Result<Body> {
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         let mut stmt = stmt.clone();
@@ -180,7 +427,7 @@ fn scope(body: &Body, reads: &HashMap<Name, usize>, ctx: &SimplifyCtx) -> Result
             let inner = inner_ctx(ctx, &stmt);
             let bodies: Result<Vec<Body>> = nested
                 .iter()
-                .map(|child| scope(child, reads, &inner))
+                .map(|child| scope(child, reads, selects, loads, &inner))
                 .collect();
             stmt = with_bodies(&stmt, bodies?);
         }
@@ -192,7 +439,7 @@ fn scope(body: &Body, reads: &HashMap<Name, usize>, ctx: &SimplifyCtx) -> Result
                 loads.insert(recur.name, Cell::Recur(recur.args.to_vec()));
             }
             Statement::Select(select) => {
-                let one = one_select(select, &selects, &loads, reads, ctx)?;
+                let one = one_select(select, selects, loads, reads, ctx)?;
                 if one != *select {
                     stmt = Arc::new(Statement::Select(one.clone()));
                 }
@@ -220,16 +467,16 @@ fn one_select(
                 && inner
                     .branches
                     .last()
-                    .is_some_and(|last| is_true(&last.select))
+                    .is_some_and(|last| last.select.is_truthy())
         });
         let Some(inner) = inner else {
             branches.push(branch.clone());
             continue;
         };
         for held in inner.branches.iter() {
-            let select = if is_true(&held.select) {
+            let select = if held.select.is_truthy() {
                 branch.select.clone()
-            } else if is_true(&branch.select) {
+            } else if branch.select.is_truthy() {
                 held.select.clone()
             } else {
                 Expression::binary(
@@ -251,11 +498,23 @@ fn one_select(
             branches[position].value = next.value;
         }
     }
+    if let [.., kept, under, last] = &branches[..]
+        && last.select.is_truthy()
+        && (kept.value == last.value || same_cell(kept, last, loads, ctx)?)
+        && let Some(test) = all_but_kept(&kept.select, &under.select, ctx)
+    {
+        let under = SelectBranch {
+            value: under.value,
+            select: test,
+        };
+        let at = branches.len() - 3;
+        branches.splice(at..at + 2, [under]);
+    }
     // Two branches side by side that bind one value, the second under no test, are the second.
     let mut position = 0;
     while position + 1 < branches.len() {
         if branches[position].value == branches[position + 1].value
-            && is_true(&branches[position + 1].select)
+            && branches[position + 1].select.is_truthy()
         {
             branches.remove(position);
             position = position.saturating_sub(1);
@@ -267,6 +526,25 @@ fn one_select(
         name: select.name,
         branches: reached(&branches, ctx).into(),
     })
+}
+
+/// The test that holds where `under` does and `kept`, which is `under` and one test more, does not.
+fn all_but_kept(kept: &Expression, under: &Expression, ctx: &SimplifyCtx) -> Option<Expression> {
+    let tests = |test: &Expression| test.chain(Operation::LogicalAnd);
+    let (kept, under_all) = (tests(kept), tests(under));
+    if !under_all.iter().all(|test| kept.contains(test)) {
+        return None;
+    }
+    let mut more = kept.iter().filter(|test| !under_all.contains(test));
+    let (Some(one), None) = (more.next(), more.next()) else {
+        return None;
+    };
+    let rest = one.failed(ctx)?;
+    Some(Expression::binary(
+        Operation::LogicalAnd,
+        under.clone(),
+        rest,
+    ))
 }
 
 // --- what a branch takes ------------------------------------------------------------------------------------
@@ -352,7 +630,7 @@ fn reach(branches: &[SelectBranch], ctx: &SimplifyCtx) -> (Vec<Reach>, bool) {
         // The values of `before` the branch takes, or `None` where its test says something else.
         let taken = if none_left {
             Some(Vec::new())
-        } else if is_true(&branch.select) {
+        } else if branch.select.is_truthy() {
             none_left = true;
             before.map(|coordinate| left[&coordinate].clone())
         } else if let Some(test) = bounded(&branch.select, ctx) {
@@ -400,16 +678,14 @@ fn reach_through(
     for branch in branches {
         compared_integers(&branch.select, &coordinate, &mut compared);
     }
-    let mut taken: HashSet<Name> = ctx.ranges.keys().copied().collect();
+    let mut taken: Vec<Name> = ctx.ranges.keys().copied().collect();
     taken.extend(branches.iter().flat_map(|branch| branch.select.free_vars()));
+    compared.retain(|(integer, _)| integer.has_range(ctx));
+    let stands = stand_ins(compared, taken);
     let mut told = ctx.clone();
-    let mut stands = Vec::with_capacity(compared.len());
-    for (integer, depth) in compared {
-        if let Some(range) = integer.range(ctx) {
-            let stand = fresh(&Name::new("t"), &mut taken);
-            told.ranges.insert(stand, range);
-            stands.push((stand, integer, depth));
-        }
+    for (stand, integer, _) in &stands {
+        told.ranges
+            .extend(integer.range(ctx).map(|range| (*stand, range)));
     }
     let tested: Vec<SelectBranch> = branches
         .iter()
@@ -419,11 +695,7 @@ fn reach_through(
         })
         .collect();
     let (reach, none_left) = reach(&tested, &told);
-    let stood = stands
-        .into_iter()
-        .map(|(stand, integer, _)| (stand, integer))
-        .collect();
-    (reach, none_left, stood)
+    (reach, none_left, stood_for(&stands))
 }
 
 /// `span` as a range of a coordinate of `ctx`: itself where it is one, and where its coordinate stands for the
@@ -445,20 +717,30 @@ fn of_coordinate(span: Span, stood: &HashMap<Name, Expression>, ctx: &SimplifyCt
     })
 }
 
+/// The values of one coordinate each branch of `chosen` takes, its first value and its last, where it takes one range
+/// of one.
+pub(super) fn taken(chosen: &Select, ctx: &SimplifyCtx) -> Vec<Option<(Name, i128, i128)>> {
+    let (reach, _) = reach(&chosen.branches, ctx);
+    let span = |reach: Reach| reach.span.map(|span| (span.coordinate, span.lo, span.hi));
+    reach.into_iter().map(span).collect()
+}
+
 /// `branches` without those no point reaches, the last of the rest under no test where no point is left past it,
-/// each integer of coordinates the tests compare read as a coordinate ([`reach_through`]).
+/// each integer of coordinates the tests compare read as a coordinate ([`reach_through`]), and each test beside what
+/// the ones ahead of it leave (`j < i` after `j < i`).
 fn reached(branches: &[SelectBranch], ctx: &SimplifyCtx) -> Vec<SelectBranch> {
-    let (reach, none_left, _) = reach_through(branches, ctx);
-    let mut kept: Vec<SelectBranch> = branches
-        .iter()
-        .zip(&reach)
-        .filter(|(_, reach)| reach.reached)
-        .map(|(branch, _)| branch.clone())
-        .collect();
-    match kept.last_mut() {
-        Some(last) if none_left => {
-            last.select = Expression::literal(Num::Bool(true), LitType::Bool)
+    let (reach, mut none_left, _) = reach_through(branches, ctx);
+    let mut left = Facts::default();
+    let mut kept = Vec::with_capacity(branches.len());
+    for (branch, reach) in branches.iter().zip(&reach) {
+        if reach.reached && !left.with(&branch.select, ctx).is_empty() {
+            kept.push(branch.clone());
+            left = left.without(&branch.select, ctx);
         }
+    }
+    none_left |= left.is_empty();
+    match kept.last_mut() {
+        Some(last) if none_left => last.select = truth(true),
         Some(_) => {}
         // A select no point reaches binds nothing anywhere: it stays as written.
         None => return branches.to_vec(),
@@ -555,8 +837,117 @@ fn runs(reach: &[Reach]) -> Vec<Vec<(usize, Span)>> {
 }
 
 /// `root` with one run of copies among the branches of `site`'s select merged, or `None` where it holds none.
-/// `reads` holds how often each name of `root` is read, once it was counted.
+/// `reads` holds how often each name of `root` is read, once it was counted. A copy that is a choice itself stands in
+/// the select as its own branches ([`flatten_selects`]), so the select is read by its copies too ([`by_span`]).
 fn merged_at(
+    root: &Body,
+    site: &Site,
+    elsewhere: &HashSet<Name>,
+    reads: &mut Option<HashMap<Name, usize>>,
+) -> Result<Option<Body>> {
+    if let Some(merged) = merged_branches(root, site, elsewhere, reads)? {
+        return Ok(Some(merged));
+    }
+    let Statement::Select(chosen) = &*site.stmt else {
+        return Ok(None);
+    };
+    let mut tested: Vec<Name> = Vec::new();
+    for name in (chosen.branches.iter()).flat_map(|branch| branch.select.free_vars()) {
+        if site.ctx.ranges.contains_key(&name) && !tested.contains(&name) {
+            tested.push(name);
+        }
+    }
+    for coordinate in tested {
+        if let Some((root, site)) = by_span(root, site, chosen, coordinate)
+            && let Some(merged) = merged_branches(&root, &site, elsewhere, &mut None)?
+        {
+            return Ok(Some(merged));
+        }
+    }
+    Ok(None)
+}
+
+/// `root` and `site` with the branches of the site's select `chosen` that take one range of `coordinate`, each but
+/// the last under a test of something else too, one branch that binds a select of them: `a when 0 == c && i < 3`,
+/// `b when 0 == c` is `0 == c` of `a when i < 3`, `b`. `None` where no two branches do.
+fn by_span(root: &Body, site: &Site, chosen: &Select, coordinate: Name) -> Option<(Body, Site)> {
+    let ctx = &site.ctx;
+    let of_it = |e: &Expression| e.free_vars().into_iter().eq([coordinate]);
+    // The branches a test of the coordinate alone decides, and the one no test does, which takes what they leave.
+    let plain = |branch: &&SelectBranch| {
+        branch.select.is_truthy() || of_it(&branch.select) && bounded(&branch.select, ctx).is_some()
+    };
+    let alone: Vec<SelectBranch> = chosen.branches.iter().filter(plain).cloned().collect();
+    let mut spans = reach(&alone, ctx).0.into_iter().map(|reach| reach.span);
+    let mut taken: HashSet<Name> = super::calls::names(root);
+    let (mut inner, mut branches) = (Vec::new(), Vec::new());
+    // The branches since the last one decided so.
+    let mut under: Vec<SelectBranch> = Vec::new();
+    for branch in chosen.branches.iter() {
+        if !plain(&branch) {
+            under.push(branch.clone());
+            continue;
+        }
+        // What each of them tests beside the range this branch takes, for as many as take it.
+        let last = branch.select.is_truthy();
+        let span = spans.next().flatten();
+        let beside = |of: &SelectBranch| {
+            let (bounds, rest): (Vec<_>, Vec<_>) =
+                (of.select.chain(Operation::LogicalAnd).into_iter()).partition(of_it);
+            let all = |tests: Vec<Expression>| {
+                (tests.into_iter()).reduce(|a, b| Expression::binary(Operation::LogicalAnd, a, b))
+            };
+            let within = match all(bounds) {
+                Some(bounds) => bounded(&bounds, ctx) == span,
+                None => last,
+            };
+            let select = all(rest).filter(|_| within && span.is_some())?;
+            Some(SelectBranch {
+                value: of.value,
+                select,
+            })
+        };
+        let mut held: Vec<SelectBranch> = under.iter().rev().map_while(beside).collect();
+        under.truncate(under.len() - held.len());
+        branches.append(&mut under);
+        let mut branch = branch.clone();
+        if !held.is_empty() {
+            held.reverse();
+            held.push(SelectBranch {
+                value: branch.value,
+                select: truth(true),
+            });
+            branch.value = fresh(&chosen.name, &mut taken);
+            inner.push(Arc::new(Statement::Select(Select {
+                name: branch.value,
+                branches: held.into(),
+            })));
+        }
+        branches.push(branch);
+    }
+    if inner.is_empty() {
+        return None;
+    }
+    branches.append(&mut under);
+    let stmt = Arc::new(Statement::Select(Select {
+        name: chosen.name,
+        branches: branches.into(),
+    }));
+    let mut path = site.path.clone();
+    *path.last_mut()? += inner.len();
+    inner.push(stmt.clone());
+    let root = replaced(root, &site.path, inner);
+    let site = Site {
+        path,
+        axes: site.axes.clone(),
+        ctx: ctx.clone(),
+        stmt,
+    };
+    Some((root, site))
+}
+
+/// [`merged_at`], a branch at a time.
+fn merged_branches(
     root: &Body,
     site: &Site,
     elsewhere: &HashSet<Name>,
@@ -589,42 +980,31 @@ fn merged_at(
                 return Ok(None);
             }
         }
-        // The copies from the first one that are one body at a stride, else those from the next one.
-        for start in 0..run.len() - 1 {
-            let Ok(proved) = prove(&slices[start..]) else {
-                continue;
-            };
-            // A copy beside them that the proof does not pair with them is that body at its place all the same
-            // where the two are one kernel there ([`placed`]): the first chunk of a walk.
-            let at = |place: usize| place as i64 - start as i64;
-            let (mut first, mut last) = (start, start + proved.steps);
-            while first > 0 && placed(&proved, at(first - 1), &slices[first - 1])? {
-                first -= 1;
+        // The copies from the first one that are one body at a stride, else those from the next one, and where no two
+        // stand so, one and the copy ahead of it: the first chunk of two reads what the walk starts from.
+        let mut found: Vec<(usize, Proved)> = (0..run.len() - 1)
+            .filter_map(|start| Some((start, prove(&slices[start..]).ok()?)))
+            .collect();
+        if found.is_empty() {
+            for (ahead, pair) in slices.windows(2).enumerate() {
+                found.extend(alone(&pair[1], &pair[0], -1)?.map(|proved| (ahead, proved)));
             }
-            while last < run.len() && placed(&proved, at(last), &slices[last])? {
-                last += 1;
-            }
-            let copies = &run[first..last];
+        }
+        for (start, proved) in found {
+            let ahead = usize::from(proved.steps == 1);
+            let steps = proved.steps + ahead;
+            let copies = &run[start..start + steps];
             // The merge takes out of the body the copies the select alone reads. A copy another statement reads
             // stays, so merging fewer than two of the others would add the one body and take none away.
             let reads = reads.get_or_insert_with(|| read_counts(root, elsewhere));
-            let alone = |(position, _): &&(usize, Span)| {
+            let its = |(position, _): &&(usize, Span)| {
                 reads.get(&chosen.branches[*position].value) == Some(&1)
             };
-            if copies.iter().filter(alone).count() < 2 {
+            if copies.iter().filter(its).count() < 2 {
                 continue;
             }
-            // The test of every value the copies took.
-            let (lo, hi) = (copies[0].1.lo as i64, copies[copies.len() - 1].1.hi as i64);
-            let at = |low: Expression, high: Expression| {
-                Expression::binary(Operation::LessEqual, low, high)
-            };
-            let test = Expression::binary(
-                Operation::LogicalAnd,
-                at(Expression::int(lo), Expression::var(&coordinate)),
-                at(Expression::var(&coordinate), Expression::int(hi)),
-            )
-            .simplify(&site.ctx)?;
+            let (lo, hi) = (copies[0].1.lo, copies[copies.len() - 1].1.hi);
+            let test = lies_in(&Expression::var(&coordinate), lo, hi).simplify(&site.ctx)?;
             // The step a point stands at: the range its coordinate lies in, counted from the first copy's. A point
             // the copies leave to another branch stands at the first step: the one body is computed there too,
             // and reads inside its buffers where the first copy did.
@@ -635,38 +1015,142 @@ fn merged_at(
             );
             let origin = run[start].1.lo as i64 / width;
             let mut step = Expression::binary(Operation::Subtract, chunk, Expression::int(origin));
-            if !is_true(&test) {
+            if !test.is_truthy() {
                 step = Expression::new(Expr::Ternary(test.clone(), step, Expression::int(0)));
             }
-            let place = Expression::var(PLACE);
-            let Ok(moved) = proved.at(&By::Walk(place), last - start) else {
+            let place = Expression::binary(
+                Operation::Subtract,
+                Expression::var(PLACE),
+                Expression::int(ahead as i64),
+            );
+            let Ok(moved) = proved.at(&By::Walk(place), 0..steps as i64) else {
                 continue;
             };
-            // The one branch takes the first copy's place.
             let merged: Vec<usize> = copies.iter().map(|(position, _)| *position).collect();
-            let select = |value: Name| {
-                let mut branches = Vec::new();
-                for (position, branch) in chosen.branches.iter().enumerate() {
-                    if !merged.contains(&position) {
-                        branches.push(branch.clone());
-                    } else if merged.iter().all(|other| position <= *other) {
-                        branches.push(SelectBranch {
-                            value,
-                            select: test.clone(),
-                        });
-                    }
-                }
-                Arc::new(Statement::Select(Select {
-                    name: chosen.name,
-                    branches: reached(&branches, &site.ctx).into(),
-                }))
-            };
+            let select = |value| one_branch(chosen, &merged, value, &test, &site.ctx);
             return site
                 .with(root, &apart.called(&moved), &step, &select)
                 .map(Some);
         }
     }
+    let beside = reach.iter().zip(&reach[1..]).enumerate();
+    for (position, spans) in beside {
+        let (Some(a), Some(b)) = (spans.0.span, spans.1.span) else {
+            continue;
+        };
+        if a.coordinate != b.coordinate || (a.hi + 1 != b.lo && b.hi + 1 != a.lo) {
+            continue;
+        }
+        let both = [(position, a), (position + 1, b)];
+        let reads = reads.get_or_insert_with(|| read_counts(root, elsewhere));
+        let alone = |at: usize| reads.get(&chosen.branches[at].value) == Some(&1);
+        if !both.iter().all(|(at, _)| alone(*at)) {
+            continue;
+        }
+        for (one, other) in [(both[0], both[1]), (both[1], both[0])] {
+            if let Some(merged) = covered(root, site, chosen, one, other)? {
+                return Ok(Some(merged));
+            }
+        }
+    }
     Ok(None)
+}
+
+/// `root` with the branches `one` and `other` of `site`'s select, two branches side by side, one branch: the body of
+/// `one`, where that body at the values `other` takes is what `other` computes ([`is_copy`]). `None` where it is not.
+///
+/// An edge the source writes apart is the body beside it at the edge: the first steps of a causal convolution read a
+/// history the later ones do not, and the body that reads either reads none of it past them. What `one` is guarded by
+/// because it is computed at every value is read under the values it takes, so that its guards say nothing there.
+fn covered(
+    root: &Body,
+    site: &Site,
+    chosen: &Select,
+    (at, one): (usize, Span),
+    (beside, other): (usize, Span),
+) -> Result<Option<Body>> {
+    let value = |position: usize| Expression::var(&chosen.branches[position].value);
+    let coordinate = Expression::var(&one.coordinate);
+    let mine = slice(root, site, &value(at), &HashMap::new())?;
+    let mine = read_under(&mine, &lies_in(&coordinate, one.lo, one.hi), &site.ctx)?;
+    let theirs = slice(root, site, &value(beside), &within_span(&other))?;
+    let apart = Apart::of(vec![mine, theirs])?;
+    let [mine, theirs] = &apart.copies[..] else {
+        return Ok(None);
+    };
+    // Written out, a copy has names of its own: the store says which of them the coordinate is.
+    let (_, _, store) = taken_off(mine)?;
+    let place = site.axes.iter().position(|axis| *axis == one.coordinate);
+    let Some(named) = place.and_then(|place| store.index[place].as_var().copied()) else {
+        return Ok(None);
+    };
+    let there = |span: &Span| {
+        let here = Span {
+            coordinate: named,
+            ..*span
+        };
+        expanded(&read_at(mine, &within_span(&here)))
+    };
+    // Most edges are another kernel, which the body at their values tells alone.
+    let (edge, theirs) = (there(&other)?, expanded(theirs)?);
+    if !stands_alone(&theirs)? || !one_kernel(&edge, &theirs)? {
+        return Ok(None);
+    }
+    let here = there(&one)?;
+    if !stands_alone(&here)? || !is_copy(&edge, &theirs, &[&here])? {
+        return Ok(None);
+    }
+    let mine = read_at(mine, &HashMap::from([(named, Expression::var(PLACE))]));
+    let (lo, hi) = (one.lo.min(other.lo), one.hi.max(other.hi));
+    let test = lies_in(&coordinate, lo, hi).simplify(&site.ctx)?;
+    // A point the two leave to another branch computes the body too: it stands at the first value they take.
+    let step = match test.is_truthy() {
+        true => coordinate,
+        false => Expression::new(Expr::Ternary(
+            test.clone(),
+            coordinate,
+            Expression::int(lo as i64),
+        )),
+    };
+    let select = |value| one_branch(chosen, &[at, beside], value, &test, &site.ctx);
+    site.with(root, &apart.called(&mine), &step, &select)
+        .map(Some)
+}
+
+/// `lo <= value <= hi`.
+pub(super) fn lies_in(value: &Expression, lo: i128, hi: i128) -> Expression {
+    let at =
+        |low: Expression, high: Expression| Expression::binary(Operation::LessEqual, low, high);
+    Expression::binary(
+        Operation::LogicalAnd,
+        at(Expression::int(lo as i64), value.clone()),
+        at(value.clone(), Expression::int(hi as i64)),
+    )
+}
+
+/// `chosen` with one branch, `value` under `test`, in the place of the first of the branches `merged`.
+fn one_branch(
+    chosen: &Select,
+    merged: &[usize],
+    value: Name,
+    test: &Expression,
+    ctx: &SimplifyCtx,
+) -> Arc<Statement> {
+    let mut branches = Vec::new();
+    for (position, branch) in chosen.branches.iter().enumerate() {
+        if !merged.contains(&position) {
+            branches.push(branch.clone());
+        } else if merged.iter().all(|other| position <= *other) {
+            branches.push(SelectBranch {
+                value,
+                select: test.clone(),
+            });
+        }
+    }
+    Arc::new(Statement::Select(Select {
+        name: chosen.name,
+        branches: reached(&branches, ctx).into(),
+    }))
 }
 
 /// Whether `copy`, a branch's body, is the proved body at the step `step` ([`is_copy`]), with a recurrence read before
@@ -678,11 +1162,31 @@ fn merged_at(
 /// seed written in, the normal form folds it the same way. An edge the source writes another way is another kernel,
 /// and stays a branch.
 pub(super) fn placed(proved: &Proved, step: i64, copy: &Body) -> Result<bool> {
-    let at = |step: i64| proved.at(&By::Step(step), 1);
+    placed_from(proved, step, copy, &Ok)
+}
+
+/// [`placed`], where `copy` is what `from` makes of the proved body at its step.
+pub(super) fn placed_from(
+    proved: &Proved,
+    step: i64,
+    copy: &Body,
+    from: &dyn Fn(Body) -> Result<Body>,
+) -> Result<bool> {
+    let at = |step: i64| proved.at(&By::Step(step), 0..1);
     match (at(step), at(0), at(proved.steps as i64 - 1)) {
-        (Ok(there), Ok(first), Ok(last)) => is_copy(&there, copy, &[&first, &last]),
+        (Ok(there), Ok(first), Ok(last)) => is_copy(&from(there)?, copy, &[&first, &last]),
         _ => Ok(false),
     }
+}
+
+/// The step `body` is, told from `beside`, which is that step at the place `by` from it and another body as it stands.
+pub(super) fn alone(body: &Body, beside: &Body, by: i64) -> Result<Option<Proved>> {
+    for proved in Proved::alone(body, beside, by) {
+        if placed(&proved, by, beside)? {
+            return Ok(Some(proved));
+        }
+    }
+    Ok(None)
 }
 
 /// The coordinate of `span` at the values of the span: its place in a range of that width, past the start of the
@@ -733,6 +1237,234 @@ for s in 0..5:
     }
 
     #[test]
+    fn a_select_takes_in_one_that_stands_in_a_loop_around_it() {
+        let seen = text(
+            &flatten_selects(&body(
+                "
+for i in 0..8:
+  a = load A[i]
+  b = load B[i]
+  inner = select:
+    a when i < 5
+    b when true
+  for j in 0..4:
+    c = load C[j]
+    v = select:
+      c when i < 3
+      inner when true
+    out[i, j] = v
+",
+            ))
+            .unwrap(),
+        );
+        let chosen = seen.split("v = select:").nth(1).unwrap_or_default();
+        assert!(chosen.contains("a when i < 5"), "{seen}");
+    }
+
+    /// A causal convolution of a history of three values ahead of `x`, the steps that read the history apart from
+    /// the ones that read none of it.
+    const EDGE: &str = "
+for c in 0..5:
+  for k in 0..4:
+    w = load w[k]
+    h = load h[c + k < 3 ? c + k : 0]
+    x = load x[c + k < 3 ? 0 : c + k - 3]
+    y = select:
+      h when c + k < 3
+      x when true
+    a = w * y
+    p <- add(p, a) over k
+  for k in 0..4:
+    w = load w[k]
+    x = load x[(c < 3 ? 0 : c - 3) + k]
+    a = w * x
+    q <- add(q, a) over k
+  v = select:
+    p when c < 3
+    q when true
+  out[c] = v
+";
+
+    #[test]
+    fn a_branch_that_is_the_one_beside_it_at_its_points_is_that_branch() {
+        let whole = EDGE
+            .split("  for k in 0..4:\n    w = load w[k]\n    x = load x[(c")
+            .next()
+            .unwrap();
+        let whole = normal(&format!("{whole}  out[c] = p\n"));
+        assert_eq!(normal(EDGE), whole);
+        // The edge is read where the others are and the others at the edge, whichever of the two is written out whole.
+        let guarded = EDGE.replace("c + k", "(c < 3 ? c : 0) + k");
+        assert_eq!(normal(&guarded), whole);
+    }
+
+    #[test]
+    fn the_second_chunk_of_two_is_the_chunk_it_is_in_a_walk_of_more() {
+        // The first chunk reads what the state starts from, so the two are no two copies. The second alone says what a
+        // chunk is, and at the place ahead it is the first.
+        let walk = |first: &str, steps: usize| {
+            let (mut more, mut tests) = (String::new(), String::new());
+            for n in 1..steps {
+                more.push_str(&format!(
+                    "    q{n} = load q[8 * {n} + i]
+    s{n} = call S[a, z]({n} - 1, i)
+    p{n} = q{n} * s{n}
+"
+                ));
+                tests.push_str(&format!("      p{n} when {n} == c\n"));
+            }
+            normal(&format!(
+                "sub start(i in 0..8) -> s:
+  s = load z[i]
+sub S(t in 0..{steps}, i in 0..8) -> s seed start[z]:
+  x = load a[8 * t + i]
+  back = recur(t - 1, i)
+  s = x * back
+for c in 0..{steps}:
+  for i in 0..8:
+    q0 = load q[{first}]
+    s0 = load z[i]
+    p0 = q0 * s0
+{more}    v = select:
+{tests}      p0 when true
+    out[c, i] = v"
+            ))
+        };
+        for steps in [2, 3] {
+            let seen = walk("i", steps);
+            assert!(!seen.contains("select"), "{steps} {seen}");
+            assert!(seen.contains("](a0 - 1, a1)"), "{steps} {seen}");
+            // A first chunk that reads its input elsewhere is another body, and stays a branch.
+            let other = walk("7 - i", steps);
+            assert!(other.contains("select"), "{steps} {other}");
+        }
+    }
+
+    #[test]
+    fn an_operation_goes_into_a_choice_of_literals() {
+        let chosen = |literal: &str, load: &str| {
+            let source = format!(
+                "let {literal}\nfor i in 0..8:\n  {load}x = load X[i]\n  c = select:\n    a when i < 3\n    x when true\n  e = exp(c)\n  out[i] = e"
+            );
+            let formed = crate::normalize::written_out(&body(&source)).unwrap();
+            text(&formed)
+        };
+        let mask = chosen("a = -inf", "f32 ");
+        assert!(
+            mask.contains("let f32 v") && mask.contains("= 0.0"),
+            "{mask}"
+        );
+        assert!(mask.contains("= exp(in0)"), "{mask}");
+        // What it gives of a literal has the type it computes at: f16 over f16, f32 over bf16.
+        for (literal, load, dtype) in [
+            ("f16 a = 0.5", "f16 ", "let f16 v"),
+            ("bf16 a = 0.5", "bf16 ", "let f32 v"),
+        ] {
+            let seen = chosen(literal, load);
+            assert!(
+                seen.contains(dtype) && seen.contains("= exp(in0)"),
+                "{seen}"
+            );
+        }
+        // A tenth is not a tenth in f16, f16 does not reach the next, and the last says no type.
+        for (literal, load) in [
+            ("f16 a = 0.1", "f16 "),
+            ("f16 a = -100000.0", "f16 "),
+            ("f16 a = 0.5", ""),
+        ] {
+            let seen = chosen(literal, load);
+            assert!(!seen.contains("= exp(in0)"), "{seen}");
+        }
+    }
+
+    #[test]
+    fn an_operation_on_two_values_stays_outside_their_choice() {
+        let seen = normal(
+            "for i in 0..8:\n  f32 x = load X[i]\n  f32 y = load Y[i]\n  c = select:\n    y when i < 3\n    x when true\n  e = exp(c)\n  out[i] = e",
+        );
+        assert_eq!(seen.matches("exp(").count(), 1, "{seen}");
+    }
+
+    #[test]
+    fn a_mask_is_one_choice_however_it_is_spelled() {
+        // A causal mask over scores: a test of the two coordinates, its opposite with the branches turned, a select.
+        let masked = |mask: &str| {
+            normal(&format!(
+                "for i in 0..4:\n  for j in 0..4:\n    f32 x = load X[i, j]\n    f32 y = load Y[i, j]\n{mask}    out[i, j] = v"
+            ))
+        };
+        let select = masked(
+            "    let f32 n = -2.5\n    v = select:\n      x when j <= i\n      n when true\n",
+        );
+        for mask in [
+            "    let f32 n = -2.5\n    v = select:\n      n when i < j\n      x when true\n",
+            "    let bool t = j <= i\n    v = where(t, x, -2.5)\n",
+            "    let bool t = i < j\n    v = where(t, -2.5, x)\n",
+        ] {
+            assert_eq!(masked(mask), select);
+        }
+        // A test of two values is a value: what it picks stays an operation.
+        let values = masked("    t = y <= x\n    v = where(t, x, -2.5)\n");
+        assert!(
+            values.contains("where(") && !values.contains("select"),
+            "{values}"
+        );
+    }
+
+    #[test]
+    fn copies_that_are_choices_are_merged_where_their_branches_stand_in_the_select() {
+        // Each step of `k` is a choice by `i` too. The last step's branches hold no test of `k`: nothing else is left.
+        let step = |k: usize| {
+            format!(
+                "
+    a{k} = load A[i + {k}]
+    e{k} = exp(a{k})
+    b{k} = load B[i + {k}]
+    n{k} = sin(b{k})
+"
+            )
+        };
+        let flat = format!(
+            "
+for i in 0..8:
+  for k in 0..3:
+{}{}{}    v = select:
+      e0 when 0 == k && i < 2
+      n0 when 0 == k
+      e1 when 1 == k && i < 2
+      n1 when 1 == k
+      e2 when i < 2
+      n2 when true
+    out[i, k] = v
+",
+            step(0),
+            step(1),
+            step(2)
+        );
+        let one = "
+for i in 0..8:
+  for k in 0..3:
+    a = load A[i + k]
+    e = exp(a)
+    b = load B[i + k]
+    n = sin(b)
+    v = select:
+      e when i < 2
+      n when true
+    out[i, k] = v
+";
+        assert_eq!(normal(&flat), normal(one));
+    }
+
+    #[test]
+    fn a_branch_beside_another_body_stays() {
+        // One tap more than the body beside it has at the first steps.
+        let seen = normal(&EDGE.replace("c + k < 3", "c + k < 4"));
+        assert!(seen.contains("select"), "{seen}");
+        assert_eq!(seen.matches("<- add").count(), 2, "{seen}");
+    }
+
+    #[test]
     fn a_branch_reads_the_next_ones_cell_however_its_test_is_spelled() {
         for test in ["i < s + 3 && s + 2 <= i", "i - s == 2", "i == s + 2"] {
             let seen = text(
@@ -772,15 +1504,16 @@ for s in 0..5:
         let chosen = |tests: [&str; 3]| {
             let seen = text(
                 &flatten_selects(&body(&format!(
-                    "for c in 0..12:
-  a = load A[c]
-  b = load B[c]
-  d = load D[c]
-  v = select:
-    a when {}
-    b when {}
-    d when {}
-  out[c] = v",
+                    "for r in 0..12:
+  for c in 0..12:
+    a = load A[c]
+    b = load B[c]
+    d = load D[c]
+    v = select:
+      a when {}
+      b when {}
+      d when {}
+    out[r, c] = v",
                     tests[0], tests[1], tests[2]
                 )))
                 .unwrap(),
@@ -807,6 +1540,15 @@ for s in 0..5:
         );
         // A test that says something else takes no value away.
         assert_eq!(chosen(["c < 4", "c % 2 == 0", "true"]).len(), 3);
+        // A test of two coordinates leaves the points it fails at to the ones after it.
+        assert_eq!(
+            chosen(["c < r", "c < r", "true"]),
+            ["a when c < r", "d when true"]
+        );
+        assert_eq!(
+            chosen(["c < r", "r <= c", "true"]),
+            ["a when c < r", "b when true"]
+        );
         // A chunk's number is read as a coordinate is: the tests of the quotient leave no point.
         assert_eq!(
             chosen(["1 <= c / 4", "c / 4 < 1", "true"]),
@@ -987,7 +1729,7 @@ for s in 0..5:
             "{seen}"
         );
         assert!(
-            seen.contains("load q[8 * (2 <= a0 ? a0 - 2 : 0) + a1 + 16]"),
+            seen.contains("load q[8 * (a0 < 2 ? 0 : a0 - 2) + a1 + 16]"),
             "{seen}"
         );
     }
@@ -1031,7 +1773,7 @@ for s in 0..5:
         // The one sum is read at the quotient of the joined coordinate, which every chunk's rows share: it is
         // repeated work, a subroutine over the four chunks.
         assert!(seen.contains("(p0 in 0..4) -> acc0:"), "{seen}");
-        assert!(seen.contains("load k[a0 + 8 * p0]"), "{seen}");
+        assert!(seen.contains("load k[8 * p0 + a0]"), "{seen}");
         assert!(seen.contains("](a0 / 8)"), "{seen}");
         assert_eq!(normal(&chunks(&sums(""), "")), seen);
         // A test that compares the chunk's number, the coordinate's quotient, says the same ranges: one form.
@@ -1112,5 +1854,32 @@ for c in 0..4:
         // A first chunk that starts from anything else is another kernel, and stays a branch.
         let other = normal(&walk("let f32 z0 = 1.0"));
         assert_eq!(other.matches(" when ").count(), 2, "{other}");
+    }
+
+    #[test]
+    fn the_side_of_an_inner_choice_the_outer_one_gives_anyway_is_the_last() {
+        let choice = |inner: &str| {
+            let given = format!(
+                "
+for i in 0..8:
+  for j in 0..8:
+    n = load N[j]
+    new = exp(n)
+    old = load X[i, j]
+    inner = select:
+{inner}
+    v = select:
+      inner when i == 7
+      old when true
+    out[i, j] = v
+"
+            );
+            text(&crate::normalize::normalize_body(&body(&given)).unwrap())
+        };
+        let one = choice("      new when j < 7\n      old when true");
+        assert!(!one.contains("7 == a1"), "{one}");
+        assert_eq!(choice("      old when j == 7\n      new when true"), one);
+        let first = choice("      new when 0 < j\n      old when true");
+        assert_eq!(choice("      old when j == 0\n      new when true"), first);
     }
 }

@@ -1,101 +1,332 @@
 //! The folds: a select whose branches bind one value, a condition its test decides and conditions side by side that
-//! test the same thing, a literal into the expressions that read it, and a value nothing reads.
+//! test the same thing, a literal into the expressions that read it, an operation on its neutral value, and a value
+//! nothing reads.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{assign, with_bodies};
+use super::selects::{choice, spliced};
+use super::simplify::literal_as;
+use super::{
+    AffineTerms, affine_node, affine_sum, affine_terms, assign, calls, with_bodies, without_accum,
+};
 use crate::Name;
 use crate::body::Body;
 use crate::dtype::DType;
-use crate::expr::{Expr, Expression, LitType};
+use crate::elementwise::Operation;
+use crate::expr::{Expr, ExprClass, Expression, LitType, SimplifyCtx};
+use crate::numbering::Key;
 use crate::statement::*;
+use crate::types::{given_types, literal_binding, type_under, value_types};
 
 // --- folds ----------------------------------------------------------------------------------------------
 
-/// The literal a `Let` binds its name to, when the literal reads through as itself: a float constant at the default
-/// precision, or an integer constant with no declared width.
-fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> {
-    if let Statement::Let(let_) = stmt
-        && let Expr::Literal(lit) = &*let_.value
-        && match lit.dtype {
-            // A float constant at the default precision, or an integer constant with no declared width: either reads
-            // through as the literal it is. A typed integer carries a width the literal would lose.
-            LitType::Float => let_.dtype.is_none_or(|d| d == DType::F32),
-            LitType::Int => let_.dtype.is_none(),
-            LitType::Bool => false,
+/// The infinities a body spells, and the names that may hold one: what decides where a sum is an infinity.
+///
+/// A value a kernel loads or computes is taken to be finite, so an infinity added to it is that infinity, and nothing
+/// over it is nothing. An infinity the body spells is no such value: it keeps its exact arithmetic, so a name it may
+/// reach is never taken to be finite.
+pub(crate) struct Infinities(HashMap<Name, [bool; 2]>);
+
+impl Infinities {
+    pub(crate) fn of(body: &Body) -> Infinities {
+        let mut held = Infinities(HashMap::new());
+        let stmts = body.iter_stmts();
+        // A state may be read ahead of its update, so what a name may hold is read until nothing is added.
+        loop {
+            let mut grown = false;
+            for stmt in &stmts {
+                let (name, signs) = match &**stmt {
+                    Statement::Let(a) => (a.name, held.signs(&a.value)),
+                    Statement::Assign(a) => (a.name, held.signs(&a.value)),
+                    Statement::Select(a) => {
+                        let picked = a.branches.iter().map(|branch| held.held(branch.value));
+                        (a.name, picked.fold([false; 2], either))
+                    }
+                    // The larger of two values is minus infinity only where a seed of its own is, which none is.
+                    Statement::Accum(a) => {
+                        let [minus, plus] = held.signs(&a.value);
+                        let signs = match a.op.known() {
+                            Some(Operation::Maximum) => [false, plus],
+                            Some(Operation::Minimum) => [minus, false],
+                            _ => [minus || plus; 2],
+                        };
+                        (a.name, signs)
+                    }
+                    // What a subroutine spells is not read here.
+                    Statement::Call(_) | Statement::Recur(_) => {
+                        for name in stmt.defines() {
+                            held.0.insert(name, [true; 2]);
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let before = held.held(name);
+                let signs = either(before, signs);
+                grown |= signs != before;
+                held.0.insert(name, signs);
+            }
+            if !grown {
+                return held;
+            }
         }
-    {
-        return Some((&let_.name, &let_.value));
     }
-    None
+
+    fn held(&self, name: Name) -> [bool; 2] {
+        self.0.get(&name).copied().unwrap_or_default()
+    }
+
+    /// Whether `value` may be minus infinity, and whether it may be infinity, by what the body spells.
+    fn signs(&self, value: &Expression) -> [bool; 2] {
+        match &**value {
+            Expr::Var(name) => self.held(*name),
+            Expr::Literal(lit) => {
+                let value = lit.value.as_f64();
+                [value == f64::NEG_INFINITY, value == f64::INFINITY]
+            }
+            _ => {
+                let mut signs = value.children().into_iter().map(|child| self.signs(&child));
+                match value.operation() {
+                    Some((op, _)) if op.info().copies => signs.fold([false; 2], either),
+                    Some((Operation::Where, _)) => signs.skip(1).fold([false; 2], either),
+                    _ => [signs.any(|[minus, plus]| minus || plus); 2],
+                }
+            }
+        }
+    }
+
+    /// The literal `value` is whatever it reads: a sum that adds an infinity is that infinity where no term may hold the
+    /// other, and no times a value, or nothing over it, is nothing.
+    pub(crate) fn literal(&self, value: &Expression) -> Option<Expression> {
+        let (op, args) = value.operation()?;
+        if !affine_node(op, args, ExprClass::Value) {
+            return nothing_over(value);
+        }
+        let sum = affine_terms(value, ExprClass::Value);
+        let against = |(by, term): &(f64, Expression)| {
+            let [minus, plus] = self.signs(term);
+            let same = (sum.offset > 0.0) == (*by > 0.0);
+            by.is_infinite() || if same { minus } else { plus }
+        };
+        if sum.offset.is_nan() || (sum.offset.is_infinite() && !sum.terms.iter().any(against)) {
+            return Some(Expression::float(sum.offset));
+        }
+        constant(sum)
+    }
 }
 
-/// A typed integer zero added to a value of its own type is that value: the sum is that wide already, so the `Let`
-/// decides nothing. Where the value declares no type (a load that does not say its buffer's, an untyped sum) the
-/// width of the `Let` is what makes the sum that wide, and the sum stays as written.
-pub fn fold_typed_zeros(body: &Body) -> Body {
-    // What each name declares, and the names bound to a typed zero. A name two statements define says nothing.
-    let mut declared: HashMap<Name, Option<DType>> = HashMap::new();
-    let mut zeros: HashSet<Name> = HashSet::new();
-    let declare =
-        |declared: &mut HashMap<Name, Option<DType>>, name: Name, dtype: Option<DType>| {
-            declared
-                .entry(name)
-                .and_modify(|held| *held = None)
-                .or_insert(dtype);
-        };
+/// Nothing, where `value` is nothing over a value.
+fn nothing_over(value: &Expression) -> Option<Expression> {
+    let (Operation::Divide, [over, by]) = value.operation()? else {
+        return None;
+    };
+    let nothing = over.as_literal()?.value.as_f64() == 0.0 && by.as_literal().is_none();
+    nothing.then(|| over.clone())
+}
+
+/// The literal `sum` spells, where every term of it cancels or is taken no times.
+fn constant(sum: AffineTerms) -> Option<Expression> {
+    Some(affine_sum(sum, &|_| Key::None)).filter(|sum| sum.as_literal().is_some())
+}
+
+fn either(one: [bool; 2], other: [bool; 2]) -> [bool; 2] {
+    [one[0] || other[0], one[1] || other[1]]
+}
+
+/// An operation on its neutral value is its other operand, and the larger of a value and itself is the value: `0.0 + x`,
+/// `1.0 * x`, `max(-inf, x)`, `max(x, x)`. The type must stay what it is. A float literal makes an operation over
+/// integers a float one, and a typed constant gives it its width, so an operation another type comes of stays as
+/// written. So does one over a value whose type nothing says (a load ahead of the join). A value that is a
+/// literal whatever it reads ([`Infinities::literal`]) is that literal, at the type it computes at.
+pub fn fold_neutral_operands(body: &Body) -> Body {
+    // The names bound to a constant: one with a type of its own is not spelled into its readers.
+    let mut constants: HashMap<Name, f64> = HashMap::new();
     for stmt in body.iter_stmts() {
-        match &*stmt {
-            Statement::Load(load) => {
-                for name in load.names.iter() {
-                    declare(&mut declared, *name, load.dtype);
-                }
-            }
-            Statement::Assign(assign) => declare(&mut declared, assign.name, assign.dtype),
-            Statement::Let(let_) => {
-                declare(&mut declared, let_.name, let_.dtype);
-                if let Expr::Literal(lit) = &*let_.value
-                    && lit.value.int() == Some(0)
-                    && let_.dtype.is_some_and(DType::is_integer)
-                {
-                    zeros.insert(let_.name);
-                }
-            }
-            other => {
-                for name in other.defines() {
-                    declare(&mut declared, name, None);
-                }
-            }
+        if let Statement::Let(let_) = &*stmt
+            && let Expr::Literal(lit) = &*let_.value
+        {
+            constants.insert(let_.name, lit.value.as_f64());
         }
     }
-    if zeros.is_empty() {
+    let literal = |e: &Expression| match &**e {
+        Expr::Literal(lit) => Some(lit.value.as_f64()),
+        Expr::Var(name) => constants.get(name).copied(),
+        _ => None,
+    };
+    let kept = |e: &Expression| other_operand(e, &literal);
+    fn any(e: &Expression, kept: &dyn Fn(&Expression) -> Option<Expression>) -> bool {
+        kept(e).is_some() || e.children().iter().any(|child| any(child, kept))
+    }
+    let infinities = Infinities::of(body);
+    let folds = |stmt: &Arc<Statement>| {
+        matches!(&**stmt, Statement::Assign(a)
+            if any(&a.value, &kept)
+                || infinities.literal(&a.value).is_some())
+    };
+    if !body.iter_stmts().iter().any(folds) {
         return body.clone();
     }
-    let of = |name: &Name| declared.get(name).copied().flatten();
+    let types = value_types(body);
+    fn fold(
+        e: &Expression,
+        kept: &dyn Fn(&Expression) -> Option<Expression>,
+        types: &HashMap<Name, DType>,
+    ) -> Expression {
+        let e = e.map_children(&mut |child| fold(child, kept, types));
+        let value = kept(&e).filter(|value| one_type(value, &e, types));
+        value.unwrap_or(e)
+    }
     body.map_stmts(&mut |stmt| {
-        if let Statement::Assign(sum) = &**stmt
-            && sum.dtype.is_none()
-            && let Some((crate::elementwise::Operation::Add, [left, right])) = sum.value.operation()
-            && let (Some(left), Some(right)) = (left.as_var(), right.as_var())
-        {
-            for (value, zero) in [(left, right), (right, left)] {
-                if zeros.contains(zero) && of(zero).is_some() && of(zero) == of(value) {
-                    return Some(assign(&sum.name, Expression::var(value), None));
-                }
+        Some(match &**stmt {
+            Statement::Assign(a)
+                if let Some(value) = infinities.literal(&a.value)
+                    && let Some(dtype) = a.dtype.or_else(|| type_under(&a.value, &types)) =>
+            {
+                literal_as(a.name, &value, Some(dtype))
             }
-        }
-        Some(stmt.clone())
+            Statement::Assign(a) if folds(stmt) => {
+                assign(&a.name, fold(&a.value, &kept, &types), a.dtype)
+            }
+            _ => stmt.clone(),
+        })
     })
 }
 
-/// A `Select` whose branches all bind one value is a copy of it.
+/// `body` with every value and every total saying its type, where its operands give it one, and every whole-number
+/// branch of a choice at the choice's type. The first step of the operations: a rule that gives a statement other operands then
+/// leaves its type what it was, and one that writes a statement says the type. A copy says a type only where it
+/// converts, so placement reads through any other.
+pub(crate) fn state_types(body: &Body) -> Body {
+    let types = value_types(body);
+    let mut taken = calls::names(body);
+    spliced(body, &mut |stmt| match &**stmt {
+        // A sum of f16 values said to be wider computes at f32, and an operation inside it at its own type. Its f16
+        // operands are converted ahead of it and an f16 operation inside it is a value of its own, so no spelling of the
+        // sum computes a part of it at another type.
+        Statement::Assign(a)
+            if a.dtype.is_some_and(|dtype| dtype != DType::F16)
+                && type_under(&a.value, &types) == Some(DType::F16)
+                && let Some((op, args)) = a.value.operation()
+                && affine_node(op, args, ExprClass::Value) =>
+        {
+            let mut out = Vec::new();
+            let mut wide = |operand: &Expression| {
+                if type_under(operand, &types) != Some(DType::F16) || operand.as_literal().is_some()
+                {
+                    return operand.clone();
+                }
+                let read = match operand.as_var() {
+                    Some(read) => *read,
+                    None => {
+                        let part = super::definitions::fresh(&a.name, &mut taken);
+                        out.push(assign(&part, operand.clone(), None));
+                        part
+                    }
+                };
+                let to = super::definitions::fresh(&read, &mut taken);
+                out.push(assign(&to, Expression::var(&read), Some(DType::F32)));
+                Expression::var(&to)
+            };
+            let operands = args.iter().map(&mut wide).collect();
+            out.push(assign(&a.name, Expression::apply(op, operands), a.dtype));
+            Some(Body::new(out))
+        }
+        Statement::Assign(a) => {
+            let own = a.dtype.or_else(|| types.get(&a.name).copied());
+            let copied = |name: Name| types.get(&name).copied() == own;
+            let dtype = own.filter(|_| !a.value.as_var().is_some_and(|read| copied(*read)));
+            (dtype != a.dtype).then(|| Body::new(vec![assign(&a.name, a.value.clone(), dtype)]))
+        }
+        // What a total of values of no known type is follows from them, where its loop has one trip.
+        Statement::Accum(a) if a.dtype.is_none() && type_under(&a.value, &types).is_some() => {
+            let dtype = Some(*types.get(&a.name)?);
+            let said = Statement::Accum(Accum { dtype, ..a.clone() });
+            Some(Body::new(vec![Arc::new(said)]))
+        }
+        Statement::Select(select) => {
+            let dtype = *types.get(&select.name)?;
+            let other = |name: Name| {
+                types
+                    .get(&name)
+                    .is_some_and(|held| held.is_whole() && *held != dtype)
+            };
+            let mixed = select.branches.iter().any(|b| other(b.value));
+            mixed.then(|| {
+                let branches = select.branches.iter();
+                let arms = branches.map(|b| (b.select.clone(), Expression::var(&b.value)));
+                choice(select.name, arms, dtype, &types, &mut taken)
+            })
+        }
+        _ => None,
+    })
+}
+
+/// `body` with no value and no total saying the type its operands give it anyway, the last step of the operations: what
+/// a source says of a type that follows is no other form.
+pub(crate) fn drop_computed_types(body: &Body) -> Body {
+    let given = given_types(body);
+    body.map_stmts(&mut |stmt| {
+        let given = given.get(&Arc::as_ptr(stmt));
+        Some(match &**stmt {
+            _ if given.is_none() || stmt.dtype() != given => stmt.clone(),
+            Statement::Assign(a) => assign(&a.name, a.value.clone(), None),
+            Statement::Accum(a) => Arc::new(Statement::Accum(Accum {
+                dtype: None,
+                ..a.clone()
+            })),
+            _ => stmt.clone(),
+        })
+    })
+}
+
+/// The operand an operation is: the other one where one is its neutral value, and either of two equal ones of an
+/// operation that picks one. `literal` gives the number an operand is.
+fn other_operand(
+    e: &Expression,
+    literal: &dyn Fn(&Expression) -> Option<f64>,
+) -> Option<Expression> {
+    let (op, [one, other]) = e.operation()? else {
+        return None;
+    };
+    let neutral = |e: &Expression| literal(e).is_some_and(|value| op.info().neutral == Some(value));
+    match () {
+        _ if op.info().selecting && one == other => Some(one.clone()),
+        _ if neutral(one) => Some(other.clone()),
+        _ if neutral(other) => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// Whether `value` computes at the type `e` does, where both are known.
+fn one_type(value: &Expression, e: &Expression, types: &HashMap<Name, DType>) -> bool {
+    type_under(value, types).is_some_and(|dtype| type_under(e, types) == Some(dtype))
+}
+
+/// `e`, an operation on literals and names, as the literal or the name it is whatever the names hold.
+pub(crate) fn settled(
+    e: &Expression,
+    infinities: &Infinities,
+    types: &HashMap<Name, DType>,
+) -> Option<Expression> {
+    let number = |e: &Expression| e.as_literal().map(|lit| lit.value.as_f64());
+    let other = || other_operand(e, &number).filter(|value| one_type(value, e, types));
+    infinities.literal(e).or_else(other)
+}
+
+/// A `Select` whose branches all bind one value is a copy of it, at the type of the select.
 pub fn fold_trivial_selects(body: &Body) -> Body {
+    let mut types: Option<HashMap<Name, DType>> = None;
     body.map_stmts(&mut |stmt| {
         if let Statement::Select(s) = &**stmt
-            && s.branches.iter().all(|b| b.value == s.branches[0].value)
+            && let value = s.branches[0].value
+            && s.branches.iter().all(|b| b.value == value)
         {
-            return Some(assign(&s.name, Expression::var(&s.branches[0].value), None));
+            let types = types.get_or_insert_with(|| value_types(body));
+            let own = types
+                .get(&s.name)
+                .filter(|own| types.get(&value) != Some(own));
+            return Some(assign(&s.name, Expression::var(&value), own.copied()));
         }
         Some(stmt.clone())
     })
@@ -151,14 +382,61 @@ pub fn fold_conditions(body: &Body) -> Body {
     body.rebuilt(out)
 }
 
+/// The literal `value` is: the sum it is, or, where its operands `read` a literal now, what the operation gives of it.
+fn literal_of(value: &Expression, read: bool) -> Option<Expression> {
+    let sum = constant(affine_terms(value, ExprClass::Value));
+    if sum.is_some() || !read {
+        return sum;
+    }
+    let inner = value.map_children(&mut |child| match child.operation() {
+        Some(_) => literal_of(child, true).unwrap_or_else(|| child.clone()),
+        None => child.clone(),
+    });
+    nothing_over(&inner).or_else(|| {
+        let given = inner.simplify_as(&SimplifyCtx::empty(), ExprClass::Value);
+        given.ok().filter(|value| value.as_literal().is_some())
+    })
+}
+
+/// The totals of the loop `stmt` that fold nothing but the neutral element of their operation, from that element, each
+/// bound to the element: a sum of zeros is zero, however many of them the loop walks. An operation a kernel seeds with a
+/// stand-in for its neutral element (a maximum, from `-1e30`) folds to the stand-in there, and is left as it is.
+fn neutral_totals(stmt: &Arc<Statement>) -> Vec<(Name, Arc<Statement>)> {
+    let Statement::Loop(l) = &**stmt else {
+        return Vec::new();
+    };
+    let total = |inner: &Arc<Statement>| {
+        let Statement::Accum(a) = &**inner else {
+            return None;
+        };
+        let op = a.op.known().filter(|_| l.seed && a.base.is_none())?;
+        let neutral = op.info().neutral.filter(|by| op.seed() == Some(*by))?;
+        let folded = a.value.as_literal()?.value.as_f64();
+        if folded != neutral || without_accum(stmt, a.name).is_none() {
+            return None;
+        }
+        let total = Let {
+            name: a.name,
+            value: Expression::float(neutral),
+            dtype: a.dtype,
+        };
+        Some((a.name, Arc::new(Statement::Let(total))))
+    };
+    l.body.stmts().iter().filter_map(total).collect()
+}
+
 /// Every `Let` of a float literal at the default precision, or of an integer literal with no declared width, spelled
 /// into the expressions that read it, in its scope and the scopes under it: a constant is a literal, not a binding.
-/// The `Let` stays until nothing reads it.
+/// The `Let` stays until nothing reads it. A whole number or a boolean of another type is one to a conversion to a float
+/// alone. What the literals make a literal is one to the readers behind it, so a chain
+/// of any length settles at once.
 pub fn inline_literals(body: &Body) -> Body {
-    fn scope(body: &Body, env: &HashMap<Name, Expression>) -> Body {
-        let mut env = env.clone();
+    type Held = HashMap<Name, Expression>;
+    fn scope(body: &Body, env: &Held, whole: &Held) -> Body {
+        let (mut env, mut whole) = (env.clone(), whole.clone());
         let mut out = Vec::new();
         for stmt in body.stmts() {
+            let given = stmt;
             let mut stmt = if env.is_empty() {
                 stmt.clone()
             } else {
@@ -168,20 +446,58 @@ pub fn inline_literals(body: &Body) -> Body {
             if !nested.is_empty() {
                 stmt = with_bodies(
                     &stmt,
-                    nested.iter().map(|child| scope(child, &env)).collect(),
+                    (nested.iter().map(|child| scope(child, &env, &whole))).collect(),
                 );
             }
             for name in stmt.defines() {
                 env.remove(&name);
+                whole.remove(&name);
+            }
+            for (name, total) in neutral_totals(&stmt) {
+                if let Some((name, value)) = literal_binding(&total) {
+                    env.insert(*name, value.clone());
+                }
+                out.push(total);
+                let left = without_accum(&stmt, name);
+                stmt = left.expect("a neutral total is read behind its loop alone");
+            }
+            if !stmt.nested().is_empty() && stmt.nested().iter().all(Body::is_empty) {
+                continue;
+            }
+            if let Statement::Assign(made) = &*stmt
+                && made.value.operation().is_some()
+                && let Some(value) = literal_of(&made.value, !Arc::ptr_eq(given, &stmt))
+            {
+                stmt = literal_as(made.name, &value, made.dtype);
+            }
+            if let Statement::Assign(made) = &*stmt
+                && made.dtype.is_some_and(|dtype| dtype.is_float())
+                && let Some(value) = made.value.as_var().and_then(|read| whole.get(read))
+            {
+                stmt = literal_as(made.name, value, made.dtype);
+            }
+            // A float literal is an f32 whether its binding says so or not: it says so.
+            if let Statement::Let(held) = &*stmt
+                && held.dtype.is_none()
+                && (held.value.as_literal()).is_some_and(|lit| lit.dtype == LitType::Float)
+            {
+                stmt = Arc::new(Statement::Let(Let {
+                    dtype: Some(DType::F32),
+                    ..held.clone()
+                }));
             }
             if let Some((name, value)) = literal_binding(&stmt) {
                 env.insert(*name, value.clone());
+            } else if let Statement::Let(held) = &*stmt
+                && (held.value.as_literal()).is_some_and(|lit| lit.dtype != LitType::Float)
+            {
+                whole.insert(held.name, held.value.clone());
             }
             out.push(stmt);
         }
         body.rebuilt(out)
     }
-    scope(body, &HashMap::new())
+    scope(body, &Held::new(), &Held::new())
 }
 
 /// A `where` whose test is a literal is the operand it takes, as a ternary of a literal test is its branch and a
@@ -280,33 +596,6 @@ pub(crate) fn is_droppable_pure(stmt: &Statement) -> bool {
     }
 }
 
-/// A reduction that folds nothing but its operation's neutral element, from that element, is the element: a sum of
-/// zeros is zero, however many of them the loop walks. An operation a kernel seeds with a stand-in for its neutral
-/// element (a maximum, from `-1e30`) folds to the stand-in there, and is left as it is.
-pub fn fold_neutral_reductions(body: &Body) -> Body {
-    body.map_stmts(&mut |stmt| {
-        if let Statement::Loop(l) = &**stmt
-            && l.seed
-            && let [only] = l.body.stmts()
-            && let Statement::Accum(a) = &**only
-            && a.base.is_none()
-            && let Some(op) = a.op.known()
-            && let Some(neutral) = op.info().neutral
-            && op.seed() == Some(neutral)
-            && a.value
-                .as_literal()
-                .is_some_and(|lit| lit.value.as_f64() == neutral)
-        {
-            return Some(Arc::new(Statement::Let(Let {
-                name: a.name,
-                value: Expression::float(neutral),
-                dtype: a.dtype,
-            })));
-        }
-        Some(stmt.clone())
-    })
-}
-
 /// Drop every pure statement whose values nothing reads, and a loop or branch left with no statement. A body that
 /// stores nothing is a fragment whose values are all its reader's, so nothing is dropped from it.
 pub fn drop_unread_values(body: &Body) -> Body {
@@ -338,10 +627,89 @@ pub fn drop_unread_values(body: &Body) -> Body {
 
 #[cfg(test)]
 mod tests {
-    use super::{drop_unread_values, fold_literal_wheres, fold_neutral_reductions};
+    use super::{drop_unread_values, fold_literal_wheres, inline_literals};
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
     use crate::normalize::{normalize_body, optimize_body};
+
+    /// An assignment states a type only where the value computes at another, so a copy at the type of what it copies is
+    /// that value.
+    #[test]
+    fn a_type_a_value_computes_at_is_not_stated() {
+        let normal = |product: &str, copy: &str| {
+            let given = format!(
+                "for j in 0..5:
+  f32 y = load Y[j]
+  {product} w = y * y
+  {copy} z = copy(w)
+  f32 q = exp(z)
+  O[j] = q"
+            );
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        let plain = "for a0 in 0..5:
+  f32 in0 = load Y[a0]
+  v0 = in0 * in0
+  v1 = exp(v0)
+  O[a0] = v1";
+        assert_eq!(normal("f32", "f32"), plain);
+        let narrowed = normal("f32", "f16");
+        assert!(narrowed.contains("f16 v1 = v0"), "{narrowed}");
+        assert!(narrowed.contains("f32 v2 = exp(v1)"), "{narrowed}");
+    }
+
+    /// An infinity added to a value is that infinity, so a mask added to the scores is the scores filled by it. An
+    /// infinity the body spells keeps its exact arithmetic: a value it may reach is not taken to be finite.
+    #[test]
+    fn a_sum_with_an_infinity_is_that_infinity_over_finite_values_alone() {
+        let normal = |lines: &str| {
+            let given = format!(
+                "for i in 0..8:
+  for j in 0..8:
+    f32 x = load X[i, j]
+    let f32 low = -inf
+    let f32 none = 0.0
+{lines}
+    O[i, j] = y"
+            );
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        let filled = normal("    y = select:\n      low when i < j\n      x when true");
+        let mask = "    k = select:\n      low when i < j\n      none when true\n";
+        assert_eq!(normal(&format!("{mask}    y = x + k")), filled);
+        // Two masks of one sign are one infinity, and a sum takes the choice in whatever else it adds.
+        let twice =
+            "    h = select:\n      low when j < 2\n      none when true\n    y = x + k + h";
+        let twice = normal(&format!("{mask}{twice}"));
+        assert!(twice.contains("in0 when a1 < a0 + 1 && 2 <= a1"), "{twice}");
+        let shifted = normal(&format!("{mask}    y = 2.0 * x + k - 3.0"));
+        assert_eq!(shifted.matches("select:").count(), 1, "{shifted}");
+        assert!(shifted.contains("v1 when a1 < a0 + 1"), "{shifted}");
+        assert!(!normal("    y = x + low").contains("load"));
+        // Where the mask is minus infinity the sum is no number.
+        let met = normal(&format!("{mask}    y = x + k + inf"));
+        assert!(met.contains("= nan"), "{met}");
+        // Multiplied out, an infinity times a sum could be a sum of two of opposite signs.
+        let spread = normal("    f32 z = load Z[i]\n    y = -inf * (x + z)");
+        assert_eq!(spread.matches("inf").count(), 1, "{spread}");
+    }
+
+    /// A chain of products from zero is zero however long it is, read in one pass; from a load it is none.
+    #[test]
+    fn a_chain_of_products_from_zero_is_zero_at_any_length() {
+        let chain = |start: &str| {
+            let mut given = format!("for j in 0..5:\n  {start}\n");
+            for k in 0..300 {
+                let next = k + 1;
+                given += &format!("  f32 x{k} = load X[{k}, j]\n  f32 s{next} = s{k} * x{k}\n");
+            }
+            let given = format!("{given}  f32 y = load Y[j]\n  f32 z = y + s300\n  O[j] = z");
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        let copied = "for a0 in 0..5:\n  f32 in0 = load Y[a0]\n  O[a0] = in0";
+        assert_eq!(chain("let f32 s0 = 0.0"), copied);
+        assert!(chain("f32 s0 = load Z[j]").contains("load X"));
+    }
 
     /// A combine that stays because one of its states is read still merges every state it holds, so each state's
     /// accumulator stays though nothing reads that state after the combine.
@@ -402,6 +770,31 @@ for i in 0..4:
             "{}",
             sum("i64 ", "3")
         );
+    }
+
+    #[test]
+    fn an_operation_on_its_neutral_value_is_its_other_operand() {
+        let seen = |dtype: &str, value: &str| {
+            text(&normalize_body(&body(&format!(
+                "for j in 0..8:\n  {dtype}x = load X[j]\n  m = {value}\n  v = exp(m)\n  out[j] = v"
+            )))
+            .unwrap())
+        };
+        let plain = seen("f32 ", "x");
+        for value in [
+            "0.0 + x",
+            "1.0 * x",
+            "maximum(x, x)",
+            "minimum(x, x)",
+            "maximum(-inf, x)",
+        ] {
+            assert_eq!(seen("f32 ", value), plain, "{value}");
+        }
+        assert!(seen("f32 ", "maximum(0.0, x)").contains("maximum("));
+        // A float literal makes an operation over integers a float one, and one over a value of no type says nothing.
+        for dtype in ["i32 ", ""] {
+            assert!(seen(dtype, "1.0 * x").contains("1.0 * "), "{dtype}");
+        }
     }
 
     #[test]
@@ -519,7 +912,7 @@ for i in 0..4:
         .unwrap();
         assert_eq!(
             text(&normal),
-            "for a0 in 0..8:\n  in0 = load V[a0]\n  v0 = 1.0 * in0\n  O[a0] = v0"
+            "for a0 in 0..8:\n  in0 = load V[a0]\n  f32 v0 = 1.0 * in0\n  O[a0] = v0"
         );
     }
 
@@ -603,7 +996,7 @@ for i in 0..4:
         let zeros = body(&format!(
             "for k in 0..8:\n  s <- add(s, 0.0) over k\n{reader}"
         ));
-        let seen = text(&fold_neutral_reductions(&zeros));
+        let seen = text(&inline_literals(&zeros));
         assert!(
             seen.starts_with("let s = 0.0\n") && !seen.contains("<- add"),
             "{seen}"
@@ -620,7 +1013,7 @@ for i in 0..4:
             "s <- multiply(s, 0.0) over k",
         ] {
             let other = body(&format!("for k in 0..8:\n  {kept}\n{reader}"));
-            assert_eq!(fold_neutral_reductions(&other), other, "{kept}");
+            assert_eq!(inline_literals(&other), other, "{kept}");
         }
     }
 }

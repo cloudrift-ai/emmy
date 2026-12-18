@@ -947,6 +947,17 @@ pub fn promoted_dtype(value: &Bound<'_, PyAny>, dtype_of: &Bound<'_, PyAny>) -> 
     Ok(dtype.text().to_string())
 }
 
+/// The dtype an assignment that says none computes at (`emmy_ir::types::assigned`), `dtype_of` the dtype of a name by
+/// its text.
+#[pyfunction]
+pub fn assigned_dtype(value: &Bound<'_, PyAny>, dtype_of: &Bound<'_, PyAny>) -> PyResult<String> {
+    let dtype = emmy_ir::types::assigned(&expression_from_py(value)?, &mut |name| {
+        let held: Option<String> = dtype_of.call1((name.as_ref(),))?.extract()?;
+        held.map(|held| held.parse().py()).transpose()
+    })?;
+    Ok(dtype.text().to_string())
+}
+
 /// The placeholder variable for output coordinate axis `d`.
 #[pyfunction]
 pub fn placeholder(py: Python<'_>, d: usize) -> PyResult<Py<PyAny>> {
@@ -1038,6 +1049,14 @@ impl PyIntegerPolyhedron {
         });
         Ok(constraint.is_some_and(|constraint| self.held.implies(&constraint)))
     }
+
+    /// Whether `comparison` holds at no point; `false` where this does not see it.
+    fn refutes(&self, comparison: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let constraint = emmy_ir::expr::Constraint::of(&expression_from_py(comparison)?, &|name| {
+            self.coordinates.contains(&name)
+        });
+        Ok(constraint.is_some_and(|constraint| self.held.refutes(&constraint)))
+    }
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -1054,6 +1073,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(affine_node, m)?)?;
     m.add_function(wrap_pyfunction!(placeholder, m)?)?;
     m.add_function(wrap_pyfunction!(promoted_dtype, m)?)?;
+    m.add_function(wrap_pyfunction!(assigned_dtype, m)?)?;
     m.add("PLACEHOLDER_PREFIX", emmy_ir::expr::PLACEHOLDER_PREFIX)?;
     Ok(())
 }

@@ -44,6 +44,11 @@ for i in 0..8:
     O[i, j] = s
 """
 
+#: The same sum at the rows of a chunk of four, the row a remainder, and at the rows past the first two, a choice: the
+#: normal form gives a reduction under a guard the range the guard leaves, whatever integer its end is.
+TO_THE_ROW_OF_A_CHUNK = TO_THE_ROW.replace("i + 1", "i % 4 + 1")
+TO_A_CHOSEN_ROW = TO_THE_ROW.replace("i + 1", "(2 <= i ? i : 0) + 1")
+
 
 def _graph(text: str, inputs: dict[str, tuple[int, ...]], shape: tuple[int, ...], seeds: dict | None = None) -> Graph:
     graph = Graph()
@@ -230,8 +235,10 @@ def _native_available() -> bool:
     [
         (TO_THE_ROW, {"X": (8, 8), "Y": (8, 8)}, (8, 8)),
         (FROM_THE_ROW, {"X": (8, 8), "Y": (8, 8)}, (8, 8)),
+        (TO_THE_ROW_OF_A_CHUNK, {"X": (8, 8), "Y": (8, 8)}, (8, 8)),
+        (TO_A_CHOSEN_ROW, {"X": (8, 8), "Y": (8, 8)}, (8, 8)),
     ],
-    ids=["to_the_row", "from_the_row"],
+    ids=["to_the_row", "from_the_row", "to_the_row_of_a_chunk", "to_a_chosen_row"],
 )
 def test_the_lowered_kernel_computes_what_the_body_means(text: str, inputs: dict, shape: tuple) -> None:
     from emmy.compiler.backend.cpu import CpuBackend  # noqa: PLC0415
@@ -248,6 +255,10 @@ def test_the_lowered_kernel_computes_what_the_body_means(text: str, inputs: dict
         np.testing.assert_allclose(want, np.tril(data["X"]) @ data["Y"], rtol=1e-4, atol=1e-4)
     if text is FROM_THE_ROW:
         np.testing.assert_allclose(want, np.triu(data["X"]) @ data["Y"], rtol=1e-4, atol=1e-4)
+    rows, keys = np.arange(8)[:, None], np.arange(8)
+    for guarded, last in ((TO_THE_ROW_OF_A_CHUNK, rows % 4), (TO_A_CHOSEN_ROW, np.where(rows < 2, 0, rows))):
+        if text is guarded:
+            np.testing.assert_allclose(want, (data["X"] * (keys <= last)) @ data["Y"], rtol=1e-4, atol=1e-4)
 
 
 #: A recurrence over six steps whose sum walks a range of the step alone: ``S[t] = W[:, :t + 2] @ S[t - 1][:t + 2]``.

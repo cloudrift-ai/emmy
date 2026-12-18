@@ -133,17 +133,15 @@ impl Constraint {
         (!sum.terms.is_empty()).then(|| Constraint { sum, equality }.scaled())
     }
 
-    /// The constraint over its smallest integer coefficients, where dividing is exact, an equality with its first
-    /// coefficient positive.
+    /// The constraint over its smallest integer coefficients, an equality with its first coefficient positive. A bound
+    /// divides by what its coefficients share, its constant rounded down: `2 * i < 8` and `2 * i < 7` are `i < 4`. An
+    /// equality divides where its constant does.
     fn scaled(mut self) -> Constraint {
-        let divisor = self
-            .sum
-            .terms
-            .values()
-            .fold(self.sum.constant.abs(), |held, c| gcd(held, c.abs()));
-        if divisor > 1 {
+        let coefficients = self.sum.terms.values();
+        let divisor = coefficients.fold(0, |held, c| gcd(held, c.abs()));
+        if divisor > 1 && (!self.equality || self.sum.constant % divisor == 0) {
             self.sum.terms.values_mut().for_each(|c| *c /= divisor);
-            self.sum.constant /= divisor;
+            self.sum.constant = self.sum.constant.div_euclid(divisor);
         }
         if self.equality && self.sum.terms.values().next().is_some_and(|c| *c < 0) {
             self.sum = self.sum.scaled(-1);
@@ -172,7 +170,7 @@ impl Constraint {
 
     /// The bounds an integer point that fails the constraint holds one of: a sum that is not at least zero is at
     /// most minus one, and one that is not zero is below zero or above it.
-    fn failures(&self) -> Vec<Constraint> {
+    pub fn failures(&self) -> Vec<Constraint> {
         let past = |sum: Affine| {
             let mut sum = sum;
             sum.constant -= 1;
@@ -216,7 +214,8 @@ impl IntegerPolyhedron {
     }
 
     /// The polyhedron of the comparisons of `coordinates` that `condition` joins with `&&`, and the conjuncts that
-    /// are no constraint on them, each once, in the order they stand.
+    /// are no constraint on them, each once, in the order they stand. One that is a literal says nothing, or that no
+    /// point is left.
     pub fn of(
         condition: &Expression,
         coordinates: &dyn Fn(Name) -> bool,
@@ -226,7 +225,8 @@ impl IntegerPolyhedron {
         for conjunct in condition.chain(Operation::LogicalAnd) {
             match Constraint::of(&conjunct, coordinates) {
                 Some(constraint) => held.constrain(constraint),
-                None if rest.contains(&conjunct) => {}
+                None if conjunct.is_truthy() || rest.contains(&conjunct) => {}
+                None if conjunct.is_falsy() => held.empty = true,
                 None => rest.push(conjunct),
             }
         }
@@ -500,11 +500,10 @@ mod tests {
         assert_eq!(constraint("i < s + 3"), constraint("s + 2 >= i"));
         assert_eq!(constraint("2 * i <= 4"), constraint("i <= 2"));
         assert_eq!(constraint("s + 2 == i"), constraint("i - s == 2"));
-        assert_ne!(
-            constraint("2 * i <= 5"),
-            constraint("i <= 2"),
-            "a bound is not rounded"
-        );
+        assert_eq!(constraint("2 * i + 2 * s < 8"), constraint("i + s < 4"));
+        // No integer lies between the last multiple and the bound.
+        assert_eq!(constraint("2 * i <= 5"), constraint("i <= 2"));
+        assert_eq!(constraint("5 <= 2 * i"), constraint("3 <= i"));
         let any = |_: Name| true;
         assert!(Constraint::of(&parse_expression("x * y < 3").unwrap(), &any).is_none());
         assert!(Constraint::of(&parse_expression("1 < 3").unwrap(), &any).is_none());
@@ -557,6 +556,14 @@ mod tests {
         assert!(polyhedron.implies(&constraint("j <= s + 4")));
         assert!(!polyhedron.implies(&constraint("j < s")));
         assert!(!polyhedron.implies(&constraint("k < 4")));
+    }
+
+    #[test]
+    fn a_literal_is_no_fact() {
+        let any = |_: Name| true;
+        let of = |text: &str| IntegerPolyhedron::of(&parse_expression(text).unwrap(), &any);
+        assert_eq!(of("1 && i < 3"), (held("i < 3"), Vec::new()));
+        assert!(of("0 && i < 3").0.is_empty());
     }
 
     #[test]

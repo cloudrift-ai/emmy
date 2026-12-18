@@ -5,13 +5,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::definitions::fresh;
+use super::simplify::sides_turned;
 use super::ties;
 use super::{refilled, with_bodies};
 use crate::body::{Body, free_names, unique};
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType};
 use crate::field::Rewriter;
-use crate::numbering::{Chains, Key, Numbering, roles, spelled_key, statement_tree, value_numbers};
+use crate::numbering::{
+    Chains, Key, Numbering, role_key, roles, spelled_key, statement_tree, value_numbers,
+};
 use crate::order::ordering_constraints_within;
 use crate::statement::*;
 use crate::{Name, Result};
@@ -289,10 +292,7 @@ pub fn fragment_order(body: &Body, outer: &HashSet<Name>) -> Result<Body> {
 pub fn canonical_order(body: &Body) -> Result<Body> {
     let stmts = canonicalize_expressions(body, &[], true)?;
     let role = roles(&stmts, None);
-    let by_role = |name: &Name| match role.get(name) {
-        Some(role) => Key::Int(*role as i64),
-        None => Key::Str(*name),
-    };
+    let by_role = role_key(&role);
     let mut numberings = vec![value_numbers(&stmts, &by_role, Chains::Flat)];
     // What tells two statements apart by the buffers alone, where those fill one role, is how the buffers are called.
     if role.values().collect::<HashSet<_>>().len() < role.len() {
@@ -326,7 +326,14 @@ fn canonical_fields(
             )
         }
     }
-    let new = stmt.rewrite_fields(&mut Canonical(rank, coordinate));
+    let mut new = stmt.rewrite_fields(&mut Canonical(rank, coordinate));
+    if let Statement::Select(select) = &new
+        && let [one, other] = &select.branches[..]
+        && other.select.is_truthy()
+        && let Some(end) = turned(&one.select, ExprClass::Value, coordinate)
+    {
+        new = Statement::Select(sides_turned(select.name, [one, other], end));
+    }
     if new.same(stmt) {
         stmt.clone()
     } else {
@@ -337,6 +344,35 @@ fn canonical_fields(
 /// Where an axis is bound, counted from the outermost, for a name that is one: the integer coordinates a condition
 /// is read over.
 type Coordinate<'a> = &'a dyn Fn(Name) -> Option<usize>;
+
+/// The test that holds where `test` fails, where `test` is the start of a range of an integer: a choice of two reads
+/// the end of a range, never the start of the rest, so `3 <= i ? b : a` is `i < 3 ? a : b`. A test of two floats has no
+/// such complement.
+fn turned(
+    test: &Expression,
+    class: ExprClass,
+    coordinate: Option<Coordinate>,
+) -> Option<Expression> {
+    let (Operation::LessEqual, [start, i]) = test.operation()? else {
+        return None;
+    };
+    let integer = |side: &Expression| match coordinate {
+        Some(coordinate) => integer_depth(side, coordinate).is_some(),
+        None => class == ExprClass::Index,
+    };
+    (integer(start) && integer(i))
+        .then(|| Expression::apply(Operation::Less, vec![i.clone(), start.clone()]))
+}
+
+/// Whether `e` compares two integers of coordinates, or is a quotient of two that reads one: it is an index's wherever
+/// it stands, and stays one where its coordinates leave it. `(j + 3 - j) / 2` is 1.
+fn integers(e: &Expression, coordinate: Option<Coordinate>) -> bool {
+    let (Some((op, args)), Some(coordinate)) = (e.operation(), coordinate) else {
+        return false;
+    };
+    (op.is_comparison() || (op == Operation::Divide && !e.free_vars().is_empty()))
+        && (args.iter()).all(|arg| integer_depth(arg, coordinate).is_some())
+}
 
 /// A value's canonical form: comparisons as `<` and `<=`, a commutative node's operands by rank, every sum in
 /// affine form — its terms `coefficient * operand` collected through additions, subtractions, negations and literal
@@ -351,7 +387,17 @@ pub(crate) fn value_canonical(
     class: ExprClass,
     coordinate: Option<Coordinate>,
 ) -> Expression {
+    let class = if integers(e, coordinate) {
+        ExprClass::Index
+    } else {
+        class
+    };
     let e = e.map_children(&mut |child| value_canonical(child, rank, class, coordinate));
+    if let Expr::Ternary(test, if_true, if_false) = &*e
+        && let Some(end) = turned(test, class, coordinate)
+    {
+        return Expression::new(Expr::Ternary(end, if_false.clone(), if_true.clone()));
+    }
     let Some((op, args)) = e.operation() else {
         return e;
     };
@@ -421,16 +467,7 @@ fn condition_canonical(
     let mut compared: Vec<(Expression, usize)> = Vec::new();
     compared_integers(e, coordinate, &mut compared);
     compared.sort_by_cached_key(|(integer, _)| ranked(integer, rank));
-    // Each under a name the test does not read, in the order of their ranks.
-    let mut taken: HashSet<Name> = e.free_vars().into_iter().collect();
-    let stands: Vec<(Name, Expression, usize)> = compared
-        .into_iter()
-        .enumerate()
-        .map(|(place, (integer, depth))| {
-            let stand = fresh(&Name::new(&format!("t{place:03}")), &mut taken);
-            (stand, integer, depth)
-        })
-        .collect();
+    let stands = stand_ins(compared, e.free_vars());
     // Where each name of a constraint is bound: a compared integer inside the innermost coordinate it reads.
     let bound = |name: Name| {
         coordinate(name).map(|depth| 2 * depth).or_else(|| {
@@ -438,10 +475,7 @@ fn condition_canonical(
             held.map(|(_, _, depth)| 2 * depth + 1)
         })
     };
-    let named = match stands.is_empty() {
-        true => e.clone(),
-        false => with_stand_ins(e, &stands),
-    };
+    let named = with_stand_ins(e, &stands);
     let (held, mut rest) = IntegerPolyhedron::of(&named, &|name| bound(name).is_some());
     if held.is_empty() {
         return Some(Expression::int(0));
@@ -457,10 +491,7 @@ fn condition_canonical(
         .collect();
     constraints.sort_by(|(a, _), (b, _)| a.cmp(b));
     rest.sort_by_cached_key(|test| ranked(test, rank));
-    let back: HashMap<Name, Expression> = stands
-        .into_iter()
-        .map(|(stand, integer, _)| (stand, integer))
-        .collect();
+    let back = stood_for(&stands);
     constraints
         .into_iter()
         .map(|(_, spelled)| spelled)
@@ -542,8 +573,33 @@ fn integer_depth(e: &Expression, coordinate: Coordinate) -> Option<usize> {
     }
 }
 
+/// An integer a test compares under the name that stands for it, with how deep it is bound.
+pub(crate) type StandIn = (Name, Expression, usize);
+
+/// Each of the integers `compared` under a name that is none of `taken`, the names in their order.
+pub(crate) fn stand_ins(compared: Vec<(Expression, usize)>, taken: Vec<Name>) -> Vec<StandIn> {
+    let mut taken: HashSet<Name> = taken.into_iter().collect();
+    let named = compared
+        .into_iter()
+        .enumerate()
+        .map(|(place, (integer, depth))| {
+            let stand = fresh(&Name::new(&format!("t{place:03}")), &mut taken);
+            (stand, integer, depth)
+        });
+    named.collect()
+}
+
+/// What each name of `stands` stands for.
+pub(crate) fn stood_for(stands: &[StandIn]) -> HashMap<Name, Expression> {
+    let stood = stands.iter().map(|(stand, held, _)| (*stand, held.clone()));
+    stood.collect()
+}
+
 /// `e` with each compared integer of `stands` the name that stands for it.
-pub(crate) fn with_stand_ins(e: &Expression, stands: &[(Name, Expression, usize)]) -> Expression {
+pub(crate) fn with_stand_ins(e: &Expression, stands: &[StandIn]) -> Expression {
+    if stands.is_empty() {
+        return e.clone();
+    }
     match stands.iter().find(|(_, integer, _)| integer == e) {
         Some((stand, _, _)) => Expression::var(stand),
         None => e.map_children(&mut |child| with_stand_ins(child, stands)),
@@ -699,6 +755,11 @@ fn exact_reciprocal(divisor: &Expression) -> bool {
         && value.abs().log2().abs() <= 126.0
 }
 
+/// Whether `form` adds anything up: it has more than one term, or one beside an offset.
+fn adds(form: &AffineTerms) -> bool {
+    form.terms.len() + usize::from(form.offset != 0.0) > 1
+}
+
 /// The affine form's terms: collected through additions, subtractions, negations and literal factors or divisors.
 pub fn affine_terms(e: &Expression, class: ExprClass) -> AffineTerms {
     fn collect(e: &Expression, scale: f64, class: ExprClass, out: &mut AffineTerms) {
@@ -739,8 +800,17 @@ pub fn affine_terms(e: &Expression, class: ExprClass) -> AffineTerms {
                             },
                         );
                     if let Some((operand, lit)) = factor {
+                        let factor = lit.value.as_f64();
                         out.float |= lit.dtype == LitType::Float;
-                        collect(operand, scale * lit.value.as_f64(), class, out);
+                        // An infinity times a sum is not the sum of its products: two of those can be infinities of
+                        // opposite signs.
+                        if factor.is_infinite() && adds(&affine_terms(operand, class)) {
+                            let whole = vec![Expression::float(f64::INFINITY), operand.clone()];
+                            let whole = Expression::apply(Operation::Multiply, whole);
+                            out.terms.push((scale * factor.signum(), whole));
+                            return;
+                        }
+                        collect(operand, scale * factor, class, out);
                         return;
                     }
                 }
@@ -848,6 +918,9 @@ pub fn canonical_values(body: &Body) -> Body {
 /// whether a condition takes the spelling of its integer polyhedron. A Loop IR body's does: the spelling is part of
 /// its identity. A kernel body keeps the tests its passes wrote, as it keeps its loops: no identity reads it, and a
 /// test spelled another way is other code under a measured schedule.
+///
+/// The names a store outside every loop is indexed by are coordinates nothing in the body binds, the parameters of a
+/// subroutine: a test over one is spelled as under the loop that binds it.
 pub fn canonicalize_expressions(body: &Body, axes: &[Name], conditions: bool) -> Result<Body> {
     Ok(canonical_under(
         body,
@@ -860,6 +933,22 @@ pub fn canonicalize_expressions(body: &Body, axes: &[Name], conditions: bool) ->
     ))
 }
 
+/// The names the stores of `body` outside every loop are indexed by.
+fn stored_at(body: &Body) -> Vec<Name> {
+    let mut names = Vec::new();
+    for stmt in body.stmts() {
+        if let Statement::Write(write) = &**stmt {
+            names.extend(
+                write
+                    .index
+                    .iter()
+                    .filter_map(|entry| entry.as_var().copied()),
+            );
+        }
+    }
+    names
+}
+
 /// Every expression of `body` in canonical form with its names ranked by `rank`, which is told where a name that is
 /// an axis is bound; `axes` are the ones bound around the body, from the outermost.
 fn canonical_under(
@@ -868,6 +957,12 @@ fn canonical_under(
     rank: &dyn Fn(&Name, Option<usize>) -> Key,
     conditions: bool,
 ) -> Body {
+    let parameters = match axes {
+        [] => stored_at(body),
+        _ => Vec::new(),
+    };
+    let axes = [axes, &parameters].concat();
+    let axes = &axes[..];
     let coordinate = |name: Name| axes.iter().rposition(|axis| *axis == name);
     let out: Vec<Arc<Statement>> = body
         .stmts()
@@ -1466,6 +1561,31 @@ for r in 0..4:
         assert!(listing.contains("= 2.0 * in0"), "{listing}");
     }
 
+    /// A quotient of integers a test compares with a coordinate is an integer, and so is a value's quotient that reads
+    /// one, also where the coordinates of the dividend cancel.
+    #[test]
+    fn a_quotient_of_coordinates_is_an_integer_where_they_cancel() {
+        let chosen = |test: &str| {
+            let given = format!(
+                "for i in 0..5:\n  for j in 0..5:\n    x = load X[i, j]\n    y = load Y[i, j]\n    v = select:\n      x when {test}\n      y when true\n    O[i, j] = v"
+            );
+            text(&normalize_uncached(&body(&given)).unwrap())
+        };
+        assert_eq!(chosen("5 / 3 == j"), chosen("1 == j"));
+        assert_eq!(chosen("(j + 3 - j) / 2 == i"), chosen("1 == i"));
+        assert_eq!(
+            chosen("(4 * i + j + 3 - j) / 2 < j"),
+            chosen("2 * i + 1 < j")
+        );
+        let value = |of: &str| {
+            let given =
+                format!("for i in 0..5:\n  for j in 0..5:\n    f32 v = {of}\n    O[i, j] = v");
+            text(&normalize_uncached(&body(&given)).unwrap())
+        };
+        assert_eq!(value("(j + 3 - j) / 2 + i"), value("1 + i"));
+        assert_eq!(value("(i / 8 + 3) / 2 + i"), value("1 + i"));
+    }
+
     /// A literal's integer kind reaches only what an integer may: an inexact quotient of integer literals is the
     /// class's to fold (an index floors it, a value is the float the promotion makes it), an operation an index may
     /// hold stays over integer literals, and `% 1` and `// 1` fold for an index or a ranged dividend while a value
@@ -1578,7 +1698,7 @@ for r in 0..4:
   out[a0] = o",
         );
         assert!(
-            mixed.contains("2.0 * in0") && mixed.contains("2.0 * in1"),
+            mixed.contains("v0 = 2 * in0") && mixed.contains("v1 = 2.0 * in1 + v0"),
             "{mixed}"
         );
     }
@@ -1684,16 +1804,17 @@ for r in 0..4:
         }
     }
 
-    /// The test of a select under loops over `s`, `i` and `j`, with `k`, `y` and `m` loaded, in canonical form.
+    /// The test of a condition under loops over `s`, `i` and `j`, with `k`, `y` and `m` loaded, in canonical form.
     fn condition(test: &str) -> String {
         let source = format!(
-            "for s in 0..5:\n  for i in 0..8:\n    for j in 0..8:\n      x = load X[s, i, j]\n      y = load Y[s, i, j]\n      k = load K[s, i, j]\n      m = load M[s, i, j]\n      v = select:\n        x when {test}\n        y when true\n      out[s, i, j] = v"
+            "for s in 0..5:\n  for i in 0..8:\n    for j in 0..8:\n      x = load X[s, i, j]\n      y = load Y[s, i, j]\n      k = load K[s, i, j]\n      m = load M[s, i, j]\n      if {test}:\n        out[s, i, j] = x"
         );
         let seen = text(&canonicalize_expressions(&body(&source), &[], true).unwrap());
-        let line = seen.lines().find(|line| line.contains("x when "));
+        let line = seen.lines().find(|line| line.contains("if "));
         line.unwrap_or_else(|| panic!("{seen}"))
             .trim()
-            .trim_start_matches("x when ")
+            .trim_start_matches("if ")
+            .trim_end_matches(':')
             .to_string()
     }
 
@@ -1736,6 +1857,29 @@ for r in 0..4:
         assert_eq!(condition("i + 3 < j"), "i + 4 <= j");
         assert_eq!(condition("i == 3"), "3 == i");
         assert_eq!(condition("j + 1 == i"), "i - 1 == j");
+    }
+
+    #[test]
+    fn a_choice_of_two_reads_the_end_of_a_range() {
+        let seen = |source: &str| {
+            let seen = canonicalize_expressions(&body(source), &[], true).unwrap();
+            text(&seen)
+        };
+        let guarded = |index: &str| {
+            seen(&format!(
+                "for i in 0..8:\n  x = load X[{index}]\n  o[i] = x"
+            ))
+        };
+        assert_eq!(guarded("3 <= i ? i - 3 : 0"), guarded("i < 3 ? 0 : i - 3"));
+        assert!(guarded("3 <= i ? i - 3 : 0").contains("i < 3 ? 0 : i - 3"));
+        let chosen = |test: &str, one: &str, other: &str| {
+            seen(&format!(
+                "for i in 0..8:\n  x = load X[i]\n  y = load Y[i]\n  v = select:\n    {one} when {test}\n    {other} when true\n  o[i] = v"
+            ))
+        };
+        assert_eq!(chosen("3 <= i", "x", "y"), chosen("i < 3", "y", "x"));
+        // Where one of two floats is no number, neither comparison holds.
+        assert_ne!(chosen("x <= y", "x", "y"), chosen("y < x", "y", "x"));
     }
 
     #[test]
@@ -2226,5 +2370,18 @@ for r in 0..4:
         };
         assert!(at("for ") < at("= acc0"), "{normal}");
         assert!(at("= acc0") < at("acc0 <- add"), "{normal}");
+    }
+
+    /// A value under a test that says which quotient it has is one spelling, by its digits or not.
+    #[test]
+    fn the_digits_of_a_value_past_a_block_are_the_value() {
+        let read = |i: &str| {
+            let given = format!(
+                "for i in 0..8:\n  x = load X[i < 4 ? 0 : {i} - 4, i / 4, i % 4]\n  O[i] = x"
+            );
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        assert_eq!(read("4 * (i / 4) + i % 4"), read("i"));
+        assert_eq!(read("i % 4 + 4"), read("i"));
     }
 }

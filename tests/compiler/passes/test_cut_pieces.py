@@ -1316,15 +1316,15 @@ for m in 0..{rows}:
             assert compile_to_cubin(node.op.kernel_source, node.op.kernel_name, arch="sm_120a").exists()
 
 
-def test_a_zero_padded_read_is_stored_at_the_promotion_of_its_branches() -> None:
-    """A zero-padded read selects between a bf16 load and an f32 zero, as an addition's operands promote: the value is
+def test_a_padded_read_is_stored_at_the_promotion_of_its_branches() -> None:
+    """A padded read selects between a bf16 load and an f32 one, as an addition's operands promote: the value is
     f32, and so is the workspace a cut at it stores. The pieces compute what the fused kernel does."""
     padded = """
       xv{s} = load x[m, {k} < 4 ? {k} : 0]
-      let f32 zero{s} = 0.0
+      let f32 one{s} = 1.0
       padded{s} = select:
         xv{s} when {k} < 4
-        zero{s} when true
+        one{s} when true
       yv{s} = load y[m, {k}]
       v{s} = multiply(yv{s}, padded{s})"""
     body = f"""
@@ -1520,7 +1520,7 @@ def test_a_cut_of_a_recurrence_whose_seed_says_no_type_is_refused_by_name() -> N
     _, root = _lifted(
         """
 sub zero(p0 in 0..4) -> v0:
-  let v0 = 0.0
+  let v0 = 0
 sub walk(p0 in 0..3, p1 in 0..4) -> v1 seed zero[]:
   back = recur(p0 - 1, p1)
   x = load a[p0, p1]

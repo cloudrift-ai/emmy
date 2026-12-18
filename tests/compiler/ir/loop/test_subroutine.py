@@ -84,9 +84,9 @@ for i in 0..4:
 """
 
 
-def test_two_projections_against_one_operand_are_one_reduction_and_no_subroutine():
-    """Fusion joins each projection as a call of its subroutine. Each is read once, so neither is repeated work and
-    the kernel keeps no subroutine: the normal form makes the two one loop that loads the shared operand once, and
+def test_two_projections_against_one_operand_are_one_subroutine_and_one_reduction():
+    """Fusion joins each projection as a call of its subroutine. The two are one reduction over two weights, so the
+    kernel spells it once and calls it twice. Written out, they are one loop that loads the shared operand once, and
     that loop is what the lift forms one fold with two states from."""
     from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 
@@ -96,10 +96,10 @@ def test_two_projections_against_one_operand_are_one_reduction_and_no_subroutine
         "out": LoopOp(body=parse_body(_PRODUCT)),
     }
     kernel = splice_loops(loops, {("out", "gate"): ("gate", "gate"), ("out", "up"): ("up", "up")}, roots=(("out", "out"),))
-    assert not kernel.body.iter_of_type(Call)
+    gate, up = kernel.body.iter_of_type(Call)
+    assert gate.target.name == up.target.name and gate.args == up.args
 
     flat = kernel.written_out()
-    assert flat.body == kernel.body
     (reduction,) = (loop for loop in flat.body.iter_of_type(Loop) if loop.is_reduce)
     assert len([stmt for stmt in reduction.body if isinstance(stmt, Accum)]) == 2
     assert [load.input for load in flat.body.loads].count("x") == 1

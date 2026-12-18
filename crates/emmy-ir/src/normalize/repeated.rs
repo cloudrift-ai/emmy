@@ -1,14 +1,15 @@
 //! The rule for what is a subroutine: a value is one only where it names repeated work.
 //!
 //! The rule reads a kernel written out, where every operation stands at the outermost loop that binds what it reads
-//! and equal values are one value. Repeated work there is a value read more than once, and a value a loop repeats
-//! that placement cannot move out of that loop: it reads a coordinate bound further in, and that loop's not at all
-//! or only as a quotient or a remainder that takes fewer values than the loop has trips (a key head read at half
-//! the query head). Every use counts: two readers at one cell are two, and a store is one. A copy passes its
-//! readers on to what it copies, and a conversion that loses nothing is a copy; one that rounds to a narrower type
-//! computes. A load, a constant and a copy compute nothing and are never a subroutine. A recurrence and its seed
-//! stay what they are, and the rule reads each in place, as the nest that stores it ([`InPlace`]): a value a step
-//! computes and another place reads is one value read twice.
+//! and equal values are one value. Repeated work there is a value that goes into more than one of the computations
+//! made of it, the kernel's own nest or a subroutine each, and a value a loop repeats that placement cannot move out
+//! of that loop: it reads a coordinate bound further in, and that loop's not at all or only as a quotient or a
+//! remainder that takes fewer values than the loop has trips (a key head read at half the query head). How many
+//! statements read a value is not asked: what one computation holds it computes once. A reduction over two weights is
+//! two readings of one computation, as a value at two places is. A copy passes its readers on to what it copies, and a
+//! conversion that loses nothing is a copy; one that rounds to a narrower type computes. A load, a constant and a copy
+//! compute nothing and are never a subroutine. A recurrence and its seed stay what they are, and the rule reads each
+//! in place, as the nest that stores it ([`InPlace`]): a value a step computes and another place reads goes into two.
 //!
 //! Each such value is made a subroutine ([`super::outline`]), the values it reads first, so a subroutine calls the
 //! ones its value reads.
@@ -17,15 +18,14 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use super::affine_terms;
 use super::in_place::InPlace;
-use super::outline::{Site, Sites, Way, outline_value, outline_values};
+use super::outline::{Shape, Site, Sites, by_subroutine, outline_value, outline_values, shape};
 use super::{canonical_subroutine, folded, inner_ctx, without_accum};
 use crate::axis::Axis;
-use crate::body::{Body, Subroutine};
+use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{ExprClass, Expression, Num, SimplifyCtx};
+use crate::expr::{Expression, Num, SimplifyCtx};
 use crate::statement::{Assign, Loop, Statement};
 use crate::{Name, Result};
 
@@ -33,7 +33,7 @@ use crate::{Name, Result};
 /// it holds none.
 pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
     let (reading, one) = InPlace::of(body)?;
-    let ruled = placed(&one)?;
+    let ruled = placed(&one, &reading)?;
     if ruled.ptr_eq(&one) {
         return Ok(body.clone());
     }
@@ -250,26 +250,26 @@ impl Readers {
         self.moves.get(&name).cloned().unwrap_or_default()
     }
 
-    /// The coordinates the one reader of a value moves with, where it has one in the body and that is no store:
-    /// what its operands move with and what its own expressions do. `None` for a value read by a store or by several
-    /// statements, which moves with every coordinate around it.
-    fn reader_moves(&self, readers: &[usize]) -> Option<HashSet<Name>> {
-        let [ordinal] = readers else {
-            return None;
-        };
-        let stmt = &self.stmts[*ordinal];
-        if matches!(**stmt, Statement::Write(_)) {
-            return None;
+    /// The coordinates the statements `readers` move with, where none of them is a store: what their operands move with
+    /// and what their own expressions do. `None` where one is, which moves with every coordinate around it.
+    fn readers_move(&self, readers: &[usize]) -> Option<HashSet<Name>> {
+        let mut out = HashSet::new();
+        for reader in readers {
+            let stmt = &self.stmts[*reader];
+            if matches!(**stmt, Statement::Write(_)) {
+                return None;
+            }
+            let (moved, _) = moved_of(
+                stmt,
+                &self.moves,
+                &self.coarse,
+                &self.ctx,
+                &self.bound,
+                &self.extents,
+            );
+            out.extend(moved);
         }
-        let (moved, _) = moved_of(
-            stmt,
-            &self.moves,
-            &self.coarse,
-            &self.ctx,
-            &self.bound,
-            &self.extents,
-        );
-        Some(moved)
+        Some(out)
     }
 }
 
@@ -331,10 +331,9 @@ fn together(terms: &[Expression], coordinate: Name, extent: i64) -> bool {
     })
 }
 
-/// The coordinates `expression` moves with at every step, into `out`: every coordinate of `extents` and of
-/// `symbolic` it reads, but the one a term reads only as a quotient or a remainder that takes fewer values than the
-/// coordinate has, which goes to `through` under its coordinate. A comparison, a clamp and a term over two
-/// coordinates move with what they read.
+/// The coordinates `expression` moves with at every step, into `out`: every coordinate it reads, but the one a part of
+/// it reads only as a quotient or a remainder that takes fewer values than the coordinate has. That part goes to
+/// `through` under its coordinate, whatever it stands in: a clamp of a quotient moves with the quotient.
 fn moved_by(
     expression: &Expression,
     ctx: &SimplifyCtx,
@@ -343,41 +342,33 @@ fn moved_by(
     out: &mut HashSet<Name>,
     through: &mut Coarse,
 ) {
-    for (_, term) in affine_terms(expression, ExprClass::Index).terms {
-        let read: HashSet<Name> = term
-            .free_vars()
-            .into_iter()
-            .filter(|name| bound.contains(name))
-            .collect();
-        let coarse = term.as_binary().is_some_and(|(op, _, by)| {
-            (op.is_division() || op == Operation::Remainder)
-                && by.int_literal().is_some()
-                && read.len() == 1
-                && read.iter().all(|coordinate| {
-                    extents.get(coordinate).is_some_and(|extent| {
-                        term.range(ctx)
-                            .is_some_and(|range| range.hi - range.lo + 1 < *extent as i128)
-                    })
-                })
-        });
-        match read.iter().next().filter(|_| coarse) {
-            Some(coordinate) => {
-                let held = through.entry(*coordinate).or_default();
-                if !held.contains(&term) {
-                    held.push(term);
-                }
-            }
-            None => out.extend(read),
-        }
+    if let Some(name) = expression.as_var() {
+        out.extend(bound.get(name));
+        return;
     }
+    let divides = expression.as_binary().is_some_and(|(op, _, by)| {
+        (op.is_division() || op == Operation::Remainder) && by.int_literal().is_some()
+    });
+    if divides
+        && let [coordinate] = &expression.free_vars()[..]
+        && let Some(extent) = extents.get(coordinate)
+        && let Some(range) = expression.range(ctx)
+        && range.hi - range.lo + 1 < i128::from(*extent)
+    {
+        let held = through.entry(*coordinate).or_default();
+        if !held.contains(expression) {
+            held.push(expression.clone());
+        }
+        return;
+    }
+    expression.each_child(&mut |child| moved_by(child, ctx, bound, extents, out, through));
 }
 
-/// Whether the loops `repeating` a value are the value's own repeated work: its reader moves with one of them. A
-/// reader that moves with none is repeated with it, and the repeated work is the reader's, which is the value to
-/// name.
-fn names_the_repetition(repeating: &[Name], reader: Option<&HashSet<Name>>) -> bool {
+/// Whether the loops `repeating` a value are the value's own repeated work: a reader of it moves with one of them.
+/// Readers that move with none are repeated with it, and the repeated work is theirs, which are the values to name.
+fn names_the_repetition(repeating: &[Name], readers: Option<&HashSet<Name>>) -> bool {
     !repeating.is_empty()
-        && reader.is_none_or(|moves| repeating.iter().any(|name| moves.contains(name)))
+        && readers.is_none_or(|moves| repeating.iter().any(|name| moves.contains(name)))
 }
 
 /// The loops of `around` that repeat a value which reads the coordinates `read` and moves with `moved` of them: the
@@ -409,23 +400,19 @@ pub(super) fn under(body: &Body, around: &[Arc<Axis>]) -> Body {
     })
 }
 
-/// The values of `body` that are or may be repeated work, each group the values that are one subroutine, in the order
-/// of their first value, which is after the values it reads, and how every value is read ([`Reads`]).
-///
-/// Values are one subroutine where they are read one way ([`Site::read`]), and such a group is repeated work where
-/// [`repeated`] says so. A group of the shape of one that is may be its subroutine over other buffers: the gate
-/// and the up projection are one sum over two weights, and where the gate is a call the up projection is one too. It
-/// stands after the groups of its shape, whose subroutines say whether it is ([`placed`]).
-fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
+/// The values of `body` that are repeated work, each group the values that are one subroutine, in an order that puts
+/// a group after the groups its values are computed from, and how every value is read ([`Reads`]). `states` is the
+/// reading `body` is the one body of. Values are one subroutine where they are read one way ([`Site::read`]), or one of
+/// them is another at a place of its own ([`Site::placed_at`]).
+fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     let reading = Readers::of(body);
-    // Every value that computes, with the coordinates around it, and after it the other values that read one: the
-    // readers of a value are asked whether they are one computation.
+    // Every value that computes, with the coordinates around it.
     let mut values: Vec<(Name, Vec<Name>)> = Vec::new();
-    let mut others: Vec<Name> = Vec::new();
     let types = said(body);
-    let mut consider = |name: Name, stmt: &Statement, stack: &[Name]| match computes(stmt, &types) {
-        true => values.push((name, stack.to_vec())),
-        false => others.push(name),
+    let mut consider = |name: Name, stmt: &Statement, stack: &[Name]| {
+        if computes(stmt, &types) {
+            values.push((name, stack.to_vec()));
+        }
     };
     fn walk(
         scope: &Body,
@@ -463,115 +450,83 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
     walk(body, &mut Vec::new(), &mut consider);
 
     let sketches = sketches(&reading.stmts);
-    let readers: HashSet<Name> = values
-        .iter()
-        .filter_map(|(name, _)| reading.reader(*name)?.1)
-        .collect();
     let mut alike: HashMap<u64, usize> = HashMap::new();
-    let named = || {
-        let others = others.iter().filter(|name| readers.contains(name));
-        values.iter().map(|(name, _)| name).chain(others)
-    };
-    for name in named() {
+    for (name, _) in &values {
         *alike.entry(sketches[name]).or_default() += 1;
     }
     // The groups, by the place of their first value. A value whose sketch no other has is one of its own.
-    let mut groups: Vec<Group> = Vec::new();
-    let mut group_of: HashMap<Name, usize> = HashMap::new();
-    let mut ways: HashMap<u64, Vec<(Way, usize)>> = HashMap::new();
+    let mut groups: Vec<(Vec<Name>, Vec<Site>)> = Vec::new();
+    let mut several: Vec<(u64, Vec<Site>)> = Vec::new();
     let mut sites = Sites::of(body, &[]);
-    for name in named() {
+    for (name, _) in &values {
         let sketch = sketches[name];
         let site = match alike[&sketch] > 1 {
             true => sites.at(*name)?,
             false => None,
         };
-        let way = site.as_ref().and_then(Site::read);
-        let held = ways.entry(sketch).or_default();
-        let group = match held.iter().find(|(held, _)| way.as_ref() == Some(held)) {
-            Some((_, group)) => *group,
-            None => {
-                held.extend(way.map(|way| (way, groups.len())));
-                groups.push(Group::default());
-                groups.len() - 1
-            }
-        };
-        groups[group].values.push(*name);
-        groups[group].sites.extend(site);
-        group_of.insert(*name, group);
-    }
-    groups.truncate(
-        values
-            .iter()
-            .filter_map(|(name, _)| group_of.get(name))
-            .max()
-            .map_or(0, |last| last + 1),
-    );
-    let mut of: HashMap<Name, Read> = HashMap::new();
-    for (name, stack) in &values {
-        let mut read_from = Vec::new();
-        reading.of_value(*name, &mut read_from);
-        let repeated = !read_from.is_empty()
-            && names_the_repetition(
-                &repeating(
-                    stack,
-                    &reading.read(*name),
-                    &reading.moved(*name),
-                    &reading.extents,
-                ),
-                reading.reader_moves(&read_from).as_ref(),
-            );
-        of.insert(
-            *name,
-            Read {
-                uses: read_from.len(),
-                repeated,
-                reader: reading.reader(*name).map(|(place, defined)| {
-                    (place, defined.and_then(|name| group_of.get(&name).copied()))
-                }),
-            },
-        );
-    }
-    let (found, rest): (Vec<Group>, Vec<Group>) =
-        (groups.into_iter()).partition(|group| repeated(&of, &group.values));
-    let shapes: Vec<_> = found.iter().map(Group::shape).collect();
-    let mut after: HashMap<Name, Vec<Name>> = HashMap::new();
-    let mut found: Vec<Vec<Name>> = found.into_iter().map(|group| group.values).collect();
-    let repeated = found.len();
-    for group in rest {
-        let Some(shape) = group.shape() else {
-            continue;
-        };
-        let like: Vec<Name> = (0..repeated)
-            .filter(|at| shapes[*at].as_ref() == Some(&shape))
-            .map(|at| found[at][0])
-            .collect();
-        if !like.is_empty() {
-            after.insert(group.values[0], like);
-            found.push(group.values);
+        match (site, several.iter_mut().find(|(held, _)| *held == sketch)) {
+            (None, _) => groups.push((vec![*name], Vec::new())),
+            (Some(site), Some((_, held))) => held.push(site),
+            (Some(site), None) => several.push((sketch, vec![site])),
         }
     }
-    let place: HashMap<Name, usize> = values
-        .iter()
-        .enumerate()
-        .map(|(at, (name, _))| (*name, at))
-        .collect();
-    found.sort_by_key(|group| place[&group[0]]);
-    Ok((ordered(found, &after, &reading), of))
-}
-
-/// Values that are read one way, and each as a site where another value has its sketch.
-#[derive(Default)]
-struct Group {
-    values: Vec<Name>,
-    sites: Vec<Site>,
-}
-
-impl Group {
-    /// How its values are read whatever their buffers are called ([`Site::shape`]).
-    fn shape(&self) -> Option<(Way, usize)> {
-        self.sites.first()?.shape()
+    for (_, sites) in several {
+        let held = by_subroutine(sites)?.into_iter();
+        groups.extend(held.map(|sites| (sites.iter().map(Site::name).collect(), sites)));
     }
+    let places: HashMap<Name, usize> = values.iter().map(|(name, _)| *name).zip(0..).collect();
+    groups.sort_by_key(|(names, _)| names.iter().map(|name| places[name]).min());
+    let shape_of = |(_, sites): &(Vec<Name>, Vec<Site>)| -> Option<Shape> {
+        let held: Vec<&Site> = sites.iter().collect();
+        let in_its_step = |value, buffer| states.in_its_step(value, buffer);
+        (!held.is_empty()).then(|| shape(&held, &in_its_step))?
+    };
+    let shapes: Vec<Option<Shape>> = groups.iter().map(shape_of).collect();
+    let mut groups: Vec<Vec<Name>> = groups.into_iter().map(|(values, _)| values).collect();
+    let mut of: HashMap<Name, Read> = HashMap::new();
+    let stacks: HashMap<Name, Vec<Name>> = values.into_iter().collect();
+    let mut folding: HashSet<Name> = HashSet::new();
+    for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
+        let folds = matches!(**stmt, Statement::Accum(_))
+            || stmt.deps().iter().any(|name| folding.contains(name));
+        for name in stmt.defines() {
+            folding.extend(folds.then_some(name));
+            let mut read_from = Vec::new();
+            reading.of_value(name, &mut read_from);
+            let repeated = stacks.get(&name).is_some_and(|stack| {
+                let (read, moved) = (reading.read(name), reading.moved(name));
+                let repeating = repeating(stack, &read, &moved, &reading.extents);
+                let moves = reading.readers_move(&read_from);
+                !read_from.is_empty() && names_the_repetition(&repeating, moves.as_ref())
+            });
+            let into = (read_from.iter())
+                .map(|place| reading.stmts[*place].defines().first().copied())
+                .collect();
+            of.insert(name, Read { repeated, into });
+        }
+    }
+    let shape_of = |group: usize| {
+        let alike = |shape: &Option<Shape>| shape.is_some() && *shape == shapes[group];
+        shapes.iter().position(alike).unwrap_or(group)
+    };
+    let shape_of: Vec<usize> = (0..groups.len()).map(shape_of).collect();
+    let mut reads = Reads {
+        of,
+        shape_of: (groups.iter().zip(&shape_of))
+            .flat_map(|(group, shape)| group.iter().map(|name| (*name, *shape)))
+            .collect(),
+        shapes: (0..groups.len())
+            .map(|shape| {
+                let held = groups.iter().zip(&shape_of).filter(|(_, of)| **of == shape);
+                held.map(|(group, _)| group.clone()).collect()
+            })
+            .collect(),
+        folding,
+        named: HashSet::new(),
+    };
+    reads.name(&groups);
+    groups.retain(|group| reads.named.contains(&group[0]));
+    Ok((ordered(groups, &reading), reads))
 }
 
 /// Per value, what its statements are and what they read of other values, with no coordinate, no buffer and no literal
@@ -596,47 +551,98 @@ fn sketches(stmts: &[Arc<Statement>]) -> HashMap<Name, u64> {
     out
 }
 
-/// How one value is read: by how many statements, whether a loop repeats it under a reader that moves with that
-/// loop, and its reader where one statement is all that reads it: that statement's place and the group of the value it
-/// defines.
+/// How one value is read: whether a loop repeats it under a reader that moves with that loop, and the values its
+/// readers define, `None` for a store.
 struct Read {
-    uses: usize,
     repeated: bool,
-    reader: Option<(usize, Option<usize>)>,
+    into: Vec<Option<Name>>,
 }
 
-/// How each value of a body is read.
-type Reads = HashMap<Name, Read>;
-
-/// Whether `values`, one computation at other coordinates, are repeated work: a loop repeats one of them, or they are
-/// read twice or more between them and no other computation carries them.
-fn repeated(reads: &Reads, values: &[Name]) -> bool {
-    let read: Vec<&Read> = values.iter().filter_map(|name| reads.get(name)).collect();
-    read.iter().any(|read| read.repeated)
-        || (read.iter().map(|read| read.uses).sum::<usize>() >= 2 && !carried(&read))
+/// How the values of one body are read, and which of them are repeated work.
+struct Reads {
+    of: HashMap<Name, Read>,
+    /// Per value, the shape it has: how it is read whatever its buffers are called ([`shape`]).
+    shape_of: HashMap<Name, usize>,
+    /// Per shape, the groups of it, each over buffers of its own.
+    shapes: Vec<Vec<Vec<Name>>>,
+    /// The values that are a reduction or are computed from one.
+    folding: HashSet<Name>,
+    /// The values that are repeated work.
+    named: HashSet<Name>,
 }
 
-/// Whether another computation carries the values read as `read`: each has its one reader, and the readers are the
-/// values of one group themselves. The repeated work is then the readers', which are the values to name.
-fn carried(read: &[&Read]) -> bool {
-    let readers: Option<Vec<(usize, usize)>> = read
-        .iter()
-        .map(|read| read.reader.and_then(|(place, group)| Some((place, group?))))
-        .collect();
-    readers.is_some_and(|readers| {
-        let places: HashSet<usize> = readers.iter().map(|(place, _)| *place).collect();
-        places.len() == readers.len() && readers.iter().all(|(_, group)| *group == readers[0].1)
-    })
+impl Reads {
+    /// Finds the values of `groups` that are repeated work. Whether a value is computed twice follows from which of the
+    /// values it goes into are subroutines: the largest set that says the same of itself.
+    fn name(&mut self, groups: &[Vec<Name>]) {
+        self.named = groups.iter().flatten().copied().collect();
+        loop {
+            let kept = groups.iter().filter(|group| self.is_one(group));
+            let kept: HashSet<Name> = kept.flatten().copied().collect();
+            if kept.len() == self.named.len() {
+                return;
+            }
+            self.named = kept;
+        }
+    }
+
+    /// The computations the value `name` goes into: what its readers do, up to the first value that is a subroutine,
+    /// or the kernel (`None`).
+    fn holders(&self, name: Name, out: &mut HashSet<Option<Name>>, seen: &mut HashSet<Name>) {
+        for into in self.of.get(&name).into_iter().flat_map(|read| &read.into) {
+            match into {
+                Some(value) if !self.named.contains(value) => {
+                    if seen.insert(*value) {
+                        self.holders(*value, out, seen);
+                    }
+                }
+                _ => {
+                    out.insert(*into);
+                }
+            }
+        }
+    }
+
+    /// Whether `values`, one computation at other places, are repeated work: a loop repeats one of them, or they go
+    /// into more than one computation between them. They do not where each goes into one alone and those are one
+    /// computation themselves, each with a value of its own: the subroutine of that one computes it once.
+    fn repeated(&self, values: &[Name]) -> bool {
+        let repeats = |name: &Name| self.of.get(name).is_some_and(|read| read.repeated);
+        if values.iter().any(repeats) {
+            return true;
+        }
+        let mut held: HashSet<Option<Name>> = HashSet::new();
+        for name in values {
+            let mut holders = HashSet::new();
+            self.holders(*name, &mut holders, &mut HashSet::new());
+            if holders.len() > 1 || holders.into_iter().any(|holder| !held.insert(holder)) {
+                return true;
+            }
+        }
+        let shapes = held
+            .iter()
+            .map(|holder| holder.map(|name| self.shape_of[&name]));
+        shapes.collect::<HashSet<_>>().len() > 1
+    }
+
+    /// Whether `values`, one computation at other places, are calls of a subroutine: they are repeated work, or compute
+    /// over buffers of their own what is. A reduction over two weights is repeated work of the two together. An
+    /// operation on two other buffers is another operation.
+    fn is_one(&self, values: &[Name]) -> bool {
+        let shape = &self.shapes[self.shape_of[&values[0]]];
+        let folds = || shape.len() > 1 && self.folding.contains(&values[0]);
+        self.repeated(values)
+            || shape
+                .iter()
+                .any(|group| !group.contains(&values[0]) && self.repeated(group))
+            || folds() && self.repeated(&shape.concat())
+    }
 }
 
 /// The groups `found` in an order that puts a group after the groups its values are computed from, so the subroutine
-/// of each calls the ones its values read, and after the groups `after` names by their first values. Groups that read
-/// each other, which one computation at two depths can, keep the order of their first values.
-fn ordered(
-    found: Vec<Vec<Name>>,
-    after: &HashMap<Name, Vec<Name>>,
-    reading: &Readers,
-) -> Vec<Vec<Name>> {
+/// of each calls the ones its values read. Groups that read each other, which one computation at two depths can, keep
+/// the order of their first values.
+fn ordered(found: Vec<Vec<Name>>, reading: &Readers) -> Vec<Vec<Name>> {
     let group_of: HashMap<Name, usize> = found
         .iter()
         .enumerate()
@@ -665,7 +671,6 @@ fn ordered(
             group
                 .iter()
                 .flat_map(|name| reaches.get(name).into_iter().flatten())
-                .chain((after.get(&group[0]).into_iter().flatten()).map(|first| &group_of[first]))
                 .copied()
                 .filter(|other| *other != at)
                 .collect()
@@ -682,18 +687,16 @@ fn ordered(
     placed.into_iter().map(|at| found[at].clone()).collect()
 }
 
-/// `body` with the values that are repeated work made subroutines; `body` itself where it holds none. Values that are
-/// a subroutine made already, over other buffers, are calls of it too.
-fn placed(body: &Body) -> Result<Body> {
-    let (groups, reads) = heads(body)?;
+/// `body` with the values that are repeated work made subroutines; `body` itself where it holds none.
+fn placed(body: &Body, states: &InPlace) -> Result<Body> {
+    let (groups, reads) = heads(body, states)?;
     let mut out = body.clone();
-    let mut names: HashSet<Name> = HashSet::new();
     for group in groups {
-        let kept = |values: &[Name], target: &Arc<Subroutine>| {
-            repeated(&reads, values) || names.contains(&target.name)
-        };
-        if let Some((kept, made)) = outline_values(&out, &group, &[], &[], &kept)? {
-            names.extend(made.iter().map(|(target, _)| target.name));
+        // The values the outline makes one subroutine are asked what their group was: three reads of a padded row under
+        // three tests are three values read once each.
+        if let Some((kept, _)) =
+            outline_values(&out, &group, &[], &[], &|values| reads.is_one(values))?
+        {
             out = kept;
         }
     }
@@ -878,16 +881,81 @@ mod tests {
     one[i, j] = s
     two[i, j] = t",
         );
-        assert_eq!(
-            seen.matches("\nsub ").count() + usize::from(seen.starts_with("sub ")),
-            1,
-            "{seen}"
-        );
+        // So are the two sums, and the decode is repeated by the rows of `X` within the one subroutine of them.
+        assert_eq!(seen.matches(") -> ").count(), 2, "{seen}");
         assert!(
-            seen.contains("[A, SA](") && seen.contains("[B, SB]("),
+            seen.contains("[A, SA, X](") && seen.contains("[B, SB, X]("),
             "{seen}"
         );
-        assert_eq!(seen.matches(" <- add(").count(), 2, "{seen}");
+        assert_eq!(seen.matches(" <- add(").count(), 1, "{seen}");
+    }
+
+    #[test]
+    fn a_value_one_computation_holds_is_computed_once_however_often_it_is_read() {
+        // A sum read by a gate and by the product with it: the kernel computes it once and names nothing.
+        let nest = |weights: &str, name: &str| {
+            format!(
+                "for i in 0..4:
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[i, k]
+      w = load {weights}[k, j]
+      p = x * w
+      s <- add(s, p) over k
+    a = sigmoid(s)
+    b = a * s
+    {name}[i, j] = b
+"
+            )
+        };
+        let seen = formed(nest("W", "out").trim_end());
+        assert!(!seen.contains("sub "), "{seen}");
+        // Computed again for every row of an outer loop, what the gate gives is the repeated work, and not the sum.
+        let outer = "for c in 0..2:
+  for i in 0..4:
+    for j in 0..8:
+      for k in 0..16:
+        x = load X[i, k]
+        w = load W[k, j]
+        p = x * w
+        s <- add(s, p) over k
+      a = sigmoid(s)
+      b = a * s
+      m = load M[c, i]
+      v = m * b
+      out[c, i, j] = v";
+        let seen = formed(outer);
+        assert_eq!(seen.matches(") -> ").count(), 1, "{seen}");
+        assert!(seen.contains("sigmoid(acc0)"), "{seen}");
+        // Read by the product with the weight as well, the sum goes into two.
+        let seen = formed(&outer.replace("v = m * b", "u = m * b\n      v = u - s"));
+        assert_eq!(seen.matches(") -> ").count(), 2, "{seen}");
+        // Two such sums over two weights are one subroutine, and two products of two pairs of buffers are none.
+        let seen = formed(&format!(
+            "{}{}",
+            nest("W", "out"),
+            nest("V", "other").trim_end()
+        ));
+        assert_eq!(
+            (
+                seen.matches(") -> ").count(),
+                seen.matches(" <- add(").count()
+            ),
+            (1, 1),
+            "{seen}"
+        );
+        let seen = formed(
+            "for i in 0..4:
+  a = load A[i]
+  b = load B[i]
+  c = load C[i]
+  d = load D[i]
+  p = a * b
+  q = c * d
+  r = p - q
+  out[i] = r",
+        );
+        assert!(!seen.contains("sub "), "{seen}");
     }
 
     #[test]
@@ -902,9 +970,19 @@ mod tests {
       p = x * w
       s <- add(s, p) over k
     f16 r = s
-    a = exp(r)
-    b = a * r
-    out[i, j] = b",
+    one[i, j] = r
+  for c in 0..3:
+    for e in 0..8:
+      m = load M[c, e]
+      for k in 0..16:
+        x = load X[i, k]
+        w = load W[e, k]
+        p = x * w
+        t <- add(t, p) over k
+      f16 q = t
+      b = m * q
+      u <- add(u, b) over e
+    out[c, i] = u",
         );
         assert_eq!(seen.matches(") -> ").count(), 1, "{seen}");
         let kernel = seen.find("\nfor ").unwrap();
@@ -924,7 +1002,7 @@ mod tests {
     x = load a[i, k]
     s <- add(s, x) over k
   o[i] = s
-  for k in 0..8:
+  for k in 0..6:
     y = load b[i, k]
     t <- add(t, y) over k
   bf16 r = t
@@ -950,36 +1028,38 @@ mod tests {
         // A projection of a row read at `j < 4 ? j : 0`: the row is the parameter, over the four rows the clamp
         // takes, and the sixty-four columns that read it call it at the clamp.
         let seen = formed(
-            "for i in 0..4:
-  for j in 0..64:
-    for k in 0..16:
-      x = load X[j < 4 ? j : 0, k]
-      w = load W[k, i]
-      p = x * w
-      s <- add(s, p) over k
-    a = exp(s)
-    b = a * s
-    out[i, j] = b",
+            "for c in 0..2:
+  for i in 0..4:
+    for j in 0..64:
+      for k in 0..16:
+        x = load X[j < 4 ? j : 0, k]
+        w = load W[k, i]
+        p = x * w
+        s <- add(s, p) over k
+      m = load M[c, j]
+      b = m * s
+      out[c, i, j] = b",
         );
         assert!(seen.contains("(p0 in 0..4, p1 in 0..4) -> acc0:"), "{seen}");
-        assert!(seen.contains("a1 < 4 ? a1 : 0"), "{seen}");
+        assert!(seen.contains("a2 < 4 ? a2 : 0"), "{seen}");
     }
 
     #[test]
     fn a_test_a_value_takes_is_no_parameter() {
-        // A padded read, read twice: its two indices are expressions of the column and its test reads the column
+        // A padded read, read by two weights: its two indices are expressions of the column and its test reads the column
         // itself. A test is no parameter, so the value is over the row and the column.
         let seen = formed(
-            "for i in 0..4:
-  for j in 0..8:
-    a = load H[i, j < 3 ? j + 1 : 0]
-    b = load X[i, j < 3 ? 0 : j - 3]
-    s = select:
-      a when j < 3
-      b when true
-    e = exp(s)
-    v = e * s
-    out[i, j] = v",
+            "for c in 0..2:
+  for i in 0..4:
+    for j in 0..8:
+      a = load H[i, j < 3 ? j + 1 : 0]
+      b = load X[i, j < 3 ? 0 : j - 3]
+      s = select:
+        a when j < 3
+        b when true
+      m = load M[c, j]
+      v = m * s
+      out[c, i, j] = v",
         );
         assert!(
             seen.contains("(p0 in 0..4, p1 in 0..8) -> v0:")
@@ -1092,9 +1172,9 @@ mod tests {
     }
 
     #[test]
-    fn a_value_over_other_buffers_is_a_call_where_the_first_is_one() {
-        // The gate is read twice and is a subroutine; the up projection is the same sum over another weight, read
-        // once. Over a shorter row it is another computation, and stays where it is read.
+    fn one_reduction_over_two_weights_is_one_subroutine() {
+        // The gate and the up projection are one sum over two weights: one subroutine, called over each. Over a shorter
+        // row the up projection is another computation, and both stay where they are read.
         let given = |columns: usize| {
             format!(
                 "for i in 0..4:
@@ -1119,7 +1199,61 @@ mod tests {
         assert_eq!(seen.matches("sub ").count(), 1, "{seen}");
         assert_eq!(seen.matches(" = call ").count(), 2, "{seen}");
         let seen = formed(&given(12));
-        assert_eq!(seen.matches(" = call ").count(), 1, "{seen}");
+        assert_eq!(seen.matches(" = call ").count(), 0, "{seen}");
+    }
+
+    #[test]
+    fn a_reduction_of_a_step_and_one_of_its_state_are_two_computations() {
+        // The step folds the state before it against one weight, and the kernel folds the state against another. The
+        // one reads the step before and the other calls the recurrence, so no subroutine is both, and each is
+        // computed once.
+        let seen = formed(
+            "sub zero(i in 0..4, r in 0..2) -> z:
+  let f32 z = 0.5
+sub state(t in 0..3, i in 0..4, r in 0..2) -> v seed zero[]:
+  for k in 0..4:
+    w = load W[i, k]
+    b = recur(t - 1, k, r)
+    p = w * b
+    s <- add(s, p) over k
+  u = load U[t, i]
+  v = s + u
+for t in 0..3:
+  for i in 0..4:
+    for r in 0..2:
+      for k in 0..4:
+        q = load Q[i, k]
+        b = call state[W, U](t, k, r)
+        p = q * b
+        s <- add(s, p) over k
+      out[t, i, r] = s",
+        );
+        assert_eq!(seen.matches("sub ").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn a_clamp_of_a_quotient_moves_with_the_quotient() {
+        // Three rows of a flattened axis read one row of each buffer, the second under a clamp. The sum of the two
+        // reductions is the same in all three, and it is the one value to call: each of the two is read once there.
+        let seen = formed(
+            "for i in 0..24:
+  for s in 0..4:
+    for k in 0..8:
+      x = load X[i // 3, k]
+      w = load W[s, k]
+      p = x * w
+      a <- add(a, p) over k
+    for k in 0..8:
+      y = load Y[s < 2 ? i // 3 : 0, k]
+      v = load V[s, k, k]
+      q = y * v
+      b <- maximum(b, q) over k
+    c = a + b
+    g = load G[i]
+    r = c * g
+    out[i, s] = r",
+        );
+        assert_eq!(seen.matches("sub ").count(), 1, "{seen}");
     }
 
     #[test]
@@ -1312,10 +1446,10 @@ for m in 0..3:
     fn a_flat_index_a_site_writes_whole_is_its_row_and_its_column() {
         // One site reads the flat index as a row and a column, beside the row; the other reads it whole, beside its
         // quotient. Of whole rows the flat index is a row and a column there too. One cell less is no whole rows: a
-        // subroutine over rows and columns would read past the buffers, so that site is read another way.
-        let given = |rows: usize| {
+        // subroutine over rows and columns would read past the buffers, and the row and the column are a flat index.
+        let given = |whole: usize, rows: usize| {
             formed(&format!(
-                "for i in 0..4:
+                "for i in 0..{whole}:
   for j in 0..8:
     for k in 0..8:
       a = load A[8 * i + j, k]
@@ -1323,8 +1457,8 @@ for m in 0..3:
       p = a * b
       s <- add(s, p) over k
     out[i, j] = s
-for m in 0..{rows}:
-  for n in 0..3:
+for n in 0..3:
+  for m in 0..{rows}:
     for k in 0..8:
       c = load A[m, k]
       d = load B[m / 8, k]
@@ -1332,17 +1466,21 @@ for m in 0..{rows}:
       t <- add(t, q) over k
     e = load C[n, m]
     f = t * e
-    out2[n, m] = f"
+    r <- add(r, f) over m
+  out2[n] = r"
             ))
         };
-        let seen = given(32);
+        let seen = given(4, 32);
         assert!(seen.contains("(p0 in 0..4, p1 in 0..8) -> acc0:"), "{seen}");
         assert!(seen.contains("load A[8 * p0 + p1, "), "{seen}");
-        assert!(seen.contains("out[a0, a1] = v0"), "{seen}");
-        let seen = given(31);
+        assert!(seen.contains("out[a2, a3] = v2"), "{seen}");
+        // The other site reads the cell that is left out.
+        let seen = given(4, 31);
+        assert!(seen.contains("](a1 / 8, a1 % 8)"), "{seen}");
+        let seen = given(3, 31);
         assert!(seen.contains("(p0 in 0..31) -> acc0:"), "{seen}");
         assert!(seen.contains("load B[p0 / 8, "), "{seen}");
-        assert_eq!(seen.matches(" = call ").count(), 1, "{seen}");
+        assert!(seen.contains("](8 * a0 + a2)"), "{seen}");
     }
 
     #[test]
@@ -1374,5 +1512,209 @@ for m in 0..{rows}:
             between.contains("for a0 in 0..8:\n  for a1 in 0..4:"),
             "{between}"
         );
+    }
+
+    /// Two sums of products over a row of `X` and a row of `Y`, at the rows `one` and at the rows `other`.
+    fn two_sums(one: [&str; 2], other: [&str; 2]) -> String {
+        formed(&format!(
+            "for i in 0..8:
+  for j in 0..8:
+    for k in 0..16:
+      a = load X[{}, k]
+      b = load Y[{}, k]
+      p = a * b
+      s <- add(s, p) over k
+      c = load X[{}, k]
+      d = load Y[{}, k]
+      q = c * d
+      t <- add(t, q) over k
+    v = s - t
+    out[i, j] = v",
+            one[0], one[1], other[0], other[1]
+        ))
+    }
+
+    #[test]
+    fn a_value_at_one_place_is_a_call_of_the_value_at_any() {
+        // The product of any row with a row of `Y`, and the product of the last row with it.
+        let seen = two_sums(["i", "j"], ["7", "j"]);
+        assert_eq!(seen.matches("sub ").count(), 1, "{seen}");
+        assert!(
+            seen.contains("](7, a1)") || seen.contains("](a1, 7)"),
+            "{seen}"
+        );
+        // The box spans what its calls read, so the row after the last widens it.
+        let seen = two_sums(["i", "j"], ["8", "j"]);
+        assert!(seen.contains("p0 in 0..9, p1 in 0..8) -> acc0:"), "{seen}");
+        // One row of both, and the two rows 3 and 4: no row is both.
+        let seen = two_sums(["i", "i"], ["3", "3"]);
+        assert_eq!(seen.matches("-> acc0:").count(), 1, "{seen}");
+        let seen = two_sums(["i", "i"], ["3", "4"]);
+        assert!(!seen.contains("](3)") && !seen.contains("](4)"), "{seen}");
+    }
+
+    #[test]
+    fn a_value_at_places_that_move_together_is_a_call_of_the_value_at_any() {
+        // Any row of `X` with any of `Y`, beside the rows of one number.
+        let seen = two_sums(["i", "j"], ["j", "j"]);
+        assert_eq!(seen.matches("-> acc0:").count(), 1, "{seen}");
+        assert!(seen.contains("](a1, a1)"), "{seen}");
+        // A row in two digits that the other reads apart.
+        let seen = two_sums(["i", "j"], ["8 * i + j", "j"]);
+        assert_eq!(seen.matches("-> acc0:").count(), 1, "{seen}");
+        assert!(seen.contains("(8 * a0 + a1, a1)"), "{seen}");
+        // Neither is the other: the rows of one number, and a row beside the next.
+        let seen = two_sums(["j", "j"], ["j", "j + 1"]);
+        assert_eq!(seen.matches(" <- add(").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn a_value_of_two_rows_of_a_block_is_the_value_of_the_two_swapped() {
+        // A row of a block is `8 * b + i`: the block and the row in it are read apart, though no index reads either
+        // alone.
+        let product = |v: &str, i: &str, j: &str| {
+            format!(
+                "      for k in 0..16:
+        q{v} = load X[8 * b + {i}, c + 4, k]
+        r{v} = load X[8 * b + {j}, c, k]
+        p{v} = q{v} * r{v}
+        s{v} <- add(s{v}, p{v}) over k
+"
+            )
+        };
+        let seen = formed(&format!(
+            "for b in 0..4:
+ for c in 0..4:
+  for i in 0..8:
+    for j in 0..8:
+{}{}      e = exp(sa)
+      v = e - sb
+      out[b, c, i, j] = v",
+            product("a", "i", "j"),
+            product("b", "j", "i")
+        ));
+        assert_eq!(seen.matches(" <- add(").count(), 1, "{seen}");
+    }
+
+    #[test]
+    fn a_window_at_one_token_is_the_window_at_any_token_there() {
+        // A causal window reads the history where `a + t < 3` and the tokens behind it. At token 2 one slot reads the
+        // history, at a cell of its own, and the test is an equality: the same computation all the same.
+        let window = |v: &str, t: &str, bound: i64| {
+            format!(
+                "    for a{v} in 0..4:
+      h{v} = load H[i, a{v} + {t} < {bound} ? a{v} + {t} : 0]
+      x{v} = load X[a{v} + {t} < {bound} ? 0 : a{v} + {t} - {bound}, i]
+      c{v} = load C[i, a{v}]
+      w{v} = select:
+        h{v} when a{v} + {t} < {bound}
+        x{v} when true
+      p{v} = c{v} * w{v}
+      s{v} <- add(s{v}, p{v}) over a{v}
+    y{v} = exp(s{v})
+"
+            )
+        };
+        let nest = |last: String| {
+            let (any, first) = (window("g", "j", 3), window("k", "0", 3));
+            formed(&format!(
+                "for i in 0..8:\n  for j in 0..9:\n{any}{first}{last}    r = yg * yk\n    q = r * yl\n    out[i, j] = q"
+            ))
+        };
+        let seen = nest(window("l", "2", 3));
+        assert_eq!(
+            (
+                seen.matches(") -> ").count(),
+                seen.matches(" <- add(").count()
+            ),
+            (1, 1),
+            "{seen}"
+        );
+        assert!(
+            seen.contains("(a0, 0)") && seen.contains("(a0, 2)"),
+            "{seen}"
+        );
+        // A window over another history is another computation, whichever token it is read at.
+        let seen = nest(window("l", "2", 4));
+        assert_eq!(seen.matches(" <- add(").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn a_read_that_says_a_part_of_a_parameter_agrees_with_the_one_that_says_it_whole() {
+        // A head is scaled by the norm of its group of six: one read says the head, the other its group alone.
+        let nest = |group: &str| {
+            let scaled = |v: &str, head: &str, group: &str, row: &str| {
+                format!(
+                    "    x{v} = load X[{head}, {row}]\n    w{v} = load W[{row}, {group}]\n    m{v} = x{v} * w{v}\n    y{v} = exp(m{v})\n"
+                )
+            };
+            let any = scaled("g", "h", "h / 6", "i");
+            let there = scaled("k", "6 * (j / 2) + a + 12", group, "0");
+            formed(&format!(
+                "for i in 0..3:\n  for h in 0..24:\n{any}    out[i, h] = yg\nfor j in 0..4:\n  for a in 0..6:\n{there}    \
+                 last[j, a] = yk"
+            ))
+        };
+        let seen = nest("j / 2 + 2");
+        assert_eq!(
+            (seen.matches(") -> ").count(), seen.matches("exp(").count()),
+            (1, 1),
+            "{seen}"
+        );
+        // Scaled by the norm of another group it is another computation.
+        let seen = nest("j / 2 + 1");
+        assert_eq!(seen.matches("exp(").count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn a_value_read_backwards_is_the_value_read_forwards() {
+        let nest = |x: &str, y: &str| {
+            let one = |v: &str, x: &str, y: &str| {
+                format!(
+                    "  x{v} = load X[{x}]\n  y{v} = load Y[{y}]\n  p{v} = x{v} * y{v}\n  e{v} = exp(p{v})\n"
+                )
+            };
+            formed(&format!(
+                "for i in 0..8:\n{}{}  r = ea / eb\n  out[i] = r",
+                one("a", "i", "i"),
+                one("b", x, y)
+            ))
+        };
+        let seen = nest("7 - i", "7 - i");
+        assert_eq!(
+            (seen.matches(") -> ").count(), seen.matches("exp(").count()),
+            (1, 1),
+            "{seen}"
+        );
+        // One buffer backwards and the other forwards is another computation.
+        let seen = nest("7 - i", "i");
+        assert_eq!(
+            (seen.matches(") -> ").count(), seen.matches("exp(").count()),
+            (0, 2),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_value_whose_test_never_holds_is_at_no_place_of_another() {
+        // A product of two rows, summed where the first is the lower. Where that never holds the sum is zero, and
+        // zero says nothing of which rows it would read: they could lie outside the buffer.
+        let nest = |one: &str, other: &str| {
+            let summed = |v: &str, one: &str, other: &str| {
+                format!(
+                    "    for e{v} in 0..4:\n      x{v} = load X[{one}, e{v}]\n      y{v} = load X[{other}, e{v}]\n      m{v} = x{v} \
+                     * y{v}\n      h{v} = select:\n        m{v} when {one} < {other}\n        z when true\n      s{v} <- add(s{v}, h{v}) over e{v}\n"
+                )
+            };
+            let (any, there) = (summed("a", "(j + 1)", "(i + 8)"), summed("b", one, other));
+            formed(&format!(
+                "let f32 z = 0.0\nfor i in 0..4:\n  for j in 0..8:\n{any}{there}    p = exp(sa)\n    q = sigmoid(sb)\n    r = p * q\n    \
+                 out[i, j] = r"
+            ))
+        };
+        let never = nest("(i + j)", "(i / 2)");
+        assert_eq!(never.matches(") -> ").count(), 0, "{never}");
+        let sometimes = nest("(i + j)", "(j + 2)");
+        assert_eq!(sometimes.matches(" <- add(").count(), 1, "{sometimes}");
     }
 }

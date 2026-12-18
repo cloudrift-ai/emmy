@@ -33,7 +33,7 @@
     "    for a2 in 0..128:",
     "      v0 = call s_49bbc005d614[x, wn](a0, a2)",
     "      f16 in0 = load w[a1, a2]",
-    "      f32 v1 = in0 * v0",
+    "      v1 = in0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
     "    y[0, a0, a1] = acc0"
    ]},"inputs":["wn","x","w"],"outputs":[["y","f16",[1,32,512]]]}

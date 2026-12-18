@@ -733,7 +733,7 @@ region out), never a smaller region. That maximal result is final: no later plac
 **A fused kernel's loads say their types** (`020_type_loads`). What a kernel still loads after fusion is storage
 another kernel or the program wrote, at its tensor's type, and the rule writes that type on the load, in the kernel's
 body and in the subroutines it keeps. The body then says how wide each value is, and the normal form reads a sum's
-width off its operands (`fold_typed_zeros`, `ir/ARCHITECTURE.md`). A load that already says another type than its
+width off its operands (`fold_neutral_operands`, `ir/ARCHITECTURE.md`). A load that already says another type than its
 buffer's is an error. The type is the buffer's fact, so it moves no identity and no seam's name: a stored kernel whose
 loads say nothing is the kernel a fresh lowering types. A pass that builds a load later (a cut's workspace, a split's
 map) writes no type on it; `030_stamp_types` gives it one in Kernel IR.

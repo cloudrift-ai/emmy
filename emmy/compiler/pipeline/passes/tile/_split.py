@@ -364,6 +364,16 @@ def _step_maps(step: Body, state: str, mixed: int | None, column, stores) -> tup
                 return False
         return True
 
+    def taken(loop: Loop, accum: Accum) -> tuple:
+        # The term at ``column``, which is no trip of a loop whose range ends ahead of it.
+        if loop.range is None:
+            return (Assign(accum.name, accum.value),)
+        start, end = loop.range
+        hit = BinaryExpression("&&", BinaryExpression("<=", start, column), BinaryExpression("<", column, end))
+        zero = f"{accum.name}_zero"
+        branches = (SelectBranch(accum.value.name, hit), SelectBranch(zero, Literal(True, "bool")))
+        return (Let(name=zero, value=0.0), Select(name=accum.name, branches=branches))
+
     def resolved(body, identity: bool) -> tuple | None:
         out: list = []
         for stmt in body:
@@ -376,7 +386,7 @@ def _step_maps(step: Body, state: str, mixed: int | None, column, stores) -> tup
                     if reads_state(inner):
                         out.append(Let(name=inner.name, value=1.0))
                     elif isinstance(inner, Accum):
-                        out.append(Assign(inner.name, inner.value))
+                        out += taken(stmt, inner)
                     else:
                         out.append(inner.substitute(at))
             elif isinstance(stmt, Loop):

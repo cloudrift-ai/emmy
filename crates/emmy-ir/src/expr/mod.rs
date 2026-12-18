@@ -1103,6 +1103,12 @@ impl Expression {
         })
     }
 
+    /// Whether [`Expression::range`] tells a range, which it does of an integer alone: asked without the case
+    /// analysis an exact range takes.
+    pub fn has_range(&self, ctx: &SimplifyCtx) -> bool {
+        self.spanned(ctx, false).is_some()
+    }
+
     /// Whether the expression holds a select at any depth.
     fn selects(&self) -> bool {
         let mut found = matches!(**self, Expr::Ternary(..));
@@ -1522,8 +1528,13 @@ impl Expression {
                 if cond.is_falsy() {
                     return if_false.simplify_as(ctx, class);
                 }
-                // The first branch is read where the test holds: what the test pins to a number is that number
-                // there.
+                if let Some(opposite) = cond.opposite_of_a_guard(ctx) {
+                    let (one, other) = (if_false.clone(), if_true.clone());
+                    return Expression::new(Expr::Ternary(opposite, one, other))
+                        .simplify_as(ctx, class);
+                }
+                // Each side is read where its test holds or fails: what that pins to a number is that number there,
+                // and the ranges it leaves decide the tests and the remainders of the side.
                 let mut held = if_true.clone();
                 for conjunct in cond.chain(Operation::LogicalAnd) {
                     if let Some((Operation::Equal, [left, right])) = conjunct.operation() {
@@ -1534,10 +1545,23 @@ impl Expression {
                         }
                     }
                 }
-                let a = held.simplify_as(ctx, class)?;
-                let b = if_false.simplify_as(ctx, class)?;
+                let reached = (ctx.assuming(&cond, true), ctx.assuming(&cond, false));
+                let (here, there) = match reached {
+                    (Some(here), Some(there)) => (here, there),
+                    (None, _) => return if_false.simplify_as(ctx, class),
+                    (_, None) => return held.simplify_as(ctx, class),
+                };
+                let (pins, left) = (ctx.pinned_in(&here), ctx.pinned_in(&there));
+                let a = held.substitute(&pins).simplify_as(&here, class)?;
+                let b = if_false.substitute(&left).simplify_as(&there, class)?;
                 if a == b {
                     return Ok(a);
+                }
+                // At the one value that takes a side, the other side may be what that one is.
+                for (one, at, other) in [(&a, &left, &b), (&b, &pins, &a)] {
+                    if !at.is_empty() && one.substitute(at).simplify_as(ctx, class)? == *other {
+                        return Ok(one.clone());
+                    }
                 }
                 if [(&cond, if_true), (&a, if_true), (&b, if_false)]
                     .iter()
@@ -2072,6 +2096,32 @@ mod tests {
         assert_eq!(e.text(), "k");
         let e = parse("i / 2 * 2 + i % 2").unwrap().simplify(&ctx).unwrap();
         assert_eq!(e.text(), "i");
+    }
+
+    /// The whole divisors that every value of a dividend has to spare stand outside it: `(5 - k) / 2` is
+    /// `(3 - k) / 2 + 1`.
+    #[test]
+    fn the_constant_of_a_dividend_keeps_no_divisor_to_spare() {
+        let ctx = SimplifyCtx::empty().extend("k", Interval::new(0, 3), None);
+        let digit = |op, from: i64| {
+            let rest = Expression::binary(
+                Operation::Subtract,
+                Expression::int(from),
+                Expression::var("k"),
+            );
+            Expression::binary(op, rest, Expression::int(2))
+        };
+        let form = |e: Expression| e.simplify(&ctx).unwrap();
+        assert_eq!(
+            form(digit(Operation::Remainder, 5)),
+            form(digit(Operation::Remainder, 3))
+        );
+        let one_on = Expression::binary(
+            Operation::Add,
+            digit(Operation::Divide, 3),
+            Expression::int(1),
+        );
+        assert_eq!(form(digit(Operation::Divide, 5)), form(one_on));
     }
 
     #[test]

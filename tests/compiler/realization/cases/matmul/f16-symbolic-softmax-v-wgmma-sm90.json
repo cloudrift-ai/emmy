@@ -34,7 +34,7 @@
     "      for a3 in 0..seq_len:",
     "        v0 = call s_1ac19ea14580[scores](a0, a1, a3)",
     "        f16 in0 = load v[a0, a3, a2]",
-    "        f32 v1 = in0 * v0",
+    "        v1 = in0 * v0",
     "        acc0 <- add(acc0, v1) over a3",
     "      o[a0, a1, a2] = acc0"
    ]},"inputs":["scores","v"],"outputs":[["o","f16",[16,{"sym":"seq_len","hint":512},128]]]}

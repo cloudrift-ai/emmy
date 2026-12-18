@@ -30,7 +30,7 @@ use crate::elementwise::{AffineRole, ElementwiseOp, Operation};
 use crate::expr::{ExprClass, Expression};
 use crate::numbering::{By, Key, Number, prove, told};
 use crate::statement::*;
-use crate::types::{promoted, value_types};
+use crate::types::{assigned, value_types};
 use crate::{Name, Result};
 
 /// The terms `assign` adds up, where it is a sum of two values or more.
@@ -128,7 +128,7 @@ fn merged_at(
     };
     let dtype = match sum.dtype {
         Some(dtype) => dtype,
-        None => promoted(&sum.value, &mut |name| Ok(read.types.get(name).copied()))?,
+        None => assigned(&sum.value, &mut |name| Ok(read.types.get(name).copied()))?,
     };
     if dtype.is_integer() || dtype == DType::F64 {
         return Ok(None);
@@ -182,10 +182,30 @@ fn merged_at(
         })
         .collect();
     found.sort_by(|one, other| one.told.cmp(&other.told));
-    let Some((members, total)) = one_more(&found)?.map_or_else(|| run(&found), |m| Ok(Some(m)))?
+    let Some((mut members, mut total)) =
+        one_more(&found)?.map_or_else(|| run(&found), |m| Ok(Some(m)))?
     else {
         return Ok(None);
     };
+    // What the reduction would fold past its ends joins it here: in the body, a test of its terms is soon its range.
+    loop {
+        found.retain(|term| !members.contains(&term.name));
+        let name = members[0];
+        let reduction = Term {
+            told: told(&total),
+            name,
+            kernel: total.clone(),
+        };
+        found.push(reduction);
+        let Some((more, longer)) = one_more(&found)? else {
+            break;
+        };
+        if !more.contains(&name) {
+            break;
+        }
+        members.extend(more.into_iter().filter(|other| *other != name));
+        total = longer;
+    }
     Ok(Some(with_total(
         root,
         site,
@@ -222,7 +242,8 @@ fn run(terms: &[Term]) -> Result<Option<Merged>> {
             let Ok(proved) = prove(&kernels) else {
                 continue;
             };
-            let Ok(moved) = proved.at(&By::Walk(Expression::var(PLACE)), proved.steps) else {
+            let Ok(moved) = proved.at(&By::Walk(Expression::var(PLACE)), 0..proved.steps as i64)
+            else {
                 continue;
             };
             // Terms that do not move are one value twice, and a term that folds over more than the last is no
@@ -475,9 +496,9 @@ for j in 0..5:
         )];
         for k in taps {
             let at = *k as i64 - padded;
-            lines.push(format!("    w{k} = load W[c, {k}]"));
+            lines.push(format!("    f32 w{k} = load W[c, {k}]"));
             lines.push(format!(
-                "    r{k} = load X[0 <= t + {at} && t + {at} < 9 ? t + {at} : 0, c]"
+                "    f32 r{k} = load X[0 <= t + {at} && t + {at} < 9 ? t + {at} : 0, c]"
             ));
             lines.push("    none = 0.0".to_owned());
             let tests: Vec<String> = [
@@ -507,7 +528,9 @@ for j in 0..5:
         for padded in [0, 3] {
             let seen = normal(&convolved(&[0, 1, 2, 3], padded));
             assert_eq!(seen.matches("load W").count(), 1, "{seen}");
-            assert_eq!(seen.matches("in 0..4:").count(), 1, "{seen}");
+            // The taps the padding holds nothing under are no trips.
+            let taps = if padded == 0 { "in 0..4:" } else { " of 4:" };
+            assert_eq!(seen.matches(taps).count(), 1, "{seen}");
             assert_eq!(seen.matches("<- add(").count(), 1, "{seen}");
         }
     }
@@ -525,8 +548,8 @@ for j in 0..5:
         let folded = "for c in 0..16:
   for t in 0..6:
     for k in 0..4:
-      w = load W[c, k]
-      x = load X[t + k, c]
+      f32 w = load W[c, k]
+      f32 x = load X[t + k, c]
       p = w * x
       s <- add(s, p) over k
     out[c, t] = s";

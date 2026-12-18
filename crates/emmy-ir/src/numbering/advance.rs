@@ -5,11 +5,12 @@
 //! moves by one amount from each body to the next. A statement is paired with the statement of the next body by
 //! what it computes and where it nests, never by where it stands in the text.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::{
-    Chains, Effects, Key, Number, Numbering, scope_tree_apart, spelled_key, value_numbers_apart,
+    Chains, Effects, Key, Number, Numbering, Site, scope_tree_apart, spelled_key,
+    value_numbers_apart,
 };
 use crate::Name;
 use crate::axis::{Axis, Dim};
@@ -24,8 +25,9 @@ use crate::statement::{Loop, Statement};
 pub struct Proved {
     /// The first body, every expression node and loop axis its own, so one integer is one place.
     step: Body,
-    /// Each integer of `step`, in the order its numbering met it: where it is written, its value, its move per step.
-    moves: Vec<(usize, bool, i64, i64)>,
+    /// The integers of `step` that move, in the order its numbering met them: where each is written, its value, its
+    /// move per step.
+    moves: Vec<(usize, i64, i64)>,
     /// How many of the bodies, from the first, are that step: at least two.
     pub steps: usize,
     /// Why the body after those is no such step, where there is one.
@@ -217,12 +219,14 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     if steps < 2 {
         return Err(stopped.unwrap_or_default());
     }
-    let mut moves: Vec<(usize, bool, i64, i64)> =
-        vec![(0, false, 0, 0); first.numbering.sites.len()];
+    // The tree may meet an integer more than once. The pairing that was checked is the last one, as above.
+    let mut moves: BTreeMap<i64, (usize, i64, i64)> = BTreeMap::new();
     for (site, held) in first.sites.iter().zip(&values) {
-        let at = &first.numbering.sites[*site as usize];
-        moves[*site as usize] = (at.place, at.extent, held[0], held[1] - held[0]);
+        let place = first.numbering.sites[*site as usize].place;
+        moves.insert(*site, (place, held[0], held[1] - held[0]));
     }
+    let moves = moves.into_values().filter(|(.., delta)| *delta != 0);
+    let moves = moves.collect();
     Ok(Proved {
         step,
         moves,
@@ -231,20 +235,160 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     })
 }
 
+/// What each integer of `body` is read for, by its place: an entry of an index, a test, or the extent of a loop, by what
+/// the loop walks. A loop that stores is left out: it runs over the cells, as many at every step.
+fn uses(body: &Body) -> HashMap<usize, String> {
+    fn within(e: &Expression, of: &str, out: &mut HashMap<usize, String>) {
+        out.insert(Arc::as_ptr(&e.0) as usize, of.to_string());
+        let mut each = |children: &[Expression], of: &str| {
+            children.iter().for_each(|child| within(child, of, out));
+        };
+        match e.operation() {
+            // What a coordinate is divided or multiplied by is no place along it.
+            Some((
+                Operation::Divide | Operation::Remainder | Operation::Multiply,
+                [along, by @ ..],
+            )) => {
+                each(std::slice::from_ref(along), of);
+                each(by, &format!("{of} by"));
+            }
+            // A test is one wherever it stands: in a select, or in a coordinate it chooses.
+            Some((op, sides)) if op.is_comparison() => each(sides, "test"),
+            _ => each(&e.children(), of),
+        }
+    }
+    fn read(stmt: &Statement) -> Vec<(String, Expression)> {
+        let (of, at) = match stmt {
+            Statement::Load(load) => (load.input.to_string(), &load.index),
+            Statement::Call(call) if call.target.is_recurrence() => {
+                (format!("{STEPS}{}", call.target.name), &call.args)
+            }
+            Statement::Call(call) => (call.target.name.to_string(), &call.args),
+            Statement::Recur(recur) => (STEPS.to_string(), &recur.args),
+            _ => {
+                let own = stmt.own_expressions().into_iter();
+                return own.map(|e| (format!("{:?}", stmt.ty()), e)).collect();
+            }
+        };
+        let entry = |(place, e): (usize, &Expression)| (format!("{of} {place}"), e.clone());
+        at.iter().enumerate().map(entry).collect()
+    }
+    let mut out = HashMap::new();
+    for stmt in body.iter_stmts() {
+        for (of, e) in read(&stmt) {
+            within(&e, &of, &mut out);
+        }
+        if let Statement::Loop(l) = &*stmt
+            && l.body.writes().is_empty()
+        {
+            let walked = l.body.iter_stmts();
+            let walks: BTreeSet<String> = (walked.iter().flat_map(|stmt| read(stmt)))
+                .filter(|(_, e)| e.free_vars().contains(&l.axis.name))
+                .map(|(of, _)| of)
+                .collect();
+            out.insert(Arc::as_ptr(&l.axis) as usize, format!("{walks:?}"));
+        }
+    }
+    out
+}
+
+/// What a read of a recurrence is told by, ahead of its name: its first entry is the step.
+const STEPS: &str = "step ";
+
 impl Proved {
+    /// `body` as one step taken alone, where `beside`, the step `by` from it (`1` or `-1`), is another body as it stands:
+    /// the first of a walk that sums over one row holds no loop, and what a test says of the last row folds, so no
+    /// integer of the two is paired. An integer is told by what it is read for ([`uses`]), and moves to the nearest on
+    /// that side of it that `beside` holds for the same. One that `beside` holds as it is stays, or moves too in the
+    /// second reading. Whether either reading is the step is for the caller to ask of it at the place of `beside`.
+    pub fn alone(body: &Body, beside: &Body, by: i64) -> Vec<Proved> {
+        let step = unshared(body);
+        let read = |body: &Body| -> Vec<(i64, Site, String)> {
+            let (read, mut uses) = (Read::of(body), uses(body));
+            let each = read.sites.iter().filter_map(|site| {
+                let held = read.numbering.sites[*site as usize];
+                Some((*site, held, uses.remove(&held.place)?))
+            });
+            each.collect()
+        };
+        let (mut own, mut there) = (read(&step), HashMap::<String, BTreeSet<i64>>::new());
+        own.sort_by_key(|(at, ..)| *at);
+        for (_, site, of) in read(&unshared(beside)) {
+            there.entry(of).or_default().insert(site.value);
+        }
+        let any: BTreeSet<i64> = there.values().flatten().copied().collect();
+        // A recurrence `beside` does not read stood ahead of its first step there, at what it starts from.
+        for (_, _, of) in &own {
+            if of.starts_with(STEPS) && of.ends_with(" 0") {
+                there
+                    .entry(of.clone())
+                    .or_insert_with(|| BTreeSet::from([-1]));
+            }
+        }
+        let reading = |stays: bool| -> Option<Vec<(usize, i64, i64)>> {
+            let holds = |of: &String, value: i64| {
+                (own.iter()).any(|(_, site, other)| other == of && site.value == value)
+            };
+            let from = |value: i64, of: &String| -> i64 {
+                // What `beside` reads for nothing the same is told by the integers it holds at all.
+                let (held, met) = match there.get(of) {
+                    Some(held) => (held, true),
+                    None => (&any, false),
+                };
+                if (stays || !met) && held.contains(&value) {
+                    return value;
+                }
+                let open = |other: &&i64| !(stays && met && holds(of, **other));
+                let next = match by < 0 {
+                    true => held.range(..value).rev().find(open),
+                    false => held.range(value + 1..).find(open),
+                };
+                next.copied().unwrap_or(value)
+            };
+            let mut moves = Vec::new();
+            // Two integers read for one thing move to two: `x[7] - x[5]` read at one row twice would be nothing.
+            let mut taken: HashMap<(&String, i64), i64> = HashMap::new();
+            for (_, site, of) in &own {
+                let next = from(site.value, of);
+                if next == site.value {
+                    continue;
+                }
+                // What a value is divided by is no zero at any step, as it is none at this one.
+                if next == 0 && of.ends_with(" by") {
+                    return None;
+                }
+                if *taken.entry((of, next)).or_insert(site.value) != site.value {
+                    return None;
+                }
+                moves.push((site.place, site.value, (next - site.value) * by));
+            }
+            Some(moves)
+        };
+        let mut readings: Vec<_> = [true, false].into_iter().filter_map(reading).collect();
+        readings.dedup();
+        readings.retain(|moves| !moves.is_empty());
+        let alone = |moves| Proved {
+            step: step.clone(),
+            moves,
+            steps: 1,
+            stopped: None,
+        };
+        readings.into_iter().map(alone).collect()
+    }
+
     /// Every integer that moves: its value in the first body and its move per step.
     pub fn moving(&self) -> Vec<(i64, i64)> {
         self.moves
             .iter()
-            .filter(|(_, _, _, delta)| *delta != 0)
-            .map(|(_, _, base, delta)| (*base, *delta))
+            .map(|(_, base, delta)| (*base, *delta))
             .collect()
     }
 
     /// The step at `by`: the first body with every integer moved to that step, or to the step the expression `by`
-    /// reads. A reduction whose extent grows with the step takes, under an expression, its widest extent over
-    /// `steps` steps and walks the range of the step it is in; a loop that stores cannot grow so.
-    pub fn at(&self, by: &By, steps: usize) -> std::result::Result<Body, String> {
+    /// reads. A reduction whose extent grows with the step takes, under an expression, its widest extent over the
+    /// steps `steps` (a walk may start ahead of the first proved step) and walks the range of the step it is in; a
+    /// loop that stores cannot grow so.
+    pub fn at(&self, by: &By, steps: std::ops::Range<i64>) -> std::result::Result<Body, String> {
         let add = |delta: i64| match by {
             By::Step(step) => Expression::int(delta * step),
             By::Walk(step) => {
@@ -254,8 +398,7 @@ impl Proved {
         let places: HashMap<usize, (i64, i64)> = self
             .moves
             .iter()
-            .filter(|(_, _, _, delta)| *delta != 0)
-            .map(|(place, _, base, delta)| (*place, (*base, *delta)))
+            .map(|(place, base, delta)| (*place, (*base, *delta)))
             .collect();
         fn moved(
             e: &Expression,
@@ -295,11 +438,14 @@ impl Proved {
                         refused =
                             Some("a loop whose extent grows with the step stores".to_string());
                     }
-                    let last = extent + delta * (steps as i64 - 1);
+                    let (first, last) = (
+                        extent + delta * steps.start,
+                        extent + delta * (steps.end - 1),
+                    );
                     let end =
                         Expression::binary(Operation::Add, Expression::int(*extent), add(*delta));
                     Loop {
-                        axis: sized((*extent).max(last)),
+                        axis: sized(first.max(last)),
                         range: Some((Expression::int(0), end)),
                         ..l.clone()
                     }
@@ -367,6 +513,29 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_moves_inside_a_sum_that_moves() {
+        // Row `k` on of a solve by columns: the clamp and what is added to it read the step each.
+        let column = |k: i64| {
+            step(&format!(
+                "for a0 in 0..6:
+  in0 = load x[(a0 < {k} ? 0 : a0 - {k}) + {k}]
+  in1 = load s[a0]
+  v0 = select:
+    in1 when a0 < {k}
+    in0 when true
+  out[a0] = v0"
+            ))
+        };
+        let copies = [column(2), column(3), column(4)];
+        let proved = prove(&copies).unwrap();
+        assert_eq!(proved.steps, 3);
+        for (index, copy) in copies.iter().enumerate() {
+            let there = proved.at(&By::Step(index as i64), 0..3).unwrap();
+            assert_eq!(normal(&there), normal(copy));
+        }
+    }
+
+    #[test]
     fn an_integer_that_stays_shares_no_place_with_one_that_moves() {
         let row = |at: i64| {
             step(&format!(
@@ -378,7 +547,7 @@ mod tests {
         let proved = prove(&copies).unwrap();
         assert_eq!(proved.moving(), [(1, 8)]);
         assert_eq!(
-            normal(&proved.at(&By::Step(1), 2).unwrap()),
+            normal(&proved.at(&By::Step(1), 0..2).unwrap()),
             normal(&copies[1])
         );
     }
@@ -401,7 +570,7 @@ mod tests {
         assert_eq!((proved.steps, proved.moving()), (3, vec![(0, 8)]));
         for (index, copy) in copies.iter().enumerate() {
             assert_eq!(
-                normal(&proved.at(&By::Step(index as i64), 3).unwrap()),
+                normal(&proved.at(&By::Step(index as i64), 0..3).unwrap()),
                 normal(copy)
             );
         }
@@ -421,7 +590,7 @@ mod tests {
         assert_eq!(proved.steps, 3);
         for (index, copy) in copies.iter().enumerate() {
             assert_eq!(
-                normal(&proved.at(&By::Step(index as i64), 3).unwrap()),
+                normal(&proved.at(&By::Step(index as i64), 0..3).unwrap()),
                 normal(copy)
             );
         }
@@ -454,11 +623,11 @@ mod tests {
         // The step at a number is that copy, and under an axis the offsets read the step.
         for (index, copy) in copies.iter().enumerate() {
             assert_eq!(
-                normal(&proved.at(&By::Step(index as i64), 3).unwrap()),
+                normal(&proved.at(&By::Step(index as i64), 0..3).unwrap()),
                 normal(copy)
             );
         }
-        let walked = normal(&proved.at(&By::Walk(Expression::var("step")), 3).unwrap());
+        let walked = normal(&proved.at(&By::Walk(Expression::var("step")), 0..3).unwrap());
         assert!(
             walked.contains("8 * `step`") && walked.contains("`step` + 1"),
             "{walked}"
@@ -470,10 +639,11 @@ mod tests {
         let proved = prove(&[grows(2), grows(3), grows(4)]).unwrap();
         assert_eq!(proved.moving(), [(2, 1)]);
         assert_eq!(
-            normal(&proved.at(&By::Step(2), 3).unwrap()),
+            normal(&proved.at(&By::Step(2), 0..3).unwrap()),
             normal(&grows(4))
         );
-        let walked = body_text(&proved.at(&By::Walk(Expression::var("step")), 3).unwrap()).unwrap();
+        let walked =
+            body_text(&proved.at(&By::Walk(Expression::var("step")), 0..3).unwrap()).unwrap();
         assert!(walked.contains("of 4"), "{walked}");
     }
 
@@ -546,7 +716,7 @@ mod tests {
                 .take(proved.steps)
             {
                 assert_eq!(
-                    normal(&proved.at(&By::Step(index as i64), 3).unwrap()),
+                    normal(&proved.at(&By::Step(index as i64), 0..3).unwrap()),
                     normal(copy)
                 );
             }

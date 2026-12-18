@@ -34,7 +34,8 @@ def test_typed_literal_bindings_keep_their_edge_and_cone_statistic_dtypes(dtype)
     body = parse_body(
         f"""
         let {typed}constant = 2.0
-        product = multiply(constant, constant)
+        let {typed}other = 3.0
+        product = multiply(constant, other)
         """
     )
     edge = projection((), body, ("product",))

@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use super::{inner_ctx, launch_ctx, with_bodies};
-use crate::Result;
 use crate::body::Body;
 use crate::dtype::DType;
-use crate::expr::{Expr, Expression, LitType, SimplifyCtx};
+use crate::expr::{ExprClass, Expression, LitType, SimplifyCtx};
 use crate::statement::*;
+use crate::{Name, Result};
 
 // --- expression simplification ----------------------------------------------------------------------------
 
@@ -22,6 +22,30 @@ pub fn simplify_body(body: &Body) -> Result<Body> {
     Ok(body.rebuilt(stmts?))
 }
 
+/// The constant `name` that holds the literal `value` at `dtype`: a float where the type is one, and the whole part of a
+/// float where an integer holds it.
+pub(crate) fn literal_as(name: Name, value: &Expression, dtype: Option<DType>) -> Arc<Statement> {
+    let literal = value.as_literal().expect("a constant is a literal");
+    let number = literal.value.as_f64();
+    let float = literal.dtype == LitType::Float;
+    let dtype = dtype.or(float.then_some(DType::F32));
+    let value = match dtype {
+        Some(dtype) if dtype.is_float() && !float => Expression::float(number),
+        Some(dtype) if dtype.is_integer() && float && dtype.holds(number.trunc()) => {
+            Expression::int(number as i64)
+        }
+        _ => value.clone(),
+    };
+    let whole = value
+        .as_literal()
+        .is_some_and(|held| held.dtype == LitType::Int);
+    Arc::new(Statement::Let(Let {
+        name,
+        value,
+        dtype: dtype.filter(|dtype| !(whole && *dtype == DType::I32)),
+    }))
+}
+
 /// `stmt` with every expression simplified as its field's class (an index under the integer rules, a value under them
 /// where the ranges prove its operands integer) under `ctx` and the launch the statement states, and every child body
 /// under the ranges of the axes the statement binds for it.
@@ -34,23 +58,19 @@ pub(crate) fn simplify_stmt(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<
         // A value that is a literal is a constant: a `Let`, typed as declared, else `f32` for a float literal and
         // untyped for an integer one (`x - x` over integers is the integer zero, not a float), its literal a float
         // where the type is.
-        Statement::Assign(a) if let Expr::Literal(lit) = &*a.value => {
-            let dtype = a
-                .dtype
-                .or((lit.dtype == LitType::Float).then_some(DType::F32));
-            let value = if dtype.is_some_and(DType::is_float) && lit.dtype != LitType::Float {
-                Expression::float(lit.value.as_f64())
-            } else {
-                a.value.clone()
-            };
-            Ok(Arc::new(Statement::Let(Let {
-                name: a.name,
-                value,
-                dtype,
-            })))
+        Statement::Assign(a) if a.value.as_literal().is_some() => {
+            Ok(literal_as(a.name, &a.value, a.dtype))
         }
         Statement::Select(s) => {
-            let kept = Statement::Select(decided(s));
+            let mut kept = decided(s);
+            if let [one, other] = &kept.branches[..]
+                && other.select.is_truthy()
+                && let Some(opposite) = one.select.opposite(ctx)
+            {
+                let select = opposite.simplify_as(ctx, ExprClass::Value)?;
+                kept = sides_turned(s.name, [one, other], select);
+            }
+            let kept = Statement::Select(kept);
             Ok(if kept.same(&stmt) {
                 stmt
             } else {
@@ -73,6 +93,20 @@ pub(crate) fn simplify_in(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
     let stmts: Result<Vec<Arc<Statement>>> =
         body.stmts().iter().map(|s| simplify_stmt(s, ctx)).collect();
     Ok(body.rebuilt(stmts?))
+}
+
+/// The choice of two of `name` with its sides in each other's place, where `opposite` holds where its test does not.
+pub(crate) fn sides_turned(
+    name: Name,
+    [one, other]: [&SelectBranch; 2],
+    opposite: Expression,
+) -> Select {
+    let branch = |value, select| SelectBranch { value, select };
+    let first = branch(other.value, opposite);
+    Select {
+        name,
+        branches: [first, branch(one.value, other.select.clone())].into(),
+    }
 }
 
 /// `s` without the branches its simplified predicates decide.
@@ -127,6 +161,41 @@ mod tests {
             .filter(|line| line.contains(" when "))
             .map(|line| line.trim().to_string())
             .collect()
+    }
+
+    #[test]
+    fn a_choice_of_two_has_one_test_however_it_is_spelled() {
+        let chosen = |test: &str, one: &str, other: &str| {
+            let given = body(&format!(
+                "for c in 0..2:
+  for i in 0..8:
+    for j in 0..8:
+      x = load X[i, j]
+      y = load Y[i, j]
+      v = select:
+        {one} when {test}
+        {other} when true
+      o[c, i, j] = v"
+            ));
+            text(&simplify_body(&given).unwrap())
+        };
+        // Of two values each is one the other is not.
+        let first = chosen("0 == c", "x", "y");
+        assert_eq!(chosen("1 == c", "y", "x"), first);
+        assert_eq!(chosen("1 <= c", "y", "x"), first);
+        // The one value stands ahead of the others.
+        let last = chosen("7 == i", "y", "x");
+        assert!(last.contains("y when 7 == i"), "{last}");
+        assert_eq!(chosen("i < 7", "x", "y"), last);
+        // The last row and the first column are the one place two coordinates are seven apart.
+        let corner = chosen("j + 7 <= i", "y", "x");
+        assert!(corner.contains("j + 7 == i"), "{corner}");
+        assert_eq!(chosen("i < j + 7", "x", "y"), corner);
+        assert_ne!(chosen("i < j + 6", "x", "y"), corner);
+        // Two values that are one, and not two that are not.
+        let one = chosen("i + j == 4", "x", "y");
+        assert!(one.contains("x when i + j == 4"), "{one}");
+        assert_eq!(chosen("i + j != 4", "y", "x"), one);
     }
 
     #[test]

@@ -88,9 +88,10 @@ def test_a_cut_reduction_the_kernel_stores_whole_keeps_its_boundary_store_readab
 
 def _stored_operand_kernel() -> Node:
     """A kernel that stores a buffer one of its subroutines reads: ``shifted = bias + Σ_k x`` is offered as a seam,
-    and the kernel also stores ``bias`` as it read it. Cutting ``shifted`` moves its read of ``bias`` into the piece,
-    and the piece that keeps the stores still reads ``bias`` for its own. A Qwen3.8 gated DeltaNet layer reaches this
-    shape once earlier cuts leave a stored workspace read beside the value that reads it."""
+    which the sums over the rows repeat, and the kernel also stores ``bias`` as it read it. Cutting ``shifted`` moves
+    its read of ``bias`` into the piece, and the piece that keeps the stores still reads ``bias`` for its own. A
+    Qwen3.8 gated DeltaNet layer reaches this shape once earlier cuts leave a stored workspace read beside the value
+    that reads it."""
     body = """
     for m in 0..8:
         for k in 0..32:
@@ -98,12 +99,21 @@ def _stored_operand_kernel() -> Node:
             total <- add(total, cell) over k
         bias = load b[m]
         shifted = add(bias, total)
-        squared = multiply(shifted, shifted)
         copy[m] = bias
         shift[m] = shifted
-        square[m] = squared
+    for j in 0..4:
+        for m in 0..8:
+            for k in 0..32:
+                cell = load x[m, k]
+                total <- add(total, cell) over k
+            bias = load b[m]
+            shifted = add(bias, total)
+            weight = load w[j, m]
+            part = multiply(shifted, weight)
+            mixed <- add(mixed, part) over m
+        mix[j] = mixed
     """
-    return _lifted(body, {"x": (8, 32), "b": (8,)}, ("copy", "shift", "square"))
+    return _lifted(body, {"x": (8, 32), "b": (8,), "w": (4, 8)}, ("copy", "shift", "mix"))
 
 
 def test_no_offered_cut_strands_a_store_of_a_value_its_subroutine_reads() -> None:

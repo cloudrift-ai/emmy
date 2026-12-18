@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 
 from emmy.compiler.dtype import BOOL, F16, F32, I32, INTEGER_NAMES, DataType
 from emmy.compiler.dtype import get as dtype_get
-from emmy.compiler.ir.expression import CastExpression, Expression, Literal, TernaryExpression, Var, promoted_dtype
+from emmy.compiler.ir.expression import CastExpression, Expression, Literal, TernaryExpression, Var, assigned_dtype, promoted_dtype
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Init, Let, Load, Select, SelectBranch, Statement, Write, dtype_promote
 
 #: The operations an integer dtype computes natively. Any other operation over integers computes in f32.
@@ -70,8 +70,8 @@ def stamp_types(body: Body, buf_dtypes: dict[str, DataType], known: dict[str, Da
     stamped. A stamp already there is kept: a declared dtype is the result type.
 
     - ``Load`` takes its buffer's dtype.
-    - ``Assign`` takes the promotion of its value's named operands node by node (``promoted_dtype``; a literal
-      contributes no dtype, so ``2 * x`` computes at ``x``'s). A square ``x * x`` and ``pow`` of f16 take f32.
+    - ``Assign`` takes the promotion of its value's named operands node by node (``assigned_dtype``; a literal
+      contributes no dtype, so ``2 * x`` computes at ``x``'s), but a square ``x * x`` or a ``pow`` of f16 takes f32.
     - ``Accum`` takes its value's dtype when its combine selects (``max`` / ``min``), else f32.
     - ``Write`` takes its value's dtype.
 
@@ -185,28 +185,11 @@ def _stamp_assign(s: Assign, ctx: _StampCtx) -> Assign:
         # operands both stay, and ``explicit_conversions`` converts the operation's result once.
         ctx.ssa_dtypes[s.name] = s.dtype
         return s
-    result_dt = dtype_get(promoted_dtype(s.value, lambda name: _stamped(ctx, name)))
-    # Overflow guard: a square (``x * x``) or a ``pow`` of an fp16 value can
-    # blow past fp16's 65504 ceiling, giving inf → a garbage reduction
-    # (RMSNorm's mean-of-squares). torch computes that reduction in fp32; do
-    # the same here. Matmul products already carry an explicit compute dtype;
-    # this fallback promotes only an untyped same-arg square / pow.
-    if result_dt == F16 and _is_overflow_prone(s.value):
-        result_dt = F32
+    # A square or a power of f16 computes at f32, which the squares of a norm need: the rule is the crate's, which the
+    # normal form reads too.
+    result_dt = dtype_get(assigned_dtype(s.value, lambda name: _stamped(ctx, name)))
     ctx.ssa_dtypes[s.name] = result_dt
     return s.replace(dtype=result_dt) if s.dtype != result_dt else s
-
-
-def _is_overflow_prone(value: Expression) -> bool:
-    """True when the value holds an operation that can overflow fp16 from in-range inputs — a square ``x * x`` or any
-    ``pow``. Distinct-operand products are excluded."""
-    for node in value.subterms():
-        op = node.operation
-        if op is None:
-            continue
-        if op.name == "pow" or (op.semiring_product and len(node.operands) == 2 and node.operands[0] == node.operands[1]):
-            return True
-    return False
 
 
 def _stamp_write(s: Write, ctx: _StampCtx) -> Write:

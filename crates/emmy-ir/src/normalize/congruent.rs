@@ -1,5 +1,5 @@
-//! Congruent accumulators made one: of each group `congruent_states` finds, the first member stays and every other
-//! member whose reads allow it goes, its readers reading the first.
+//! Congruent accumulators made one: of each group `congruent_states` finds, one member stays and every other member
+//! whose reads allow it goes, its readers reading the one that stays.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -9,17 +9,25 @@ use crate::Name;
 use crate::body::Body;
 use crate::statement::Statement;
 
-/// `body` with every congruent state that can go gone: its update dropped and its reads reading the group's first
-/// member. Congruent states hold one value at every step, so a read is the first member's wherever its value is the
-/// same version. An accumulator read in its own scope reads the old value ahead of its update and the new one behind it, which the
-/// first member's update may not match; such a member stays until placement, numbering the group alike, has merged
-/// those reads into the first member's, and its reads after the loop then read the first member's final value.
+/// `body` with every congruent state that can go gone: its update dropped and its reads reading the member of its group
+/// that stays. That is the first member, or else the first its loop folds beside it that cannot go: a member of another
+/// loop may not be there for the first one's readers. Congruent states hold one value at every step, so a read is
+/// another member's wherever its value is the same version. An accumulator read in its own scope reads the old value
+/// ahead of its update and the new one behind it, which another member's update may not match; such a member stays until
+/// placement, numbering the group alike, has merged those reads into the first member's, and its reads after the loop
+/// then read the first member's final value.
 pub fn merge_congruent_states(body: &Body, groups: &[Vec<Name>]) -> Body {
     let mut alias: HashMap<Name, Name> = HashMap::new();
     for group in groups {
-        for member in &group[1..] {
-            if can_go(body, *member) {
-                alias.insert(*member, group[0]);
+        let Some(scope) = scope_of(body, group[0]) else {
+            continue;
+        };
+        let beside = |name: Name| scope.stmts().iter().any(|stmt| updates(stmt, name));
+        let mut read = group.iter().filter(|member| !can_go(body, **member));
+        let stays = *read.find(|member| beside(**member)).unwrap_or(&group[0]);
+        for member in group {
+            if *member != stays && can_go(body, *member) {
+                alias.insert(*member, stays);
             }
         }
     }
@@ -99,6 +107,7 @@ fn without(body: &Body, alias: &HashMap<Name, Name>) -> Body {
 
 #[cfg(test)]
 mod tests {
+    use super::merge_congruent_states;
     use crate::normalize::normalize_uncached;
     use crate::normalize::testing::*;
     use crate::statement::Statement;
@@ -185,9 +194,54 @@ mod tests {
         assert_eq!(accums, 1, "{listing}");
     }
 
+    /// The total that is read while it runs is the one that stays, wherever it stands.
+    #[test]
+    fn a_total_beside_one_that_is_read_while_it_runs_is_that_one() {
+        for [read, other] in [["s", "r"], ["r", "s"]] {
+            let (accums, listing) = states(&format!(
+                "
+      for i in 0..4:
+        for k in 0..16:
+          x = load X[i, k]
+          s <- add(s, x) over k
+          r <- add(r, x) over k
+          t <- add(t, {read}) over k
+        v = {other} * t
+        Y[i] = v
+            "
+            ));
+            assert_eq!(accums, 2, "{listing}");
+        }
+    }
+
+    /// What reads the first total is outside a deeper loop that folds it again, and nothing reads a total that placement
+    /// has merged away: neither stands in for the first.
+    #[test]
+    fn a_total_the_readers_of_the_first_do_not_reach_does_not_stay() {
+        let kernel = body(
+            "
+      for i in 0..4:
+        for k in 0..16:
+          x = load X[i, k]
+          s <- add(s, x) over k
+        for j in 0..4:
+          for l in 0..16:
+            y = load X[i, l]
+            r <- add(r, y) over l
+            t <- add(t, r) over l
+          P[i, j] = t
+        Y[i] = s
+            ",
+        );
+        for other in ["r", "gone"] {
+            let group = ["s", other].map(crate::Name::from).to_vec();
+            assert_eq!(merge_congruent_states(&kernel, &[group]), kernel);
+        }
+    }
+
     #[test]
     fn reductions_of_two_values_stay_two() {
-        let (accums, listing) = states(
+        let (_, listing) = states(
             "
       for r in 0..4:
         for k in 0..16:
@@ -199,7 +253,8 @@ mod tests {
         Z[r] = m2
             ",
         );
-        assert_eq!(accums, 2, "{listing}");
+        // One subroutine folds them, called over each of the two buffers.
+        assert_eq!(listing.matches(" = call s_").count(), 2, "{listing}");
     }
 
     /// An unseeded loop's accumulators start from whatever they held before it, which need not agree.

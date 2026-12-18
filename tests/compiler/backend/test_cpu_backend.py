@@ -75,7 +75,7 @@ def _rmsnorm(dtype):
 
 # Each graph and the strategies its cut pieces compile to.
 CASES = [
-    (_pointwise, ["pointwise", "pointwise"]),  # the product the activation reads twice is a seam
+    (_pointwise, ["pointwise"]),  # the product the activation reads twice is computed once, so it is no seam
     (_sum, ["full reduction"]),
     (_row_max, ["row reduction"]),
     (_matmul, ["contraction"]),

@@ -654,12 +654,12 @@ mod tests {
           for k in 0..8:
             {dtype}x = load X[r, k]
             s <- add(s, x) over k
-        for element in 0..4:
-          {dtype}w = load W[element]
-          total = call row[X](element)
-          y = w * total
-          z = y + total
-          O[element] = z
+        for column in 0..2:
+          for element in 0..4:
+            {dtype}w = load W[column, element]
+            total = call row[X](element)
+            y = w * total
+            O[column, element] = y
                 "
             )
         };

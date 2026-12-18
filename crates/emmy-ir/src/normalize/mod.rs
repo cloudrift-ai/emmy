@@ -5,9 +5,9 @@
 //! The normal form is two layers. The first is the body written out ([`written_out`]): every call of a subroutine
 //! expanded and the operations in normal form (`operations`, which takes a body's calls as they are and is what an
 //! identity digests). The second is the rule for what is a subroutine ([`repeated`]), which reads the first and makes
-//! the subroutines: [`normalize_body`]. A chain among the values it names is a recurrence too, and the rule then
-//! reads the body with it. So the form follows from the computation alone, whatever calls the body was given. A
-//! reader that needs every operation takes the first layer.
+//! the subroutines: [`normalize_body`]. A chain among the values it names is a recurrence too, and copies among them
+//! are one body, and the rule then reads the body again. So the form follows from the computation alone, whatever
+//! calls the body was given. A reader that needs every operation takes the first layer.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -108,7 +108,7 @@ pub(crate) fn operations(body: &Body) -> Result<Body> {
 /// of its seed where no earlier step defined the cell, which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
     WRITTEN_FORMS.of(body, |body| {
-        let (rolled, refused) = roll_chains(body)?;
+        let (rolled, refused) = roll_chains(&windows_of_one(body)?)?;
         let rolled = drop_single_cells(&merge_given_copies(&rolled)?)?;
         // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
         let written = expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
@@ -179,21 +179,35 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
 /// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it, and the
 /// operations of the body the rule leaves in normal form.
 ///
-/// The roll reads the values a body names, and a body may be given with its repeated work named nowhere. So a chain
-/// among the values the rule names is rolled too, and the rule reads the kernel with that recurrence. Each round takes
-/// the states of a chain out of the body, and a chain that starts from a state of another is there once that one is
-/// rolled. This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form
-/// of what it built, and is given no recurrence the kernel does not have.
+/// The roll and the merge of copies read the values a body names, and a body may be given with its repeated work named
+/// nowhere. So a chain among the values the rule names is rolled too, the copies among them are merged, and the rule
+/// reads the kernel with that recurrence or that reduction. A chain among the statements is one the rule names nothing
+/// of, and is rolled after those. Each round takes the states of a chain out of the body, and a chain that starts from
+/// a state of another is there once that one is rolled.
+///
+/// This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form of what
+/// it built, and is given no recurrence the kernel does not have.
 pub fn normalize_uncached(body: &Body) -> Result<Body> {
+    let mut ruled = body.clone();
     let written = until_final(written_out(body)?, "the roll of repeated work", |written| {
-        let ruled = repeated_work(written)?;
+        ruled = repeated_work(written)?;
         let (rolled, _) = roll_chains(&ruled)?;
-        match rolled.ptr_eq(&ruled) {
+        if !rolled.ptr_eq(&ruled) {
+            return written_out(&rolled).map(Some);
+        }
+        let merged = merge_given_copies(&ruled)?;
+        if !merged.ptr_eq(&ruled) {
+            let merged = written_out(&merged)?;
+            if merged != *written {
+                return Ok(Some(merged));
+            }
+        }
+        let rolled = in_each(written, &roll_statements)?;
+        match rolled.ptr_eq(written) {
             true => Ok(None),
             false => written_out(&rolled).map(Some),
         }
     })?;
-    let ruled = repeated_work(&written)?;
     if ruled.ptr_eq(&written) {
         return Ok(written);
     }
@@ -211,15 +225,16 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     // The split feeds the steps ahead of it, so the steps run again after a split that changed the body. The order
     // permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
     // turn spells by: the form is final when one whole round leaves the body alone.
-    until_final(first, "the normal form of the operations", |stmts| {
+    let settled = until_final(first, "the normal form of the operations", |stmts| {
         let prepared = prepare_body(stmts)?;
-        let split = one_region_per_sum(&fold_trivial_selects(&prepared));
+        let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
         if split != prepared {
             return Ok(Some(split));
         }
         let next = drop_unread_values(&canonical_order(&prepared)?);
         Ok((next != *stmts).then_some(next))
-    })
+    })?;
+    Ok(drop_computed_types(&settled))
 }
 
 /// The exact simplifications, then every value placed once; the three run until the first two leave a placed body
@@ -234,21 +249,23 @@ pub fn prepare_body(body: &Body) -> Result<Body> {
 fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     let mut stmts = topological_sort(body)?;
     if canonical_loops {
-        stmts = drop_size_one_free_axes(&stmts);
+        stmts = drop_size_one_free_axes(&state_types(&stmts));
         stmts = drop_size_one_reduce_axes(&stmts);
     }
     stmts = fold_trivial_selects(&stmts);
-    stmts = fold_typed_zeros(&stmts);
     stmts = inline_literals(&stmts);
     stmts = drop_unread_values(&stmts);
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
-            merge_sibling_reduce_loops(&canonical_ranges(stmts)?)?
+            let stated = state_types(stmts);
+            merge_sibling_reduce_loops(&canonical_directions(&guards_as_ranges(
+                &canonical_ranges(&stated)?,
+            )?)?)?
         } else {
             stmts.clone()
         };
-        let read = fold_literal_wheres(&inline_literals(&merged));
-        let simplified = fold_neutral_reductions(&simplify_body(&read)?);
+        let read = fold_neutral_operands(&fold_literal_wheres(&inline_literals(&merged)));
+        let simplified = simplify_body(&read)?;
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
         if settled && simplified == *stmts {
@@ -266,7 +283,8 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             // spelling. They read a body whose equal values are one: what a value is read under is what every reader of
             // it says, and a value written once per reader, as a subroutine expanded at two calls writes it, would take
             // each reader's spelling and stay two values.
-            next = plain_selects_as_wheres(&flatten_selects(&simplify_under_demand(&next)?)?);
+            let chosen = flatten_selects(&masks_as_selects(&simplify_under_demand(&next)?))?;
+            next = plain_selects_as_wheres(&operations_into_choices(&chosen)?);
         }
         Ok(Some(next))
     };
@@ -329,15 +347,19 @@ pub(crate) fn folded(l: &Loop, name: Name) -> Option<&Accum> {
 }
 
 /// `stmt`, a loop that folds `name`, without that accumulation; `None` where another statement of the loop reads
-/// the accumulator while it runs, which no value read after the loop stands for.
+/// the accumulator while it runs, which no value read after the loop stands for. A second statement that folds it
+/// reads what the first left.
 pub(crate) fn without_accum(stmt: &Arc<Statement>, name: Name) -> Option<Arc<Statement>> {
-    let mut running = false;
+    let (mut running, mut updates) = (false, 0);
     let bodies = stmt
         .nested()
         .iter()
         .map(|child| {
             child.map_stmts(&mut |inner| match &**inner {
-                Statement::Accum(a) if a.name == name => None,
+                Statement::Accum(a) if a.name == name => {
+                    updates += 1;
+                    None
+                }
                 _ => {
                     running |= inner.nested().is_empty() && inner.deps().contains(&name);
                     Some(inner.clone())
@@ -345,7 +367,7 @@ pub(crate) fn without_accum(stmt: &Arc<Statement>, name: Name) -> Option<Arc<Sta
             })
         })
         .collect();
-    (!running).then(|| with_bodies(stmt, bodies))
+    (!running && updates < 2).then(|| with_bodies(stmt, bodies))
 }
 
 fn substituted(stmt: &Arc<Statement>, name: &Name, value: Expression) -> Arc<Statement> {
@@ -374,6 +396,8 @@ mod in_place;
 pub mod nests;
 pub mod outline;
 pub mod place;
+#[cfg(test)]
+mod random;
 pub mod ranges;
 pub mod repeated;
 pub mod roll;
@@ -390,7 +414,7 @@ pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 use cells::{drop_single_cells, order_cells};
 pub use congruent::*;
-use copies::{merge_copies, merge_given_copies};
+use copies::{in_each, merge_copies, merge_given_copies};
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
@@ -400,7 +424,7 @@ pub use place::*;
 pub use ranges::*;
 pub use repeated::reductions_outlined;
 use repeated::repeated_work;
-use roll::roll_chains;
+use roll::{roll_chains, roll_statements, windows_of_one};
 pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;
@@ -454,6 +478,70 @@ for i in 0..8:
         assert_eq!(seen.matches('+').count(), 0, "{seen}");
     }
 
+    /// A chain of links each of which is a literal, or the link before it, once the link before is one: the whole chain
+    /// is read at once, however long it is.
+    #[test]
+    fn a_chain_of_literals_settles_at_any_length() {
+        let zero = "let f32 s0 = 0.0";
+        let loaded = "s0 = load Y[j]";
+        let row = "for c{k} in 0..3:\n    f32 w{k} = load W[{k}, c{k}]\n    f32 m{k} = w{k} * {s}\n    f32 a{k} <- add(a{k}, m{k}) over c{k}\n  f32 {o} = a{k} + 0.0";
+        for (start, link) in [
+            (zero, "f32 {o} = {s} * {x}"),
+            ("let s0 = 0.0", "{o} = {s} * {x}"),
+            (zero, "f32 {o} = {s} + 0.0"),
+            ("let f32 s0 = 1.0", "f32 {o} = {s} * 1.0"),
+            (zero, "f32 {o} = {s} * {x} + 0.0"),
+            (zero, "f32 {o} = maximum({s}, 0.0)"),
+            (zero, "f32 {o} = maximum({s}, {s} * {x})"),
+            (zero, row),
+            (zero, "f32 {o} = {s} / {x}"),
+            (loaded, "f32 {o} = maximum({s}, {s})"),
+        ] {
+            let links: Vec<String> = (0..400)
+                .map(|k| {
+                    let link = link.replace("{o}", &format!("s{}", k + 1));
+                    let link = link.replace("{s}", &format!("s{k}"));
+                    let link = link
+                        .replace("{x}", &format!("x{k}"))
+                        .replace("{k}", &k.to_string());
+                    format!("  f32 x{k} = load X[{k}, j]\n  {link}")
+                })
+                .collect();
+            let given = format!(
+                "for j in 0..5:\n  {start}\n{}\n  O[j] = s400",
+                links.join("\n")
+            );
+            let normal = normalize_body(&parse_body(&given).unwrap()).unwrap();
+            let seen = body_text(&normal).unwrap();
+            assert!(seen.lines().count() <= 4, "{link}: {seen}");
+            assert!(!seen.contains('X'), "{link}: {seen}");
+        }
+    }
+
+    /// A sum of zeros beside another sum is zero, and no subroutine is made of it.
+    #[test]
+    fn a_sum_of_zeros_beside_another_is_zero() {
+        let given = "
+for i in 0..4:
+  for k in 0..3:
+    x = load X[i, k]
+    y = exp(x)
+    s <- add(s, y) over k
+    z = x * 0.0
+    t <- add(t, z) over k
+    d = x - x
+    u <- add(u, d) over k
+  O[i] = s
+  P[i] = t
+  Q[i] = u
+";
+        let normal = normalize_body(&parse_body(given).unwrap()).unwrap();
+        let seen = body_text(&normal).unwrap();
+        assert_eq!(seen.matches("<- add").count(), 1, "{seen}");
+        assert!(!seen.contains("sub "), "{seen}");
+        assert!(normalize_uncached(&normal).unwrap() == normal, "{seen}");
+    }
+
     #[test]
     fn a_value_two_readers_share_is_one_form_written_once_or_once_per_reader() {
         // The expansion of a subroutine at two calls writes its value once per reader. Read under what each
@@ -466,6 +554,37 @@ for i in 0..8:
             body_text(&normalize_body(&twice).unwrap()).unwrap(),
             body_text(&normalize_body(&shared).unwrap()).unwrap()
         );
+    }
+
+    #[test]
+    fn copies_that_are_calls_of_one_value_are_merged_once_the_value_is_named() {
+        use crate::normalize::testing::{body, indented, text};
+        // Two taps of a window over a history and new rows. Written out, the second reads the history at two rows in
+        // three and is no copy of the first; both are the value at a slot of the window.
+        let window = |v: &str, at: &str, tap: &str| {
+            format!(
+                "  a{v} = load h[{at} < 3 ? {at} : 0]
+  b{v} = load x[{at} < 3 ? 0 : {at} - 3]
+  c{v} = select:
+    a{v} when {at} < 3
+    b{v} when true
+  d{v} = load w[{tap}]
+  p{v} = c{v} * d{v}
+"
+            )
+        };
+        let apart = format!(
+            "for i in 0..4:\n{}{}  v = p0 + p1\n  u = exp(v)\n  o[i] = u",
+            window("0", "i", "0"),
+            window("1", "i + 1", "1")
+        );
+        let summed = format!(
+            "for i in 0..4:\n  for t in 0..2:\n{}\n    s <- add(s, p0) over t\n  u = exp(s)\n  o[i] = u",
+            indented(&window("0", "i + t", "t"))
+        );
+        let seen = text(&normalize_body(&body(&apart)).unwrap());
+        assert_eq!(text(&normalize_body(&body(&summed)).unwrap()), seen);
+        assert_eq!(text(&normalize_body(&body(&seen)).unwrap()), seen);
     }
 
     #[test]

@@ -29,6 +29,8 @@ use std::sync::Arc;
 
 use super::axes::{loop_over, nest_over, storage_order};
 use super::canonical::{AffineTerms, affine_node, affine_terms};
+use super::ranges::canonical_directions;
+use super::siblings::reductions_apart;
 use super::{extend_simplify_ctx, operations, until_final};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine, exposed_defines, free_names};
@@ -153,6 +155,14 @@ fn gather(
                 loops: loops.clone(),
                 stmts: needed(above, (at, stmt.clone()))?,
             });
+            // What a loop folds while it stores is a value to the nests behind it.
+            if !exposed_defines(stmt).is_empty() {
+                let value = Body::new(vec![stmt.clone()]).map_stmts(&mut |inner| match &**inner {
+                    Statement::Write(_) => None,
+                    _ => Some(inner.clone()),
+                });
+                above.extend(value.stmts().iter().map(|value| (at, value.clone())));
+            }
         } else {
             above.push((at, stmt.clone()));
         }
@@ -161,8 +171,9 @@ fn gather(
     Ok(())
 }
 
-/// What `store` needs of the statements `above`, then `store`. A reduce loop is cut to the reductions it needs: one
-/// that two nests share holds another's.
+/// What `store` needs of the statements `above`, then `store`. A reduce loop is cut to the reductions it needs, each a
+/// loop of its own: which ones stand in one loop, and the way that loop walks, is what the loops around them let, and
+/// those are what the nests are asked for.
 fn needed(
     above: &[(usize, Arc<Statement>)],
     store: (usize, Arc<Statement>),
@@ -174,11 +185,14 @@ fn needed(
             .iter()
             .any(|name| wanted.contains(name))
         {
-            let cut = Body::new(vec![stmt.clone()]).cone(&wanted)?;
-            for stmt in cut.stmts() {
-                wanted.extend(free_names(stmt));
-                kept.push((*at, stmt.clone()));
+            let mut read = Vec::new();
+            for part in reductions_apart(stmt)? {
+                for stmt in Body::new(vec![part]).cone(&wanted)?.stmts() {
+                    read.extend(free_names(stmt));
+                    kept.push((*at, stmt.clone()));
+                }
             }
+            wanted.extend(read);
         }
     }
     kept.reverse();
@@ -191,9 +205,13 @@ impl Nest {
     }
 
     /// The nest with its loops in storage order, and what it computes: the key the nests are ordered by. Two nests
-    /// that compute alike are told apart by the buffers they store.
+    /// that compute alike are told apart by the buffers they store. Its reductions walk
+    /// the way their own reads go from here on: the loop they stand in holds other nests' too, and walks the way theirs go.
     fn in_storage_order(mut self) -> Result<((Number, Vec<Name>), Nest)> {
-        let flat = self.flat();
+        let flat = canonical_directions(&self.flat())?;
+        for ((_, held), turned) in self.stmts.iter_mut().zip(flat.stmts()) {
+            *held = turned.clone();
+        }
         let chain: Vec<Loop> = self
             .loops
             .iter()
@@ -1854,7 +1872,7 @@ for d in 0..4:
     copy[d, i] = v";
         let shared = "for a0 in 0..4:
   for a1 in 0..8:
-    in0 = load s[1 <= a1 ? a1 - 1 : 0, a0]
+    in0 = load s[0 == a1 ? 0 : a1 - 1, a0]
     in1 = load x[a0, a1]
     v0 = in0 + in1
     s[a1, a0] = v0
@@ -1886,7 +1904,7 @@ for w in 0..3:
         let shared = "for a0 in 0..3:
   in0 = load y[a0]
   for a1 in 0..4:
-    in1 = load s[1 <= a0 ? a0 - 1 : 0, a1]
+    in1 = load s[0 == a0 ? 0 : a0 - 1, a1]
     in2 = load x[a0, a1]
     v0 = in1 + in2
     s[a0, a1] = v0
@@ -1918,7 +1936,7 @@ for d in 0..4:
         let shared = "for a0 in 0..8:
   for a1 in 0..4:
     for a2 in 0..4:
-      in0 = load s[1 <= a0 ? a0 - 1 : 0, a2]
+      in0 = load s[0 == a0 ? 0 : a0 - 1, a2]
       in1 = load m[a1, a2]
       v0 = in0 * in1
       acc0 <- add(acc0, v0) over a2
@@ -1957,10 +1975,10 @@ for u in 0..8:
       acc0 <- add(acc0, in0) over a2
     in1 = load s[a0, a1]
     in2 = load x[a0, a1]
-    v0 = acc0 * in2
-    v1 = in1 + in2
-    s[a0 + 1, a1] = v1
-    out[a0, a1] = v0";
+    v0 = in1 + in2
+    v1 = acc0 * in2
+    s[a0 + 1, a1] = v0
+    out[a0, a1] = v1";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -1985,12 +2003,12 @@ for u in 0..8:
     out[u, c] = r";
         let shared = "for a0 in 0..8:
   for a1 in 0..4:
-    in0 = load s[1 <= a0 ? a0 - 1 : 0, a1]
+    in0 = load s[0 == a0 ? 0 : a0 - 1, a1]
     in1 = load x[a0, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
   for a2 in 0..4:
-    in2 = load s[1 <= a0 ? a0 - 1 : 0, a2]
+    in2 = load s[0 == a0 ? 0 : a0 - 1, a2]
     acc0 <- add(acc0, in2) over a2
   for a3 in 0..4:
     in3 = load x[a0, a3]
@@ -2162,7 +2180,7 @@ for u in 0..8:
   r = v * w
   out[u] = r";
         let shared = "for a0 in 0..8:
-  in0 = load s[1 <= a0 ? a0 - 1 : 0]
+  in0 = load s[0 == a0 ? 0 : a0 - 1]
   in1 = load y[a0 / 4]
   in2 = load x[a0]
   v0 = in0 + in2
@@ -2188,7 +2206,7 @@ for c in 0..8:
   out[c] = last";
         let shared = "for a0 in 0..8:
   for a1 in 0..8:
-    in0 = load s[1 <= a0 ? a0 - 1 : 0, 2 * (a1 % 4) + 1]
+    in0 = load s[0 == a0 ? 0 : a0 - 1, 2 * (a1 % 4) + 1]
     in1 = load x[a0, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
@@ -2217,7 +2235,7 @@ for c in 0..4:
   out[c] = last";
         let shared = "for a0 in 0..4:
   for a1 in 0..8:
-    in0 = load s[1 <= a1 ? a1 - 1 : 0, a0]
+    in0 = load s[0 == a1 ? 0 : a1 - 1, a0]
     v0 = exp(in0)
     in1 = load x[a1, a0]
     kept[a1, a0] = v0
@@ -2283,13 +2301,13 @@ for c in 0..4:
   out[c] = y0";
         let shared = "for a0 in 0..8:
   for a1 in 0..4:
-    in0 = load s[1 <= a0 ? a0 - 1 : 0, -a1 + 3]
+    in0 = load s[0 == a0 ? 0 : a0 - 1, -a1 + 3]
     in1 = load x[a0, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
 for a2 in 0..4:
   in2 = load s[7, a2]
-  in3 = load r[1 <= a2 ? a2 - 1 : 0]
+  in3 = load r[0 == a2 ? 0 : a2 - 1]
   v1 = in2 * in3
   r[a2] = v1
   in4 = load r[a2]
@@ -2325,8 +2343,8 @@ for d in 0..8:
   p[d] = v";
         let shared = "for a0 in 0..5:
   for a1 in 0..8:
-    in0 = load s[1 <= a0 ? a0 - 1 : 0, a1]
-    in1 = load r[1 <= a0 ? a0 - 1 : 0, a1]
+    in0 = load s[0 == a0 ? 0 : a0 - 1, a1]
+    in1 = load r[0 == a0 ? 0 : a0 - 1, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
   for a2 in 0..8:
@@ -2335,7 +2353,7 @@ for d in 0..8:
       in3 = load w[a2, a3]
       v1 = in2 * in3
       acc0 <- add(acc0, v1) over a3
-    in4 = load r[1 <= a0 ? a0 - 1 : 0, a2]
+    in4 = load r[0 == a0 ? 0 : a0 - 1, a2]
     v2 = acc0 + in4
     r[a0, a2] = v2
 for a4 in 0..8:
@@ -2580,5 +2598,79 @@ for i in 0..4:
         assert_eq!(key("k + i + 4 * j"), key("k + 4 * j + i"));
         assert_eq!(key("k < i ? i + 4 * j : 0"), key("k < i ? 4 * j + i : 0"));
         assert_ne!(key("k + i + 4 * j"), key("k + 2 * i + j"));
+    }
+
+    #[test]
+    fn a_nests_reductions_are_read_the_way_its_own_reads_go() {
+        // Two sums of four rows share a loop, and the second reads both ways: the first is the same nest either way.
+        let shared = "for i in 0..6:
+  for j in 0..2:
+    for k in 0..4:
+      x = load X[j + k, 5 - i]
+      w = load W[k]
+      p = x * w
+      s <- add(s, p) over k
+    O[i, j] = s
+for i in 0..6:
+  for j in 0..2:
+    for k in 0..2:
+      u = load X[j + k, j / 2]
+      t <- add(t, u) over k
+    for k in 0..4:
+      y = load Y[2 * k, 1 <= i ? i - 1 : 0]
+      z = load Y[5 - k, 1]
+      q = y * z
+      m <- maximum(m, q) over k
+    v = t + m
+    P[i, j] = v";
+        // Of one nest too: whether its two reductions share a loop is what the loops around them let.
+        let parted = "w0 = load W[0]
+for i in 0..6:
+  for j in 0..2:
+    for k in 0..3:
+      a = load X[j + k, i]
+      b = a * w0
+      s <- add(s, b) over k
+    for l in 0..3:
+      for m in 0..3:
+        c = load X[i % 2, i]
+        d = load Y[5 - m, 2 * m + 2]
+        e = c * d
+        t <- maximum(t, e) over m
+      u <- maximum(u, t) over l
+    v = s - u
+    O[i, j] = v
+for i in 0..2:
+  for j in 0..4:
+    for l in 0..3:
+      for k in 0..2:
+        f = load X[i + k, 1]
+        x <- add(x, f) over k
+      z <- add(z, x) over l
+    P[i, j] = z";
+        for given in [shared, parted] {
+            let one = operations_over_shared_loops(&body(given)).unwrap();
+            assert_eq!(operations_over_shared_loops(&one).unwrap(), one);
+        }
+    }
+
+    /// What a loop folds while it stores is a value to the nests behind it.
+    #[test]
+    fn a_nest_reads_a_total_stored_while_it_ran() {
+        let form = merged(
+            "for j in 0..2:
+  for i in 0..4:
+    for k in 0..3:
+      x = load X[i, k]
+      s <- add(s, x) over k
+      O[i, j, k] = s
+    y = load Y[j]
+    p = s * y
+    P[i, j] = p",
+        );
+        // The total is one value of a row, folded ahead of the columns that read it.
+        let (rows, columns) = form.split_once("  for a2 in 0..2:").unwrap();
+        assert!(rows.contains("acc0 <- add(acc0, in0) over a1"), "{form}");
+        assert!(columns.contains("v0 = acc0 * in1"), "{form}");
     }
 }

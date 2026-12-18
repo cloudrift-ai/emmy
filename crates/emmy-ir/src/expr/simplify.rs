@@ -52,12 +52,51 @@ pub(super) fn simplify_binary(
     let right = right.simplify_as(ctx, class)?;
     // The integer rules hold over integers: an index's operands, or a value's the ranges prove integer (a float has
     // no range), as a predicate over coordinates is.
-    let integer =
-        class == ExprClass::Index || (left.range(ctx).is_some() && right.range(ctx).is_some());
+    let integer = class == ExprClass::Index || (left.has_range(ctx) && right.has_range(ctx));
     if let (Some(l), Some(r)) = (left.as_literal(), right.as_literal())
         && let Some(folded) = fold_binop_literals(op, l, r)?
     {
         return Ok(folded);
+    }
+    // A quotient and a remainder the ranges leave one value are that value, and the remainder beside such a quotient is
+    // what the quotient leaves: `i % 2` is `i - 2` for `i` in `2..4`. The constant of a dividend keeps no whole divisor
+    // that every value has to spare: for `k` in `0..4`, `(5 - k) % 2` is `(3 - k) % 2` and `(5 - k) / 2` is
+    // `(3 - k) / 2 + 1`. One of two literals is the field's to fold.
+    if integer && left.as_literal().is_none() && (op.is_division() || op == Operation::Remainder) {
+        let span = |op| {
+            let span = Expression::binary(op, left.clone(), right.clone()).spanned(ctx, false)?;
+            Some((i64::try_from(span.lo).ok()?, span.lo == span.hi))
+        };
+        if let Some((value, true)) = span(op) {
+            return Ok(Expression::int(value));
+        }
+        if let Some(by) = right.int_literal().filter(|by| *by > 0)
+            && let Some((past, one)) = span(Operation::Divide).filter(|(past, _)| *past > 0)
+        {
+            if one && let Some(whole) = past.checked_mul(by) {
+                let rest = Expression::binary(Operation::Subtract, left, Expression::int(whole));
+                return rest.simplify_as(ctx, class);
+            }
+            if let Some((sum @ (Operation::Add | Operation::Subtract), a, b)) = left.as_binary()
+                && let Some((constant, first)) = (a.int_literal().map(|held| (held, true)))
+                    .or_else(|| (sum == Operation::Add).then_some((b.int_literal()?, false)))
+                && constant >= by
+            {
+                let taken = past.min(constant / by);
+                let kept = Expression::int(constant - taken * by);
+                let (a, b) = if first {
+                    (kept, b.clone())
+                } else {
+                    (a.clone(), kept)
+                };
+                let rest = Expression::binary(op, Expression::binary(sum, a, b), right);
+                return match op == Operation::Remainder {
+                    true => rest,
+                    false => Expression::binary(Operation::Add, rest, Expression::int(taken)),
+                }
+                .simplify_as(ctx, class);
+            }
+        }
     }
     // An identity element folds away only as an INTEGER literal: `x * 1.0` and `x + 0.0` keep their float literal,
     // which is what makes the operation a float one over an integer `x`; the affine form spells them `1.0 * x`.
@@ -105,17 +144,25 @@ pub(super) fn simplify_binary(
         }
         Operation::Divide | Operation::FloorDivide => {
             // A quotient of two integer literals that does not divide exactly is the field's class's to fold (an
-            // index floors it, a value makes it a float), so the index rules below leave it alone.
+            // index floors it, a value makes it a float), so the index rules below leave it alone. One of what a
+            // coordinate left is an integer's: `(i / 8 + 3) / 2` is 1 for `i` in `0..8`.
             if op == Operation::Divide
-                && left.as_literal().is_some()
-                && right.as_literal().is_some()
+                && let (Some(l), Some(r)) = (left.int_literal(), right.int_literal())
             {
+                let sides = [orig_left, orig_right];
+                if r != 0
+                    && sides.iter().any(|side| !side.free_vars().is_empty())
+                    && sides.iter().all(|side| side.has_range(ctx))
+                {
+                    let floored = apply_binop(op, Num::Int(l), Num::Int(r))?;
+                    return Ok(Expression::literal(floored, LitType::Int));
+                }
                 return Ok(Expression::binary(op, left, right));
             }
             // A true division by one is its dividend for any operand; a floor division by one only for an integer
             // one (a float's `x // 1` is its floor), which a ranged dividend is — an index under its loops; the
             // canonical form folds an index read through an unranged name.
-            if int_one(&right) && (op == Operation::Divide || left.range(ctx).is_some()) {
+            if int_one(&right) && (op == Operation::Divide || left.has_range(ctx)) {
                 return Ok(left);
             }
             if int_zero(&left) {
@@ -153,7 +200,9 @@ pub(super) fn simplify_binary(
                     )
                     .simplify(ctx);
                 }
-                if let Some((q, _)) = div_mod_decompose(&left, n, ctx)? {
+                if non_negative(&left, ctx)
+                    && let Some((q, _)) = div_mod_decompose(&left, n, ctx)?
+                {
                     return Ok(q);
                 }
                 if op == Operation::FloorDivide
@@ -169,7 +218,7 @@ pub(super) fn simplify_binary(
         Operation::Remainder => {
             // A zero dividend leaves zero, and so does a remainder by one of an integer dividend (a ranged one is);
             // a float's `x % 1` is its fraction, so an unranged value keeps it.
-            if int_zero(&left) || (int_one(&right) && left.range(ctx).is_some()) {
+            if int_zero(&left) || (int_one(&right) && left.has_range(ctx)) {
                 return Ok(Expression::int(0));
             }
             if !integer {
@@ -184,7 +233,9 @@ pub(super) fn simplify_binary(
                     return Expression::binary(Operation::Remainder, x.clone(), right.clone())
                         .simplify(ctx);
                 }
-                if let Some((_, r)) = div_mod_decompose(&left, n, ctx)? {
+                if non_negative(&left, ctx)
+                    && let Some((_, r)) = div_mod_decompose(&left, n, ctx)?
+                {
                     return Ok(r);
                 }
             } else if let Some(below) = mod_below_divisor(&left, &right, ctx)? {
@@ -204,6 +255,20 @@ pub(super) fn simplify_binary(
             if left.is_falsy() || right.is_falsy() {
                 return Ok(Expression::int(0));
             }
+            // Each test is read where the one beside it holds, which says nothing of the points where it fails.
+            let beside = |test: &Expression, side: &Expression| match ctx.assuming(test, true) {
+                None => Ok(Expression::int(0)),
+                Some(here) if here == *ctx => Ok(side.clone()),
+                Some(here) => {
+                    let pinned = side.substitute(&ctx.pinned_in(&here));
+                    pinned.simplify_as(&here, class)
+                }
+            };
+            let read = beside(&left, &right)?;
+            let other = beside(&read, &left)?;
+            if read != right || other != left {
+                return Expression::binary(op, other, read).simplify_as(ctx, class);
+            }
         }
         Operation::LogicalOr => {
             if left.is_falsy() {
@@ -222,12 +287,31 @@ pub(super) fn simplify_binary(
         | Operation::GreaterEqual
         | Operation::Equal => {
             if let (Some(la), Some(lb)) = (left.range(ctx), right.range(ctx)) {
-                if let Some(decided) = static_cmp(op, la, lb) {
+                let apart = || static_cmp(op, difference(&left, &right, ctx)?, Interval::new(0, 0));
+                if let Some(decided) = static_cmp(op, la, lb).or_else(apart) {
                     return Ok(Expression::int(decided as i64));
                 }
                 if let Some((low, high)) = met(op, la, lb) {
                     return Ok(pinned_sides(left, right, la, lb, low, high));
                 }
+                // A test reads how far its sides are apart: a value on one and its quotient on the other are its digits.
+                let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
+                if integer && let Some(digits) = fold_digits(&apart, ctx)? {
+                    return Expression::binary(op, digits, Expression::int(0)).simplify(ctx);
+                }
+            }
+        }
+        // Two values are apart where the test that they are one fails.
+        Operation::NotEqual => {
+            let one = Expression::binary(Operation::Equal, left.clone(), right.clone());
+            let read = one.simplify_as(ctx, class)?;
+            if read.is_truthy() || read.is_falsy() {
+                return Ok(Expression::int(i64::from(read.is_falsy())));
+            }
+            if read != one
+                && let Some((Operation::Equal, left, right)) = read.as_binary()
+            {
+                return Ok(Expression::binary(op, left.clone(), right.clone()));
             }
         }
         _ => {}
@@ -407,13 +491,53 @@ fn signed_terms(e: &Expression, sign: i64, out: &mut Vec<(i64, Expression)>) {
     }
 }
 
+/// The range of `left - right`, what both read counted once: `i + 2` is never below `i + 1`, though each takes values
+/// the other does.
+fn difference(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Option<Interval> {
+    let mut terms = Vec::new();
+    signed_terms(left, 1, &mut terms);
+    signed_terms(right, -1, &mut terms);
+    sum_range(&collected(terms)?, ctx)
+}
+
+/// The terms of a sum with the equal ones one, and none that is taken no times.
+fn collected(terms: Vec<(i64, Expression)>) -> Option<Vec<(i64, Expression)>> {
+    let mut sum: Vec<(i64, Expression)> = Vec::with_capacity(terms.len());
+    for (by, term) in terms {
+        match sum.iter_mut().find(|(_, held)| *held == term) {
+            Some(held) => held.0 = held.0.checked_add(by)?,
+            None => sum.push((by, term)),
+        }
+    }
+    sum.retain(|(by, _)| *by != 0);
+    Some(sum)
+}
+
+/// The range of the sum of `terms`, where each has one.
+fn sum_range(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Interval> {
+    terms
+        .iter()
+        .try_fold(Interval::new(0, 0), |sum, (by, term)| {
+            let range = term.range(ctx)?;
+            let [one, other] = [range.lo, range.hi].map(|end| end.checked_mul((*by).into()));
+            let (one, other) = (one?, other?);
+            Some(Interval::new(
+                sum.lo.checked_add(one.min(other))?,
+                sum.hi.checked_add(one.max(other))?,
+            ))
+        })
+}
+
 /// Two terms of a sum that are digits of one value, as the one term they make, with `x` proven non-negative where a
 /// rule takes a quotient of a quotient:
 ///
 /// - `(c·k)·(y / c) + k·(y % c)` is `k·y`, where `y` is `x` or `x / b` and the quotient is `x / (b·c)`: a value's
 ///   quotient and its next digit (`8·(i / 8) + i % 8` is `i`, `2·(i / 4) + (i / 2) % 2` is `i / 2`);
 /// - `(b·k)·((x / b) % c) + k·(x % b)` is `k·(x % (b·c))`: two low digits (`2·((i / 2) % 4) + i % 2` is `i % 8`);
-/// - `k·x - k·(x % c)` is `(c·k)·(x / c)`: a value less its low digit, rounded down (`i - i % 8` is `8·(i / 8)`).
+/// - `k·x - k·(x % c)` is `(c·k)·(x / c)`: a value less its low digit, rounded down (`i - i % 8` is `8·(i / 8)`);
+/// - `k·(x / c) + k·((x % c + r) / c)` is `k·((x + r) / c)`, where `x % c + r` is not below zero: a quotient beside the
+///   quotient of its low digit (`i / 2 + (i % 2 + 1) / 2` is `(i + 1) / 2`), which a call of a subroutine whose
+///   quotient gave up a multiple of its divisor writes out.
 fn digit_pair(
     (ka, a): &(i64, Expression),
     (kb, b): &(i64, Expression),
@@ -449,6 +573,24 @@ fn digit_pair(
             Expression::binary(Operation::Remainder, x.clone(), Expression::int(modulus)),
         ));
     }
+    if let Some((x, c)) = int_quotient(a)
+        && let Some((y, d)) = int_quotient(b)
+        && ka == kb
+        && c == d
+        && non_negative(x, ctx)
+        && non_negative(y, ctx)
+    {
+        let low = Expression::binary(Operation::Remainder, x.clone(), Expression::int(c));
+        let mut parts = Vec::new();
+        signed_terms(y, 1, &mut parts);
+        if let Some(at) = parts.iter().position(|part| *part == (1, low.clone())) {
+            parts[at] = (1, x.clone());
+            return Some((
+                ka,
+                Expression::binary(Operation::Divide, summed(parts), Expression::int(c)),
+            ));
+        }
+    }
     if let Some((x, c)) = int_remainder(b)
         && x == a
         && kb == -ka
@@ -463,11 +605,60 @@ fn digit_pair(
     None
 }
 
-/// `sum` with two of its terms that are digits of one value recombined (`digit_pair`), then simplified again so
-/// the next pair can meet; `None` when no two terms recombine.
+/// The sum of `terms`, each with how often it is taken.
+fn summed(terms: impl IntoIterator<Item = (i64, Expression)>) -> Expression {
+    terms
+        .into_iter()
+        .map(|(k, e)| match k {
+            1 => e,
+            k => Expression::binary(Operation::Multiply, Expression::int(k), e),
+        })
+        .reduce(|sum, term| Expression::binary(Operation::Add, sum, term))
+        .unwrap_or_else(|| Expression::int(0))
+}
+
+/// `terms` with a value that stands beside its own quotient its two digits: `i - i / 2` is `i / 2 + i % 2`. The value
+/// may be a sum, whose terms then all stand there as often as it does: `(3 - i) / 3 - i` goes by `3 - i`. Every term of
+/// the value leaves the sum, so this ends: a value comes back only where [`digit_pair`] takes its quotient out of the
+/// sum, and no quotient is new here.
+fn in_digits(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Vec<(i64, Expression)>> {
+    terms.iter().find_map(|(_, quotient)| {
+        let (x, k) = int_quotient(quotient).filter(|(x, _)| x.as_literal().is_none())?;
+        let mut parts = Vec::new();
+        signed_terms(x, 1, &mut parts);
+        let parts = collected(parts)?;
+        let times = |(by, part): &(i64, Expression)| {
+            let (there, _) = terms.iter().find(|(_, term)| term == part)?;
+            (there % by == 0).then_some(there / by)
+        };
+        let mut read = parts.iter().filter(|(_, part)| part.as_literal().is_none());
+        let often = times(read.next()?)?;
+        if !read.all(|part| times(part) == Some(often)) || !non_negative(x, ctx) {
+            return None;
+        }
+        let low = Expression::binary(Operation::Remainder, x.clone(), Expression::int(k));
+        let mut digits = vec![(often, low)];
+        digits.extend_from_slice(terms);
+        digits.push((often.checked_mul(k)?, quotient.clone()));
+        for (by, part) in parts {
+            digits.push((often.checked_mul(by)?.checked_neg()?, part));
+        }
+        collected(digits)
+    })
+}
+
+/// `sum` with two of its terms that are digits of one value recombined (`digit_pair`), or a value beside its own
+/// quotient taken apart (`in_digits`), then simplified again so the next pair can meet; `None` when no two terms
+/// meet so.
 pub(super) fn fold_digits(sum: &Expression, ctx: &SimplifyCtx) -> Result<Option<Expression>> {
     let mut terms = Vec::new();
     signed_terms(sum, 1, &mut terms);
+    let Some(terms) = collected(terms) else {
+        return Ok(None);
+    };
+    if let Some(digits) = in_digits(&terms, ctx) {
+        return Ok(Some(summed(digits).simplify(ctx)?));
+    }
     for i in 0..terms.len() {
         for j in 0..terms.len() {
             if i == j {
@@ -481,31 +672,31 @@ pub(super) fn fold_digits(sum: &Expression, ctx: &SimplifyCtx) -> Result<Option<
                 .enumerate()
                 .filter(|(at, _)| *at != i && *at != j)
                 .map(|(_, term)| term.clone());
-            let folded = std::iter::once(merged)
-                .chain(rest)
-                .map(|(k, e)| match k {
-                    1 => e,
-                    k => Expression::binary(Operation::Multiply, Expression::int(k), e),
-                })
-                .reduce(|sum, term| Expression::binary(Operation::Add, sum, term))
-                .unwrap_or_else(|| Expression::int(0));
+            let folded = summed(std::iter::once(merged).chain(rest));
             return Ok(Some(folded.simplify(ctx)?));
         }
     }
     Ok(None)
 }
 
-/// `expression` as `n * q + r` with `0 <= r < n`, both proven from operand ranges.
+/// `expression` as `n * q + r` with `0 <= r < n`, both proven from operand ranges: its quotient and its remainder by
+/// `n` where it is not below zero.
 pub(super) fn div_mod_decompose(
     expression: &Expression,
     n: i64,
     ctx: &SimplifyCtx,
 ) -> Result<Option<(Expression, Expression)>> {
-    if let Some(value) = expression.int_literal().filter(|v| *v >= 0) {
+    if let Some(value) = expression.int_literal() {
         return Ok(Some((
             Expression::int(value.div_euclid(n)),
             Expression::int(value.rem_euclid(n)),
         )));
+    }
+    if let Some(rng) = expression.range(ctx)
+        && rng.lo >= 0
+        && rng.hi < n as i128
+    {
+        return Ok(Some((Expression::int(0), expression.clone())));
     }
     if let Some((Operation::Multiply, left, right)) = expression.as_binary() {
         for (k_side, other_side) in [(right, left), (left, right)] {
@@ -538,6 +729,12 @@ pub(super) fn div_mod_decompose(
             }
         }
     }
+    if let Some((Operation::Subtract, left, right)) = expression.as_binary()
+        && let Some(less) = right.int_literal().and_then(i64::checked_neg)
+    {
+        let sum = Expression::binary(Operation::Add, left.clone(), Expression::int(less));
+        return div_mod_decompose(&sum, n, ctx);
+    }
     if let Some((Operation::Add, left, right)) = expression.as_binary() {
         let mut l = div_mod_decompose(left, n, ctx)?;
         let mut r = div_mod_decompose(right, n, ctx)?;
@@ -565,15 +762,10 @@ pub(super) fn div_mod_decompose(
         let q = Expression::binary(Operation::Add, ql, qr).simplify(ctx)?;
         return Ok(Some((q, r_sum)));
     }
-    if let Some(rng) = expression.range(ctx)
-        && rng.lo >= 0
-        && rng.hi < n as i128
-    {
-        return Ok(Some((Expression::int(0), expression.clone())));
-    }
     if let Some((op, left, divisor)) = expression.as_binary()
         && op.is_division()
         && let Some(d) = divisor.int_literal().filter(|d| *d > 0)
+        && non_negative(left, ctx)
         && let Some(nd) = n.checked_mul(d)
         && let Some((q_inner, r_inner)) = div_mod_decompose(left, nd, ctx)?
     {
@@ -751,6 +943,14 @@ impl SimplifyCtx {
         out
     }
 
+    /// The names `narrowed` leaves one value where this context leaves more, each with that value.
+    pub(super) fn pinned_in(&self, narrowed: &SimplifyCtx) -> HashMap<Name, Expression> {
+        (narrowed.ranges.iter())
+            .filter(|(name, range)| range.lo == range.hi && self.ranges.get(name) != Some(range))
+            .filter_map(|(name, range)| Some((*name, Expression::int(range.lo.try_into().ok()?))))
+            .collect()
+    }
+
     /// The ranges where the test `cond` holds, or fails: each name the test compares with a value of known range is
     /// held to the side the test says. `None` where no value is left to a name, so the side is never reached. A
     /// test that bounds no name (a disjunction that holds, a comparison of two expressions) leaves the ranges as
@@ -768,7 +968,10 @@ impl SimplifyCtx {
                 let mut out = self.clone();
                 // The test as `name op value`, read from either side.
                 for (side, value, mirrored) in [(left, right, false), (right, left, true)] {
-                    let (Some(name), Some(bound)) = (side.as_var(), value.range(self)) else {
+                    let Some(name) = side.as_var() else {
+                        continue;
+                    };
+                    let Some(bound) = value.range(self) else {
                         continue;
                     };
                     let Some(held) = out.ranges.get(name).copied() else {
@@ -788,7 +991,13 @@ impl SimplifyCtx {
                         (Operation::LessEqual, false) => Operation::Greater,
                         (Operation::Greater, false) => Operation::LessEqual,
                         (Operation::GreaterEqual, false) => Operation::Less,
-                        (Operation::Equal, false) | (Operation::NotEqual, true) => continue,
+                        // What is not the first value of a range, or not the last, is past it.
+                        (Operation::Equal, false) | (Operation::NotEqual, true) => match bound {
+                            _ if bound.lo != bound.hi => continue,
+                            _ if bound.lo == held.lo => Operation::Greater,
+                            _ if bound.hi == held.hi => Operation::Less,
+                            _ => continue,
+                        },
                         (Operation::NotEqual, false) => Operation::Equal,
                         _ => relation,
                     };
@@ -810,6 +1019,90 @@ impl SimplifyCtx {
                 Some(out)
             }
         }
+    }
+}
+
+impl Expression {
+    /// The comparison that holds where this one fails: the other bound, or for an equality with the one value at an end
+    /// of a range the bound that leaves it out.
+    pub(crate) fn failed(&self, ctx: &SimplifyCtx) -> Option<Expression> {
+        let (op, [left, right]) = self.operation()? else {
+            return None;
+        };
+        let less = |a: &Expression, b: &Expression| {
+            Some(Expression::binary(Operation::Less, a.clone(), b.clone()))
+        };
+        match op {
+            Operation::Less => Some(Expression::binary(
+                Operation::LessEqual,
+                right.clone(),
+                left.clone(),
+            )),
+            Operation::LessEqual => less(right, left),
+            Operation::Equal => {
+                let (la, lb) = (left.range(ctx)?, right.range(ctx)?);
+                match (la.lo >= lb.hi, lb.lo >= la.hi) {
+                    (true, _) => less(right, left),
+                    (_, true) => less(left, right),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The test that holds where this one fails, where a choice of two is read by it and not by this one: the one value
+    /// of a range ahead of all the others (`7 == i` for `i < 7`, where `7` is the last value `i` takes, and `j + 7 == i`
+    /// for `i < j + 7`, where the two go no further apart), and of two values the first (`0 == i` for `1 == i`). Two
+    /// values that are one is the test of two that are not.
+    pub(crate) fn opposite(&self, ctx: &SimplifyCtx) -> Option<Expression> {
+        let (op, [left, right]) = self.operation()? else {
+            return None;
+        };
+        if op == Operation::NotEqual {
+            return Some(Expression::binary(
+                Operation::Equal,
+                left.clone(),
+                right.clone(),
+            ));
+        }
+        let (la, lb) = (left.range(ctx)?, right.range(ctx)?);
+        let one =
+            |low: i128, high: i128| pinned_sides(right.clone(), left.clone(), lb, la, low, high);
+        match op {
+            Operation::Less => met(Operation::LessEqual, lb, la).map(|(low, high)| one(low, high)),
+            Operation::LessEqual => met(Operation::Less, lb, la).map(|(low, high)| one(low, high)),
+            Operation::Equal if la.lo == la.hi && lb.lo + 1 == lb.hi && lb.hi == la.lo => {
+                let first = Expression::int(lb.lo as i64);
+                Some(Expression::binary(op, first, right.clone()))
+            }
+            Operation::Equal if lb.lo == lb.hi && la.lo + 1 == la.hi && la.hi == lb.lo => {
+                let first = Expression::int(la.lo as i64);
+                Some(Expression::binary(op, left.clone(), first))
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Expression::opposite`] of a test that guards an index. What an index is read as under its guard is a range, so
+    /// of one coordinate the end of a range is read ahead of the one value past it: `i < 7` for `7 == i`.
+    pub(super) fn opposite_of_a_guard(&self, ctx: &SimplifyCtx) -> Option<Expression> {
+        let (op, [left, right]) = self.operation()? else {
+            return None;
+        };
+        let (last, value) = match (left.int_literal(), right.int_literal()) {
+            (Some(last), None) => (last, right),
+            (None, Some(last)) => (last, left),
+            _ => return self.opposite(ctx),
+        };
+        match op {
+            Operation::NotEqual => return self.opposite(ctx),
+            Operation::Equal => {}
+            _ => return None,
+        }
+        let range = value.range(ctx)?;
+        (range.hi == i128::from(last) && range.lo < range.hi)
+            .then(|| Expression::binary(Operation::Less, value.clone(), Expression::int(last)))
     }
 }
 
@@ -900,6 +1193,29 @@ mod tests {
             .unwrap()
     }
 
+    /// A value that holds one term twice is taken apart once: the search for a quotient beside its value ends.
+    #[test]
+    fn a_value_beside_its_quotient_that_holds_a_term_twice_ends() {
+        let j = Expression::var("j");
+        let of = |op, left: &Expression, right: &Expression| {
+            Expression::binary(op, left.clone(), right.clone())
+        };
+        let int = Expression::int;
+        let (times, over) = (Operation::Multiply, Operation::Divide);
+        let scaled = |by| of(over, &of(times, &int(by), &j), &int(4));
+        let one = of(Operation::Add, &scaled(3), &scaled(5));
+        let twice = of(over, &of(Operation::Add, &j, &j), &int(3));
+        let other = of(Operation::Add, &twice, &of(times, &int(4), &j));
+        let test = of(Operation::Equal, &one, &other);
+        let ctx = SimplifyCtx::empty().extend("j", Interval::new(0, 2), None);
+        let simple = test.simplify(&ctx).unwrap();
+        for value in 0..3 {
+            let env = HashMap::from([(Name::from("j"), Num::Int(value))]);
+            let (want, got) = (test.eval(&env).unwrap(), simple.eval(&env).unwrap());
+            assert_eq!(want.as_f64(), got.as_f64(), "{simple:?} at {value}");
+        }
+    }
+
     /// An identity element folds away as an integer literal and stays as a float one: the float literal is what
     /// makes `x * 1.0` a float operation over an integer `x`, and the affine form spells it `1.0 * x`.
     #[test]
@@ -939,11 +1255,150 @@ mod tests {
     }
 
     #[test]
+    fn each_side_of_a_ternary_is_read_under_its_test() {
+        // One value over the whole range, however many cases spell it.
+        let below_three = SimplifyCtx::empty().extend("a", Interval::new(0, 2), None);
+        let choice = crate::expr::parse("a < 2 ? 0 : a - 2").unwrap();
+        assert_eq!(choice.simplify(&below_three).unwrap().to_string(), "0");
+        // A test the outer one decides, on either side of it, and a remainder in one block.
+        assert_eq!(under_eight("i < 3 ? i < 5 ? i : 9 : 0"), "i < 3 ? i : 0");
+        assert_eq!(
+            under_eight("i < 3 ? 0 : i < 2 ? 9 : i % 8"),
+            "i < 3 ? 0 : i"
+        );
+        assert_eq!(under_eight("0 == i ? 5 : i < 1 ? 9 : i"), "0 == i ? 5 : i");
+        // At the one value that takes it, a side is what the other side gives there.
+        assert_eq!(under_eight("i < 7 ? i : 7"), "i");
+        assert_eq!(under_eight("i < 7 ? i + 1 : 0"), "i < 7 ? i + 1 : 0");
+    }
+
+    #[test]
+    fn what_both_sides_of_a_test_read_says_nothing_of_which_is_the_larger() {
+        assert_eq!(under_eight("i + 2 < i + 1"), "0");
+        assert_eq!(under_eight("i / 2 + i < i / 2 + i + 1"), "1");
+        assert_eq!(under_eight("2 * i == i + i + 1"), "0");
+        assert_eq!(under_eight("i < 2 * i + 1"), "1");
+        // At zero the two are one value.
+        assert_eq!(under_eight("i < 2 * i"), "i < 2 * i");
+    }
+
+    #[test]
     fn the_first_branch_of_a_ternary_reads_what_its_test_pins() {
         // A scatter's lowering guards a read by the branch it feeds: at the first column the guard is the column.
         assert_eq!(under_eight("i < 1 ? i : 0"), "0");
         assert_eq!(under_eight("3 == i ? i + 1 : 0"), "3 == i ? 4 : 0");
         assert_eq!(under_eight("i < 3 ? i : 0"), "i < 3 ? i : 0");
+    }
+
+    #[test]
+    fn a_test_is_read_under_the_tests_beside_it() {
+        let mut ctx = SimplifyCtx::empty();
+        ctx.ranges.insert("i".into(), Interval::new(0, 3));
+        ctx.ranges.insert("j".into(), Interval::new(0, 3));
+        let seen = |test: &str| {
+            let test = crate::expr::parse(test).unwrap();
+            test.simplify(&ctx).unwrap().to_string()
+        };
+        assert_eq!(seen("i == 2 && (i < 2 ? 0 : j) < 2"), "i == 2 && j < 2");
+        assert_eq!(seen("(i == 2 ? j : 0) < 2 && i == 2"), "j < 2 && i == 2");
+        assert_eq!(seen("1 <= i && i < 2"), "i == 1");
+        assert_eq!(seen("i < 3 && i == 1"), "i == 1");
+        // What the test beside it does not settle stays a choice.
+        assert!(seen("i < 3 && (i < 2 ? 0 : j) < 2").contains('?'));
+    }
+
+    #[test]
+    fn a_value_is_told_apart_from_its_own_quotient() {
+        let mut ctx = SimplifyCtx::empty();
+        ctx.ranges.insert("i".into(), Interval::new(0, 7));
+        ctx.ranges.insert("j".into(), Interval::new(0, 7));
+        let seen = |test: &str| {
+            let test = crate::expr::parse(test).unwrap();
+            test.simplify(&ctx).unwrap().to_string()
+        };
+        assert_eq!(seen("i < i / 2"), "0");
+        assert_eq!(seen("i / 2 < i + 1"), "1");
+        assert_eq!(seen("3 * (i / 2) < 2 * i + 1"), "1");
+        assert_eq!(seen("(i + j) / 4 <= i + j"), "1");
+        // At zero the two are one value, so which is the larger is the coordinate's to say, by its digits.
+        assert_eq!(seen("i / 2 < i"), "-1 * (i % 2) + -1 * (i / 2) < 0");
+        assert_eq!(seen("i / 2 < j"), "i / 2 < j");
+        assert_eq!(seen("i < 4 * (i / 4) + 2"), "i % 4 + -2 < 0");
+        assert_eq!(seen("i - 4 * (i / 4) < 2"), "i % 4 < 2");
+    }
+
+    /// A value beside its own quotient is its two digits, and a multiple of the divisor goes out of a quotient and a
+    /// remainder whichever its sign, where what is divided is not below zero.
+    #[test]
+    fn a_quotient_the_ranges_leave_one_value_is_that_value() {
+        let ctx = digits_ctx(2, 4);
+        let simplified = |text: &str| crate::expr::parse(text).unwrap().simplify(&ctx).unwrap();
+        assert_eq!(simplified("(5 - i) / 2").to_string(), "1");
+        assert_eq!(simplified("(5 - i) / 2 - 1").to_string(), "0");
+        assert_eq!(simplified("(i - 2) / 2 + 3").to_string(), "3");
+        assert_ne!(simplified("(6 - i) / 2").to_string(), "1");
+        // The remainder beside such a quotient is the value less a constant, so the two digits of one value and the
+        // value itself are one spelling where a test says which quotient it has.
+        assert_eq!(simplified("(i + 2) % 4").to_string(), "i + 2 - 4");
+        assert_eq!(under_eight("i < 4 ? 0 : i % 4"), "i < 4 ? 0 : i - 4");
+    }
+
+    /// A quotient beside the quotient of its low digit is one quotient: the form a call writes out where the subroutine
+    /// took a multiple of its divisor out of the quotient.
+    #[test]
+    fn a_quotient_beside_the_quotient_of_its_low_digit_is_one() {
+        let mut ctx = SimplifyCtx::empty();
+        ctx.ranges.insert("i".into(), Interval::new(0, 40));
+        let simplified = |text: &str| {
+            crate::expr::parse(text)
+                .unwrap()
+                .simplify(&ctx)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            simplified("(i % 2 + 1) / 2 + i / 2 + 2"),
+            simplified("(i + 1) / 2 + 2")
+        );
+        assert_eq!(
+            simplified("(i % 4 + 3) / 4 + i / 4"),
+            simplified("(i + 3) / 4")
+        );
+    }
+
+    #[test]
+    fn a_quotient_and_its_value_are_two_digits() {
+        for (spelled, lo, simple) in [
+            ("i - i / 2", 0, "i % 2 + i / 2"),
+            ("i + 2 * (i / 3)", 0, "i % 3 + 5 * (i / 3)"),
+            ("i - i / 2", -3, "i - i / 2"),
+            (
+                "(42 - i) / 4 - i",
+                0,
+                "(42 - i) % 4 + 5 * ((42 - i) / 4) + -42",
+            ),
+            ("(42 - 2 * i) / 4 - i", 0, "(42 - 2 * i) / 4 - i"),
+            ("(i - 18) / 9", 18, "i / 9 + -2"),
+            ("(i - 18) % 9", 18, "i % 9"),
+            ("(i - 18) / 9", 17, "(i - 18) / 9"),
+            ("(i - 18) % 9", 17, "(i - 18) % 9"),
+            ("(i - 17) / 9", 18, "(i - 17) / 9"),
+        ] {
+            let mut ctx = SimplifyCtx::empty();
+            ctx.ranges.insert("i".into(), Interval::new(lo, 40));
+            let given = crate::expr::parse(spelled).unwrap();
+            let simplified = given.simplify(&ctx).unwrap();
+            assert_eq!(simplified.to_string(), simple, "{spelled} from {lo}");
+            let at = |e: &Expression, i: i64| {
+                let env = HashMap::from([("i".into(), Num::Int(i))]);
+                e.eval(&env).unwrap().int().unwrap()
+            };
+            for i in
+                (lo.max(0) as i64..41).filter(|i| *i >= 18 || !spelled.contains('-') || lo == 0)
+            {
+                assert_eq!(at(&given, i), at(&simplified, i), "{spelled} at {i}");
+            }
+        }
     }
 
     #[test]
@@ -965,6 +1420,16 @@ mod tests {
         let (_, from_subtraction) = affine_form(&subtracted, &vars).unwrap();
         assert_eq!(from_negation, from_subtraction);
         assert_eq!(from_negation, BTreeMap::from([(row, -1), (key, 1)]));
+    }
+
+    /// What lies in one block of its divisor is its own remainder, whichever way its terms go.
+    #[test]
+    fn a_value_below_its_divisor_is_its_own_remainder() {
+        let ctx = SimplifyCtx::empty().extend("k", Interval::new(1, 2), None);
+        let down = Expression::apply(Operation::Negative, vec![Expression::var("k")]);
+        let turned = Expression::binary(Operation::Add, down, Expression::int(2));
+        let rest = Expression::binary(Operation::Remainder, turned.clone(), Expression::int(2));
+        assert_eq!(rest.simplify(&ctx).unwrap(), turned.simplify(&ctx).unwrap());
     }
 
     /// `(c·x) % (c·y)` is `c·(x % y)`: the common factor scales the remainder, it does not vanish.

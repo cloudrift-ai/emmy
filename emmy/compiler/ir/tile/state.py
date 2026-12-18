@@ -41,11 +41,25 @@ def conjuncts(expression) -> frozenset:
 
 
 def _says(path, axes):
-    """Whether a condition holds wherever every test of ``path`` does: each conjunct of it stands in the path, or is
-    implied by the integer polyhedron of the path's tests over ``axes``, however either is spelled."""
+    """What the tests of ``path`` say of a condition: that it holds wherever they do, that it fails there, or ``None``.
+    It holds where each conjunct of it stands in the path, or is implied by the integer polyhedron of the path's tests
+    over ``axes``, however either is spelled, and fails where the path or the polyhedron says one conjunct does."""
     tests = sorted(path, key=str)
     held = IntegerPolyhedron.of(reduce(lambda joined, test: BinaryExpression("&&", joined, test), tests), axes)[0] if tests else None
-    return lambda condition: all(part in path or (held is not None and held.implies(part)) for part in conjuncts(condition))
+
+    def says(condition):
+        parts = conjuncts(condition)
+        if all(part in path or (held is not None and held.implies(part)) for part in parts):
+            return True
+        fails = _failed(condition) in path or (held is not None and any(held.refutes(part) for part in parts))
+        return False if fails else None
+
+    return says
+
+
+def _failed(condition):
+    """That ``condition`` does not hold, as a test of a path."""
+    return BinaryExpression("==", condition, Literal(0, "int"))
 
 
 def own_cells(body: Body, store: Write, states: Collection[str]) -> tuple[str, ...]:
@@ -69,7 +83,7 @@ def own_cells(body: Body, store: Write, states: Collection[str]) -> tuple[str, .
                     need(branch.value, remaining)
                 else:
                     need(branch.value, {path | conjuncts(branch.select) for path in remaining})
-                    remaining = {path | {BinaryExpression("==", branch.select, Literal(0, "int"))} for path in remaining}
+                    remaining = {path | {_failed(branch.select)} for path in remaining}
         elif isinstance(stmt, (Assign, Accum)):
             for name in stmt.deps():
                 if name != stmt.name:
@@ -89,8 +103,8 @@ def own_cells(body: Body, store: Write, states: Collection[str]) -> tuple[str, .
             for path in demand.get(read.name, {frozenset()}):
                 says = _says(path, axes)
                 value = read.index[1 + dim]
-                while isinstance(value, TernaryExpression) and says(value.cond):
-                    value = value.if_true
+                while isinstance(value, TernaryExpression) and (said := says(value.cond)) is not None:
+                    value = value.if_true if said else value.if_false
                 if value != cell:
                     return False
             return True

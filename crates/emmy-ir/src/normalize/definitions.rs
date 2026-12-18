@@ -1,15 +1,20 @@
-//! One operation per definition: the granularity every definition of the normal form has.
+//! One operation per definition: the granularity every definition of the normal form has, a sum one region of terms
+//! and a sign on the product and not on a factor of it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::calls;
 use super::fold::read_counts;
-use super::{assign, with_bodies};
+use super::{assign, folded, ties, with_bodies, without_accum};
 use crate::Name;
 use crate::body::Body;
+use crate::dtype::DType;
+use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression};
-use crate::normalize::canonical::affine_node;
+use crate::normalize::canonical::{affine_node, affine_sum, affine_terms};
 use crate::statement::*;
+use crate::types::{computed_at, computes, type_under, value_types};
 
 /// Every definition one operation over names and literals: a nested operation node of an `Assign`'s value is a
 /// definition of its own ahead of its reader, and an `Accum` sums a name or a literal. An affine region (a sum with its
@@ -32,18 +37,166 @@ pub(crate) fn one_region_per_sum(body: &Body) -> Body {
 }
 
 fn definitions(body: &Body, exposed: &HashSet<Name>, across: bool) -> Body {
-    let mut taken: HashSet<Name> = body.ssa_uses().clone();
-    body.walk(&mut |here| taken.extend(here.stmt().defines()));
+    let mut taken = calls::names(body);
     let split = scope(body, &mut taken);
     let counts = read_counts(&split, exposed);
-    merge_affine(&split, &counts, across)
+    let types = match across {
+        true => value_types(&split),
+        false => HashMap::new(),
+    };
+    merge_affine(&split, &counts, across.then_some(&types))
+}
+
+/// `body` with the sign of a factor the sign of the product, and the sign of what a sum folds the sign of the sum.
+/// Rounding is symmetric, so both are exact but for the sign of a zero, which a reduction takes from its seed already.
+/// A sign moves outwards until a sum of terms takes it in, whoever else reads what it is taken off.
+pub(crate) fn signs_outwards(body: &Body) -> Body {
+    let mut taken = calls::names(body);
+    // A state read while it runs has another value at each read, and is spelled into no other place.
+    let mut running: HashSet<Name> = HashSet::new();
+    body.walk(&mut |here| {
+        if let Statement::Loop(l) = &**here.stmt() {
+            let runs = |name: &&Name| {
+                folded(l, **name).is_some_and(|accum| accum.axes.contains(&l.axis.name))
+                    && without_accum(here.stmt(), **name).is_none()
+            };
+            running.extend(l.body.defined_states().iter().filter(runs));
+        }
+    });
+    let mut types: Option<HashMap<Name, DType>> = None;
+    let mut signed: HashMap<Name, Expression> = HashMap::new();
+    for stmt in body.iter_stmts() {
+        if let Statement::Assign(a) = &*stmt
+            && let Some(value) = negated(&a.value)
+            && value.free_vars().iter().all(|name| !running.contains(name))
+            // The negation of an unsigned integer is no negation where another type reads it, and one that is
+            // converted is converted ahead of its readers.
+            && let types = types.get_or_insert_with(|| value_types(body))
+            && let Some(dtype) = computed_at(a, types)
+            && dtype.is_none_or(|dtype| !dtype.is_whole())
+        {
+            signed.insert(a.name, value);
+        }
+    }
+    match signed.is_empty() {
+        true => body.clone(),
+        false => signs_in(body, &signed, &running, &[], &mut taken),
+    }
+}
+
+/// What `value` is the negation of, where it is one: a sum whose every term is taken away.
+fn negated(value: &Expression) -> Option<Expression> {
+    let (op, args) = value.operation()?;
+    if !affine_node(op, args, ExprClass::Value) {
+        return None;
+    }
+    let mut form = affine_terms(value, ExprClass::Value);
+    let away = form.terms.iter().all(|(by, _)| *by < 0.0) && form.offset <= 0.0;
+    if form.terms.is_empty() || !away {
+        return None;
+    }
+    form.terms.iter_mut().for_each(|(by, _)| *by = -*by);
+    form.offset = if form.offset == 0.0 {
+        0.0
+    } else {
+        -form.offset
+    };
+    Some(affine_sum(form, &|_| ties::unranked()))
+}
+
+/// [`signs_outwards`] of one scope under loops over `around`: `signed` is what each negated value is the negation of,
+/// and `running` the states read while they run.
+fn signs_in(
+    body: &Body,
+    signed: &HashMap<Name, Expression>,
+    running: &HashSet<Name>,
+    around: &[Name],
+    taken: &mut HashSet<Name>,
+) -> Body {
+    let minus = |value: Expression| Expression::apply(Operation::Negative, vec![value]);
+    let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
+    for stmt in body.stmts() {
+        if let Statement::Assign(a) = &**stmt
+            && let Some((op @ (Operation::Multiply | Operation::Divide), args)) =
+                a.value.operation()
+            && let held = args.iter().map(|arg| signed.get(arg.as_var()?))
+            && let held = held.collect::<Vec<_>>()
+            && held.iter().any(Option::is_some)
+        {
+            let plain = args.iter().zip(&held);
+            let plain = plain.map(|(arg, held)| held.unwrap_or(arg).clone());
+            let value = Expression::apply(op, plain.collect());
+            let odd = held.iter().flatten().count() % 2 == 1;
+            let product = if odd { fresh(&a.name, taken) } else { a.name };
+            out.push(assign(&product, value, a.dtype));
+            if odd {
+                out.push(assign(&a.name, minus(Expression::var(&product)), a.dtype));
+            }
+            continue;
+        }
+        let given = stmt;
+        let mut stmt = given.clone();
+        let mut behind: Vec<Arc<Statement>> = Vec::new();
+        let mut within = around.to_vec();
+        if let Statement::Loop(l) = &**given {
+            within.push(l.axis.name);
+            // The reductions this loop is the outermost of.
+            for name in l.body.defined_states() {
+                let Some(accum) = folded(l, *name) else {
+                    continue;
+                };
+                let Some(value) = accum.value.as_var().and_then(|name| signed.get(name)) else {
+                    continue;
+                };
+                if accum.op.known() != Some(Operation::Add)
+                    || accum.base.is_some()
+                    || !l.seed
+                    || running.contains(name)
+                    || accum.axes.iter().any(|axis| around.contains(axis))
+                {
+                    continue;
+                }
+                let sum = fresh(name, taken);
+                let renamed = stmt.nested()[0].map_stmts(&mut |inner| match &**inner {
+                    Statement::Accum(held) if held.name == *name => {
+                        Some(Arc::new(Statement::Accum(Accum {
+                            name: sum,
+                            value: value.clone(),
+                            ..held.clone()
+                        })))
+                    }
+                    _ => Some(inner.clone()),
+                });
+                stmt = with_bodies(&stmt, vec![renamed]);
+                behind.push(assign(name, minus(Expression::var(&sum)), accum.dtype));
+            }
+        }
+        let nested = stmt.nested();
+        if !nested.is_empty() {
+            let bodies = nested
+                .iter()
+                .map(|child| signs_in(child, signed, running, &within, taken));
+            let bodies = bodies.collect();
+            stmt = with_bodies(&stmt, bodies);
+        }
+        out.push(stmt);
+        out.extend(behind);
+    }
+    body.rebuilt(out)
 }
 
 /// Every affine definition read exactly once, by an expression of a later `Assign` at a place every node above which
 /// is affine, joined into that reader's region. The reader stands in the definition's scope, or with `across` in a
 /// scope under it. Nothing from the definition to the end of the statement that holds the reader may redefine a name
-/// the definition reads (a read of an accumulator between two updates observes the first).
-fn merge_affine(body: &Body, counts: &HashMap<Name, usize>, across: bool) -> Body {
+/// the definition reads (a read of an accumulator between two updates observes the first). Both compute in one float
+/// type: a definition that is converted ahead of its reader keeps the rounding it has, and an integer one its wrap.
+/// What they read may have another type where [`sums_at`] says so.
+/// `across` gives the types; a kernel states its own, and there one that says a type stays.
+fn merge_affine(
+    body: &Body,
+    counts: &HashMap<Name, usize>,
+    across: Option<&HashMap<Name, DType>>,
+) -> Body {
     let mut stmts: Vec<Arc<Statement>> = body
         .stmts()
         .iter()
@@ -68,14 +221,13 @@ fn merge_affine(body: &Body, counts: &HashMap<Name, usize>, across: bool) -> Bod
             index += 1;
             continue;
         };
-        let joins = definition.dtype.is_none()
-            && counts.get(&definition.name).copied() == Some(1)
-            && affine_node_of(&definition.value);
+        let joins =
+            counts.get(&definition.name).copied() == Some(1) && affine_node_of(&definition.value);
         let reader = stmts
             .iter()
             .enumerate()
             .skip(index + 1)
-            .find_map(|(at, stmt)| Some((at, reader_of(stmt, definition.name, across)?)));
+            .find_map(|(at, stmt)| Some((at, reader_of(stmt, definition.name, across.is_some())?)));
         let Some((at, reader)) = reader.filter(|_| joins) else {
             index += 1;
             continue;
@@ -88,19 +240,49 @@ fn merge_affine(body: &Body, counts: &HashMap<Name, usize>, across: bool) -> Bod
         for stmt in &stmts[index + 1..=at] {
             defined(stmt, &mut between);
         }
+        let held = HashMap::from([(definition.name, definition.value.clone())]);
+        let joined = target.value.substitute(&held);
+        let one_type = match across {
+            Some(types) => computed_at(definition, types).is_some_and(|own| match own {
+                Some(own) => {
+                    let target = Assign {
+                        value: joined.clone(),
+                        ..target.clone()
+                    };
+                    computes(&target, types) == Some(own) && sums_at(&joined, types)
+                }
+                None => sums_at(&joined, types),
+            }),
+            None => definition.dtype.is_none(),
+        };
         let redefined = between.iter().any(|name| definition.value.reads(*name));
-        if redefined || !affine_path(&target.value, definition.name) {
+        if redefined || !one_type || !affine_path(&target.value, definition.name) {
             index += 1;
             continue;
         }
-        let joined = Statement::substitute(
-            &stmts[at],
-            &HashMap::from([(definition.name, definition.value.clone())]),
-        );
-        stmts[at] = joined;
+        stmts[at] = Statement::substitute(&stmts[at], &held);
         stmts.remove(index);
     }
     body.rebuilt(stmts)
+}
+
+/// Whether the sum `value` computes what it does in whatever order its terms are added. Two whole-number terms of
+/// another type than the sum would meet at their own type, and one is negated and scaled by an integer as one: a byte
+/// wraps. So one may be added as it is, or subtracted behind a term that is added, and any may be scaled by a float.
+fn sums_at(value: &Expression, types: &HashMap<Name, DType>) -> bool {
+    let form = affine_terms(value, ExprClass::Value);
+    let sum = type_under(value, types);
+    let other: Vec<f64> = form
+        .terms
+        .iter()
+        .filter(|(_, term)| {
+            type_under(term, types).is_some_and(|held| held.is_whole() && Some(held) != sum)
+        })
+        .map(|(times, _)| *times)
+        .filter(|times| times.abs() == 1.0 || !form.float && times.fract() == 0.0)
+        .collect();
+    let adds = form.terms.iter().any(|(times, _)| *times > 0.0);
+    matches!(other[..], [] | [1.0]) || other == [-1.0] && adds
 }
 
 /// The statement an expression of whose reads `name`: `stmt`, or with `under` the first one under it.
@@ -238,6 +420,35 @@ mod tests {
     use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
 
+    #[test]
+    fn a_sign_is_the_products_and_the_sums() {
+        let seen = |source: &str| text(&normalize_body(&body(source)).unwrap());
+        let of = |value: &str| {
+            format!(
+                "for i in 0..8:
+  for j in 0..8:
+    for k in 0..4:
+      x = load X[i, k]
+      y = load Y[j, k]
+{value}
+      s <- add(s, p) over k
+    e = exp(s)
+    out[i, j] = e"
+            )
+        };
+        let sum = seen(&of("      p = x * y").replace("exp(s)", "exp(-s)"));
+        assert_eq!(seen(&of("      n = -x\n      p = n * y")), sum);
+        assert_eq!(seen(&of("      q = x * y\n      p = -q")), sum);
+        let two = seen(&of("      p = x * y"));
+        assert_eq!(
+            seen(&of("      n = -x\n      m = -y\n      p = n * m")),
+            two
+        );
+        // The largest of the negated is not the negation of the largest.
+        let most = seen(&of("      n = -x\n      p = n * y").replace("add(s", "maximum(s"));
+        assert!(!most.contains(" = -acc"), "{most}");
+    }
+
     /// A chain of named temps and one tree are one normal form: every operation a definition, an affine region one.
     #[test]
     fn a_tree_and_its_chain_spelling_are_one_body() {
@@ -297,6 +508,28 @@ mod tests {
         assert!(normal.contains("    v0 = in0 + in1 + in2\n"), "{normal}");
         let kernel = text(&crate::normalize::optimize_body(&body(apart)).unwrap());
         assert!(kernel.contains("  t = a + b\n"), "{kernel}");
+    }
+
+    /// An integer difference converted on its own line is the difference said at the type it is converted to: either
+    /// computes the difference as integers and converts it. A float reader keeps the difference apart.
+    #[test]
+    fn an_integer_value_and_its_conversion_are_one_statement() {
+        let of = |value: &str| {
+            let source = format!(
+                "for i in 0..4:
+  for j in 0..8:
+    i32 q = load Q[i, j]
+    i32 z = load Z[i]
+{value}
+    O[i, j] = w"
+            );
+            text(&normalize_body(&body(&source)).unwrap())
+        };
+        let one = of("    bf16 w = q - z");
+        assert_eq!(of("    d = q - z\n    bf16 w = d"), one);
+        assert!(one.contains("bf16 v0 = in1 - in0"), "{one}");
+        let scaled = of("    d = q - z\n    w = d * 0.5");
+        assert!(!scaled.contains("w = 0.5"), "{scaled}");
     }
 
     /// An accumulation sums a name; what it sums is defined ahead of it, one operation at a time.

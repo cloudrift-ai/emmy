@@ -34,7 +34,7 @@
     "    for a2 in 0..128:",
     "      v0 = call s_b96221c2f9d9[x1, x2](a1, a2)",
     "      f16 in0 = load x0[a0, a2]",
-    "      f32 v1 = in0 * v0",
+    "      v1 = in0 * v0",
     "      acc0 <- add(acc0, v1) over a2",
     "    linear[a0, a1] = acc0"
    ]},"inputs":["x0","x1","x2"],"outputs":[["linear","f16",[64,64]]]}

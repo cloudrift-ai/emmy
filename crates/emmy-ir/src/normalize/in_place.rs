@@ -7,7 +7,9 @@
 //!
 //! Read back, each nest is its recurrence again. A subroutine the rule made that a step reaches and that reads the
 //! step's state is a value of the step: it reads the state by `Recur`, the step calls it with no recurrence named,
-//! and a call of it from outside the step names the recurrence.
+//! and a call of it from outside the step names the recurrence. A seed that only passes on a value the rule made, at the
+//! cells of its recurrence in some order, is that value: the recurrence starts from it, over its cells in the order the
+//! value takes them.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -15,7 +17,9 @@ use std::sync::Arc;
 use super::calls::object;
 use super::canonical_subroutine;
 use super::subroutines::{nest, unnest};
+use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
+use crate::expr::Expression;
 use crate::field::{Exprs, SubroutineRef};
 use crate::statement::{Call, Load, Recur, Statement};
 use crate::{Error, Name, Result};
@@ -38,7 +42,7 @@ fn buffer(index: usize) -> Name {
 }
 
 fn load(name: Name, index: usize, at: &Exprs) -> Arc<Statement> {
-    Load::of(name, buffer(index), at.clone())
+    Load::of(name, buffer(index), at.clone(), None)
 }
 
 impl InPlace {
@@ -150,6 +154,41 @@ impl InPlace {
         }
     }
 
+    /// Whether `value` reads `buffer` inside the step that stores it; `None` where `buffer` is no state of a
+    /// recurrence but one the kernel is given.
+    pub(super) fn in_its_step(&self, value: Name, buffer: Name) -> Option<bool> {
+        let state = self.buffers.get(&buffer)?;
+        Some(self.owner.get(&value) == Some(state))
+    }
+
+    /// The value the seed at `index`, whose nest is `nest`, only passes on, and the places of the recurrence it is
+    /// passed, its step first: `None` where the seed computes, or passes on a value at other places than its cells.
+    fn passed_on(&self, index: usize, nest: &Body) -> Result<Option<Passed>> {
+        let stored = buffer(index);
+        let (flat, around, store) = unnest(nest, &|name| *name == stored)?;
+        let [only] = &flat[..] else { return Ok(None) };
+        let Statement::Call(call) = &**only else {
+            return Ok(None);
+        };
+        // A recurrence and what it starts from are over one range of cells.
+        let place = |(arg, over): (&Expression, &Arc<Axis>)| {
+            around
+                .iter()
+                .position(|axis| arg.as_var() == Some(&axis.name) && axis.extent == over.extent)
+        };
+        let cells = call.args.iter().zip(call.target.axes.iter()).map(place);
+        let cells: Option<Vec<usize>> = cells.collect();
+        Ok(cells
+            .filter(|cells| call.name == store.values[0] && cells.len() == around.len())
+            .filter(|cells| (0..cells.len()).all(|cell| cells.contains(&cell)))
+            .map(|cells| Passed {
+                value: call.target.0.clone(),
+                places: std::iter::once(0)
+                    .chain(cells.iter().map(|cell| cell + 1))
+                    .collect(),
+            }))
+    }
+
     /// The kernel `placed` is: the one body with the rule's subroutines made, read back.
     pub(super) fn back(&self, placed: &Body) -> Result<Body> {
         let mut nests: Vec<Vec<Arc<Statement>>> = vec![Vec::new(); self.held.len()];
@@ -194,9 +233,15 @@ impl InPlace {
             reading: self,
             nests,
             open,
+            passed: HashMap::new(),
             held: HashMap::new(),
             made: HashMap::new(),
         };
+        for (index, seed) in &self.seeds {
+            if let Some(found) = self.passed_on(*seed, &back.nests[*seed])? {
+                back.passed.insert(*index, found);
+            }
+        }
         back.body(&Body::new(own), None)
     }
 }
@@ -251,17 +296,37 @@ impl Made {
     }
 }
 
+/// A value the seed of a recurrence only passes on, and the places of the recurrence in the order the value takes them.
+struct Passed {
+    value: Arc<Subroutine>,
+    places: Vec<usize>,
+}
+
 /// The one body read back: each nest its recurrence or seed, each load of a nest's buffer a read of it.
 struct Back<'a> {
     reading: &'a InPlace,
     nests: Vec<Body>,
     /// The values of a step, each with the recurrence it is a value of.
     open: HashMap<usize, usize>,
+    /// The recurrences whose seed only passes on a value.
+    passed: HashMap<usize, Passed>,
     held: HashMap<usize, Arc<Subroutine>>,
     made: HashMap<usize, Arc<Subroutine>>,
 }
 
 impl Back<'_> {
+    /// `held`, one item for each place of recurrence `index`, in the order the recurrence takes its places.
+    fn taken<T: Clone>(&self, index: usize, held: &[T]) -> Vec<T> {
+        match self.passed.get(&index) {
+            Some(passed) => passed
+                .places
+                .iter()
+                .map(|place| held[*place].clone())
+                .collect(),
+            None => held.to_vec(),
+        }
+    }
+
     /// `body` with its reads read back; `own` is the recurrence `body` is the step of, or a value of a step of.
     fn body(&mut self, body: &Body, own: Option<usize>) -> Result<Body> {
         body.try_map_stmts(&mut |stmt| {
@@ -269,12 +334,12 @@ impl Back<'_> {
                 Statement::Load(load) => match self.reading.buffers.get(&load.input) {
                     Some(index) if own == Some(*index) => Arc::new(Statement::Recur(Recur {
                         name: load.names[0],
-                        args: load.index.clone(),
+                        args: self.taken(*index, &load.index).into(),
                     })),
                     Some(index) => Arc::new(Statement::Call(Call {
                         name: load.names[0],
                         target: SubroutineRef(self.recurrence(*index)?),
-                        args: load.index.clone(),
+                        args: self.taken(*index, &load.index).into(),
                         recur: None,
                     })),
                     None => stmt.clone(),
@@ -313,13 +378,15 @@ impl Back<'_> {
         }
         let own = given.is_recurrence().then_some(index);
         let body = self.body(&Body::new(flat), own)?;
-        let seed = match self.reading.seeds.get(&index) {
-            Some(seed) => Some(self.recurrence(*seed)?),
-            None => None,
+        let passed = self.passed.get(&index).map(|passed| passed.value.clone());
+        let seed = match (passed, self.reading.seeds.get(&index)) {
+            (Some(value), _) => Some(self.value(&value)?),
+            (None, Some(seed)) => Some(self.recurrence(*seed)?),
+            (None, None) => None,
         };
         let found = canonical_subroutine(&Subroutine::new(
             given.name,
-            around.into(),
+            self.taken(index, &around).into(),
             body,
             store.values[0],
             seed,
@@ -403,5 +470,62 @@ for c in 0..3:
             "{}",
             text(&closed)
         );
+    }
+
+    /// A value over two cells that starts a walk, read at `(a, b)` by the seed, and that a product reads too.
+    fn started(at: &str) -> String {
+        format!(
+            "sub value(i in 0..6, j in 0..5) -> r:
+  for e in 0..8:
+    x = load X[i, e]
+    w = load W[e, j]
+    p = x * w
+    s <- add(s, p) over e
+  r = exp(s)
+sub start({cells}) -> r:
+  r = call value[X, W]({at})
+sub walk(t in 0..4, {cells}) -> r seed start[X, W]:
+  back = recur(t - 1, {cell})
+  k = load K[t]
+  m = back * k
+  r = sin(m)
+for a in 0..6:
+  for b in 0..5:
+    v = call walk[K, X, W](3, {cell})
+    out[a, b] = v
+for a in 0..6:
+  for g in 0..7:
+    for b in 0..5:
+      v = call value[X, W](a, b)
+      c = load C[g, b]
+      m = v * c
+      s <- add(s, m) over b
+    two[a, g] = s",
+            cells = "a in 0..6, b in 0..5",
+            cell = "a, b",
+        )
+    }
+
+    #[test]
+    fn a_seed_that_only_passes_on_a_value_is_that_value() {
+        let normal = normalize_body(&body(&started("a, b"))).unwrap();
+        let spelled = text(&normal);
+        assert_eq!(spelled.matches("sub s_").count(), 2, "{spelled}");
+        let turned = started("a, b")
+            .replace("(a in 0..6, b in 0..5)", "(b in 0..5, a in 0..6)")
+            .replace(
+                "t in 0..4, a in 0..6, b in 0..5",
+                "t in 0..4, b in 0..5, a in 0..6",
+            )
+            .replace("recur(t - 1, a, b)", "recur(t - 1, b, a)")
+            .replace("(3, a, b)", "(3, b, a)");
+        assert!(
+            normalize_body(&body(&turned)).unwrap() == normal,
+            "{spelled}"
+        );
+        assert!(normalize_body(&normal).unwrap() == normal, "{spelled}");
+        // At another place it says which one.
+        let other = text(&normalize_body(&body(&started("5 - a, b"))).unwrap());
+        assert_eq!(other.matches("sub s_").count(), 3, "{other}");
     }
 }

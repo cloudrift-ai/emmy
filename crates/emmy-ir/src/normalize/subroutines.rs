@@ -325,8 +325,8 @@ pub(crate) fn unnest(body: &Body, is_store: &dyn Fn(&Name) -> bool) -> Result<Un
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
+    use crate::normalize::{normalize_body, normalize_uncached};
 
     fn called(body: &Body) -> Arc<Subroutine> {
         let calls = body.of_types(&[StatementType::Call]);
@@ -400,5 +400,37 @@ for i in 0..4:
         assert!(called(&read).canonical.is_none());
         let back = with_contents(&read, &canonical_contents(&normal).unwrap()).unwrap();
         assert!(Arc::ptr_eq(&called(&back), &kept));
+    }
+
+    /// The sum turns in the scope its row is a parameter of, and its test is spelled over the two there as anywhere.
+    #[test]
+    fn a_test_over_a_parameter_takes_the_spelling_of_any_coordinate() {
+        let normal = normalize_body(&body(
+            "for i in 0..6:
+  for j in 0..4:
+    for k in 0..2:
+      v3 = load A[0]
+      v4 = load B[0]
+      v5 = select:
+        v3 when k < i + 1
+        v4 when true
+      v6 = load X[(0 == k ? i + 2 * k : 0) / 2]
+      v7 = v5 * v6
+      t0 <- add(t0, v7) over k
+    O[i, j] = t0
+for i in 0..3:
+  for j in 0..4:
+    v23 = load B[0]
+    P[i, j] = v23",
+        ))
+        .unwrap();
+        let sub = text(&called(&normal).body);
+        assert!(sub.contains("when 0 == p0 + a0"), "{sub}");
+        assert_eq!(
+            normalize_uncached(&body(&text(&normal))).unwrap(),
+            normal,
+            "{}",
+            text(&normal)
+        );
     }
 }

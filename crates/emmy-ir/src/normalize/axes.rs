@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{assign, canonicalize_expressions, substituted};
+use super::calls;
+use super::{assign, canonicalize_expressions, substituted, with_bodies};
 use crate::body::{Body, free_ssa};
 use crate::expr::{Expr, Expression, affine_form};
 use crate::field::AxisRef;
@@ -25,7 +26,7 @@ pub fn drop_size_one_free_axes(body: &Body) -> Body {
                 l.body
                     .stmts()
                     .iter()
-                    .map(|c| substituted(c, &l.axis.name, only.clone()))
+                    .map(|c| at_trip(c, &l.axis.name, &only))
                     .collect(),
             );
         }
@@ -33,10 +34,46 @@ pub fn drop_size_one_free_axes(body: &Body) -> Body {
     })
 }
 
-/// Inline a canonical extent-one reduction as its single update. The update folds the seed a kernel starts the
-/// reduction from into its value, as the loop did (a base names the step's own running value instead), and a read of
-/// the accumulator ahead of the update reads the step before, which the one step has none of: the seed, bound by a
-/// `Let` the reads ahead are renamed to.
+/// `stmt` of a loop over `axis` that takes one trip, at the trip `only`: what folds under it folds over its own axes
+/// alone.
+fn at_trip(stmt: &Arc<Statement>, axis: &Name, only: &Expression) -> Arc<Statement> {
+    let stmt = match &**stmt {
+        Statement::Accum(a) if a.axes.contains(axis) => {
+            let axes = a.axes.iter().filter(|held| *held != axis).copied();
+            Arc::new(Statement::Accum(Accum {
+                axes: axes.collect(),
+                ..a.clone()
+            }))
+        }
+        _ => stmt.clone(),
+    };
+    let nested = stmt.nested().into_iter();
+    let nested: Vec<Body> = nested
+        .map(|body| body.map_each(&mut |inner| at_trip(inner, axis, only)))
+        .collect();
+    let stmt = if nested.is_empty() {
+        stmt
+    } else {
+        with_bodies(&stmt, nested)
+    };
+    substituted(&stmt, axis, only.clone())
+}
+
+/// Whether `stmt` computes or stores values and does nothing else, the reductions inside it among them.
+fn computes(stmt: &Statement) -> bool {
+    match stmt {
+        Statement::Loop(l) => l.body.stmts().iter().all(|inner| computes(inner)),
+        Statement::Accum(_) | Statement::Call(_) | Statement::Recur(_) | Statement::Write(_) => {
+            true
+        }
+        _ => stmt.is_pure(),
+    }
+}
+
+/// Inline a canonical extent-one reduction as its single update, the reductions inside it as they are. The update folds
+/// the seed a kernel starts the reduction from into its value, as the loop did (a base names the step's own running
+/// value instead), and a read of the accumulator ahead of the update reads the step before, which the one step has none
+/// of: the seed, bound by a `Let` the reads ahead are renamed to.
 pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
     body.map(&mut |stmt| {
         let Statement::Loop(l) = &**stmt else {
@@ -58,17 +95,10 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
             })
             .collect();
         let names: HashSet<&Name> = accums.iter().map(|a| &a.name).collect();
-        if accums.is_empty()
-            || names.len() != accums.len()
-            || l.body
-                .stmts()
-                .iter()
-                .any(|m| !(m.is_pure() || matches!(**m, Statement::Accum(_))))
-        {
+        if names.len() != accums.len() || !l.body.stmts().iter().all(|m| computes(m)) {
             return Some(vec![stmt.clone()]);
         }
-        let mut taken: HashSet<Name> = l.body.ssa_uses().clone();
-        l.body.walk(&mut |here| taken.extend(here.stmt().defines()));
+        let mut taken = calls::names(&l.body);
         let mut seeds: HashMap<Name, Name> = HashMap::new();
         let mut out: Vec<Arc<Statement>> = Vec::new();
         for a in &accums {
@@ -98,7 +128,7 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
             })));
         }
         for member in l.body.stmts() {
-            let member = substituted(member, &l.axis.name, only.clone());
+            let member = at_trip(member, &l.axis.name, &only);
             let seed = match &*member {
                 Statement::Accum(a) => seeds.remove(&a.name),
                 _ => None,
@@ -421,6 +451,64 @@ pub(crate) fn storage_order(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>
 mod tests {
     use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
+
+    /// A loop over one row is what it does there, whatever it holds: a reduction inside it is no reason to stay.
+    #[test]
+    fn a_loop_of_one_row_around_a_reduction_is_that_reduction() {
+        let normal = |given: &str| text(&normalize_body(&body(given)).unwrap());
+        let alone = normal(
+            "for i in 0..8:
+  for j in 0..4:
+    x = load X[i, j, i]
+    s <- add(s, x) over j
+  u = exp(s)
+  O[i] = u",
+        );
+        let around = normal(
+            "for i in 0..8:
+  for k in i..i + 1 of 8:
+    for j in 0..4:
+      x = load X[i, j, k]
+      s <- add(s, x) over j
+    u = exp(s)
+    t <- add(t, u) over k
+  O[i] = t",
+        );
+        assert_eq!(around, alone);
+        // A value it reads off a recurrence is one like any other.
+        let walked = |sum: &str| {
+            normal(&format!(
+                "sub start(i in 0..4) -> z:
+  let f32 z = 1.0
+sub walk(t in 0..8, i in 0..4) -> s seed start[]:
+  f32 x = load X[t, i]
+  back = recur(t - 1, i)
+  s = x * back
+for i in 0..4:
+  last = call walk[X](7, i)
+{sum}
+  O[i] = u"
+            ))
+        };
+        assert_eq!(
+            walked(
+                "  for k in 2..3 of 8:\n    v = call walk[X](k, i)\n    d = last - v\n    t <- add(t, d) over k\n  u = exp(t)"
+            ),
+            walked("  v = call walk[X](2, i)\n  d = last - v\n  u = exp(d)")
+        );
+        // One that goes on from row to row folds over its own axis alone.
+        let both = normal(
+            "for i in 0..8:
+  for k in i..i + 1 of 8:
+    for j in 0..4:
+      x = load X[i, j, k]
+      s <- add(s, x) over k, j
+    u = exp(s)
+    t <- add(t, u) over k
+  O[i] = t",
+        );
+        assert_eq!(both, alone);
+    }
 
     /// A nest takes the order its store gives it, whether it stands alone or beside a scalar the kernel loads ahead
     /// of it: the two are one kernel up to that load.

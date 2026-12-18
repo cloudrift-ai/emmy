@@ -336,6 +336,14 @@ pub fn roles(body: &Body, colors: Colors) -> HashMap<Name, usize> {
         .collect()
 }
 
+/// The key of a name by its `role`, or by its spelling where it has none.
+pub fn role_key(role: &HashMap<Name, usize>) -> impl Fn(&Name) -> Key + '_ {
+    |name| match role.get(name) {
+        Some(role) => Key::Int(*role as i64),
+        None => Key::Str(*name),
+    }
+}
+
 /// The body's identity and its external buffers in role order.
 pub fn digest(body: &Body, colors: Colors, chains: Chains) -> (Number, Vec<Name>) {
     let mut rank: HashMap<Name, usize> = HashMap::new();

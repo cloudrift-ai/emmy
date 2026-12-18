@@ -14,7 +14,8 @@
 //! Copies are merged where one statement alone reads them, so the rules ask who reads a value. They ask it of a kernel
 //! and never of one subroutine: another body may call the same value, or load what this one loads
 //! ([`read_elsewhere`]). So the merge is a step of the written-out form, and the operations taken after the rule has
-//! made its subroutines merge nothing.
+//! made its subroutines merge nothing. The values the rule names are read for copies as the join's are
+//! ([`normalize_uncached`](super::normalize_uncached)).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -30,9 +31,11 @@ use super::{
 };
 use crate::body::{Body, Subroutine, free_names};
 use crate::expr::{Expression, SimplifyCtx};
-use crate::field::Exprs;
+use crate::field::{Exprs, Names};
 use crate::identity::canonicalize_identity;
+use crate::numbering::Number;
 use crate::statement::*;
+use crate::types::{Returned, returned};
 use crate::{Error, Name, Result};
 
 /// The buffer a copy's value is stored to while the copies are compared: no body holds it.
@@ -144,18 +147,10 @@ pub(super) fn slice(
         last.insert(0, super::assign(&named, value.clone(), None));
     }
     /// The scope `body` on the way to the site: what the statements that lead on read, then those statements.
-    fn along(
-        body: &Body,
-        path: &[usize],
-        last: Vec<Arc<Statement>>,
-        sigma: &HashMap<Name, Expression>,
-    ) -> Result<Body> {
+    fn along(body: &Body, path: &[usize], last: Vec<Arc<Statement>>) -> Result<Body> {
         let lead = match &*body.stmts()[path[0]] {
             Statement::Loop(l) if path.len() > 1 => {
-                let mut inner = along(&l.body, &path[1..], last, sigma)?;
-                if sigma.contains_key(&l.axis.name) {
-                    inner = inner.map_each(&mut |stmt| Statement::substitute(stmt, sigma));
-                }
+                let inner = along(&l.body, &path[1..], last)?;
                 vec![with_bodies(&body.stmts()[path[0]], vec![inner])]
             }
             _ => last,
@@ -164,16 +159,40 @@ pub(super) fn slice(
         let cone = body.slice(0, path[0]).cone(&read)?;
         Ok(cone.concat(&lead))
     }
-    // The store keeps the coordinates as they are: it says which loops stand around the copy.
-    let cut = along(root, &site.path, last, sigma)?.map_stmts(&mut |stmt| match &**stmt {
-        Statement::Write(store) => Some(Arc::new(Statement::Write(Write {
-            index: at.clone(),
-            ..store.clone()
-        }))),
-        _ => Some(stmt.clone()),
-    });
-    // The copies are compared as the normal form spells them: simplified, each sum in its one spelling.
-    canonicalize_expressions(&simplify_body(&cut)?, &[], true)
+    compared(&read_at(&along(root, &site.path, last)?, sigma))
+}
+
+/// `kernel`, the kernel of a copy, with the coordinates of `sigma` read as the expressions it gives inside their
+/// loops. The store keeps them as they are: it says which loops stand around the copy.
+pub(super) fn read_at(kernel: &Body, sigma: &HashMap<Name, Expression>) -> Body {
+    fn inside(body: &Body, sigma: &HashMap<Name, Expression>, read: bool) -> Body {
+        body.map_each(&mut |stmt| match &**stmt {
+            Statement::Write(_) => stmt.clone(),
+            // A reduction folds the axis whatever its value reads there.
+            Statement::Accum(accum) if read => Arc::new(Statement::Accum(Accum {
+                value: accum.value.substitute(sigma),
+                ..accum.clone()
+            })),
+            Statement::Loop(l) => {
+                let shell = with_bodies(stmt, vec![Body::empty()]);
+                let shell = match read {
+                    true => Statement::substitute(&shell, sigma),
+                    false => shell,
+                };
+                let read = read || sigma.contains_key(&l.axis.name);
+                with_bodies(&shell, vec![inside(&l.body, sigma, read)])
+            }
+            _ if read => Statement::substitute(stmt, sigma),
+            _ => stmt.clone(),
+        })
+    }
+    inside(kernel, sigma, false)
+}
+
+/// The kernel of a copy as the copies are compared: simplified, each sum in its one spelling, as the normal form
+/// has them.
+pub(super) fn compared(copy: &Body) -> Result<Body> {
+    canonicalize_expressions(&simplify_body(copy)?, &[], true)
 }
 
 /// The place of a copy in the family it is one of, while the one body is spelled: no body holds the name.
@@ -206,21 +225,23 @@ impl Site {
         let mut stmts: Vec<Arc<Statement>> =
             (flat.iter().map(|stmt| Statement::substitute(stmt, &here))).collect();
         stmts.push(stmt(store.values[0]));
-        fn replaced(root: &Body, path: &[usize], by: Vec<Arc<Statement>>) -> Body {
-            let at = path[0];
-            let mut stmts = root.stmts()[..at].to_vec();
-            match path.len() {
-                1 => stmts.extend(by),
-                _ => {
-                    let inner = replaced(&root.stmts()[at].nested()[0], &path[1..], by);
-                    stmts.push(with_bodies(&root.stmts()[at], vec![inner]));
-                }
-            }
-            stmts.extend(root.stmts()[at + 1..].iter().cloned());
-            Body::new(stmts)
-        }
         Ok(replaced(root, &self.path, stmts))
     }
+}
+
+/// `root` with the statements `by` in the place of the one at `path`.
+pub(super) fn replaced(root: &Body, path: &[usize], by: Vec<Arc<Statement>>) -> Body {
+    let at = path[0];
+    let mut stmts = root.stmts()[..at].to_vec();
+    match path.len() {
+        1 => stmts.extend(by),
+        _ => {
+            let inner = replaced(&root.stmts()[at].nested()[0], &path[1..], by);
+            stmts.push(with_bodies(&root.stmts()[at], vec![inner]));
+        }
+    }
+    stmts.extend(root.stmts()[at + 1..].iter().cloned());
+    Body::new(stmts)
 }
 
 /// `kernel`, the kernel of a copy, with the loops around its store taken off ([`unnest`]).
@@ -251,8 +272,16 @@ pub(super) fn computes(sub: &Subroutine) -> bool {
     })
 }
 
+/// What a subroutine computes, of which buffers.
+pub(super) type Content = (Number, Names);
+
+pub(super) fn content(sub: &Subroutine) -> Content {
+    (sub.number(), sub.buffers.clone())
+}
+
 /// Copies as they are compared: each written out, but for the values two of them reach. Such a value is no one
-/// copy's, and a copy reads it as a buffer at the cell its call names. A recurrence stays a call, whichever copy
+/// copy's, and a copy reads it as a buffer at the cell its call names. It is known by its content: a trace gives each
+/// reader of a value a definition of its own. A recurrence stays a call, whichever copy
 /// reads it: what it starts from tells the first copy of a walk from the others ([`placed`](super::selects::placed)).
 pub(super) struct Apart {
     pub copies: Vec<Body>,
@@ -274,13 +303,17 @@ impl Apart {
             apart.copies = copies;
             return Ok(apart);
         }
-        // How many copies reach each subroutine.
-        let mut reached: HashMap<usize, usize> = HashMap::new();
+        // How many copies reach each value.
+        let mut reached: HashMap<Content, usize> = HashMap::new();
         for copy in &copies {
+            let mut here = HashSet::new();
             copy.map_reached(&mut |sub| {
-                *reached.entry(object(&sub)).or_default() += 1;
+                here.insert(content(&sub));
                 Ok::<_, Error>(sub)
             })?;
+            for value in here {
+                *reached.entry(value).or_default() += 1;
+            }
         }
         let mut done = HashMap::new();
         for copy in &copies {
@@ -294,7 +327,7 @@ impl Apart {
     fn read(
         &mut self,
         body: &Body,
-        reached: &HashMap<usize, usize>,
+        reached: &HashMap<Content, usize>,
         done: &mut HashMap<usize, Arc<Subroutine>>,
     ) -> Result<Body> {
         body.try_map_stmts(&mut |stmt| {
@@ -305,14 +338,16 @@ impl Apart {
             if target.is_recurrence() || target.is_open() {
                 return Ok(Some(stmt.clone()));
             }
-            if reached[&object(target)] > 1 && computes(target) {
-                let held = self.shared.iter().find(|(_, sub)| Arc::ptr_eq(sub, target));
+            if computes(target) && reached[&content(target)] > 1 {
+                let of = content(target);
+                let held = self.shared.iter().find(|(_, sub)| content(sub) == of);
                 let buffer = match held {
                     Some((buffer, _)) => *buffer,
                     None => Name::new(&format!("_shared{}", self.shared.len())),
                 };
                 self.shared.insert(buffer, target.clone());
-                return Ok(Some(Load::of(call.name, buffer, call.args.clone())));
+                let dtype = returned(target, &mut Returned::new());
+                return Ok(Some(Load::of(call.name, buffer, call.args.clone(), dtype)));
             }
             call.try_map_subroutines(stmt, &mut |sub| {
                 if let Some(found) = done.get(&object(sub)) {
@@ -392,7 +427,7 @@ fn reads(kernel: &Body) -> Result<Vec<(Name, usize, Expression, SimplifyCtx)>> {
 
 /// Whether `one` and `other` are one kernel over the same buffers, each in the same place: an identity tells a
 /// buffer by its use alone. A body that is no kernel (an extent below one) is no copy of anything.
-fn one_kernel(one: &Body, other: &Body) -> Result<bool> {
+pub(super) fn one_kernel(one: &Body, other: &Body) -> Result<bool> {
     let kernel = |body: &Body| -> Result<(String, Vec<Name>)> {
         let identity = canonicalize_identity(&expand_calls(body)?, false, None)?;
         Ok((identity.key, identity.arguments))
@@ -403,34 +438,41 @@ fn one_kernel(one: &Body, other: &Body) -> Result<bool> {
     Ok(one == kernel(other)?)
 }
 
-/// Count in `counts` the calls `body` holds of each subroutine, by its name, and say whether one of them is of a
-/// subroutine that is no recurrence.
-fn count_calls(body: &Body, counts: &mut HashMap<Name, usize>) -> bool {
-    let mut named = false;
-    for stmt in body.iter_stmts() {
-        if let Statement::Call(call) = &*stmt {
-            *counts.entry(call.target.0.name).or_default() += 1;
-            named |= !call.target.is_recurrence();
-        }
+/// The subroutines `body` calls, one for each call.
+fn called(body: &Body) -> Vec<Arc<Subroutine>> {
+    (body.iter_stmts().iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Call(call) => Some(call.target.0.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How often each value is called by `calls`.
+fn counted(calls: &[Arc<Subroutine>]) -> HashMap<Content, usize> {
+    let mut counts = HashMap::new();
+    for sub in calls {
+        *counts.entry(content(sub)).or_default() += 1;
     }
-    named
+    counts
 }
 
 /// `body` with the copies that meet in a select or a sum one body, read as the join gives it: `body` itself where it
 /// calls nothing but recurrences, and the writing out has nothing to fold.
 pub(super) fn merge_given_copies(body: &Body) -> Result<Body> {
-    // How many calls of each subroutine the whole kernel holds: a copy one body reads once has another reader where
-    // another body calls it.
-    let mut counts = HashMap::new();
-    let mut named = count_calls(body, &mut counts);
+    // How many calls of each value the whole kernel holds: a copy one body reads once has another reader where
+    // another body calls it. The definitions keep their names while their bodies are merged.
+    let mut calls = called(body);
     body.map_reached(&mut |sub: Arc<Subroutine>| {
-        named |= count_calls(&sub.body, &mut counts);
+        calls.extend(called(&sub.body));
         Ok::<_, Error>(sub)
     })?;
-    match named {
-        true => merged_in_each(body, &counts),
-        false => Ok(body.clone()),
+    if calls.iter().all(|sub| sub.is_recurrence()) {
+        return Ok(body.clone());
     }
+    let counts = counted(&calls);
+    let counts = calls.iter().map(|sub| (sub.name, counts[&content(sub)]));
+    merged_in_each(body, &counts.collect())
 }
 
 /// `body`, a kernel written out, with the copies that meet in a select or a sum one body.
@@ -439,21 +481,31 @@ pub(super) fn merge_copies(body: &Body) -> Result<Body> {
 }
 
 /// `body` with its copies merged, in it and in every subroutine it reaches, each after the ones it reads. `counts`
-/// are the calls the kernel holds of each subroutine, none where it is written out.
+/// are the calls the kernel holds of each subroutine, none where it is written out. The sums and the selects are
+/// opened first, in all of them: a part of a sum is read in the one sum it is part of, not merged ahead of the rest.
 fn merged_in_each(body: &Body, counts: &HashMap<Name, usize>) -> Result<Body> {
+    let body = match counts.is_empty() {
+        true => body.clone(),
+        false => in_each(body, &|kernel| opened(kernel, counts))?,
+    };
+    in_each(&body, &|kernel| merged(kernel, counts))
+}
+
+/// `body` and the kernel of every subroutine it reaches, each after the ones it reads, as `rule` makes them.
+pub(super) fn in_each(body: &Body, rule: &dyn Fn(&Body) -> Result<Body>) -> Result<Body> {
     let reached = body.map_reached(&mut |sub: Arc<Subroutine>| {
         let kernel = nest(&sub, RETURN);
-        let merged = merged(&kernel, counts)?;
-        if merged.ptr_eq(&kernel) {
+        let made = rule(&kernel)?;
+        if made.ptr_eq(&kernel) {
             return Ok(sub);
         }
-        let (body, axes, result) = stored(&merged, Name::from(RETURN))?;
+        let (body, axes, result) = stored(&made, Name::from(RETURN))?;
         let axes = (axes.into_iter().zip(sub.axes.iter()))
             .map(|(bound, given)| bound.unwrap_or_else(|| given.clone()))
             .collect();
         Subroutine::new(sub.name, axes, body, result, sub.seed.clone())
     })?;
-    merged(&reached, counts)
+    rule(&reached)
 }
 
 /// The values of `kernel` another body of the kernel may read too, where `counts` are the calls it holds of each
@@ -464,20 +516,21 @@ fn read_elsewhere(kernel: &Body, counts: &HashMap<Name, usize>) -> HashSet<Name>
     if counts.is_empty() {
         return HashSet::new();
     }
-    let mut here = HashMap::new();
-    count_calls(kernel, &mut here);
+    let here = counted(&called(kernel));
     let stmts = kernel.iter_stmts();
     // Two calls of one subroutine at one cell are one value under two names.
-    let mut cells: HashMap<(Name, &Exprs), usize> = HashMap::new();
+    let mut cells: HashMap<(Content, &Exprs), usize> = HashMap::new();
     for stmt in stmts.iter() {
         if let Statement::Call(call) = &**stmt {
-            *cells.entry((call.target.0.name, &call.args)).or_default() += 1;
+            *cells
+                .entry((content(&call.target.0), &call.args))
+                .or_default() += 1;
         }
     }
     let read = stmts.iter().filter(|stmt| match &***stmt {
         Statement::Call(call) => {
-            let name = call.target.0.name;
-            counts.get(&name) > here.get(&name) || cells[&(name, &call.args)] > 1
+            let of = content(&call.target.0);
+            counts.get(&call.target.0.name) > here.get(&of) || cells[&(of, &call.args)] > 1
         }
         Statement::Load(_) => true,
         Statement::Assign(assign) => assign.value.as_var().is_some(),
@@ -488,12 +541,11 @@ fn read_elsewhere(kernel: &Body, counts: &HashMap<Name, usize>) -> HashSet<Name>
 
 /// `kernel` with the copies that meet in its own selects and sums merged.
 fn merged(kernel: &Body, counts: &HashMap<Name, usize>) -> Result<Body> {
-    let opened = opened(kernel, counts)?;
-    let opened = one_region_per_sum(&opened);
-    let elsewhere = read_elsewhere(&opened, counts);
-    let merged = merge_terms(&merge_select_branches(&opened, &elsewhere)?, &elsewhere)?;
-    // What was opened alone says nothing: the value it stands for is written out where the copies are.
-    Ok(match merged.ptr_eq(&opened) {
+    let one = one_region_per_sum(kernel);
+    let elsewhere = read_elsewhere(&one, counts);
+    let merged = merge_terms(&merge_select_branches(&one, &elsewhere)?, &elsewhere)?;
+    // What was joined alone says nothing: the writing out joins a sum again.
+    Ok(match merged.ptr_eq(&one) {
         true => kernel.clone(),
         false => merged,
     })
@@ -663,6 +715,46 @@ sub out{t}(i in 0..8) -> v:
         }
         for steps in [3, 5, 6] {
             assert_eq!(form(steps), first);
+        }
+    }
+
+    #[test]
+    fn the_parts_a_sum_is_added_in_decide_nothing() {
+        // A row of four taps, added one at a time in the order `taps`. Each sum so far is a subroutine, as a trace
+        // leaves it.
+        let form = |taps: &[usize]| {
+            let mut given = String::new();
+            for k in 0..4 {
+                given += &format!(
+                    "sub tap{k}(t in 0..5, c in 0..8) -> p:
+  w = load W[c, {k}]
+  x = load X[t + {k} < 3 ? 0 : t + {k} - 3, c]
+  h = load H[t + {k} < 3 ? t + {k} : 0, c]
+  v = select:
+    h when t + {k} < 3
+    x when true
+  p = w * v\n"
+                );
+            }
+            let mut sum = format!("tap{}[W, X, H]", taps[0]);
+            for (at, k) in taps[1..].iter().enumerate() {
+                given += &format!(
+                    "sub sum{at}(t in 0..5, c in 0..8) -> s:
+  a = call {sum}(t, c)
+  b = call tap{k}[W, X, H](t, c)
+  s = a + b\n"
+                );
+                sum = format!("sum{at}[W, X, H]");
+            }
+            given += &format!(
+                "for t in 0..5:\n  for c in 0..8:\n    v = call {sum}(t, c)\n    out[t, c] = v"
+            );
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        let first = form(&[0, 1, 2, 3]);
+        assert_eq!(first.matches("load W").count(), 1, "{first}");
+        for taps in permutations(&[0, 1, 2, 3]) {
+            assert_eq!(form(&taps), first, "{taps:?}");
         }
     }
 }

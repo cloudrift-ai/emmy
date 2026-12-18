@@ -9,20 +9,26 @@
 //! polyhedron, and a comparison inside the value is true where the polyhedron implies it and false where it refutes
 //! it, however either is spelled. A test that is no constraint on coordinates is known by the conjunct it is.
 //!
+//! Who reads a value is asked of the whole body first, so a reader in a scope below counts as one beside it, and the
+//! order of two loops does not decide what a value between them is read under.
+//!
 //! A pure value takes the simpler spelling at once: where nothing reads it, what it holds is nobody's. A load reads
 //! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer, and a
 //! fold that walks a range makes the trips, so its bounds drop one only where the walk is proved inside the axis.
-//! A read of a recurrence (a call of it, or the recurrence reading itself) drops one where the unguarded arguments are
-//! proved inside its parameters' loops; of a buffer, or another subroutine, a body knows no shape, and its guards stay.
+//! A read of a recurrence (a call of it, or the recurrence reading itself) is inside where its arguments are inside its
+//! parameters' loops. Of a buffer a body knows no shape but what the index says itself: it reads inside the buffer at
+//! every point, so every place between two it takes is one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::siblings::reductions_apart;
 use super::subroutines::RETURN;
 use super::{coordinates, inner_ctx, until_final, with_bodies};
 use crate::body::Body;
+use crate::elementwise::Operation;
 use crate::expr::{
-    Constraint, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
+    Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
 };
 use crate::field::Exprs;
 use crate::statement::*;
@@ -31,16 +37,42 @@ use crate::{Name, Result};
 /// What holds wherever something is read: the integer polyhedron of the tests over coordinates, and the tests that
 /// are no constraint on them, each a conjunct.
 #[derive(Clone, Default, PartialEq)]
-struct Facts {
+pub(super) struct Facts {
     held: IntegerPolyhedron,
     rest: Vec<Expression>,
 }
 
 impl Facts {
     /// These facts and what `condition` says over the coordinates of `ctx`.
-    fn with(&self, condition: &Expression, ctx: &SimplifyCtx) -> Facts {
+    pub(super) fn with(&self, condition: &Expression, ctx: &SimplifyCtx) -> Facts {
         let (held, rest) = IntegerPolyhedron::of(condition, &coordinates(ctx));
         self.and(&Facts { held, rest })
+    }
+
+    /// These facts and that `condition` does not hold, where it is one test: what fails of two says nothing of
+    /// either.
+    pub(super) fn without(&self, condition: &Expression, ctx: &SimplifyCtx) -> Facts {
+        let mut out = self.clone();
+        if let Some(test) = Constraint::of(condition, &coordinates(ctx)) {
+            // A point that fails an equality lies to one side of it or to the other, where the ranges leave both.
+            let mut sides = test.failures();
+            sides.retain(|side| {
+                let range = side.sum.expression().range(ctx);
+                range.is_none_or(|range| range.hi >= 0)
+            });
+            if let [only] = &sides[..] {
+                out.held.constrain(only.clone());
+            }
+        } else if let Some(failed) = condition.failed(ctx) {
+            // A test of more than coordinates fails where the test that holds then does (`i < 7` for `7 == i`).
+            out = out.with(&failed, ctx);
+        }
+        out
+    }
+
+    /// Whether they hold at no point.
+    pub(super) fn is_empty(&self) -> bool {
+        self.held.is_empty()
     }
 
     /// These facts and `other`'s.
@@ -54,6 +86,25 @@ impl Facts {
                 out.rest.push(fact.clone());
             }
         }
+        out
+    }
+
+    /// Of these facts, the ones of the coordinates `known` and of nothing inside them.
+    fn over(&self, known: &dyn Fn(Name) -> bool) -> Facts {
+        let mut out = Facts::default();
+        for constraint in self.held.constraints() {
+            if constraint
+                .sum
+                .expression()
+                .free_vars()
+                .into_iter()
+                .all(known)
+            {
+                out.held.constrain(constraint.clone());
+            }
+        }
+        let outside = |fact: &&Expression| fact.free_vars().into_iter().all(known);
+        out.rest = self.rest.iter().filter(outside).cloned().collect();
         out
     }
 
@@ -71,18 +122,41 @@ impl Facts {
     }
 }
 
-/// Per buffer whose shape the body states, the extent of each index position, where it is static.
-type Extents = HashMap<Name, Vec<Option<i64>>>;
+/// The extent of each index position of a buffer, where it is static.
+type Cells = Vec<Option<i64>>;
+
+/// What a body says of the buffers it reads.
+struct Extents {
+    /// The shape a subroutine's storing kernel stores, empty for any other body.
+    cells: Cells,
+    /// The guards in the indices of its loads: the places values are read at.
+    places: HashSet<Expression>,
+}
 
 /// `body` with every value simplified under the predicates it is read under.
 pub fn simplify_under_demand(body: &Body) -> Result<Body> {
-    let mut extents = Extents::new();
-    cell_extents(body, &mut Vec::new(), &mut extents);
-    scope(body, &Facts::default(), &SimplifyCtx::empty(), &extents)
+    let mut extents = Extents {
+        cells: Cells::new(),
+        places: HashSet::new(),
+    };
+    cell_extents(body, &mut Vec::new(), &mut extents.cells);
+    fn guards(e: &Expression, out: &mut HashSet<Expression>) {
+        if matches!(&**e, Expr::Ternary(..)) {
+            out.insert(e.clone());
+        }
+        e.children().iter().for_each(|child| guards(child, out));
+    }
+    for stmt in body.iter_stmts() {
+        if let Statement::Load(load) = &*stmt {
+            (load.index.iter()).for_each(|at| guards(at, &mut extents.places));
+        }
+    }
+    let empty = SimplifyCtx::empty();
+    scope(body, &Facts::default(), &Demand::new(), &empty, &extents)
 }
 
 /// The shape of every subroutine's storing kernel in `body`: the loops over its parameters.
-fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Extents) {
+fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Cells) {
     for stmt in body.stmts() {
         match &**stmt {
             Statement::Loop(l) => {
@@ -92,7 +166,7 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Exte
             }
             Statement::Write(write) if write.output == Name::from(RETURN) => {
                 // A subroutine's storing kernel: the parameters' loops are the shape a read of it stays inside.
-                let cells: Vec<Option<i64>> = write
+                let cells: Cells = write
                     .index
                     .iter()
                     .map(|cell| {
@@ -104,7 +178,7 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Exte
                         })
                     })
                     .collect();
-                out.insert(write.output, cells);
+                *out = cells;
             }
             _ => {
                 for child in stmt.nested() {
@@ -115,7 +189,7 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Exte
     }
 }
 
-fn truth(holds: bool) -> Expression {
+pub(super) fn truth(holds: bool) -> Expression {
     Expression::literal(Num::Bool(holds), LitType::Bool)
 }
 
@@ -148,6 +222,64 @@ fn assume(
             false => seen.simplify_as(ctx, class).map(Some),
         }
     })
+}
+
+/// `expression` as [`assume`] has it, but where a test of one of `places` stays open: it goes on reading the place, as
+/// the load beside it does whatever its readers say. A guard of nothing but the axes `walked` is that read's own, and
+/// no place.
+fn tested(
+    expression: &Expression,
+    facts: &Facts,
+    walked: &[Name],
+    ctx: &SimplifyCtx,
+    class: ExprClass,
+    places: &HashSet<Expression>,
+) -> Result<Expression> {
+    let seen = assume(expression, facts, ctx, class)?;
+    let place = |e: &Expression| {
+        places.contains(e) && !e.free_vars().iter().all(|name| walked.contains(name))
+    };
+    fn reads(e: &Expression, place: &dyn Fn(&Expression) -> bool) -> bool {
+        place(e) || e.children().iter().any(|child| reads(child, place))
+    }
+    if seen.as_literal().is_some() || !reads(expression, &place) {
+        return Ok(seen);
+    }
+    match expression.operation() {
+        Some((op @ (Operation::LogicalAnd | Operation::LogicalOr), [left, right])) => {
+            let left = tested(left, facts, walked, ctx, class, places)?;
+            let right = tested(right, facts, walked, ctx, class, places)?;
+            Expression::binary(op, left, right).simplify_as(ctx, class)
+        }
+        _ => Ok(expression.clone()),
+    }
+}
+
+/// `body` with every expression read under `test`, and every guard `test` decides gone with it: what `body` computes
+/// where `test` holds, and somewhere else only what that body computes there.
+pub(super) fn read_under(body: &Body, test: &Expression, ctx: &SimplifyCtx) -> Result<Body> {
+    fn scope(body: &Body, facts: &Facts, ctx: &SimplifyCtx) -> Result<Body> {
+        body.stmts()
+            .iter()
+            .map(|stmt| {
+                let seen = Statement::try_map_classed_expressions(stmt, &mut |class, e| {
+                    assume(e, facts, ctx, class)
+                })?;
+                let inner = inner_ctx(ctx, &seen);
+                let nested = seen.nested();
+                let nested: Result<Vec<Body>> = nested
+                    .iter()
+                    .map(|child| scope(child, facts, &inner))
+                    .collect();
+                Ok(match nested? {
+                    none if none.is_empty() => seen,
+                    nested => with_bodies(&seen, nested),
+                })
+            })
+            .collect::<Result<_>>()
+            .map(Body::new)
+    }
+    scope(body, &Facts::default().with(test, ctx), ctx)
 }
 
 /// `facts` with each test that is no constraint read under the others, so one a guard hides (`(p ? i : 0) < 4`
@@ -218,67 +350,126 @@ fn gives(stmt: &Statement) -> Vec<Name> {
     }
 }
 
-/// Every name `stmt` reads, its nested statements' among them.
-fn reads(stmt: &Statement, out: &mut Vec<Name>) {
-    out.extend(stmt.deps());
-    for child in stmt.nested() {
-        for inner in child.stmts() {
-            reads(inner, out);
-        }
+/// What each value is read under, beyond what its scope is: the facts every reader of it shares.
+type Demand = HashMap<Name, Facts>;
+
+/// One more reader of `name`, under `facts`.
+fn meet(demand: &mut Demand, name: Name, facts: &Facts) {
+    match demand.get_mut(&name) {
+        Some(held) => *held = held.shared(facts),
+        None => drop(demand.insert(name, facts.clone())),
     }
 }
 
-fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Result<Body> {
-    // What each value of this scope is read under, beyond what the scope itself is: the facts every reader shares.
-    let mut demand: HashMap<Name, Facts> = HashMap::new();
-    let meet = |demand: &mut HashMap<Name, Facts>, name: Name, facts: &Facts| match demand
-        .get_mut(&name)
-    {
-        Some(held) => *held = held.shared(facts),
-        None => {
-            demand.insert(name, facts.clone());
+/// What the readers of `stmt` share; `None` where nothing reads it.
+fn shared(demand: &Demand, stmt: &Statement) -> Option<Facts> {
+    let read = gives(stmt).into_iter();
+    let read = read.filter_map(|name| demand.get(&name).cloned());
+    read.reduce(|held, other| held.shared(&other))
+}
+
+/// What each value a loop folds is read under where `demand` is of the scope around the loop. Each is read where its
+/// own readers read it, so two reductions one loop holds tell each other nothing, but for the ones that read one another
+/// while they run: each of them is read where any of them is. What a loop that stores folds is read everywhere.
+fn of_folds(demand: &Demand, stmt: &Arc<Statement>) -> Result<Demand> {
+    let states = gives(stmt);
+    let running = || {
+        let body = Body::new(vec![stmt.clone()]);
+        let stmts = body.iter_stmts();
+        let mut leaves = stmts.iter().filter(|inner| inner.nested().is_empty());
+        leaves.any(|inner| {
+            inner
+                .deps()
+                .iter()
+                .any(|name| states.contains(name) && !inner.defines().contains(name))
+        })
+    };
+    let groups: Vec<Vec<Name>> = match &**stmt {
+        Statement::Loop(l) if !states.is_empty() && running() => match folds(l) {
+            true => (reductions_apart(stmt)?.iter())
+                .map(|part| gives(part))
+                .collect(),
+            false => Vec::new(),
+        },
+        _ => states.iter().map(|name| vec![*name]).collect(),
+    };
+    let mut read: Demand = states
+        .iter()
+        .map(|name| (*name, Facts::default()))
+        .collect();
+    for group in groups {
+        let facts = group.iter().filter_map(|name| demand.get(name).cloned());
+        if let Some(facts) = facts.reduce(|held, other| held.shared(&other)) {
+            read.extend(group.into_iter().map(|name| (name, facts.clone())));
         }
-    };
-    let shared = |demand: &HashMap<Name, Facts>, stmt: &Statement| -> Option<Facts> {
-        gives(stmt)
-            .iter()
-            .filter_map(|name| demand.get(name).cloned())
-            .reduce(|held, other| held.shared(&other))
-    };
-    let nothing = Facts::default();
+    }
+    Ok(read)
+}
+
+/// What every value `body` reads is read under, its own and those of the scopes around it, what the loop `body` is
+/// one of folds being read under `folded`.
+fn demanded(body: &Body, folded: &Demand, ctx: &SimplifyCtx) -> Result<Demand> {
+    let mut demand = Demand::new();
     for stmt in body.stmts().iter().rev() {
         let read = match &**stmt {
             here if read_where_demanded(here) => shared(&demand, stmt),
+            Statement::Accum(accum) => folded.get(&accum.name).cloned(),
             Statement::Loop(l) if folds(l) => shared(&demand, stmt),
-            _ => Some(nothing.clone()),
+            _ => Some(Facts::default()),
         };
         // A value nothing reads is read under nothing known: what it reads keeps what its other readers say.
         let Some(read) = read else { continue };
         if let Statement::Select(select) = &**stmt {
-            for (position, branch) in select.branches.iter().enumerate() {
-                let under = if position == 0 {
-                    read.with(&branch.select, ctx)
-                } else {
-                    read.clone()
-                };
-                meet(&mut demand, branch.value, &under);
+            // A branch is read where its test holds and the tests ahead of it do not.
+            let mut left = read.clone();
+            for branch in select.branches.iter() {
+                meet(&mut demand, branch.value, &left.with(&branch.select, ctx));
+                left = left.without(&branch.select, ctx);
                 for name in branch.select.free_vars() {
                     meet(&mut demand, name, &read);
                 }
             }
             continue;
         }
-        let mut names = Vec::new();
-        reads(stmt, &mut names);
-        for name in names {
+        for name in stmt.deps() {
             meet(&mut demand, name, &read);
         }
+        // Of what holds where a scope below reads a value, what is said of the coordinates around this one.
+        let folded = of_folds(&demand, stmt)?;
+        let inner = inner_ctx(ctx, stmt);
+        let known = coordinates(ctx);
+        for child in stmt.nested() {
+            let own = child.local_defs();
+            for (name, facts) in demanded(&child, &folded, &inner)? {
+                if !own.contains(&name) {
+                    meet(&mut demand, name, &read.and(&facts.over(&known)));
+                }
+            }
+        }
     }
+    Ok(demand)
+}
 
+/// `body`, read under the facts `outer`, with every value simplified under what it is read under: what the loop `body`
+/// is one of folds is read under `folded`.
+fn scope(
+    body: &Body,
+    outer: &Facts,
+    folded: &Demand,
+    ctx: &SimplifyCtx,
+    extents: &Extents,
+) -> Result<Body> {
+    let demand = demanded(body, folded, ctx)?;
+    let walked: Vec<Name> = (body.stmts().iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Accum(accum) => Some(accum.axes.iter().copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
-        let folded = matches!(&**stmt, Statement::Loop(l) if folds(l));
-        let pure = folded || read_where_demanded(stmt);
+        let pure = matches!(&**stmt, Statement::Loop(l) if folds(l)) || read_where_demanded(stmt);
         let own = if pure {
             shared(&demand, stmt).unwrap_or_default()
         } else {
@@ -287,15 +478,30 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
         let facts = outer.and(&own);
         let mut stmt = stmt.clone();
         if facts != Facts::default() && pure {
-            stmt = under(&stmt, &closed(&facts, ctx)?, ctx, extents)?;
+            let runs = match *outer == Facts::default() {
+                true => Facts::default(),
+                false => closed(outer, ctx)?,
+            };
+            stmt = under(&stmt, &closed(&facts, ctx)?, &runs, &walked, ctx, extents)?;
         }
         let nested = stmt.nested();
         if !nested.is_empty() {
             let inner = inner_ctx(ctx, &stmt);
-            let below = if folded { &facts } else { outer };
+            let folded = of_folds(&demand, &stmt)?;
+            // A loop that runs as far as a coordinate around it has come says so to its body.
+            let below = match &*stmt {
+                Statement::Loop(l) if l.step.is_none() && l.range.is_some() => {
+                    let at = Expression::var(&l.axis.name);
+                    let range = l.walk();
+                    let from = Expression::binary(Operation::LessEqual, range.start, at.clone());
+                    let to = Expression::binary(Operation::Less, at, range.end);
+                    outer.with(&from, &inner).with(&to, &inner)
+                }
+                _ => outer.clone(),
+            };
             let bodies: Result<Vec<Body>> = nested
                 .iter()
-                .map(|child| scope(child, below, &inner, extents))
+                .map(|child| scope(child, &below, &folded, &inner, extents))
                 .collect();
             stmt = with_bodies(&stmt, bodies?);
         }
@@ -304,24 +510,23 @@ fn scope(body: &Body, outer: &Facts, ctx: &SimplifyCtx, extents: &Extents) -> Re
     Ok(body.rebuilt(out))
 }
 
-/// `stmt` with its own expressions read under `facts`: a pure value whatever they give; an index — a load's, or the
+/// `stmt` with its own expressions read under `facts`, and under `runs`, what holds wherever it runs: a pure value whatever they give; an index — a load's, or the
 /// arguments of a read of a subroutine, which its storing kernel reads from memory — only where the new index is
-/// proved inside the buffer, or inside the subroutine's parameters.
+/// proved inside the buffer, or inside the subroutine's parameters. Where nothing says how long the buffer is, the
+/// guard leaves the index of a read inside the reduction that walks one of the axes `walked` it tests: it is that
+/// read's own. A guard of a coordinate the whole value is read at is the value's place, which the reads beside this
+/// one keep: one that left a remainder's index, which is inside wherever it is taken, would part them.
 fn under(
     stmt: &Arc<Statement>,
     facts: &Facts,
+    runs: &Facts,
+    walked: &[Name],
     ctx: &SimplifyCtx,
     extents: &Extents,
 ) -> Result<Arc<Statement>> {
-    let (held_index, cells): (&Exprs, Vec<Option<i64>>) = match &**stmt {
-        Statement::Load(load) => match extents.get(&load.input) {
-            Some(cells) => (&load.index, cells.clone()),
-            None => return Ok(stmt.clone()),
-        },
-        Statement::Recur(recur) => match extents.get(&Name::from(RETURN)) {
-            Some(cells) => (&recur.args, cells.clone()),
-            None => return Ok(stmt.clone()),
-        },
+    let (held_index, cells): (&Exprs, Cells) = match &**stmt {
+        Statement::Load(load) => (&load.index, Cells::new()),
+        Statement::Recur(recur) => (&recur.args, extents.cells.clone()),
         Statement::Call(call) if call.target.is_recurrence() => (
             &call.args,
             call.target
@@ -332,7 +537,7 @@ fn under(
         ),
         _ => {
             let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {
-                assume(expression, facts, ctx, class)
+                tested(expression, facts, walked, ctx, class, &extents.places)
             })?;
             let inside = match &*seen {
                 Statement::Loop(l) if l.range.is_some() => {
@@ -351,15 +556,26 @@ fn under(
     let mut index = held_index.to_vec();
     let mut changed = false;
     for (position, held) in held_index.iter().enumerate() {
-        let seen = assume(held, facts, ctx, ExprClass::Index)?;
-        let Some(extent) = cells.get(position).copied().flatten() else {
-            continue;
+        // Every value the index takes is a place of the buffer, and so is every one between two of them.
+        let inside = |seen: &Expression| {
+            let Some(reach) = seen.range(ctx) else {
+                return false;
+            };
+            let known = cells.get(position).copied().flatten();
+            let spans = |lo: i128, hi: i128| lo <= reach.lo && reach.hi <= hi;
+            let clamps = |test: &Expression| test.free_vars().iter().any(|v| walked.contains(v));
+            known.is_some_and(|extent| spans(0, i128::from(extent) - 1))
+                || matches!(&**held, Expr::Ternary(test, ..) if clamps(test))
+                    && (held.exact_range(ctx)).is_some_and(|taken| spans(taken.lo, taken.hi))
         };
-        if seen != *held
-            && seen
-                .range(ctx)
-                .is_some_and(|reach| reach.lo >= 0 && reach.hi < i128::from(extent))
-        {
+        // What holds wherever the read runs (the ranges of the loops around it) changes no place it reads.
+        let held = &assume(held, runs, ctx, ExprClass::Index)?;
+        if *held != held_index[position] {
+            index[position] = held.clone();
+            changed = true;
+        }
+        let seen = assume(held, facts, ctx, ExprClass::Index)?;
+        if seen != *held && inside(&seen) {
             index[position] = seen;
             changed = true;
         }
@@ -444,6 +660,108 @@ for i in 0..8:
         assert!(!long.contains("i < 2 ? i : 0"), "{long}");
     }
 
+    /// The range of a loop is read where every value it folds is.
+    #[test]
+    fn the_range_of_two_folds_takes_what_the_readers_of_both_say() {
+        let kernel = |other: &str| {
+            seen(&format!(
+                "
+for i in 0..8:
+  for k in 0..2 * (i < 2 ? i : 0) + 2 of 16:
+    x = load X[i, k]
+    c <- add(c, x) over k
+    d <- maximum(d, x) over k
+  y = load Y[i]
+  v = select:
+    c when i < 2
+    y when true
+  w = select:
+    d when {other}
+    y when true
+  O[i] = v
+  P[i] = w
+"
+            ))
+        };
+        let (both, one) = (kernel("i < 1"), kernel("i < 3"));
+        assert!(!both.contains("i < 2 ? i : 0"), "{both}");
+        assert!(one.contains("i < 2 ? i : 0"), "{one}");
+    }
+
+    #[test]
+    fn a_value_is_read_under_the_tests_of_a_scope_below_that_say_where_it_stands() {
+        let kernel = |test: &str| {
+            seen(&format!(
+                "
+for i in 0..8:
+  x = load X[i]
+  y = load Y[i]
+  v = select:
+    x when i < 2
+    y when true
+  e = exp(v)
+  for j in 0..8:
+    z = load Z[j]
+    w = select:
+      z when {test}
+      e when true
+    O[i, j] = w
+"
+            ))
+        };
+        // Nothing reads the value at a row before the second: it is `y`.
+        let seen = kernel("i < 2");
+        assert!(seen.contains("x when false"), "{seen}");
+        // A test of the column says nothing of the row.
+        let seen = kernel("i + j < 2");
+        assert!(seen.contains("x when i < 2"), "{seen}");
+    }
+
+    #[test]
+    fn a_test_of_the_place_a_load_is_read_at_goes_on_reading_it() {
+        // A padded read of a padded row: the load keeps its guard, for no one says how long `H` is, and so does the
+        // test beside it. The reader that decides the test outright still does.
+        let padded = |reader: &str| {
+            seen(&format!(
+                "
+for i in 0..8:
+  h = load H[i < 4 ? i : 0]
+  z = load Z[0]
+  v = select:
+    h when (i < 4 ? i : 0) < 3
+    z when true
+  w = select:
+    v when {reader}
+    z when true
+  out[i] = w
+"
+            ))
+        };
+        let open = padded("i < 4");
+        assert!(open.contains("h when (i < 4 ? i : 0) < 3"), "{open}");
+        let decided = padded("i < 2");
+        assert!(!decided.contains("< 3"), "{decided}");
+        // What a sum walks is where its own reads are, not where the value is read: the test takes what its reader
+        // says.
+        let walked = seen(
+            "
+for i in 0..8:
+  for k in 0..4:
+    h = load H[i, k < 3 ? k : 0]
+    z = load Z[i]
+    v = select:
+      h when (k < 3 ? k : 0) < 2
+      z when true
+    w = select:
+      v when k < 3
+      z when true
+    s <- add(s, w) over k
+  out[i] = s
+",
+        );
+        assert!(walked.contains("h when k < 2"), "{walked}");
+    }
+
     #[test]
     fn a_guard_goes_wherever_the_branch_says_it_however_either_is_spelled() {
         // The branch says the row is `s + 2` as an equality; the guards on its reads say it as two bounds.
@@ -504,17 +822,114 @@ for s in 0..5:
         assert!(seen.contains("t = a"), "{seen}");
     }
 
+    /// Nothing says how many cells `row` holds, but the guarded index takes the first and the last of those the bare
+    /// one takes.
     #[test]
-    fn a_guard_stays_on_a_buffer_whose_shape_the_body_does_not_state() {
+    fn a_guard_goes_where_the_index_reaches_as_far_with_it() {
+        let kernel = |guarded: &str| {
+            seen(&format!(
+                "
+for s in 0..5:
+  for j in 0..8:
+    x = load row[{guarded}]
+    z = load col[s]
+    v = select:
+      x when j < s + 4
+      z when true
+    acc <- add(acc, v) over j
+  out[s] = acc
+"
+            ))
+        };
+        let kept = kernel("j < s + 4 ? j : 0");
+        assert!(kept.contains("load row[j]"), "{kept}");
+        // The last cell the guarded one takes is the sixth: the bare one would read past it.
+        let past = kernel("j < s + 4 && j < 6 ? j : 0");
+        assert!(past.contains("load row[j < 6 ? j : 0]"), "{past}");
+    }
+
+    /// Both reads are at the place `i` guarded: the remainder is inside its buffer without the guard, and the other
+    /// read is not.
+    #[test]
+    fn a_loop_that_runs_as_far_as_a_coordinate_says_so_to_its_body() {
+        // The first test is the loop's own bound and always holds; the second stops one short of it and stays.
         let seen = seen(
-            &SCATTER
-                .replace("near = recur(s - 1, ", "near = load other[s, ")
-                .replace(": 0 : 0)\n", ": 0 : 0]\n"),
+            "for i in 0..8:
+  for j in 0..i + 1 of 8:
+    x = load X[i, j]
+    y = load Y[i, j]
+    v = select:
+      x when j < i + 1
+      y when true
+    w = select:
+      x when j < i
+      y when true
+    u = v * w
+    s <- add(s, u) over j
+  out[i] = s",
         );
-        assert!(
-            seen.contains("near = load other[s, s + 2, (i < s + 3"),
-            "{seen}"
+        assert!(!seen.contains("j < i + 1\n"), "{seen}");
+        assert!(seen.contains("x when j < i\n"), "{seen}");
+    }
+
+    #[test]
+    fn a_guard_of_the_place_a_value_is_read_at_stays() {
+        let source = "
+for i in 0..8:
+  x = load row[(i < 4 ? i : 0) % 2]
+  y = load col[i < 4 ? i : 0]
+  z = load other[i]
+  w = x * y
+  v = select:
+    w when i < 4
+    z when true
+  out[i] = v
+";
+        let seen = seen(source);
+        assert!(seen.contains("load row[(i < 4 ? i : 0) % 2]"), "{seen}");
+        assert!(seen.contains("load col[i < 4 ? i : 0]"), "{seen}");
+    }
+
+    /// A branch is read where the tests ahead of it fail.
+    #[test]
+    fn a_branch_is_read_where_the_tests_ahead_of_it_do_not_hold() {
+        let seen = seen(
+            "
+for i in 0..8:
+  a = load A[i]
+  b = load B[i]
+  c = load C[i]
+  t = i < 2 ? c : b
+  u = b + t
+  v = select:
+    a when i < 2
+    u when true
+  out[i] = v
+",
         );
+        assert!(seen.contains("t = b"), "{seen}");
+    }
+
+    /// Two reductions one loop holds are read in two branches: what one is read under says nothing of the other.
+    #[test]
+    fn two_reductions_of_one_loop_are_read_each_where_its_own_reader_is() {
+        let seen = seen(
+            "
+for i in 0..8:
+  for k in 0..4:
+    x = load X[k]
+    y = load Y[k]
+    p = i < 2 ? x : y
+    q = i < 2 ? y : x
+    a <- add(a, p) over k
+    b <- add(b, q) over k
+  v = select:
+    a when i < 2
+    b when true
+  out[i] = v
+",
+        );
+        assert!(seen.contains("p = x") && seen.contains("q = x"), "{seen}");
     }
 
     /// A call of a subroutine that is no recurrence keeps the guards of its arguments wherever its value is read: the
@@ -555,5 +970,34 @@ for i in 0..8:
   out[i] = x
 ";
         assert_eq!(seen(given).trim(), given.trim());
+    }
+
+    /// What is read of a total while it runs is read whatever its readers behind the loop ask of it.
+    #[test]
+    fn a_total_read_while_it_runs_is_read_where_its_reader_is() {
+        let folded = |reads: &str, after: &str| {
+            seen(&format!(
+                "for i in 0..4:
+  for k in 0..3:
+    x = load X[i, k]
+    y = load Y[i, k]
+    v = select:
+      x when i < 2
+      y when true
+    s <- add(s, v) over k
+{reads}  z = load Z[i]
+  w = select:
+    s when i < 2
+    z when true
+{after}"
+            ))
+        };
+        let kept = |form: String| form.contains("x when i < 2");
+        assert!(!kept(folded("", "  O[i] = w")));
+        assert!(kept(folded(
+            "    t <- add(t, s) over k\n",
+            "  p = t * w\n  O[i] = p"
+        )));
+        assert!(kept(folded("    P[i, k] = s\n", "  O[i] = w")));
     }
 }

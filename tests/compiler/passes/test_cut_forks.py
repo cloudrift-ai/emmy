@@ -20,7 +20,7 @@ from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Call, Load, parse_body
+from emmy.compiler.ir.stmt import Body, Call, Load, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
@@ -76,8 +76,13 @@ def _reduces(seam: Seam) -> bool:
 
 
 def _products(tile: TileOp) -> list[Seam]:
-    """The seams of ``tile`` that reduce what they load and call no other subroutine: its matrix products."""
-    return [seam for seam in cuttable_seams(tile) if _reduces(seam) and not seam.target.body.iter_of_type(Call)]
+    """The seams of ``tile`` that reduce what they load and call no subroutine that reduces: its matrix products."""
+
+    def calls_a_reduction(body: Body) -> bool:
+        called = [call.target for call in body.iter_of_type(Call)]
+        return any(reduction(target) is not None or calls_a_reduction(target.body) for target in called)
+
+    return [seam for seam in cuttable_seams(tile) if _reduces(seam) and not calls_a_reduction(seam.target.body)]
 
 
 def _extents(seam: Seam) -> tuple[int, ...]:
@@ -933,12 +938,12 @@ def test_a_joined_pin_whose_region_reads_the_subroutine_is_refused_by_name() -> 
     the normalized row, so a key that joins it with either region names two seams no joined cut offers."""
     lifted, root = _lifted(
         _traced(
-            "(lambda x, a, b: (lambda h: (h * a, h + b))(x * torch.rsqrt((x * x).mean(-1, keepdim=True))))"
-            "(torch.randn(4, 64), torch.randn(64), torch.randn(64))"
+            "(lambda x, a, b: (lambda h: (h @ a, h + b))(x * torch.rsqrt((x * x).mean(-1, keepdim=True))))"
+            "(torch.randn(4, 64), torch.randn(64, 8), torch.randn(64))"
         )
     )
     seams = cuttable_seams(root.op)
-    (normed,) = [seam for seam in seams if region_seams(root.op, (seam.target,))]
+    normed = next(seam for seam in seams if seam.target is not None)
     region = region_seams(root.op, (normed.target,))[0]
     assert not join_pairs(root.op, seams)
     with pinned_knobs({joined_spelling(normed, region): "cut"}), pytest.raises(ValueError, match="joins two seams no joined cut offers"):
@@ -1041,7 +1046,7 @@ def test_a_recorded_kernel_set_deploys_the_cut_its_routing_row_records(monkeypat
 
 
 def test_cut_value_identity_keeps_updates_of_carried_state_read_before_the_update() -> None:
-    from emmy.compiler.ir.stmt import Accum, Body, canonicalize_identity
+    from emmy.compiler.ir.stmt import Accum, canonicalize_identity
 
     body = parse_body(
         """
