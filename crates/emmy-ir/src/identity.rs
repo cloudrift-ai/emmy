@@ -505,6 +505,163 @@ mod tests {
         );
     }
 
+    /// The two boards of [`two_boards_of_tied_buffers_have_one_identity_under_every_naming`], each alone and both.
+    fn boards() -> [Vec<(usize, usize)>; 2] {
+        let cells: Vec<(usize, usize)> = (0..16).map(|at| (at / 4, at % 4)).collect();
+        let board = |near: &dyn Fn((usize, usize), (usize, usize)) -> bool| -> Vec<(usize, usize)> {
+            let pairs = (0..16).flat_map(|a| (a + 1..16).map(move |b| (a, b)));
+            pairs.filter(|(a, b)| near(cells[*a], cells[*b])).collect()
+        };
+        let steps = [(1, 0), (3, 0), (0, 1), (0, 3), (1, 1), (3, 3)];
+        [
+            board(&|a, b| a.0 == b.0 || a.1 == b.1),
+            board(&|a, b| steps.contains(&((a.0 + 4 - b.0) % 4, (a.1 + 4 - b.1) % 4))),
+        ]
+    }
+
+    fn products(pairs: &[(usize, usize)]) -> Body {
+        let buffers = pairs.iter().map(|(a, b)| a.max(b) + 1).max().unwrap_or(0);
+        let loads: String = (0..buffers)
+            .map(|at| format!("  v{at} = load B{at:02}[i]\n"))
+            .collect();
+        let terms: String = (pairs.iter().enumerate())
+            .map(|(at, (a, b))| format!("  t{at} = v{a} * v{b}\n"))
+            .collect();
+        let sum: Vec<String> = (0..pairs.len()).map(|at| format!("t{at}")).collect();
+        body(&format!(
+            "for i in 0..8:\n{loads}{terms}  r = {}\n  O[i] = r",
+            sum.join(" + ")
+        ))
+    }
+
+    /// What each step of a comparison from coarse to fine tells of two kernels no step but the last tells apart.
+    #[test]
+    #[ignore = "a measurement: prints"]
+    fn coarse_to_fine_on_two_boards() {
+        use crate::numbering::digest::coarse::levels;
+        let [lines, wrapped] = boards();
+        let both: Vec<(usize, usize)> = lines
+            .iter()
+            .copied()
+            .chain(wrapped.iter().map(|(a, b)| (a + 16, b + 16)))
+            .collect();
+        for (name, pairs) in [
+            ("rows and columns", &lines),
+            ("wrapped", &wrapped),
+            ("both", &both),
+        ] {
+            let found = levels(&operations_over_shared_loops(&products(pairs)).unwrap());
+            println!(
+                "{name}: alike {} by use {} ordered {} | tied {:?} orders {} | seconds {:.4} {:.4} {:.4}",
+                &found.alike.hex()[..8],
+                &found.by_use.hex()[..8],
+                &found.ordered.hex()[..8],
+                found.tied,
+                found.orders,
+                found.seconds[0],
+                found.seconds[1],
+                found.seconds[2]
+            );
+        }
+    }
+
+    /// The same over every kernel text of the folder `EMMY_KERNEL_TEXTS`.
+    #[test]
+    #[ignore = "a measurement: prints"]
+    fn coarse_to_fine_on_stored_kernels() {
+        use crate::numbering::digest::coarse::levels;
+        use std::collections::HashMap;
+        let folder = std::env::var("EMMY_KERNEL_TEXTS").unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        files.sort();
+        let mut found = Vec::new();
+        for file in &files {
+            let kernel = body(&std::fs::read_to_string(file).unwrap());
+            found.push(levels(&operations_over_shared_loops(&kernel).unwrap()));
+        }
+        let distinct = |of: &dyn Fn(&crate::numbering::digest::coarse::Levels) -> String| {
+            found.iter().map(of).collect::<HashSet<String>>().len()
+        };
+        println!("kernels {}", found.len());
+        println!(
+            "distinct: alike {} | by use {} | ordered {}",
+            distinct(&|l| l.alike.hex()),
+            distinct(&|l| l.by_use.hex()),
+            distinct(&|l| l.ordered.hex())
+        );
+        for (name, of) in [("alike", 0), ("by use", 1)] {
+            let mut classes: HashMap<String, HashSet<String>> = HashMap::new();
+            for l in &found {
+                let coarse = if of == 0 {
+                    l.alike.hex()
+                } else {
+                    l.by_use.hex()
+                };
+                classes.entry(coarse).or_default().insert(l.ordered.hex());
+            }
+            let mixed = classes.values().filter(|held| held.len() > 1).count();
+            let most = classes.values().map(HashSet::len).max().unwrap_or(0);
+            println!(
+                "{name}: classes that hold more than one ordered kernel {mixed}, the most in one {most}"
+            );
+        }
+        let seconds = |at: usize| found.iter().map(|l| l.seconds[at]).sum::<f64>();
+        println!(
+            "seconds: alike {:.1} | by use {:.1} | ordered {:.1}",
+            seconds(0),
+            seconds(1),
+            seconds(2)
+        );
+        let tied: Vec<_> = found.iter().filter(|l| !l.tied.is_empty()).collect();
+        let free: Vec<_> = found.iter().filter(|l| l.tied.is_empty()).collect();
+        println!(
+            "no buffer tied after use: {} kernels, ordered seconds {:.1}; some tied: {} kernels, ordered seconds {:.1}",
+            free.len(),
+            free.iter().map(|l| l.seconds[2]).sum::<f64>(),
+            tied.len(),
+            tied.iter().map(|l| l.seconds[2]).sum::<f64>()
+        );
+        let mut sizes: HashMap<usize, usize> = HashMap::new();
+        tied.iter()
+            .flat_map(|l| &l.tied)
+            .for_each(|size| *sizes.entry(*size).or_default() += 1);
+        let mut sizes: Vec<_> = sizes.into_iter().collect();
+        sizes.sort();
+        println!("tied groups by size (size, groups): {sizes:?}");
+        let mut orders: Vec<usize> = found.iter().map(|l| l.orders).collect();
+        orders.sort();
+        let count =
+            |from: usize, to: usize| orders.iter().filter(|n| **n >= from && **n <= to).count();
+        println!(
+            "full orders numbered per kernel: one {} | 2 to 4 {} | 5 to 16 {} | 17 to 100 {} | more {} | most {}",
+            count(1, 1),
+            count(2, 4),
+            count(5, 16),
+            count(17, 100),
+            count(101, usize::MAX),
+            orders.last().unwrap()
+        );
+        let mut slow: Vec<_> = found
+            .iter()
+            .zip(&files)
+            .map(|(l, file)| {
+                (
+                    l.seconds[2],
+                    l.orders,
+                    l.tied.clone(),
+                    file.file_name().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        slow.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (seconds, orders, tied, file) in slow.iter().take(5) {
+            println!("  slowest: {seconds:.1} s, {orders} orders, tied {tied:?}, {file:?}");
+        }
+    }
+
     /// Use roles tell equal producers apart without relying on which duplicate came first.
     #[test]
     fn reordered_duplicate_producers_share_an_identity() {

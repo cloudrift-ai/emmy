@@ -231,7 +231,82 @@ impl Tied<'_> {
             cell: &cell,
         };
         let numbering = numbered(self.body, &|name| keyed.key(name), self.chains, false);
+        #[cfg(test)]
+        coarse::ORDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         (numbering.number(), rank)
+    }
+}
+
+/// A body compared from coarse to fine, to measure what each step tells and costs.
+#[cfg(test)]
+pub(crate) mod coarse {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    use super::*;
+    use crate::numbering::{hash_parts, params_key};
+
+    /// The full orders the tie step has numbered a body under.
+    pub static ORDERS: AtomicUsize = AtomicUsize::new(0);
+
+    pub struct Levels {
+        /// The statements as a set, every buffer alike, and how many buffers there are.
+        pub alike: Number,
+        /// The buffers as a set, each by its cell of use, and the statements as a set under those.
+        pub by_use: Number,
+        /// The body under the one order of its buffers.
+        pub ordered: Number,
+        /// The sizes of the groups of buffers their cells of use leave tied.
+        pub tied: Vec<usize>,
+        pub orders: usize,
+        pub seconds: [f64; 3],
+    }
+
+    fn statements(numbering: &Numbering) -> Key {
+        let mut keys: Vec<Key> = (0..numbering.refs.len())
+            .map(|at| match (&numbering.numbers[at], &numbering.blocks[at]) {
+                (Some((number, params)), _) => {
+                    Key::tuple([Key::Num(number.clone()), params_key(params)])
+                }
+                (None, Some((header, params))) => Key::tuple([header.clone(), params_key(params)]),
+                (None, None) => Key::None,
+            })
+            .collect();
+        keys.sort();
+        Key::Tuple(keys)
+    }
+
+    pub fn levels(body: &Body) -> Levels {
+        let start = Instant::now();
+        let numbering = numbered(body, &|_| Key::None, Chains::Flat, false);
+        let buffers = Key::Int(numbering.buffers.len() as i64);
+        let alike = hash_parts([buffers, statements(&numbering)]);
+        let first = start.elapsed().as_secs_f64();
+
+        let start = Instant::now();
+        let mut cell: Cells = HashMap::new();
+        let numbering = cells(body, None, &HashMap::new(), &mut cell, Chains::Flat);
+        let mut inputs: Vec<Key> = cell.values().cloned().collect();
+        inputs.sort();
+        let by_use = hash_parts([Key::Tuple(inputs), statements(&numbering)]);
+        let tied: Vec<usize> = partition(&cell)
+            .iter()
+            .map(Vec::len)
+            .filter(|size| *size > 1)
+            .collect();
+        let second = start.elapsed().as_secs_f64();
+
+        let start = Instant::now();
+        let before = ORDERS.load(Ordering::Relaxed);
+        let (ordered, _) = digest(body, None, Chains::Flat);
+        Levels {
+            alike,
+            by_use,
+            ordered,
+            tied,
+            orders: ORDERS.load(Ordering::Relaxed) - before,
+            seconds: [first, second, start.elapsed().as_secs_f64()],
+        }
     }
 }
 
