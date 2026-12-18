@@ -8,6 +8,7 @@
 //! The trips of a reduction are taken in no order, so it walks its range either way: [`canonical_directions`] walks it
 //! upward. A total read while it runs is read trip by trip, so its loop keeps its way and its range.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -370,7 +371,8 @@ pub fn canonical_directions(given: &Body) -> Result<Body> {
 }
 
 /// `body` with each reduction of `mixed`, an outer one ahead of those inside it, the way that stands first. Which way
-/// one inside stands first may wait on the one around it, so the two ways of that one are compared with the inside
+/// one inside stands first may wait on the one around it, so the two ways of that one are compared with those inside
+/// read both ways, which is the same however they were given. Where that ties, they are compared with the inside
 /// decided under each.
 fn standing_first(body: Body, mixed: &[Path], role: &Roles) -> Result<Body> {
     let Some((path, rest)) = mixed.split_first() else {
@@ -380,10 +382,20 @@ fn standing_first(body: Body, mixed: &[Path], role: &Roles) -> Result<Body> {
     let (inside, beside) = rest.split_at(inside.count());
     let (stmt, ctx) = at(&body, path);
     let other = replaced(&body, path, vec![turned(&stmt, &ctx)?]);
-    let one = standing_first(body, inside, role)?;
-    let other = standing_first(other, inside, role)?;
-    let turns = standing(&other, path, role)? < standing(&one, path, role)?;
-    standing_first(if turns { other } else { one }, beside, role)
+    let either = |body: &Body| standing(&both_ways(body, inside)?, path, role);
+    let chosen = match either(&other)?.cmp(&either(&body)?) {
+        Ordering::Less => standing_first(other, inside, role)?,
+        Ordering::Greater => standing_first(body, inside, role)?,
+        Ordering::Equal => {
+            let one = standing_first(body, inside, role)?;
+            let other = standing_first(other, inside, role)?;
+            match standing(&other, path, role)? < standing(&one, path, role)? {
+                true => other,
+                false => one,
+            }
+        }
+    };
+    standing_first(chosen, beside, role)
 }
 
 /// Where a statement stands: the place of each block around it and then its own.
@@ -401,7 +413,7 @@ fn both_ways(body: &Body, mixed: &[Path]) -> Result<Body> {
         let Statement::Loop(l) = &*at(&body, path).0 else {
             continue;
         };
-        let sigma = mirrored(l);
+        let sigma = mirror(l, l.walk());
         let both = l.body.map_stmts(&mut |stmt| {
             Some(Statement::map_expressions(
                 stmt,
@@ -420,9 +432,24 @@ fn both_ways(body: &Body, mixed: &[Path]) -> Result<Body> {
     canonicalize_expressions(&body, &[], true)
 }
 
-/// The axis of `l` as the coordinate its walk the other way takes.
-fn mirrored(l: &Loop) -> HashMap<Name, Expression> {
-    let walk = l.walk();
+/// `ends` less `at`, the bound of a range, spelled as a guard spells one: a bound is a smallest or a largest of
+/// sides, and so is the difference: `4 - minimum(4, i + 1)` is `maximum(0, 3 - i)`.
+fn from_end(ends: &Expression, at: &Expression) -> Expression {
+    let turned = match at.operation() {
+        Some((Operation::Minimum, _)) => Operation::Maximum,
+        Some((Operation::Maximum, _)) => Operation::Minimum,
+        _ => return Expression::binary(Operation::Subtract, ends.clone(), at.clone()),
+    };
+    let sides = at
+        .children()
+        .iter()
+        .map(|side| from_end(ends, side))
+        .collect();
+    Expression::apply(turned, sides)
+}
+
+/// The axis of `l` as the coordinate a walk of `walk` the other way takes.
+fn mirror(l: &Loop, walk: Range) -> HashMap<Name, Expression> {
     // The last value of the range less the place in it.
     let ends = Expression::binary(
         Operation::Subtract,
@@ -435,7 +462,8 @@ fn mirrored(l: &Loop) -> HashMap<Name, Expression> {
 }
 
 /// `body` with each reduction all of whose reads go down turned. The ones with reads both ways, and the ones whose axis
-/// only a test reads, join `mixed`. So does one around them: turned, they may read by its axis the other way.
+/// only a test reads, join `mixed`. So does one around one of them whose range reads its axis: turned, that one may
+/// read by it the other way.
 fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Path>) -> Result<Body> {
     let mut place = 0;
     body.try_map_each(&mut |stmt| {
@@ -472,12 +500,25 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Path>
             let child = upward(child, &inner_ctx(ctx, &stmt), path, mixed)?;
             stmt = with_bodies(&stmt, vec![child]);
         }
-        if walks && mixed.get(first).is_some_and(|held| held != path) {
+        if walks
+            && (mixed[first..].iter())
+                .any(|held| held != path && ranged_by(&stmt, &held[path.len()..]))
+        {
             mixed.insert(first, path.clone());
         }
         path.pop();
         Ok(stmt)
     })
+}
+
+/// Whether the loop at `place` in the body of the loop `stmt` walks a range that reads the axis of `stmt`.
+fn ranged_by(stmt: &Arc<Statement>, place: &[usize]) -> bool {
+    let (Statement::Loop(l), Statement::Loop(inner)) = (&**stmt, &*at(&stmt.nested()[0], place).0)
+    else {
+        return false;
+    };
+    let walk = inner.walk();
+    walk.start.reads(l.axis.name) || walk.end.reads(l.axis.name)
 }
 
 /// Whether every reduction of `l` goes up already: each expression that reads the axis is a place that goes up with it.
@@ -544,7 +585,26 @@ fn turned(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let Statement::Loop(l) = &**stmt else {
         return Ok(stmt.clone());
     };
-    let read = read_at(&Body::new(vec![stmt.clone()]), &mirrored(l));
+    // Over a range of its axis, reads that all go down turn over the axis, so where the range stands is no part of what
+    // they read: `0..i + 1` of 4 read at `3 - k` is `3 - i..4` read at `k`. One that reads both ways counts its trips
+    // from 0 and turns over them.
+    let down = ways(&l.body, l.axis.name) == (false, true);
+    let (stmt, sigma) = match (&l.range, &l.axis.window) {
+        (Some((start, end)), None) if down => {
+            let whole = Range::whole(&l.axis);
+            let ends = Expression::binary(Operation::Add, whole.start, whole.end);
+            let flipped = Loop {
+                range: Some((from_end(&ends, end), from_end(&ends, start))),
+                ..l.clone()
+            };
+            (
+                Arc::new(Statement::Loop(flipped)),
+                mirror(l, Range::whole(&l.axis)),
+            )
+        }
+        _ => (stmt.clone(), mirror(l, l.walk())),
+    };
+    let read = read_at(&Body::new(vec![stmt]), &sigma);
     let read = simplify_stmt(&read.stmts()[0], ctx)?;
     let Statement::Loop(l) = &*read else {
         return Ok(read);
@@ -879,6 +939,19 @@ mod tests {
         // A test says nothing of the way.
         let tested = walked("0..4", "k < 3 ? k : 0", "k");
         assert!(tested.contains("[a0 < 3 ? a0 : 0]"), "{tested}");
+    }
+
+    /// A convolution over the taps a row has, from the newest tap or from the oldest: the range turns over the axis.
+    #[test]
+    fn a_ranged_convolution_is_one_form_from_either_end() {
+        let newest = normal(
+            "for t in 0..64:\n  for k in 0..minimum(4, t + 1) of 4:\n    w = load W[3 - k]\n    x = load X[t - k]\n    y = w * x\n    s <- add(s, y) over k\n  O[t] = s",
+        );
+        let oldest = normal(
+            "for t in 0..64:\n  for k in maximum(0, 3 - t)..4:\n    w = load W[k]\n    x = load X[t + k - 3]\n    y = w * x\n    s <- add(s, y) over k\n  O[t] = s",
+        );
+        assert!(oldest.contains("load W[a1]"), "{oldest}");
+        assert_eq!(newest, oldest);
     }
 
     #[test]
