@@ -1541,21 +1541,36 @@ impl Tree {
                     let of = self.held.iter().enumerate().filter_map(|(nest, held)| {
                         Some((nest, held.iter().position(|at| at == number)?))
                     });
-                    // A window is the loop's whichever of its nests brings it.
-                    let bare = |(nest, depth): &(usize, usize)| {
+                    let brought = |(nest, depth): &(usize, usize)| {
                         let at = loops[*nest][*depth].digits[0].index;
-                        nests[*nest].loops[at].held.axis.window.is_none()
+                        &nests[*nest].loops[at].held.axis
                     };
-                    let Some((nest, depth)) = of.min_by_key(bare) else {
+                    // A window is the loop's whichever of its nests brings it, and so is a size hint: the largest
+                    // that one of them states.
+                    let of: Vec<(usize, usize)> = of.collect();
+                    let stated = |axis: &Arc<Axis>| {
+                        let hint = axis.extent.hint;
+                        hint.filter(|_| hint != axis.extent.default_hint())
+                    };
+                    let hint = of.iter().filter_map(|at| stated(brought(at))).max();
+                    let Some((nest, depth)) =
+                        (of.into_iter()).min_by_key(|at| brought(at).window.is_none())
+                    else {
                         continue;
                     };
                     let merged = &loops[nest][depth];
                     let held = &nests[nest].loops[merged.digits[0].index].held;
                     let digits = digits_of(&read[nest], merged.digits[0].index);
                     let axis = match merged.digits.len() == digits.len() {
-                        true => held.axis.renamed(&mut |name| {
-                            (name == held.axis.name).then(|| name_of(*number))
-                        }),
+                        true => {
+                            let mut axis = held.axis.renamed(&mut |name| {
+                                (name == held.axis.name).then(|| name_of(*number))
+                            });
+                            if hint.is_some() {
+                                Arc::make_mut(&mut axis).extent.hint = hint;
+                            }
+                            axis
+                        }
                         false => {
                             let sizes = merged
                                 .digits
@@ -1855,6 +1870,28 @@ for u in 0..8:
     out[a0, a3] = v1";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
+    }
+
+    /// A size hint guides tuning and is no part of what a loop is, so which nest stands first does not decide it.
+    #[test]
+    fn a_merged_loop_keeps_the_size_hint_whichever_nest_states_it() {
+        let nest = |extent: &str, buffer: &str, operation: &str| {
+            format!(
+                "for i in 0..{extent}:\n  for j in 0..4:\n    x = load {buffer}[i, j]\n    y = {operation}(x)\n    \
+                 O{buffer}[i, j] = y\n"
+            )
+        };
+        for (first, second) in [("n~8", "n"), ("n", "n~8")] {
+            for (one, other) in [("exp", "sqrt"), ("sqrt", "exp"), ("exp", "exp")] {
+                let kernel = nest(first, "A", one) + &nest(second, "B", other);
+                let shared = merged(&kernel);
+                assert!(
+                    shared.starts_with("for a0 in 0..n~8:"),
+                    "{kernel}\n{shared}"
+                );
+                assert_eq!(shared.matches("\nfor ").count(), 0, "{shared}");
+            }
+        }
     }
 
     /// One nest reads `h / 3`, the other walks `g` and `j` of `3 * g + j`.
