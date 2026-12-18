@@ -812,7 +812,10 @@ made that computation (the merge of copies, below), every call but a recurrence'
 normal form of the operations: every exact simplification, every value once at the shallowest scope that can hold it,
 sibling reduce loops over one range merged, the nests of the stores over the loops they share, the canonical order and
 names. Every value says its type at the head of the operations, every step keeps or says the type of what it writes, and
-the types the operands give are dropped as the last step of all, so no step reads a type another dropped. The second is
+the types the operands give are dropped as the last step of all, so no step reads a type another dropped. A whole number
+a choice picks at another type is converted ahead of the choice, so the branch is at the choice's type. A sum or a scale
+of f16 values said to be wider computes at f32: its f16 operands are converted ahead of it, and an f16 operation inside
+it is a value of its own, so no spelling of the sum computes a part of it at f16. The second is
 the rule for what is a subroutine, which reads the first and makes each value that is repeated work a subroutine. Where
 those values hold a chain it is rolled, where they hold copies these are merged, and the rule reads the kernel again.
 `normalize_body` is both; `written_out` is the first alone. The form is read off the computation alone: the subroutines
@@ -1411,7 +1414,8 @@ that are no step say so that way. `Proved::at` is the step at a step number, or 
 reads: the axis of the loop that walks, or the quotient of a coordinate less the step the walk starts from. There a
 reduction that grows with the step walks a range of it. A digit of a coordinate (`i % 8`, `i / 8`) is a term the
 integer added to it is taken apart from, as a choice between coordinates is, so a copy that reads at `i % 8` and one
-at `i % 8 + 8` are one tree.
+at `i % 8 + 8` are one tree. An integer a value is divided by, or multiplied by, moves to no zero: a copy whose divisor
+would be zero at some step is no step of the others.
 
 ### Structural identity — `emmy-ir`'s `identity.rs`
 
