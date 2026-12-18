@@ -30,8 +30,9 @@ use crate::{Name, Result};
 const ANY_EXTENT: i64 = 1 << 40;
 
 impl Numbering {
-    /// What the statements numbered `from..to` give, sorted: what they store, or where they store nothing what they
-    /// fold, or every value there is.
+    /// What the statements numbered `from..to` give, sorted: what they store, and under a loop what it folds too. Where
+    /// that is nothing, every value there is: a body that stores nothing gives each value it computes, so a value that
+    /// reads a fold is told from the fold alone.
     fn given(&self, from: usize, to: usize) -> Vec<&Value> {
         let held = |wanted: &dyn Fn(&Statement) -> bool| -> Vec<&Value> {
             let refs = (from..to).filter(|at| wanted(self.refs[*at].stmt()));
@@ -40,7 +41,7 @@ impl Numbering {
         let stores = |stmt: &Statement| stmt.has_side_effects();
         let folds = |stmt: &Statement| matches!(stmt, Statement::Accum(_));
         let mut given = held(&stores);
-        if from > 0 || given.is_empty() {
+        if from > 0 {
             given.extend(held(&folds));
         }
         if given.is_empty() {

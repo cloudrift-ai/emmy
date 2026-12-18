@@ -646,6 +646,33 @@ mod tests {
         assert_ne!(identity_key(&first, false), identity_key(&second, false));
     }
 
+    /// A body that stores nothing gives every value it computes: one that reads a fold is not the fold alone, and
+    /// which buffer it reads beside the fold tells two of them apart.
+    #[test]
+    fn a_body_that_stores_nothing_is_keyed_by_every_value_it_computes() {
+        let fold = "
+        for m in 0..8:
+          for k in 0..16:
+            x = load X[m, k]
+            s <- add(s, x) over k
+        ";
+        let scaled = |buffer: &str| {
+            format!(
+                "
+        for m in 0..8:
+          for k in 0..16:
+            x = load X[m, k]
+            s <- add(s, x) over k
+          w = load {buffer}[m]
+          v = w * s
+                "
+            )
+        };
+        assert_ne!(key(fold), key(&scaled("W")));
+        assert_ne!(key(&scaled("W")), key(&scaled("X")));
+        assert_eq!(key(&scaled("W")), key(&scaled("Z")));
+    }
+
     /// An expected size guides tuning but does not change the kernel's structural identity.
     #[test]
     fn a_symbolic_size_hint_does_not_change_the_identity() {
