@@ -981,15 +981,15 @@ What the session changes for the milestones:
     MiB) and 4 MiB more with them on the Gated DeltaNet surrogate. At `--target sm_120` with no card, both recipes'
     batched twins lower with the cache and the state paged as the export pages them, and every kernel has schedules
     offered: the 27B's 19 kernels at 8 rows and 18 at 16 (Gated DeltaNet 13, attention 3, rotary, greedy, and the final
-    norm at 8; its norm at 16 and its head are programs the pack has), Qwen3.6's 34 and 35 (Gated DeltaNet 20, router 4
-    and 5, attention 3, the expert program 2, rotary, combine, norm, head, greedy), with experts paged; the staged
-    expert programs were not traced. The long range's attention twins are the same kernels. None has a row. Waits for
-    the RTX 5090: every row of those kernels, the regime per Qwen3.6 width and its copies a step, TPOT at 8 rows beside
-    8 solo runs, the cost of a padded request, the bound from the agreement above on the two recipes, and a batched step
-    of an image request's text rows on a card. A generator that drafts loads no batched step until 24. Main's 4-row
-    Gated DeltaNet chunk of the tiny Qwen3.5 no longer fails to settle; with no evidence its program now sits over 14
-    minutes in the kernel-set pick (the greedy policy's routing arms), so the drafted verify step still does not run on
-    the RTX 4080.
+    norm at 8; its norm at 16 is a program the pack has, and its head the plugin's coded head at any width), Qwen3.6's
+    34 and 35 (Gated DeltaNet 20, router 4 and 5, attention 3, the expert program 2, rotary, combine, norm, head,
+    greedy), with experts paged; the staged expert programs were not traced. The long range's attention twins are the
+    same kernels. None has a row. Waits for the RTX 5090: every row of those kernels, the regime per Qwen3.6 width and
+    its copies a step, TPOT at 8 rows beside 8 solo runs, the cost of a padded request, the bound from the agreement
+    above on the two recipes, and a batched step of an image request's text rows on a card. A generator that drafts
+    loads no batched step until 24. Main's 4-row Gated DeltaNet chunk of the tiny Qwen3.5 no longer fails to settle;
+    with no evidence its program now sits over 14 minutes in the kernel-set pick (the greedy policy's routing arms), so
+    the drafted verify step still does not run on the RTX 4080.
 
 22. **Continuous batching proper.** The scheduler in `emmy-server`: up to `--max-num-seqs` accepted, busy above it; of
     those, as many run as the request memory holds, admitted in arrival order with no skipping; a step is one request's
