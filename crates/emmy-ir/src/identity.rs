@@ -414,6 +414,25 @@ mod tests {
         assert_eq!(keys.len(), 1);
     }
 
+    /// Five buffers that look alike one by one, two of them a pair and three a ring: which is which is read off the
+    /// body, whatever the buffers are called.
+    #[test]
+    fn tied_buffers_that_are_not_interchangeable_have_one_identity_under_every_naming() {
+        let names = ["A", "B", "C", "D", "E"];
+        let keys: HashSet<String> = permutations(&names)
+            .iter()
+            .map(|n| {
+                let loads: String = n.iter().map(|b| format!("  {} = load {b}[i]\n", b.to_lowercase())).collect();
+                let [a, b, c, d, e] = [0, 1, 2, 3, 4].map(|at| n[at].to_lowercase());
+                key(&format!(
+                    "for i in 0..8:\n{loads}  t0 = {a} / {b}\n  t1 = {b} / {a}\n  t2 = {c} / {d}\n  t3 = {d} / {e}\n  \
+                     t4 = {e} / {c}\n  r = t0 + t1 + t2 + t3 + t4\n  O[i] = r"
+                ))
+            })
+            .collect();
+        assert_eq!(keys.len(), 1);
+    }
+
     /// Use roles tell equal producers apart without relying on which duplicate came first.
     #[test]
     fn reordered_duplicate_producers_share_an_identity() {

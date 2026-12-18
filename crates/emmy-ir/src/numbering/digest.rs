@@ -197,7 +197,7 @@ pub fn digest(body: &Body, colors: Colors, chains: Chains) -> (Number, Vec<Name>
                 rank.insert(group[0], r);
                 continue;
             }
-            let certificate: HashMap<Name, Number> = group
+            let picked: HashMap<Name, Number> = group
                 .iter()
                 .map(|name| {
                     let keyed = Keyed {
@@ -208,6 +208,25 @@ pub fn digest(body: &Body, colors: Colors, chains: Chains) -> (Number, Vec<Name>
                     };
                     let numbering = numbered(body, &|n| keyed.key(n), chains, false);
                     (*name, numbering.number())
+                })
+                .collect();
+            // Two that are alike picked out may still differ in what the pick tells of the others: the body with
+            // this one fixed next, and every other told apart as far as that tells.
+            let certificate: HashMap<Name, (Number, Option<Number>)> = group
+                .iter()
+                .map(|name| {
+                    let alike = group
+                        .iter()
+                        .filter(|other| picked[*other] == picked[name])
+                        .count()
+                        > 1;
+                    let fixed = alike.then(|| {
+                        let mut rank = rank.clone();
+                        rank.insert(*name, rank.len());
+                        let mut cell = cell.clone();
+                        cells(body, colors, &rank, &mut cell, chains).number()
+                    });
+                    (*name, (picked[name].clone(), fixed))
                 })
                 .collect();
             group.sort_by(|a, b| certificate[a].cmp(&certificate[b]).then_with(|| a.cmp(b)));
