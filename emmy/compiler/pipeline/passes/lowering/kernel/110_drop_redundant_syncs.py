@@ -36,7 +36,7 @@ from emmy.compiler.ir.kernel.ir import (
 )
 from emmy.compiler.ir.stmt import Body, Statement
 from emmy.compiler.pipeline import Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.lowering.kernel._siblings import loaded, stored
+from emmy.compiler.pipeline.passes.lowering.kernel._siblings import loaded, own_buffers, stored
 
 PATTERN = [Pattern("root", KernelOp)]
 
@@ -64,9 +64,9 @@ def _drop_redundant_syncs(body: tuple[Statement, ...], own: frozenset[str] = fro
     * Two consecutive ``Sync`` stmts collapse to one.
     * A leading ``Sync`` before any smem access is unnecessary — at kernel
       entry no thread can hold a stale view of smem because nothing has
-      been written yet. One that stands after a store of a buffer of ``own``,
-      the kernel's buffers in global memory, and ahead of a load of it stays:
-      it fences a value the kernel keeps.
+      been written yet. One that stands after a store of a buffer of ``own``
+      (``_siblings.own_buffers``) and ahead of a load of it stays: it fences
+      a value the kernel keeps.
 
     Body-level only (no descent into nested ``Loop`` / ``Cond`` bodies);
     the bulk of redundant syncs come from materializer templates that emit
@@ -98,7 +98,7 @@ def rewrite(root: Node) -> KernelOp | None:
 
     def clean_tile(t: Tile) -> Tile:
         nonlocal changed
-        deduped = _drop_redundant_syncs(tuple(t.body), frozenset(tensor.name for tensor in root.outputs))
+        deduped = _drop_redundant_syncs(tuple(t.body), frozenset(own_buffers(t.body, (tensor.name for tensor in root.outputs))))
         if list(deduped) != list(t.body):
             changed = True
             # ``with_bodies`` preserves ``block_threads`` — a bare ``Tile(axes, body)``

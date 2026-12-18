@@ -19,7 +19,6 @@ from multiprocessing import get_context
 from pathlib import Path
 
 from emmy.compiler.pipeline.search import progress
-from emmy.compiler.pipeline.search.candidates import measured_rows
 from emmy.compiler.pipeline.search.dataset import (
     REGIME_PINS,
     Dataset,
@@ -33,7 +32,9 @@ from emmy.compiler.pipeline.search.dataset import (
 from emmy.compiler.pipeline.search.db import PerfRow, SearchDB, knobs_json
 from emmy.compiler.pipeline.search.db.admission import admission_reason, kernel_ops, shape_of
 from emmy.compiler.pipeline.search.features import FEATURIZER_VERSION, STRUCT_PREFIX, stamps
-from emmy.compiler.pipeline.search.ranking import build_golden_groups, build_placement_groups
+from emmy.compiler.pipeline.search.golden import GoldenFile
+from emmy.compiler.pipeline.search.golden.evidence import file_source, import_measured
+from emmy.compiler.pipeline.search.ranking import build_golden_groups, build_placement_groups, pool_context
 from emmy.compiler.structural import digest
 from emmy.compiler.wire import name_of
 
@@ -70,14 +71,22 @@ def golden_pools(db: SearchDB, kernel_op: Callable | None = None) -> tuple[list[
     return pools, dict(dropped)
 
 
-def with_candidates(pools: list[GoldenPool], candidates: Mapping[tuple, tuple[GoldenRow, ...]]) -> tuple[list[GoldenPool], list[tuple]]:
-    """``pools``, each holding the rows ``candidates`` (``candidates.measured_rows``) measured on its group — the
-    card, the kernel's exact identity, the sizes and the regime — and the stale goldens: each candidate faster than
-    every golden row of its pool, as ``(gpu, pool name, candidate µs, golden µs)``. A faster candidate is no
-    positive; the golden that missed it is re-recorded on the card."""
+def with_candidates(pools: list[GoldenPool], candidates: Sequence[Path]) -> tuple[list[GoldenPool], list[tuple]]:
+    """``pools``, each holding what the candidate files at ``candidates`` measured on its group — each file imported
+    into an instance of its own (``golden.evidence.import_measured``), asked for the pool's kernel in its context at
+    its sizes (``SearchDB.measured``) — and the stale goldens: each candidate faster than every golden row of its pool,
+    as ``(gpu, pool name, candidate µs, golden µs)``. A faster candidate is no positive; its golden is re-recorded."""
+    instances = [(SearchDB(), file_source("candidate", path), GoldenFile.load(path)) for path in candidates]
+    for db, source, document in instances:
+        import_measured(db, document, source)
     out, stale = [], []
     for pool in pools:
-        rows = candidates.get((pool.gpu, pool.kernel.exact_identity, knobs_json(pool.bindings), pool.regime), ())
+        ctx = pool_context(pool)
+        rows = tuple(
+            GoldenRow({str(k): str(v) for k, v in knobs.items()}, us, source)
+            for db, source, _ in instances
+            for knobs, us in db.measured(ctx, pool.kernel.exact_identity, bindings=pool.bindings)
+        )
         stale.extend((pool.gpu, pool.name, row.us, pool.emmy_us) for row in rows if row.us < pool.emmy_us)
         out.append(replace(pool, candidates=rows) if rows else pool)
     return out, stale
@@ -222,7 +231,7 @@ def export_dataset(
         golden, skipped = build_placement_groups(pools, jobs=jobs)
         measured, dropped = [], {"golden": dropped_golden, "measured": {}}
     else:
-        pools, stale = with_candidates(pools, measured_rows(candidates))
+        pools, stale = with_candidates(pools, candidates)
         logger.info("Building %d golden pools (each under its own card's context, %d at a time) ...", len(pools), jobs)
         golden, skipped = build_golden_groups(pools, sample=pool_sample, seed=seed, jobs=jobs)
         measured, dropped_measured = measured_groups(db.iter_perf_rows(backend="cuda"), kernel_op, jobs=jobs)

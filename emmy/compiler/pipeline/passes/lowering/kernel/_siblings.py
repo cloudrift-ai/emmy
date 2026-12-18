@@ -16,14 +16,11 @@ from emmy.compiler.ir.kernel.ir import Sync
 from emmy.compiler.ir.stmt import Body, Loop, Statement, ordering_constraints
 
 
-def with_barriers(
-    stmts: Iterable[Statement], spread: Callable[[Statement], bool], buffers: Collection[str] | None = None
-) -> list[Statement]:
+def with_barriers(stmts: Iterable[Statement], spread: Callable[[Statement], bool], buffers: Collection[str]) -> list[Statement]:
     """``stmts``, the statements of one scope every thread of a block runs, with a barrier ahead of each one that
-    reads a buffer an earlier statement ``spread`` over the block's threads wrote: another thread may have written
-    the cell it reads. A kernel that keeps a value stores a buffer in one loop and loads it in the next. Only
-    ``buffers`` count where they are given: the kernel's buffers in global memory, since a tier that stages into
-    shared memory places the barriers of its own slabs. A loop whose rounds run in order is fenced inside too."""
+    reads one of ``buffers`` (:func:`own_buffers`) an earlier statement ``spread`` over the block's threads wrote:
+    another thread may have written the cell it reads. A kernel that keeps a value stores a buffer in one loop and
+    loads it in the next. A loop whose rounds run in order is fenced inside too."""
     out: list[Statement] = []
     written: set[str] = set()
     for stmt in stmts:
@@ -36,8 +33,17 @@ def with_barriers(
             written.clear()
         out.append(stmt)
         if spread(stmt):
-            written |= stored(stmt) if buffers is None else stored(stmt) & set(buffers)
+            written |= stored(stmt) & set(buffers)
     return out
+
+
+def own_buffers(stmts: Iterable[Statement], outputs: Iterable[str]) -> tuple[str, ...]:
+    """The buffers of ``outputs``, in their order, that ``stmts`` store and load again: each a buffer of the kernel's
+    own (``TileOp.own_buffers`` on the term), a value it keeps or a state whose steps it runs itself. A shared-memory
+    slab is no output: the tier that stages into it places its own barriers."""
+    stmts = tuple(stmts)
+    written, read = set().union(*map(stored, stmts)), set().union(*map(loaded, stmts))
+    return tuple(name for name in outputs if name in written and name in read)
 
 
 def in_order(stmt: Statement) -> bool:

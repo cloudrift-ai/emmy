@@ -208,7 +208,7 @@ It also keeps the size-one axes the kernel's placement holds (the
 row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what a
 program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters only
 index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace holds the f32
-carrier. Any other value is stored at the dtype it is computed at, the way the lift types a term's results, so a later
+carrier, an i64 one for integers. Any other value is stored at the dtype it is computed at, the way the lift types a term's results, so a later
 output encode cannot choose an earlier value's type. A reduction its reader rounds is such a value: the piece rounds it
 once and stores the narrower dtype, and a 16-bit workspace is one a warp atom's copy transports can stage. Each piece
 is a Loop kernel like any other: its normal form says what stays a subroutine in it, so a further cut is the same
@@ -930,7 +930,7 @@ that canonical input:
   downstream output encode cannot choose that earlier operand's precision: a BF16 operand feeding an FP8 output remains
   BF16 at the cut. An operand decoded from codes the kernel itself quantized is stored as its codes, at the storage
   dtype, and each reader decodes them; a packed dtype's codes are not (the packed buffer discussion above). A
-  reduction's workspace holds the f32 carrier. Where a rounding is its one reader (the spelled store rounding above)
+  reduction's workspace holds the f32 carrier (i64 for integers). Where a rounding is its one reader (the spelled store rounding above)
   the seam is the rounded reduction: the piece stores the converted dtype and each reader loads it as it is, so the
   edge stays a slab the copy transports and the chunk tier's streamed value accept. The new producer and consumer are
   fresh unmapped TileOps, so further legal cuts and schedules use the same ordinary passes. Cross-CTA partial workspaces

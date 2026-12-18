@@ -10,24 +10,22 @@ kernel into its consumer whenever their axes align via σ.
 
 from __future__ import annotations
 
-from emmy.compiler.graph import Graph, Node, Tensor
-from emmy.compiler.ir.base import InputOp
+from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.expression import PLACEHOLDER_PREFIX, Literal, Var
-from emmy.compiler.ir.loop import Axis, Load, Loop, LoopOp, Select, SelectBranch, Write
-from emmy.compiler.ir.stmt import Body
+from emmy.compiler.ir.loop import Load, Select, SelectBranch, Write
 from emmy.compiler.ir.tensor.ir import IndexMapOp
 from emmy.compiler.pipeline import Match, Pattern
+from emmy.compiler.pipeline.passes.loop.lowering._kernel import axes_of, lowered
 
 PATTERN = [Pattern("root", IndexMapOp)]
 
 
 def rewrite(match: Match, root: Node) -> Graph | None:
     graph = match.graph
-    axes = tuple(Axis(name=f"a{i}", extent=d) for i, d in enumerate(root.op.out_shape))
+    axes = axes_of(root.op.out_shape)
     mapping = {f"{PLACEHOLDER_PREFIX}{i}": Var(a.name) for i, a in enumerate(axes)}
     write_index = tuple(Var(a.name) for a in axes)
 
-    input_names: list[str] = []
     body: list = []
 
     out_buf = f"loop_{root.id}"
@@ -36,7 +34,6 @@ def rewrite(match: Match, root: Node) -> Graph | None:
         src_id = root.inputs[src.input_idx]
         src_shape = t.shape if (t := graph.buffer(src_id)) is not None else ()
         idx = _substituted_index(src.coord_map, mapping, src_shape)
-        input_names.append(src_id)
         body.append(Load(names=("in0",), input=src_id, index=idx))
         body.append(Write(output=out_buf, index=write_index, values=("in0",)))
     else:
@@ -45,34 +42,13 @@ def rewrite(match: Match, root: Node) -> Graph | None:
             src_id = root.inputs[src.input_idx]
             src_shape = t.shape if (t := graph.buffer(src_id)) is not None else ()
             idx = _substituted_index(src.coord_map, mapping, src_shape)
-            input_names.append(src_id)
             name = f"in{i}"
             body.append(Load(names=(name,), input=src_id, index=idx))
             select_expression = src.select.substitute(mapping) if src.select is not None else Literal(True, "bool")
             branches.append(SelectBranch(value=name, select=select_expression))
         body.append(Select(name="v", branches=tuple(branches)))
         body.append(Write(output=out_buf, index=write_index, values=("v",)))
-
-    # Wrap in nested free Loops.
-    nested: Body = tuple(body)
-    for a in reversed(axes):
-        nested = (Loop(axis=a, body=nested),)
-    kernel = LoopOp(body=nested)
-
-    frag = Graph()
-    for inp_id in input_names:
-        if inp_id in frag.nodes:
-            continue
-        ext_t = graph.buffer(inp_id)
-        shape = ext_t.shape if ext_t is not None else ()
-        dtype = ext_t.dtype if ext_t is not None else "f32"
-        frag.add_node(InputOp(), [], Tensor(inp_id, shape, dtype), node_id=inp_id)
-
-    out_id = frag.add_node(
-        kernel, list(kernel.inputs), Tensor(root.output.name, tuple(root.op.out_shape), root.output.dtype), node_id=f"loop_{root.id}"
-    )
-    frag.outputs = [out_id]
-    return frag
+    return lowered(graph, root, axes, tuple(body))
 
 
 def _substituted_index(coord_map: tuple, mapping: dict, src_shape: tuple) -> tuple:

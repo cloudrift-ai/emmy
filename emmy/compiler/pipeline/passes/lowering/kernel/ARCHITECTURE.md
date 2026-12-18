@@ -201,7 +201,8 @@ its projection: each lane owns a strided slice and writes its own cells, so ther
 Whatever tier shares a kernel's statements out over the threads of a block, a statement that reads a buffer of the
 kernel's own in global memory that an earlier one wrote reads cells other threads wrote, so materialize puts a
 `Sync` ahead of it (`with_barriers`, the rule the one-cell spread uses): a kernel that keeps a value stores its
-buffer in one sweep and loads it in the next. The rule fences the statements at the top of the tile; a store and a
+buffer in one sweep and loads it in the next. Which buffers those are is one count over the Kernel IR
+(`_siblings.own_buffers`), which the Sync cleanup, the shared-memory storage and the launch's live ranges read too. The rule fences the statements at the top of the tile; a store and a
 load of one buffer inside one of them are the tier's own to order, and so are the barriers of a shared-memory slab.
 That third path is what a placement cut needs — it leaves the reduction in one piece and a bare elementwise map in
 the other, and without it that map runs one thread per row with the sweep serial inside (an RTX 5090 measured 885.9

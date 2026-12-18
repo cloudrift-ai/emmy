@@ -31,6 +31,7 @@ from emmy.compiler.ir.stmt import Load, Write, ZeroPrologue, check_input
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.cuda._helpers import atomic_outputs as _atomic_outputs
 from emmy.compiler.pipeline.passes.lowering.cuda._helpers import paged_buffers
+from emmy.compiler.pipeline.passes.lowering.kernel._siblings import own_buffers
 from emmy.compiler.pipeline.search.space import CONTRACT_FMA, FLUSH_TO_ZERO, precision_pin
 from emmy.compiler.wire import kernel_tile
 
@@ -217,12 +218,6 @@ def rewrite(match: Match, root: Node, ctx) -> CudaOp | None:
         zero_outputs=tuple(b for b in _atomic_outputs(kernel) if b not in kernel.zero_delegated),
         zero_prologues=tuple(dict.fromkeys(zp.dst for zp in kernel.body.iter_of_type(ZeroPrologue))),
         tma_descriptors=tuple(replace(desc, src_buf=back.get(desc.src_buf, desc.src_buf)) for desc in tma_descs),
-        own_buffers=tuple(sorted(_stored_and_loaded(kernel))),
+        own_buffers=tuple(sorted(own_buffers(kernel.body, kernel.outputs))),
         dependent_launch=dependent_launch,
     )
-
-
-def _stored_and_loaded(kernel: KernelOp) -> set[str]:
-    """The buffers ``kernel`` stores and loads again: a value it keeps, a state whose steps it runs itself."""
-    stmts = tuple(kernel.body.iter())
-    return {name for stmt in stmts for name in stmt.external_writes()} & {name for stmt in stmts for name in stmt.external_reads()}

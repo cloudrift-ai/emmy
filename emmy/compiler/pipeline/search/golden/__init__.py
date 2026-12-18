@@ -17,7 +17,7 @@ from .repository import (
     scope_explicit,
     sole_evidence,
 )
-from .restamp import Report, definition, lift_targets, mint, restamp, whole_origins
+from .restamp import Report, definition, lift_targets, mint, restamp
 from .working import (
     TraceInventoryResult,
     append_trace_inventory,
@@ -66,7 +66,6 @@ __all__ = [
     "scope_explicit",
     "sole_evidence",
     "validate_working_gpu",
-    "whole_origins",
     "write_trace_inventories",
     "write_trace_inventory",
 ]

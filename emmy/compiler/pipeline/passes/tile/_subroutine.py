@@ -24,6 +24,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.graph import Graph, Node
+from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import (
@@ -63,6 +64,7 @@ from emmy.compiler.ir.stmt import (
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
+from emmy.compiler.ir.types import folded_dtype
 from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.tile._fromloop import node_ports, read_whole
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
@@ -672,13 +674,15 @@ def _returned(target: Subroutine, inputs, known: dict, state):
 
 
 def workspace_dtype(target: Subroutine, inputs, known: dict, state=None):
-    """The dtype a workspace holds ``target``'s value at. A reduction's carrier is f32 until lowering decides it,
-    whatever it folds. Any other value is stored at the type it is computed at (:func:`value_dtype`): a reduction its
-    reader rounds is the rounded value, so the conversion happens once in the piece, and a 16-bit workspace is one a
-    warp atom's copy transports can stage."""
+    """The dtype a workspace holds ``target``'s value at. A reduction's carrier holds what a sum of its values' kind
+    holds (:func:`~emmy.compiler.ir.types.folded_dtype`), whatever it folds: f32 for floats until lowering decides it,
+    i64 for integers, which an f32 holds exactly only below 2**24. Any other value is stored at the type it is computed
+    at (:func:`value_dtype`): a reduction its reader rounds is the rounded value, so the conversion happens once in the
+    piece, and a 16-bit workspace is one a warp atom's copy transports can stage."""
+    value = value_dtype(target, inputs, known, state)
     if isinstance(target.body.definitions[target.result], Accum):
-        return F32
-    return value_dtype(target, inputs, known, state)
+        return F32 if value is None else folded_dtype(ElementwiseImpl("add"), value)
+    return value
 
 
 def stored_as(tile: TileOp, seams) -> dict[Seam, tuple[str, tuple]]:

@@ -133,10 +133,10 @@ def import_constants(db: SearchDB, document: GoldenFile, rows: Iterable[Row], *,
         reached.setdefault((root, knobs_json(bindings)), bindings)
     written = 0
     for (ref, _sizes), bindings in reached.items():
-        inputs = targets[ref].program(bindings).inputs
+        inputs = targets[ref].loop_ir["inputs"]
         # Two files can store one kernel under other input names; the export walks the copy the DB keeps.
         stored = db.kernel(identity[ref])
-        names = dict(zip(inputs, stored.program(bindings).inputs if stored is not None else inputs, strict=True))
+        names = dict(zip(inputs, stored.loop_ir["inputs"] if stored is not None else inputs, strict=True))
         graph = document.executable(targets[ref], bindings)
         constants = {
             names[name]: node.op.to_wire() for name, node in graph.nodes.items() if name in names and isinstance(node.op, ConstantOp)
@@ -152,21 +152,27 @@ def file_source(kind: str, path: Path | str) -> str:
     return f"{kind}:{hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]}"
 
 
+def import_measured(db: SearchDB, document: GoldenFile, source: str) -> Counter:
+    """File ``document``'s kernels, decisions and rows (:func:`import_rows`), each row under its own regime's context."""
+    counts: Counter[str] = Counter(kernels=len(document.kernels), routing=len(document.routing))
+    regimes = {tuple(sorted(row.pins.items())) for row in document.rows}
+    for regime in sorted(regimes, key=repr):
+        rows = [row for row in document.rows if tuple(sorted(row.pins.items())) == regime]
+        counts["perf rows"] += import_rows(db, regime_context(document, dict(regime)), document, rows, source=source)
+    return counts
+
+
 def import_file(db: SearchDB, path: Path, source: str) -> Counter:
-    """Import one golden file into ``db``: every row under the context of its own regime, and the constant inputs its
-    targets' programs bind (:func:`import_constants`), filed under ``source`` (:func:`file_source`), which the
-    instance then holds (``SearchDB.record_source``) whatever became of the rows. A source the instance already
-    holds is skipped. Returns what was written, by kind."""
+    """Import one golden file into ``db``: every row under the context of its own regime (:func:`import_measured`),
+    and the constant inputs its targets' programs bind (:func:`import_constants`), filed under ``source``
+    (:func:`file_source`), which the instance then holds (``SearchDB.record_source``) whatever became of the rows. A
+    source the instance already holds is skipped. Returns what was written, by kind."""
     if source in db.sources():
         logger.info("%s is already held (%s)", path.name, source)
         return Counter()
     document = GoldenFile.load(path)
-    counts: Counter[str] = Counter(kernels=len(document.kernels), routing=len(document.routing))
-    regimes = {tuple(sorted(row.pins.items())) for row in document.rows}
     with db.transaction():
-        for regime in sorted(regimes, key=repr):
-            rows = [row for row in document.rows if tuple(sorted(row.pins.items())) == regime]
-            counts["perf rows"] += import_rows(db, regime_context(document, dict(regime)), document, rows, source=source)
+        counts = import_measured(db, document, source)
         counts["constants"] = import_constants(db, document, document.rows, source=source)
         db.record_source(source)
     logger.info("imported %s as %s: %s", path.name, source, ", ".join(f"{n} {what}" for what, n in sorted(counts.items())))

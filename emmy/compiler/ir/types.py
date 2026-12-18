@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from emmy.compiler.dtype import BOOL, F16, F32, I32, INTEGER_NAMES, DataType
 from emmy.compiler.dtype import get as dtype_get
 from emmy.compiler.ir.expression import CastExpression, Expression, Literal, TernaryExpression, Var, assigned_dtype, promoted_dtype
+from emmy.compiler.ir.expression import folded_dtype as _folded_dtype
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Init, Let, Load, Select, SelectBranch, Statement, Write, dtype_promote
 
 #: The operations an integer dtype computes natively. Any other operation over integers computes in f32.
@@ -72,7 +73,7 @@ def stamp_types(body: Body, buf_dtypes: dict[str, DataType], known: dict[str, Da
     - ``Load`` takes its buffer's dtype.
     - ``Assign`` takes the promotion of its value's named operands node by node (``assigned_dtype``; a literal
       contributes no dtype, so ``2 * x`` computes at ``x``'s), but a square ``x * x`` or a ``pow`` of f16 takes f32.
-    - ``Accum`` takes its value's dtype when its combine selects (``max`` / ``min``), else f32.
+    - ``Accum`` takes the dtype its fold holds (:func:`folded_dtype`).
     - ``Write`` takes its value's dtype.
 
     ``known`` types the names the body reads and something else defines.
@@ -145,21 +146,22 @@ def _stamp_stmt(s: Statement, ctx: _StampCtx) -> Statement:
     return s.with_bodies(tuple(_stamp_body(b, ctx) for b in nested))
 
 
+def folded_dtype(op, value: DataType) -> DataType:
+    """The dtype a fold by ``op`` of values of ``value`` holds (the crate's ``types::folded``): a combine that selects
+    stays at ``value``; any other holds the widest of its kind, an integer in i64 and a float in f32."""
+    return dtype_get(_folded_dtype(op.selecting, value.name))
+
+
 def _stamp_accum(s: Accum, ctx: _StampCtx) -> Accum:
-    """Freeze the accumulator dtype — the old ``020_place_inits`` policy, applied to the
-    ``Accum`` itself (the carrier is the source of truth; ``Loop``'s render derives the seed
-    from it). A **selecting** combine (``max`` / ``min``) picks an existing value, so it
-    stays in the folded value's dtype — fp16 ``max`` accumulates in fp16. An
-    **accumulating** combine (``sum`` / ``prod`` — incl. the matmul fold) builds magnitude,
-    so it promotes fp16 to f32 to avoid precision loss / overflow. A fold into a carrier already
-    declared (a register copy's partial merged into copy 0) keeps the carrier's dtype, whatever
-    the partial's: a masked copy's partial is f32, and the carrier's later readers read it at its
-    declaration's dtype. Already-stamped Accums keep their dtype."""
+    """The accumulator at the dtype its fold holds (:func:`folded_dtype`). A fold into a carrier already declared (a
+    register copy's partial merged into copy 0) keeps the carrier's dtype, whatever the partial's: a masked copy's
+    partial is f32, and the carrier's later readers read it at its declaration's dtype. A stamped ``Accum`` keeps its
+    dtype."""
     if s.dtype is not None:
         ctx.ssa_dtypes[s.name] = s.dtype
         return s
     value_dt = dtype_get(promoted_dtype(s.value, lambda name: _stamped(ctx, name)))
-    dt = ctx.ssa_dtypes.get(s.name) or (value_dt if s.op.selecting else F32)
+    dt = ctx.ssa_dtypes.get(s.name) or folded_dtype(s.op, value_dt)
     ctx.ssa_dtypes[s.name] = dt
     return s.replace(dtype=dt)
 

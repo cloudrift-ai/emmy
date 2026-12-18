@@ -503,6 +503,19 @@ def test_a_moved_seam_is_re_spelled_by_the_pieces_it_minted() -> None:
     assert not report.dropped_routes and not report.rekeyed and not report.demoted
 
 
+def test_a_respell_that_stops_at_its_bound_says_so(monkeypatch) -> None:
+    """The respell realizes a bounded number of cuts of the fresh parent. A decision it drops because it stopped at
+    that bound is named for it, apart from one that no cut of the parent takes the same way."""
+    score = _sdpa_score()
+    document, route = _routed(_sdpa_document(), {score: "cut"})
+    moved = replace(document, routing=[replace(route, arm={_STALE: "cut"})])
+    monkeypatch.setattr(import_module("emmy.compiler.pipeline.search.golden.restamp"), "RESPELL_TRIES", 0)
+    _fresh, report = restamp(moved)
+    stale = moved.routing[0]
+    assert report.dropped_routes[0] == f"{document.kernel(route.parent).name} {stale.arm}: the respell stopped at 0 cuts"
+    assert not report.respelled
+
+
 def test_two_stored_decisions_the_fresh_parent_spells_as_one_are_stored_once() -> None:
     """Two routes that once named two seams can be re-spelled to the one seam that holds both now. The restamp keeps
     the decision once: an import files one route per parent and arm, so a second copy would be a row that never lands."""

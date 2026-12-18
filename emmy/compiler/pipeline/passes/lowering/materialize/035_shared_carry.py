@@ -39,6 +39,7 @@ from emmy.compiler.ir.stmt import (
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.types import value_dtypes
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
+from emmy.compiler.pipeline.passes.lowering.kernel._siblings import own_buffers
 from emmy.compiler.pipeline.passes.tile._fromloop import block_positions, carried_program, seed_read, shared_state
 
 PATTERN = [Pattern("root", KernelOp)]
@@ -429,10 +430,11 @@ def _held(op, outputs, retained=frozenset()):
         split -= 1
         threads *= tile.axes[split].extent.as_static()
     block = {axis.name for axis in tile.axes[:split]}
-    accesses = [s for s in tile.body.iter() if isinstance(s, (Load, Write))]
-    stored = {s.output for s in accesses if isinstance(s, Write)}
-    own = [name for name in outputs if name in stored and any(isinstance(s, Load) and s.input == name for s in accesses)]
-    if threads != tile.block_threads or not own or any(isinstance(s, Write) and s.output in own and s.atomic for s in accesses):
+    own = own_buffers(tile.body, outputs)
+    # Only a plain load or store of a buffer of its own is moved into shared memory.
+    accesses = [s for s in tile.body.iter() if {*s.external_reads(), *s.external_writes()} & set(own)]
+    plain = all(isinstance(s, Load) or isinstance(s, Write) and not s.atomic for s in accesses)
+    if threads != tile.block_threads or not own or not plain:
         return None
     held = {}
     for name in own:

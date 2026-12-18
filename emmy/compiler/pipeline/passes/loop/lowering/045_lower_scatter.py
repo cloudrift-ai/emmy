@@ -24,10 +24,11 @@ from __future__ import annotations
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, CastExpression, Literal, TernaryExpression, Var, placeholder
-from emmy.compiler.ir.loop import Axis, Cond, Load, Loop, LoopOp, Write
+from emmy.compiler.ir.loop import Cond, Load, Write
 from emmy.compiler.ir.stmt import Body
 from emmy.compiler.ir.tensor.ir import IndexMapOp, IndexSource, ScatterOp
 from emmy.compiler.pipeline import Match, Pattern
+from emmy.compiler.pipeline.passes.loop.lowering._kernel import axes_of, lowered
 
 PATTERN = [Pattern("root", ScatterOp)]
 
@@ -57,14 +58,14 @@ def rewrite(match: Match, root: Node, inp_dest: Node, inp_idx: Node, inp_values:
     if len(idx_shape) == rank:
         # torch.scatter: idx, values and the destination share a rank; the loop walks the values, and
         # the index replaces the one coordinate along ``axis``.
-        axes = tuple(Axis(name=f"a{i}", extent=d) for i, d in enumerate(idx_shape))
+        axes = axes_of(idx_shape)
         idx_index = value_index = tuple(Var(a.name) for a in axes)
         indexed = 1
     else:
         # Rows: the loop walks the cells the index fills, idx read at its own axes and the values
         # broadcast against that domain, trailing dims aligned.
         filled = (*dest_shape[:axis], *idx_shape, *dest_shape[axis + 1 :])
-        axes = tuple(Axis(name=f"a{i}", extent=d) for i, d in enumerate(filled))
+        axes = axes_of(filled)
         idx_index = tuple(Var(axes[i].name) for i in range(axis, axis + len(idx_shape)))
         lead = len(filled) - len(value_shape)
         value_index = tuple(
@@ -81,15 +82,8 @@ def rewrite(match: Match, root: Node, inp_dest: Node, inp_idx: Node, inp_values:
         Load(names=("val",), input=inp_values.id, index=value_index),
         Cond(cond=BinaryExpression("<", index, extent), body=(Write(output=f"loop_{root.id}", index=out_index, values=("val",)),)),
     )
-    body: Body = inner
-    for a in reversed(axes):
-        body = (Loop(axis=a, body=body),)
-    kernel = LoopOp(body=body)
-
     frag = Graph()
-    for buf in (inp_idx, inp_values, inp_dest):
-        if buf.id not in frag.nodes:
-            frag.add_node(InputOp(), [], Tensor(buf.id, buf.output.shape, buf.output.dtype), node_id=buf.id)
+    frag.add_node(InputOp(), [], Tensor(inp_dest.id, dest_shape, inp_dest.output.dtype), node_id=inp_dest.id)
     # The destination's memory is the output's. A reader of the destination runs before the scatter
     # (``Graph.topological_order``), unless it also reads the scatter's result or the destination is a
     # program output: then it wants both, so the destination is copied once and the copy is written.
@@ -101,11 +95,4 @@ def rewrite(match: Match, root: Node, inp_dest: Node, inp_idx: Node, inp_values:
             Tensor(f"{root.id}__dest", dest_shape, inp_dest.output.dtype),
             node_id=f"{root.id}__dest",
         )
-    out_id = frag.add_node(
-        kernel,
-        [*kernel.inputs, dest_id],
-        Tensor(out.name, dest_shape, out.dtype, alias=dest_id),
-        node_id=f"loop_{root.id}",
-    )
-    frag.outputs = [out_id]
-    return frag
+    return lowered(match.graph, root, axes, inner, fragment=frag, into=dest_id)
