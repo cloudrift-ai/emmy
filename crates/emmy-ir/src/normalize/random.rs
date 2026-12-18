@@ -1515,3 +1515,39 @@ fn a_test_of_sums_quotients_and_remainders_holds_where_it_held() {
         checked(&Made::test(seed));
     }
 }
+
+/// Prototype measurement: the random kernels `FROM..TO` whose normal form is not final, and whether the form taken
+/// again is the same kernel by its identity (another order or other names) or another kernel.
+#[test]
+#[ignore]
+fn the_forms_that_are_not_final() {
+    let identity = |b: &Body| crate::identity::canonicalize_identity(b, false, None).map(|found| found.key);
+    let bound = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let (from, to) = (bound("FROM", 0), bound("TO", 1000));
+    let (mut alike, mut other, mut failed) = (0, 0, 0);
+    for seed in from..to {
+        let given = Made::kernel(seed);
+        let found = std::panic::catch_unwind(|| {
+            let normal = normalize_body(&body(&given)).ok()?;
+            let again = super::normalize_uncached(&body(&text(&normal))).ok()?;
+            Some((again != normal).then(|| identity(&again) == identity(&normal)))
+        });
+        let running = read_while_running(&body(&given));
+        match found {
+            Ok(Some(None)) => {}
+            Ok(Some(Some(true))) => {
+                alike += 1;
+                println!("seed {seed}: not final, one identity, read while running {running}");
+            }
+            Ok(Some(Some(false))) => {
+                other += 1;
+                println!("seed {seed}: not final, two identities, read while running {running}");
+            }
+            _ => {
+                failed += 1;
+                println!("seed {seed}: failed");
+            }
+        }
+    }
+    println!("TOTAL {from}..{to}: not final with one identity {alike}, with two {other}, failed {failed}");
+}
