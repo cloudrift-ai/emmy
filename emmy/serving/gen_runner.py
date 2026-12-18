@@ -33,7 +33,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field, replace
 
-from emmy.serving.release import EXPERT_GROUP, EXPERT_PREFILL_M, SUMMED_SLOT_ROWS, slot_widths
+from emmy.serving.release import EXPERT_GROUP, EXPERT_PREFILL_M, QWEN4_EXP_TEXT_TYPES, SUMMED_SLOT_ROWS, slot_widths
 from emmy.serving.twins import LayoutConflict, LayoutScope, fork_less_weights, plan_layouts
 
 logger = logging.getLogger(__name__)
@@ -1811,7 +1811,7 @@ class EmmyGenRunner:
                     # (``ExpertFFN.slots_sum``).
                     sliced = expert_slices > 1 and paging is None and not transposed
                     widths = (1, *slot_widths(decode_bucket or 0)) if sliced else (1,)
-                    qwen4_exp = getattr(text_config, "model_type", None) == "qwen4_exp_text"
+                    qwen4_exp = getattr(text_config, "model_type", None) in QWEN4_EXP_TEXT_TYPES
                     for rows in widths:
                         summed = qwen4_exp and rows <= SUMMED_SLOT_ROWS
                         wrapper = build_moe_slots_wrapper(expert_w, "slots_sum" if summed else "slots")
