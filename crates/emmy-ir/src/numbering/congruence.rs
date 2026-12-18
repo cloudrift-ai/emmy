@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::{Key, Numbering, Value};
+use super::{Key, Numbering};
 use crate::Name;
 use crate::body::Body;
 use crate::statement::Statement;
@@ -14,20 +14,27 @@ use crate::statement::Statement;
 pub fn congruent_states(body: &Body, numbering: &Numbering) -> Vec<Vec<Name>> {
     let mut sites = Sites::default();
     sites.walk(body, None, true);
-    let mut groups: Vec<((Key, &Option<Value>), Vec<Name>)> = Vec::new();
+    // What two states of one group agree in: where and how each is updated, and what the update computes.
+    let update = |name: &Name| {
+        let site = &sites.sites[name];
+        (&site.key, &numbering.numbers[site.ordinal])
+    };
+    let mut groups: Vec<Vec<Name>> = Vec::new();
     for name in &sites.order {
         let site = &sites.sites[name];
         if site.definitions != 1 || !site.candidate || sites.defining.get(name) != Some(&1) {
             continue;
         }
-        let key = (site.key.clone(), &numbering.numbers[site.ordinal]);
-        match groups.iter_mut().find(|(held, _)| *held == key) {
-            Some((_, members)) => members.push(*name),
-            None => groups.push((key, vec![*name])),
+        match groups
+            .iter_mut()
+            .find(|members| update(&members[0]) == update(name))
+        {
+            Some(members) => members.push(*name),
+            None => groups.push(vec![*name]),
         }
     }
-    let groups = groups.into_iter().map(|(_, members)| members);
-    groups.filter(|members| members.len() > 1).collect()
+    groups.retain(|members| members.len() > 1);
+    groups
 }
 
 /// Where a state is defined: its update's ordinal in the numbering's pre-order walk, the start key (the update's

@@ -1,9 +1,10 @@
-//! A block: a body seen from outside, by what it stores. Every comparison of two bodies is one of these readings.
+//! A block: a body seen from outside, by what it stores.
 //!
-//! A kernel is a block as it stands. A subroutine, a term of a sum, a branch of a select and a step of a walk are the
-//! block that stores their value at the coordinates it is computed over. What the block reads of the outside, its
-//! buffers, are its inputs, and the caller says how each is spelled: by its name where two blocks are to read the
-//! same buffers, by its place where the buffers are parameters, by nothing where any buffer will do.
+//! A subroutine, a term of a sum, a branch of a select and a step of a walk are the block that stores their value at
+//! the coordinates it is computed over. What the block reads of the outside, its buffers, are its inputs, and the
+//! caller says how each is spelled: by its name where two blocks are to read the same buffers, by its place where the
+//! buffers are parameters, by nothing where any buffer will do. A kernel's identity does not read a block yet: it
+//! hashes the scope tree ([`super::digest`]).
 //!
 //! What a store computes is its number and the coordinate expressions the number is applied to ([`Numbering`]), so
 //! neither where a statement stands nor what it is called is read.

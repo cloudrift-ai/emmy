@@ -1174,8 +1174,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   && s + 2 <= i` is `s + 2 == i`), and two that leave no point are the literal `0`. Each constraint has one spelling,
   read as a constraint on its innermost coordinate: an inclusive start (`s + 2 <= i`), an exclusive end (`i < s + 3`),
   or an equality with that coordinate on the right, the constant on the other side. No part of the shape reads the
-  constant, so one test at another offset is the same test with another integer: the copies of an unrolled step stay one
-  tree once their integers are left out (`value_numbers_apart`), which is how the roll finds them. The price is one
+  constant, so one test at another offset is the same test with another integer: the copies of an unrolled step have one
+  number once their integers are left out (`numbering::Apart`), which is how the roll finds them. The price is one
   addition where an end has no offset (`j <= i` is `j < i + 1`). The equalities stand first, then the bounds, by the
   coordinates they name from the outermost; a test that is no constraint follows, once, by rank. A coordinate is an axis
   a loop binds, or a parameter of a subroutine, which the subroutine's result is stored at. An integer of coordinates
@@ -1331,12 +1331,11 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   invariant; reciprocal multiplication is not a normalization. Names are distinct across scopes when it
   runs, as the sequential renaming leaves them.
 - `merge_congruent_states` — two accumulators whose seeds agree and whose updates compute one value once the states are
-  assumed equal hold one value at every step, and are one state. `congruent_states` in the numbering finds them:
-  candidates are accumulators updated directly in a seeded loop, each defined by one statement; groups start from the
-  update's statement type, operation, dtype and scope, and split by their members' update numbers, every grouped state
-  numbered by its group, until no group splits (optimistic value numbering; groups never come from names, and a body
-  with no two candidates in one scope is not numbered again). Placement numbers the group alike (it takes the numbering
-  that found the groups stable), so it merges the cones the members compute: the twin pivots and denominators of two
+  assumed equal hold one value at every step, and are one state. The numbering knows a state by what its update
+  computes (below), so such states have one number, and `congruent_states` reads the groups off it: candidates are
+  accumulators updated directly in a seeded loop, each defined by one statement, and a group is the candidates of one
+  statement type, operation, dtype and scope whose updates have one number. Groups never come from names. Placement
+  reads the same numbering, so it merges the cones the members compute: the twin pivots and denominators of two
   online softmaxes over one row become one pair. A member then goes when nothing reads it in its own scope but its
   update, its reads after the loop reading the member that stays: the one the loop reads while it runs, or else the
   first. Two seeded reductions of one value, each read only after the loop, are the simplest case. Two recurrences that
@@ -1408,24 +1407,30 @@ Commutative operands order by number, and operands tied on number by the layout 
 arrangement gives, so neither the source order nor the spelling reaches a number. A sum is numbered as one node over its
 affine form — its offset, and each term's coefficient beside the term's number, ordered like commutative operands — so
 `a - b` and `-b + a` number alike and the order the normal form gives a sum's terms never reaches a number. A carried
-state an operation reads
-ahead of its update — the previous step's value — is keyed by use, like every other read of a state; only a name free in
-the body is spelled. The same number applied to the same coordinate expressions in one scope is one instance — what
+state an operation reads ahead of its update — the previous step's value — is numbered by what its update computes,
+at the step the read stands at, and by its name where its loop does not start it from the operation's identity. An update
+may read another state so, or its own: the body is numbered again under what the states were found to be, twice for
+each state, which is as often as it takes to tell two bodies of that many states apart. Only a name free in the body
+is spelled. The same number applied to the same coordinate expressions in one scope is one instance — what
 placement computes once.
 
-`value_numbers_apart` is the same numbering with the integer of every affine coordinate expression taken apart: an
-index `a + 64` is the form `a`, shared as a parameter is, and the integer 64, a parameter of its own at every place
-one is written; a loop's static extent is a parameter of the loop. An offset inside a reduction then never reaches a
-number. No kernel identity reads this mode. `numbering::prove` reads it for the copies of an unrolled step: their scope
-trees are one tree once those integers are left out, every integer moves by one amount per step, and the first copy with
-its integers moved to step `j` has copy `j`'s tree with every integer keyed by its value. Two bodies that read other
+A body is also read from outside, by what it stores (`numbering/block.rs`). `block_number` is one number of a body's
+stores, each by what it computes and the coordinate expressions it is stored at, with the buffers spelled as the caller
+says: by name where two bodies are to read the same buffers, by place where the buffers are parameters. A subroutine's
+number is that of the body that stores its result at its parameters. `Apart` is the same reading with the integer of
+every affine coordinate expression taken apart: an index `a + 64` is the form `a`, shared as a parameter is, and the
+integer 64, a parameter of its own at every place one is written; a loop's static extent is a parameter of the loop. An
+offset inside a reduction then never reaches a number, and the integers are listed beside the number in an order the
+number fixes. No kernel identity reads this mode. `numbering::prove` reads it for the copies of an unrolled step: they
+have one number once those integers are left out, every integer moves by one amount per step, and the first copy with
+its integers moved to step `j` is copy `j`, integer by integer. Two bodies that read other
 buffers, or hold another number of statements, are told apart as they stand, before anything is numbered: most bodies
 that are no step say so that way. `Proved::at` is the step at a step number, or at the step a coordinate expression
 reads: the axis of the loop that walks, or the quotient of a coordinate less the step the walk starts from. There a
 reduction that grows with the step walks a range of it. A digit of a coordinate (`i % 8`, `i / 8`) is a term the
 integer added to it is taken apart from, as a choice between coordinates is, so a copy that reads at `i % 8` and one
-at `i % 8 + 8` are one tree. An integer a value is divided by, or multiplied by, moves to no zero: a copy whose divisor
-would be zero at some step is no step of the others.
+at `i % 8 + 8` have one number. An integer a value is divided by, or multiplied by, moves to no zero: a copy whose
+divisor would be zero at some step is no step of the others.
 
 ### Structural identity — `emmy-ir`'s `identity.rs`
 
