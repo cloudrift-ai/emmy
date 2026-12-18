@@ -58,11 +58,20 @@ Remove `--speculative-config` and set the context to 524,288 for long context or
 
 ## Emmy
 
-Ineligible, so the recipe carries `emmy-blocked`. The card passes the first gate. The second fails: the Transformers
-version this repository pins (5.19) does not know the `qwen4_moe` architecture, so the model cannot be traced. With
-Transformers 5.27.1 in a separate environment, 12 programs (experts, router and residual paths) trace and lower for
-sm_120, but no program covers the two attention types or the n-gram layer. No golden is committed. To unblock it,
-upgrade Transformers and add those paths.
+Ineligible in this checkout, so the recipe carries `emmy-blocked`. The card passes the first gate. The second fails:
+the Transformers version this repository pins (5.19) does not know the `qwen4_moe` architecture, so the model cannot
+be traced. With Transformers 5.27.1 in a separate environment, 12 programs (experts, router and residual paths) trace
+and lower for sm_120. That is the whole set Emmy compiles for this family: vLLM's own layers run the two attention types
+and the n-gram layer, as they do for Qwen3.8-Flash-Next. The remaining blocker is the serving path. Emmy hosts those
+layers from the 1Cat fork of vLLM, and this checkpoint needs upstream vLLM 0.35, whose layers pack their weights
+differently and are called differently.
+
+A test on this card on 2026-12-18, with those differences worked around outside the repository, had Emmy serve the
+checkpoint from the nightly image: a plain answer, a reasoning answer, a tool call and a 29K-token prompt were all
+right. With no measured schedule for the card it gave 41 tok/s for one user and 77 tok/s for four, against 180 tok/s
+for stock vLLM without MTP on other prompts. MTP does not trace for this family. No golden is committed. To unblock
+it: move Emmy's hosted layers to upstream vLLM 0.35 and Transformers 5.26 or later, support the image's Python 3.14,
+then record a golden on the card.
 
 ## Reproduce
 

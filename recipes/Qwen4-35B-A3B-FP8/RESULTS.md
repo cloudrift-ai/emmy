@@ -44,10 +44,11 @@ The full-context lane sent three requests of 261,632 prompt tokens and 512 gener
 
 ## Emmy
 
-Ineligible, so the recipe carries `emmy-blocked`. The card passes the first gate. The second fails: the Transformers
-version this repository pins (5.19) does not know the `qwen4_moe` architecture, so the model cannot be traced. The
-report of the NVFP4 recipe records how far a newer Transformers gets with that checkpoint; FP8 was not traced. No
-golden is committed.
+Ineligible in this checkout, so the recipe carries `emmy-blocked`. The card passes the first gate. The second fails:
+the Transformers version this repository pins (5.19) does not know the `qwen4_moe` architecture, so the model cannot
+be traced. With Transformers 5.27.1 in a separate environment, the same 12 programs trace and lower for sm_120 as for
+the NVFP4 checkpoint, with the experts in their stored FP8 layout. Emmy did not serve this checkpoint; the report of
+the NVFP4 recipe records a test that served that one and what remains blocked. No golden is committed.
 
 ## Reproduce
 
