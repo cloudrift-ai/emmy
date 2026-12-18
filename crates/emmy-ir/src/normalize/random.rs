@@ -1243,6 +1243,29 @@ P[0, 0] = sr",
     Ot <- add(Ot, t) over j
     O[i, j] = Ot",
     ),
+    (
+        "a byte total subtracted from a negated integer",
+        "for i in 0..3:
+  for j in 0..2:
+    i32 n = load N[i, j]
+    v = -(n)
+    for l in 0..3:
+      u8 u = load U[l, j]
+      u8 p = u * n
+      t <- maximum(t, p) over l
+    w = v - t
+    P[i, j] = w",
+    ),
+    (
+        "a byte and an integer summed and negated",
+        "for i in 0..4:
+  for j in 0..2:
+    u8 a = load U[i, j]
+    i32 b = load N[i, j]
+    s = a + b
+    i32 n = -(s)
+    P[i, j] = n",
+    ),
 ];
 
 #[test]

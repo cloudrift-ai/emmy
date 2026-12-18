@@ -189,8 +189,7 @@ fn signs_in(
 /// is affine, joined into that reader's region. The reader stands in the definition's scope, or with `across` in a
 /// scope under it. Nothing from the definition to the end of the statement that holds the reader may redefine a name
 /// the definition reads (a read of an accumulator between two updates observes the first). Both compute in one float
-/// type: a definition that is converted ahead of its reader keeps the rounding it has. An integer one keeps its wrap, so
-/// it joins only a reader that converts it and computes nothing more.
+/// type: a definition that is converted ahead of its reader keeps the rounding it has, and an integer one its wrap.
 /// What they read may have another type where [`sums_at`] says so.
 /// `across` gives the types; a kernel states its own, and there one that says a type stays.
 fn merge_affine(
@@ -245,7 +244,6 @@ fn merge_affine(
         let joined = target.value.substitute(&held);
         let one_type = match across {
             Some(types) => computed_at(definition, types).is_some_and(|own| match own {
-                Some(own) if own.is_whole() => target.value.as_var() == Some(&definition.name),
                 Some(own) => computes(target, types) == Some(own) && sums_at(&joined, types),
                 None => sums_at(&joined, types),
             }),
@@ -262,15 +260,18 @@ fn merge_affine(
     body.rebuilt(stmts)
 }
 
-/// Whether the float sum `value` computes what it does in whatever order its terms are added. Two whole-number terms
-/// would meet as whole numbers, and one is negated and scaled by an integer as one: a byte wraps. So one may be added
-/// as it is, or subtracted behind a term that is added, and any may be scaled by a float.
+/// Whether the sum `value` computes what it does in whatever order its terms are added. Two whole-number terms of
+/// another type than the sum would meet at their own type, and one is negated and scaled by an integer as one: a byte
+/// wraps. So one may be added as it is, or subtracted behind a term that is added, and any may be scaled by a float.
 fn sums_at(value: &Expression, types: &HashMap<Name, DType>) -> bool {
     let form = affine_terms(value, ExprClass::Value);
+    let sum = type_under(value, types);
     let other: Vec<f64> = form
         .terms
         .iter()
-        .filter(|(_, term)| type_under(term, types).is_some_and(|held| held.is_whole()))
+        .filter(|(_, term)| {
+            type_under(term, types).is_some_and(|held| held.is_whole() && Some(held) != sum)
+        })
         .map(|(times, _)| *times)
         .filter(|times| times.abs() == 1.0 || !form.float && times.fract() == 0.0)
         .collect();
