@@ -138,13 +138,15 @@ line.
 
 ## Numbering, identity, normalization
 
-`numbering/values.rs` is the value numbering (`value_numbers`); `digest.rs` the scope-tree hash, the use-keyed buffer
-roles and the digest; `block.rs` a body read from outside, by what it stores (`block_number`, and `Apart`, the same
-with its coordinate integers listed beside the number, which no kernel identity reads); `congruence.rs` the congruent
-carried states (`congruent_states`), read off the numbering, which knows a state by what its update computes;
-`advance.rs` the proof that bodies are one step taken again and again (`prove`), over `Apart`. Statements are keyed by
-their position in the body they sit
-in (a `StmtRef`), so a body that holds one statement object twice numbers it twice and nothing is copied first; digest
+`numbering/values.rs` is the value numbering (`value_numbers`); `block.rs` a body read from outside, by what it stores:
+`block_number`, one statement by what it gives (`Numbering::statement`), one value of a body (`value_in`), what one
+coordinate is to a body (`role`), every read and store of a body (`touches`), an index by the roles of its coordinates
+(`Form`), and `Apart`, a block with its coordinate integers listed beside the number, which no kernel identity reads.
+`digest.rs` is the use-keyed buffer roles and the identity, which is the block number of the kernel under those roles;
+`congruence.rs` the congruent carried states (`congruent_states`), read off the numbering, which knows a state by what
+its update computes; `advance.rs` the proof that bodies are one step taken again and again (`prove`), over `Apart`.
+Statements are keyed by their position in the body they sit in (a `StmtRef`), so a body that holds one statement object
+twice numbers it twice and nothing is copied first; digest
 material is a `Key` tree hashed with BLAKE3 (`Number`, 128 bits), and every order is by `Key`'s total order. A value
 carries its parameters to every statement that reads it, so a `Param` is shared, not copied, and keeps a fingerprint;
 inside a key it hashes, compares and orders as the key it holds.

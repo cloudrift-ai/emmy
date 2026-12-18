@@ -1021,7 +1021,8 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   holds a value in the loop of the last parameter it reads; taken as it stands there, which values stood together
   would follow the parameters' order, and two reductions over one range would be one loop under one order and two
   under another.
-- **The name is the content's** (`s_<12 hex>`), and one content is one object.
+- **The name is the number's** (`s_<12 hex>`, the first digits of the number of what the subroutine computes, seed
+  included), and one content is one object. The number reads no size hint and no load's type, so neither does the name.
 
 Making a subroutine is two layers, as the normal form is. `value_subroutine` is the first alone: the value over the
 bare coordinates it reads, with no canonical parameters and no name. Fusion's join takes that layer, since the normal
@@ -1052,7 +1053,7 @@ Loop kernel's identity reads its body written out as well (`LoopOp._body_identit
 part of what a kernel computes, so a Loop kernel and the tile lifted from it key off one content, and the wire of a
 kernel formed from no loop op, which is a loop op over its derived body, has the identity of the tile it was written
 from. Where a body that keeps calls is numbered, for the order and the names of its own normal form, a call of a
-canonical subroutine is spelled by the subroutine's name, the digest of its content. A recurrence is spelled out,
+canonical subroutine is spelled by the subroutine's name, the first digits of its number. A recurrence is spelled out,
 which is what a written-out kernel's identity reads.
 
 A chain of subroutines each read at cells no other path reaches is as many subroutines as it has links, and written
@@ -1382,7 +1383,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   `1 == j`. Unsupported expressions compare structurally after these rewrites.
 - The canonical order comes from the value numbering. Within a scope, blocks without a side effect come first, then
   values, then every store, alone or in a block; ties break by the value — a leaf by its number and its coordinates
-  spelled by binding depth, a block by its scope tree — with every buffer spelled by the role the body gives it
+  spelled by binding depth, a block by what is stored or folded in it — with every buffer spelled by the role the body
+  gives it
   (`values.roles`: the rank of its cell of use), so renaming buffers moves nothing unless it renames two the body cannot
   tell apart, which then order by name. Two values compare by their shape, every size, offset, multiple and constant
   left blank, and by those numbers only where the shapes tie, so a kernel at two sizes is in one order
@@ -1434,16 +1436,19 @@ divisor would be zero at some step is no step of the others.
 
 ### Structural identity — `emmy-ir`'s `identity.rs`
 
-`Body.identity()` takes the executable normal form (`normalize_body`) and keys its scope tree (`values.digest`):
-every block a node described by its statement type and its extent or predicate, every leaf an instance with its
-coordinates spelled by binding depth, each scope's members sorted, and an effect order two members must keep riding the
-later member — so neither spelling nor dependency-valid order reaches the key. Clear external argument names remain on
+`Body.identity()` takes the executable normal form (`normalize_body`) and keys what it stores (`numbering::digest`):
+each store by the number of what it computes and the coordinate expressions it is stored at, the stores sorted, and a
+body that stores nothing by what it folds. A read of a buffer the body has stored to names what was stored, so the
+order of effects is in the numbers of the stores, and neither spelling nor where a statement stands reaches the key.
+A kernel is keyed as every other body is compared (`numbering::block_number`): a subroutine, a step of a recurrence
+and a carried state are the same reading with the buffers spelled another way. Clear external argument names remain on
 executable bodies; the key is digest material. One normal form serves both, so a body keys the same whether it was held
 bare or constructed as a Loop op.
 
 - External buffers and carried states are keyed by use, never by spelling: colored by type (`identity_key(with_io=True)`)
   and by everything downstream of them, refined until the cells stop splitting. Two in one cell are told apart by
-  individualizing each in turn and ranking first the one whose tree hashes smaller; two whose trees hash alike are
+  individualizing each in turn and ranking first the one whose body numbers smaller. Two that number alike picked out
+  are told apart by the body with that one ranked next and the cells refined again; two alike there too are
   interchangeable. The ranks are the roles `b0, b1, …`: two kernels whose typed argument lists read alike in
   declaration order but assign the types to different roles key apart, and declaring the same roles in another order
   keys the same. The identity material names which buffer fills each role (`Op.canonical_buffers`), which is how the
