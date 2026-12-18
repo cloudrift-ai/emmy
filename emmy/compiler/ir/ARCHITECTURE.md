@@ -1446,10 +1446,14 @@ executable bodies; the key is digest material. One normal form serves both, so a
 bare or constructed as a Loop op.
 
 - External buffers and carried states are keyed by use, never by spelling: colored by type (`identity_key(with_io=True)`)
-  and by everything downstream of them, refined until the cells stop splitting. Two in one cell are told apart by
-  individualizing each in turn and ranking first the one whose body numbers smaller. Two that number alike picked out
-  are told apart by the body with that one ranked next and the cells refined again; two alike there too are
-  interchangeable. The ranks are the roles `b0, b1, …`: two kernels whose typed argument lists read alike in
+  and by everything downstream of them, refined until the cells stop splitting. Those in one cell are tied, and
+  take the order the kernel has its least number under: each is ranked next in turn, the cells are refined again, and
+  the search goes on from there (the canonical labeling of a graph, by individualization and refinement). Of the
+  tied, only those the kernel numbers least with are followed, and one whose first full order has the number of an
+  order found before is a buffer followed before, under another name. So a kernel has one identity however its
+  buffers are named, whether or not two tied buffers can change places. The search has no bound: no stored kernel
+  takes more than two full orders, and a kernel made to defeat the refinement takes many.
+  The ranks are the roles `b0, b1, …`: two kernels whose typed argument lists read alike in
   declaration order but assign the types to different roles key apart, and declaring the same roles in another order
   keys the same. The identity material names which buffer fills each role (`Op.canonical_buffers`), which is how the
   kernel cache rebinds a hit. The type a load says is its buffer's fact, which the role holds: no load is keyed by
