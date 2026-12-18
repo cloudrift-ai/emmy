@@ -209,24 +209,25 @@ written out, so one the lowering wrote would keep the cell and one the roll form
 
 `normalize/calls.rs` expands a call (`expand_calls`): the subroutine's body in place of the call, at its arguments,
 under names of its own, each statement at the outermost loop around the call that binds what it reads. A subroutine is
-expanded once per demand: a second call at the same arguments, simplified under the loops around it, reads the value
-of the first for as long as the scope that holds it is open, since a layer reads one producer along many paths. A nest
-that would grow past 256 statements for each statement the body has is refused: a chain of subroutines each read at
-several cells, which only a recurrence holds. The bound is one nest's, since the nests beside it are work of their
-own. Placement and the merges of sibling loops then share what two expanded bodies have in common. The merge of reduce
-loops (`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step), parts a loop whose
+expanded once per demand: a second call at the same arguments, simplified under the loops around it, reads the value of
+the first for as long as the scope that holds it is open, since a layer reads one producer along many paths. A nest that
+would grow past 256 statements for each statement the body has is refused: a chain of subroutines each read at several
+cells, which only a recurrence holds. The bound is one nest's, since the nests beside it are work of their own.
+Placement and the merges of sibling loops then share what two expanded bodies have in common. The merge of reduce loops
+(`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step), parts a loop whose
 reductions stand at places of their own (`reductions_apart`) and makes the loops at one place of their chain of
-dependences one loop. `normalize/ranges.rs` gives each reduction its direction with every one in a loop of its own,
-and hands the body back as it was where none turns. One whose reads all go down over a range a guard bounds, at the
-smallest or largest of sides, turns over its axis (`turned`): its range stands mirrored in the axis, so no read carries
-the range's bounds, and a convolution from its newest tap is the one from its oldest. Any other turns over its range. It then moves to the places it reads only where every one is proved inside
-its axis. One that reads both ways counts its trips from 0 and turns over them. A loop around such a one, where that
-one's range reads its axis, is decided first, with the loops inside read both ways; only a tie decides those inside
-under each of its ways. It also gives a guarded reduction the range its guard leaves (`guards_as_ranges`). The merge
-of nests (`normalize/nests.rs`) is the step between two runs of the operations: it takes what each store computes as a
-nest of its own and puts the nests back over the loops they share, `cut` giving each coordinate its digits, `Shared`
-saying which coordinates are one, and `Tree` which nests stand in one loop. A nest is compared by its reductions each in
-its own loop and direction, since the loop they stand in holds other nests' too.
+dependences one loop. `normalize/ranges.rs` gives each reduction its direction with every one in a loop of its own, and
+hands the body back as it was where none turns. One whose reads all go down over a range a guard bounds, at the smallest
+or largest of sides, turns over its axis (`turned`): its range stands mirrored in the axis, so no read carries the
+range's bounds, and a convolution from its newest tap is the one from its oldest. Any other turns over its range. It
+then moves to the places it reads only where every one is proved inside its axis. One that reads both ways counts its
+trips from 0 and turns over them. A loop around such a one, where that one's range reads its axis, is decided first,
+with the loops inside read both ways; only a tie decides those inside under each of its ways. It also gives a guarded
+reduction the range its guard leaves (`guards_as_ranges`). The merge of nests (`normalize/nests.rs`) is the step between
+two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over the
+loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree` which
+nests stand in one loop. A nest is compared by its reductions each in its own loop and direction, since the loop they
+stand in holds other nests' too.
 
 `normalize/demand.rs` gathers what every value is read under from the whole body first, its readers in the scopes below
 among them (`Facts`: a polyhedron beside the tests that are no constraint), and simplifies after. `selects.rs` reads a

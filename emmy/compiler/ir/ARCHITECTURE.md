@@ -699,31 +699,30 @@ historical f32 SSA convention, so Torch's `bitwise_not` spelling is a logical ze
 bool-stamped values use the same semantics. Integer complement is not inferred from that name and fails closed until
 it has a typed consumer.
 
-No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion
-rules live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load`, `Assign`, `Accum` and
-`Write` its dtype by promotion.
-`explicit_conversions` then makes every operation take its operands at the dtype it computes at: natively at f16
-where the target has the operation there (`target.native_f16_ops`) and every operand is f16, over integers where
-every operand is one, else in f32 with the result converted once. A value read at another dtype gets a definition
-of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, an
-`Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the
-buffer's element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number,
-it is converted once. A literal operand is spelled at its operation's dtype. A name the body only reads (an axis, a
-symbolic size, a thread coordinate) is an integer. The nodes of one affine region compute at one dtype and stay one
-definition. The normal form joins a definition into its reader's region only where both compute at one float type and
-no two whole-number terms would meet in it: two such terms, or one negated ahead of every added one, compute as whole
-numbers, and a byte wraps. `check_types` (the crate's `types` module, exported by the statement package) is the same property as a
-check that names the first statement leaving a type or a conversion out. A `FragmentLoad` says the element type of
-its source and of its fragment, and a `RegFragment` its own. A `RegStore` epilogue is a body of its own, typed by
-`epilogue_conversions` over the f32 elements of its accumulators (a float load widened to f32 by a conversion, a
-select at f32) and checked like any. Two kinds of statement are exempt until they are typed too, and the check lists
-them: the cross-thread combine programs (`TreeHalve`, `WarpShuffle`, `WarpBroadcast`), and a `FragmentApply`
-operand's conversion to f32, which the PTX compiler types where it compiles it, because its operands are register
-elements only the compiler names; a combine takes the type its states are held at. An index `Let` with no dtype is
-an integer whose width the compiler takes from its expression.
-`check_input` (the crate's `input` module) is what `lowering/cuda` asks of every kernel before it compiles one:
-`check_types`, one flat index on every `Load`, `Write` and `CpAsyncCopy` that its dimensions do not define, no
-loop left asking for unrolling, and a layout and a role the lane-to-element table has on every fragment statement.
+No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion rules
+live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load`, `Assign`, `Accum` and `Write`
+its dtype by promotion. `explicit_conversions` then makes every operation take its operands at the dtype it computes at:
+natively at f16 where the target has the operation there (`target.native_f16_ops`) and every operand is f16, over
+integers where every operand is one, else in f32 with the result converted once. A value read at another dtype gets a
+definition of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, an
+`Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the buffer's
+element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number, it is
+converted once. A literal operand is spelled at its operation's dtype. A name the body only reads (an axis, a symbolic
+size, a thread coordinate) is an integer. The nodes of one affine region compute at one dtype and stay one definition.
+The normal form joins a definition into its reader's region only where both compute at one float type and no two
+whole-number terms would meet in it: two such terms, or one negated ahead of every added one, compute as whole numbers,
+and a byte wraps. `check_types` (the crate's `types` module, exported by the statement package) is the same property as
+a check that names the first statement leaving a type or a conversion out. A `FragmentLoad` says the element type of its
+source and of its fragment, and a `RegFragment` its own. A `RegStore` epilogue is a body of its own, typed by
+`epilogue_conversions` over the f32 elements of its accumulators (a float load widened to f32 by a conversion, a select
+at f32) and checked like any. Two kinds of statement are exempt until they are typed too, and the check lists them: the
+cross-thread combine programs (`TreeHalve`, `WarpShuffle`, `WarpBroadcast`), and a `FragmentApply` operand's conversion
+to f32, which the PTX compiler types where it compiles it, because its operands are register elements only the compiler
+names; a combine takes the type its states are held at. An index `Let` with no dtype is an integer whose width the
+compiler takes from its expression. `check_input` (the crate's `input` module) is what `lowering/cuda` asks of every
+kernel before it compiles one: `check_types`, one flat index on every `Load`, `Write` and `CpAsyncCopy` that its
+dimensions do not define, no loop left asking for unrolling, and a layout and a role the lane-to-element table has on
+every fragment statement.
 
 `Select` uses the common dtype of its branch values, and type propagation gives its consumers that same dtype.
 Selecting between two FP16 values must preserve the rounding of a subsequent FP16 product; promoting the selection
@@ -814,22 +813,23 @@ normal form of the operations: every exact simplification, every value once at t
 sibling reduce loops over one range merged, the nests of the stores over the loops they share, the canonical order and
 names. Every value says its type at the head of the operations, every step keeps or says the type of what it writes, and
 the types the operands give are dropped as the last step of all, so no step reads a type another dropped. The second is
-the rule for what is a subroutine, which reads the first and makes each value that is repeated work a subroutine. Where those values hold a chain it is rolled, where they hold copies these are merged, and the rule reads
-the kernel again. `normalize_body` is both; `written_out` is the first alone. The form is read off the computation
-alone: the subroutines a body was given are written out before the rule reads it, so they decide nothing, and one kernel
-has one form whatever it was joined from. Written out and formed again, a kernel is the kernel it was: the rule names
-values and never respells one, so the rule finds the same ones again. What a value is read under is read only once equal
-values are one, so a value two readers share and the same value written once per reader are one kernel.
+the rule for what is a subroutine, which reads the first and makes each value that is repeated work a subroutine. Where
+those values hold a chain it is rolled, where they hold copies these are merged, and the rule reads the kernel again.
+`normalize_body` is both; `written_out` is the first alone. The form is read off the computation alone: the subroutines
+a body was given are written out before the rule reads it, so they decide nothing, and one kernel has one form whatever
+it was joined from. Written out and formed again, a kernel is the kernel it was: the rule names values and never
+respells one, so the rule finds the same ones again. What a value is read under is read only once equal values are one,
+so a value two readers share and the same value written once per reader are one kernel.
 
 So one computation has one form however its source spells it. `tests/compiler/passes/test_one_form_per_computation.py`
 holds 21 spellings of a causal convolution with a carried history to one kernel, at two to nine tokens, and
 `normalize/random.rs` runs small random kernels as given and in their normal form and asks for one answer: the same
 values, an infinity the same infinity, no read further than the given kernel's loops reach, and a form that is its own
-normal form. Two kinds of kernel may be formed again into another form: a total read while it runs and at its end,
-whose end a subroutine computes and the next round turns on its own, and a subroutine whose parameters two orders
-read alike. Two things are left as they are written. One chain of operations over other buffers stays written once for each, since one name
-for both would be a call of code no loop repeats. The factor of a scaled sum stays where its source put it, on each
-term or on the sum.
+normal form. Two kinds of kernel may be formed again into another form: a total read while it runs and at its end, whose
+end a subroutine computes and the next round turns on its own, and a subroutine whose parameters two orders read alike.
+Two things are left as they are written. One chain of operations over other buffers stays written once for each, since
+one name for both would be a call of code no loop repeats. The factor of a scaled sum stays where its source put it, on
+each term or on the sum.
 
 **The roll: a chain of values that are one step is one recurrence.** A Python loop leaves the tracer unrolled: the
 value step `j` computes reads the value step `j - 1` computed. Joined, each is a subroutine that calls the one before,
