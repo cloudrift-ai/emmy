@@ -471,17 +471,14 @@ fn within(sites: &[Site], given: &[Site], moved: &[Site]) -> bool {
     let (extents, stands, _) = parameters_of(&all);
     let mut whole = Reached::new();
     reached(&sites[0].at(&stands), &over(&extents), &mut whole);
-    // An index read through a value has no range: it is read where the value says, at a cell of the box as at a call.
-    whole.iter().all(
-        |(read, whole)| match (each.get(read).copied().flatten(), whole) {
-            (Some(each), Some(whole)) => each.hull(*whole) == each,
-            (each, whole) => each.is_none() && whole.is_none(),
-        },
-    )
+    whole.iter().all(|(read, whole)| {
+        let each = each.get(read).copied().flatten();
+        each.zip(*whole)
+            .is_some_and(|(each, whole)| each.hull(whole) == each)
+    })
 }
 
-/// `sites` by the subroutine each is a call of. The values read one way are calls of one where its box reads no
-/// further than they do between them ([`within`]), and so is a value that is
+/// `sites` by the subroutine each is a call of. The values read one way are calls of one, and so is a value that is
 /// another at a place of its own ([`Site::placed_at`]). Of two that are each the other's, the one of fewer parameters is
 /// read as the other, and of two with as many the one that reads them less plainly. The first value's first.
 pub(super) fn by_subroutine(sites: Vec<Site>) -> Result<Vec<Vec<Site>>> {
@@ -503,20 +500,7 @@ pub(super) fn by_subroutine(sites: Vec<Site>) -> Result<Vec<Vec<Site>>> {
         let content = way.as_ref().map(|way| way.content.clone());
         (sites[0].parameters.len(), plain, content)
     });
-    // A group's box spans what each of its values passes: a value that would take it past what they read between them
-    // is a subroutine of its own.
-    let mut groups: Vec<Vec<Site>> = Vec::new();
-    for (_, sites) in ways {
-        let mut parts: Vec<Vec<Site>> = Vec::new();
-        for site in sites {
-            let fits = |part: &Vec<Site>| within(part, from_ref(&site), from_ref(&site));
-            match parts.iter().position(fits) {
-                Some(at) => parts[at].push(site),
-                None => parts.push(vec![site]),
-            }
-        }
-        groups.extend(parts);
-    }
+    let mut groups: Vec<Vec<Site>> = ways.into_iter().map(|(_, sites)| sites).collect();
     for at in 0..groups.len() {
         for over in (0..groups.len()).rev() {
             if over == at || groups[over].is_empty() {

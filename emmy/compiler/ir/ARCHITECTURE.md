@@ -1005,10 +1005,8 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
   greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where the calls read one part
   of each multiple and nothing between (the first three rows of every 64), the multiple is one side of the box and the
-  part another, so the box holds no row between the parts. A value whose call would take the box past what the calls
-  read between them is a subroutine of its own: a cut stores the whole box. A side counts its steps from the least,
-  as the loops of the kernel that stores the subroutine do: the body has the least and the step, and a call takes them
-  off.
+  part another, so the box holds no row between the parts. A side counts its steps from the least, as the loops of the
+  kernel that stores the subroutine do: the body has the least and the step, and a call takes them off.
 - **The order of the parameters is their roles'.** An argument's role is the number of the value with that argument
   singled out and every buffer left unnamed. The order the kernel states them in follows where its statements stand,
   which differs between two sites. Roles are compared by what they hold, never by a hash. Arguments of one role are
@@ -1374,8 +1372,7 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first
   block of two. The constant of a dividend keeps no divisor that every value has to spare: for `k` in `0..4`, `(5 - k)
   / 2` is `(3 - k) / 2 + 1`. A quotient of coordinates is an integer in a test as it is in an index: `5 / 3 == j` is
-  `1 == j`, and a test of a never negative value's quotient by a literal is the test of the value: `i / 2 < 1` is
-  `i < 2`. Unsupported expressions compare structurally after these rewrites.
+  `1 == j`. Unsupported expressions compare structurally after these rewrites.
 - The canonical order comes from the value numbering. Within a scope, blocks without a side effect come first, then
   values, then every store, alone or in a block; ties break by the value — a leaf by its number and its coordinates
   spelled by binding depth, a block by its scope tree — with every buffer spelled by the role the body gives it

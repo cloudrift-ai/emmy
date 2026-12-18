@@ -1363,20 +1363,6 @@ for j in 0..3:
   v = o * y
   O[j] = v",
     ),
-    (
-        "two rows read alike, whose box would hold a row no read reaches",
-        "for i in 0..4:
-  for k in 0..3:
-    x = load X[2 * (i % 2) + 2, k]
-    e = exp(x)
-    s <- add(s, e) over k
-  for k in 0..3:
-    y = load X[2 * (i / 2 * 2) + 2, k]
-    f = exp(y)
-    t <- add(t, f) over k
-  p = s * t
-  O[i] = p",
-    ),
 ];
 
 #[test]
@@ -1385,18 +1371,6 @@ fn the_reviewed_kernels_give_one_answer() {
         let checked = std::panic::catch_unwind(|| checked(kernel));
         assert!(checked.is_ok(), "{name}");
     }
-}
-
-#[test]
-fn a_test_of_a_quotient_is_the_test_of_its_value() {
-    let walk = REVIEWED
-        .iter()
-        .find(|(name, _)| *name == "a walk read backwards")
-        .unwrap()
-        .1;
-    let quotient = walk.replace("v0 when j < 2", "v0 when j / 2 < 1");
-    assert_ne!(quotient, walk);
-    assert_eq!(checked(&quotient), checked(walk));
 }
 
 #[test]
