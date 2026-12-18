@@ -167,11 +167,28 @@ struct Tied<'a> {
 type Order = (Number, HashMap<Name, usize>);
 
 impl Tied<'_> {
+    /// The body's number with each buffer keyed by its place in `rank`, or by its cell of use where it has none.
+    fn number(&self, rank: &HashMap<Name, usize>, cell: &Cells) -> Number {
+        let keyed = Keyed {
+            colors: self.colors,
+            rank,
+            cell,
+        };
+        numbered(self.body, &|name| keyed.key(name), self.chains, false).number()
+    }
+
     /// The least number the body takes over the orders of its buffers that `rank` and their cells of use leave open,
-    /// and that order; with no `seen`, the first such order there is. Buffers of one cell are tied: those the body has
-    /// the least number with when fixed next are tried, the others told apart as far as that tells, and the least
-    /// result stands. Two orders of one number are one body, so a tied buffer whose first order
-    /// has the number of an order `seen` before is a buffer tried before over again, and is not tried.
+    /// and an order it takes it under. This is the canonical labeling of a graph, by individualization and refinement.
+    ///
+    /// Buffers of one cell are tied. Each of them is fixed next in turn, the others are told apart as far as that
+    /// tells ([`cells`]), and the search goes on from there; the least number it finds stands. Two rules keep it short,
+    /// and neither reads a name. Of the tied buffers, only those that give the body its least number when fixed are
+    /// followed. And two full orders of one number are one body under two namings, so a buffer whose first full order
+    /// has a number `seen` before leads where a buffer followed before led, and is not followed. With no `seen` the
+    /// first full order is the answer, which is all that second rule asks for.
+    ///
+    /// The search is exact and has no bound. Buffers that fixing one of them never tells apart, in a body that is not
+    /// the same with them exchanged, cost a search each at every depth.
     fn least(
         &self,
         mut rank: HashMap<Name, usize>,
@@ -189,13 +206,7 @@ impl Tied<'_> {
             let fixed = tied.iter().map(|name| {
                 let mut rank = rank.clone();
                 rank.insert(*name, rank.len());
-                let keyed = Keyed {
-                    colors: self.colors,
-                    rank: &rank,
-                    cell: &cell,
-                };
-                let numbering = numbered(self.body, &|name| keyed.key(name), self.chains, false);
-                (numbering.number(), rank)
+                (self.number(&rank, &cell), rank)
             });
             let fixed: Vec<Order> = fixed.collect();
             let lowest = fixed.iter().map(|(so_far, _)| so_far).min();
@@ -225,88 +236,7 @@ impl Tied<'_> {
             }
             return least;
         }
-        let keyed = Keyed {
-            colors: self.colors,
-            rank: &rank,
-            cell: &cell,
-        };
-        let numbering = numbered(self.body, &|name| keyed.key(name), self.chains, false);
-        #[cfg(test)]
-        coarse::ORDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        (numbering.number(), rank)
-    }
-}
-
-/// A body compared from coarse to fine, to measure what each step tells and costs.
-#[cfg(test)]
-pub(crate) mod coarse {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Instant;
-
-    use super::*;
-    use crate::numbering::{hash_parts, params_key};
-
-    /// The full orders the tie step has numbered a body under.
-    pub static ORDERS: AtomicUsize = AtomicUsize::new(0);
-
-    pub struct Levels {
-        /// The statements as a set, every buffer alike, and how many buffers there are.
-        pub alike: Number,
-        /// The buffers as a set, each by its cell of use, and the statements as a set under those.
-        pub by_use: Number,
-        /// The body under the one order of its buffers.
-        pub ordered: Number,
-        /// The sizes of the groups of buffers their cells of use leave tied.
-        pub tied: Vec<usize>,
-        pub orders: usize,
-        pub seconds: [f64; 3],
-    }
-
-    fn statements(numbering: &Numbering) -> Key {
-        let mut keys: Vec<Key> = (0..numbering.refs.len())
-            .map(|at| match (&numbering.numbers[at], &numbering.blocks[at]) {
-                (Some((number, params)), _) => {
-                    Key::tuple([Key::Num(number.clone()), params_key(params)])
-                }
-                (None, Some((header, params))) => Key::tuple([header.clone(), params_key(params)]),
-                (None, None) => Key::None,
-            })
-            .collect();
-        keys.sort();
-        Key::Tuple(keys)
-    }
-
-    pub fn levels(body: &Body) -> Levels {
-        let start = Instant::now();
-        let numbering = numbered(body, &|_| Key::None, Chains::Flat, false);
-        let buffers = Key::Int(numbering.buffers.len() as i64);
-        let alike = hash_parts([buffers, statements(&numbering)]);
-        let first = start.elapsed().as_secs_f64();
-
-        let start = Instant::now();
-        let mut cell: Cells = HashMap::new();
-        let numbering = cells(body, None, &HashMap::new(), &mut cell, Chains::Flat);
-        let mut inputs: Vec<Key> = cell.values().cloned().collect();
-        inputs.sort();
-        let by_use = hash_parts([Key::Tuple(inputs), statements(&numbering)]);
-        let tied: Vec<usize> = partition(&cell)
-            .iter()
-            .map(Vec::len)
-            .filter(|size| *size > 1)
-            .collect();
-        let second = start.elapsed().as_secs_f64();
-
-        let start = Instant::now();
-        let before = ORDERS.load(Ordering::Relaxed);
-        let (ordered, _) = digest(body, None, Chains::Flat);
-        Levels {
-            alike,
-            by_use,
-            ordered,
-            tied,
-            orders: ORDERS.load(Ordering::Relaxed) - before,
-            seconds: [first, second, start.elapsed().as_secs_f64()],
-        }
+        (self.number(&rank, &cell), rank)
     }
 }
 

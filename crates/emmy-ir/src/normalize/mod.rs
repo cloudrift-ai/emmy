@@ -214,17 +214,6 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
     operations(&ruled)
 }
 
-/// Prototype measurement: how often the operations are formed and ordered, and the time each takes.
-pub(crate) mod spent {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    pub const RELAXED: Ordering = Ordering::Relaxed;
-    pub static FORMS: AtomicU64 = AtomicU64::new(0);
-    pub static ROUNDS: AtomicU64 = AtomicU64::new(0);
-    pub static ORDERS: AtomicU64 = AtomicU64::new(0);
-    pub static ORDER_NANOS: AtomicU64 = AtomicU64::new(0);
-    pub static FORM_NANOS: AtomicU64 = AtomicU64::new(0);
-}
-
 /// [`operations`], computed afresh.
 fn operations_uncached(body: &Body) -> Result<Body> {
     // A call is one value of the body, and what it calls is canonical before the body is ordered: the order and the
@@ -233,13 +222,11 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
     let first = rename_ssa_sequential(&topological_sort(body)?);
-    // The split feeds the steps ahead of it, so the steps run again after a split that changed the body. The order
-    // permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
-    // turn spells by: the form is final when one whole round leaves the body alone.
-    spent::FORMS.fetch_add(1, spent::RELAXED);
-    let begun = std::time::Instant::now();
+    // The split feeds the steps ahead of it, so the steps run again after a split that changed the body, until one
+    // whole round leaves it alone. The order permutes and names, and ranks the operands inside a value by the places
+    // it gave. It reads what each statement computes and no step ahead of it reads the order, so it is taken once, of
+    // the body the rounds leave.
     let settled = until_final(first, "the normal form of the operations", |stmts| {
-        spent::ROUNDS.fetch_add(1, spent::RELAXED);
         let prepared = prepare_body(stmts)?;
         let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
         if split != prepared {
@@ -247,11 +234,7 @@ fn operations_uncached(body: &Body) -> Result<Body> {
         }
         Ok((prepared != *stmts).then_some(prepared))
     })?;
-    let ordering = std::time::Instant::now();
     let settled = drop_unread_values(&canonical_order(&settled)?);
-    spent::ORDERS.fetch_add(1, spent::RELAXED);
-    spent::ORDER_NANOS.fetch_add(ordering.elapsed().as_nanos() as u64, spent::RELAXED);
-    spent::FORM_NANOS.fetch_add(begun.elapsed().as_nanos() as u64, spent::RELAXED);
     Ok(drop_computed_types(&settled))
 }
 
@@ -1264,90 +1247,6 @@ v3 = exp(v2)",
 }
 
 /// What the tests of the steps share: a body from its text, texts back, and the fields they assert on.
-#[cfg(test)]
-mod order_once {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Instant;
-
-    use super::testing::{body, text};
-    use super::{normalize_body, normalize_uncached, spent};
-    use crate::identity::canonicalize_identity;
-
-    /// Prototype measurement: the stored kernels of `EMMY_KERNEL_TEXTS` in normal form, written to `EMMY_FORMS_OUT`
-    /// with their identities, and how often and how long the operations were formed and ordered.
-    #[test]
-    #[ignore]
-    fn the_stored_kernels_formed() {
-        let folder = std::env::var("EMMY_KERNEL_TEXTS").unwrap();
-        let out = std::env::var("EMMY_FORMS_OUT").unwrap();
-        std::fs::create_dir_all(&out).unwrap();
-        let mut files: Vec<_> = (std::fs::read_dir(folder).unwrap())
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        files.sort();
-        let (next, forms) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
-        let begun = Instant::now();
-        std::thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| {
-                    loop {
-                        let at = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(file) = files.get(at) else { break };
-                        let given = body(&std::fs::read_to_string(file).unwrap());
-                        let started = Instant::now();
-                        let normal = normalize_body(&given).unwrap();
-                        let seconds = started.elapsed().as_secs_f64();
-                        let identity = canonicalize_identity(&normal, false, None).unwrap().key;
-                        let name = file.file_name().unwrap().to_str().unwrap().to_string();
-                        forms.lock().unwrap().push((name, normal, identity, seconds));
-                    }
-                });
-            }
-        });
-        let read = |held: &std::sync::atomic::AtomicU64| held.load(spent::RELAXED);
-        let seconds = |held: &std::sync::atomic::AtomicU64| read(held) as f64 / 1e9;
-        let forms = forms.into_inner().unwrap();
-        println!(
-            "FORMED {} kernels: wall {:.0} s, cpu {:.0} s | operations formed {} times in {} rounds, {:.0} s | ordered {} times, {:.0} s",
-            forms.len(),
-            begun.elapsed().as_secs_f64(),
-            forms.iter().map(|form| form.3).sum::<f64>(),
-            read(&spent::FORMS),
-            read(&spent::ROUNDS),
-            seconds(&spent::FORM_NANOS),
-            read(&spent::ORDERS),
-            seconds(&spent::ORDER_NANOS),
-        );
-        let mut ids = String::new();
-        for (name, normal, identity, _) in &forms {
-            std::fs::write(format!("{out}/{name}"), text(normal)).unwrap();
-            ids += &format!("{name} {identity}\n");
-        }
-        std::fs::write(format!("{out}.ids"), ids).unwrap();
-        let (next, moved) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
-        std::thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| {
-                    loop {
-                        let at = next.fetch_add(1, Ordering::Relaxed);
-                        let Some((name, normal, identity, _)) = forms.get(at) else { break };
-                        let again = normalize_uncached(&body(&text(normal))).unwrap();
-                        if again != *normal {
-                            let other = canonicalize_identity(&again, false, None).unwrap().key;
-                            moved.lock().unwrap().push((name.clone(), other == *identity));
-                        }
-                    }
-                });
-            }
-        });
-        let moved = moved.into_inner().unwrap();
-        let alike = moved.iter().filter(|(_, alike)| *alike).count();
-        println!("NOT FINAL {}: one identity {alike}, two identities {}", moved.len(), moved.len() - alike);
-        println!("{moved:?}");
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod testing {
     use std::sync::Arc;
