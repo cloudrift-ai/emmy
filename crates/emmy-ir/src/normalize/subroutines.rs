@@ -37,7 +37,7 @@ pub(crate) fn is_store(name: &Name) -> bool {
     *name == Name::from(RETURN) || *name == Name::from(VALUE)
 }
 
-/// How many digits of its content's digest a subroutine's name holds, as a kernel's name does.
+/// How many digits of its number a subroutine's name holds, as a kernel's name does.
 const NAME_DIGITS: usize = 12;
 
 type Table = Mutex<HashMap<(String, Names), Weak<Subroutine>>>;
@@ -226,12 +226,10 @@ fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         .collect();
     let spelled = unnamed.with_buffers(placeholders);
     let text = definition_text(&spelled)?.join("\n");
-    // A size hint guides tuning, and the type a load says is its buffer's fact: neither is part of a kernel's
-    // identity, so neither is part of a seam's name. One kernel offers the same seams whatever size its program was
-    // hinted at, and whether or not its loads say their types. The table still tells them apart.
-    let named = definition_text(&spelled.without_load_types())?.join("\n");
-    let key = digest(&without_hints(&named));
-    let name = Name::from(format!("s_{}", &key[..NAME_DIGITS]).as_str());
+    // A size hint guides tuning, and the type a load says is its buffer's fact: the number reads neither, so one kernel
+    // offers the same seams whatever size its program was hinted at, and whether or not its loads say their types. The
+    // table still tells them apart.
+    let name = Name::from(format!("s_{}", &unnamed.number().hex()[..NAME_DIGITS]).as_str());
     // The text names the seed and the subroutines the body calls, and a name leaves those two out: the content
     // holds theirs, so one object is one definition all the way down.
     let mut exact = text;
@@ -271,22 +269,6 @@ fn digest(text: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-/// `text` with every size hint (`~N` after an extent, the one place the text spells `~`) taken off.
-fn without_hints(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '~' {
-            while chars.peek().is_some_and(char::is_ascii_digit) {
-                chars.next();
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// The statements of a kernel that stores one value, the axes of the loops around its store, and the store.

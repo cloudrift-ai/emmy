@@ -52,11 +52,11 @@
     "  add[0, 0, a0] = v0"
    ]},"inputs":["add__place_f635b10ee3_0","x2"],"outputs":[["add","f16",[1,1,64]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["add__place_711f2cb519_0__partial"],"nodes":[
+  {"loop_ir":{"inputs":["x1","x0"],"outputs":["add__place_9a77ca5a85_0__partial"],"nodes":[
    {"id":"x0","op":"input","outputs":[["x0","f16",[1,1,64]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[64,64]]]},
-   {"id":"add__place_711f2cb519_0__partial","op":"loop","attrs":{"body":[
-    "sub s_9a9c1fc0e79d(p0 in 0..2, p1 in 0..64) -> acc0:",
+   {"id":"add__place_9a77ca5a85_0__partial","op":"loop","attrs":{"body":[
+    "sub s_20e969f14eb5(p0 in 0..2, p1 in 0..64) -> acc0:",
     "  for a0 in 32 * p0..32 * p0 + 32 of 64 window(parent=a0 in 0..64, partition=true):",
     "    in0 = load x0[0, 0, a0]",
     "    in1 = load x1[p1, a0]",
@@ -64,9 +64,9 @@
     "    acc0 <- add(acc0, v0) over a0",
     "for a0 in 0..2:",
     "  for a1 in 0..64:",
-    "    v0 = call s_9a9c1fc0e79d[x0, x1](a0, a1)",
-    "    add__place_711f2cb519_0__partial[a0, 0, a1] = v0"
-   ]},"inputs":["x1","x0"],"outputs":[["add__place_711f2cb519_0__partial","f32",[2,1,64]]]}
+    "    v0 = call s_20e969f14eb5[x0, x1](a0, a1)",
+    "    add__place_9a77ca5a85_0__partial[a0, 0, a1] = v0"
+   ]},"inputs":["x1","x0"],"outputs":[["add__place_9a77ca5a85_0__partial","f32",[2,1,64]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["add__place_f635b10ee3_0__partial"],"outputs":["add__place_f635b10ee3_0"],"nodes":[
    {"id":"add__place_f635b10ee3_0__partial","op":"input","outputs":[["add__place_f635b10ee3_0__partial","f32",[2,1,64]]]},
@@ -81,7 +81,7 @@
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@s_12baa1723eda":"cut"},"children":[1,2]},
+  {"parent":0,"arm":{"PLACE@s_b29fb98e7914":"cut"},"children":[1,2]},
   {"parent":1,"arm":{"REDUCE":"g2k"},"children":[3,4]}
  ],
  "rows": [

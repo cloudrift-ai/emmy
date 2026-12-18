@@ -17,15 +17,15 @@
    {"id":"w","op":"input","outputs":[["w","f16",[{"sym":"seq_len","hint":512},128]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[{"sym":"seq_len","hint":512},128]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_546983ed8788(p0 in 0..seq_len, p1 in 0..128) -> v0:",
+    "sub s_0c60faf71828(p0 in 0..seq_len, p1 in 0..128) -> v0:",
     "  f16 in0 = load sx[p0, p1]",
     "  f16 in1 = load x[p0, p1]",
     "  v0 = in0 * in1",
     "for a0 in 0..seq_len:",
     "  for a1 in 0..seq_len:",
     "    for a2 in 0..128:",
-    "      v0 = call s_546983ed8788[sx, x](a0, a2)",
-    "      v1 = call s_546983ed8788[sw, w](a1, a2)",
+    "      v0 = call s_0c60faf71828[sx, x](a0, a2)",
+    "      v1 = call s_0c60faf71828[sw, w](a1, a2)",
     "      f32 v2 = v0 * v1",
     "      acc0 <- add(acc0, v2) over a2",
     "    o[a0, a1] = acc0"

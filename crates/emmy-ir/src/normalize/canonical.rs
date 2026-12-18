@@ -12,9 +12,7 @@ use crate::body::{Body, free_names, unique};
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType};
 use crate::field::Rewriter;
-use crate::numbering::{
-    Chains, Key, Numbering, role_key, roles, spelled_key, statement_tree, value_numbers,
-};
+use crate::numbering::{Chains, Key, Numbering, role_key, roles, spelled_key, value_numbers};
 use crate::order::ordering_constraints_within;
 use crate::statement::*;
 use crate::{Name, Result};
@@ -239,7 +237,7 @@ fn renamed(body: &Body, kept: Option<HashSet<Name>>) -> Body {
 // --- the canonical order --------------------------------------------------------------------------------
 
 /// `body` with every scope's members in the canonical order: dependency-valid, then by the sibling's category and by
-/// what it computes, its scope tree under each of `numberings` in turn. `outer` are the names the scope around the body
+/// what it gives under each of `numberings` in turn. `outer` are the names the scope around the body
 /// binds (`ordering_constraints_within`).
 fn ordered(body: &Body, numberings: &[Numbering], outer: &HashSet<Name>) -> Result<Body> {
     let rebuilt = body.try_map_each(&mut |stmt| {
@@ -253,14 +251,13 @@ fn ordered(body: &Body, numberings: &[Numbering], outer: &HashSet<Name>) -> Resu
             .collect();
         Ok(with_bodies(stmt, bodies?))
     })?;
-    let mut effects = HashMap::new();
     let priorities: Vec<Key> = (0..body.len())
         .map(|index| {
             let here = body.at(index);
             let category = Key::Int(ties::sibling_category(here.stmt()));
             let trees = numberings
                 .iter()
-                .map(|numbering| Key::Num(statement_tree(numbering, &here, &mut effects)));
+                .map(|numbering| Key::Num(numbering.statement(&here)));
             Key::tuple([category].into_iter().chain(trees))
         })
         .collect();
@@ -1156,15 +1153,16 @@ Q[] = y",
         let at = |needle: &str| {
             lines
                 .iter()
-                .position(|l| l.starts_with(needle))
+                .position(|l| l.contains(needle))
                 .unwrap_or_else(|| panic!("{needle}: {normal}"))
         };
         assert!(
             at("v0 = maximum(acc1, in0)") < at("acc1 <- maximum(acc1, in0) over a1"),
             "{normal}"
         );
+        // The rescale reads the old maximum, whichever name the order gives it.
         assert!(
-            at("v1 = acc1 - v0") < at("acc1 <- maximum(acc1, in0) over a1"),
+            at(" = acc1 - v0") < at("acc1 <- maximum(acc1, in0) over a1"),
             "{normal}"
         );
         assert!(normal.contains("acc0 * "), "{normal}");

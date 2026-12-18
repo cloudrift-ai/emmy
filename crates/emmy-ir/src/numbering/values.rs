@@ -3,13 +3,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{Effects, Key, Number, Param, Tag, expression_key, hash_parts, params_key, scope_tree};
+use super::{Key, Number, Param, Tag, block_number, expression_key, hash_parts, params_key};
 use crate::Name;
 use crate::body::{Body, StmtRef, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, ExprType, Expression, Num, affine_form};
 use crate::normalize::subroutines::{RETURN, nest};
 use crate::normalize::{affine_node, affine_terms};
+use crate::order::is_protocol;
 use crate::statement::Statement;
 use crate::text::structural_text;
 
@@ -25,19 +26,20 @@ pub struct Numbering {
     pub blocks: Vec<Option<(Key, Vec<Param>)>>,
     /// Statement → the statements defining the names it reads.
     pub sources: Vec<Vec<usize>>,
-    pub stores: Vec<(Number, Vec<Param>)>,
-    pub touch: HashMap<Name, Vec<Key>>,
+    /// The ordinals of the statements under each block: its own past it, up to this one.
+    pub ends: Vec<usize>,
     pub touching: HashMap<Name, Vec<usize>>,
     pub buffers: Vec<Name>,
+    /// The accumulators read ahead of their update, each once: the value there is the one of the step before.
     pub states: Vec<Name>,
-    pub operands: HashMap<Number, Vec<Number>>,
-    /// The integers taken apart ([`value_numbers_apart`]), in the order they were met: a parameter names one by
+    /// Name → the value it holds last.
+    pub values: HashMap<Name, Value>,
+    /// The integers taken apart ([`numbered`]), in the order they were met: a parameter names one by
     /// its place in this list.
     pub sites: Vec<Site>,
-    pub(super) trees: std::sync::Mutex<HashMap<usize, Vec<Number>>>,
 }
 
-/// One integer [`value_numbers_apart`] took apart: the node that holds it — the affine coordinate expression that
+/// One integer [`numbered`] took apart: the node that holds it — the affine coordinate expression that
 /// adds it, or the axis of the loop whose static extent it is — and its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Site {
@@ -58,20 +60,10 @@ impl Numbering {
     pub fn instance(&self, ordinal: usize) -> Option<&(Number, Vec<Param>)> {
         self.numbers[ordinal].as_ref()
     }
-
-    /// A leaf's number or a block's header value: what a resource's touch records.
-    fn touch_key(&self, ordinal: usize) -> Key {
-        match &self.numbers[ordinal] {
-            Some((number, _)) => Key::Num(number.clone()),
-            None => match &self.blocks[ordinal] {
-                Some((Key::Tuple(header), _)) => header[1].clone(),
-                _ => Key::None,
-            },
-        }
-    }
 }
 
-type Value = (Number, Vec<Param>);
+/// What a value is: its number, and the coordinate expressions the number is applied to.
+pub type Value = (Number, Vec<Param>);
 
 /// The values in scope, with every change since a scope opened undone when it closes: a journal of each changed
 /// name's previous value, so a block costs what it changes rather than a copy of every value defined ahead of it.
@@ -141,11 +133,74 @@ struct Context<'a> {
     seeded_at: HashMap<Name, usize>,
     path: Vec<usize>,
     carried: HashSet<Name>,
+    steps: &'a HashMap<Name, State>,
     binding: Vec<Name>,
     defined_by: HashMap<Name, usize>,
     depths_of: HashMap<Param, Vec<usize>>,
-    /// Whether the integer a coordinate expression adds is a parameter of its own ([`value_numbers_apart`]).
+    /// Whether the integer a coordinate expression adds is a parameter of its own ([`Apart`](super::Apart)).
     apart: bool,
+    /// With integers apart, the static extent of each loop around the statement: a parameter of what folds over the
+    /// loop and of what is stored in it.
+    extents: HashMap<Name, Param>,
+    /// What each buffer holds that the body has stored to: a read of it behind a store is another value than one ahead.
+    stored: HashMap<Name, Number>,
+    /// The buffers the body stores to.
+    written: HashSet<Name>,
+    /// The barriers ahead of the statement: statements that name nothing, each told by what was stored ahead of it.
+    behind: Option<Number>,
+    /// The conditions around the statement.
+    guards: Vec<Key>,
+}
+
+/// An accumulator as a read of it ahead of its update sees it: the value of the step before.
+struct State {
+    /// The loops it is carried over: the step it is read at.
+    axes: Vec<Name>,
+    /// Whether its loop starts it from nothing but what the operation says. One seeded elsewhere is told by its name.
+    seeded: bool,
+    /// What its update computes, as far as that is known.
+    update: Option<Value>,
+}
+
+/// The accumulators of `body`, none of their updates known yet.
+fn states_of(body: &Body) -> HashMap<Name, State> {
+    fn walk(body: &Body, around: Option<(Name, bool)>, out: &mut HashMap<Name, State>) {
+        for stmt in body.stmts() {
+            let inner = match &**stmt {
+                Statement::Accum(a) => {
+                    let mut axes = a.axes.to_vec();
+                    if axes.is_empty() {
+                        axes.extend(around.map(|(axis, _)| axis));
+                    }
+                    let seeded = around.is_some_and(|(_, seeds)| seeds);
+                    let held = out.entry(a.name).or_insert(State {
+                        axes,
+                        seeded,
+                        update: None,
+                    });
+                    held.seeded &= seeded;
+                    continue;
+                }
+                Statement::Init(init) => {
+                    let held = out.entry(init.name).or_insert(State {
+                        axes: Vec::new(),
+                        seeded: false,
+                        update: None,
+                    });
+                    held.seeded = false;
+                    continue;
+                }
+                Statement::Loop(l) => Some((l.axis.name, l.seed)),
+                _ => around,
+            };
+            for child in stmt.nested() {
+                walk(&child, inner, out);
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(body, None, &mut out);
+    out
 }
 
 /// What an axis is: its extent and, where it walks a window, the axis it windows.
@@ -197,8 +252,7 @@ impl Context<'_> {
         let Statement::Loop(l) = stmt else {
             return plain;
         };
-        // With offsets apart a loop's static extent is one more integer: the loop keys by the rest, and the extent
-        // is a parameter of the loop ([`Context::extent_apart`]).
+        // With integers apart a loop's static extent is one more integer: the loop keys by the rest.
         if self.apart
             && Context::static_extent(axis).is_some()
             && let Key::Tuple(parts) = &mut plain
@@ -224,14 +278,6 @@ impl Context<'_> {
 
     fn static_extent(axis: &crate::axis::Axis) -> Option<i64> {
         axis.extent.expression.as_literal()?.value.int()
-    }
-
-    /// With offsets apart, the static extent of a loop as a parameter of the loop: a reduction over one more
-    /// element than the last is the same loop a step later.
-    fn extent_apart(&mut self, axis: &Arc<crate::axis::Axis>, params: &mut Vec<Param>) {
-        if let (true, Some(extent)) = (self.apart, Context::static_extent(axis)) {
-            params.push(self.site(Arc::as_ptr(axis) as usize, extent));
-        }
     }
 
     /// The parameter an integer taken apart is, and its record among the numbering's sites.
@@ -303,13 +349,7 @@ impl Context<'_> {
     /// associative commutative operation is one node over every term it sums, so two associations of one sum number
     /// alike too: the normal form orders a sum's terms by ranks the numbering gives, and a number that read the
     /// association would move with the order it decides.
-    fn value_key(
-        &mut self,
-        e: &Expression,
-        params: &mut Vec<Param>,
-        ops: &mut Vec<Value>,
-        touched: &mut Vec<Name>,
-    ) -> Key {
+    fn value_key(&mut self, e: &Expression, params: &mut Vec<Param>, ops: &mut Vec<Value>) -> Key {
         // A sum is one node over its affine form: every term with its coefficient, and the offset. The normal form
         // writes a sum's terms by sign and by ranks the numbering gives, so a number that read the order of the
         // terms, or which of them carries the negation, would move with the order it decides.
@@ -357,18 +397,14 @@ impl Context<'_> {
             let mut sides: Vec<Side> = terms
                 .iter()
                 .map(|(weight, side)| {
-                    let marks = (self.out.buffers.len(), self.out.states.len());
-                    let (mut params, mut ops, mut touched) = (Vec::new(), Vec::new(), Vec::new());
-                    let key = self.value_key(side, &mut params, &mut ops, &mut touched);
+                    let (mut params, mut ops) = (Vec::new(), Vec::new());
+                    let key = self.value_key(side, &mut params, &mut ops);
                     Side {
                         order: Key::tuple([by_content(&key, &ops, &params), weight.clone()]),
                         weight: weight.clone(),
                         key,
                         ops,
                         params,
-                        touched,
-                        buffers: self.out.buffers.split_off(marks.0),
-                        states: self.out.states.split_off(marks.1),
                     }
                 })
                 .collect();
@@ -391,17 +427,6 @@ impl Context<'_> {
                     relabeled(&side.key, ops.len() as i64, &placed),
                 ]));
                 ops.extend(side.ops);
-                touched.extend(side.touched);
-                for (held, met) in [
-                    (&mut self.out.buffers, side.buffers),
-                    (&mut self.out.states, side.states),
-                ] {
-                    for name in met {
-                        if !held.contains(&name) {
-                            held.push(name);
-                        }
-                    }
-                }
             }
             return Key::tuple([Key::str(ExprType::Apply.text()), head, Key::Tuple(keys)]);
         }
@@ -412,7 +437,7 @@ impl Context<'_> {
                 let children: Vec<Key> = e
                     .children()
                     .iter()
-                    .map(|child| self.value_key(child, params, ops, touched))
+                    .map(|child| self.value_key(child, params, ops))
                     .collect();
                 let head = match &**e {
                     Expr::Apply(op, _) => {
@@ -430,19 +455,13 @@ impl Context<'_> {
                 };
                 Key::tuple(head.into_iter().chain([Key::Tuple(children)]))
             }
-            _ => self.abstract_(e, params, ops, touched),
+            _ => self.abstract_(e, params, ops),
         }
     }
 
     /// The expression with every maximal coordinate-only subexpression a parameter and every SSA read an operand.
-    fn abstract_(
-        &mut self,
-        e: &Expression,
-        params: &mut Vec<Param>,
-        ops: &mut Vec<Value>,
-        touched: &mut Vec<Name>,
-    ) -> Key {
-        self.abstract_under(e, None, params, ops, touched)
+    fn abstract_(&mut self, e: &Expression, params: &mut Vec<Param>, ops: &mut Vec<Value>) -> Key {
+        self.abstract_under(e, None, params, ops)
     }
 
     /// [`Context::abstract_`], with the node at `kept` keyed by its parts: the term [`Context::term_apart`] found.
@@ -452,7 +471,6 @@ impl Context<'_> {
         kept: Option<usize>,
         params: &mut Vec<Param>,
         ops: &mut Vec<Value>,
-        touched: &mut Vec<Name>,
     ) -> Key {
         expression_key(e, &mut |e| {
             if self.apart && self.coordinate_only(e) {
@@ -467,7 +485,7 @@ impl Context<'_> {
                 {
                     // An integer coordinate with no affine form is a term of its own, its parts keyed one by one.
                     let at = Some(Arc::as_ptr(&term.0) as usize);
-                    let term = self.abstract_under(term, at, params, ops, touched);
+                    let term = self.abstract_under(term, at, params, ops);
                     return Some(self.with_added(term, e, offset, params));
                 }
                 // No affine form: its parts are keyed one by one, each with its own integer apart.
@@ -490,7 +508,7 @@ impl Context<'_> {
                 ]));
             }
             match &**e {
-                Expr::Var(name) => Some(self.operand(name, ops, touched)),
+                Expr::Var(name) => Some(self.operand(name, ops)),
                 _ => None,
             }
         })
@@ -498,18 +516,12 @@ impl Context<'_> {
 
     /// An entry of an index or an argument of a call: [`Context::abstract_`], with the integer a loaded value adds
     /// apart as a coordinate's is.
-    fn entry(
-        &mut self,
-        e: &Expression,
-        params: &mut Vec<Param>,
-        ops: &mut Vec<Value>,
-        touched: &mut Vec<Name>,
-    ) -> Key {
+    fn entry(&mut self, e: &Expression, params: &mut Vec<Param>, ops: &mut Vec<Value>) -> Key {
         if !self.apart || self.coordinate_only(e) {
-            return self.abstract_(e, params, ops, touched);
+            return self.abstract_(e, params, ops);
         }
         let (term, offset) = Context::added(e);
-        let term = self.abstract_(term, params, ops, touched);
+        let term = self.abstract_(term, params, ops);
         self.with_added(term, e, offset, params)
     }
 
@@ -581,29 +593,61 @@ impl Context<'_> {
         Some(Key::Tuple(parts))
     }
 
-    fn operand(&mut self, name: &Name, ops: &mut Vec<Value>, touched: &mut Vec<Name>) -> Key {
+    fn operand(&mut self, name: &Name, ops: &mut Vec<Value>) -> Key {
         if let Some(value) = self.env.get(name) {
             ops.push(value.clone());
             return Key::tuple([Key::tag(Tag::Operand), Key::Int(ops.len() as i64 - 1)]);
         }
         if self.carried.contains(name) {
             // A read of a carried state ahead of its update in the loop: the previous step's value.
-            return self.resource(name, Tag::State, touched);
+            let Some(value) = self.before(name) else {
+                return Key::tuple([Key::tag(Tag::State), (self.resource_key)(name)]);
+            };
+            ops.push(value);
+            return Key::tuple([Key::tag(Tag::Operand), Key::Int(ops.len() as i64 - 1)]);
         }
         Key::tuple([Key::tag(Tag::Free), Key::Str(*name)])
     }
 
-    fn resource(&mut self, name: &Name, tag: Tag, touched: &mut Vec<Name>) -> Key {
-        let held = if tag == Tag::State {
-            &mut self.out.states
-        } else {
-            &mut self.out.buffers
+    /// The accumulator `name` read ahead of its update: what that computes, at the step the read stands at. `None` for
+    /// storage a statement updates in place, which is no value of a step.
+    fn before(&mut self, name: &Name) -> Option<Value> {
+        let state = self.steps.get(name)?;
+        if !self.out.states.contains(name) {
+            self.out.states.push(*name);
+        }
+        let mut params: Vec<Param> = (state.axes.iter())
+            .filter_map(|axis| self.depth_of(*axis))
+            .map(|depth| Param::new(Key::tuple([Key::tag(Tag::Expr), bound_axis(depth)])))
+            .collect();
+        let seed = match state.seeded {
+            true => Key::None,
+            false => (self.resource_key)(name),
         };
-        if !held.contains(name) {
-            held.push(*name);
+        let update = state.update.as_ref().map_or(Key::None, |(number, its)| {
+            params.extend(its.iter().cloned());
+            Key::Num(number.clone())
+        });
+        Some((hash_parts([Key::tag(Tag::State), seed, update]), params))
+    }
+
+    /// The buffer `name`, as the caller spells it.
+    fn resource(&mut self, name: &Name, touched: &mut Vec<Name>) -> Key {
+        if !self.out.buffers.contains(name) {
+            self.out.buffers.push(*name);
         }
         touched.push(*name);
-        Key::tuple([Key::tag(tag), (self.resource_key)(name)])
+        Key::tuple([Key::tag(Tag::Buffer), (self.resource_key)(name)])
+    }
+
+    /// What `buffer` holds where the statement stands: what was stored to it, and behind which barriers. It is the last
+    /// thing two reads are told apart by.
+    fn held(&self, buffer: &Name) -> Key {
+        // A barrier says nothing of what nothing stores to.
+        let behind = self.behind.as_ref();
+        let behind = behind.filter(|_| self.written.contains(buffer));
+        let held = [self.stored.get(buffer), behind];
+        Key::tuple(held.map(|held| held.cloned().map_or(Key::None, Key::Num)))
     }
 
     /// A subroutine a call names: what it is, whatever its buffers are called, and the buffers it is bound to.
@@ -611,9 +655,14 @@ impl Context<'_> {
         let buffers: Vec<Key> = target
             .buffers
             .iter()
-            .map(|name| self.resource(name, Tag::Buffer, touched))
+            .map(|name| self.resource(name, touched))
             .collect();
-        Key::tuple([Key::Num(target.number()), Key::Tuple(buffers)])
+        let held = target.buffers.iter().map(|name| self.held(name)).collect();
+        Key::tuple([
+            Key::Num(target.number()),
+            Key::Tuple(buffers),
+            Key::Tuple(held),
+        ])
     }
 
     fn param_depths(&mut self, param: &Param) -> Vec<usize> {
@@ -745,29 +794,7 @@ impl Context<'_> {
                     .collect(),
             );
         }
-        // A value is a function of its coordinates whatever their range; a store's sweep is its domain.
-        let mut domain = Vec::new();
-        if tag == Tag::Store {
-            for param in &kept {
-                for depth in self.param_depths(param) {
-                    domain.push(match self.binding.get(depth) {
-                        Some(name) => self.axes.get(name).cloned().unwrap_or(Key::None),
-                        None => Key::None,
-                    });
-                }
-            }
-        }
-        let number = hash_parts([
-            Key::tag(tag),
-            payload,
-            Key::Tuple(mapped),
-            reduced,
-            Key::Tuple(domain),
-        ]);
-        self.out
-            .operands
-            .entry(number.clone())
-            .or_insert_with(|| ops.iter().map(|(n, _)| n.clone()).collect());
+        let number = hash_parts([Key::tag(tag), payload, Key::Tuple(mapped), reduced]);
         (number, kept)
     }
 
@@ -788,6 +815,7 @@ impl Context<'_> {
             } else {
                 value.clone()
             };
+            self.out.values.insert(*name, own.clone());
             self.env.insert(*name, own);
             self.defined_by.insert(*name, ordinal);
         }
@@ -805,7 +833,7 @@ impl Context<'_> {
         let expressions: Vec<Key> = stmt
             .expressions()
             .iter()
-            .map(|e| self.abstract_(e, params, ops, touched))
+            .map(|e| self.abstract_(e, params, ops))
             .collect();
         let mut names: HashMap<Name, Name> = HashMap::new();
         // The shell is the statement without its bodies and with one mark for each expression, which are keyed above.
@@ -834,11 +862,11 @@ impl Context<'_> {
         for name in shell.deps() {
             if names.contains_key(&name) {
                 if defined.contains(&name) {
-                    in_place.push(self.operand(&name, ops, touched));
+                    in_place.push(self.operand(&name, ops));
                 }
                 continue;
             }
-            let key = self.operand(&name, ops, touched);
+            let key = self.operand(&name, ops);
             names.insert(name, placeholder(&mut operands, key));
         }
         for name in self.axes.keys() {
@@ -856,9 +884,9 @@ impl Context<'_> {
                 continue;
             }
             let key = if self.env.contains_key(&name) {
-                self.operand(&name, ops, touched)
+                self.operand(&name, ops)
             } else {
-                self.resource(&name, Tag::Buffer, touched)
+                self.resource(&name, touched)
             };
             names.insert(name, placeholder(&mut operands, key));
         }
@@ -882,6 +910,7 @@ impl Context<'_> {
             self.out.refs.push(here);
             self.out.numbers.push(None);
             self.out.blocks.push(None);
+            self.out.ends.push(ordinal + 1);
             self.out.sources.push(Vec::new());
             let mut touched: Vec<Name> = Vec::new();
             let mut params: Vec<Param> = Vec::new();
@@ -891,12 +920,12 @@ impl Context<'_> {
                     let index: Vec<Key> = s
                         .index
                         .iter()
-                        .map(|e| self.entry(e, &mut params, &mut ops, &mut touched))
+                        .map(|e| self.entry(e, &mut params, &mut ops))
                         .collect();
                     let buffer = if self.env.contains_key(&s.input) {
-                        self.operand(&s.input, &mut ops, &mut touched)
+                        self.operand(&s.input, &mut ops)
                     } else {
-                        self.resource(&s.input, Tag::Buffer, &mut touched)
+                        self.resource(&s.input, &mut touched)
                     };
                     // A load's type is its buffer's fact, which the buffer's key holds: a load that says it and one
                     // that does not are one value.
@@ -905,6 +934,7 @@ impl Context<'_> {
                         Key::Tuple(index),
                         Key::Str(s.carried),
                         Key::Int(s.names.len() as i64),
+                        self.held(&s.input),
                     ]);
                     let value = self.compose(Tag::Load, payload, ops, &params, &[]);
                     let names = s.names.to_vec();
@@ -913,7 +943,7 @@ impl Context<'_> {
                 Statement::Assign(s) => {
                     let payload = Key::tuple([
                         Key::option(s.dtype.as_ref().map(|d| d.text())),
-                        self.value_key(&s.value, &mut params, &mut ops, &mut touched),
+                        self.value_key(&s.value, &mut params, &mut ops),
                     ]);
                     let value = self.compose(Tag::Assign, payload, ops, &params, &[]);
                     self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
@@ -926,16 +956,14 @@ impl Context<'_> {
                 }
                 Statement::Accum(s) => {
                     let redirected = s.base.as_ref().is_some_and(|base| *base != s.name);
-                    let value_key = self.value_key(&s.value, &mut params, &mut ops, &mut touched);
+                    let value_key = self.value_key(&s.value, &mut params, &mut ops);
                     // A fold the back edge of its loop seeds (the first update of a state its loop carries, read as
                     // the step before) is the whole reduction of its value. A fold whose state already holds a value
                     // here (a seed in its own scope, an update ahead of it: an unrolled loop's copies, a merge of
                     // partials after their loop) is one step on that value, and its number keeps it.
                     let base_key = match &s.base {
-                        Some(base) if redirected => self.operand(base, &mut ops, &mut touched),
-                        _ if self.env.contains_key(&s.name) => {
-                            self.operand(&s.name, &mut ops, &mut touched)
-                        }
+                        Some(base) if redirected => self.operand(base, &mut ops),
+                        _ if self.env.contains_key(&s.name) => self.operand(&s.name, &mut ops),
                         _ => Key::None,
                     };
                     // A fold with no axes of its own folds over the loop around it, which carries its state, unless its
@@ -953,11 +981,17 @@ impl Context<'_> {
                         .iter()
                         .map(|axis| self.axes.get(axis).cloned().unwrap_or(Key::None))
                         .collect();
+                    params.extend(
+                        bound
+                            .iter()
+                            .filter_map(|axis| self.extents.get(axis).cloned()),
+                    );
                     let payload = Key::tuple([
                         Key::str(s.op.name()),
                         Key::option(s.dtype.as_ref().map(|d| d.text())),
                         Key::Tuple(descriptors),
                         Key::tuple([value_key, base_key]),
+                        Key::Tuple(self.guards.clone()),
                     ]);
                     let value = self.compose(Tag::Reduce, payload, ops, &params, &bound);
                     self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
@@ -965,9 +999,8 @@ impl Context<'_> {
                 Statement::Select(s) => {
                     let mut payload = Vec::new();
                     for branch in s.branches.iter() {
-                        let value = self.operand(&branch.value, &mut ops, &mut touched);
-                        let select =
-                            self.abstract_(&branch.select, &mut params, &mut ops, &mut touched);
+                        let value = self.operand(&branch.value, &mut ops);
+                        let select = self.abstract_(&branch.select, &mut params, &mut ops);
                         payload.push(Key::tuple([value, select]));
                     }
                     let value = self.compose(Tag::Select, Key::Tuple(payload), ops, &params, &[]);
@@ -983,7 +1016,7 @@ impl Context<'_> {
                     let args: Vec<Key> = s
                         .args
                         .iter()
-                        .map(|e| self.entry(e, &mut params, &mut ops, &mut touched))
+                        .map(|e| self.entry(e, &mut params, &mut ops))
                         .collect();
                     let payload = Key::tuple([target, recur, Key::Tuple(args)]);
                     let value = self.compose(Tag::Call, payload, ops, &params, &[]);
@@ -993,18 +1026,20 @@ impl Context<'_> {
                     let index: Vec<Key> = s
                         .index
                         .iter()
-                        .map(|e| self.entry(e, &mut params, &mut ops, &mut touched))
+                        .map(|e| self.entry(e, &mut params, &mut ops))
                         .collect();
                     let values: Vec<Key> = s
                         .values
                         .iter()
-                        .map(|name| self.operand(name, &mut ops, &mut touched))
+                        .map(|name| self.operand(name, &mut ops))
                         .collect();
                     let buffer = if self.env.contains_key(&s.output) {
-                        self.operand(&s.output, &mut ops, &mut touched)
+                        self.operand(&s.output, &mut ops)
                     } else {
-                        self.resource(&s.output, Tag::Buffer, &mut touched)
+                        self.resource(&s.output, &mut touched)
                     };
+                    let around = self.loops.iter();
+                    params.extend(around.filter_map(|axis| self.extents.get(axis).cloned()));
                     let payload = Key::tuple([
                         buffer,
                         Key::Tuple(index),
@@ -1012,19 +1047,30 @@ impl Context<'_> {
                         Key::option(s.value_dtype.as_ref().map(|d| d.text())),
                         Key::Bool(s.atomic),
                         Key::Str(s.swizzle),
+                        // It stores in every loop around it, whichever its index reads.
+                        Key::tuple(self.loops.iter().map(|axis| self.axes[axis].clone())),
+                        Key::Tuple(self.guards.clone()),
+                        self.held(&s.output),
                     ]);
                     let value = self.compose(Tag::Store, payload, ops, &params, &[]);
                     self.define(ordinal, &stmt, &[], value.clone());
-                    self.out.stores.push(value);
+                    let held = self.stored.remove(&s.output).map_or(Key::None, Key::Num);
+                    let now = hash_parts([held, Key::Num(value.0), params_key(&value.1)]);
+                    self.stored.insert(s.output, now);
                 }
                 _ if !stmt.nested().is_empty() => {
                     let header = match &*stmt {
                         Statement::Loop(l) => {
-                            self.extent_apart(&l.axis, &mut params);
+                            if let (true, Some(extent)) =
+                                (self.apart, Context::static_extent(&l.axis))
+                            {
+                                let site = self.site(Arc::as_ptr(&l.axis) as usize, extent);
+                                self.extents.insert(l.axis.name, site);
+                            }
                             Key::tuple([Key::tag(Tag::Loop), self.descriptor(&l.axis, &stmt)])
                         }
                         Statement::Cond(c) => {
-                            let cond = self.abstract_(&c.cond, &mut params, &mut ops, &mut touched);
+                            let cond = self.abstract_(&c.cond, &mut params, &mut ops);
                             let (number, kept) =
                                 self.compose(Tag::Cond, Key::tuple([cond]), ops, &params, &[]);
                             params = kept;
@@ -1037,6 +1083,11 @@ impl Context<'_> {
                             Key::tuple([Key::tag(Tag::Block), Key::Num(number)])
                         }
                     };
+                    let is_loop = matches!(&*stmt, Statement::Loop(_));
+                    if !is_loop {
+                        self.guards
+                            .push(Key::tuple([header.clone(), params_key(&params)]));
+                    }
                     self.out.blocks[ordinal] = Some((header, params));
                     self.out.sources[ordinal] = stmt
                         .deps()
@@ -1054,7 +1105,6 @@ impl Context<'_> {
                         self.axes.insert(axis.name, key);
                         self.binding.push(axis.name);
                     }
-                    let is_loop = matches!(&*stmt, Statement::Loop(_));
                     if is_loop {
                         self.loops.push(bound[0].name);
                         // A state the loop updates is read inside it as the step before, whatever bound it ahead of
@@ -1070,10 +1120,12 @@ impl Context<'_> {
                         self.visit(&child);
                     }
                     self.path.pop();
+                    self.out.ends[ordinal] = self.out.refs.len();
                     let keep = self.binding.len() - bound.len();
                     self.binding.truncate(keep);
-                    if is_loop {
-                        self.loops.pop();
+                    match is_loop {
+                        true => drop(self.loops.pop()),
+                        false => drop(self.guards.pop()),
                     }
                     let mut exported: Vec<(Name, Value)> = Vec::new();
                     for child in stmt.nested() {
@@ -1105,13 +1157,23 @@ impl Context<'_> {
                         .into_iter()
                         .chain(stmt.local_decls())
                         .collect();
+                    let shape = match is_protocol(&stmt) {
+                        false => shape,
+                        true => {
+                            let mut stored: Vec<Key> =
+                                self.stored.values().cloned().map(Key::Num).collect();
+                            stored.sort();
+                            let ahead = self.behind.take().map_or(Key::None, Key::Num);
+                            let here = Key::tuple([shape, ahead, Key::Tuple(stored)]);
+                            self.behind = Some(hash_parts([here.clone()]));
+                            here
+                        }
+                    };
                     let value = self.compose(Tag::Other, shape, ops, &params, &[]);
                     self.define(ordinal, &stmt, &defined, value);
                 }
             }
             for name in touched {
-                let key = self.out.touch_key(ordinal);
-                self.out.touch.entry(name).or_default().push(key);
                 self.out.touching.entry(name).or_default().push(ordinal);
             }
         }
@@ -1133,10 +1195,10 @@ pub fn value_numbers(
 }
 
 /// What marks a parameter as the integer a coordinate expression adds, beside the integer and the place it is
-/// written at ([`value_numbers_apart`]).
+/// written at ([`numbered`]).
 const OFFSET: &str = "offset";
 
-/// The integer a parameter of [`value_numbers_apart`] stands for and the place it is written at, in the order the
+/// The integer a parameter of [`numbered`] stands for and the place it is written at, in the order the
 /// body's statements are numbered; `None` for a parameter that is a coordinate form.
 pub fn offset_of(param: &Param) -> Option<(i64, i64)> {
     match param.key() {
@@ -1155,52 +1217,65 @@ pub fn offset_of(param: &Param) -> Option<(i64, i64)> {
     }
 }
 
-/// [`value_numbers`] with the integer every affine coordinate expression adds taken apart, as a parameter of its
-/// own: the copies of one step, which read at successive offsets and mask at successive bounds, number alike and
-/// differ in those parameters. No identity reads these numbers.
-pub fn value_numbers_apart(
-    body: &Body,
-    resource_key: &dyn Fn(&Name) -> Key,
-    chains: Chains,
-) -> Numbering {
-    numbered(body, resource_key, chains, true)
-}
-
+/// [`value_numbers`], and where `apart`, with the integer every affine coordinate expression adds and every static extent
+/// a parameter of its own: the copies of one step, which read at successive offsets and mask at successive bounds,
+/// number alike and differ in those parameters.
 pub(super) fn numbered(
     body: &Body,
     resource_key: &dyn Fn(&Name) -> Key,
     chains: Chains,
     apart: bool,
 ) -> Numbering {
-    let mut context = Context {
-        out: Numbering::default(),
-        resource_key,
-        chains,
-        env: ScopedValues::default(),
-        axes: HashMap::new(),
-        loops: Vec::new(),
-        seeded_at: HashMap::new(),
-        path: Vec::new(),
-        carried: HashSet::new(),
-        binding: Vec::new(),
-        defined_by: HashMap::new(),
-        depths_of: HashMap::new(),
-        apart,
-    };
-    context.visit(body);
-    context.out
+    // What a state holds is what its update computes, which may read another state so: the body is numbered again under
+    // what the states were found to be, twice for each of them, as many times as it takes to tell two bodies of that
+    // many states apart.
+    let mut steps = states_of(body);
+    let mut round = 0;
+    loop {
+        let mut context = Context {
+            out: Numbering::default(),
+            resource_key,
+            chains,
+            env: ScopedValues::default(),
+            axes: HashMap::new(),
+            loops: Vec::new(),
+            seeded_at: HashMap::new(),
+            path: Vec::new(),
+            carried: HashSet::new(),
+            steps: &steps,
+            binding: Vec::new(),
+            defined_by: HashMap::new(),
+            depths_of: HashMap::new(),
+            apart,
+            extents: HashMap::new(),
+            stored: HashMap::new(),
+            written: body.buffers().1.iter().copied().collect(),
+            behind: None,
+            guards: Vec::new(),
+        };
+        context.visit(body);
+        let out = context.out;
+        if round == 2 * out.states.len() {
+            return out;
+        }
+        round += 1;
+        for name in &out.states {
+            let held = steps
+                .get_mut(name)
+                .expect("a state read is one of the body's");
+            held.update = out.values.get(name).cloned();
+        }
+    }
 }
 
-/// What a subroutine is: the kernel that stores it at its parameters and the seed it starts from, its buffers by their
+/// What a subroutine is: the block that stores it at its parameters and the seed it starts from, its buffers by their
 /// places, so one definition bound to other buffers keeps its number.
 pub fn subroutine_number(sub: &Subroutine) -> Number {
     let place = |name: &Name| match sub.buffers.iter().position(|held| held == name) {
         Some(place) => Key::Int(place as i64),
         None => Key::Str(*name),
     };
-    let stored = nest(sub, RETURN);
-    let numbering = value_numbers(&stored, &place, Chains::Flat);
-    let tree = scope_tree(&numbering, &stored, &mut Effects::new());
+    let stored = block_number(&nest(sub, RETURN), &place);
     let seed = match &sub.seed {
         Some(seed) => Key::tuple([
             Key::Num(seed.number()),
@@ -1208,7 +1283,7 @@ pub fn subroutine_number(sub: &Subroutine) -> Number {
         ]),
         None => Key::None,
     };
-    hash_parts([Key::tag(Tag::Call), Key::Num(tree), seed])
+    hash_parts([Key::tag(Tag::Call), Key::Num(stored), seed])
 }
 
 /// The stand-in name of the operand `key` in a shell's text: one name for one key, of a bounded set.
@@ -1218,6 +1293,14 @@ fn placeholder(operands: &mut Vec<Key>, key: Key) -> Name {
         operands.push(key);
     }
     Name::new(&format!("$o{}", at.unwrap_or(operands.len() - 1)))
+}
+
+/// The key of a parameter whatever place it is written at: an integer taken apart is its value.
+fn unplaced(param: &Param) -> Key {
+    match offset_of(param) {
+        Some((value, _)) => Key::literal(value),
+        None => Key::Param(param.clone()),
+    }
 }
 
 /// `key` with every operand placeholder replaced by the number of the value it stands for, and every coordinate
@@ -1230,12 +1313,15 @@ fn by_content(key: &Key, ops: &[Value], params: &[Param]) -> Key {
             [tag, Key::Int(index)] if *tag == Key::tag(Tag::Operand) => {
                 ops.get(*index as usize).map_or_else(
                     || key.clone(),
-                    |value| Key::tuple([Key::Num(value.0.clone()), params_key(&value.1)]),
+                    |value| {
+                        let params = value.1.iter().map(unplaced).collect();
+                        Key::tuple([Key::Num(value.0.clone()), Key::Tuple(params)])
+                    },
                 )
             }
             [tag, Key::Int(index)] if *tag == Key::tag(Tag::Coordinate) => params
                 .get(*index as usize)
-                .map_or_else(|| key.clone(), |param| Key::Param(param.clone())),
+                .map_or_else(|| key.clone(), unplaced),
             _ => Key::Tuple(
                 parts
                     .iter()
@@ -1255,9 +1341,6 @@ struct Side {
     key: Key,
     ops: Vec<Value>,
     params: Vec<Param>,
-    touched: Vec<Name>,
-    buffers: Vec<Name>,
-    states: Vec<Name>,
 }
 
 /// `key` with its operand indices shifted by `ops` and its coordinate indices mapped through `params`: a side keyed

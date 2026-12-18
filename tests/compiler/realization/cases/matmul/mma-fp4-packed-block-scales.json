@@ -23,7 +23,7 @@
    {"id":"b","op":"input","outputs":[["b","f16",[32,128]]]},
    {"id":"scales","op":"input","outputs":[["scales","f32",[16,8]]]},
    {"id":"packed","op":"loop","attrs":{"body":[
-    "sub s_8c3f54c6731a(p0 in 0..8, p1 in 0..16, p2 in 0..16) -> v3:",
+    "sub s_27b4fe5542c5(p0 in 0..8, p1 in 0..16, p2 in 0..16) -> v3:",
     "  for a0 in 0..32:",
     "    f16 in0 = load b[a0, 16 * p0 + p1]",
     "    f16 in1 = load a[p2, a0]",
@@ -36,9 +36,9 @@
     "let i32 v0 = 4",
     "for a0 in 0..16:",
     "  for a1 in 0..64:",
-    "    v1 = call s_8c3f54c6731a[b, a, scales](a1 / 8, 2 * (a1 % 8) + 1, a0)",
+    "    v1 = call s_27b4fe5542c5[b, a, scales](a1 / 8, 2 * (a1 % 8) + 1, a0)",
     "    v2 = v1 << v0",
-    "    v3 = call s_8c3f54c6731a[b, a, scales](a1 / 8, 2 * (a1 % 8), a0)",
+    "    v3 = call s_27b4fe5542c5[b, a, scales](a1 / 8, 2 * (a1 % 8), a0)",
     "    f4e2m1x2 v4 = v2 + v3",
     "    packed[a0, a1] = v4"
    ]},"inputs":["a","b","scales"],"outputs":[["packed","f4e2m1x2",[16,64]]]}
