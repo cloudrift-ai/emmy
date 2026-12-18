@@ -189,7 +189,8 @@ fn signs_in(
 /// is affine, joined into that reader's region. The reader stands in the definition's scope, or with `across` in a
 /// scope under it. Nothing from the definition to the end of the statement that holds the reader may redefine a name
 /// the definition reads (a read of an accumulator between two updates observes the first). Both compute in one float
-/// type: a definition that is converted ahead of its reader, or an integer one, keeps the rounding or the wrap it has.
+/// type: a definition that is converted ahead of its reader keeps the rounding it has. An integer one keeps its wrap, so
+/// it joins only a reader that converts it and computes nothing more.
 /// What they read may have another type where [`sums_at`] says so.
 /// `across` gives the types; a kernel states its own, and there one that says a type stays.
 fn merge_affine(
@@ -244,11 +245,8 @@ fn merge_affine(
         let joined = target.value.substitute(&held);
         let one_type = match across {
             Some(types) => computed_at(definition, types).is_some_and(|own| match own {
-                Some(own) => {
-                    !own.is_whole()
-                        && computes(target, types) == Some(own)
-                        && sums_at(&joined, types)
-                }
+                Some(own) if own.is_whole() => target.value.as_var() == Some(&definition.name),
+                Some(own) => computes(target, types) == Some(own) && sums_at(&joined, types),
                 None => sums_at(&joined, types),
             }),
             None => definition.dtype.is_none(),
@@ -503,6 +501,28 @@ mod tests {
         assert!(normal.contains("    v0 = in0 + in1 + in2\n"), "{normal}");
         let kernel = text(&crate::normalize::optimize_body(&body(apart)).unwrap());
         assert!(kernel.contains("  t = a + b\n"), "{kernel}");
+    }
+
+    /// An integer difference converted on its own line is the difference said at the type it is converted to: either
+    /// computes the difference as integers and converts it. A float reader keeps the difference apart.
+    #[test]
+    fn an_integer_value_and_its_conversion_are_one_statement() {
+        let of = |value: &str| {
+            let source = format!(
+                "for i in 0..4:
+  for j in 0..8:
+    i32 q = load Q[i, j]
+    i32 z = load Z[i]
+{value}
+    O[i, j] = w"
+            );
+            text(&normalize_body(&body(&source)).unwrap())
+        };
+        let one = of("    bf16 w = q - z");
+        assert_eq!(of("    d = q - z\n    bf16 w = d"), one);
+        assert!(one.contains("bf16 v0 = in1 - in0"), "{one}");
+        let scaled = of("    d = q - z\n    w = d * 0.5");
+        assert!(!scaled.contains("w = 0.5"), "{scaled}");
     }
 
     /// An accumulation sums a name; what it sums is defined ahead of it, one operation at a time.
