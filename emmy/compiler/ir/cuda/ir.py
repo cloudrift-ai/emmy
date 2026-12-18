@@ -71,8 +71,8 @@ class CudaOp(Op):
     #: Serial launch axes ``(name, extent)``: the launcher runs the kernel once per coordinate in
     #: order, passing the coordinate through the ``runtime_args`` slot of the same name.
     serial: tuple[tuple[str, int], ...] = ()
-    #: Buffers the kernel stores and loads again inside one launch: its own. No other launch reads one, and the slab
-    #: planner keeps it for this launch.
+    #: The node's buffers the kernel stores and loads again inside one launch (``_siblings.own_buffers``): its own. No
+    #: other launch reads one, and the slab planner keeps it for this launch. A shared-memory slab is none of them.
     own_buffers: tuple[str, ...] = ()
     #: Whether the kernel waits on the grid ahead of it before its first memory access, so the runtime may launch
     #: it as a programmatic dependent launch. Every lowered kernel does; a hand-written source says so itself.
