@@ -10,6 +10,7 @@ is in git (`git show 80640f344:plans/subroutine-form.md`). This file holds what 
 | 8 | The stored files wait for the last PR | nothing | no |
 | 9 | The form, closed: one nest for one range, a subroutine's box by content, no text kept for old files | 8 | yes |
 | 9b | One form for a computation, whatever way its source spells it | 9 | a few |
+| 9c | What PR 9b left: one wrong answer, one refusal, the forms that are not final, lowering time | 9b, before 14 | a few |
 | 10 | The small pairs: one implementation each, in the files PR 9 does not touch | 8, beside 9 | a few |
 | 11 | One lift and one realization of a recurrence | 9 | yes |
 | 12 | One reading of a kernel's decisions: every seam and every schedule site | 9; its last stage after 11 | keys only |
@@ -677,8 +678,9 @@ has to have them mended, each with its kernel as a test:
   refuses the kernel. About 3 in 100 of the review's random kernels are refused for it; more since `89bdf6905`.
 - `-x * y` with an unsigned `x` becomes `-(x * y)`. The sign of an unsigned number wraps, so the answer is wrong.
 
-One more is old and on main too: a load is moved out of a loop that may take no trip, so it reads outside its buffer. In
-`for k in 0..i: X[5 - i]` row 5 is read at `i = 0`, where the source reads nothing.
+One more was old and on main too: a load was moved out of a loop that may take no trip, so it read outside its buffer.
+In `for k in 0..i: X[5 - i]` row 5 was read at `i = 0`, where the source reads nothing. PR 9b mends it: a read of memory
+leaves a loop only where the loop is proved to take a trip, in placement and where a call is written out.
 
 The kernels and the generator are in `review9b/` beside the search's notes. What the random tests did not draw: mixed
 number types, triangles, two updates of one total, and two walks where one reads the other.
@@ -701,6 +703,50 @@ quotient folds to 1.667; PR 9b mends it.
 
 **Not checked in the search:** nothing ran on a GPU and no kernel was measured. The whole Python suite, the goldens
 and the cuts did not run on its commits.
+
+### Left by PR 9b: PR 9c
+
+The user decided on 2026-12-18 to finalize PR 9b at commit `98ec74020` and to move what it left to a later PR. That PR
+is 9c. It comes before PR 14, since every item moves forms, and it can wait for PRs 10 to 13. Each item is given by a
+kernel, and the kernel becomes a test.
+
+Where PR 9b stands against its base, on kernels neither had seen: 40,000 of the review's generator (ranged loops,
+guards and totals; `review9b/gen.py` beside the search's notes, `gen.py show SEED` prints one) and 36,000 of mixed
+number types (now the test of typed forms in the suite).
+
+| | base | PR 9b |
+| --- | --- | --- |
+| wrong answer | 0 | 1 |
+| reads a cell the source does not | 224 | 0 |
+| refused | 0 | 1 |
+| not final | 1,130 | 27 |
+| typed kernels that differ | 140 | 25, all the rounding of an f16 sum |
+
+1. **One wrong answer** (seed 10604982, a long kernel). A guard over a product of a sum and a maximum becomes the range
+   of the loop the two share. Where the guard fails the loop takes no trip, and the product is 0 times minus infinity,
+   the start of the maximum: NaN where the source gives 0. The base is not final on this kernel and not wrong. A range
+   may stand for a guard only where every total under it reads its start as the guarded value.
+2. **One kernel refused** (seed 9401130): the rounds do not settle. PR 9b found two causes of this and mended both, a
+   test respelled for the branches under it and two rules for the extent of a ranged loop. This is a third.
+3. **Not final where the base is final:** 27 of 40,000 (seeds 9702925 in 8 lines, 10102512, 10504156, 9204218; the
+   author's 8201158, 8302795, 8305134, 8401134, 8402370, 8801365). Most are a reduction that can stand at more than
+   one place along its axis, or a subroutine whose parameters are split into digits in one round and not in the next.
+   Two rules for the place were tried and dropped: every such reduction counted from 0 mended two kernels and broke
+   five, and the place picked by the key of the value does not settle.
+4. **A literal less a byte** (`0.5 - x`) is written `-x + 0.5`, and the byte is negated at its own width: 102.5 for
+   -153.5. On main too. PR 9b mends the same fault where the byte is negated on a line of its own.
+5. **A subroutine's box may cover cells no call reads.** On main too. The check over every group of calls is right and
+   took the three slowest stored programs from 4 minutes to over 25, so it needs a cheaper reading of a group's box.
+6. **`i / 2 < 1` and `i < 2` are two forms.** On main too. The test of a quotient as the test of its value cost most of
+   the same time.
+7. **Lowering time.** The 815 stored programs take 14% more CPU than on the base at `35c4d5c29` (1,553 s to 1,773 s;
+   the three slowest about 102 s to 137 s each), and `98ec74020` adds 2.5% by its author's count. The first thing to
+   try is the rule named above that goes without a loss (`d480921c9`).
+
+What the reviews taught, for 9c and every later change to the form: the suite and the random kernels of the crate
+missed all of the above. Agents that read the rules and wrote kernels against them found the faults, and a generator
+written for the thin spot (mixed types, ranged loops that take no trip) counted them. Compare against the base on the
+same seeds, and compare an infinity exactly.
 
 ## PR 10: the small pairs
 
@@ -833,7 +879,8 @@ checkout of its own on the CPU host. At most four write at once over all session
 | 2 | 1 + 3 | PR 9, one author from start to end; PR 10, one agent a share |
 | 3 | 1 + 1 + 1 | PR 9b; PR 11; PR 12's seams, in `_subroutine.py`, `030_cut.py` and `search/` |
 | 4 | 1 + 1 | PR 13, with a card; PR 12's keys, after PR 11 |
-| 5 | 1 a card | PR 14, the RTX 5090 first; then one more for the refit |
+| 5 | 1 | PR 9c, any time after PR 9b and before PR 14 |
+| 6 | 1 a card | PR 14, the RTX 5090 first; then one more for the refit |
 
 **Because the last round's reports could not be taken at their word:**
 - A second Opus agent, which did not write the code and is given the goals and the diff but not the author's report,
