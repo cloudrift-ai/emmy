@@ -709,9 +709,9 @@ definition of its own, `name = (dtype)source`, a `CastExpression` whose target i
 element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number, it is
 converted once. A literal operand is spelled at its operation's dtype. A name the body only reads (an axis, a symbolic
 size, a thread coordinate) is an integer. The nodes of one affine region compute at one dtype and stay one definition.
-The normal form joins a definition into its reader's region only where both compute at one float type and no two
-whole-number terms would meet in it: two such terms, or one negated ahead of every added one, compute as whole numbers,
-and a byte wraps. `check_types` (the crate's `types` module, exported by the statement package) is the same property as
+The normal form joins a definition into its reader's region only where both compute at one type and no two
+whole-number terms of another type than the sum would meet in it: two such terms, or one negated ahead of every added
+one, compute at their own type, and a byte wraps. `check_types` (the crate's `types` module, exported by the statement package) is the same property as
 a check that names the first statement leaving a type or a conversion out. A `FragmentLoad` says the element type of its
 source and of its fragment, and a `RegFragment` its own. A `RegStore` epilogue is a body of its own, typed by
 `epilogue_conversions` over the f32 elements of its accumulators (a float load widened to f32 by a conversion, a select
