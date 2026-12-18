@@ -353,6 +353,10 @@ impl Proved {
                 if next == site.value {
                     continue;
                 }
+                // What a value is divided by is no zero at any step, as it is none at this one.
+                if next == 0 && of.ends_with(" by") {
+                    return None;
+                }
                 if *taken.entry((of, next)).or_insert(site.value) != site.value {
                     return None;
                 }

@@ -684,6 +684,10 @@ impl Made {
         let mut made = Made::from(seed);
         made.typed = ["", "f32 "][made.pick(2)];
         made.mixed = made.pick(3) == 0;
+        // A load that says no type beside one that says its own leaves the type of what reads both to the buffers.
+        if made.mixed {
+            made.typed = "f32 ";
+        }
         for output in ["O", "P"].iter().take(1 + made.pick(2)) {
             if made.pick(4) == 0 {
                 made.walk(output);
@@ -1198,6 +1202,46 @@ for a in 0..4:
       m = v * w
       t <- add(t, m) over k
     O[i, j] = t",
+    ),
+    (
+        "a byte a choice of a wider integer picks",
+        "u8 x = load U[0]
+i32 n = load N[0]
+c = select:
+  x when 0 < 1
+  n when true
+v = c * x
+P[0, 0] = v",
+    ),
+    (
+        "a negative scale of an f16 value said to be f32",
+        "for k in 0..2:
+  for l in 0..3:
+    f32 x = load X[k, l]
+    let f32 m = -inf
+    v = select:
+      m when l < 2 || k < 2
+      x when true
+    t <- maximum(t, v) over l
+  f16 h = load H[k]
+  w = t * h
+  sr <- add(sr, s) over k
+  s <- add(s, w) over k
+P[0, 0] = sr",
+    ),
+    (
+        "a divisor of one copy beside a copy that divides by nothing",
+        "for i in 0..2:
+  for j in 0..4:
+    for l in 0..2:
+      x = load X[1, (j % 2 == 1 || l != 1) ? l : 0]
+      y = load X[0, l]
+      v = select:
+        x when 1 <= i
+        y when true
+      t <- add(t, v) over l
+    Ot <- add(Ot, t) over j
+    O[i, j] = Ot",
     ),
 ];
 

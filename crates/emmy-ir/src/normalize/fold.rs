@@ -193,14 +193,45 @@ pub fn fold_neutral_operands(body: &Body) -> Body {
     })
 }
 
-/// `body` with every value and every total saying its type, where its operands give it one, and every branch of a
-/// choice of floats a float. The first step of the operations: a rule that gives a statement other operands then
+/// `body` with every value and every total saying its type, where its operands give it one, and every whole-number
+/// branch of a choice at the choice's type. The first step of the operations: a rule that gives a statement other operands then
 /// leaves its type what it was, and one that writes a statement says the type. A copy says a type only where it
 /// converts, so placement reads through any other.
 pub(crate) fn state_types(body: &Body) -> Body {
     let types = value_types(body);
     let mut taken = calls::names(body);
     spliced(body, &mut |stmt| match &**stmt {
+        // A sum of f16 values said to be wider computes at f32, and an operation inside it at its own type. Its f16
+        // operands are converted ahead of it and an f16 operation inside it is a value of its own, so no spelling of the
+        // sum computes a part of it at another type.
+        Statement::Assign(a)
+            if a.dtype.is_some_and(|dtype| dtype != DType::F16)
+                && type_under(&a.value, &types) == Some(DType::F16)
+                && let Some((op, args)) = a.value.operation()
+                && affine_node(op, args, ExprClass::Value) =>
+        {
+            let mut out = Vec::new();
+            let mut wide = |operand: &Expression| {
+                if type_under(operand, &types) != Some(DType::F16) || operand.as_literal().is_some()
+                {
+                    return operand.clone();
+                }
+                let read = match operand.as_var() {
+                    Some(read) => *read,
+                    None => {
+                        let part = super::definitions::fresh(&a.name, &mut taken);
+                        out.push(assign(&part, operand.clone(), None));
+                        part
+                    }
+                };
+                let to = super::definitions::fresh(&read, &mut taken);
+                out.push(assign(&to, Expression::var(&read), Some(DType::F32)));
+                Expression::var(&to)
+            };
+            let operands = args.iter().map(&mut wide).collect();
+            out.push(assign(&a.name, Expression::apply(op, operands), a.dtype));
+            Some(Body::new(out))
+        }
         Statement::Assign(a) => {
             let own = a.dtype.or_else(|| types.get(&a.name).copied());
             let copied = |name: Name| types.get(&name).copied() == own;
@@ -226,8 +257,12 @@ pub(crate) fn state_types(body: &Body) -> Body {
         }
         Statement::Select(select) => {
             let dtype = *types.get(&select.name)?;
-            let whole = |name: Name| types.get(&name).is_some_and(|held| held.is_whole());
-            let mixed = !dtype.is_whole() && select.branches.iter().any(|b| whole(b.value));
+            let other = |name: Name| {
+                types
+                    .get(&name)
+                    .is_some_and(|held| held.is_whole() && *held != dtype)
+            };
+            let mixed = select.branches.iter().any(|b| other(b.value));
             mixed.then(|| {
                 let branches = select.branches.iter();
                 let arms = branches.map(|b| (b.select.clone(), Expression::var(&b.value)));
