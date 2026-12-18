@@ -335,8 +335,9 @@ fn given_by<'a>(
 }
 
 /// The select `name` of `arms`, each with the test it is taken under, with the values it picks from defined ahead of
-/// it: a literal and what an arm computes say the type `dtype` of the choice, and an integer of another type is
-/// converted ahead of it, so a branch that is all that is left of it is at the choice's type.
+/// it: a literal and what an arm computes say the type `dtype` of the choice, and a value the choice's type does not
+/// hold as it is (an integer of another type, a float of more bits, any float in an integer choice) is converted ahead
+/// of it, so a branch that is all that is left of an operation is at the type the operation gave.
 pub(crate) fn choice(
     name: Name,
     arms: impl Iterator<Item = (Expression, Expression)>,
@@ -348,9 +349,12 @@ pub(crate) fn choice(
     let mut branches: Vec<SelectBranch> = Vec::new();
     for (select, arm) in arms {
         let other = |name: &Name| {
-            types
-                .get(name)
-                .is_some_and(|held| held.is_whole() && *held != dtype)
+            types.get(name).is_some_and(|held| {
+                let wider = !held.is_whole()
+                    && !dtype.is_whole()
+                    && promote(None, &[*held, dtype]) == dtype;
+                *held != dtype && !wider
+            })
         };
         let held = (arm.as_var()).filter(|held| !other(held));
         let value = held.copied().unwrap_or_else(|| fresh(&name, taken));

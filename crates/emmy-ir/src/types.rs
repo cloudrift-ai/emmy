@@ -66,6 +66,29 @@ pub fn promoted<E>(
     }))
 }
 
+/// The type an assignment that says none computes at: what its operands give it ([`promoted`]), but `f32` where that
+/// is `f16` and the value holds a square or a power, either of which passes what `f16` holds at operands it holds (the
+/// squares of a norm). The compiler stamps this type, and the normal form reads it; the tile lift, which types the
+/// values a cut stores, reads [`promoted`] alone.
+pub fn assigned<E>(
+    value: &Expression,
+    of: &mut dyn FnMut(&Name) -> std::result::Result<Option<DType>, E>,
+) -> std::result::Result<DType, E> {
+    fn overflows(value: &Expression) -> bool {
+        let own = value.operation().is_some_and(|(op, operands)| match op {
+            Operation::Pow => true,
+            Operation::Multiply => operands.len() == 2 && operands[0] == operands[1],
+            _ => false,
+        });
+        own || value.children().iter().any(overflows)
+    }
+    let dtype = promoted(value, of)?;
+    Ok(match dtype == DType::F16 && overflows(value) {
+        true => DType::F32,
+        false => dtype,
+    })
+}
+
 /// The type of each value `body` defines, at any depth: the one its statement says, else the one its operands give it
 /// together. A reduction that says none and picks no value of those it folds adds at f32. A name the body only reads is
 /// a coordinate, an integer. A float literal is spelled into the operations that read its name, so it gives them no type
@@ -174,7 +197,7 @@ pub(crate) fn returned(sub: &Arc<Subroutine>, made: &mut Returned) -> Option<DTy
 /// type follows from it.
 pub(crate) fn type_under(value: &Expression, types: &HashMap<Name, DType>) -> Option<DType> {
     whatever(types, &mut |of| {
-        let named = promoted(value, &mut |name| {
+        let named = assigned(value, &mut |name| {
             Ok::<_, std::convert::Infallible>(Some(of(name)))
         });
         match named {
@@ -211,11 +234,18 @@ pub(crate) fn computed_at(assign: &Assign, types: &HashMap<Name, DType>) -> Opti
 }
 
 /// The type the operation of `assign` computes at ahead of any conversion of what it gives: `f16` where its operands and
-/// its value are, and `f32` for any other floats.
+/// its value are, and `f32` for any other floats. Integer algebra said to be another integer computes at that width, as
+/// the compiler types it: `i32 v = -x` of a byte does not wrap.
 pub(crate) fn computes(assign: &Assign, types: &HashMap<Name, DType>) -> Option<DType> {
     let given = type_under(&assign.value, types);
+    let algebra = || {
+        let floats = |e: &Expression| matches!(e.as_literal(), Some(literal) if literal.dtype == LitType::Float);
+        let operation = assign.value.operation();
+        operation.is_some_and(|(op, operands)| op.info().integer && !operands.iter().any(floats))
+    };
     match (given, assign.dtype) {
         (Some(DType::F16), Some(to)) if to != DType::F16 => Some(DType::F32),
+        (Some(from), Some(to)) if from.is_whole() && to.is_whole() && algebra() => Some(to),
         _ => given,
     }
 }

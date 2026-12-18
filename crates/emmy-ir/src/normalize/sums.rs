@@ -30,7 +30,7 @@ use crate::elementwise::{AffineRole, ElementwiseOp, Operation};
 use crate::expr::{ExprClass, Expression};
 use crate::numbering::{By, Key, Number, prove, told};
 use crate::statement::*;
-use crate::types::{promoted, value_types};
+use crate::types::{assigned, value_types};
 use crate::{Name, Result};
 
 /// The terms `assign` adds up, where it is a sum of two values or more.
@@ -128,7 +128,7 @@ fn merged_at(
     };
     let dtype = match sum.dtype {
         Some(dtype) => dtype,
-        None => promoted(&sum.value, &mut |name| Ok(read.types.get(name).copied()))?,
+        None => assigned(&sum.value, &mut |name| Ok(read.types.get(name).copied()))?,
     };
     if dtype.is_integer() || dtype == DType::F64 {
         return Ok(None);

@@ -45,6 +45,7 @@ affine_sum = _ir.affine_sum
 affine_node = _ir.affine_node
 placeholder = _ir.placeholder
 promoted_dtype = _ir.promoted_dtype
+assigned_dtype = _ir.assigned_dtype
 PLACEHOLDER_PREFIX = _ir.PLACEHOLDER_PREFIX
 
 for _cls in (Expression, Var, Literal, Builtin, BinaryExpression, FunctionCallExpression, TernaryExpression, CastExpression, FlatIndex):

@@ -244,7 +244,13 @@ fn merge_affine(
         let joined = target.value.substitute(&held);
         let one_type = match across {
             Some(types) => computed_at(definition, types).is_some_and(|own| match own {
-                Some(own) => computes(target, types) == Some(own) && sums_at(&joined, types),
+                Some(own) => {
+                    let target = Assign {
+                        value: joined.clone(),
+                        ..target.clone()
+                    };
+                    computes(&target, types) == Some(own) && sums_at(&joined, types)
+                }
                 None => sums_at(&joined, types),
             }),
             None => definition.dtype.is_none(),

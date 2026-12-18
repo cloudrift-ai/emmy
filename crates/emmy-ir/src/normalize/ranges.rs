@@ -20,7 +20,8 @@ use super::copies::{read_at, replaced};
 use super::definitions::fresh;
 use super::siblings::every_reduction_apart;
 use super::{
-    canonicalize_expressions, inner_ctx, simplify_stmt, substituted, with_bodies, without_accum,
+    canonicalize_expressions, inner_ctx, simplify_stmt, substituted, until_final, with_bodies,
+    without_accum,
 };
 use crate::axis::{Axis, Dim, Range, SYMBOLIC_AXIS_HI};
 use crate::body::Body;
@@ -720,10 +721,22 @@ fn at(body: &Body, path: &[usize]) -> (Arc<Statement>, SimplifyCtx) {
 /// asks `0 == 1 - k` once its reduction is turned asks `1 == k`, which the simplifier turns to `k == 0` and the sides
 /// with it.
 fn standing(body: &Body, path: &[usize], role: &Roles) -> Result<(usize, [Key; 2])> {
+    // A test the simplification spells anew is read by the values under it in the next pass, so the body is read as
+    // the passes leave it: one body, however it was spelled.
+    let spelled = |body: &Body| -> Result<Body> {
+        let (stmt, ctx) = at(body, path);
+        let body = replaced(body, path, vec![simplify_stmt(&stmt, &ctx)?]);
+        canonicalize_expressions(&body, &[], true)
+    };
     let body = canonicalize_expressions(body, &[], true)?;
-    let (stmt, ctx) = at(&body, path);
-    let body = replaced(&body, path, vec![simplify_stmt(&stmt, &ctx)?]);
-    let body = canonicalize_expressions(&body, &[], true)?;
+    let body = until_final(
+        spelled(&body)?,
+        "the spelling of a reduction's way",
+        |body| {
+            let next = spelled(body)?;
+            Ok((next != *body).then_some(next))
+        },
+    )?;
     let kind = match &*at(&body, path).0 {
         Statement::Loop(l) => match ways(&l.body, l.axis.name) {
             (true, false) => 0,

@@ -388,6 +388,7 @@ expressions among other things is read by a subclass of `Parser`, which takes ea
 | `affine_terms`, `affine_sum`, `affine_node`                                  | The crate's one affine form: a value's `(coefficient, operand)` terms, offset and whether a float literal fed it, the sum they spell, and whether a node is one of the form (a sum, a difference, a negation, a literal scale or a quotient by a literal). Every reader that takes a sum apart uses these; none carries a list of operation names. |
 | `IntegerPolyhedron`                                                          | The one reading of a condition: the integer points a conjunction of affine comparisons over loop coordinates holds at, built a constraint at a time (GLOSSARY). The normal form spells a condition from it, and every step or pass that asks what a condition says (a range, a pinned coordinate, whether a test follows or cannot hold) asks it; none matches a spelling. |
 | `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. The rule is the crate's (`types.rs`), which the merge of a sum's terms asks too. |
+| `assigned_dtype`                                                             | The dtype an assignment that says none computes at: `promoted_dtype`, but f32 for an f16 square or power. The compiler stamps it and the normal form reads it. |
 
 ## `frontend/ir.py`
 
@@ -700,8 +701,10 @@ bool-stamped values use the same semantics. Integer complement is not inferred f
 it has a typed consumer.
 
 No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion rules
-live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load`, `Assign`, `Accum` and `Write`
-its dtype by promotion. `explicit_conversions` then makes every operation take its operands at the dtype it computes at:
+live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load`, `Accum` and `Write` its dtype
+by promotion, and each `Assign` by the crate's rule for an assignment (`assigned_dtype`): the promotion, but f32 for an
+f16 square or power, which the normal form reads as well. The tile lift alone reads the promotion of a square, to type
+the values a cut stores. `explicit_conversions` then makes every operation take its operands at the dtype it computes at:
 natively at f16 where the target has the operation there (`target.native_f16_ops`) and every operand is f16, over
 integers where every operand is one, else in f32 with the result converted once. A value read at another dtype gets a
 definition of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, an
