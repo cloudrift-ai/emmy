@@ -1019,7 +1019,7 @@ fn merged_branches(
                 Expression::var(PLACE),
                 Expression::int(ahead as i64),
             );
-            let Ok(moved) = proved.at(&By::Walk(place), steps) else {
+            let Ok(moved) = proved.at(&By::Walk(place), 0..steps as i64) else {
                 continue;
             };
             let merged: Vec<usize> = copies.iter().map(|(position, _)| *position).collect();
@@ -1168,7 +1168,7 @@ pub(super) fn placed_from(
     copy: &Body,
     from: &dyn Fn(Body) -> Result<Body>,
 ) -> Result<bool> {
-    let at = |step: i64| proved.at(&By::Step(step), 1);
+    let at = |step: i64| proved.at(&By::Step(step), 0..1);
     match (at(step), at(0), at(proved.steps as i64 - 1)) {
         (Ok(there), Ok(first), Ok(last)) => is_copy(&from(there)?, copy, &[&first, &last]),
         _ => Ok(false),

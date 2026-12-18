@@ -1120,7 +1120,7 @@ impl Steps<'_> {
         let Some(dtype) = returned(&all.values[first].sub, &mut self.types) else {
             return Ok(None);
         };
-        let Ok(there) = proved.at(&By::Step(-1), 1) else {
+        let Ok(there) = proved.at(&By::Step(-1), 0..1) else {
             return Ok(None);
         };
         let back = |stmt: &Statement| matches!(stmt, Statement::Load(load) if load.input == Name::from(BACK));
@@ -1327,7 +1327,7 @@ impl Steps<'_> {
                 Expression::var(STEP),
                 Expression::int(ahead),
             );
-            match proved.at(&By::Walk(step), states.len()) {
+            match proved.at(&By::Walk(step), -ahead..states.len() as i64 - ahead) {
                 Ok(walked) => {
                     let stopped = proved.stopped.clone().filter(|_| !all_of_them);
                     let stopped = stopped.or(other).map(|why| {
@@ -1742,7 +1742,11 @@ impl Reading<'_> {
             }
             Statement::Call(call) => {
                 let target = object(&call.target.0);
-                if let Some(buffer) = self.read.get(&target) {
+                // A value of another walk's step is read through that walk's recurrence: it stays the call.
+                let read = (!call.target.is_open())
+                    .then(|| self.read.get(&target))
+                    .flatten();
+                if let Some(buffer) = read {
                     let index = match &self.stepped {
                         Some(theirs) if Some(target) == self.state => {
                             across(&call.args[1..], theirs, &self.cells)

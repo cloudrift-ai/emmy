@@ -630,17 +630,47 @@ impl Made {
         }
     }
 
-    /// A walk over two to five rows, each step a statement, of which some states are stored.
+    /// A walk over two to five rows, each step a statement, of which some states are stored. Its step moves the state
+    /// by a row; or reads the state of another walk, whose step is a function of the row it reads; or folds a sum of
+    /// rows whose count moves by one or two rows a step, up or down.
     fn walk(&mut self, output: &str) {
         self.line(0, "for j in 0..3:");
         let mut state = self.loaded(1, "S[j]");
         let steps = 2 + self.pick(4);
         let (function, every) = (self.of(&["", "tanh"]), 1 + self.pick(3));
+        let kind = self.pick(3);
+        let mut other = self.loaded(1, "B[0, j]");
+        let by = [-2, -1, 1, 2][self.pick(4)];
+        let first = match by < 0 {
+            true => 1 + self.pick(2) as i64 - by * (steps as i64 - 1),
+            false => 1 + self.pick(3) as i64,
+        };
+        let op = self.of(&["add", "maximum"]);
         for step in 0..steps {
-            let by = self.loaded(1, &format!("A[{step}, j]"));
-            let add = self.loaded(1, &format!("B[{}, j]", 2 * step));
-            let moved = self.named(1, &format!("{function}({by} * {state})"));
-            state = self.named(1, &format!("{moved} + {add}"));
+            state = match kind {
+                0 => {
+                    let by = self.loaded(1, &format!("A[{step}, j]"));
+                    let add = self.loaded(1, &format!("B[{}, j]", 2 * step));
+                    let moved = self.named(1, &format!("{function}({by} * {state})"));
+                    self.named(1, &format!("{moved} + {add}"))
+                }
+                1 => {
+                    let read = self.loaded(1, &format!("C[{step}, j]"));
+                    let term = self.named(1, &format!("{read} * {other}"));
+                    let function = self.of(&["exp", "tanh"]);
+                    other = self.named(1, &format!("{function}({term})"));
+                    self.named(1, &format!("{op}({state}, {term})"))
+                }
+                _ => {
+                    let rows = first + by * step as i64;
+                    self.line(1, &format!("for a in 0..{rows}:"));
+                    let read = self.loaded(2, &format!("D[{step}, a, j]"));
+                    let total = format!("t{}", self.names);
+                    self.names += 1;
+                    self.line(2, &format!("{total} <- add({total}, {read}) over a"));
+                    self.named(1, &format!("{op}({state}, {total})"))
+                }
+            };
             if (steps - 1 - step).is_multiple_of(every) {
                 self.line(1, &format!("{output}[{step}, j] = {state}"));
             }
@@ -1266,6 +1296,87 @@ P[0, 0] = sr",
     i32 n = -(s)
     P[i, j] = n",
     ),
+    (
+        "a walk whose step reads the state of another walk",
+        "for t in 0..3:
+  for j in 0..2:
+    b2 = load B[j]
+    a3 = load A[j]
+    x3 = load X[3, j]
+    f3 = x3 * b2
+    b3 = exp(f3)
+    x4 = load X[4, j]
+    f4 = x4 * b3
+    a4 = maximum(a3, f4)
+    b4 = exp(f4)
+    x5 = load X[5, j]
+    f5 = x5 * b4
+    a5 = maximum(a4, f5)
+    v = select:
+      a3 when 0 == t
+      a4 when 1 == t
+      a5 when true
+    O[t, j] = v",
+    ),
+    (
+        "a walk over sums of fewer rows each step",
+        "for t in 0..3:
+  for j in 0..2:
+    for a in 0..7:
+      x0 = load X[0, a, j]
+      e0 <- add(e0, x0) over a
+    for a in 0..6:
+      x1 = load X[1, a, j]
+      e1 <- add(e1, x1) over a
+    s1 = maximum(e0, e1)
+    for a in 0..5:
+      x2 = load X[2, a, j]
+      e2 <- add(e2, x2) over a
+    s2 = maximum(s1, e2)
+    v = select:
+      e0 when 0 == t
+      s1 when 1 == t
+      s2 when true
+    O[t, j] = v",
+    ),
+    (
+        "a walk read backwards",
+        "sub s0(j in 0..3) -> z:
+  z = load S[j]
+sub s1(j in 0..3) -> v:
+  y = call s0[S](0)
+  o = call s0[S](j)
+  v0 = o * y
+  v = select:
+    v0 when j < 1
+    o when true
+sub s2(j in 0..3) -> v:
+  y = call s1[S](j < 2 ? j + 1 : 0)
+  o = call s1[S](j)
+  v0 = o * y
+  v = select:
+    v0 when j < 2
+    o when true
+for j in 0..3:
+  y = call s2[S](2 - j < 2 ? 2 - j + 1 : 0)
+  o = call s2[S](2 - j)
+  v = o * y
+  O[j] = v",
+    ),
+    (
+        "two rows read alike, whose box would hold a row no read reaches",
+        "for i in 0..4:
+  for k in 0..3:
+    x = load X[2 * (i % 2) + 2, k]
+    e = exp(x)
+    s <- add(s, e) over k
+  for k in 0..3:
+    y = load X[2 * (i / 2 * 2) + 2, k]
+    f = exp(y)
+    t <- add(t, f) over k
+  p = s * t
+  O[i] = p",
+    ),
 ];
 
 #[test]
@@ -1274,6 +1385,18 @@ fn the_reviewed_kernels_give_one_answer() {
         let checked = std::panic::catch_unwind(|| checked(kernel));
         assert!(checked.is_ok(), "{name}");
     }
+}
+
+#[test]
+fn a_test_of_a_quotient_is_the_test_of_its_value() {
+    let walk = REVIEWED
+        .iter()
+        .find(|(name, _)| *name == "a walk read backwards")
+        .unwrap()
+        .1;
+    let quotient = walk.replace("v0 when j < 2", "v0 when j / 2 < 1");
+    assert_ne!(quotient, walk);
+    assert_eq!(checked(&quotient), checked(walk));
 }
 
 #[test]

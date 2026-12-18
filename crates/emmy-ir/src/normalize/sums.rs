@@ -242,7 +242,8 @@ fn run(terms: &[Term]) -> Result<Option<Merged>> {
             let Ok(proved) = prove(&kernels) else {
                 continue;
             };
-            let Ok(moved) = proved.at(&By::Walk(Expression::var(PLACE)), proved.steps) else {
+            let Ok(moved) = proved.at(&By::Walk(Expression::var(PLACE)), 0..proved.steps as i64)
+            else {
                 continue;
             };
             // Terms that do not move are one value twice, and a term that folds over more than the last is no

@@ -291,6 +291,10 @@ pub(super) fn simplify_binary(
                 if let Some(decided) = static_cmp(op, la, lb).or_else(apart) {
                     return Ok(Expression::int(decided as i64));
                 }
+                if integer && let Some(dividend) = quotient_compared(op, &left, &right, la, lb, ctx)
+                {
+                    return dividend.simplify(ctx);
+                }
                 if let Some((low, high)) = met(op, la, lb) {
                     return Ok(pinned_sides(left, right, la, lb, low, high));
                 }
@@ -453,6 +457,39 @@ fn int_quotient(e: &Expression) -> Option<(&Expression, i64)> {
     let (op, x, d) = e.as_binary()?;
     let d = d.int_literal().filter(|d| *d > 1)?;
     op.is_division().then_some((x, d))
+}
+
+/// The test `op` of a quotient of a value that is never negative by a literal and of an integer literal, as the test of
+/// the value: `i < 2` for `i / 2 < 1`. Of an equality only one at an end of the quotient's range is one bound.
+fn quotient_compared(
+    op: Operation,
+    left: &Expression,
+    right: &Expression,
+    la: Interval,
+    lb: Interval,
+    ctx: &SimplifyCtx,
+) -> Option<Expression> {
+    let of = |op, a: Expression, b: Expression| Some(Expression::binary(op, a, b));
+    let scaled = |c: i64, d: i64| Some(Expression::int(c.checked_mul(d)?));
+    let (quotient, value, mirrored, range) = match (left.int_literal(), right.int_literal()) {
+        (None, Some(c)) => (left, c, false, la),
+        (Some(c), None) => (right, c, true, lb),
+        _ => return None,
+    };
+    let (x, d) = int_quotient(quotient).filter(|(x, _)| non_negative(x, ctx))?;
+    let (x, c) = (x.clone(), value);
+    // `x / d < c` is `x < c * d`, and `x / d <= c` is `x < (c + 1) * d`.
+    let below = |c: i64| of(Operation::Less, x.clone(), scaled(c, d)?);
+    let from = |c: i64| of(Operation::LessEqual, scaled(c, d)?, x.clone());
+    match (op, mirrored) {
+        (Operation::Less, false) | (Operation::Greater, true) => below(c),
+        (Operation::LessEqual, false) | (Operation::GreaterEqual, true) => below(c.checked_add(1)?),
+        (Operation::Greater, false) | (Operation::Less, true) => from(c.checked_add(1)?),
+        (Operation::GreaterEqual, false) | (Operation::LessEqual, true) => from(c),
+        (Operation::Equal, _) if range.lo == i128::from(c) => below(c.checked_add(1)?),
+        (Operation::Equal, _) if range.hi == i128::from(c) => from(c),
+        _ => None,
+    }
 }
 
 /// `e` as `x % c` by an integer literal `c > 1`: `(x, c)`.

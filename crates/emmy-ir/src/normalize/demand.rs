@@ -63,6 +63,9 @@ impl Facts {
             if let [only] = &sides[..] {
                 out.held.constrain(only.clone());
             }
+        } else if let Some(failed) = condition.failed(ctx) {
+            // A test of more than coordinates fails where the test that holds then does (`i < 7` for `7 == i`).
+            out = out.with(&failed, ctx);
         }
         out
     }

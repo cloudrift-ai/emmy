@@ -1369,7 +1369,8 @@ for m in 0..3:
     #[test]
     fn a_box_holds_no_value_between_the_parts_the_calls_read() {
         // Three rows of every 64 are read, in one way: the box is the blocks and the three rows, not the 451 rows
-        // from the first to the last. Read on to the 64th row, the three parts are every row.
+        // from the first to the last. Read on to the 64th row, the third would be the row before the next block, and
+        // the box would read a row before the first and two past the last: it stands apart.
         let given = |last: usize| {
             formed(&format!(
                 "for b in 0..8:
@@ -1389,8 +1390,8 @@ for m in 0..3:
         assert!(seen.contains("(p0 in 0..8, p1 in 0..3) -> acc0:"), "{seen}");
         assert!(seen.contains("load A[64 * p0 + p1, "), "{seen}");
         let seen = given(63);
-        assert!(seen.contains("(p0 in 0..9, p1 in 0..3) -> acc0:"), "{seen}");
-        assert!(seen.contains("](a0 + 1, 0)"), "{seen}");
+        assert!(seen.contains("(p0 in 0..8, p1 in 0..2) -> acc0:"), "{seen}");
+        assert!(seen.contains("load A[64 * a0 + 63, "), "{seen}");
     }
 
     #[test]

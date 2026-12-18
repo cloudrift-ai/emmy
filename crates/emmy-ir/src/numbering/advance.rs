@@ -385,9 +385,10 @@ impl Proved {
     }
 
     /// The step at `by`: the first body with every integer moved to that step, or to the step the expression `by`
-    /// reads. A reduction whose extent grows with the step takes, under an expression, its widest extent over
-    /// `steps` steps and walks the range of the step it is in; a loop that stores cannot grow so.
-    pub fn at(&self, by: &By, steps: usize) -> std::result::Result<Body, String> {
+    /// reads. A reduction whose extent grows with the step takes, under an expression, its widest extent over the
+    /// steps `steps` (a walk may start ahead of the first proved step) and walks the range of the step it is in; a
+    /// loop that stores cannot grow so.
+    pub fn at(&self, by: &By, steps: std::ops::Range<i64>) -> std::result::Result<Body, String> {
         let add = |delta: i64| match by {
             By::Step(step) => Expression::int(delta * step),
             By::Walk(step) => {
@@ -437,11 +438,14 @@ impl Proved {
                         refused =
                             Some("a loop whose extent grows with the step stores".to_string());
                     }
-                    let last = extent + delta * (steps as i64 - 1);
+                    let (first, last) = (
+                        extent + delta * steps.start,
+                        extent + delta * (steps.end - 1),
+                    );
                     let end =
                         Expression::binary(Operation::Add, Expression::int(*extent), add(*delta));
                     Loop {
-                        axis: sized((*extent).max(last)),
+                        axis: sized(first.max(last)),
                         range: Some((Expression::int(0), end)),
                         ..l.clone()
                     }
@@ -526,7 +530,7 @@ mod tests {
         let proved = prove(&copies).unwrap();
         assert_eq!(proved.steps, 3);
         for (index, copy) in copies.iter().enumerate() {
-            let there = proved.at(&By::Step(index as i64), 3).unwrap();
+            let there = proved.at(&By::Step(index as i64), 0..3).unwrap();
             assert_eq!(normal(&there), normal(copy));
         }
     }
@@ -543,7 +547,7 @@ mod tests {
         let proved = prove(&copies).unwrap();
         assert_eq!(proved.moving(), [(1, 8)]);
         assert_eq!(
-            normal(&proved.at(&By::Step(1), 2).unwrap()),
+            normal(&proved.at(&By::Step(1), 0..2).unwrap()),
             normal(&copies[1])
         );
     }
@@ -566,7 +570,7 @@ mod tests {
         assert_eq!((proved.steps, proved.moving()), (3, vec![(0, 8)]));
         for (index, copy) in copies.iter().enumerate() {
             assert_eq!(
-                normal(&proved.at(&By::Step(index as i64), 3).unwrap()),
+                normal(&proved.at(&By::Step(index as i64), 0..3).unwrap()),
                 normal(copy)
             );
         }
@@ -586,7 +590,7 @@ mod tests {
         assert_eq!(proved.steps, 3);
         for (index, copy) in copies.iter().enumerate() {
             assert_eq!(
-                normal(&proved.at(&By::Step(index as i64), 3).unwrap()),
+                normal(&proved.at(&By::Step(index as i64), 0..3).unwrap()),
                 normal(copy)
             );
         }
@@ -619,11 +623,11 @@ mod tests {
         // The step at a number is that copy, and under an axis the offsets read the step.
         for (index, copy) in copies.iter().enumerate() {
             assert_eq!(
-                normal(&proved.at(&By::Step(index as i64), 3).unwrap()),
+                normal(&proved.at(&By::Step(index as i64), 0..3).unwrap()),
                 normal(copy)
             );
         }
-        let walked = normal(&proved.at(&By::Walk(Expression::var("step")), 3).unwrap());
+        let walked = normal(&proved.at(&By::Walk(Expression::var("step")), 0..3).unwrap());
         assert!(
             walked.contains("8 * `step`") && walked.contains("`step` + 1"),
             "{walked}"
@@ -635,10 +639,11 @@ mod tests {
         let proved = prove(&[grows(2), grows(3), grows(4)]).unwrap();
         assert_eq!(proved.moving(), [(2, 1)]);
         assert_eq!(
-            normal(&proved.at(&By::Step(2), 3).unwrap()),
+            normal(&proved.at(&By::Step(2), 0..3).unwrap()),
             normal(&grows(4))
         );
-        let walked = body_text(&proved.at(&By::Walk(Expression::var("step")), 3).unwrap()).unwrap();
+        let walked =
+            body_text(&proved.at(&By::Walk(Expression::var("step")), 0..3).unwrap()).unwrap();
         assert!(walked.contains("of 4"), "{walked}");
     }
 
@@ -711,7 +716,7 @@ mod tests {
                 .take(proved.steps)
             {
                 assert_eq!(
-                    normal(&proved.at(&By::Step(index as i64), 3).unwrap()),
+                    normal(&proved.at(&By::Step(index as i64), 0..3).unwrap()),
                     normal(copy)
                 );
             }

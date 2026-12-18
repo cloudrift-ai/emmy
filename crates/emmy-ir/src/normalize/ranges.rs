@@ -22,11 +22,11 @@ use super::siblings::every_reduction_apart;
 use super::{
     canonicalize_expressions, inner_ctx, simplify_stmt, substituted, with_bodies, without_accum,
 };
-use crate::axis::{Axis, Dim, Range};
+use crate::axis::{Axis, Dim, Range, SYMBOLIC_AXIS_HI};
 use crate::body::Body;
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{
-    Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, SimplifyCtx, affine_form,
+    Affine, Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, SimplifyCtx, affine_form,
 };
 use crate::numbering::{
     Chains, Key, Numbering, role_key, roles, spelled_key, statement_tree, value_numbers,
@@ -59,14 +59,28 @@ fn over(l: &Loop, ctx: &SimplifyCtx) -> Result<Loop> {
         }),
         _ => l.body.clone(),
     };
-    if !whole
-        && let Some(stated) = l.axis.extent.as_static()
-        && reached >= 1
-        && reached < i128::from(stated)
-    {
+    // An axis's values lie in `0..extent`: where the range is proved to reach past what the extent states (a body
+    // moved to other coordinates keeps the extent it had), the extent is what it reaches.
+    let past = || {
+        let sum =
+            |e: &Expression| Affine::of(e, &|_| true).map_or(e.clone(), |sum| sum.expression());
+        let hi = Range {
+            start: sum(&range.start),
+            end: sum(&range.end),
+        }
+        .interval(ctx)
+        .hi;
+        (hi < SYMBOLIC_AXIS_HI - 1).then_some(hi + 1)
+    };
+    let sized = match l.axis.extent.as_static().map(i128::from) {
+        Some(stated) if !whole && reached >= 1 && reached < stated => Some(reached),
+        Some(stated) if !whole => past().filter(|past| *past > stated),
+        _ => None,
+    };
+    if let Some(extent) = sized.and_then(|extent| i64::try_from(extent).ok()) {
         axis = Arc::new(Axis {
             name: l.axis.name,
-            extent: Dim::static_(reached as i64),
+            extent: Dim::static_(extent),
             window: l.axis.window.clone(),
         });
     }
