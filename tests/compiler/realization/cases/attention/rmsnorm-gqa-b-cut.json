@@ -105,10 +105,10 @@
     "      f16 in2 = load x4[a3]",
     "      v7 = in2 * v6",
     "      scaled_dot_product_attention__place_8ef7b10eb4_0[a0, a1, a3] = v7"
-   ]},"inputs":["x1","x4"],"outputs":[["scaled_dot_product_attention__place_8ef7b10eb4_0","f32",[2,4,16]]]}
+   ]},"inputs":["x1","x4"],"outputs":[["scaled_dot_product_attention__place_8ef7b10eb4_0","f16",[2,4,16]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["scaled_dot_product_attention__place_8ef7b10eb4_0","x0","x3","x2"],"outputs":["scaled_dot_product_attention"],"nodes":[
-   {"id":"scaled_dot_product_attention__place_8ef7b10eb4_0","op":"input","outputs":[["scaled_dot_product_attention__place_8ef7b10eb4_0","f32",[2,4,16]]]},
+   {"id":"scaled_dot_product_attention__place_8ef7b10eb4_0","op":"input","outputs":[["scaled_dot_product_attention__place_8ef7b10eb4_0","f16",[2,4,16]]]},
    {"id":"x0","op":"input","outputs":[["x0","f16",[1,4,4,16]]]},
    {"id":"x2","op":"input","outputs":[["x2","f16",[1,2,4,16]]]},
    {"id":"x3","op":"input","outputs":[["x3","f16",[16]]]},
@@ -132,7 +132,7 @@
     "sub s_08bba730d2a5(p0 in 0..4, p1 in 0..2, p2 in 0..2, p3 in 0..4) -> acc0:",
     "  for a0 in 0..16:",
     "    v0 = call s_eb479148d3d2[x0, x3](a0, p3, 2 * p1 + p2)",
-    "    f32 in0 = load scaled_dot_product_attention__place_8ef7b10eb4_0[p1, p0, a0]",
+    "    f16 in0 = load scaled_dot_product_attention__place_8ef7b10eb4_0[p1, p0, a0]",
     "    v1 = in0 * v0",
     "    acc0 <- add(acc0, v1) over a0",
     "sub s_f604732377ec(p0 in 0..4, p1 in 0..2, p2 in 0..2) -> acc0:",

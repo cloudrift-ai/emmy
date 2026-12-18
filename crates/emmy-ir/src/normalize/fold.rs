@@ -238,17 +238,6 @@ pub(crate) fn state_types(body: &Body) -> Body {
             let dtype = own.filter(|_| !a.value.as_var().is_some_and(|read| copied(*read)));
             (dtype != a.dtype).then(|| Body::new(vec![assign(&a.name, a.value.clone(), dtype)]))
         }
-        // An integer literal is an `i32` whether its binding says so or not.
-        Statement::Let(held)
-            if held.dtype == Some(DType::I32)
-                && (held.value.as_literal()).is_some_and(|lit| lit.dtype == LitType::Int) =>
-        {
-            let literal = Let {
-                dtype: None,
-                ..held.clone()
-            };
-            Some(Body::new(vec![Arc::new(Statement::Let(literal))]))
-        }
         // What a total of values of no known type is follows from them, where its loop has one trip.
         Statement::Accum(a) if a.dtype.is_none() && type_under(&a.value, &types).is_some() => {
             let dtype = Some(*types.get(&a.name)?);

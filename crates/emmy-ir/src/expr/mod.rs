@@ -1096,8 +1096,11 @@ impl Expression {
     /// tell it ([`Expression::exact_range`]): a subroutine's parameter that stands for the select ranges over just
     /// that, and what the ranges decide of one they decide of the other.
     pub fn range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
-        let exact = self.selects().then(|| self.exact_range(ctx)).flatten();
-        exact.or_else(|| self.spanned(ctx, false))
+        let hull = self.spanned(ctx, false)?;
+        Some(match self.selects() {
+            true => self.exact_range(ctx).unwrap_or(hull),
+            false => hull,
+        })
     }
 
     /// Whether [`Expression::range`] tells a range, which it does of an integer alone: asked without the case

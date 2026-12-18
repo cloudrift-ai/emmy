@@ -24,8 +24,7 @@ use crate::{Error, Name, Result};
 /// promotion of its operands' dtypes ([`promote`]). A literal contributes no dtype (`2 * x` computes at `x`'s, as
 /// `x + x` does), so a value of literals alone is f32, or i32 where every literal is an integer; but a float literal
 /// over integer operands alone makes the operation a float one (`0.5 * code`). A choice promotes its two sides, and a
-/// cast to `int` is i32. A square and a power of f16 are f32: either passes what f16 holds at operands it holds, as the
-/// squares of a norm do.
+/// cast to `int` is i32.
 pub fn promoted<E>(
     value: &Expression,
     of: &mut dyn FnMut(&Name) -> std::result::Result<Option<DType>, E>,
@@ -55,12 +54,7 @@ pub fn promoted<E>(
         {
             held.push(DType::F32);
         }
-        let overflows = op == Operation::Pow
-            || matches!((op, &operands[..]), (Operation::Multiply, [one, other]) if one == other);
-        Ok((!held.is_empty()).then(|| match promote(Some(op), &held) {
-            DType::F16 if overflows => DType::F32,
-            dtype => dtype,
-        }))
+        Ok((!held.is_empty()).then(|| promote(Some(op), &held)))
     }
     fn integers(value: &Expression) -> bool {
         !matches!(&**value, Expr::Literal(literal) if literal.dtype == LitType::Float)
