@@ -417,6 +417,7 @@ pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
 use nests::operations_over_shared_loops;
+pub(crate) use outline::summed;
 pub use outline::{stored_subroutine, value_subroutine};
 pub use place::*;
 pub use ranges::*;

@@ -35,7 +35,7 @@ use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine, exposed_defines, free_names};
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expr, Expression, Interval, SimplifyCtx};
-use crate::numbering::{Chains, Form, Number, digest, touches};
+use crate::numbering::{Chains, Form, Number, Place, digest, touches};
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
@@ -323,8 +323,7 @@ fn cut(nests: &[Nest], read: &[Read], shared: &Shared) -> Vec<Vec<Option<Digits>
         }
     }
     // The coordinates of one position of one buffer, and the digits an index there spells one by.
-    let mut positions: BTreeMap<(Name, usize), (BTreeSet<Coordinate>, BTreeSet<i64>)> =
-        BTreeMap::new();
+    let mut positions: BTreeMap<Place, (BTreeSet<Coordinate>, BTreeSet<i64>)> = BTreeMap::new();
     for (nest, read) in nests.iter().zip(read) {
         for access in &read.accesses {
             for (position, entry) in access.index.iter().enumerate() {
@@ -381,9 +380,6 @@ struct Digit {
 fn affine(entry: &Expression) -> Option<Affine> {
     Affine::of(entry, &|_| true).filter(|sum| !sum.terms.is_empty())
 }
-
-/// A buffer, a position of it and the roles of the coordinates in the index there.
-type Place = (Name, usize, Vec<String>);
 
 /// One access of a buffer, or a call of a recurrence, which is a load of its state.
 struct Access {
@@ -1228,12 +1224,13 @@ impl Shared {
 
 /// The pairs of coordinates by which two nests load one cell, or store one.
 fn touched_alike(read: &[Read]) -> BTreeSet<(Coordinate, Coordinate)> {
-    let mut places: BTreeMap<(bool, Place), BTreeSet<Vec<Coordinate>>> = BTreeMap::new();
+    let mut places: BTreeMap<(bool, Place, Vec<String>), BTreeSet<Vec<Coordinate>>> =
+        BTreeMap::new();
     for access in read.iter().flat_map(|nest| &nest.accesses) {
         for (position, shape) in access.shapes.iter().enumerate() {
             let (roles, coordinates): (Vec<_>, Vec<_>) = shape.roles.iter().cloned().unzip();
             if !shape.alike() && !roles.is_empty() {
-                let place = (access.stores, (access.buffer, position, roles));
+                let place = (access.stores, (access.buffer, position), roles);
                 places.entry(place).or_default().insert(coordinates);
             }
         }

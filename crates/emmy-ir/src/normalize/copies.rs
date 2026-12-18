@@ -33,7 +33,7 @@ use super::{
 use crate::body::{Body, Subroutine, free_names};
 use crate::expr::{Expression, SimplifyCtx};
 use crate::field::{Exprs, Names};
-use crate::numbering::{Number, block_number, spelled_key, touches};
+use crate::numbering::{Number, block_number, places, spelled_key, touches};
 use crate::statement::*;
 use crate::types::{Returned, returned};
 use crate::{Error, Name, Result};
@@ -388,40 +388,24 @@ pub(super) fn is_copy(there: &Body, copy: &Body, known: &[&Body]) -> Result<bool
     if !one_kernel(there, copy)? {
         return Ok(false);
     }
-    let mut spelled: HashSet<(Name, usize, Expression)> = HashSet::new();
-    let mut last: HashMap<(Name, usize), i128> = HashMap::new();
-    for body in known.iter().chain([&copy]) {
-        for (buffer, position, index, ctx) in reads(body)? {
-            if let Some(range) = index.range(&ctx) {
-                let last = last.entry((buffer, position)).or_insert(range.hi);
-                *last = range.hi.max(*last);
-            }
-            spelled.insert((buffer, position, index));
-        }
-    }
-    // An axis of symbolic extent has no range: its index is inside where a copy spells it too.
-    Ok(reads(there)?
-        .into_iter()
-        .all(|(buffer, position, index, ctx)| match index.range(&ctx) {
-            Some(range) => {
-                let last = last.get(&(buffer, position));
-                range.lo >= 0 && last.is_some_and(|last| range.hi <= *last)
-            }
-            None => spelled.contains(&(buffer, position, index)),
-        }))
-}
-
-/// Each coordinate of each load of `kernel`: the buffer, which of its dimensions, the index and the ranges there.
-fn reads(kernel: &Body) -> Result<Vec<(Name, usize, Expression, SimplifyCtx)>> {
-    let mut read = Vec::new();
-    let found = touches(kernel, &SimplifyCtx::empty()).into_iter();
-    for load in found.filter(|held| matches!(*held.stmt, Statement::Load(_))) {
-        for (position, index) in load.index.iter().enumerate() {
-            let index = index.simplify(&load.ctx)?;
-            read.push((load.of, position, index, load.ctx.clone()));
-        }
-    }
-    Ok(read)
+    let loads = |body: &Body| {
+        let found = touches(body, &SimplifyCtx::empty()).into_iter();
+        found.filter(|held| matches!(*held.stmt, Statement::Load(_)))
+    };
+    let read = places(known.iter().chain([&copy]).flat_map(|body| loads(body)));
+    Ok(places(loads(there)).iter().all(|(place, entries)| {
+        let read = read.get(place).map_or(&[][..], |read| &read[..]);
+        let last = read
+            .iter()
+            .filter_map(|held| held.range)
+            .map(|range| range.hi);
+        let last = last.max();
+        entries.iter().all(|entry| match entry.range {
+            Some(range) => range.lo >= 0 && last.is_some_and(|last| range.hi <= last),
+            // An index with no range is inside where a copy spells it too.
+            None => read.iter().any(|held| held.index == entry.index),
+        })
+    }))
 }
 
 /// Whether `one` and `other` are one kernel over the same buffers. A body that is no kernel (an extent below one) is no copy of anything.

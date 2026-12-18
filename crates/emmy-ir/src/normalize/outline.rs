@@ -29,9 +29,11 @@ use super::{
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
+use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Key, Value, expression_key, role, spelled_key, touches, value_in};
+use crate::numbering::{
+    Key, Value, expression_key, places, reach, role, spelled_key, touches, value_in,
+};
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
 
@@ -135,9 +137,6 @@ type Reading = (Name, Exprs);
 /// The values of a site's parameters found so far, by their places.
 type Solved = BTreeMap<usize, Expression>;
 
-/// Per what is read and the place in its index, the range it is read at; `None` where that has no ends.
-type Reached = BTreeMap<(Name, usize), Option<Interval>>;
-
 /// `ways`, each joined by every one of `more` it agrees with.
 fn joined(ways: &[Solved], more: &[Solved]) -> Vec<Solved> {
     let mut out = Vec::new();
@@ -189,20 +188,9 @@ fn quotient(sum: &Expression, offset: i64, size: i64) -> Expression {
 }
 
 /// `index` in the one spelling of a sum ([`terms`]).
-fn summed(index: &Expression, ctx: &SimplifyCtx) -> Expression {
+pub(crate) fn summed(index: &Expression, ctx: &SimplifyCtx) -> Expression {
     let one = |(terms, offset)| sum_of(terms, offset);
     terms(index, ctx).map_or_else(|_| index.clone(), one)
-}
-
-/// How far `body` reads under `ctx`: the range of each entry of the indices it reads a buffer or a call at.
-fn reached(body: &Body, ctx: &SimplifyCtx, out: &mut Reached) {
-    for read in touches(body, ctx) {
-        for (place, entry) in read.index.iter().enumerate() {
-            let range = summed(entry, &read.ctx).range(&read.ctx);
-            let held = out.entry((read.of, place)).or_insert(range);
-            *held = held.zip(range).map(|(held, range)| held.hull(range));
-        }
-    }
 }
 
 impl Site {
@@ -437,17 +425,14 @@ fn over(extents: &[Dim]) -> SimplifyCtx {
 /// and the values `given`, which `moved` are, do between them. Its box spans what each passes, and a cell of the box
 /// that none of them is at, or one read under a test that does not hold there, could lie outside the buffer.
 fn within(sites: &[Site], given: &[Site], moved: &[Site]) -> bool {
-    let mut each = Reached::new();
-    for site in sites.iter().chain(given) {
-        reached(&site.at(&site.passed()), &site.ctx, &mut each);
-    }
+    let each = sites.iter().chain(given);
+    let each = places(each.flat_map(|site| touches(&site.at(&site.passed()), &site.ctx)));
     let all: Vec<&Site> = sites.iter().chain(moved).collect();
     let (extents, stands, _) = parameters_of(&all);
-    let mut whole = Reached::new();
-    reached(&sites[0].at(&stands), &over(&extents), &mut whole);
-    whole.iter().all(|(read, whole)| {
-        let each = each.get(read).copied().flatten();
-        each.zip(*whole)
+    let whole = places(touches(&sites[0].at(&stands), &over(&extents)));
+    whole.iter().all(|(place, whole)| {
+        let each = each.get(place).and_then(|each| reach(each));
+        each.zip(reach(whole))
             .is_some_and(|(each, whole)| each.hull(whole) == each)
     })
 }
