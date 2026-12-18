@@ -275,8 +275,8 @@ page a row, so attention reads the cache gmem-direct, with no cp.async. The step
 shorter request's region can end inside it: each row reads its key and value at its key index clamped to its own
 position, and the mask drops the clamped keys, so no read leaves what the row wrote. Without the clamp a short request
 beside one past the window step read its own state blocks as cache and its row came out nonfinite. A batched router
-also takes the step's count of requests and gives every padded row the layer's first `k` experts, which are resident,
-so padding adds no copies. Its routed experts either page through decode's slots, reading the misses past them in place
+also takes the step's count of requests and gives every padded row the first row's experts, a request's, so padding
+adds no copies. Its routed experts either page through decode's slots, reading the misses past them in place
 over the link, or stage as a grouped chunk does, at the widths the export names (`staged_widths`), which the card's
 measurements choose. A batched row embeds a text token, the prompt's while it lasts or the request's last selection:
 in a pack with images it takes its M-RoPE position alone, and an image request's prompt runs to its end alone. A

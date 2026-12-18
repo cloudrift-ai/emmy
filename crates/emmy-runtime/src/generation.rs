@@ -1538,6 +1538,23 @@ impl Generator {
         }
     }
 
+    /// The logits of the requests of one `batch` call, row after row in their order: a batched step's output read
+    /// once, and a step of one request's as `logits` reads it.
+    pub fn batch_logits(&self, requests: &[&mut Request]) -> Result<Vec<u8>> {
+        match requests {
+            [request] => self.logits(request),
+            [first, ..] => {
+                let Last::Batch(index, _) = first.last else {
+                    anyhow::bail!("the requests did not run a batched step")
+                };
+                let mut bytes = self.batches[index].1.output("logits")?;
+                bytes.truncate(requests.len() * self.config.vocab_size * LOGIT_BYTES);
+                Ok(bytes)
+            }
+            [] => Ok(Vec::new()),
+        }
+    }
+
     /// Each generated token, with the time since the request started at which the host had it.
     /// The request is admitted with its output budget and retired at its end.
     pub fn generate(

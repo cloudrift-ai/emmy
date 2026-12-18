@@ -432,8 +432,8 @@ def router_module(gate, rows, counted=False):
     ``k`` and picks the last expert in every slot: the gather stays inside the stack, its logits
     come out nonfinite and greedy selection fails the request. It returns the
     ``[rows, k]`` scores and the picks: one row's as a ``[k]`` selector, a chunk's as ``[rows, k]``. ``counted`` is a
-    batched step's: it also takes the step's count of requests, and a padded row past them picks the layer's first ``k``
-    experts, which are resident, so padding adds no copies."""
+    batched step's: it also takes the step's count of requests, and a padded row past them picks the first row's
+    experts, a request's, so padding adds no copies."""
     import torch
     import torch.nn.functional as F
 
@@ -461,7 +461,7 @@ def router_module(gate, rows, counted=False):
             peaks = torch.zeros(rows, k + 1, device=xn.device).scatter(1, slot, probabilities)[:, :k]
             scores = (peaks / peaks.sum(dim=1, keepdim=True)).to(xn.dtype)
             if counted:
-                sel = torch.where(torch.arange(rows).unsqueeze(1) < count[0], sel, torch.arange(k).unsqueeze(0))
+                sel = torch.where(torch.arange(rows).unsqueeze(1) < count[0], sel, sel[:1])
             return scores, sel[0] if rows == 1 else sel
 
     return Router()
@@ -1207,7 +1207,8 @@ def _program(
         step.cache += [name for name in (keys, values) if name not in step.cache]
         step.memory.update({name: (0, 1, None) if batch else (0, page_tokens, context_length) for name in (keys, values)})
         examples = (head_rows(n, heads), head_rows(n, kv), head_rows(n, kv), torch.zeros(n if batch else 1, dtype=torch.int64))
-        examples += (*map(torch.zeros_like, tables), torch.zeros(whole, dtype=kv_dtype), torch.zeros(whole, dtype=kv_dtype))
+        # The cache's examples are left unwritten: a batched step's is every row's whole context, gigabytes of host memory.
+        examples += (*map(torch.zeros_like, tables), torch.empty(whole, dtype=kv_dtype), torch.empty(whole, dtype=kv_dtype))
         examples += (torch.zeros(n, 3, dtype=torch.int64),) if images else ()
         step.compiled(
             prefix("rope"),

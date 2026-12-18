@@ -367,11 +367,7 @@ impl Worker {
             .collect::<Result<Vec<_>>>()?;
         let tokens = generator.batch(&mut requests, capture, false)?;
         if let Some(path) = logits {
-            let mut bytes = Vec::new();
-            for request in &requests {
-                bytes.extend(generator.logits(request)?);
-            }
-            std::fs::write(path, bytes)?;
+            std::fs::write(path, generator.batch_logits(&requests)?)?;
         }
         let positions: Vec<usize> = requests.iter().map(|r| r.position()).collect();
         Ok(json!({"tokens": tokens, "positions": positions}))

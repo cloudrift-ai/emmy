@@ -958,8 +958,8 @@ What the session changes for the milestones:
     - **Native's row-wise programs:** final norm, head, greedy selection; on Qwen3.6 the router, the expert program and
       the combine.
     - **Qwen3.6's expert regime per width:** paging through the slots or staging like a wide chunk, measured on the card
-      at each width and fixed in the pack. The router gives a padded row the layer's first `k` experts, which are
-      resident, so padding adds no copies.
+      at each width and fixed in the pack. The router gives a padded row the first row's experts, a request's, so
+      padding adds no copies.
     A step runs at the narrowest width that holds its rows; a step of one row is today's. Local: the programs, the
     padding, the clamp and agreement on the surrogates. Card: the rows and the timings. Gate, over batches of mixed
     prompt lengths: each request teacher-forced on its solo run's tokens within the log-probability bound the owner sets

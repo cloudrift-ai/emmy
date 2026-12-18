@@ -410,9 +410,9 @@ def test_a_batched_step_stores_and_attends_each_row_over_its_own_cache():
             np.testing.assert_allclose(attended[row : row + 1], expected.numpy(), rtol=1e-5, atol=1e-6)
 
 
-def test_a_batched_router_gives_its_padded_rows_the_first_experts():
+def test_a_batched_router_gives_its_padded_rows_the_first_rows_experts():
     """A batched step's router picks each request's experts as the chunk's router does, and gives every row past the
-    step's count of requests the layer's first experts, which are resident, so its padded rows add no copies."""
+    step's count of requests the first row's experts, a request's, so its padded rows add no copies."""
     import torch
 
     from emmy.serving.native.prepare import router_module
@@ -433,7 +433,7 @@ def test_a_batched_router_gives_its_padded_rows_the_first_experts():
             eager = module(xn, torch.tensor([count]))
         inputs = {graph.inputs[0]: xn.numpy(), graph.inputs[1]: np.array([count]), **weights}
         result, _ = NumpyBackend().run(graph, input_data=inputs)
-        expected = [row if r < count else list(range(gate.top_k)) for r, row in enumerate(picks.tolist())]
+        expected = [row if r < count else picks[0].tolist() for r, row in enumerate(picks.tolist())]
         torch.testing.assert_close(eager[0], scores, rtol=0, atol=0)
         assert eager[1].tolist() == result.outputs[graph.outputs[1]].tolist() == expected
 
