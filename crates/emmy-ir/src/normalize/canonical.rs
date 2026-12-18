@@ -1156,15 +1156,16 @@ Q[] = y",
         let at = |needle: &str| {
             lines
                 .iter()
-                .position(|l| l.starts_with(needle))
+                .position(|l| l.contains(needle))
                 .unwrap_or_else(|| panic!("{needle}: {normal}"))
         };
         assert!(
             at("v0 = maximum(acc1, in0)") < at("acc1 <- maximum(acc1, in0) over a1"),
             "{normal}"
         );
+        // The rescale reads the old maximum, whichever name the order gives it.
         assert!(
-            at("v1 = acc1 - v0") < at("acc1 <- maximum(acc1, in0) over a1"),
+            at(" = acc1 - v0") < at("acc1 <- maximum(acc1, in0) over a1"),
             "{normal}"
         );
         assert!(normal.contains("acc0 * "), "{normal}");

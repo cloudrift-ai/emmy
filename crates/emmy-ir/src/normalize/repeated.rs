@@ -824,8 +824,11 @@ mod tests {
                 || seen.contains("(p0 in 0..4, p1 in 0..8) -> acc0:"),
             "{seen}"
         );
+        // The loop over the groups is `a2` or `a3`, as the two sums stand.
         assert!(
-            seen.contains("](a0, a3)") || seen.contains("](a3, a0)"),
+            ["](a0, a2)", "](a2, a0)", "](a0, a3)", "](a3, a0)"]
+                .iter()
+                .any(|call| seen.contains(call)),
             "{seen}"
         );
         assert_eq!(seen.matches(" / 16").count(), 1, "{seen}");
