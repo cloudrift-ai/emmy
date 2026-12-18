@@ -798,8 +798,9 @@ What the session changes for the milestones:
     rows a strict export needs until the subroutine-form plan records. Every speed cell and GSM8K meet the bar, the
     full window included (first token 121.7 s against stock's 127.9, TPOT 13.80 ms against 11.99). Device memory at
     rest is a tie: 31,440 MiB against stock's 30,528 on one boot and about 31,469 on three, and 848 MiB above the
-    plugin. One of six probes parts from stock outside its top two. The owner decides whether the tie meets the
-    bar. Main then needs its record and a short confirmation run. The DISCOVERY has the table.
+    plugin. One of six probes parts from stock outside its top two. The owner accepted the tie on 2026-12-17, so the
+    gate is closed as measured on `da2046011`. Main then needs its record and a short confirmation run. The DISCOVERY
+    has the table.
 
 17. **Hardware golden promotion and both prior refits, once.** Every row this plan and the retired tuning plan
     recorded on the RTX 5090 promotes with the record-and-promote flow; re-record what the restamps re-keyed and
