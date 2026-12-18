@@ -433,6 +433,78 @@ mod tests {
         assert_eq!(keys.len(), 1);
     }
 
+    /// How many identities a kernel has as its buffers are named in `rounds` other ways. The kernel stores the sum of
+    /// one term for each pair of `pairs`, the two buffers of the pair under `op`.
+    fn identities_under_renaming(pairs: &[(usize, usize)], op: char, rounds: usize) -> usize {
+        let buffers = pairs.iter().map(|(a, b)| a.max(b) + 1).max().unwrap_or(0);
+        let mut names: Vec<String> = (0..buffers).map(|at| format!("B{at:02}")).collect();
+        let (mut keys, mut state) = (HashSet::new(), 7usize);
+        for _ in 0..rounds {
+            let loads: String = (0..buffers)
+                .map(|at| format!("  v{at} = load {}[i]\n", names[at]))
+                .collect();
+            let terms: String = (pairs.iter().enumerate())
+                .map(|(at, (a, b))| format!("  t{at} = v{a} {op} v{b}\n"))
+                .collect();
+            let sum: Vec<String> = (0..pairs.len()).map(|at| format!("t{at}")).collect();
+            keys.insert(key(&format!(
+                "for i in 0..8:\n{loads}{terms}  r = {}\n  O[i] = r",
+                sum.join(" + ")
+            )));
+            for at in (1..names.len()).rev() {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                names.swap(at, (state >> 33) % (at + 1));
+            }
+        }
+        keys.len()
+    }
+
+    /// Seven buffers tied one by one, three a triangle of products and four a square.
+    #[test]
+    fn a_triangle_and_a_square_of_tied_buffers_have_one_identity_under_every_naming() {
+        let pairs = [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 6), (6, 3)];
+        assert_eq!(identities_under_renaming(&pairs, '*', 60), 1);
+    }
+
+    /// Pairs that are swapped only two buffers at a time: no swap of two buffers leaves the body as it is.
+    #[test]
+    fn a_sum_of_quotients_of_pairs_has_one_identity_under_every_naming() {
+        let pairs = [(0, 1), (2, 3), (4, 5), (6, 7)];
+        assert_eq!(identities_under_renaming(&pairs, '/', 40), 1);
+    }
+
+    /// Thirty-two buffers, each multiplied with six others: sixteen as the squares of a four by four board, where two
+    /// of one row or column are multiplied, and sixteen as a board whose rows and columns wrap around, where two a
+    /// step apart along a row, a column or the diagonal are. Fixing one buffer tells the others apart alike on both
+    /// boards, so only trying each tied buffer next tells the boards apart.
+    #[test]
+    #[ignore = "about a minute: the tie step tries each of thirty-two buffers"]
+    fn two_boards_of_tied_buffers_have_one_identity_under_every_naming() {
+        let cells: Vec<(usize, usize)> = (0..16).map(|at| (at / 4, at % 4)).collect();
+        let board = |near: &dyn Fn((usize, usize), (usize, usize)) -> bool,
+                     from: usize|
+         -> Vec<(usize, usize)> {
+            let pairs = (0..16).flat_map(|a| (a + 1..16).map(move |b| (a, b)));
+            pairs
+                .filter(|(a, b)| near(cells[*a], cells[*b]))
+                .map(|(a, b)| (from + a, from + b))
+                .collect()
+        };
+        let lines = board(&|a, b| a.0 == b.0 || a.1 == b.1, 0);
+        let steps = [(1, 0), (3, 0), (0, 1), (0, 3), (1, 1), (3, 3)];
+        let wrapped = board(
+            &|a, b| steps.contains(&((a.0 + 4 - b.0) % 4, (a.1 + 4 - b.1) % 4)),
+            16,
+        );
+        assert_eq!((lines.len(), wrapped.len()), (48, 48));
+        assert_eq!(
+            identities_under_renaming(&[lines, wrapped].concat(), '*', 4),
+            1
+        );
+    }
+
     /// Use roles tell equal producers apart without relying on which duplicate came first.
     #[test]
     fn reordered_duplicate_producers_share_an_identity() {
