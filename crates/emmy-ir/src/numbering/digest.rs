@@ -168,9 +168,9 @@ type Order = (Number, HashMap<Name, usize>);
 
 impl Tied<'_> {
     /// The least number the body takes over the orders of its buffers that `rank` and their cells of use leave open,
-    /// and that order; with no `seen`, the first such order there is. Buffers of one cell are tied: each is fixed
-    /// next and the others told apart as far as that tells, and those the body has the least number with so far are
-    /// tried, the least result standing. Two orders of one number are one body, so a tied buffer whose first order
+    /// and that order; with no `seen`, the first such order there is. Buffers of one cell are tied: those the body has
+    /// the least number with when fixed next are tried, the others told apart as far as that tells, and the least
+    /// result stands. Two orders of one number are one body, so a tied buffer whose first order
     /// has the number of an order `seen` before is a buffer tried before over again, and is not tried.
     fn least(
         &self,
@@ -187,17 +187,23 @@ impl Tied<'_> {
                 continue;
             }
             let fixed = tied.iter().map(|name| {
-                let (mut rank, mut cell) = (rank.clone(), cell.clone());
+                let mut rank = rank.clone();
                 rank.insert(*name, rank.len());
-                let so_far = cells(self.body, self.colors, &rank, &mut cell, self.chains).number();
-                (so_far, rank, cell)
+                let keyed = Keyed {
+                    colors: self.colors,
+                    rank: &rank,
+                    cell: &cell,
+                };
+                let numbering = numbered(self.body, &|name| keyed.key(name), self.chains, false);
+                (numbering.number(), rank)
             });
-            let fixed: Vec<(Number, HashMap<Name, usize>, Cells)> = fixed.collect();
-            let lowest = fixed.iter().map(|(so_far, ..)| so_far).min();
-            let mut lowest = fixed.iter().filter(|(so_far, ..)| Some(so_far) == lowest);
-            let next = |(_, rank, cell): &(Number, HashMap<Name, usize>, Cells),
-                        seen: Option<&mut Vec<Number>>| {
-                self.least(rank.clone(), cell.clone(), seen)
+            let fixed: Vec<Order> = fixed.collect();
+            let lowest = fixed.iter().map(|(so_far, _)| so_far).min();
+            let mut lowest = fixed.iter().filter(|(so_far, _)| Some(so_far) == lowest);
+            let next = |(_, rank): &Order, seen: Option<&mut Vec<Number>>| {
+                let mut cell = cell.clone();
+                cells(self.body, self.colors, rank, &mut cell, self.chains);
+                self.least(rank.clone(), cell, seen)
             };
             let head = lowest.next().expect("a tie has a member");
             let Some(seen) = seen else {
