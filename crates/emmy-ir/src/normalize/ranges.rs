@@ -585,12 +585,19 @@ fn turned(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let Statement::Loop(l) = &**stmt else {
         return Ok(stmt.clone());
     };
-    // Over a range of its axis, reads that all go down turn over the axis, so where the range stands is no part of what
-    // they read: `0..i + 1` of 4 read at `3 - k` is `3 - i..4` read at `k`. One that reads both ways counts its trips
-    // from 0 and turns over them.
+    // A range a guard bounds stands at the smallest or largest of sides, which a turn over the range would put in every
+    // read. Reads that all go down turn over the axis there, so the range stands mirrored in it and no read carries its
+    // bounds: `0..minimum(4, i + 1)` of 4 read at `3 - k` is `maximum(0, 3 - i)..4` read at `k`. One that reads both
+    // ways counts its trips from 0 and turns over them.
     let down = ways(&l.body, l.axis.name) == (false, true);
+    let guarded = |at: &Expression| {
+        matches!(
+            at.operation(),
+            Some((Operation::Minimum | Operation::Maximum, _))
+        )
+    };
     let (stmt, sigma) = match (&l.range, &l.axis.window) {
-        (Some((start, end)), None) if down => {
+        (Some((start, end)), None) if down && (guarded(start) || guarded(end)) => {
             let whole = Range::whole(&l.axis);
             let ends = Expression::binary(Operation::Add, whole.start, whole.end);
             let flipped = Loop {

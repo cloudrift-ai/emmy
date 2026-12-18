@@ -1150,8 +1150,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   its axis goes up in: `x[7 - k]` over `0..8` is `x[k]`. Where some reads go up and some down either way (a
   convolution as it is defined), or a test alone reads the axis, it takes the one of the two bodies that stands first
   in the canonical order, an outer one first with those inside it read both ways. Each reduction goes its own way,
-  whichever others its loop folds. A reduction over a range whose reads all go down turns over its axis, so the range
-  stands mirrored in it, and then walks the places it reads where they stay inside it; one whose reads go both ways
+  whichever others its loop folds. A reduction over a range a guard bounds whose reads all go down turns over its
+  axis, so the range stands mirrored in it; one over another range turns over the range; either then walks the places
+  it reads where they stay inside its axis; one whose reads go both ways
   starts its range at 0; a range nothing turns stands where the body put it. The order asks what role each buffer has
   in the body, and a role is read with each undecided reduction both ways at once (`both_ways`), so it waits on no
   direction. A total that is read or stored while its loop runs is every total on the way: that loop keeps its way,

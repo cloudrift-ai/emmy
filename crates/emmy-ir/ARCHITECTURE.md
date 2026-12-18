@@ -217,9 +217,9 @@ own. Placement and the merges of sibling loops then share what two expanded bodi
 loops (`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step), parts a loop whose
 reductions stand at places of their own (`reductions_apart`) and makes the loops at one place of their chain of
 dependences one loop. `normalize/ranges.rs` gives each reduction its direction with every one in a loop of its own,
-and hands the body back as it was where none turns. One over part of its axis whose reads all go down turns over the
-axis (`turned`): its range stands mirrored in the axis, so no read carries the range's bounds, and a convolution from
-its newest tap is the one from its oldest. It then moves to the places it reads only where every one is proved inside
+and hands the body back as it was where none turns. One whose reads all go down over a range a guard bounds, at the
+smallest or largest of sides, turns over its axis (`turned`): its range stands mirrored in the axis, so no read carries
+the range's bounds, and a convolution from its newest tap is the one from its oldest. Any other turns over its range. It then moves to the places it reads only where every one is proved inside
 its axis. One that reads both ways counts its trips from 0 and turns over them. A loop around such a one, where that
 one's range reads its axis, is decided first, with the loops inside read both ways; only a tie decides those inside
 under each of its ways. It also gives a guarded reduction the range its guard leaves (`guards_as_ranges`). The merge
