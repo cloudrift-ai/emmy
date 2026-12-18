@@ -208,7 +208,8 @@ parameter, its argument in every call and in every read a step back, and the cel
 written out, so one the lowering wrote would keep the cell and one the roll formed never had it.
 
 `normalize/calls.rs` expands a call (`expand_calls`): the subroutine's body in place of the call, at its arguments,
-under names of its own, each statement at the outermost loop around the call that binds what it reads. A subroutine is
+under names of its own, each statement at the outermost loop around the call that binds what it reads, a read of memory
+no further out than a loop that may take no trip. A subroutine is
 expanded once per demand: a second call at the same arguments, simplified under the loops around it, reads the value of
 the first for as long as the scope that holds it is open, since a layer reads one producer along many paths. A nest that
 would grow past 256 statements for each statement the body has is refused: a chain of subroutines each read at several
@@ -220,7 +221,9 @@ dependences one loop. `normalize/ranges.rs` gives each reduction its direction w
 hands the body back as it was where none turns. One whose reads all go down over a range a guard bounds, at the smallest
 or largest of sides, turns over its axis (`turned`): its range stands mirrored in the axis, so no read carries the
 range's bounds, and a convolution from its newest tap is the one from its oldest. Any other turns over its range. It
-then moves to the places it reads only where every one is proved inside its axis. One that reads both ways counts its
+then moves to the places it reads only where every one is proved inside its axis (`placed`), as one whose reads all
+go up does, wherever a round left it; where its reads stand apart, it stays where one is at its place, else starts at
+0. One that reads both ways counts its
 trips from 0 and turns over them. A loop around such a one, where that one's range reads its axis, is decided first,
 with the loops inside read both ways; only a tie decides those inside under each of its ways. It also gives a guarded
 reduction the range its guard leaves (`guards_as_ranges`). The merge of nests (`normalize/nests.rs`) is the step between

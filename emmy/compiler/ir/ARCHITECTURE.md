@@ -1031,7 +1031,8 @@ the forming of a recurrence from its storing kernel: the step is the value the k
 **A reader that needs every operation reads the kernel written out** (`written_out`). It is no switch on the normal
 form: the reader takes the form one layer earlier. The expansion puts the subroutine's body in place of the call, at the
 call's arguments, under names of its own. Each statement of the body stands at the outermost loop around the call that
-binds every coordinate it reads, and no further out than a condition. A subroutine is expanded once per demand: a second
+binds every coordinate it reads, and no further out than a condition; a read of memory stays in a loop not proved to
+take a trip, where it would read a cell no trip reads. A subroutine is expanded once per demand: a second
 call at the same arguments reads the value of the first, since a layer reads one producer along many paths. The
 arguments are simplified first, so an index through a few reshapes does not double at each level. The rest of the
 sharing is the normal form's: placement keeps one of every equal value, the merge of sibling nests gives the stores one
@@ -1144,9 +1145,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   sum stood outside a loop. A kernel's scopes are its schedule, so in a Kernel IR body (`optimize_body`) a sum joins
   its reader in its own scope alone.
 - `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
-  it, no range where it is the whole axis, and the extent the least bound the analysis proves of the end. An axis's
-  values lie in `0..extent`, so an extent below what the range is proved to reach is that reach: a body moved to other
-  coordinates (a step of a walk, a value at the place of another) keeps the extent it was given.
+  it, no range where it is the whole axis, and the extent the least end the analysis proves, of the range or of its
+  sums, below what the extent states or past it: a body moved to other coordinates (a step of a walk, a value at the
+  place of another) keeps the extent it was given. One rule both ways, so no round grows what the last one shrank.
 - `guards_as_ranges` — a reduction that folds nothing where a bound on its axis fails runs over the range the bound
   leaves. The causal softmax that fills its scores past the row is the one whose loops stop at the row. A test that
   takes one trip off the end (`i + 1 == k`, where `k` goes no further) is the bound it is. The bound may be any
@@ -1161,7 +1162,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   whichever others its loop folds. A reduction over a range a guard bounds whose reads all go down turns over its
   axis, so the range stands mirrored in it; one over another range turns over the range; either then walks the places
   it reads where they stay inside its axis; one whose reads go both ways
-  starts its range at 0; a range nothing turns stands where the body put it. The order asks what role each buffer has
+  starts its range at 0. One whose reads all go up stands where its reads are places too, wherever a round left it;
+  where they stand apart from the axis by more than one sum, it stays where one is at its place, else starts at 0,
+  unless a guard bounds its start. The order asks what role each buffer has
   in the body, and a role is read with each undecided reduction both ways at once (`both_ways`), so it waits on no
   direction. A total that is read or stored while its loop runs is every total on the way: that loop keeps its way,
   and `guards_as_ranges` leaves it all its trips.
@@ -1196,7 +1199,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   what their polyhedra both say, wherever they stand: a value an outer loop computes is read under what the scopes below
   say of the coordinates around it, and the range of a loop under what the readers of every value it folds say. A
   comparison inside the value is true where the polyhedron implies it and false where it refutes it, however either is
-  spelled. A pure value takes the simpler spelling at once. A load reads memory on every trip, so its index drops a
+  spelled. A pure value takes the simpler spelling at once. An index is read under the ranges of the loops it runs in,
+  so a read turned and the same read unturned are spelled alike. A load reads memory on every trip, so its index drops a
   guard (`p ? i : 0`, what a scatter's lowering writes so a read no branch takes stays inside its buffer) only where the
   unguarded index is proved inside the buffer. A body states no shape of a buffer but what its indices say: the guarded
   index reads inside it at every point, and so does every index between two it takes. A guard of the place the whole
@@ -1321,9 +1325,10 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   behind it, and a binding rebound later represents no other value. A reduction is placed as a value is: a loop
   that folds several (sibling reduce loops over one range are one loop) moves no further than the one that reads
   most, so each of the others leaves it for the shallowest scope that binds what it reads, in a loop of its own
-  under names of its own, with the reductions it reads while they run. The loop keeps one reduction at the least, and
-  one a second loop folds too. Division keeps its own rounding even when its
-  denominator is invariant; reciprocal multiplication is not a normalization. Names are distinct across scopes when it
+  under names of its own, with the reductions it reads while they run. A read of memory, or a block that holds one,
+  leaves no loop not proved to take a trip, where it would read a cell no trip reads. The loop keeps one reduction
+  at the least, and one a second loop folds too. Division keeps its own rounding even when its denominator is
+  invariant; reciprocal multiplication is not a normalization. Names are distinct across scopes when it
   runs, as the sequential renaming leaves them.
 - `merge_congruent_states` — two accumulators whose seeds agree and whose updates compute one value once the states are
   assumed equal hold one value at every step, and are one state. `congruent_states` in the numbering finds them:

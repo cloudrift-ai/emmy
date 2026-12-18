@@ -10,7 +10,7 @@ use super::{inner_ctx, refilled, with_bodies};
 use crate::axis::Range;
 use crate::body::{Body, free_names};
 use crate::elementwise::Operation;
-use crate::expr::{Expression, SimplifyCtx};
+use crate::expr::{Affine, Expression, SimplifyCtx};
 use crate::numbering::{Key, Number, Numbering, Param, value_numbers};
 use crate::order::{Site, is_protocol, site_kinds};
 use crate::statement::*;
@@ -625,15 +625,25 @@ pub fn place_values_numbered(body: &Body, numbering: &Numbering) -> Result<Body>
 /// Whether `l` is proved to take a trip under `ctx`: over its whole axis it does, and over a range where the end is past
 /// the start wherever the coordinates around it are.
 pub(super) fn takes_a_trip(l: &Loop, ctx: &SimplifyCtx) -> bool {
-    if l.range.is_none() {
-        return true;
-    }
     let Range { start, end } = l.walk();
-    let trips = Expression::binary(Operation::Subtract, end, start).simplify(ctx);
-    trips
-        .ok()
-        .and_then(|trips| trips.range(ctx))
-        .is_some_and(|trips| trips.lo >= 1)
+    l.range.is_none() || before(&start, &end, ctx)
+}
+
+/// Whether `start < end` wherever the coordinates are. A bound that is the largest or the smallest of sides is taken
+/// side by side, and each difference is taken as one sum, so its two ends are read together: `maximum(0, i - 3) < i + 1`
+/// holds.
+fn before(start: &Expression, end: &Expression, ctx: &SimplifyCtx) -> bool {
+    match (start.operation(), end.operation()) {
+        (Some((Operation::Maximum, sides)), _) => sides.iter().all(|side| before(side, end, ctx)),
+        (_, Some((Operation::Minimum, sides))) => sides.iter().all(|side| before(start, side, ctx)),
+        (Some((Operation::Minimum, sides)), _) => sides.iter().any(|side| before(side, end, ctx)),
+        (_, Some((Operation::Maximum, sides))) => sides.iter().any(|side| before(start, side, ctx)),
+        _ => {
+            let trips = Expression::binary(Operation::Subtract, end.clone(), start.clone());
+            let trips = Affine::of(&trips, &|_| true).map_or(trips, |sum| sum.expression());
+            trips.range(ctx).is_some_and(|trips| trips.lo >= 1)
+        }
+    }
 }
 
 fn updates(stmt: &Statement, name: Name) -> bool {
@@ -677,6 +687,27 @@ mod tests {
         let lines: Vec<&str> = normal.lines().collect();
         let at = |held: &str| lines.iter().position(|line| line.contains(held)).unwrap();
         assert!(at("for a1") < at("load X"), "{normal}");
+    }
+
+    /// A loop over a window of keys, `maximum(0, i - 3)..i + 1`, takes a trip at every row, so a read of the row
+    /// leaves it, as attention's maximum and sum leave the loop of the keys they are read in.
+    #[test]
+    fn a_read_leaves_a_window_that_always_takes_a_trip() {
+        let normal = text(
+            &crate::normalize::normalize_body(&body(
+                "for i in 0..16:
+  for k in maximum(0, i - 3)..i + 1 of 16:
+    x = load X[i]
+    y = load Y[k]
+    p = x * y
+    t <- add(t, p) over k
+  O[i] = t",
+            ))
+            .unwrap(),
+        );
+        let lines: Vec<&str> = normal.lines().collect();
+        let at = |held: &str| lines.iter().position(|line| line.contains(held)).unwrap();
+        assert!(at("load X") < at("for a1"), "{normal}");
     }
 
     /// The names a value reads, sorted.
