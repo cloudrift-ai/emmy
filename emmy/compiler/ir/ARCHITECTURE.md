@@ -1438,10 +1438,10 @@ divisor would be zero at some step is no step of the others.
 
 `Body.identity()` takes the executable normal form (`normalize_body`) and keys what it stores (`numbering::digest`):
 each store by the number of what it computes and the coordinate expressions it is stored at, the stores sorted, and a
-body that stores nothing by what it folds. A read of a buffer the body has stored to names what was stored, so the
-order of effects is in the numbers of the stores, and neither spelling nor where a statement stands reaches the key.
-A kernel is keyed as every other body is compared (`numbering::block_number`): a subroutine, a step of a recurrence
-and a carried state are the same reading with the buffers spelled another way. Clear external argument names remain on
+body that stores nothing by every value it computes. A read of a buffer the body has stored to names what was stored, so
+the order of effects is in the numbers of the stores, and neither spelling nor where a statement stands reaches the key.
+A kernel is keyed as every other body is compared (`numbering::block_number`): a subroutine, a step of a recurrence and
+a carried state are the same reading with the buffers spelled another way. Clear external argument names remain on
 executable bodies; the key is digest material. One normal form serves both, so a body keys the same whether it was held
 bare or constructed as a Loop op.
 
