@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use super::definitions::fresh;
 use super::siblings::reductions_apart;
-use super::{refilled, with_bodies};
+use super::{inner_ctx, refilled, with_bodies};
+use crate::axis::Range;
 use crate::body::{Body, free_names};
-use crate::expr::Expression;
+use crate::elementwise::Operation;
+use crate::expr::{Expression, SimplifyCtx};
 use crate::numbering::{Key, Number, Numbering, Param, value_numbers};
 use crate::order::{Site, is_protocol, site_kinds};
 use crate::statement::*;
@@ -97,7 +99,13 @@ struct Placer<'a> {
     version_depth: HashMap<(Name, u64), usize>,
     binders: Vec<HashSet<Name>>,
     available: Vec<HashMap<PlaceKey, Vec<Name>>>,
+    /// The shallowest scope a value of each scope may move to: a branch's values stay in it.
     floor: Vec<usize>,
+    /// The shallowest scope a value of each scope that reads memory may move to: one of a loop not proved to take a
+    /// trip stays in it too, since a load there may read where no value is when it takes none.
+    held: Vec<usize>,
+    /// The ranges of the coordinates in each scope.
+    ctx: Vec<SimplifyCtx>,
     /// The accumulators one statement of the body updates: each is one reduction, folded at one place.
     folded_once: HashSet<Name>,
     /// Every name the body spells, and the ones made here ([`Placer::reductions_out`]).
@@ -171,8 +179,21 @@ impl Placer<'_> {
     }
     /// The shallowest scope at or above `depth` that holds `names` and every version `marks` read. A version bumped in
     /// a deeper scope (a barrier inside a loop or a branch, whose scope has closed) bounds nothing below `depth`.
-    fn target(&self, depth: usize, names: &HashSet<Name>, marks: &Marks) -> usize {
-        let mut out = self.floor[depth];
+    fn target(
+        &self,
+        depth: usize,
+        stmt: &Statement,
+        names: &HashSet<Name>,
+        marks: &Marks,
+    ) -> usize {
+        let memory = !Body::new(vec![Arc::new(stmt.clone())])
+            .buffers()
+            .0
+            .is_empty();
+        let mut out = match memory {
+            true => self.held[depth],
+            false => self.floor[depth],
+        };
         for name in names {
             out = out.max(self.depth_of(name));
         }
@@ -273,7 +294,7 @@ impl Placer<'_> {
                         continue;
                     }
                 }
-                let where_ = self.target(depth, &Placer::reads(stmt), &marks);
+                let where_ = self.target(depth, stmt, &Placer::reads(stmt), &marks);
                 self.settle(&defines, where_, &marks);
                 self.available[where_]
                     .entry(key.clone())
@@ -331,10 +352,18 @@ impl Placer<'_> {
                 }
             }
         }
+        let ctx = &self.ctx[depth];
+        let trips = match &**stmt {
+            Statement::Loop(l) => takes_a_trip(l, ctx),
+            _ => false,
+        };
         let scope = matches!(&**stmt, Statement::Loop(_));
         self.binders.push(stmt.binds_axes().into_iter().collect());
         self.floor
             .push(if scope { self.floor[depth] } else { depth + 1 });
+        self.held
+            .push(if trips { self.held[depth] } else { depth + 1 });
+        self.ctx.push(inner_ctx(ctx, stmt));
         let entered = self.version.clone();
         let mut children: Vec<Walked> = Vec::new();
         for child in &nested {
@@ -355,6 +384,8 @@ impl Placer<'_> {
         }
         self.binders.pop();
         self.floor.pop();
+        self.held.pop();
+        self.ctx.pop();
         let mut sorted: Vec<&Name> = writes.iter().collect();
         sorted.sort();
         for name in sorted {
@@ -389,7 +420,12 @@ impl Placer<'_> {
         // every thread must reach as often as it did.
         let mut where_ = depth;
         if !stmt.has_side_effects() && !members.iter().any(|m| is_protocol(m)) {
-            where_ = self.target(depth, &free_names(&built).into_iter().collect(), &marks);
+            where_ = self.target(
+                depth,
+                &built,
+                &free_names(&built).into_iter().collect(),
+                &marks,
+            );
         }
         self.settle(&exported, where_, &marks);
         let built = self.reductions_out(built, depth, where_, &mut up)?;
@@ -434,7 +470,12 @@ impl Placer<'_> {
                 .flatten()
                 .copied()
                 .collect();
-            let target = self.target(depth, &free_names(&alone).into_iter().collect(), &marks);
+            let target = self.target(
+                depth,
+                &alone,
+                &free_names(&alone).into_iter().collect(),
+                &marks,
+            );
             if target >= where_
                 || !names.iter().all(|name| self.folded_once.contains(name))
                 || members.iter().any(|member| is_protocol(member))
@@ -482,7 +523,7 @@ impl Placer<'_> {
             if let (Some(key), Some(index)) = (&key, index)
                 && !taken.contains(&index)
             {
-                let where_ = self.target(depth, &Placer::reads(&stmt), &key.2);
+                let where_ = self.target(depth, &stmt, &Placer::reads(&stmt), &key.2);
                 if where_ <= depth {
                     taken.insert(index);
                     for (other, own) in else_kept[index].0.defines().iter().zip(stmt.defines()) {
@@ -572,6 +613,8 @@ pub fn place_values_numbered(body: &Body, numbering: &Numbering) -> Result<Body>
         binders: vec![HashSet::new()],
         available: vec![HashMap::new()],
         floor: vec![0],
+        held: vec![0],
+        ctx: vec![SimplifyCtx::empty()],
     };
     let (kept, escaped, _) = placer.walk(body, 0)?;
     debug_assert!(escaped.is_empty());
@@ -579,6 +622,20 @@ pub fn place_values_numbered(body: &Body, numbering: &Numbering) -> Result<Body>
 }
 
 /// Whether `stmt`, or one under it, updates `name`: a copy taken ahead of it does not see the update.
+/// Whether `l` is proved to take a trip under `ctx`: over its whole axis it does, and over a range where the end is past
+/// the start wherever the coordinates around it are.
+pub(super) fn takes_a_trip(l: &Loop, ctx: &SimplifyCtx) -> bool {
+    if l.range.is_none() {
+        return true;
+    }
+    let Range { start, end } = l.walk();
+    let trips = Expression::binary(Operation::Subtract, end, start).simplify(ctx);
+    trips
+        .ok()
+        .and_then(|trips| trips.range(ctx))
+        .is_some_and(|trips| trips.lo >= 1)
+}
+
 fn updates(stmt: &Statement, name: Name) -> bool {
     let under = |body: &Body| body.stmts().iter().any(|inner| updates(inner, name));
     matches!(stmt, Statement::Accum(a) if a.name == name)
@@ -603,6 +660,24 @@ mod tests {
     use crate::elementwise::Operation;
     use crate::normalize::testing::*;
     use crate::normalize::written_out;
+
+    /// A load stays in a loop that may take no trip, where it would read a cell no trip reads.
+    #[test]
+    fn a_read_stays_in_a_loop_that_may_take_no_trip() {
+        let normal = text(
+            &crate::normalize::normalize_body(&body(
+                "for i in 0..2:
+  for k in 0..i of 2:
+    x = load X[9 - k - i, k]
+    t <- minimum(t, x) over k
+  O[i] = t",
+            ))
+            .unwrap(),
+        );
+        let lines: Vec<&str> = normal.lines().collect();
+        let at = |held: &str| lines.iter().position(|line| line.contains(held)).unwrap();
+        assert!(at("for a1") < at("load X"), "{normal}");
+    }
 
     /// The names a value reads, sorted.
     fn reads(value: &Expression) -> Vec<String> {

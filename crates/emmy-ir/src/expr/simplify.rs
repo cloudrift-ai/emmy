@@ -534,7 +534,10 @@ fn sum_range(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Interval>
 /// - `(c·k)·(y / c) + k·(y % c)` is `k·y`, where `y` is `x` or `x / b` and the quotient is `x / (b·c)`: a value's
 ///   quotient and its next digit (`8·(i / 8) + i % 8` is `i`, `2·(i / 4) + (i / 2) % 2` is `i / 2`);
 /// - `(b·k)·((x / b) % c) + k·(x % b)` is `k·(x % (b·c))`: two low digits (`2·((i / 2) % 4) + i % 2` is `i % 8`);
-/// - `k·x - k·(x % c)` is `(c·k)·(x / c)`: a value less its low digit, rounded down (`i - i % 8` is `8·(i / 8)`).
+/// - `k·x - k·(x % c)` is `(c·k)·(x / c)`: a value less its low digit, rounded down (`i - i % 8` is `8·(i / 8)`);
+/// - `k·(x / c) + k·((x % c + r) / c)` is `k·((x + r) / c)`, where `x % c + r` is not below zero: a quotient beside the
+///   quotient of its low digit (`i / 2 + (i % 2 + 1) / 2` is `(i + 1) / 2`), which a call of a subroutine whose
+///   quotient gave up a multiple of its divisor writes out.
 fn digit_pair(
     (ka, a): &(i64, Expression),
     (kb, b): &(i64, Expression),
@@ -569,6 +572,24 @@ fn digit_pair(
             kb,
             Expression::binary(Operation::Remainder, x.clone(), Expression::int(modulus)),
         ));
+    }
+    if let Some((x, c)) = int_quotient(a)
+        && let Some((y, d)) = int_quotient(b)
+        && ka == kb
+        && c == d
+        && non_negative(x, ctx)
+        && non_negative(y, ctx)
+    {
+        let low = Expression::binary(Operation::Remainder, x.clone(), Expression::int(c));
+        let mut parts = Vec::new();
+        signed_terms(y, 1, &mut parts);
+        if let Some(at) = parts.iter().position(|part| *part == (1, low.clone())) {
+            parts[at] = (1, x.clone());
+            return Some((
+                ka,
+                Expression::binary(Operation::Divide, summed(parts), Expression::int(c)),
+            ));
+        }
     }
     if let Some((x, c)) = int_remainder(b)
         && x == a
@@ -1320,6 +1341,29 @@ mod tests {
         // value itself are one spelling where a test says which quotient it has.
         assert_eq!(simplified("(i + 2) % 4").to_string(), "i + 2 - 4");
         assert_eq!(under_eight("i < 4 ? 0 : i % 4"), "i < 4 ? 0 : i - 4");
+    }
+
+    /// A quotient beside the quotient of its low digit is one quotient: the form a call writes out where the subroutine
+    /// took a multiple of its divisor out of the quotient.
+    #[test]
+    fn a_quotient_beside_the_quotient_of_its_low_digit_is_one() {
+        let mut ctx = SimplifyCtx::empty();
+        ctx.ranges.insert("i".into(), Interval::new(0, 40));
+        let simplified = |text: &str| {
+            crate::expr::parse(text)
+                .unwrap()
+                .simplify(&ctx)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            simplified("(i % 2 + 1) / 2 + i / 2 + 2"),
+            simplified("(i + 1) / 2 + 2")
+        );
+        assert_eq!(
+            simplified("(i % 4 + 3) / 4 + i / 4"),
+            simplified("(i + 3) / 4")
+        );
     }
 
     #[test]

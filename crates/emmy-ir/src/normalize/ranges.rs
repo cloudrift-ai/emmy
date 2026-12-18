@@ -47,7 +47,6 @@ fn over(l: &Loop, ctx: &SimplifyCtx) -> Result<Loop> {
     let whole = range.start.int_literal() == Some(0) && range.end == l.axis.extent.expression;
     let mut axis = l.axis.clone();
     let at = range.interval(ctx);
-    let reached = at.hi + 1;
     let body = match i64::try_from(at.lo) {
         // What folds over the axis keeps it, and reads its values alone.
         Ok(only) if !whole && at.lo == at.hi => l.body.map(&mut |stmt| {
@@ -60,22 +59,22 @@ fn over(l: &Loop, ctx: &SimplifyCtx) -> Result<Loop> {
         }),
         _ => l.body.clone(),
     };
-    // An axis's values lie in `0..extent`: where the range is proved to reach past what the extent states (a body
-    // moved to other coordinates keeps the extent it had), the extent is what it reaches.
-    let past = || {
-        let sum =
-            |e: &Expression| Affine::of(e, &|_| true).map_or(e.clone(), |sum| sum.expression());
-        let hi = Range {
-            start: sum(&range.start),
-            end: sum(&range.end),
-        }
-        .interval(ctx)
-        .hi;
-        (hi < SYMBOLIC_AXIS_HI - 1).then_some(hi + 1)
+    // An axis's values lie in `0..extent`, and the extent is the least end the analysis proves of the range, below what
+    // the extent states or past it (a body moved to other coordinates keeps the extent it had). The plain range and the
+    // range of its sums each bound it, and the extent is the smaller of the two in either direction, so the next round
+    // reads the same.
+    let sum = |e: &Expression| Affine::of(e, &|_| true).map_or(e.clone(), |sum| sum.expression());
+    let summed = Range {
+        start: sum(&range.start),
+        end: sum(&range.end),
     };
-    let sized = match l.axis.extent.as_static().map(i128::from) {
-        Some(stated) if !whole && reached >= 1 && reached < stated => Some(reached),
-        Some(stated) if !whole => past().filter(|past| *past > stated),
+    let bounded = |hi: i128| (hi < SYMBOLIC_AXIS_HI - 1).then_some(hi + 1);
+    let proved = [at.hi, summed.interval(ctx).hi]
+        .into_iter()
+        .filter_map(bounded)
+        .min();
+    let sized = match (l.axis.extent.as_static().map(i128::from), proved) {
+        (Some(stated), Some(proved)) if !whole && proved >= 1 && proved != stated => Some(proved),
         _ => None,
     };
     if let Some(extent) = sized.and_then(|extent| i64::try_from(extent).ok()) {
@@ -498,7 +497,8 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Path>
             walks = true;
             match ways(&l.body, l.axis.name) {
                 (false, true) => stmt = turned(&stmt, ctx)?,
-                (true, false) => {}
+                // Its range stands where the places it reads are, as a turned one does, wherever a round left it.
+                (true, false) => stmt = placed(&stmt, ctx)?,
                 // No place it reads says where its range stands: it counts its trips from 0.
                 _ => {
                     let start = l.walk().start;
@@ -628,18 +628,40 @@ fn turned(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     };
     let read = read_at(&Body::new(vec![stmt]), &sigma);
     let read = simplify_stmt(&read.stmts()[0], ctx)?;
-    let Statement::Loop(l) = &*read else {
-        return Ok(read);
+    placed(&read, ctx)
+}
+
+/// `stmt`, a reduction over a range whose reads all go up, over the range where the places it reads by its axis are
+/// the axis: `x[k + i]` over `0..4 - i` is `x[k]` over `i..4`. Where its reads stand apart from the axis by more
+/// than one sum, or some read is no sum, it stays where one of them is at its place, and else counts its trips from 0.
+fn placed(read: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
+    let Statement::Loop(l) = &**read else {
+        return Ok(read.clone());
     };
-    let past = match l.range.is_some() && ways(&l.body, l.axis.name) == (true, false) {
-        true => read_past(l, ctx),
-        false => None,
+    if l.range.is_none() || ways(&l.body, l.axis.name) != (true, false) {
+        return Ok(read.clone());
+    }
+    let pasts = pasts(l, ctx);
+    let Some(first) = pasts.first() else {
+        return Ok(read.clone());
     };
-    let Some(past) = past else {
-        return Ok(read);
+    let Some(past) = first
+        .as_ref()
+        .filter(|_| pasts.iter().all(|past| past == first))
+    else {
+        let start = l.walk().start;
+        let placed = (pasts.iter().flatten()).any(|past| past.int_literal() == Some(0));
+        if l.axis.window.is_some() || start.int_literal() == Some(0) || placed {
+            return Ok(read.clone());
+        }
+        return moved(
+            read,
+            &Expression::apply(Operation::Negative, vec![start]),
+            ctx,
+        );
     };
     // What the loops around do not say it stays inside of may be no coordinate, or past the axis.
-    let moved = moved(&read, &past, ctx)?;
+    let moved = moved(read, past, ctx)?;
     let inside = |l: &Loop| {
         let Range { start, end } = l.walk();
         let holds = |low: Expression, high: Expression| {
@@ -650,7 +672,7 @@ fn turned(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     };
     Ok(match &*moved {
         Statement::Loop(l) if inside(l)? => moved,
-        _ => read,
+        _ => read.clone(),
     })
 }
 
@@ -671,10 +693,22 @@ fn moved(stmt: &Arc<Statement>, by: &Expression, ctx: &SimplifyCtx) -> Result<Ar
     simplify_stmt(&Arc::new(Statement::Loop(moved)), ctx)
 }
 
-/// How far past the axis of `l` every place it reads by the axis stands; `None` where two stand apart.
-fn read_past(l: &Loop, ctx: &SimplifyCtx) -> Option<Expression> {
+/// How far past the axis of `l` each place it reads by the axis stands, `None` for one that is no whole multiple of it.
+fn pasts(l: &Loop, ctx: &SimplifyCtx) -> Vec<Option<Expression>> {
     let axis = l.axis.name;
-    let mut past: Option<Expression> = None;
+    let past = |e: &Expression| {
+        let (from, by) = affine_form(e, &|name| name == axis)?;
+        let by = *by.get(&axis).filter(|by| **by != 0)? as f64;
+        let mut from = affine_terms(&from, ExprClass::Index);
+        from.offset /= by;
+        from.terms.iter_mut().for_each(|(times, _)| *times /= by);
+        let whole = from.offset.fract() == 0.0;
+        if !whole || from.terms.iter().any(|(times, _)| times.fract() != 0.0) {
+            return None;
+        }
+        affine_sum(from, &|name| Key::Str(*name)).simplify(ctx).ok()
+    };
+    let mut pasts = Vec::new();
     for stmt in l.body.iter_stmts() {
         let index = match &*stmt {
             Statement::Load(load) => &load.index,
@@ -682,26 +716,9 @@ fn read_past(l: &Loop, ctx: &SimplifyCtx) -> Option<Expression> {
             Statement::Recur(recur) => &recur.args,
             _ => continue,
         };
-        for e in index.iter().filter(|e| e.reads(axis)) {
-            let (from, by) = affine_form(e, &|name| name == axis)?;
-            let by = *by.get(&axis).filter(|by| **by != 0)? as f64;
-            let mut from = affine_terms(&from, ExprClass::Index);
-            from.offset /= by;
-            from.terms.iter_mut().for_each(|(times, _)| *times /= by);
-            let whole = from.offset.fract() == 0.0;
-            if !whole || from.terms.iter().any(|(times, _)| times.fract() != 0.0) {
-                return None;
-            }
-            let one = affine_sum(from, &|name| Key::Str(*name))
-                .simplify(ctx)
-                .ok()?;
-            if past.as_ref().is_some_and(|past| *past != one) {
-                return None;
-            }
-            past = Some(one);
-        }
+        pasts.extend(index.iter().filter(|e| e.reads(axis)).map(past));
     }
-    past
+    pasts
 }
 
 /// The statement at `path`, and what is known there.

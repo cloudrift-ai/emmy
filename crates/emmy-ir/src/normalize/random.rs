@@ -1363,6 +1363,142 @@ for j in 0..3:
   v = o * y
   O[j] = v",
     ),
+    (
+        "a range whose extent two analyses bound",
+        "for i1 in 0..1:
+  for k2 in 0..i1 of 2:
+    for k4 in 0..2 - k2 of 2:
+      f32 x6 = load X[k4 + 9 - k2, 2 * k4 + k2]
+      t5 <- add(t5, x6) over k4
+    t3 <- minimum(t3, t5) over k2
+  O7[i1] = t3",
+    ),
+    (
+        "a read under the range of the loop it runs in",
+        "for i1 in 0..4:
+  for i2 in 0..2:
+    for k3 in 0..i2 + 1 of 3:
+      f32 x5 = load Y[9 - k3, i2 < k3 ? i2 : k3]
+      t4 <- add(t4, x5) over k3
+      f32 x7 = load X[k3, 2 * k3]
+      t6 <- maximum(t6, x7) over k3
+    f32 v8 = t4 * t6
+    O9[i1, i2] = v8",
+    ),
+    (
+        "a quotient beside the quotient of its low digit",
+        "for i1 in 0..4:
+  for k2 in 0..i1 of 5:
+    f32 x4 = load X[0 == k2 ? i1 : 1, 13 - k2 - i1]
+    let f32 z5 = 0.0
+    v6 = select:
+      z5 when i1 / 2 < k2
+      x4 when true
+    t3 <- add(t3, v6) over k2
+  O7[i1] = t3
+for i8 in 0..4:
+  for i9 in 0..4:
+    for k10 in 0..3 of 4:
+      f32 x12 = load X[10 - 2 * k10, i9 % 2]
+      let f32 z13 = 0.0
+      v14 = select:
+        z13 when 3 - k10 < i8
+        x12 when true
+      t11 <- add(t11, v14) over k10
+    for k15 in 0..1 of 3:
+      f32 x17 = load W[(k15 + i8) / 2, (5 - k15 + i8) / 2]
+      t16 <- add(t16, x17) over k15
+    f32 v18 = t11 + t16
+    O19[i8, i9] = v18",
+    ),
+    (
+        "a reduction shifted by an outer coordinate",
+        "for i1 in 0..4:
+  for i2 in 0..2:
+    for k3 in i2..2:
+      for k5 in (1 <= k3 ? k3 - 1 : 0)..k3 + 1 of 3:
+        f32 x7 = load X[6 - k5, 10 - k5 - i2]
+        t6 <- minimum(t6, x7) over k5
+        f32 x9 = load Y[6 - k5, 13 - k5 - i1]
+        t8 <- maximum(t8, x9) over k5
+        f32 x11 = load Y[1 <= k5 ? k5 - 1 : 0, i2]
+        t10 <- maximum(t10, x11) over k5
+      f32 v12 = t6 * t8
+      f32 v13 = v12 * t10
+      t4 <- add(t4, v13) over k3
+    O14[i1, i2] = t4",
+    ),
+    (
+        "a call written out in a loop that may take no trip",
+        "for i1 in 0..3:
+  for i2 in 0..2:
+    for k3 in i2 + 1..2:
+      for k5 in (1 <= i2 ? i2 - 1 : 0)..i2 + 1 of 5:
+        f32 x7 = load X[1 <= k5 ? k5 - 1 : 0, k3]
+        t6 <- maximum(t6, x7) over k5
+      f32 x8 = load W[i2 <= k3 ? k3 - i2 : 0, i2 / 2]
+      f32 v9 = t6 - x8
+      t4 <- maximum(t4, v9) over k3
+    O10[i1, i2] = t4",
+    ),
+    (
+        "a constant in a loop that may take no trip",
+        "for i1 in 0..3:
+  for k2 in i1..4:
+    f32 x4 = load X[i1 / 2, 0 == k2 ? i1 : 1]
+    t3 <- add(t3, x4) over k2
+    f32 x6 = load Y[i1 / 2, (i1 + k2) / 2]
+    t5 <- maximum(t5, x6) over k2
+    f32 x8 = load Y[6 - i1, k2 / 2]
+    t7 <- minimum(t7, x8) over k2
+  f32 v9 = t3 * t5
+  f32 v10 = v9 * t7
+  O11[i1] = v10
+for i12 in 0..4:
+  for k13 in 0..3:
+    for k15 in (1 <= k13 ? k13 - 1 : 0)..k13 + 1 of 3:
+      f32 x17 = load Y[(9 - k15 + k13) / 2, (i12 + k15) / 2]
+      let f32 z18 = 0.0
+      v19 = select:
+        x17 when k13 + 1 == k15
+        z18 when true
+      t16 <- add(t16, v19) over k15
+      f32 x21 = load X[(9 - i12 + k15) / 2, i12 <= k15 ? k15 - i12 : 0]
+      let f32 z22 = 0.0
+      v23 = select:
+        z22 when k13 / 2 < k15
+        x21 when true
+      t20 <- minimum(t20, v23) over k15
+    f32 v24 = t16 + t20
+    t14 <- maximum(t14, v24) over k13
+  O25[i12] = t14",
+    ),
+    (
+        "a reduction that reads through a guard",
+        "for i1 in 0..4:
+  for i2 in 0..4:
+    for k3 in (1 <= i1 ? i1 - 1 : 0)..i1 + 1 of 4:
+      for k5 in 0..4 - k3 of 4:
+        f32 x7 = load W[i2 + i1, (5 - i2 + k3) / 2]
+        let f32 z8 = 0.0
+        v9 = select:
+          x7 when k5 + 1 < i1 + 2
+          z8 when true
+        t6 <- add(t6, v9) over k5
+        f32 x11 = load W[i2 < k5 ? i2 : k5, i2 < k3 ? i2 : k3]
+        t10 <- add(t10, x11) over k5
+      f32 v12 = t6 + t10
+      t4 <- add(t4, v12) over k3
+    O13[i1, i2] = t4
+for i14 in 0..4:
+  for k15 in 1..2 of 2:
+    f32 x17 = load W[2 * i14 + k15, i14]
+    f32 x18 = load Y[9 - k15 - i14, 9 - k15 - i14]
+    f32 v19 = x17 * x18
+    t16 <- minimum(t16, v19) over k15
+  O20[i14] = t16
+  O21[i14] = t16",
+    ),
 ];
 
 #[test]

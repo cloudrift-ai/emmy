@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::place::takes_a_trip;
 use super::seeds::read_before_first;
 use super::{
     assign, canonical_subroutine, extend_simplify_ctx, inner_ctx, until_final, with_bodies,
@@ -146,11 +147,13 @@ struct Expansion {
 
 /// One scope around a call: its number, the names it binds and the ones defined in it ahead of the call, and whether
 /// a statement may leave it for the scope around. A loop's body lets a statement out; a condition's does not, since
-/// what it guards runs only where it holds.
+/// what it guards runs only where it holds. A loop that may take no trip lets out no read of memory, which may read
+/// where no value is when it takes none.
 struct Scope {
     number: usize,
     names: HashSet<Name>,
     open: bool,
+    trips: bool,
     /// The ranges of the coordinates bound around what stands in it.
     ctx: SimplifyCtx,
 }
@@ -168,7 +171,7 @@ impl Expansion {
         let ctx = around.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
             extend_simplify_ctx(&ctx, axis)
         });
-        let mut scopes = vec![self.scope_of(HashSet::new(), false, ctx)];
+        let mut scopes = vec![self.scope_of(HashSet::new(), false, false, ctx)];
         let written: HashSet<Name> = body.buffers().1.iter().copied().collect();
         let outer = self.written;
         let (stmts, _) = self.scope(body, &mut scopes, &written, &mut names(body))?;
@@ -177,12 +180,19 @@ impl Expansion {
     }
 
     /// A scope that binds `names`, under a number no other scope of this expansion has.
-    fn scope_of(&mut self, names: HashSet<Name>, open: bool, ctx: SimplifyCtx) -> Scope {
+    fn scope_of(
+        &mut self,
+        names: HashSet<Name>,
+        open: bool,
+        trips: bool,
+        ctx: SimplifyCtx,
+    ) -> Scope {
         self.opened += 1;
         Scope {
             number: self.opened,
             names,
             open,
+            trips,
             ctx,
         }
     }
@@ -229,7 +239,10 @@ impl Expansion {
             for child in &nested {
                 let bound = stmt.binds_axes().into_iter().collect();
                 let ctx = inner_ctx(&scopes[depth].ctx, stmt);
-                scopes.push(self.scope_of(bound, matches!(**stmt, Statement::Loop(_)), ctx));
+                let open = matches!(**stmt, Statement::Loop(_));
+                let trips =
+                    matches!(&**stmt, Statement::Loop(l) if takes_a_trip(l, &scopes[depth].ctx));
+                scopes.push(self.scope_of(bound, open, trips, ctx));
                 let (inner, left) = self.scope(child, scopes, written, taken)?;
                 scopes.pop();
                 for (to, moved) in left {
@@ -367,19 +380,24 @@ impl Expansion {
 }
 
 /// The depth of the outermost of `scopes` that `stmt` can stand in: the innermost that binds or defines a name it
-/// reads, and no further out than a scope nothing leaves. A statement that reads a buffer of `written` stays where
-/// the call stood: what it reads depends on the stores around it.
+/// reads, and no further out than a scope nothing leaves, or, for a read of memory, a loop that may take no trip. A
+/// statement that reads a buffer of `written` stays where the call stood: what it reads depends on the stores around
+/// it.
 fn bound_at(stmt: &Arc<Statement>, scopes: &[Scope], written: &HashSet<Name>) -> usize {
     let innermost = scopes.len() - 1;
     let loads = Body::new(vec![stmt.clone()]);
     if loads.buffers().0.iter().any(|name| written.contains(name)) {
         return innermost;
     }
+    let memory = !loads.buffers().0.is_empty();
     let read = free_names(stmt);
     (0..=innermost)
         .rev()
         .find(|depth| {
-            !scopes[*depth].open || read.iter().any(|name| scopes[*depth].names.contains(name))
+            let scope = &scopes[*depth];
+            !scope.open
+                || (memory && !scope.trips)
+                || read.iter().any(|name| scope.names.contains(name))
         })
         .unwrap_or(0)
 }

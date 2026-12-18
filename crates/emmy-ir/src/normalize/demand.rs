@@ -478,7 +478,11 @@ fn scope(
         let facts = outer.and(&own);
         let mut stmt = stmt.clone();
         if facts != Facts::default() && pure {
-            stmt = under(&stmt, &closed(&facts, ctx)?, &walked, ctx, extents)?;
+            let runs = match *outer == Facts::default() {
+                true => Facts::default(),
+                false => closed(outer, ctx)?,
+            };
+            stmt = under(&stmt, &closed(&facts, ctx)?, &runs, &walked, ctx, extents)?;
         }
         let nested = stmt.nested();
         if !nested.is_empty() {
@@ -506,7 +510,7 @@ fn scope(
     Ok(body.rebuilt(out))
 }
 
-/// `stmt` with its own expressions read under `facts`: a pure value whatever they give; an index — a load's, or the
+/// `stmt` with its own expressions read under `facts`, and under `runs`, what holds wherever it runs: a pure value whatever they give; an index — a load's, or the
 /// arguments of a read of a subroutine, which its storing kernel reads from memory — only where the new index is
 /// proved inside the buffer, or inside the subroutine's parameters. Where nothing says how long the buffer is, the
 /// guard leaves the index of a read inside the reduction that walks one of the axes `walked` it tests: it is that
@@ -515,6 +519,7 @@ fn scope(
 fn under(
     stmt: &Arc<Statement>,
     facts: &Facts,
+    runs: &Facts,
     walked: &[Name],
     ctx: &SimplifyCtx,
     extents: &Extents,
@@ -563,6 +568,12 @@ fn under(
                 || matches!(&**held, Expr::Ternary(test, ..) if clamps(test))
                     && (held.exact_range(ctx)).is_some_and(|taken| spans(taken.lo, taken.hi))
         };
+        // What holds wherever the read runs (the ranges of the loops around it) changes no place it reads.
+        let held = &assume(held, runs, ctx, ExprClass::Index)?;
+        if *held != held_index[position] {
+            index[position] = held.clone();
+            changed = true;
+        }
         let seen = assume(held, facts, ctx, ExprClass::Index)?;
         if seen != *held && inside(&seen) {
             index[position] = seen;
