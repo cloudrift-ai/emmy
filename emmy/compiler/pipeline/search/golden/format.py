@@ -545,23 +545,17 @@ class GoldenFile(Wire):
         self.routing.append(route)
 
     def upsert_row(self, row: Row) -> Row:
-        """Store ``row``, replacing the row of the same kernel, sizes, regime and schedule when one is stored —
-        including later decisions but ignoring explicit OFF defaults. Keep its name and its pins, of the same regime
-        (``space.regime_pins``)."""
-        from emmy.compiler.pipeline.knob import is_off_value, values_equal  # noqa: PLC0415
+        """Store ``row``, replacing the row of the same kernel, sizes, regime and schedule when one is stored
+        (``db.schedule_of``). Keep its name and its pins, of the same regime (``space.regime_pins``)."""
+        from emmy.compiler.pipeline.search.db import schedule_of  # noqa: PLC0415
         from emmy.compiler.pipeline.search.space import regime_pins  # noqa: PLC0415
 
-        def knobs(r: Row) -> dict:
-            return {key: value for key, value in (r.knobs or {}).items() if not is_off_value(family_of(key), value)}
-
-        wanted = knobs(row)
+        wanted = schedule_of(row.knobs)
         for index, stored in enumerate(self.rows):
-            existing = knobs(stored)
             if (
                 (stored.kernel, stored.bindings) == (row.kernel, row.bindings)
                 and regime_pins(stored.pins) == regime_pins(row.pins)
-                and existing.keys() == wanted.keys()
-                and all(values_equal(key, value, wanted[key]) for key, value in existing.items())
+                and schedule_of(stored.knobs) == wanted
             ):
                 self.rows[index] = merged = replace(
                     row,

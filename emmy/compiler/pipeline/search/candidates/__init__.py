@@ -22,15 +22,13 @@ import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from emmy.compiler.pipeline.knob import family_of, get, is_off_value, values_equal
 from emmy.compiler.pipeline.search.dataset.pool import GoldenPool, GoldenRow, regime_of
-from emmy.compiler.pipeline.search.db import SearchDB, knobs_json
+from emmy.compiler.pipeline.search.db import SearchDB, knobs_json, schedule_of
 from emmy.compiler.pipeline.search.golden import GoldenFile, Measurements, Row, regime_context
-from emmy.compiler.pipeline.search.space import COLD_CACHE, REGIME_KNOBS
+from emmy.compiler.pipeline.search.space import COLD_CACHE
 
 logger = logging.getLogger(__name__)
 
-_REGIME = frozenset(knob.name for knob in REGIME_KNOBS)
 
 #: The candidate files kept with the repository, one per hardware golden. Left out of the wheel: training data.
 RECORDS = Path(__file__).parent / "records"
@@ -115,24 +113,8 @@ def _of_group(groups: dict[tuple, list[Row]], key: tuple) -> list[Row]:
 
 
 def _schedule(row: Row) -> tuple:
-    """A row's schedule as a key (:func:`_key` of its knobs)."""
-    return _key(row.knobs or {})
-
-
-def _key(knobs: dict) -> tuple:
-    """A schedule row as a key: its knobs by value. A knob at its default or OFF value is left out, since a golden
-    row spells only what its record pinned while a tune's row spells every knob the kernel carries; a regime knob is
-    left out too, the regime being the group's."""
-    out = []
-    for key, value in knobs.items():
-        family = family_of(key)
-        knob = get(family)
-        if family in _REGIME or is_off_value(family, value):
-            continue
-        if knob is not None and knob.hints and values_equal(family, knob.hints[0], value):
-            continue
-        out.append((key, str(value).casefold()))
-    return tuple(sorted(out))
+    """A row's schedule as a key (:func:`schedule_of` of its knobs)."""
+    return schedule_of(row.knobs)
 
 
 def _others(pool: GoldenPool, taken: set[tuple]) -> int:
@@ -140,7 +122,7 @@ def _others(pool: GoldenPool, taken: set[tuple]) -> int:
     space small enough to walk (:data:`WALKED`)."""
     from emmy.compiler.pipeline.search.ranking import enumerate_pool, pool_context  # noqa: PLC0415
 
-    return len({_key(row) for row in enumerate_pool(pool, pool_context(pool)).rows} - taken)
+    return len({schedule_of(row) for row in enumerate_pool(pool, pool_context(pool)).rows} - taken)
 
 
 def _spread(rows: list, count: int, latency) -> list:
@@ -219,8 +201,8 @@ def build(golden: GoldenFile, db: SearchDB | None = None, existing: GoldenFile |
         ctx, fresh = regime_context(golden, head.pins), {}
         for sizes in [] if db is None else [head.bindings] if head.bindings else db.sizes(ctx, identity):
             for knobs, us in db.measured(ctx, identity, bindings=sizes):
-                if _key(knobs) not in taken:
-                    fresh.setdefault(_key(knobs), (sizes, knobs, us))
+                if schedule_of(knobs) not in taken:
+                    fresh.setdefault(schedule_of(knobs), (sizes, knobs, us))
         names = {row.name for row in kept}
         numbers = (f"{head.name}.c{n}" for n in range(len(kept) + len(fresh) + 1))
         added = [
@@ -232,7 +214,7 @@ def build(golden: GoldenFile, db: SearchDB | None = None, existing: GoldenFile |
                 knobs=knobs,
                 measurements=Measurements(emmy_us=us),
             )
-            for sizes, knobs, us in _spread(list(fresh.values()), max(0, wanted - len(kept)), lambda row: (row[2], _key(row[1])))
+            for sizes, knobs, us in _spread(list(fresh.values()), max(0, wanted - len(kept)), lambda row: (row[2], schedule_of(row[1])))
         ]
         # A restamp of the golden can re-key a kernel; a kept row names it as the golden's file does now.
         group = [replace(row, kernel=head.kernel) for row in kept] + added
