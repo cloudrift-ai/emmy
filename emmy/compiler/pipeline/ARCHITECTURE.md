@@ -1647,15 +1647,16 @@ retired `ring` flag compiled byte-identically with and without it), and `smem` /
 never spelled. See `lowering/kernel/ARCHITECTURE.md`.
 
 `STAGE` names where a site keeps a value it reads more than once. A staged operand is one such value; a buffer of the
-kernel's own (a state's slots, a kept value) is another, with a site at the route of each, `map.<n>/scan` (bare when
-it is the row's only `STAGE` site; `ir/schedule/ARCHITECTURE.md`). That site takes three values:
+kernel's own (a state's slots, a kept value) is another, with a site at the route of each, `map.<n>/scan`, never bare
+(`ir/schedule/ARCHITECTURE.md`). That site takes four values:
 
-- empty — the buffers live in global memory. Where the kernel's steps are its outermost loop and each reads its state
-  one step back, each step is one ordered launch (`_row.launched`); elsewhere the steps run inside one launch.
+- empty — the buffers live in global memory and the steps run inside one launch, on every kernel.
+- `serial` — the buffers live in global memory and each step is one ordered launch (`_row.launched`). The schedule
+  offers it only where the kernel's steps are its outermost loop and each reads its state one step back.
 - `d1/smem` — each buffer lives in the shared memory of the block that owns it, each row padded by one column, and the
   steps run inside one launch. The schedule offers it only where one block owns the buffer's cells with their readers
   and they fit the card's shared memory. `lowering/materialize/035_shared_carry` realizes it. A store that does not
-  read the step — the state a recurrence ends with — is written once under either storage. Shared storage is not a
+  read the step — the state a recurrence ends with — is written once under every storage. Shared storage is not a
   rule: with few independent batches and a large per-step grid it serializes the card (2 CTAs doing every row: 163
   ms against 2.8 ms for ordered launches on a V100), so evidence decides.
 - `d1/reg` — persistent register storage for a matrix recurrence whose rows are independent across warps. The chunk

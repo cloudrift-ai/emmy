@@ -180,7 +180,7 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   launched once per coordinate, in order, the coordinate a runtime `int` in the body, and each launch reads the state's
   buffer at the slot the launch before stored (the seed at the first) and stores the next slot. The state lives in the
   buffer, so the step is any `Fold`. It is one of the terms the schedule offers a kernel whose steps are its outermost
-  loop (`_row.launched`); the kernel itself is always the loop of its term.
+  loop (`_row.launched`), spelled `STAGE@map.<n>/scan=serial`; the kernel itself is always the loop of its term.
 - **Range** — Where a loop's axis walks when that is not all of it: a start and an exclusive end over the coordinates
   around the loop and the symbolic dims (`for a4 in 0..a0 + 2 of 62:`). The values lie inside `0..extent`, so the
   extent stays the bound every index is analysed under. Loop IR's normal form moves a mask to a fold's neutral
