@@ -792,6 +792,27 @@ Left, each with where it goes:
   f16 fold spelled that way at f32. The Python side tells it for now. The fix respells every such fold and re-keys every
   softmax: PR 9c.
 
+### Found on a card after PR 10
+
+PRs 9, 9b and 10 were merged with no run of the realization corpus on a GPU. PR 11's first step ran its `correct` stage
+on an RTX 5090, on main, on 2026-12-19.
+
+- **PR 9 typed an fp8 or fp4 conversion as an integer.** It moved the promotion rule into the crate, where an operation
+  with no row fell to the branch for indices. A decoded NVFP4 block scale became a whole number: one corpus case was
+  wrong, 14 GPU tests failed, and 21 of 78 lowered NVFP4 recipe programs, in all three recipes, held such a decode.
+  Served NVFP4 models were wrong on main from 2026-12-16. Fixed by #1588, with a CPU test.
+- **Ten FP4 and NVFP4 corpus cases compared against a reference of zeros,** since the corpus fed f32 values to fp8 and
+  fp4 buffers. #1590 feeds codes and refuses such a reference.
+- **Older than this plan, and still open:** eight GPU tests are refused since #1511 (`STAGE pin 'd2/smem-async' does not
+  resolve for this contraction`, and `d2/smem-tma`: six nodes of `test_fp8_block_staged.py`, two of
+  `test_nvfp4_w4a4.py`), and `test_run.py::test_run_ir_tile_stage` asserts a text the command no longer prints. They
+  get a PR of their own, or PR 12 if the pin names a site whose key moved.
+- **Only the RTX 5090 has run the corpus since PR 9.** PR 14 runs each card's `correct` stage before it records there.
+
+**The rule from this, for every PR left:** before it is marked ready, the corpus's `correct` stage and the GPU tests of
+the files it changes pass on a card, and what a compile can show is a CPU test. A suite that is green on a host with no
+card says nothing about a kernel's values.
+
 ## PR 11: one lift and one realization of a recurrence
 
 A recurrence is always a loop of the term whose state is a buffer of the kernel's own. Launching the kernel once a step
@@ -847,6 +868,8 @@ Done when: a test holds each reader to the one walk, and no kernel of the corpus
 4. **`keep` for a value read in groups** (the FP4 group scale), which falls out of 9.1's split or is fixed there.
 5. **A trial record on one card, before PR 14 rents any.** #1539 found that the dense NVFP4 programs of 16 tokens could
    not be recorded: the prior's pick hung. The whole family waits on them, on every card.
+6. **A cooperative reduce inside the loop of steps.** PR 11 schedules a state in shared memory on the whole kernel, which
+   offers no cooperative reduce inside its loop of steps today; its PR body has the cost on the card.
 
 **Not in this plan:** FlashInfer's blocked inverse (another algorithm than the traced one, which no compiler chooses),
 warp groups with different roles in one kernel, and register storage at depth. Each is a project of its own.
