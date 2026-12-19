@@ -480,11 +480,14 @@ def steps_cut(lifted):
 
 
 def launched_walk(lifted):
-    """The one kernel :func:`launched` leaves that carries a state between launches, and the pins that make it."""
+    """The one kernel :func:`launched` leaves that the schedule can launch once a step (``_row.launched``), and the
+    pins that make it. Its node holds the kernel as lifted, which runs its steps itself; ``_row.one_step`` reads it as
+    one step of its state."""
     from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline.passes.tile._row import one_step
 
     pieces, pins = launched(lifted)
-    (walk,) = (node for node in pieces.nodes.values() if isinstance(node.op, TileOp) and node.op.carries)
+    (walk,) = (node for node in pieces.nodes.values() if isinstance(node.op, TileOp) and one_step(node.op) is not None)
     return walk, pins
 
 
@@ -497,10 +500,8 @@ def host_kernel(node):
     from emmy.compiler.pipeline.passes.tile._fromloop import own_ports
 
     tile = node.op
-    carried = {spec.write.output for spec in tile.states}
     bound = replace(tile, outputs=dict(zip(node.buffer_names(), node.outputs, strict=True)))
-    ports = {name: port for name, port in own_ports(bound, node.id).items() if name not in carried}
-    return LoopOp(body=tile.loop_body.rename_buffers(ports))
+    return LoopOp(body=tile.loop_body.rename_buffers(own_ports(bound, node.id)))
 
 
 @contextlib.contextmanager

@@ -56,13 +56,13 @@ from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
-from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys, classic_state_keys
+from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
 from emmy.compiler.ir.stmt import Body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
-from emmy.compiler.pipeline.passes.tile._row import schedule_terms
+from emmy.compiler.pipeline.passes.tile._row import pinned_terms, schedule_terms
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
@@ -585,7 +585,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     tile = kernel.op(bindings)
                 except Exception:  # noqa: BLE001 — a body the compiler stopped taking back keeps its rows as they are
                     tile = None
-            scheduled = None if not isinstance(tile, TileOp) else _term_of(schedule_terms(tile, ctx, tile.name), knobs).scheduled()
+            scheduled = None if not isinstance(tile, TileOp) else pinned_terms(schedule_terms(tile, ctx, tile.name), {k: str(v) for k, v in knobs.items()})[0][0].scheduled()
             classic = isinstance(getattr(scheduled, "op", None), Fold)
             codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if classic else None
         codec = codecs[key]
@@ -664,16 +664,6 @@ def _standing(rows: list[Row], report: Report) -> tuple[list[Row], list[int]]:
         f"{rows[index].name}: the schedule of {rows[standing[keys[index]]].name}" for index in range(len(rows)) if index not in kept
     )
     return [rows[index] for index in kept], [report.sources[index] for index in kept]
-
-
-def _term_of(terms: tuple, knobs: dict) -> TileOp:
-    """The term of ``terms`` (``schedule_terms``) a row's ``knobs`` schedule: the first whose states may take the
-    storage the row names for them, else the first."""
-    for term, stages, _ in terms:
-        keys = classic_state_keys(term)
-        if not keys or str(knobs.get(keys[0], "")) in {stage.spell() for stage in stages}:
-            return term
-    return terms[0][0]
 
 
 def carried(

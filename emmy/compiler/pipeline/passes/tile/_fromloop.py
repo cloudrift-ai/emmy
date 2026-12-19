@@ -1106,8 +1106,9 @@ def ported(carrying: TileOp, port: dict[str, str]) -> TileOp:
     reads what the launch before stored. Every state is the port ``port`` names for it, laid out as the kernel that
     runs its steps itself lays it out (``seeded``): the slot of step ``k + 1`` holds the state after step ``k``. A load
     of the state becomes a load of the slot at this step, the seed where there is no step before the first, and the
-    state's update a store of the slot after it. A buffer of the kernel's own that is no state is stored and loaded in
-    one launch, as the term says: it only takes the name of its port. Nothing of the step's own algebra changes: the
+    state's update a store of the slot after it. A store that does not read the step stores at the last launch alone.
+    A buffer of the kernel's own that is no state is stored and loaded in one launch, as the term says: it only takes
+    the name of its port. Nothing of the step's own algebra changes: the
     term is the same step over ordinary slabs, and its source is ``carrying``, which the register schedule reads."""
     _, states = carried(carrying)
     kept = {name: buffer for name, buffer in port.items() if name not in states}
@@ -1143,9 +1144,17 @@ def ported(carrying: TileOp, port: dict[str, str]) -> TileOp:
                 done[id(node)] = node.replace(operands=operands, lift=lift) if changed else node
         return done[id(node)]
 
+    # What a store that does not read the step stores, every launch stores over: the last launch's is what is read.
+    steps = time.extent
+    last = BinaryExpression(
+        "==", step, Literal(steps.as_static() - 1, "int") if steps.is_static else time.extent_expression() - Literal(1, "int")
+    )
+
     def store(spec):
         if spec.seed is None:
-            return spec
+            if any(time.name in entry.free_vars() for entry in spec.write.index):
+                return spec
+            return replace(spec, when=last if spec.when is None else BinaryExpression("&&", spec.when, last))
         write = spec.write
         return replace(spec, write=write.replace(output=port[write.output], index=(next_step(write.index[0]), *write.index[1:])), seed=None)
 

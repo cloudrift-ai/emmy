@@ -25,6 +25,7 @@ from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, V
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
+from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write
 from emmy.compiler.ir.tile import TileOp
@@ -199,6 +200,22 @@ def _resident_tiles(tile: TileOp, ctx) -> tuple[Tile, ...]:
         if atom.resident_operands and columns % atom.atom_n == 0
         for period in (2, 4, 8)
     )
+
+
+def pinned_terms(terms: tuple, row: Mapping[str, str]) -> tuple:
+    """The terms of ``terms`` (:func:`schedule_terms`) a ``row`` of knobs can schedule: those whose states may take
+    the storage the row names for them, at their key or bare in registers, which hold no operand; every term where
+    the row names none."""
+    resident = Stage(transport="reg").spell()
+
+    def takes(term: TileOp, stages: tuple) -> bool:
+        keys = classic_state_keys(term)
+        named = row.get(keys[0]) if keys else None
+        if named is None and row.get("STAGE") == resident:
+            named = resident
+        return named is None or named in {stage.spell() for stage in stages}
+
+    return tuple(term for term in terms if takes(*term[:2])) or terms
 
 
 def launched(tile: TileOp, prefix: str) -> TileOp | None:

@@ -43,7 +43,7 @@ from emmy.compiler.pipeline.fork import Fork, exact_schedule_leaf, iter_leaves
 # pass. Pin reads / knob-key spelling ride the enumerator's helpers instead; the family NAMES below
 # are plain strings and a function, which that scan does not see.
 from emmy.compiler.pipeline.knob import family_pins, kernel_pin, schedule_pin_fingerprint
-from emmy.compiler.pipeline.passes.tile._row import schedule_terms
+from emmy.compiler.pipeline.passes.tile._row import pinned_terms, schedule_terms
 from emmy.compiler.pipeline.passes.tile._subroutine import PIECE
 from emmy.compiler.pipeline.schedule import fork_schedule
 from emmy.compiler.structural import digest
@@ -111,12 +111,13 @@ def classic_forks(
     a sibling piece; the post-compile pin check still asks that SOME kernel realized the pin. ``node`` is the
     kernel's graph node id, which names the buffers of the kernel's own where the tile is bound to no node yet. The
     kernel is offered on each of its terms (``_row.schedule_terms``)."""
-    terms = schedule_terms(tile, ctx, node)
+    row = pin_row(tile.name, split_consumed=tile.split_taken, published=published)
+    terms = pinned_terms(schedule_terms(tile, ctx, node), row)
     forks = [
         fork
         for term, catalog, tiles in terms
         if catalog
-        for fork in _term_forks(term, knobs, ctx, catalog, tiles, kernel_set=kernel_set, published=published, paged=paged)
+        for fork in _term_forks(term, knobs, ctx, row, catalog, tiles, kernel_set=kernel_set, published=published, paged=paged)
     ]
     if kernel_set and published and any(family_pins(family) for family in _FAMILIES) and next(iter_leaves(forks), None) is None:
         # Pins published to every piece of a cut take where they fit, but values that fit a site one at a time
@@ -128,13 +129,21 @@ def classic_forks(
 
 
 def _term_forks(
-    tile: TileOp, knobs: dict, ctx, state_stages: tuple, state_tiles: tuple, *, kernel_set: bool, published: bool, paged: dict | None
+    tile: TileOp,
+    knobs: dict,
+    ctx,
+    row: dict,
+    state_stages: tuple,
+    state_tiles: tuple,
+    *,
+    kernel_set: bool,
+    published: bool,
+    paged: dict | None,
 ) -> list[Fork]:
-    """The schedule fork of the kernel on one term ``tile`` (:func:`classic_forks`), its states offered
-    ``state_stages`` and, in registers, ``state_tiles``."""
+    """The schedule fork of the kernel on one term ``tile`` (:func:`classic_forks`) under the pins ``row``, its
+    states offered ``state_stages`` and, in registers, ``state_tiles``."""
     from emmy.compiler.pipeline.search.space import precision_policy  # noqa: PLC0415
 
-    row = pin_row(tile.name, split_consumed=tile.split_taken, published=published)
     catalog = () if published else ("catalog",)  # a pool without the published pins is another pool
     # A block of a partition walks from zero, and each range is stated of the axis as a tier walks it.
     tile = tile.scheduled()
