@@ -93,7 +93,6 @@ def test_one_pass_of_the_cut_places_every_seam(make, strategies) -> None:
     """Every kernel the CPU's cut leaves, each piece of a piece included, is decided at its own fork off its own
     seams: none is left with a seam the CPU would cut."""
     from emmy.compiler.backend.cpu.backend import _cut_everywhere, placement  # noqa: PLC0415
-    from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams  # noqa: PLC0415
 
     cut = _cut_everywhere(make(dt.F32), Context.from_target((12, 0)))
     tiles = [node.op.with_io(cut, node) for node in cut.nodes.values() if isinstance(node.op, TileOp) and node.op.op is not None]

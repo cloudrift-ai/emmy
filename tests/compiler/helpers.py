@@ -450,33 +450,48 @@ def compile_with_kernels(graph, *, ctx=None, passes=None, decide=None, **run):
     return compiled, recorder.kernels(compiled)
 
 
-def rootmost_cuts(graph, ctx=None) -> dict[str, str]:
-    """The ``PLACE`` pins that cut each kernel of ``graph`` at its root-most subroutine seam, the fewest calls away
-    from the kernel's stores (the first in the walk's order among those): lifted first where ``graph`` holds no tile
-    yet. A recurrence's seed is as far as its recurrence: no call names it, and the recurrence starts from it."""
+def _rootmost(tile):
+    """``tile``'s root-most subroutine seam: the fewest calls away from the kernel's stores, the first in the walk's
+    order among those. A recurrence's seed is as far as its recurrence: no call names it, and the recurrence starts
+    from it."""
     from emmy.compiler.ir.stmt import Call, Subroutine
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, outlined
+
+    depth: dict = {}
+    frontier, level = [outlined(tile)], 1
+    while frontier:
+        called = [call.target for stmts in frontier for call in stmts.iter_of_type(Call)]
+        seeds = (target.seed for target in called if isinstance(target.seed, Subroutine))
+        found = [target for target in (*called, *seeds) if target not in depth]
+        depth.update((target, level) for target in found)
+        frontier, level = [target.body for target in dict.fromkeys(found)], level + 1
+    return min((seam for seam in cuttable_seams(tile) if seam.target is not None), key=lambda seam: depth[seam.target], default=None)
+
+
+def rootmost_cuts(graph, ctx=None) -> dict[str, str]:
+    """The ``PLACE`` pins that cut each kernel of ``graph`` at its root-most subroutine seam (:func:`_rootmost`):
+    lifted first where ``graph`` holds no tile yet. The pieces the cuts leave take their own forks."""
     from emmy.compiler.ir.tile import TileOp
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, outlined
 
     if not any(isinstance(node.op, TileOp) for node in graph.nodes.values()):
         graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx, db=None)
-    pins: dict[str, str] = {}
-    for node in graph.nodes.values():
-        if isinstance(node.op, TileOp) and node.op.op is not None:
-            tile = node.op.with_io(graph, node)
-            depth: dict = {}
-            frontier, level = [outlined(tile)], 1
-            while frontier:
-                called = [call.target for stmts in frontier for call in stmts.iter_of_type(Call)]
-                seeds = (target.seed for target in called if isinstance(target.seed, Subroutine))
-                found = [target for target in (*called, *seeds) if target not in depth]
-                depth.update((target, level) for target in found)
-                frontier, level = [target.body for target in dict.fromkeys(found)], level + 1
-            stored = [seam for seam in cuttable_seams(tile) if seam.target is not None]
-            if seam := min(stored, key=lambda seam: depth[seam.target], default=None):
-                pins[seam.spelling] = "cut"
-    return pins
+    tiles = [node.op.with_io(graph, node) for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.op is not None]
+    return {seam.spelling: "cut" for seam in map(_rootmost, tiles) if seam is not None}
+
+
+def rootmost_everywhere(decide):
+    """``decide``, but at each placement fork the cut of the kernel at its root-most seam (:func:`_rootmost`), its
+    pieces included, until no kernel has a seam to cut: each kernel is cut a value at a time from its stores in."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import arm
+    from emmy.compiler.pipeline.pipeline import _structural_domain
+
+    def at(fork):
+        if _structural_domain(fork.options) == ("PLACE",) and (seam := _rootmost(fork.match.root.op)) is not None:
+            return arm(fork.match.root, {seam.spelling: "cut"})
+        return decide(fork)
+
+    return at
 
 
 def launched(lifted):

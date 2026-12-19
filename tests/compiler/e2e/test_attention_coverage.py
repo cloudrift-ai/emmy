@@ -125,7 +125,7 @@ from tests.compiler.helpers import (
     requires_cuda,
     requires_hopper,
     requires_sm,
-    rootmost_cuts,
+    rootmost_everywhere,
     statements,
 )
 
@@ -765,7 +765,8 @@ def test_two_linears_tinyllama_shape(_chain_tile_pins):
 
 def _run_self_attn_tinyllama(seq_len: int, threshold: float = 1e-4, *, direct: bool = False, cut: bool = False) -> None:
     """Run TinyLlama's ``LlamaAttention`` sub-module at ``seq_len`` and verify emmy matches
-    eager (forced MATH SDPA backend) within ``threshold``."""
+    eager (forced MATH SDPA backend) within ``threshold``. ``cut`` cuts every kernel of a ``direct`` compile, the
+    pieces included, at its root-most seam."""
     from transformers import AutoConfig, AutoModelForCausalLM  # noqa: PLC0415
 
     config = from_pretrained_or_skip(AutoConfig.from_pretrained, "TinyLlama/TinyLlama-1.1B-Chat-v1.0")
@@ -788,15 +789,15 @@ def _run_self_attn_tinyllama(seq_len: int, threshold: float = 1e-4, *, direct: b
     attn_cpu = attn.cpu()
     graph = trace_module(attn_cpu, (x,), kwargs={"position_embeddings": (cos, sin)})
     backend = CudaBackend()
-    with pinned_knobs(rootmost_cuts(graph) if cut else {}):
-        if direct:
-            from emmy.compiler.context import Context  # noqa: PLC0415
-            from emmy.compiler.pipeline import CUDA_PASSES, Pipeline  # noqa: PLC0415
-            from emmy.compiler.pipeline.pipeline import Run  # noqa: PLC0415
+    if direct:
+        from emmy.compiler.context import Context  # noqa: PLC0415
+        from emmy.compiler.pipeline import CUDA_PASSES, Pipeline  # noqa: PLC0415
+        from emmy.compiler.pipeline.pipeline import Run  # noqa: PLC0415
 
-            compiled, _ = Run(pipeline=Pipeline.build(CUDA_PASSES), ctx=Context.probe()).resolve(graph, direct_classic_leaf)
-        else:
-            compiled = backend.compile(graph)
+        decide = rootmost_everywhere(direct_classic_leaf) if cut else direct_classic_leaf
+        compiled, _ = Run(pipeline=Pipeline.build(CUDA_PASSES), ctx=Context.probe()).resolve(graph, decide)
+    else:
+        compiled = backend.compile(graph)
 
     input_set = set(compiled.inputs)
     feed: dict[str, np.ndarray] = {}
