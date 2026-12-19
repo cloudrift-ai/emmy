@@ -7,10 +7,11 @@ use crate::{
 use anyhow::{Result, anyhow, ensure};
 use emmy_runtime::{
     cuda::Device,
-    generation::{Generator, Request as GenerationRequest},
+    generation::{Generator, Memory, Request as GenerationRequest},
     vision::Image,
 };
 use std::{
+    collections::VecDeque,
     path::Path,
     sync::{
         Arc,
@@ -32,8 +33,8 @@ pub struct Worker {
 }
 impl Worker {
     /// Load the pack at `root`, serving requests of at most `context` tokens: the pack's own when
-    /// `None`; with `draft` off a pack's drafter stays unloaded.
-    pub fn load(root: &Path, context: Option<usize>, draft: bool) -> Result<Self> {
+    /// `None`; with `draft` off a pack's drafter stays unloaded. The request memory takes `memory`.
+    pub fn load(root: &Path, context: Option<usize>, draft: bool, memory: Memory) -> Result<Self> {
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(root.join("manifest.json"))?)?;
         let config = &manifest["key"]["generation"];
@@ -46,7 +47,7 @@ impl Worker {
         let eos = serde_json::from_value(config["eos_ids"].clone())?;
         let text = Text::load(root)?;
         let images = Processor::load(root, serde_json::from_value(config["vision"].clone())?)?;
-        let generator = Generator::load(&Device::new(0)?, root, draft, None)?;
+        let generator = Generator::load(&Device::new(0)?, root, draft, memory)?;
         Ok(Self {
             generator,
             text,
@@ -56,6 +57,133 @@ impl Worker {
         })
     }
 
+    /// Serve the jobs until the channel closes or shutdown: the scheduler. Accepted requests
+    /// wait in arrival order and are admitted while the request memory holds the oldest, so
+    /// none is skipped. Each turn runs either the oldest running request's own step (a prefill
+    /// chunk, or a step of a prompt that carries an image) or one batched turn of every other
+    /// running request, alternating while both wait. A request whose output is full sits out
+    /// until its client reads, and a request that ends, is cancelled or whose client leaves is
+    /// retired, its region freed, before its admission is released.
+    pub fn run(
+        self,
+        mut jobs: mpsc::Receiver<Job>,
+        ready: Arc<AtomicBool>,
+        shutdown: Arc<AtomicBool>,
+    ) {
+        let Self {
+            mut generator,
+            text,
+            images,
+            context,
+            eos,
+        } = self;
+        let prepare = Prepare {
+            text: &text,
+            images: images.as_ref(),
+            context,
+        };
+        let mut waiting: VecDeque<Waiting> = VecDeque::new();
+        let mut running: Vec<Running> = Vec::new();
+        // Finished requests whose last outputs wait for room in their channel.
+        let mut closing: Vec<(Job, VecDeque<Output>)> = Vec::new();
+        let mut alone_next = true;
+        ready.store(true, Ordering::Release);
+        loop {
+            let idle = waiting.is_empty() && running.is_empty() && closing.is_empty();
+            let mut arrived = Vec::new();
+            if idle {
+                match jobs.blocking_recv() {
+                    Some(job) => arrived.push(job),
+                    None => break,
+                }
+            }
+            while let Ok(job) = jobs.try_recv() {
+                arrived.push(job);
+            }
+            if shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            waiting.extend(
+                arrived
+                    .into_iter()
+                    .filter_map(|job| prepare.accept(job, &shutdown)),
+            );
+            let step = (|| -> Result<bool> {
+                waiting.retain(|w| !cancelled(&w.job, &shutdown));
+                for r in extract(&mut running, |r| cancelled(&r.job, &shutdown)) {
+                    generator.retire(r.request);
+                }
+                closing.retain_mut(|(job, held)| flush(job, held, &shutdown) == Flush::Pending);
+                admit(&mut generator, &mut waiting, &mut running, &text, &eos)?;
+                for r in &mut running {
+                    flush(&r.job, &mut r.held, &shutdown);
+                }
+                let states: Vec<_> = running
+                    .iter()
+                    .map(|r| (r.held.is_empty(), generator.alone(&r.request)))
+                    .collect();
+                let Some(next) = turn(&states, alone_next) else {
+                    return Ok(false);
+                };
+                let stepped = match next {
+                    Turn::Alone(index) => {
+                        alone_next = false;
+                        let r = &mut running[index];
+                        let tokens =
+                            generator.advance(&mut r.request, true, r.job.request.ignore_eos)?;
+                        vec![(index, tokens)]
+                    }
+                    Turn::Together(indices) => {
+                        alone_next = true;
+                        together(&mut generator, &mut running, &indices)?
+                    }
+                };
+                for (index, tokens) in stepped {
+                    running[index].deliver(tokens)?;
+                }
+                for r in extract(&mut running, |r| r.done) {
+                    generator.retire(r.request);
+                    let (job, mut held) = (r.job, r.held);
+                    if flush(&job, &mut held, &shutdown) == Flush::Pending {
+                        closing.push((job, held));
+                    }
+                }
+                Ok(true)
+            })();
+            match step {
+                Ok(true) => (),
+                Ok(false) => std::thread::sleep(OUTPUT_POLL),
+                Err(error) => {
+                    // No retry and no new work after any execution/text-decoding failure.
+                    eprintln!("native request failed: {error:#}");
+                    ready.store(false, Ordering::Release);
+                    // Synchronize/release device state before the jobs release admission.
+                    drop(generator);
+                    let jobs = running.into_iter().map(|r| r.job);
+                    let jobs = jobs.chain(waiting.into_iter().map(|w| w.job));
+                    for job in jobs.chain(closing.into_iter().map(|(job, _)| job)) {
+                        send(&job, Output::Error(ApiError::unavailable()), &shutdown);
+                    }
+                    return;
+                }
+            }
+        }
+        ready.store(false, Ordering::Release);
+        for r in running {
+            generator.retire(r.request);
+        }
+    }
+}
+
+/// What prepares an accepted request's prompt: the tokenizer and template, the image processor of
+/// a pack that answers images, and the context a request must fit.
+struct Prepare<'a> {
+    text: &'a Text,
+    images: Option<&'a Processor>,
+    context: usize,
+}
+
+impl Prepare<'_> {
     /// A request's prompt tokens, and its image when a message carries one: the tower's inputs
     /// and the prompt's M-RoPE positions, its placeholder grown to the image's tokens.
     fn prompt(&self, r: &Request) -> Result<(Vec<i64>, Option<Image>)> {
@@ -65,7 +193,6 @@ impl Worker {
             if let Some(&url) = urls.first() {
                 let processor = self
                     .images
-                    .as_ref()
                     .ok_or_else(|| anyhow!("this model serves no images"))?;
                 ensure!(urls.len() == 1, "a request carries one image at most");
                 let (ids, image) = processor.expand(&ids, processor.prepare(url)?)?;
@@ -87,121 +214,230 @@ impl Worker {
         Ok((ids, image))
     }
 
-    pub fn run(
-        mut self,
-        mut jobs: mpsc::Receiver<Job>,
-        ready: Arc<AtomicBool>,
-        shutdown: Arc<AtomicBool>,
-    ) {
-        ready.store(true, Ordering::Release);
-        while let Some(job) = jobs.blocking_recv() {
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-            if let Err(error) = self.request(&job, &shutdown) {
-                // No retry and no new work after any execution/text-decoding failure.
-                eprintln!("native request failed: {error:#}");
-                ready.store(false, Ordering::Release);
-                drop(self); // Synchronize/release device state before the job releases admission.
-                send(&job, Output::Error(ApiError::unavailable()), &shutdown);
-                return;
-            }
-            // advance synchronizes before returning; only now may admission be released.
-        }
-        ready.store(false, Ordering::Release);
-    }
-    fn request(&mut self, job: &Job, shutdown: &AtomicBool) -> Result<()> {
-        let r = &job.request;
+    /// Prepare an arrived job's prompt and tell its client it started; an invalid request is
+    /// answered here, and one with no output budget finishes here.
+    fn accept(&self, job: Job, shutdown: &AtomicBool) -> Option<Waiting> {
         let started = Instant::now();
-        let (ids, image) = match self.prompt(r) {
+        let (ids, image) = match self.prompt(&job.request) {
             Ok(prompt) => prompt,
             Err(e) => {
                 send(
-                    job,
+                    &job,
                     Output::Error(ApiError::invalid(e.to_string())),
                     shutdown,
                 );
-                return Ok(());
+                return None;
             }
         };
-        if !send(job, Output::Started(ids.len()), shutdown) {
-            return Ok(());
+        if !send(&job, Output::Started(ids.len()), shutdown) {
+            return None;
         }
-        if r.budget() == 0 {
-            send(
-                job,
-                Output::Finished {
-                    completion_tokens: 0,
-                    reason: "length",
-                },
-                shutdown,
-            );
-            return Ok(());
+        if job.request.budget() == 0 {
+            let finished = Output::Finished {
+                completion_tokens: 0,
+                reason: "length",
+            };
+            send(&job, finished, shutdown);
+            return None;
         }
-        let budget = Some(r.budget());
-        let mut request = match &image {
+        Some(Waiting {
+            job,
+            ids,
+            image,
+            prepared: started.elapsed(),
+        })
+    }
+}
+
+/// An accepted request that waits for its region: its job and its prepared prompt.
+struct Waiting {
+    job: Job,
+    ids: Vec<i64>,
+    image: Option<Image>,
+    prepared: Duration,
+}
+
+/// An admitted request: its job, its request record, its text decoder and the outputs that wait
+/// for room in its channel.
+struct Running<'a> {
+    job: Job,
+    request: GenerationRequest,
+    decoder: Decoder<'a>,
+    held: VecDeque<Output>,
+    done: bool,
+}
+
+impl Running<'_> {
+    /// Take a step's tokens: the output budget takes only the leading ones of a verify step's,
+    /// and an EOS or a stop string ends the request, its last text and finish held to send.
+    fn deliver(&mut self, tokens: Vec<i64>) -> Result<()> {
+        let budget = self.job.request.budget();
+        for token in tokens {
+            if self.decoder.token_count() == budget || self.decoder.stopped() {
+                break;
+            }
+            let text = self.decoder.push(token)?;
+            if !text.is_empty() {
+                self.held.push_back(Output::Text(text));
+            }
+        }
+        if self.decoder.token_count() == budget || self.decoder.stopped() {
+            let text = self.decoder.finish()?;
+            if !text.is_empty() {
+                self.held.push_back(Output::Text(text));
+            }
+            self.held.push_back(Output::Finished {
+                completion_tokens: self.decoder.token_count(),
+                reason: self.decoder.reason(),
+            });
+            self.done = true;
+        }
+        Ok(())
+    }
+}
+
+/// Admit waiting requests in arrival order while the request memory holds the oldest; one that
+/// carries an image also waits while another image's prompt holds the tower.
+fn admit<'a>(
+    generator: &mut Generator,
+    waiting: &mut VecDeque<Waiting>,
+    running: &mut Vec<Running<'a>>,
+    text: &'a Text,
+    eos: &'a [i64],
+) -> Result<()> {
+    while let Some(w) = waiting.front() {
+        let r = &w.job.request;
+        let (sampling, budget) = (r.sampling(), Some(r.budget()));
+        if (w.image.is_some() && generator.holds_image())
+            || !generator.fits(w.ids.len(), sampling, budget)
+        {
+            break;
+        }
+        let w = waiting.pop_front().expect("a waiting request");
+        let request = match &w.image {
             Some(image) => {
-                let prepared = started.elapsed();
-                let request =
-                    self.generator
-                        .admit_image(&ids, image, true, r.sampling(), budget)?;
+                let started = Instant::now();
+                let request = generator.admit_image(&w.ids, image, true, sampling, budget)?;
                 // What an image costs before prefill: the adapter's processing and the tower's run.
                 eprintln!(
                     "image: {} tokens, prepared in {:.1} ms, tower {:.1} ms",
                     image.tokens,
-                    prepared.as_secs_f64() * 1e3,
-                    (started.elapsed() - prepared).as_secs_f64() * 1e3
+                    w.prepared.as_secs_f64() * 1e3,
+                    started.elapsed().as_secs_f64() * 1e3
                 );
                 request
             }
-            None => self.generator.admit(&ids, r.sampling(), budget)?,
+            None => generator.admit(&w.ids, sampling, budget)?,
         };
-        let generated = self.generate(&mut request, job, shutdown);
-        self.generator.retire(request);
-        generated
+        let r = &w.job.request;
+        let eos = if r.ignore_eos { &[][..] } else { eos };
+        let decoder = Decoder::new(&text.tokenizer, eos, r.stops());
+        running.push(Running {
+            job: w.job,
+            request,
+            decoder,
+            held: VecDeque::new(),
+            done: false,
+        });
     }
+    Ok(())
+}
 
-    fn generate(
-        &mut self,
-        request: &mut GenerationRequest,
-        job: &Job,
-        shutdown: &AtomicBool,
-    ) -> Result<()> {
-        let r = &job.request;
-        let eos = if r.ignore_eos { &[][..] } else { &self.eos };
-        let mut decoder = Decoder::new(&self.text.tokenizer, eos, r.stops());
-        // A verify step may return several tokens; the output budget takes only the leading ones.
-        'steps: while decoder.token_count() < r.budget() && !cancelled(job, shutdown) {
-            for token in self.generator.advance(request, true, r.ignore_eos)? {
-                if decoder.token_count() == r.budget() {
-                    break 'steps;
-                }
-                let text = decoder.push(token)?;
-                if !text.is_empty() && !send(job, Output::Text(text), shutdown) {
-                    return Ok(());
-                }
-                if decoder.stopped() {
-                    break 'steps;
-                }
+/// One batched turn over the running requests at `indices`, in arrival order: batched steps of
+/// at most the widest batched program's requests, a group of one, or every group of a generator
+/// with no batched programs, taking its own step. Returns each request's tokens. The text
+/// decoder owns each request's EOS, so a batched step stops none.
+fn together(
+    generator: &mut Generator,
+    running: &mut [Running],
+    indices: &[usize],
+) -> Result<Vec<(usize, Vec<i64>)>> {
+    let width = generator.batch_width().max(1);
+    let mut stepped = Vec::with_capacity(indices.len());
+    for group in indices.chunks(width) {
+        if let [index] = group {
+            let r = &mut running[*index];
+            let tokens = generator.advance(&mut r.request, true, r.job.request.ignore_eos)?;
+            stepped.push((*index, tokens));
+            continue;
+        }
+        let mut requests: Vec<&mut GenerationRequest> = running
+            .iter_mut()
+            .enumerate()
+            .filter(|(index, _)| group.contains(index))
+            .map(|(_, r)| &mut r.request)
+            .collect();
+        let tokens = generator.batch(&mut requests, true, true)?;
+        stepped.extend(
+            group
+                .iter()
+                .zip(tokens)
+                .map(|(&index, token)| (index, token.into_iter().collect())),
+        );
+    }
+    Ok(stepped)
+}
+
+/// What the scheduler runs next.
+#[derive(Debug, PartialEq)]
+enum Turn {
+    /// The step of the running request at this index that is its own.
+    Alone(usize),
+    /// A batched turn of the running requests at these indices.
+    Together(Vec<usize>),
+}
+
+/// The next turn, from each running request's `(ready, alone)` in arrival order: whether its
+/// output has room, and whether its next step is its own. The oldest ready request whose step is
+/// its own takes it, or every ready one whose step is not shares a batched turn; while both wait
+/// they alternate, `alone_next` saying whose turn it is. `None` when no request is ready.
+fn turn(states: &[(bool, bool)], alone_next: bool) -> Option<Turn> {
+    let alone = states.iter().position(|&(ready, alone)| ready && alone);
+    let together: Vec<usize> = (0..states.len())
+        .filter(|&index| states[index] == (true, false))
+        .collect();
+    match alone {
+        Some(index) if alone_next || together.is_empty() => Some(Turn::Alone(index)),
+        _ if !together.is_empty() => Some(Turn::Together(together)),
+        _ => None,
+    }
+}
+
+/// Remove the items `predicate` picks from `items`, keeping the order of the rest.
+fn extract<T>(items: &mut Vec<T>, predicate: impl Fn(&T) -> bool) -> Vec<T> {
+    let (picked, kept) = std::mem::take(items).into_iter().partition(predicate);
+    *items = kept;
+    picked
+}
+
+#[derive(Debug, PartialEq)]
+enum Flush {
+    /// Every held output is sent, or the client has left.
+    Done,
+    /// The channel is full: the rest stay held.
+    Pending,
+}
+
+/// Send the held outputs while the channel has room.
+fn flush(job: &Job, held: &mut VecDeque<Output>, shutdown: &AtomicBool) -> Flush {
+    while let Some(item) = held.pop_front() {
+        if cancelled(job, shutdown) {
+            held.clear();
+            return Flush::Done;
+        }
+        match job.output.try_send(item) {
+            Ok(()) => (),
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                held.clear();
+                return Flush::Done;
+            }
+            Err(mpsc::error::TrySendError::Full(item)) => {
+                held.push_front(item);
+                return Flush::Pending;
             }
         }
-        if cancelled(job, shutdown) {
-            return Ok(());
-        }
-        let text = decoder.finish()?;
-        if !text.is_empty() && !send(job, Output::Text(text), shutdown) {
-            return Ok(());
-        }
-        send(
-            job,
-            Output::Finished {
-                completion_tokens: decoder.token_count(),
-                reason: decoder.reason(),
-            },
-            shutdown,
-        );
-        Ok(())
     }
+    Flush::Done
 }
 fn cancelled(job: &Job, shutdown: &AtomicBool) -> bool {
     job.output.is_closed() || shutdown.load(Ordering::Acquire)
@@ -227,6 +463,28 @@ mod tests {
     use super::*;
     use crate::api::Request;
     use tokio::sync::Semaphore;
+
+    #[test]
+    fn turns_alternate_and_keep_arrival_order() {
+        // (ready, alone): two prompts with chunks left, two requests past theirs.
+        let states = [(true, false), (true, true), (true, false), (true, true)];
+        assert_eq!(turn(&states, true), Some(Turn::Alone(1)));
+        assert_eq!(turn(&states, false), Some(Turn::Together(vec![0, 2])));
+        // With one kind waiting it runs whatever the alternation says.
+        assert_eq!(
+            turn(&[(true, false), (true, false)], true),
+            Some(Turn::Together(vec![0, 1]))
+        );
+        assert_eq!(
+            turn(&[(true, true), (true, true)], false),
+            Some(Turn::Alone(0))
+        );
+        // A request whose output is full sits out; the next prompt takes the chunk.
+        let states = [(false, true), (true, true), (false, false)];
+        assert_eq!(turn(&states, false), Some(Turn::Alone(1)));
+        assert_eq!(turn(&[(false, true), (false, false)], true), None);
+        assert_eq!(turn(&[], true), None);
+    }
 
     #[test]
     fn bounded_output_cancels_without_releasing_admission_early() {

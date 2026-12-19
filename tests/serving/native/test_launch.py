@@ -86,6 +86,11 @@ def test_native_rejects_forwarded_engine_options(flags):
 def test_native_command_and_capacity():
     opts = options(["--native-pack", "/tmp/prepared", "--max-model-len", "128"])
     assert command("model", opts, opts.native_pack)[-2:] == ["--max-model-len", "128"]
+    assert "--max-num-seqs" not in command("model", opts, opts.native_pack)
+    opts = options(["--native-pack", "/tmp/prepared", "--max-num-seqs", "32", "--kv-cache-memory-bytes", "4096"])
+    assert command("model", opts, opts.native_pack)[-4:] == ["--max-num-seqs", "32", "--kv-cache-memory-bytes", "4096"]
+    with pytest.raises(ValueError):
+        options(["--max-num-seqs", "0"])
     assert options(["--max-model-len", str(MAX_CONTEXT)]).max_model_len == MAX_CONTEXT
     with pytest.raises(ValueError):
         options(["--max-model-len", str(MAX_CONTEXT + 1)])

@@ -216,7 +216,7 @@ async fn handle(app: App, request: Result<Json<Request>, JsonRejection>, chat: b
         Err(_) => {
             return ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
-                "model busy; one active request is supported".into(),
+                "model busy: every request slot is taken".into(),
             )
             .into_response();
         }

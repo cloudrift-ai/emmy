@@ -292,6 +292,19 @@ impl Config {
     }
 }
 
+/// How much device memory the request memory takes. It is allocated at load, after the programs.
+#[derive(Clone, Copy, Debug)]
+pub enum Memory {
+    /// One region of the whole context with a drafting request's blocks: what one request at a
+    /// time needs, and today's footprint.
+    Request,
+    /// This many bytes.
+    Bytes(usize),
+    /// What this fraction of the device's memory leaves once the programs are loaded, as vLLM's
+    /// `--gpu-memory-utilization` means it.
+    Utilization(f64),
+}
+
 /// The program the last step's tokens came from, whose rows of logits are theirs.
 #[derive(Clone, Copy)]
 enum Last {
@@ -958,9 +971,9 @@ fn chosen(config: &Config, request: &mut Request, token: i64, ignore_eos: bool) 
 
 impl Generator {
     /// Load the pack at `root`; with `draft` off a pack's verify program stays unloaded and every
-    /// step decodes one token. `memory` is the request memory's bytes: by default one region of
-    /// the whole context with the blocks of a drafting request, which one request at a time needs.
-    pub fn load(device: &Device, root: &Path, draft: bool, memory: Option<usize>) -> Result<Self> {
+    /// step decodes one token. The request memory takes `memory`, and it must hold at least one
+    /// region of the whole context with a drafting request's blocks.
+    pub fn load(device: &Device, root: &Path, draft: bool, memory: Memory) -> Result<Self> {
         let root = &root.canonicalize()?;
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(root.join("manifest.json"))?)?;
@@ -1081,8 +1094,20 @@ impl Generator {
         // block, taken first.
         let padded = !batches.is_empty();
         let padding_bytes = if padded { layout.region_bytes(1, 1) } else { 0 };
-        let bytes =
-            memory.unwrap_or(layout.region_bytes(config.context_length, blocks) + padding_bytes);
+        let window = layout.region_bytes(config.context_length, blocks) + padding_bytes;
+        let bytes = match memory {
+            Memory::Request => window,
+            Memory::Bytes(bytes) => bytes,
+            Memory::Utilization(fraction) => {
+                let (free, total) = device.memory()?;
+                ((total as f64 * fraction) as usize).saturating_sub(total - free)
+            }
+        };
+        ensure!(
+            bytes >= window,
+            "the request memory's {bytes} bytes cannot hold the window and one request's blocks \
+             ({window} bytes)"
+        );
         let mut memory = RequestMemory::new(device, layout, bytes)?;
         let padding = padded
             .then(|| -> Result<Request> {
@@ -1131,18 +1156,8 @@ impl Generator {
     ) -> Result<Request> {
         self.config.validate_prompt(prompt)?;
         sampling.validate()?;
-        let context = self.config.context_length;
-        let budget = budget.unwrap_or(context - prompt.len());
-        ensure!(
-            budget <= context - prompt.len(),
-            "generation exceeds context capacity"
-        );
-        let drafting = self.verify.is_some() && sampling.temperature == 0.0;
-        let drafts = if drafting { self.config.drafts } else { 0 };
-        let positions = (prompt.len() + budget + verify_reach(drafts))
-            .next_multiple_of(WINDOW_STEP)
-            .min(context);
-        let region = self.memory.admit(positions, drafts + 2)?;
+        let (positions, blocks) = self.region_of(prompt.len(), sampling, budget)?;
+        let region = self.memory.admit(positions, blocks)?;
         Ok(Request {
             region,
             current: 0,
@@ -1155,6 +1170,64 @@ impl Generator {
             rows: self.tower.as_ref().map(|_| Rows::text(prompt.len())),
             stopped: false,
         })
+    }
+
+    /// The positions and blocks of the region [`admit`](Self::admit) takes.
+    fn region_of(
+        &self,
+        prompt: usize,
+        sampling: Sampling,
+        budget: Option<usize>,
+    ) -> Result<(usize, usize)> {
+        let context = self.config.context_length;
+        let budget = budget.unwrap_or(context - prompt);
+        ensure!(
+            budget <= context - prompt,
+            "generation exceeds context capacity"
+        );
+        let drafting = self.verify.is_some() && sampling.temperature == 0.0;
+        let drafts = if drafting { self.config.drafts } else { 0 };
+        let positions = (prompt + budget + verify_reach(drafts))
+            .next_multiple_of(WINDOW_STEP)
+            .min(context);
+        Ok((positions, drafts + 2))
+    }
+
+    /// Whether [`admit`](Self::admit) finds a free run for a request of `prompt` tokens now.
+    pub fn fits(&self, prompt: usize, sampling: Sampling, budget: Option<usize>) -> bool {
+        self.region_of(prompt, sampling, budget)
+            .is_ok_and(|(positions, blocks)| self.memory.fits(positions, blocks))
+    }
+
+    /// Whether a request's image still holds the tower's rows: its prompt has not ended, so no
+    /// other image is admitted.
+    pub fn holds_image(&self) -> bool {
+        self.image.is_some()
+    }
+
+    /// Whether `request`'s next step is its own and no batched step's: a prefill chunk, or any
+    /// step of a prompt that carries an image, which runs to its end alone.
+    pub fn alone(&self, request: &Request) -> bool {
+        let (position, length) = (request.position, request.prompt.len());
+        let carried = !self.config.state.is_empty();
+        (self.image == Some(request.region.offset) && position < length)
+            || self
+                .prefill
+                .iter()
+                .any(|(rows, ..)| chunk_fits(position, length, *rows, request.capacity(), carried))
+    }
+
+    /// The most requests one batched step holds: none without batched programs.
+    pub fn batch_width(&self) -> usize {
+        self.batches.last().map_or(0, |(rows, ..)| *rows)
+    }
+
+    /// Free the tower's rows once the prompt of the request that holds them has ended: no step
+    /// past a prompt reads an image row.
+    fn release_image(&mut self, request: &Request) {
+        if self.image == Some(request.region.offset) && request.position >= request.prompt.len() {
+            self.image = None;
+        }
     }
 
     /// [`admit`](Self::admit) a request whose prompt carries `image`: the tower writes its rows,
@@ -1172,10 +1245,10 @@ impl Generator {
             .as_ref()
             .context("the pack holds no vision tower")?;
         // The tower writes its rows over the image of the request that holds them, which reads
-        // them at every step of its prefill: that request retires first.
+        // them at every step of its prefill: that prompt ends first.
         ensure!(
             self.image.is_none(),
-            "another request's image is still held: retire it first"
+            "another request's image is still held: end its prompt or retire it first"
         );
         let rows = Rows::image(prompt, image, tower.vision())?;
         let mut request = self.admit(prompt, sampling, budget)?;
@@ -1333,6 +1406,7 @@ impl Generator {
         );
         let picked = &picks[..=accepted as usize];
         request.position += picked.len();
+        self.release_image(request);
         request.selected = picked[picked.len() - 1];
         let stop = picked
             .iter()
@@ -1497,6 +1571,9 @@ impl Generator {
             };
             generated.push(Some(chosen(&self.config, request, token, ignore_eos)?));
         }
+        for request in requests.iter() {
+            self.release_image(request);
+        }
         Ok(generated)
     }
 
@@ -1514,6 +1591,7 @@ impl Generator {
         } else {
             sample_row(&self.config, request, &executor.output("logits")?)?
         };
+        self.release_image(request);
         chosen(&self.config, request, token, ignore_eos)
     }
 

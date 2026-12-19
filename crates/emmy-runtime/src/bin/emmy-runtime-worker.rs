@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use emmy_runtime::{
     artifact::Artifact,
     cuda::{Device, Executor},
-    generation::{Generator, Request as Generation, Sampling},
+    generation::{Generator, Memory, Request as Generation, Sampling},
     vision::Image,
 };
 use serde::Deserialize;
@@ -278,6 +278,7 @@ impl Worker {
         memory: Option<usize>,
     ) -> Result<Value> {
         self.release();
+        let memory = memory.map_or(Memory::Request, Memory::Bytes);
         self.generator = Some(Generator::load(self.device()?, root, draft, memory)?);
         Ok(json!({"loaded": true}))
     }
