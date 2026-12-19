@@ -9,7 +9,6 @@ compile.
 
 from __future__ import annotations
 
-import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -32,11 +31,7 @@ from emmy.compiler.pipeline.search.pins import pinned_knobs
 if TYPE_CHECKING:
     from emmy.compiler.graph import Graph
 
-logger = logging.getLogger(__name__)
-
 CUT_PASSES = [*LOOP_PASSES, "tile/lift", "tile/cut"]
-# A cut piece can expose seams of its own; each round pins the new ones.
-MAX_CUT_ROUNDS = 4
 
 
 @dataclass
@@ -100,39 +95,42 @@ class CpuBackend(Backend):
         return RunResult(outputs=outputs, time_ms=(time.perf_counter() - t0) * 1000), pre_result
 
 
-def _seams(graph: Graph) -> dict[str, str]:
-    """Every seam of ``graph``'s tiles (:func:`kernel_seams`) and its placement: a subroutine that reads constants
-    alone — a weight's decode — stays inside its consumer, so the weight streams once at its stored width; a value
-    the kernel could keep stays computed where it is read; every other seam a cut takes is cut, none joined."""
-    from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams  # noqa: PLC0415
+def _placed(fork):
+    """The CPU's pick at a fork of the cut pipeline: at a placement fork the arm of the kernel's decision
+    (:func:`placement`), and the first arm at any other. Every piece a cut leaves is a kernel of its own and is decided
+    the same way at its own fork, so every seam of the program is placed in one pass."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import arm, kernel_seams  # noqa: PLC0415
+    from emmy.compiler.pipeline.pipeline import _structural_domain  # noqa: PLC0415
 
+    if _structural_domain(fork.options) != ("PLACE",):
+        return next(fork.leaves())
+    seams = kernel_seams(fork.match.root.op)
+    return arm(fork.match.root, placement(fork.match.graph, seams), seams)
+
+
+def placement(graph: Graph, seams) -> dict[str, str]:
+    """The CPU's decision on a kernel of ``graph`` with ``seams`` (:func:`kernel_seams`): a subroutine that reads
+    constants alone, a weight's decode, stays inside its consumer, so the weight streams once at its stored width; a
+    value the kernel could keep stays computed where it is read; every other seam a cut takes is cut, none joined."""
     constants = {nid for nid, node in graph.nodes.items() if isinstance(node.op, ConstantOp)}
-    found: dict[str, str] = {}
-    for node in graph.nodes.values():
-        if isinstance(node.op, TileOp) and node.op.op is not None:
-            for seam in kernel_seams(node.op):
-                if "keep" in seam.values:
-                    found[seam.spelling] = "fuse"
-                elif seam.target is None or not seam.outputs:
-                    reads = set(seam.target.buffers) if seam.target is not None else set()
-                    found[seam.spelling] = "fuse" if reads and reads <= constants else "cut"
-    return found
+    return {
+        seam.spelling: "cut"
+        for seam in seams
+        if "cut" in seam.values and not (seam.target is not None and seam.outputs)
+        if seam.target is None or not set(seam.target.buffers) <= constants
+    }
 
 
 def _cut_everywhere(graph: Graph, ctx: Context) -> Graph:
-    sites = _seams(Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx))
-    for _ in range(MAX_CUT_ROUNDS):
-        # Place every seam (``_seams``) and decide the other kernel-set forks the plain way, since no CPU evidence
-        # ranks them: keep every reduction whole (a cross-CTA split leaves one kernel adding atomically into a single
-        # cell, which the CPU runs on one thread) and every constant in its source layout — a checkpoint's [out, in]
-        # weight, its reduce axis contiguous, as a tiled projection streams it and a serving path lends it.
-        with pinned_knobs({**sites, "REDUCE": "", "LAYOUT": "source"}):
-            cut = Pipeline.build(CUT_PASSES).run(graph, ctx=ctx)
-        new = {spelling: place for spelling, place in _seams(cut).items() if spelling not in sites}
-        if not new:
-            return cut
-        sites |= new
-    logger.warning("cpu: %d seam(s) still uncut after %d cut rounds; those pieces stay fused", len(new), MAX_CUT_ROUNDS)
+    """``graph`` through the cut pipeline, every seam placed (:func:`_placed`) and the other kernel-set forks decided
+    the plain way, since no CPU evidence ranks them: every reduction whole (a cross-CTA split leaves one kernel adding
+    atomically into a single cell, which the CPU runs on one thread) and every constant in its source layout — a
+    checkpoint's [out, in] weight, its reduce axis contiguous, as a tiled projection streams it and a serving path
+    lends it."""
+    from emmy.compiler.pipeline.pipeline import Run  # noqa: PLC0415
+
+    with pinned_knobs({"REDUCE": "", "LAYOUT": "source"}):
+        cut, _ = Run(pipeline=Pipeline.build(CUT_PASSES), ctx=ctx).resolve(graph.copy(), _placed)
     return cut
 
 
