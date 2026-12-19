@@ -903,6 +903,7 @@ pub(super) fn terms(
         ExprClass::Index,
         Some(&coordinate),
         None,
+        None,
     );
     let form = affine_terms(&spelled, ExprClass::Index);
     let mut sum: BTreeMap<String, (i64, Expression)> = BTreeMap::new();

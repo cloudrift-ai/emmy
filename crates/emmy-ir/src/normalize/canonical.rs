@@ -325,7 +325,7 @@ fn canonical_fields(
         fn expression(&mut self, roles: Roles, expression: &Expression) -> Expression {
             let class = class_of(roles).unwrap_or(ExprClass::Value);
             let said = self.said.filter(|_| class == ExprClass::Value);
-            said_canonical(
+            value_canonical(
                 expression,
                 self.rank,
                 class,
@@ -406,17 +406,6 @@ pub(crate) fn value_canonical(
     class: ExprClass,
     coordinate: Option<Coordinate>,
     types: Option<&HashMap<Name, DType>>,
-) -> Expression {
-    said_canonical(e, rank, class, coordinate, types, None)
-}
-
-/// [`value_canonical`] of a statement's value whose outermost operation computes at `said`.
-fn said_canonical(
-    e: &Expression,
-    rank: &dyn Fn(&Name) -> Key,
-    class: ExprClass,
-    coordinate: Option<Coordinate>,
-    types: Option<&HashMap<Name, DType>>,
     said: Option<DType>,
 ) -> Expression {
     let class = if integers(e, coordinate) {
@@ -424,7 +413,8 @@ fn said_canonical(
     } else {
         class
     };
-    let e = e.map_children(&mut |child| value_canonical(child, rank, class, coordinate, types));
+    let e =
+        e.map_children(&mut |child| value_canonical(child, rank, class, coordinate, types, None));
     if let Expr::Ternary(test, if_true, if_false) = &*e
         && let Some(end) = turned(test, class, coordinate)
     {
@@ -994,18 +984,12 @@ fn spelled_sum(
 /// Every value expression of `body`'s statements in its canonical spelling under the names as they stand (see
 /// [`value_canonical`]): what a hand-written program and a derived one compare by once their names agree.
 pub fn canonical_values(body: &Body) -> Body {
+    let types = known_types(body, &[]);
     Body::new(
         body.stmts()
             .iter()
             // A fragment binds no axis: its names are values, and it holds no condition over coordinates.
-            .map(|stmt| {
-                canonical_fields(
-                    stmt,
-                    &|name: &Name| Key::Str(*name),
-                    None,
-                    &known_types(body, &[]),
-                )
-            })
+            .map(|stmt| canonical_fields(stmt, &|name: &Name| Key::Str(*name), None, &types))
             .collect(),
     )
 }
