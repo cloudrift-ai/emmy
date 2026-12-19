@@ -2174,7 +2174,7 @@ for c in 0..4:
   out[c] = y0";
         let shared = "for a0 in 0..8:
   for a1 in 0..4:
-    in0 = load s[0 == a0 ? 0 : a0 - 1, -a1 + 3]
+    in0 = load s[0 == a0 ? 0 : a0 - 1, 3 - a1]
     in1 = load x[a0, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
@@ -2285,7 +2285,7 @@ for d in 0..4:
   p[d] = v";
         let shared = "for a0 in 0..2:
   for a1 in 0..4:
-    in0 = load s[0, -a1 + 3]
+    in0 = load s[0, 3 - a1]
     in1 = load x[a0, a1]
     v0 = in0 + in1
     s[a0, a1] = v0

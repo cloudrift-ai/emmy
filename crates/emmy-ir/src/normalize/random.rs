@@ -797,6 +797,15 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
     (
+        "a literal less a byte",
+        "for i in 0..4:
+  u8 x = load U[i]
+  f32 v = 0.5 - x
+  f32 w = -1.5 - x
+  O[i] = v
+  P[i] = w",
+    ),
+    (
         "a guard of two tests over a choice",
         "for i in 0..2:
   for j in 0..2:

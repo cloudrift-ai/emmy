@@ -872,7 +872,14 @@ pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression 
     // of each by rank: two of them are two operands, so no coefficient is left to order by.
     merged.sort_by_cached_key(|(c, term)| (*c < 0.0, ranked(term, rank)));
     let spells_none = offset == 0.0 && merged.iter().all(|(c, _)| c.abs() == 1.0);
+    // A sum that adds no term opens with its offset, where it has one: `0.5 - x` and `-1.5 - x`, never `-x + 0.5`, so no
+    // term is negated alone at a type of its own (a byte negated at its own width wraps).
     let mut out: Option<Expression> = None;
+    let mut offset = offset;
+    if offset != 0.0 && !merged.is_empty() && merged.iter().all(|(c, _)| *c < 0.0) {
+        out = Some(literal(offset));
+        offset = 0.0;
+    }
     for (index, (coefficient, term)) in merged.into_iter().enumerate() {
         let magnitude = if coefficient.abs() == 1.0 && !(float && spells_none && index == 0) {
             term
