@@ -23,7 +23,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from emmy.compiler.dtype import decode_f4, decode_f8, encode_f4, encode_f8
+from emmy.compiler.dtype import DataType, decode_f4, decode_f8, encode_f4, encode_f8, held
 from emmy.compiler.wire import Wire
 from emmy.emmy_ir import ASSOCIATIVE_OPS, COMMUTATIVE_OPS, OP_ALIASES, OP_CLUSTERS, OP_IDENTITY, SELECTING_OPS
 
@@ -154,10 +154,8 @@ class ElementwiseImpl(Wire):
     _IDENTITY: dict[str, float] = dict(OP_IDENTITY)
     # Selecting ops *choose* an existing input value (max/min family) rather
     # than accumulate magnitude — so an Accum over one may stay in the input
-    # dtype, and the flash recognizer's rowmax keys off it. The property is the
-    # operation table's; ``max`` and ``min`` are numpy spellings this side alone
-    # resolves, so they join here.
-    _SELECTING: frozenset[str] = SELECTING_OPS | frozenset({"max", "min"})
+    # dtype, and the flash recognizer's rowmax keys off it.
+    _SELECTING: frozenset[str] = SELECTING_OPS
     # semiring pairing — a reduce combine ``⊕`` mapped to the products ``⊗``
     # that distribute over it (``a·(b⊕c) == a·b ⊕ a·c``), so a contraction
     # ``Σ_k a⊗b`` is a matmul over ``⊕``. Only ``(+, ×)`` is exercised today;
@@ -201,6 +199,10 @@ class ElementwiseImpl(Wire):
     @property
     def identity(self) -> float | None:
         return self._IDENTITY.get(self.name)
+
+    def seed(self, dtype: DataType) -> float | int | None:
+        """What a fold by this op starts from at ``dtype``: its identity as the type holds it."""
+        return None if self.identity is None else held(self.identity, dtype)
 
     @property
     def has_identity(self) -> bool:

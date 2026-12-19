@@ -22,6 +22,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::place::takes_a_trip;
 use super::siblings::reductions_apart;
 use super::subroutines::RETURN;
 use super::{coordinates, inner_ctx, until_final, with_bodies};
@@ -510,6 +511,42 @@ fn scope(
     Ok(body.rebuilt(out))
 }
 
+/// Whether `body` reads memory: a load, or a read of a subroutine's storing kernel.
+fn reads_memory(body: &Body) -> bool {
+    body.iter_stmts().iter().any(|stmt| {
+        matches!(
+            &**stmt,
+            Statement::Load(_) | Statement::Recur(_) | Statement::Call(_)
+        )
+    })
+}
+
+/// Whether `index` takes a value at `end` or past it (below it where not `past`) somewhere `runs` holds: each branch of
+/// a choice under its own test. The ranges of the loops alone lose what ties a coordinate to another (`k` from `i`
+/// on): where `k == 0` there, `i` is 0 too.
+fn taken_at(index: &Expression, end: i128, past: bool, runs: &Facts, ctx: &SimplifyCtx) -> bool {
+    let Ok(end) = i64::try_from(end) else {
+        return true;
+    };
+    let reached = |value: &Expression, facts: &Facts| {
+        let (low, high) = match past {
+            true => (Expression::int(end), value.clone()),
+            false => (value.clone(), Expression::int(end)),
+        };
+        let reach = Expression::binary(Operation::LessEqual, low, high);
+        match Constraint::of(&reach, &coordinates(ctx)) {
+            Some(reach) => !facts.held.refutes(&reach),
+            None => !reach.simplify(ctx).is_ok_and(|told| told.is_falsy()),
+        }
+    };
+    match &**index {
+        Expr::Ternary(test, taken, other) => {
+            reached(taken, &runs.with(test, ctx)) || reached(other, &runs.without(test, ctx))
+        }
+        _ => reached(index, runs),
+    }
+}
+
 /// `stmt` with its own expressions read under `facts`, and under `runs`, what holds wherever it runs: a pure value whatever they give; an index — a load's, or the
 /// arguments of a read of a subroutine, which its storing kernel reads from memory — only where the new index is
 /// proved inside the buffer, or inside the subroutine's parameters. Where nothing says how long the buffer is, the
@@ -539,10 +576,14 @@ fn under(
             let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {
                 tested(expression, facts, walked, ctx, class, &extents.places)
             })?;
-            let inside = match &*seen {
-                Statement::Loop(l) if l.range.is_some() => {
+            // A walk takes no trip the given one does not where the loop reads memory: a read there may be past every
+            // cell the source reads. So its bounds move only where the given walk is proved to take a trip.
+            let inside = match (&*seen, &**stmt) {
+                (Statement::Loop(l), Statement::Loop(given)) if l.range.is_some() => {
                     let (walk, extent) = (l.walk().interval(ctx), l.axis.extent.as_static());
-                    walk.lo >= 0 && extent.is_some_and(|extent| walk.hi < i128::from(extent))
+                    walk.lo >= 0
+                        && extent.is_some_and(|extent| walk.hi < i128::from(extent))
+                        && (takes_a_trip(given, ctx) || !reads_memory(&given.body))
                 }
                 _ => true,
             };
@@ -567,6 +608,8 @@ fn under(
             known.is_some_and(|extent| spans(0, i128::from(extent) - 1))
                 || matches!(&**held, Expr::Ternary(test, ..) if clamps(test))
                     && (held.exact_range(ctx)).is_some_and(|taken| spans(taken.lo, taken.hi))
+                    && taken_at(held, reach.lo, false, runs, ctx)
+                    && taken_at(held, reach.hi, true, runs, ctx)
         };
         // What holds wherever the read runs (the ranges of the loops around it) changes no place it reads.
         let held = &assume(held, runs, ctx, ExprClass::Index)?;

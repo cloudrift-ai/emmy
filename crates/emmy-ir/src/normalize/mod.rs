@@ -285,7 +285,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             let chosen = flatten_selects(&masks_as_selects(&simplify_under_demand(&next)?))?;
             next = plain_selects_as_wheres(&operations_into_choices(&chosen)?);
         }
-        Ok(Some(next))
+        // A round that gives back what it was given has settled too, though a step of it took the body apart and
+        // placement put it back (the reductions of one loop, each in a loop of its own until the merge).
+        Ok((!settled || next != *stmts).then_some(next))
     };
     // A body is final once its values were placed, so the first round always places them.
     let first = placed(&stmts, false)?.unwrap_or(stmts);
