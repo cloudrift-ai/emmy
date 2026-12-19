@@ -157,7 +157,8 @@ def test_an_image_prompt_gives_transformers_logits(tmp_path, monkeypatch, vision
                     break
             assert len(prefix) >= len(text) + 4
             if image:
-                # The tower holds one request's image: a second, kept beside the first, is refused.
+                # The tower holds a request's image until its prompt ends: a second, kept beside a fresh one, is refused.
+                await worker.run_job(start, wall_timeout_s=120)
                 with pytest.raises(RuntimeError, match="image is still held"):
                     await worker.run_job({**start, "keep": True}, wall_timeout_s=120)
         finally:
