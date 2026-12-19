@@ -23,7 +23,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from emmy.compiler.dtype import decode_f4, decode_f8, encode_f4, encode_f8
+from emmy.compiler.dtype import DataType, decode_f4, decode_f8, encode_f4, encode_f8, held
 from emmy.compiler.wire import Wire
 from emmy.emmy_ir import ASSOCIATIVE_OPS, COMMUTATIVE_OPS, OP_ALIASES, OP_CLUSTERS, OP_IDENTITY, SELECTING_OPS
 
@@ -201,6 +201,10 @@ class ElementwiseImpl(Wire):
     @property
     def identity(self) -> float | None:
         return self._IDENTITY.get(self.name)
+
+    def seed(self, dtype: DataType) -> float | int | None:
+        """What a fold by this op starts from at ``dtype``: its identity as the type holds it."""
+        return None if self.identity is None else held(self.identity, dtype)
 
     @property
     def has_identity(self) -> bool:
