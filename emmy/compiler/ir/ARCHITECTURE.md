@@ -389,7 +389,7 @@ expressions among other things is read by a subclass of `Parser`, which takes ea
 | `IntegerPolyhedron`                                                          | The one reading of a condition: the integer points a conjunction of affine comparisons over loop coordinates holds at, built a constraint at a time (GLOSSARY). The normal form spells a condition from it, and every step or pass that asks what a condition says (a range, a pinned coordinate, whether a test follows or cannot hold) asks it; none matches a spelling. |
 | `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. The rule is the crate's (`types.rs`), which the merge of a sum's terms asks too. |
 | `assigned_dtype`                                                             | The dtype an assignment that says none computes at: `promoted_dtype`, but f32 for an f16 square or power. The compiler stamps it and the normal form reads it. |
-| `folded_dtype`                                                               | The dtype a fold holds: a max or a min its values' own, any other the widest of their kind (i64 for an integer, f32 for a float). The compiler stamps it, the cut types a reduction's workspace by it, and the normal form reads it. |
+| `folded_dtype`                                                               | The dtype a fold by an operation (its name) holds: a max or a min its values' own, any other the widest of their kind (i64 for an integer, f32 for a float). The compiler stamps it, the cut types a reduction's workspace by it, and the normal form reads it. |
 
 ## `frontend/ir.py`
 
@@ -1589,7 +1589,9 @@ it in-process via cppyy / Cling (cached by the rendered source), then calls it w
 output array. One output returns an array; multiple outputs return a tuple in the operation's graph-populated ABI
 order. Each Write's own scope determines its output shape, so independent sibling nests may reuse axis names with
 different extents. This powers `LoopOp.forward`, so post-fusion graphs run through the default `Backend.run` topo-walk
-like any pre-fusion graph.
+like any pre-fusion graph. A fold starts from its operation's identity as its type holds it (`ElementwiseImpl.seed`): an
+integer type holds no infinity and no stand-in for one, so an integer maximum starts from the type's lowest value and a
+minimum from its highest, as a scan's seed and the PTX compiler's integer states do.
 
 ## `tile/`
 
