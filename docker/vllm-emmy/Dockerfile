@@ -38,14 +38,18 @@ RUN if [ -n "$CUDA_COMPILER_VERSION" ]; then \
 # deliberately absent — the CUDA serving path assembles its PTX via ptxas only.
 # (vllm-openai:v0.23.0 ships CUDA 13.0 + ptxas and transformers 5.12; the compile
 # pin wants 5.19, whose GDN cache protocol the tracer follows, so it is installed on
-# top.) CatBoost loads SciPy and pandas for prediction, so its dependencies must be
+# top. A base that ships a newer one keeps it: its vLLM is built against it, and the
+# architectures it adds, such as Qwen4's, trace only there.) CatBoost loads SciPy and
+# pandas for prediction, so its dependencies must be
 # installed for the schedule prior to load at serving boot.
 # frozendict is imported by the tensor IR itself, so every
 # serving boot needs it; only the stock image happened to carry it transitively,
 # and a fork base (1Cat-vLLM on Volta) fails at model construction without it.
 COPY --from=runtime-builder /wheels/emmy_ml-*.whl /tmp/wheels/
 RUN pip install --no-cache-dir --no-deps /tmp/wheels/emmy_ml-*.whl \
-    && pip install --no-cache-dir "transformers>=5.19,<5.20" catboost==1.2.10 \
+    && { python3 -c 'import sys, transformers as t; sys.exit(tuple(map(int, t.__version__.split(".")[:2])) < (5, 19))' \
+         || pip install --no-cache-dir "transformers>=5.19,<5.20"; } \
+    && pip install --no-cache-dir catboost==1.2.10 \
     && pip install --no-cache-dir --no-deps pyyaml httpx safetensors frozendict \
     && rm -rf /tmp/wheels
 
