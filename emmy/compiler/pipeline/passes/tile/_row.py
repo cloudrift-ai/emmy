@@ -159,13 +159,8 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     for position in row_candidates(loop, tile, shapes):
         bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes), launched=launched)
         if bound is not None and binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
-            return _twisted(replace(bound, loop=given))
-    return _twisted(replace(_store_ordered(tile), loop=given))
-
-
-def _twisted(tile: TileOp) -> TileOp:
-    """``tile`` with its exp-family clusters rewritten (``_twist``), as every kernel the lift forms is."""
-    return replace(tile, op=rewrite_twisted(tile.op, tile.axes))
+            return replace(bound, loop=given)
+    return replace(_store_ordered(tile), loop=given)
 
 
 def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[tuple[TileOp, tuple[Stage, ...], tuple[Tile, ...]], ...]:
@@ -243,7 +238,8 @@ def launched(tile: TileOp, prefix: str) -> TileOp | None:
 
 
 def one_step(tile: TileOp) -> TileOp | None:
-    """``tile`` lifted as one step of its states, ``None`` where it is none (:func:`launched`)."""
+    """``tile`` lifted as one step of its states, ``None`` where it is none (:func:`launched`). Its exp family is
+    rewritten (``_twist``) as every kernel's is before its schedule (``020_twisted``)."""
     if tile.op is None or not tile.own_buffers or (loop := formed_from(tile)) is None:
         return None
     found = _LAUNCHED.get(id(tile))
@@ -252,6 +248,7 @@ def one_step(tile: TileOp) -> TileOp | None:
         if carrying is not None:
             carrying = replace(
                 carrying,
+                op=rewrite_twisted(carrying.op, carrying.axes),
                 source=tile,
                 loop=tile.loop,
                 inputs=tile.inputs,
@@ -515,4 +512,6 @@ def reformed(piece: TileOp, shapes: Mapping) -> TileOp:
     # The loop op the piece was formed from rides as its ``source``, as a fused kernel's does: the body a
     # kernel row stores and an export lowers again is the one the lift was given.
     loop = LoopOp(body=body)
-    return replace(piece, op=formed.op, place=place, axes=formed.axes, output_specs=formed.output_specs, source=loop)
+    return replace(
+        piece, op=rewrite_twisted(formed.op, formed.axes), place=place, axes=formed.axes, output_specs=formed.output_specs, source=loop
+    )

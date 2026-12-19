@@ -1097,7 +1097,8 @@ def own_ports(tile: TileOp, prefix: str) -> dict[str, str]:
     under ``prefix`` where ``tile`` is bound to no node. Read off the node, never named again from it: a node is
     named after its first output, which a cut may hand to another piece than the one that named the ports."""
     owned = [name for name in tile.own_buffers if name not in tile.outputs]
-    return dict(zip(owned, node_ports(tile) or [state_port(tile, name, prefix) for name in owned], strict=True))
+    ports = (node_ports(tile) or [state_port(tile, name, prefix) for name in owned]) if owned else ()
+    return dict(zip(owned, ports, strict=True))
 
 
 def ported(carrying: TileOp, port: dict[str, str]) -> TileOp:
