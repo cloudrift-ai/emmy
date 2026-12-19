@@ -431,8 +431,8 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
     def stored(dims, dtype) -> np.ndarray:  # noqa: ANN001
         """Seeded values held in ``dtype``. A float array cast to a byte carrier would be all zeros, so an fp8 buffer
         holds the codes of unit-sized non-negative values (a block scale's size and sign: smaller ones underflow its
-        codes, and the block-scaled mma reads them unsigned), and a buffer
-        of e2m1 pairs, every byte of which is two values, random bytes."""
+        codes, and the block-scaled mma reads them unsigned), and a buffer of e2m1 pairs, every byte of which is two
+        values, random bytes."""
         values = seeded(dims)
         if dtype.name in ("f8e4m3", "f8e5m2"):
             return encode_f8(np.abs(values) * 20, dtype.name)
