@@ -888,9 +888,10 @@ def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
         return Let(name=name, value=seed)
     (stmt,) = seed.body
     params = dict(zip(seed.params, at, strict=True))
+    # The seed keeps its type: a select of the state and an untyped seed would be a float.
     if isinstance(stmt, Load):
-        return Load(names=(name,), input=stmt.input, index=tuple(e.substitute(params) for e in stmt.index))
-    return Let(name=name, value=stmt.value)
+        return Load(names=(name,), input=stmt.input, index=tuple(e.substitute(params) for e in stmt.index), dtype=stmt.dtype)
+    return Let(name=name, value=stmt.value, dtype=stmt.dtype)
 
 
 def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statement]]:

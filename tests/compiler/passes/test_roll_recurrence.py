@@ -286,6 +286,9 @@ def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
 #: The delta rule beside the largest value of each block of four of a chunk's outputs, the heads and their values one
 #: coordinate as a quantized output reads them, and beside the queries summed over the heads.
 _GROUPED = _DELTA.format(b=2, t=16, d=8, chunk=4, ret="torch.cat(outs, 1).transpose(0, 1).reshape(16, 4, 4).abs().amax(-1), S, q.sum(0)")
+#: The sum over the heads cut off as a region of its own (its output region's seam): the kernel that runs the steps
+#: then has the heads as its grid.
+_HEADS_APART = {"PLACE@store.2": "cut"}
 
 
 def _matches_eager(graph, module, arrays) -> None:
@@ -305,7 +308,7 @@ def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
     graph, _, (module, _, _) = graph_from_code(_GROUPED)
     whole = _one_kernel(_lifted(graph_from_code(_GROUPED)[0]))
     assert not whole.place.free, "the sum over the heads leaves the whole kernel no grid"
-    with pinned_knobs({"PLACE@store.2": "cut"}):
+    with pinned_knobs(_HEADS_APART):
         run = Run(pipeline=Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]), ctx=Context.from_target((12, 0)))
         cut, _ = run.resolve(graph, uncut())
     kernels = [node.op for node in cut.nodes.values() if isinstance(node.op, TileOp)]
@@ -318,7 +321,7 @@ def test_a_nest_that_reads_the_heads_in_groups_shares_their_batch() -> None:
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_nest_that_reads_the_heads_in_groups_matches_eager_on_the_gpu() -> None:
-    _steps_on_the_gpu(_GROUPED, {})
+    _steps_on_the_gpu(_GROUPED, _HEADS_APART)
 
 
 @requires_cuda
@@ -327,7 +330,7 @@ def test_a_nest_that_reads_the_heads_in_groups_matches_eager_on_the_gpu() -> Non
 def test_a_sweep_width_gives_each_head_a_block_of_its_own_on_the_gpu(width: int) -> None:
     """Under a sweep width (``WORK=t<n>``) each cell of a kernel that runs its steps itself is a block of ``n``
     threads, which share the loops of each round and meet at its end: one block a head."""
-    steps, _ = _steps_on_the_gpu(_GROUPED, {"WORK": f"t{width}"})
+    steps, _ = _steps_on_the_gpu(_GROUPED, {**_HEADS_APART, "WORK": f"t{width}"})
     assert (steps.grid[0], steps.block[0]) == ((2,), (width,)), "two heads, a block each"
 
 
@@ -433,6 +436,9 @@ def test_an_integer_state_is_kept_at_its_own_type() -> None:
     ports = set(own_ports(walk.op, walk.id).values())
     once = launched_once(walk.op, walk.id)
     assert ports and {str(load.dtype) for load in loaded_buffers(once.op) if load.input in ports} == {"i64"}
+    # The launch picks the port or the seed: the seed is read at the state's type, or the pick would be a float.
+    seeds = [stmt for stmt in once.stored_body.iter() if any(name.endswith("__seed") for name in stmt.defines())]
+    assert seeds and {str(stmt.dtype) for stmt in seeds} == {"i64"}
 
 
 @requires_cuda
@@ -922,7 +928,8 @@ def test_the_kernel_of_the_rows_matches_eager_under_a_work_split_over_both_its_a
         result, _ = run_program(compiled, arrays)
 
     (rows,) = (node.op for node in compiled.nodes.values() if len(node.outputs) == 2 and node.outputs[1].name not in compiled.outputs)
-    assert rows.knobs["WORK"] == "t16x8" and "tma" not in rows.knobs["STAGE@map.1/inner"]
+    staged = [value for key, value in rows.knobs.items() if key.partition("@")[0] == "STAGE"]
+    assert rows.knobs["WORK"] == "t16x8" and staged and not any("tma" in value for value in staged)
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
     for got, want in zip(result.outputs.values(), reference, strict=True):
         np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
@@ -1019,6 +1026,10 @@ _HELD = {
 _IN_SHARED_MEMORY = {"WORK": "t32", "STAGE@map.1/scan": "d1/smem"}
 
 
+def _held_pins(case: str) -> dict:
+    return {**_IN_SHARED_MEMORY, **(_HEADS_APART if case == "grouped" else {})}
+
+
 def _held(kernel: KernelOp) -> set[str]:
     """The buffers ``kernel`` holds in shared memory, each stored and loaded again inside the launch."""
     held = {stmt.name for stmt in kernel.body.iter() if isinstance(stmt, Smem)}
@@ -1037,7 +1048,7 @@ def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_
     In one chunk the decays' seed is one value a head, which every lane of the block stores. No buffer of the
     kernel's own is left in global memory, and the outputs match eager."""
     code, inputs, buffers = _HELD[case]
-    steps, kernel = _steps_on_the_gpu(code, _IN_SHARED_MEMORY, inputs)
+    steps, kernel = _steps_on_the_gpu(code, _held_pins(case), inputs)
     assert len(_held(kernel)) == buffers and (steps.grid[0], steps.block[0]) == ((2,), (32,)), "a block a head"
 
 
@@ -1052,7 +1063,7 @@ def test_a_buffer_held_in_shared_memory_is_no_buffer_the_launch_owns(case: str) 
         pins = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
         code, buffers = _ONE_CHUNK, 2 + len(pins)
     else:
-        (code, _, buffers), pins = _HELD[case], _IN_SHARED_MEMORY
+        (code, _, buffers), pins = _HELD[case], _held_pins(case)
     compiled, node_id, kernel = _steps(code, pins, Context.from_target((12, 0)))
     assert len(_held(kernel)) == buffers
     assert compiled.nodes[node_id].op.own_buffers == ()
