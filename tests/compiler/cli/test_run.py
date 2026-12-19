@@ -2012,7 +2012,7 @@ def test_run_ir_tile_stage(run_cli, project_root, tmp_path):
     assert "Loaded tile IR" in log
     assert "lowering/kernel" in log
     # tile-stage already ran the tile passes, so none of them should be in the tail list.
-    assert "running tail passes: ['lowering/kernel'" in log
+    assert "running tail passes: ['lowering/materialize', 'lowering/kernel'" in log
 
 
 @requires_cuda

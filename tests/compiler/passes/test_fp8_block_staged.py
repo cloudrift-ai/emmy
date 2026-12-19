@@ -240,7 +240,8 @@ def test_the_byte_slab_matches_the_compute_fill_bit_for_bit(tmp_path, dtype, ato
     the matmul agrees to the bit on either copy transport and either fragment dtype, whole or split
     into slices of one scale block or half of one."""
     graph, bundle, ckpt = _linear(tmp_path, k=512, n=512, dtype=dtype)
-    pins = dict(atom=atom, reduce=reduce, chunk="k4" if reduce == "g8k" else "k8")
+    # Each slice streams two chunks, so a two-slot ring is one: a stream of one chunk holds one slot whatever the pin.
+    pins = dict(atom=atom, reduce=reduce, chunk={"": "k8", "g4k": "k4", "g8k": "k2"}[reduce])
     staged = _run(graph.copy(), bundle, ckpt, _pins("cut", stage, graph=graph, **pins))
     filled = _run(graph.copy(), bundle, ckpt, _pins("cut", "d1/smem", graph=graph, **pins))
     assert np.array_equal(staged, filled)
