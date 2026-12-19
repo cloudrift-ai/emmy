@@ -83,9 +83,11 @@ parent's imports.
   `fragment::Role`, which the lane-to-element table is keyed on). A cast's target is `CastTarget`: a literal type the
   simplifier folds through, or any other C type the renderer spells. A value the crate only carries stays a name: a
   slab's swizzle, a tile's raster orientation. An elementwise operation is `ElementwiseOp::Known(Operation)` or
-  `ElementwiseOp::Other(name)`, a spelling only a renderer knows. The known operations are one declaration
-  (`operations!` in `elementwise.rs`): each variant with its spelling and its properties, which generates the enum,
-  its `Display`/`FromStr` pair and the table `OPS` the enum indexes, one `OperationInfo` row per operation
+  `ElementwiseOp::Other(name)`, a spelling only a renderer knows; the dtype promotion reads an `Other` as an operation
+  with no property, so an fp8 or fp4 conversion promotes its operands as one with no integer form. The known
+  operations are one declaration (`operations!` in `elementwise.rs`): each variant with its spelling and its
+  properties, which generates the enum, its `Display`/`FromStr` pair and the table `OPS` the enum indexes, one
+  `OperationInfo` row per operation
   (commutative, associative, the neutral element, the cluster representative, integer arithmetic, whether it copies or
   selects its operand, its affine role, its host evaluator, its infix spelling and precedence, and for a composite
   function its definition in primitive operations, which `Operation::definition` gives over an operand and kernel

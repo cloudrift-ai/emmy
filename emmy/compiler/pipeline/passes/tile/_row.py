@@ -169,17 +169,19 @@ def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[tuple[TileOp, tuple[
     it is, each buffer of its own its node's port (``_fromloop.own_ports``, named under ``prefix`` where ``tile`` is
     bound to no node), its steps run in one launch: direct keeps each buffer in global memory, ``d1/smem`` in each
     block's shared memory. Where its steps are an outermost loop every launch can read a step back, the second is the
-    kernel launched once a step (:func:`launched`): direct is then a launch a step over a buffer in global memory, and
-    ``d1/reg`` keeps the state in register fragments, which the lowering reads off the term of one step. A term
-    whose states may take no storage is left out."""
+    kernel launched once a step (:func:`launched`): ``serial`` keeps each state in global memory, read one launch
+    back, and ``d1/reg`` in register fragments, which the lowering reads off the term of one step. A state's key is
+    the kernel's, whatever value it takes: both terms stage the operands of the same contractions, so they spell it
+    alike, and a kernel whose terms would not is a compiler bug to raise."""
     lifted = ported(tile, own_ports(tile, prefix))
     shared = (Stage(transport="smem"),) if tile.own_buffers and _shared_state_fits(lifted, ctx) else ()
-    once = launched(tile, prefix)
-    if once is None:
-        return ((lifted, (Stage.direct(), *shared), ()),)
+    terms = ((lifted, (Stage.direct(), *shared), ()),)
+    if (once := launched(tile, prefix)) is None:
+        return terms
+    if (keys := classic_state_keys(lifted)) != classic_state_keys(once):
+        raise ValueError(f"the kernel {tile.name} spells its states {keys} in one launch, {classic_state_keys(once)} launched once a step")
     tiles = _resident_tiles(once, ctx)
-    terms = ((lifted, shared, ()), (once, (Stage.direct(), *((Stage(transport="reg"),) if tiles else ())), tiles))
-    return tuple(term for term in terms if term[1])
+    return (*terms, (once, (Stage(transport="serial"), *((Stage(transport="reg"),) if tiles else ())), tiles))
 
 
 def _shared_state_fits(tile: TileOp, ctx) -> bool:
@@ -214,14 +216,13 @@ def _resident_tiles(tile: TileOp, ctx) -> tuple[Tile, ...]:
 
 def pinned_terms(terms: tuple, row: Mapping[str, str]) -> tuple:
     """The terms of ``terms`` (:func:`schedule_terms`) a ``row`` of knobs can schedule: those whose states may take
-    the storage the row names for them, at their key or bare in registers, which hold no operand; every term where
-    the row names none."""
-    resident = Stage(transport="reg").spell()
+    the storage the row names for them, at their key or bare where no operand takes the value (``d1/reg``,
+    ``serial``); every term where the row names none."""
 
     def takes(term: TileOp, stages: tuple) -> bool:
         named = [row[key] for key in classic_state_keys(term) if key in row]
-        if not named and row.get("STAGE") == resident:
-            named = [resident]
+        if not named and row.get("STAGE") in ("d1/reg", "serial"):
+            named = [row["STAGE"]]
         return all(storage in {stage.spell() for stage in stages} for storage in named)
 
     return tuple(term for term in terms if takes(*term[:2])) or terms

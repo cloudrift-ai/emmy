@@ -91,12 +91,12 @@ def test_featureless_candidates_survive_the_bayesian_phase_without_repeats():
 
 def test_candidates_spell_the_carried_states_storage_on_every_row_that_can_hold_it():
     """A kernel that carries a state has a ``STAGE`` site for it, at the carrying fold. Its rows offer the state in
-    global memory, the term of one step, and in shared memory, the lifted term, whose rows a one-dimensional thread
-    tile runs and no other."""
+    global memory in one launch and launched once a step (``serial``), and in shared memory, whose rows a
+    one-dimensional thread tile runs and no other."""
     with pinned_knobs({"FAST_MATH": True}):
         _, rows = schedule_space(_carried_state_graph(), Context.from_target((7, 0)))
     assert rows and all("WORK" in row for row in rows)
-    assert {row[_SCAN] for row in rows} == {"", "d1/smem"}
+    assert {row[_SCAN] for row in rows} == {"", "serial", "d1/smem"}
     shared = {row["WORK"] for row in rows if row[_SCAN] == "d1/smem"}
     assert shared and all(work.startswith("t") and "x" not in work for work in shared)
 

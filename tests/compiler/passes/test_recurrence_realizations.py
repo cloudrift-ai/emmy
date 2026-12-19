@@ -23,7 +23,7 @@ _CASES = {
 
 #: Each state in global memory, and no reduction split across the steps (a walk, which leaves no state): a kernel
 #: whose steps are its outermost loop is launched once a step.
-_LAUNCHED = {"FAST_MATH": False, "REDUCE": "", "STAGE": "", "STAGE@map.1/scan": ""}
+_LAUNCHED = {"FAST_MATH": False, "REDUCE": "", "STAGE": "", "STAGE@map.1/scan": "serial"}
 #: Each state in shared memory, the steps of the whole kernel run inside one launch.
 _ONE_LAUNCH = {"FAST_MATH": False, "WORK": "t32", "STAGE@map.1/scan": "d1/smem"}
 

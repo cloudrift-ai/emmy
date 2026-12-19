@@ -166,7 +166,7 @@ class _LocalSupport:
 
 #: Every non-direct storage a carried state has a spelling for.
 _RESIDENT = Stage(transport="reg")
-_STATE_STAGES = (Stage(transport="smem"), _RESIDENT)
+_STATE_STAGES = (Stage(transport="serial"), Stage(transport="smem"), _RESIDENT)
 
 
 def _producers(tile_op) -> frozenset[NodeId]:
@@ -768,7 +768,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
                 for work in self._works()
                 for raster in self._rasters()
                 for state in states
-                if state.is_direct or (state.transport == "smem" and holds_state(work, raster))
+                if state.transport in ("direct", "serial") or (state.transport == "smem" and holds_state(work, raster))
             ),
             *(self._in_registers() if _RESIDENT in states else ()),
         )
@@ -799,10 +799,10 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         named = self.problem.row.get(keys[0])
         if named is None and keys[0] != "STAGE" and (bare := self.problem.bare_pins.get("STAGE")) is not None:
             # A bare pin names one site of the kernel: the state offers its value beside direct, and
-            # ``unrealized_bare_pin`` asks the completed schedule which site carried it. Registers hold no
-            # operand, so that value names the state alone.
-            if bare == _RESIDENT.spell():
-                return (_RESIDENT,) if _RESIDENT in catalog else ()
+            # ``unrealized_bare_pin`` asks the completed schedule which site carried it. No operand is kept in
+            # registers or launched once a step, so those values name the state alone.
+            if bare in ("d1/reg", "serial"):
+                return (spelled[bare],) if bare in spelled else ()
             return tuple(dict.fromkeys(stage for stage in (Stage.direct(), spelled.get(bare, Stage.direct())) if stage in catalog))
         if named in spelled:
             return (spelled[named],)

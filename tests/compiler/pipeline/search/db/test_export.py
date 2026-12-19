@@ -104,9 +104,8 @@ def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_o
     with pinned_knobs({"FAST_MATH": True}):
         file_side = enumerate_graph(graph, ctx, prefer=schedule)
     arms = {str(row[_SCAN]) for row in file_side.rows if all(str(row.get(k)) == v for k, v in schedule.items())}
-    assert arms == {"", "d1/smem"}
-    # Global storage is the term of one step, whose thread tile spells its free axis.
-    shared, legacy = GoldenRow({**schedule, _SCAN: "d1/smem"}, 1.0, "golden:a"), GoldenRow({**schedule, "TILE": "f1"}, 1.05, "golden:b")
+    assert arms == {"", "serial", "d1/smem"}
+    shared, legacy = GoldenRow({**schedule, _SCAN: "d1/smem"}, 1.0, "golden:a"), GoldenRow(dict(schedule), 1.05, "golden:b")
     pool = GoldenPool(CARDS[(7, 0)], (7, 0), regime_of(False, {"FAST_MATH": True}), kernel, {}, (shared, legacy))
     db_side = enumerate_pool(pool, pool_context(pool))
     assert [tile_signature(r) for r in db_side.rows] == [tile_signature(r) for r in file_side.rows]

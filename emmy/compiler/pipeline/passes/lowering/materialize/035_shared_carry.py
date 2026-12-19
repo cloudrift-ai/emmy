@@ -76,8 +76,8 @@ def rewrite(match: Match, root: Node, ctx=None):
     op = root.op
     scheduled = next((s for s in op.source_chain() if isinstance(s, TileOp) and s.schedule is not None), None)
     state = getattr(getattr(scheduled.schedule, "kernel", None), "state", None) if scheduled is not None else None
-    if state is None or state.is_direct:
-        raise RuleSkipped("the schedule keeps this kernel's state in global memory, or it carries none")
+    if state is None or state.transport != "smem":
+        raise RuleSkipped("the schedule keeps this kernel's state out of shared memory, or it carries none")
     retained = frozenset(t.name for t in root.outputs if t.name in match.graph.outputs or match.graph.buffer_users(t.name))
     selected = _held(op, {t.name: t for t in root.outputs}, retained)
     # The schedule offers shared storage on what it can prove before lowering; what only the lowered kernel

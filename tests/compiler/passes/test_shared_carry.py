@@ -162,11 +162,24 @@ def test_shared_storage_keeps_the_steps_inside_one_launch():
     assert len(compiled.nodes["out"].outputs) == 1
 
 
+def test_both_terms_spell_the_state_at_one_key_and_the_step_s_operand_at_its_own_route():
+    """The scan stages an operand inside its step. The kernel in one launch reads it one loop deeper than the kernel
+    launched once a step, so the operand's key follows each term's nest; the state's key is the kernel's, whatever
+    storage it takes: global memory or shared memory in one launch, ``serial`` launched once a step."""
+    from emmy.compiler.ir.schedule.classic.schedule import classic_keys  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import schedule_terms  # noqa: PLC0415
+
+    ctx = Context.from_target((7, 0))
+    tile = Pipeline.build(["tile/lift"]).run(_graph(), ctx=ctx).nodes["out"].op
+    offered = {classic_keys(term)[4:]: tuple(stage.spell() for stage in stages) for term, stages, _ in schedule_terms(tile, ctx, "out")}
+    assert offered == {("STAGE@map.2/map.1/inner", _SCAN): ("", "d1/smem"), ("STAGE@map.1/inner", _SCAN): ("serial",)}
+
+
 def test_shared_storage_requires_room_for_the_state():
     target = replace(Context.from_target((7, 0)), max_dynamic_smem=10000)
     compiled = Pipeline.build(CUDA_PASSES).run(_graph(), ctx=target)
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
-    assert op.serial and op.knobs[_SCAN] == "", "the schedule offers no shared storage the card has no room for"
+    assert op.knobs[_SCAN] != "d1/smem", "the schedule offers no shared storage the card has no room for"
 
 
 def test_recorded_shared_storage_is_picked_again_without_a_pin(tmp_path):
@@ -202,7 +215,7 @@ def test_launched_once_a_step_the_kernel_reads_the_state_s_port_one_launch_back(
     before stored in it, and stores the next."""
     lifted = Pipeline.build(["tile/lift"]).run(_graph(), ctx=Context.from_target((7, 0)))
     (port,) = [t.name for t in lifted.nodes["out"].outputs if t.name != "out"]
-    with pinned_knobs({**_PINS, "STAGE": ""}):
+    with pinned_knobs({**_PINS, _SCAN: "serial"}):
         compiled, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     (kernel,) = kernels.values()
@@ -347,11 +360,11 @@ def test_a_block_a_column_matches_the_ordered_launches():
 
 def test_ordered_launches_store_a_scan_s_last_state_at_the_last_launch_alone():
     """A store the step does not index is stored over by the next launch, so only the last launch writes it."""
-    with pinned_knobs({**_PINS, "STAGE": ""}):
+    with pinned_knobs({**_PINS, _SCAN: "serial"}):
         compiled, kernels = compile_with_kernels(_graph(last=True), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     (kernel,) = kernels.values()
-    assert op.serial and op.knobs[_SCAN] == ""
+    assert op.serial and op.knobs[_SCAN] == "serial"
     guarded = {id(store) for cond in statements(kernel, Cond) if "2 == " in str(cond.cond) for store in cond.nested()[0].iter()}
     stores = [store for store in statements(kernel, Write) if store.output == "out"]
     assert stores and all(id(store) in guarded for store in stores)
