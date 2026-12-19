@@ -797,6 +797,31 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
     (
+        "an index read under its guard where the loop starts at the coordinate it reads",
+        "for i in 0..3:
+  for k in i..3:
+    f32 x = load X[0 == k ? i : 1]
+    f32 w = load W[k]
+    v = select:
+      x when 0 == k
+      w when true
+    t <- add(t, v) over k
+  O[i] = t",
+    ),
+    (
+        "a range read under its guard where it takes no trip",
+        "for k in 0..3:
+  for j in (1 <= k ? k - 1 : 0)..1:
+    f32 x = load W[k]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+      z when k != 0
+      s when true
+  t <- add(t, v) over k
+O[0] = t",
+    ),
+    (
         "a literal less a byte",
         "for i in 0..4:
   u8 x = load U[i]
