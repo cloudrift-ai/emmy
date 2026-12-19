@@ -1064,13 +1064,11 @@ def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]] | None:
     return shapes
 
 
-def state_port(tile: TileOp, state: str, prefix: str, declared: Collection[str] = ()) -> str:
-    """The buffer the node of ``tile`` keeps ``state`` in, one of the kernel's own buffers (``TileOp.own_buffers``),
-    named under ``prefix`` by its place among those the node has no buffer for yet: a recurrence's name is its
-    content's, which a piece that carries the same state with another step does not share. The node's buffers are
-    the tile's outputs, or ``declared`` where the tile is not bound to its node yet."""
-    ported = [name for name in tile.own_buffers if name not in declared and name not in tile.outputs]
-    return f"{prefix}__state{ported.index(state)}"
+def state_port(buffer: str, node: str) -> str:
+    """The port the node ``node`` keeps a buffer of its kernel's own in (``TileOp.own_buffers``): named after the node
+    and the buffer. A recurrence's buffer is named by its content, so two kernels at one node, a kernel and the piece of
+    it a fragment puts there, name the same state's port alike only where they carry the same steps."""
+    return f"{node}__{buffer}"
 
 
 def node_ports(tile: TileOp) -> tuple[str, ...]:
@@ -1085,7 +1083,7 @@ def own_ports(tile: TileOp, prefix: str) -> dict[str, str]:
     under ``prefix`` where ``tile`` is bound to no node. Read off the node, never named again from it: a node is
     named after its first output, which a cut may hand to another piece than the one that named the ports."""
     owned = [name for name in tile.own_buffers if name not in tile.outputs]
-    return dict(zip(owned, node_ports(tile) or [state_port(tile, name, prefix) for name in owned], strict=True))
+    return dict(zip(owned, node_ports(tile) or [state_port(name, prefix) for name in owned], strict=True))
 
 
 def ported(carrying: TileOp, port: dict[str, str]) -> TileOp:

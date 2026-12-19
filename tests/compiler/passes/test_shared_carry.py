@@ -109,7 +109,8 @@ def test_discarded_clamps_do_not_change_the_state_owner():
 def _port_untouched(kernels) -> bool:
     """Whether the kernel reads and writes the state's port nowhere: each step's state is the one the block holds."""
     touched = {s.input for s in statements(kernels, Load)} | {s.output for s in statements(kernels, Write)}
-    return "out__state0__held" in touched and not touched & {"out__state0"}
+    ports = {name.removesuffix("__held") for name in touched if name.endswith("__held")}
+    return bool(ports) and not touched & ports
 
 
 def test_shared_storage_reads_the_seed_where_no_step_has_been():

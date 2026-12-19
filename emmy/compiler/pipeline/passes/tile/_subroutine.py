@@ -64,7 +64,7 @@ from emmy.compiler.ir.types import folded_dtype
 from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.tile._fromloop import node_ports, read_whole
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
-from emmy.compiler.pipeline.passes.tile._split import input_fragment, piece_prefix, state_ports
+from emmy.compiler.pipeline.passes.tile._split import input_fragment, state_ports
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
 from emmy.compiler.structural import digest
 from emmy.compiler.tensor import Tensor
@@ -809,7 +809,7 @@ def _lift_pieces(fragment: Graph, tile: TileOp, **decided) -> None:
             )
             node.hints.set(PIECE, True)
             # A piece with buffers of its own owns their ports, laid out as the piece stores them.
-            node.outputs = (*node.outputs, *state_ports(lifted, piece_prefix(node.id, tile), [tensor.name for tensor in node.outputs]))
+            node.outputs = (*node.outputs, *state_ports(lifted, node.id, [tensor.name for tensor in node.outputs]))
 
 
 def _add_kernel(fragment: Graph, root: Node, piece: LoopOp, outputs, renamed: dict[str, str], workspaces=(), own=()) -> None:

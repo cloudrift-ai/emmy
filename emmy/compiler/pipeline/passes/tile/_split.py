@@ -48,6 +48,7 @@ from emmy.compiler.ir.address import clamp_to, gmem_axis_step
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Literal, SimplifyCtx, Var, affine_form, apply
+from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Reduce, Work
@@ -73,7 +74,6 @@ from emmy.compiler.pipeline.passes.tile._fromloop import (
 )
 from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_nest, one_step, reformed
 from emmy.compiler.pipeline.search.space import REDUCE, WORK
-from emmy.compiler.structural import digest
 
 logger = logging.getLogger(__name__)
 
@@ -486,7 +486,7 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
     def arm(cta: int, pairs: int = 0) -> DeferredFork:
         spelling = Reduce.of(cta=cta, pairs=pairs).spell()
         # The kernel's outputs are redirected, and its state port is no other kernel's: a piece that carries a state
-        # takes a port of its own (``piece_prefix``).
+        # takes a port of its own, at its own node (``state_port``).
         output = redirects(output_root(root, written)) if match is not None else None  # an enumeration-only arm carries none
         return DeferredFork(lambda: realize_carry_split(match, root, cta, pairs), {key: spelling}, structural=True, output=output)
 
@@ -573,7 +573,7 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
     fresh: list[str] = []  # the buffers the kernels before this one stored
 
     def piece(body: Body) -> tuple[TileOp, list[str]]:
-        lifted = lift_nest(body, shapes)
+        lifted = _formed(body, shapes)
         reads = {load.input for load in body.loads}
         inputs = _piece_inputs(root, body, *(name for name in fresh if name in reads))
         return replace(lifted, knobs=consume_kernel_row(lifted.knobs)), inputs
@@ -586,12 +586,10 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
     return add_output_piece(frag, output_root(root, {stored}), op, inputs)
 
 
-def piece_prefix(node: str, parent: TileOp) -> str:
-    """The name a piece of ``parent``'s kernel, at the fragment node ``node``, keeps its ports under
-    (:func:`state_ports`): its node's and its parent's identity, digested. The parent's ports are its own buffers, no
-    other kernel's to read, so no piece takes them over; a piece of a piece is named after the same output, and its
-    ports must not take the names its parent's still hold while the fragment is spliced in."""
-    return f"{node}_{digest(parent.identity_key(structural=False) or '')[:10]}"
+def _formed(body: Body, shapes: dict) -> TileOp:
+    """A piece of a split, lifted from the nest ``body`` that forms it, which it keeps (``TileOp.loop``): a walk
+    that runs a state's steps can be launched once a step, which the lift reads off that nest."""
+    return replace(lift_nest(body, shapes), loop=LoopOp(body=body))
 
 
 def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tuple[Tensor, ...]:
@@ -621,7 +619,7 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
         dtype = next((load.dtype for load in loaded_buffers(tile.op) if load.input == name and load.dtype is not None), F32)
         reached = ([reach(write.index[place]) for write in writes] for place in range(len(writes[0].index)))
         shape = tuple(max(dims, key=lambda dim: dim.as_static() if dim.is_static else dim.hint or 0) for dims in reached)
-        ports.append(Tensor(name=state_port(tile, name, prefix, declared), shape=shape, dtype=dtype))
+        ports.append(Tensor(name=state_port(name, prefix), shape=shape, dtype=dtype))
     return tuple(ports)
 
 
@@ -807,7 +805,7 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
     }
 
     def piece(body: Body) -> TileOp:
-        lifted = lift_nest(body, shapes)
+        lifted = _formed(body, shapes)
         return replace(lifted, knobs=consume_kernel_row(lifted.knobs))
 
     def add(name: str, body: Body, inputs: list[str], *, carried: bool = False) -> None:
@@ -892,7 +890,7 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
     def owned(made: TileOp) -> tuple:
         # The piece that stores what the kernel stored owns the kernel's outputs, not the state port the lift gave
         # the kernel: it takes a port of its own.
-        return state_ports(made, piece_prefix(root.id, tile))
+        return state_ports(made, redirects(written)[written.buffer_names()[0]])
 
     if stores == "last":
         prefix_tile = replace(piece(prefix_body), split_consumed=True) if not single else piece(prefix_body)
@@ -1221,7 +1219,7 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
     return _add_projection_pieces(match, result, projection_pieces, free, shapes)
 
 
-__all__ = ["atomic_finalize", "piece_prefix", "realize_carry_split", "realize_split", "split_forks", "splitk_width", "state_ports"]
+__all__ = ["atomic_finalize", "realize_carry_split", "realize_split", "split_forks", "splitk_width", "state_ports"]
 
 
 def projection_distributes(body, states: tuple[str, ...]) -> bool:
