@@ -802,11 +802,16 @@ on an RTX 5090, on main, on 2026-12-19.
   wrong, 14 GPU tests failed, and 21 of 78 lowered NVFP4 recipe programs, in all three recipes, held such a decode.
   Served NVFP4 models were wrong on main from 2026-12-16. Fixed by #1588, with a CPU test.
 - **Ten FP4 and NVFP4 corpus cases compared against a reference of zeros,** since the corpus fed f32 values to fp8 and
-  fp4 buffers. #1590 feeds codes and refuses such a reference.
+  fp4 buffers. #1590 feeds codes and fails a case whose reference is zero. An fp8 or fp4 output is compared code by
+  code: no code more than one step from the reference's, and at most 1% one step away. Right kernels differ on at most
+  0.51% of codes, the wrong ones of #1588 on 14% to 26%. The fixed floor under the tolerance is gone too: two more
+  cases had every value under it and checked nothing.
 - **Older than this plan, and still open:** eight GPU tests are refused since #1511 (`STAGE pin 'd2/smem-async' does not
   resolve for this contraction`, and `d2/smem-tma`: six nodes of `test_fp8_block_staged.py`, two of
-  `test_nvfp4_w4a4.py`), and `test_run.py::test_run_ir_tile_stage` asserts a text the command no longer prints. They
-  get a PR of their own, or PR 12 if the pin names a site whose key moved.
+  `test_nvfp4_w4a4.py`), and `test_run.py::test_run_ir_tile_stage` asserts a text the command no longer prints. PR 11's
+  run found a ninth of the same kind (`STAGE pin 'd2/smem' does not resolve`, in `test_fused_edge.py`, the node
+  `test_computed_f16_tma_matches_the_compute_fill_bitwise[one-chunk]`). They get a PR of their own, or PR 12 if the pin
+  names a site whose key moved.
 - **Only the RTX 5090 has run the corpus since PR 9.** PR 14 runs each card's `correct` stage before it records there.
 
 **The rule from this, for every PR left:** before it is marked ready, the corpus's `correct` stage and the GPU tests of
@@ -815,25 +820,44 @@ card says nothing about a kernel's values.
 
 ## PR 11: one lift and one realization of a recurrence
 
-A recurrence is always a loop of the term whose state is a buffer of the kernel's own. Launching the kernel once a step
-becomes a schedule choice of that loop, offered where the loop is outermost. Shared memory has one path. Every Loop
-kernel is lifted by one function, with one rule for its ports.
+Merged as #1589 on 2026-12-19. Every recurrence is lifted one way: a loop of the kernel's term, its state a buffer of the
+kernel's own, the seed in the first slot. That lifted kernel is the kernel's identity. The kernel launched once a step
+is computed from it where the schedule asks, and is no kernel of its own. Shared memory has one path. A kernel with no
+grid is an ordinary arm of the placement fork. A seed that is one number is written in place. Every name on this PR's
+list is gone, and `emmy/` with the crates is 369 lines shorter.
 
-Gone: `_resident`, `_launched`, `_parallel_copy` and `_untouched` in `035_shared_carry`, `036_keep_last_store`,
-`carried_program`, `shared_state`, `serial_form`, `stored_states`, `_in_floats`, `piece_prefix`, `one_block`,
-`gridded`, and five of the six spellings of the lift. A kernel with no grid is an ordinary arm. The pick's policy
-stays until PR 14, so the default pick still cuts where nothing is measured.
+**What a pin and a key say now.**
+- The empty `STAGE` value means the same on every kernel: the state in global memory, the steps in one launch.
+- `serial` is a new `STAGE` value: the state in global memory, one launch a step. It is offered where the loop of the
+  steps is outermost. `d1/reg` keeps its spelling and is a storage of the launched kernel.
+- A state's key is always its route (`STAGE@map.<n>/scan`), never the bare family. PR 12 replaces the route with the
+  state's content.
 
-**A seed that is only a number is written in place.** 29 of the 700 programs hold a subroutine that is the number zero
-alone, as the seed of a walk, since a recurrence's seed must be a subroutine today. That is a change of the IR and of
-the Python modules that read a seed. This PR rewrites most of those readers, so it is made here and not in PR 9b.
+**On the RTX 5090.** The chunk rule at one and at four chunks, the triangular solve and the delta rule match eager,
+launched once a step and in one launch. The corpus has its first case launched once a step. Default picks, in µs:
 
-The row copy `_parallel_copy` makes was worth its code on the solve. It is measured on a card before it goes: either it
-is a general rule of the one path, or it is dropped and the loss is in the PR body. Register storage stays as one more
-storage of the same site.
+| | main | PR 11 |
+| --- | --- | --- |
+| Chunk rule, 1 chunk | 12.5 | 6.6 |
+| Chunk rule, 4 chunks | 45.8 | 28.7 |
+| Solve, 16 rows | 17.5 | 10.7 |
+| Solve, 32 rows, batch 32 | 53.7 | 7.5 |
+| Delta rule | 2.6 | 5.8 |
 
-Done when: the chunk rule at one and at four chunks, the solve and the delta rule match eager on an RTX 5090, launched
-once a step and inside one launch.
+The row copy went: on the 64-row solve the one path takes 152.6 µs, the copy 406.8 µs, direct 231.5 µs.
+
+**Left, and where each goes.**
+- The delta rule's default pick is slower, 8 launches where main took 2. The prior scores `serial` and direct the same:
+  its features mark only shared memory and registers. PR 14 item 1.
+- 43 golden rows and 1 candidate row of recurrence kernels spell a launch a step as `STAGE@map.1/scan=''` (A100 9, H100
+  9, RTX 4090 9, V100 9, RTX 5090 7; A100's candidates 1). The restamp must write them `serial`, or they change their
+  meaning. Up to 15 rows of the serving goldens spell a state's storage as a bare `STAGE`. PR 14 item 2.
+- A bare `STAGE` pin still names one site by its value: `d1/reg` and `serial` can only be a state's. PR 12.
+- `OutputSpec.seed`, `TileOp.states` and `carries` stay, in the launched kernel alone. Each reader computes that kernel
+  again, behind a memo. PR 12's one walk gives it once.
+- No cooperative reduce inside the loop of steps (PR 13 item 6). The solve at 32 rows has no shared-memory row: a block
+  holds one cell and the step reads the whole row. PR 13 item 2.
+- Launched once a step, a state that an output also stores every step is stored twice a step. PR 13.
 
 ## PR 12: one reading of a kernel's decisions
 
@@ -880,9 +904,13 @@ correct on the RTX 5090. Its time goes beside today's 0.30 s and beside FlashInf
 ## PR 14: everything put off
 
 1. Move the versions still to move: the featurizer, the dataset, the plan format.
+   The featurizer gains a feature for a state launched once a step (`serial`), which it cannot tell from direct today
+   (from PR 11), and stops reading a bare `STAGE` as a lone state's storage once the rows are respelled.
    Before the refit, write "a row with no sizes counts at every size" once (E12's second half, from PR 10): it changes
    the training set by a few kernels.
 2. Restamp every golden and candidate file from main's. Take the test functions of PR 8 off the list.
+   Before the restamp, respell the rows PR 11 names: a state's empty `STAGE` value that meant a launch a step becomes
+   `serial` (44 rows), and a bare `STAGE` on a recurrence kernel takes the state's key (up to 15 rows).
 3. **Record first, then tune.** Each card replays its golden with the schedules the restamp kept. The old times are in
    git at `d4bbb796d`; an agent reads them beside the new ones when it decides what to tune. Both arms of every
    recurrence are recorded, and the kept arms, or the refit sees none.
