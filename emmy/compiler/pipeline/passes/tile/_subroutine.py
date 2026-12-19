@@ -60,6 +60,7 @@ from emmy.compiler.ir.stmt import (
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
 from emmy.compiler.ir.types import folded_dtype
+from emmy.compiler.pipeline.fork import DeferredFork
 from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.tile._fromloop import node_ports, read_whole
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
@@ -348,7 +349,7 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
 def steps_apart(tile: TileOp) -> tuple[Seam, ...]:
     """The seams that make each recurrence ``tile``'s kernel runs itself the kernel of its own steps: every recurrence
     seam, and the seam of every seed the kernel computes for one, so the kernel of the steps starts from a buffer.
-    Cut together, they are the pick where none of the kernel's arms is measured (``greedy.recurrence_unmeasured``)."""
+    Cut together, they are the policy's decision where none of the kernel's arms is measured (``greedy.recurrence_unmeasured``)."""
     seams = [seam for seam in cuttable_seams(tile) if seam.target is not None]
     seeds = {seam.target.seed for seam in seams if seam.target.seed is not None}
     return tuple(seam for seam in seams if seam.target.seed is not None or seam.target in seeds)
@@ -529,22 +530,6 @@ def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
         Seam(f"PLACE@store.{at + 1}", outputs=region)
         for at, region in sorted((min(map(order.index, region)), region) for region in regions)
     )
-
-
-def rootmost(tile: TileOp, seams) -> Seam | None:
-    """The subroutine among ``seams`` the fewest calls away from the kernel's stores, the first of them in
-    dependency order: the seam a bare ``PLACE=cut`` names. A recurrence's seed is as far as its recurrence: no call
-    names it, and the recurrence starts from it."""
-    depth: dict[Subroutine, int] = {}
-    frontier, level = [outlined(tile)], 1
-    while frontier:
-        called = [call.target for stmts in frontier for call in stmts.iter_of_type(Call)]
-        seeds = (target.seed for target in called if isinstance(target.seed, Subroutine))
-        found = [target for target in (*called, *seeds) if target not in depth]
-        depth.update((target, level) for target in found)
-        frontier, level = [target.body for target in dict.fromkeys(found)], level + 1
-    stored = [seam for seam in seams if seam.target is not None]
-    return min(stored, key=lambda seam: depth[seam.target], default=None)
 
 
 def _ahead_of_a_sweep(body: Body) -> set[Subroutine]:
@@ -803,11 +788,65 @@ def _buffers(body: Body) -> set[str]:
     return {load.input for load in body.loads} | {name for target in definitions(body) for name in target.buffers}
 
 
-def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
+def arm(root: Node, decision, seams: tuple[Seam, ...] | None = None) -> DeferredFork | None:
+    """The one arm that takes ``decision`` on ``root``'s kernel: each key one of its seams (:func:`kernel_seams`,
+    ``seams`` where the caller read them already), with a value the seam takes. Every seam it cuts is cut in one
+    realization, a joined pair in one piece, and every value it keeps is kept by the kernel the cut leaves holding it.
+    A decision that cuts and keeps nothing fuses: the kernel stays as it is. ``None`` where a key names no seam of
+    this kernel, or a value its seam does not take: the decision is another kernel's."""
+    tile: TileOp = root.op
+    taken = {str(key): str(value) for key, value in decision.items() if value != "fuse"}
+    if not taken:
+        return DeferredFork(lambda: replace(tile, placement_decided=True), dict(decision) or {"PLACE": "fuse"})
+    resolved = _resolved(tile, kernel_seams(tile) if seams is None else seams, taken)
+    if resolved is None:
+        return None
+    cut, joins, kept = resolved
+    if cut:
+        return DeferredFork(lambda: realize(root, cut, joins=joins, keeps=kept), taken, structural=True, output=output_map(root))
+    return DeferredFork(lambda: realize_kept(root, kept), taken, structural=True, output=output_map(root))
+
+
+def _resolved(tile: TileOp, seams: tuple[Seam, ...], decision: dict[str, str]):
+    """The seams ``decision`` cuts, the pairs it joins and the spellings of the values it keeps, or ``None`` where a
+    key is no seam of ``seams`` taking its value. An output region is read with the subroutines the decision cuts
+    already stored, as one decision cuts them: a value two stores call keeps them in one region until it is cut."""
+    named = {seam.spelling: seam for seam in seams}
+    targets = tuple(
+        dict.fromkeys(
+            named[half].target
+            for key, value in decision.items()
+            if value == "cut"
+            for half in joined_halves(key)
+            if half in named and named[half].outputs == ()
+        )
+    )
+    regions = {seam.spelling: seam for seam in region_seams(tile, targets)} if targets else {}
+    cut: list[Seam] = []
+    joins: list[tuple[Seam, Seam]] = []
+    kept: list[str] = []
+    for key, value in decision.items():
+        seam = regions.get(key, named.get(key))
+        if seam is None or value not in seam.values:
+            return None
+        if value == "keep":
+            kept.append(key)
+            continue
+        found = [seam]
+        if seam.target is not None and seam.outputs:
+            producer, region = joined_halves(key)
+            found = [named[producer], Seam(region, outputs=seam.outputs)]
+            joins.append((found[0], found[1]))
+        cut.extend(each for each in found if each.spelling not in {chosen.spelling for chosen in cut})
+    return tuple(cut), tuple(joins), tuple(kept)
+
+
+def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[str, ...] = ()) -> Graph:
     """The fragment that replaces ``root``'s kernel cut at ``seams``: one piece per subroutine, storing its
     workspace, one per output region, storing the kernel's own outputs, and the piece that keeps the rest. Several
     seams are one composed decision. ``joins`` pairs a subroutine with an output region, both among ``seams``: one
-    kernel stores both.
+    kernel stores both. ``keeps`` are the values of the same decision a piece keeps: each is kept by the piece that
+    holds it (:func:`_lift_pieces`).
 
     Every piece leaves its placement open, so it can decide the seams it still holds. A cut never erases an earlier
     cross-CTA decision: every piece inherits the parent's split receipt. Every kernel the cut leaves is a new kernel
@@ -876,29 +915,39 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
             _add_kernel(fragment, root, piece, outputs, renamed, tuple(tensors), own=tuple(tensors[name] for name in own))
         pending = [kernel for kernel in pending if not any(kernel is each for each in ready)]
 
-    _lift_pieces(fragment, tile)
+    _lift_pieces(fragment, tile, keeps)
     for node in [node for node in fragment.nodes.values() if isinstance(node.op, TileOp)]:
         node.op = node.op.with_io(fragment, node)
     return fragment
 
 
-def _lift_pieces(fragment: Graph, tile: TileOp, **decided) -> None:
+def _lift_pieces(fragment: Graph, tile: TileOp, keeps: tuple[str, ...] = (), **decided) -> None:
     """Lift every Loop kernel of ``fragment``, the pieces that replace ``tile``'s kernel: each a new kernel, with the
-    parent's split receipt and ``decided`` of its own decisions taken."""
+    parent's split receipt and ``decided`` of its own decisions taken. A piece that holds one of the values ``keeps``
+    spells keeps it (:func:`kept_kernel`), its placement decided as the kernel that keeps a value's is."""
+    left = list(keeps)
     for node in fragment.nodes.values():
         if isinstance(node.op, LoopOp):
-            loop = node.op.with_io(fragment, node)
-            lifted = lift_kernel(loop)
+            lifted = lift_kernel(node.op.with_io(fragment, node))
+            taken = dict(decided)
+            if kept := [seam for seam in (_kept(lifted) if left else ()) if seam.spelling in left]:
+                left = [spelling for spelling in left if spelling not in {seam.spelling for seam in kept}]
+                spelled = {seam.target: f"{node.id}__kept_{seam_token(lifted, seam.spelling)}" for seam in kept}
+                loop, tensors = kept_kernel(lifted, spelled)
+                node.op, node.outputs = LoopOp(body=loop.body), (*node.outputs, *tensors)
+                lifted, taken = lift_kernel(node.op.with_io(fragment, node)), {**taken, "placement_decided": True}
             node.op = replace(
                 lifted,
                 op=rewrite_twisted(lifted.op, lifted.axes),
                 split_consumed=tile.split_taken,
                 knobs=consume_kernel_row(lifted.knobs),
-                **decided,
+                **taken,
             )
             node.hints.set(PIECE, True)
             # A piece with buffers of its own owns their ports, laid out as the piece stores them.
             node.outputs = (*node.outputs, *state_ports(lifted, node.id, [tensor.name for tensor in node.outputs]))
+    if left:
+        raise ValueError(f"no kernel the cut of {tile.name!r} leaves holds the values {left} to keep")
 
 
 def _add_kernel(fragment: Graph, root: Node, piece: LoopOp, outputs, renamed: dict[str, str], workspaces=(), own=()) -> None:
@@ -917,12 +966,13 @@ def _add_kernel(fragment: Graph, root: Node, piece: LoopOp, outputs, renamed: di
     fragment.outputs.extend(renamed[name] for name in ordered)
 
 
-def realize_kept(root: Node, seams) -> Graph:
-    """The fragment that replaces ``root``'s kernel with the one kernel that keeps the values at ``seams``
+def realize_kept(root: Node, keeps: tuple[str, ...]) -> Graph:
+    """The fragment that replaces ``root``'s kernel with the one kernel that keeps the values ``keeps`` spells
     (:func:`kept_kernel`). It is a new kernel, like a piece of a cut. Its placement is decided: a further cut of a
     kernel that loads what it stores is not offered."""
     tile: TileOp = root.op
-    loop, tensors = kept_kernel(tile, {seam.target: f"{root.id}__kept_{seam_token(tile, seam.spelling)}" for seam in seams})
+    found = {seam.spelling: seam.target for seam in _kept(tile)}
+    loop, tensors = kept_kernel(tile, {found[key]: f"{root.id}__kept_{seam_token(tile, key)}" for key in keeps})
     renamed = output_map(root)
     fragment = input_fragment(root, tile.inputs.__getitem__)
     # A state's port is its kernel's own buffer: the kept kernel takes its own, once it is lifted.

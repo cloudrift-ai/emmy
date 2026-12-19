@@ -105,9 +105,12 @@ def test_the_walk_is_offered_its_split_and_declines_it_by_default() -> None:
     offered = ("", "g2k", "g4k", "g8k", "g8k1", "g8k2", "g8k3")  # the catalog's widths, then one step a part to every depth
     assert [fork.knobs for fork in forks] == [{"REDUCE@map.1/scan": v} for v in offered]
     # A measured row and a stored decision reach the arm of their own depth, not the first of their width.
+    from types import SimpleNamespace  # noqa: PLC0415
+
     from emmy.compiler.pipeline.search.pins import spelled_arm  # noqa: PLC0415
 
-    assert [spelled_arm(forks, {"REDUCE@map.1/scan": v})[1] for v in offered] == [fork.knobs for fork in forks]
+    fork = SimpleNamespace(leaves=lambda: iter(forks))
+    assert [spelled_arm(fork, {"REDUCE@map.1/scan": v})[1] for v in offered] == [fork.knobs for fork in forks]
 
     squared = recurrent(_text("c, i, j", steps=STEPS).replace("multiply(own, decay)", "multiply(own, own)"), {"S": 0.0})
     graph = _graph(steps=STEPS)

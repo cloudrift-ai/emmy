@@ -360,13 +360,13 @@ def recurrence_unmeasured(fp: ForkPoint) -> object | None:
     kernel the schedule can launch once a step (``_row.launched``), whose steps no cut takes apart unmeasured."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._row import one_step  # noqa: PLC0415
-    from emmy.compiler.pipeline.passes.tile._subroutine import steps_apart  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import arm, steps_apart  # noqa: PLC0415
 
     tile = fp.root_op
     if not isinstance(tile, TileOp) or not tile.own_buffers or one_step(tile) is not None:
         return None
     want = {seam.spelling: "cut" for seam in steps_apart(tile)}
-    return next((option for option in fp.options if want and getattr(option, "knobs", None) == want), None)
+    return arm(fp.match.root, want) if want else None
 
 
 def _require_evidence(fp: ForkPoint, why: str) -> None:
@@ -407,7 +407,7 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         measured.extend((arm, us) for arm, us in db.priced_arms(fp.ctx, kernel, bindings=kernel_bindings(root)) if fork_ahead(root, arm))
     out: list[tuple[object, float]] = []
     for row, us in measured:
-        arm = spelled_arm(fp.options, row)
+        arm = spelled_arm(fp, row)
         if arm is not None:
             out.append((arm[0], us))
     if db is not None and db.has_perf(fp.ctx):

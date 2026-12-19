@@ -38,7 +38,7 @@ from emmy.compiler.pipeline.search.inventory import KernelInventory
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from emmy.compiler.pipeline.search.space import precision_pins
 from emmy.compiler.wire import kernel_tile
-from tests.compiler.helpers import inventory_document
+from tests.compiler.helpers import first_seam_cuts, inventory_document
 
 
 def _seam_key(tile, what: str) -> str:
@@ -377,7 +377,7 @@ def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
     taken = []
     watcher = KernelInventory(on_routing=lambda parent, arm, pieces, _ids: taken.append((parent, arm, pieces)))
     pipeline = Pipeline.build(["tile/cut"]).with_strategies(watcher)
-    with pinned_knobs({"PLACE": "cut"}):
+    with pinned_knobs(first_seam_cuts(selection.graph)):
         Run(pipeline=pipeline, ctx=Context.from_target(tuple(document.compute_cap))).resolve(
             selection.graph, lambda fork: next(fork.leaves())
         )

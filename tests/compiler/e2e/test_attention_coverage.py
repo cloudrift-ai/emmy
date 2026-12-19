@@ -121,6 +121,7 @@ from tests.compiler.helpers import (
     F32_PRODUCTS,
     compile_with_kernels,
     direct_classic_leaf,
+    first_seam_cuts,
     from_pretrained_or_skip,
     requires_cuda,
     requires_hopper,
@@ -762,7 +763,7 @@ def test_two_linears_tinyllama_shape(_chain_tile_pins):
     _assert_close(dpd, eager)
 
 
-def _run_self_attn_tinyllama(seq_len: int, threshold: float = 1e-4, *, direct: bool = False) -> None:
+def _run_self_attn_tinyllama(seq_len: int, threshold: float = 1e-4, *, direct: bool = False, cut: bool = False) -> None:
     """Run TinyLlama's ``LlamaAttention`` sub-module at ``seq_len`` and verify emmy matches
     eager (forced MATH SDPA backend) within ``threshold``."""
     from transformers import AutoConfig, AutoModelForCausalLM  # noqa: PLC0415
@@ -787,14 +788,15 @@ def _run_self_attn_tinyllama(seq_len: int, threshold: float = 1e-4, *, direct: b
     attn_cpu = attn.cpu()
     graph = trace_module(attn_cpu, (x,), kwargs={"position_embeddings": (cos, sin)})
     backend = CudaBackend()
-    if direct:
-        from emmy.compiler.context import Context  # noqa: PLC0415
-        from emmy.compiler.pipeline import CUDA_PASSES, Pipeline  # noqa: PLC0415
-        from emmy.compiler.pipeline.pipeline import Run  # noqa: PLC0415
+    with pinned_knobs(first_seam_cuts(graph) if cut else {}):
+        if direct:
+            from emmy.compiler.context import Context  # noqa: PLC0415
+            from emmy.compiler.pipeline import CUDA_PASSES, Pipeline  # noqa: PLC0415
+            from emmy.compiler.pipeline.pipeline import Run  # noqa: PLC0415
 
-        compiled, _ = Run(pipeline=Pipeline.build(CUDA_PASSES), ctx=Context.probe()).resolve(graph, direct_classic_leaf)
-    else:
-        compiled = backend.compile(graph)
+            compiled, _ = Run(pipeline=Pipeline.build(CUDA_PASSES), ctx=Context.probe()).resolve(graph, direct_classic_leaf)
+        else:
+            compiled = backend.compile(graph)
 
     input_set = set(compiled.inputs)
     feed: dict[str, np.ndarray] = {}
@@ -849,8 +851,7 @@ def test_full_self_attn_tinyllama():
     regression is in the RoPE elementwise kernel or its interaction with the attention numerics.
     Pin the bounded two-kernel scalar route: this is an accuracy test, not a cold-policy test."""
     torch.manual_seed(42)
-    with pinned_knobs({"PLACE": "cut"}):
-        _run_self_attn_tinyllama(seq_len=32, threshold=1e-4, direct=True)
+    _run_self_attn_tinyllama(seq_len=32, threshold=1e-4, direct=True, cut=True)
 
 
 @requires_cuda

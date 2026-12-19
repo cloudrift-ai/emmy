@@ -322,16 +322,18 @@ def test_budgeted_pool_ranks_a_deterministic_drawn_subset(monkeypatch) -> None:
 
 
 def _cut_fork(db_ctx):
-    """A placement fork on a real tile kernel: the fuse arm and the cut of its root-most seam, the shape the cut
-    pass offers."""
-    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, rootmost
+    """A placement fork on a real tile kernel: the fuse arm and the cut of its first subroutine seam, the shape the
+    cut pass offers."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
     from tests.compiler.helpers import case_target_tile
 
     tile = case_target_tile("fused/norm-linear-f16-scalar-reduce.json")
-    seam = rootmost(tile, cuttable_seams(tile))
+    seam = next(seam for seam in cuttable_seams(tile) if seam.target is not None)
     fuse = DeferredFork(materialize=lambda: None, knobs={"PLACE": "fuse"})
     cut = DeferredFork(materialize=lambda: None, knobs={seam.spelling: "cut"}, structural=True)
-    return SimpleNamespace(options=[fuse, cut], splices=(), node_id="node", root_op=tile, ctx=db_ctx), tile, fuse, cut
+    options = [fuse, cut]
+    fork = SimpleNamespace(options=options, leaves=lambda: iter(options), splices=(), node_id="node", root_op=tile, ctx=db_ctx)
+    return fork, tile, fuse, cut
 
 
 def test_a_stored_cut_is_priced_from_its_pieces_at_the_fork() -> None:
@@ -461,27 +463,6 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
 
     assert len(kernels(4096, greedy.greedy_decide(prior=None, db=db))) == 1, "measured whole at 4,096, the matvec stays whole"
     assert len(kernels(131072, greedy.greedy_decide(prior=None, db=db))) == 2, "the long matvec's whole time is its own 300 us"
-
-
-def test_the_db_gives_the_decisions_stored_on_one_kernel() -> None:
-    """The cut pass offers a stored decision of several seams as one arm; it asks the run's DB for the decisions on
-    the kernel it decides, and no copy of the routing table is kept beside it."""
-    from emmy.compiler.pipeline.search.db import RoutingRow, SearchDB
-    from tests.compiler.pipeline.search.helpers import kernel_row
-
-    db = SearchDB()
-    for row in (kernel_row("p"), kernel_row("c1"), kernel_row("c2"), kernel_row("c3")):
-        db.record_kernel(row)
-    db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut", "PLACE@store.1": "cut"}, children=("c1", "c2", "c3")))
-    db.record_routing(RoutingRow(parent="p", arm={"PLACE@s_0123456789ab": "cut"}, children=("c1", "c2")))
-
-    assert db.decisions_on("p") == [{"PLACE@s_0123456789ab": "cut", "PLACE@store.1": "cut"}, {"PLACE@s_0123456789ab": "cut"}]
-    assert db.decisions_on("c1") == [] and SearchDB().decisions_on("p") == []
-
-
-# ---------------------------------------------------------------------------
-# A kernel-set fork no measurement decides is ranked by what its arms are.
-# ---------------------------------------------------------------------------
 
 
 def _kernel_sets(decide, case: str = "fused/linear-add-place-cut-sm70.json"):

@@ -450,6 +450,24 @@ def compile_with_kernels(graph, *, ctx=None, passes=None, decide=None, **run):
     return compiled, recorder.kernels(compiled)
 
 
+def first_seam_cuts(graph, ctx=None) -> dict[str, str]:
+    """The ``PLACE`` pins that cut each kernel of ``graph`` at its first subroutine seam, in the walk's order: lifted
+    first where ``graph`` holds no tile yet."""
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
+
+    if not any(isinstance(node.op, TileOp) for node in graph.nodes.values()):
+        graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx, db=None)
+    pins: dict[str, str] = {}
+    for node in graph.nodes.values():
+        if isinstance(node.op, TileOp) and node.op.op is not None:
+            seam = next((seam for seam in cuttable_seams(node.op.with_io(graph, node)) if seam.target is not None), None)
+            if seam is not None:
+                pins[seam.spelling] = "cut"
+    return pins
+
+
 def launched(lifted):
     """Of a lifted graph whose one kernel holds its recurrences, each a loop of its term: that kernel cut at each
     recurrence, and at each seed one computes, and the ``PLACE`` pins that spell the cut. Each recurrence is then the

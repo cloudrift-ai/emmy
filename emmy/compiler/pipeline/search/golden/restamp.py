@@ -69,7 +69,7 @@ from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
 from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, perf_key
 from emmy.compiler.pipeline.search.inventory import KernelInventory
-from emmy.compiler.pipeline.search.pins import composed_routes, decided, spelled_arm, unpinned_decisions
+from emmy.compiler.pipeline.search.pins import decided, spelled_arm, unpinned_decisions
 from emmy.compiler.pipeline.search.space import regime_pins
 from emmy.compiler.specialize import specialize_program
 from emmy.compiler.wire import declared_outputs, name_of, wire_class, wire_writes
@@ -189,7 +189,7 @@ def _replay(
         if fp.structural and isinstance(fp.root_op, TileOp):
             route = by_parent.get(ref_of.get(fp.root_op.identity_key(structural=False, with_io=True)))
             if route is not None:
-                arm = spelled_arm(fp.options, route.arm)
+                arm = spelled_arm(fp, route.arm)
                 if arm is not None:
                     return arm[0]
                 # The fresh parent does not offer the stored decision: the restamp drops it, and nothing under it
@@ -215,13 +215,8 @@ def _replay(
         out.append((route, same, kernels))
 
     pipeline = Pipeline.build(CUT_PASSES).with_strategies(KernelInventory(on_routing=on_routing))
-    composed = []
-    for route in path:
-        seams = decided(route.arm)
-        if len(seams) > 1 and (None, seams) not in composed:
-            composed.append((None, seams))
     graph = None
-    with unpinned_decisions(), composed_routes(composed), settled_layouts(settled):
+    with unpinned_decisions(), settled_layouts(settled):
         program = (
             document.executable(root, bindings or {}) if document is not None and (settled or bindings is not None) else root.program({})
         )

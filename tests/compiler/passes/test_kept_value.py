@@ -21,7 +21,7 @@ from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel, one_step
 from emmy.compiler.pipeline.passes.tile._split import split_forks
-from emmy.compiler.pipeline.passes.tile._subroutine import _can_keep, cuttable_seams, kept_kernel, kernel_seams
+from emmy.compiler.pipeline.passes.tile._subroutine import _can_keep, arm, cuttable_seams, kept_kernel, kernel_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda
 
@@ -141,10 +141,11 @@ def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None
     assert one_step(fused.op) is not None and not any("__kept_" in tensor.name for tensor in fused.outputs)
 
 
-def test_a_bare_keep_pin_is_refused_by_name() -> None:
-    """``keep`` names its seam: a bare ``PLACE=keep`` says which value of no kernel."""
+@pytest.mark.parametrize("value", ["keep", "cut"])
+def test_a_bare_keep_or_cut_pin_is_refused_by_name(value: str) -> None:
+    """``keep`` and ``cut`` name their seam: a bare ``PLACE=keep`` or ``PLACE=cut`` says which seam of no kernel."""
     graph = graph_from_code(_KEPT)[0]
-    with pinned_knobs({"PLACE": "keep"}), pytest.raises(ValueError, match="'keep' at a value"):
+    with pinned_knobs({"PLACE": value}), pytest.raises(ValueError, match="'cut' or 'keep' at a seam"):
         Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
 
 
@@ -221,14 +222,15 @@ m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8
 """
 
 
-def test_a_recorded_keep_of_several_values_is_offered_again_as_one_arm() -> None:
-    """A measured route that keeps several values of one kernel is one decision: the cut pass offers it again as the
-    arm that keeps them all, as it offers a measured cut of several seams, so the row that measured it can spell it."""
+def test_a_recorded_keep_of_several_values_is_one_decision() -> None:
+    """A measured route that keeps several values of one kernel is one decision: the ballot holds an arm per value,
+    and the row is read as the arm that keeps them all, built for it."""
     from importlib import import_module
 
     from emmy.compiler.context import Context
     from emmy.compiler.pipeline import Match, Rule
-    from emmy.compiler.pipeline.search.pins import composed_routes
+    from emmy.compiler.pipeline.pipeline import ForkPoint
+    from emmy.compiler.pipeline.search.pins import spelled_arm
 
     ctx = Context.from_target((12, 0))
     lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph_from_code(_TWO_KEPT)[0], ctx=ctx, db=None)
@@ -237,12 +239,14 @@ def test_a_recorded_keep_of_several_values_is_offered_again_as_one_arm() -> None
     node = max(_tiles(lifted), key=lambda tile: len(_keeps(tile.op)))
     keeps = _keeps(node.op)
     assert len(keeps) >= 2, [seam.spelling for seam in keeps]
-    arm = tuple(sorted((seam.spelling, "keep") for seam in keeps[:2]))
-    with composed_routes([(None, arm)]):
-        options = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut").rewrite(
-            Match(graph=lifted, root_node_id=node.id, rule=Rule(name="test", pattern=[])), node, ctx
-        )
-    assert dict(arm) in [dict(option.knobs) for option in options]
+    row = {seam.spelling: "keep" for seam in keeps[:2]}
+    match = Match(graph=lifted, root_node_id=node.id, rule=Rule(name="test", pattern=[]))
+    options = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut").rewrite(match, node, ctx)
+    assert row not in [dict(option.knobs) for option in options]
+    built, knobs = spelled_arm(ForkPoint(match=match, options=options, root_op=node.op, ctx=ctx), row)
+    assert knobs == row
+    (kept,) = _tiles(built.expand()[0])
+    assert kept.op.placement_decided and sum("__kept_" in tensor.name for tensor in kept.outputs) == 2
 
 
 def test_two_recurrences_of_one_content_over_other_buffers_run_in_one_kernel(run_graph) -> None:
@@ -381,3 +385,33 @@ def test_where_a_value_can_be_kept_is_read_off_the_kernel_as_building_the_kept_k
                 assert _can_keep(tile, target, {}) == _kept_and_owned(tile, target), target.name
                 checked += 1
     assert checked
+
+
+def _mixed(walk) -> dict[str, str]:
+    """A decision that cuts one seam of ``walk`` and keeps its value of a step: the cut that leaves the value as it is."""
+    seams = kernel_seams(walk.op)
+    (keep,) = (seam.spelling for seam in seams if "keep" in seam.values)
+    for seam in (seam for seam in seams if "cut" in seam.values):
+        try:
+            arm(walk, {seam.spelling: "cut", keep: "keep"}).expand()
+        except ValueError:
+            continue
+        return {seam.spelling: "cut", keep: "keep"}
+    raise AssertionError("no cut leaves the value of a step as it is")
+
+
+def test_one_decision_cuts_a_seam_and_keeps_a_value_beside_it(run_graph) -> None:
+    """A decision may cut and keep: the seam is cut, and the piece that holds the value of a step keeps it, its
+    placement decided. A cut of what the value reads changes the value, so that decision is none the kernel takes."""
+    graph, _, (module, example, _) = graph_from_code(_KEPT)
+    walk = _walk(graph)
+    decision = _mixed(walk)
+    pieces = _tiles(arm(walk, decision).expand()[0])
+    assert len(pieces) == 2 and [piece.op.placement_decided for piece in pieces].count(True) == 1
+    assert sum("__kept_" in tensor.name for piece in pieces for tensor in piece.outputs) == 1
+    with torch.no_grad():
+        exact = module.double()(*(tensor.double() for tensor in example))
+    feed = {name: tensor.numpy() for name, tensor in zip(_NAMES, example, strict=True)}
+    with pinned_knobs(decision):
+        (got,) = run_graph(graph, feed).values()
+    _held(got, exact)

@@ -31,7 +31,7 @@ from emmy.compiler.ir.schedule import Stage, Tile, Work
 from emmy.compiler.ir.schedule.packing import packed_readings
 from emmy.compiler.ir.schedule.staging import resolve_warp_stage
 from emmy.compiler.ir.stmt import Let, Load, parse_body
-from tests.compiler.helpers import compile_with_kernels, literal_classic_context, requires_cuda, requires_sm, statements
+from tests.compiler.helpers import compile_with_kernels, first_seam_cuts, literal_classic_context, requires_cuda, requires_sm, statements
 from tests.compiler.terms import contraction, projection
 
 
@@ -712,7 +712,7 @@ def test_the_computed_pair_lookup_matches_the_decoded_oracle(tmp_path):
     g, (packed, scale_bits, s2) = _nvfp4_matmul_graph(tmp_path, m=m, n=n, k=k)
     x = (np.random.default_rng(11).standard_normal((m, k)) * 0.05).astype(np.float16)
     backend = CudaBackend()
-    with pinned_knobs({"PLACE": "cut", "FAST_MATH": False}):
+    with pinned_knobs({**first_seam_cuts(g), "FAST_MATH": False}):
         compiled = backend.compile(g)
     data = bind_constants(compiled, {"layer.weight": packed, "layer.weight_scale": scale_bits, "layer.weight_scale_2": s2})
     result, _ = backend.run(compiled, input_data={**data, "x": x})

@@ -109,9 +109,7 @@ class GreedyStrategy(SearchStrategy):
         # The evidence is the DB: the tune DB's rows, and the golden rows in scope imported among them
         # (``evidence.evidence_db``). Only a pipeline that reaches the cut pass consults it: the
         # loop-level lowerings a golden record's derivations run (hundreds per file) never do, and
-        # must not pay the import. The cut pass reads the decisions stored on each kernel from the run's
-        # DB: one that marks several seams is the composed decision a pinned compile consumed them as,
-        # offered beside the single seams so a row can spell it (``spelled_arm``).
+        # must not pay the import.
         names = {pass_.name for pass_ in pipeline.passes}
         reaches_placement = "tile/cut" in names
         db = evidence_db(self.db, ctx) if reaches_placement else (self.db if self.db is not None else SearchDB())
