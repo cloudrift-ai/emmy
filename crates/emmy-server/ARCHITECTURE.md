@@ -80,16 +80,19 @@ transformers' processor's.
 
 `--max-num-seqs` (one by default) owned semaphore permits bound the accepted requests; one travels with each worker
 job, and a request above them receives HTTP 429. The worker thread is the scheduler of the
-[native design](../../emmy/serving/native/ARCHITECTURE.md) ("Concurrent requests"). It prepares each arrived prompt and
-reports it started, then admits waiting requests in arrival order while the request memory holds the oldest one's
-region, so a request never passes an older one. Each turn it runs the oldest running request's own step (a prefill
+[native design](../../emmy/serving/native/ARCHITECTURE.md) ("Concurrent requests"). A thread of its own prepares
+each arrived prompt in arrival order and reports it started, so a slow preparation, an image URL's download (30 s at
+most), holds back only the requests after it, never a running one. The scheduler admits waiting requests in arrival
+order while the request memory holds the oldest one's region, so a request never passes an older one; a request
+leaves the queue only once admitted. Each turn it runs the oldest running request's own step (a prefill
 chunk, or a step of a prompt with an image), or one batched turn of every other running request, alternating while
 both wait. At one request this is the single request's chunks, then its decode or verify steps.
 
-The request memory is one region of the whole context at `--max-num-seqs 1`, today's footprint. Above one it is what
-`--gpu-memory-utilization` (0.9 by default) of the device leaves after the programs load, or `--kv-cache-memory-bytes`,
-both vLLM's flags with vLLM's meaning; the server refuses to start if that cannot hold the window and one request's
-state blocks.
+The request memory is one region of the whole context at `--max-num-seqs 1`, today's footprint, and
+`--kv-cache-memory-bytes` is refused there. Above one it is what `--gpu-memory-utilization` (0.9 by default) of the
+device leaves after the programs load, the fraction this instance's own (other processes' memory is not counted), or
+`--kv-cache-memory-bytes`, both vLLM's flags with vLLM's meaning; the server refuses to start if that cannot hold the
+window and one request's state blocks.
 
 The output channel holds eight events. A request whose channel is full holds its next outputs and sits out the turns
 until its client reads, so a slow client stops its own GPU work, not the others'. Dropping either a streaming body or a
@@ -102,7 +105,8 @@ false, release device state while admission is still held, report an error, and 
 no automatic retry or context recreation. A failed or panicking worker requires process restart. Invalid requests
 fail before GPU submission and do not retire a healthy runtime.
 
-A failure ends every running and waiting request with the same error.
+A failure ends every running and waiting request with the same error, each sent once its channel has room, so a
+client that does not read holds back no other's.
 
 Readiness remains false during load. SIGINT or SIGTERM makes it false, cancels active generation, drains HTTP tasks,
 and joins the execution thread. A 30-second shutdown deadline retires the process if GPU completion or transport

@@ -832,7 +832,7 @@ unchanged without `--native`. Dry-run prints preparation settings and the native
 compiling, or starting a process.
 
 `--max-num-seqs`, `--gpu-memory-utilization` and `--kv-cache-memory-bytes` pass to the server ("The scheduler",
-above). `--bench` uses the existing vLLM benchmark client, its concurrency `--max-num-seqs` by default; a higher one
+above). Above one request the prepared pack holds the batched steps at 8 and 16, unless it drafts. `--bench` uses the existing vLLM benchmark client, its concurrency `--max-num-seqs` by default; a higher one
 measures overload and receives busy responses. The client is an optional dependency; normal native serving does not
 import vLLM. Install the matching binaries from `make native-dist` before launching. See the
 [HTTP adapter contract](../../../crates/emmy-server/ARCHITECTURE.md) for API fields, cancellation, readiness, and tests.
