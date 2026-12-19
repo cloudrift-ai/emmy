@@ -6,11 +6,12 @@ from importlib import import_module
 
 import pytest
 
-from emmy.compiler.dtype import U32
+from emmy.compiler.dtype import F32, F8E4M3, U32
 from emmy.compiler.graph import Node, Tensor
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.loop.render import RenderCtx
 from emmy.compiler.ir.stmt import Statement, parse_body
+from emmy.compiler.ir.types import explicit_conversions
 from tests.compiler.helpers import render_typed
 
 
@@ -146,3 +147,19 @@ def test_stamp_types_keeps_a_declared_float_dtype_on_integer_algebra():
     ctx.ssa_dtypes.update(a="u32", b="u32")
     lines = render_typed([_stmt("f32 result = left_shift(a, b)")], ctx)
     assert lines == ["    unsigned int result__u32 = a << b;", "    float result = static_cast<float>(result__u32);"]
+
+
+def test_an_fp8_decode_is_a_float_value():
+    """An operation the compiler knows no property of promotes its operands as one with no integer form, so the decode
+    of an fp8 value is its f32 value. Typed an integer, it truncated every NVFP4 block scale to a whole number."""
+    body = parse_body(
+        """
+        f8e4m3 s = load scale[0]
+        x = load lhs[0]
+        v = from_f8e4m3(s)
+        y = x / v
+        out[0] = y
+        """
+    )
+    typed = str(explicit_conversions(body, {"scale": F8E4M3, "lhs": F32, "out": F32}, frozenset())).splitlines()
+    assert "f32 v = (f32)s" in typed, typed
