@@ -430,13 +430,12 @@ def knob_features(knobs: dict) -> dict[str, float]:
 
 
 def _state_key(kernel: Op, knobs: Mapping) -> str | None:
-    """The key ``knobs`` spells the storage of ``kernel``'s one carried state under, or ``None``: the carrying
-    fold's route, or the bare ``STAGE`` of a kernel whose step stages no operand."""
+    """The key ``knobs`` spells the storage of ``kernel``'s one carried state under, or ``None``: the state's
+    route (:attr:`TileOp.state_routes`)."""
     tile = kernel_tile(kernel)
     routes = tile.state_routes if tile is not None else ()
-    if len(routes) != 1:
-        return None
-    return next((key for key in (f"STAGE@{routes[0]}", "STAGE") if key in knobs), None)
+    key = f"STAGE@{routes[0]}" if len(routes) == 1 else None
+    return key if key in knobs else None
 
 
 class Featurizer:

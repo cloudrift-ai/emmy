@@ -1,4 +1,4 @@
-"""A state kept in register fragments (``STAGE=d1/reg``) by the kernel launched once a step: the steps as one loop
+"""A state kept in register fragments (``STAGE@map.1/scan=d1/reg``) by the kernel launched once a step: the steps as one loop
 inside the CTA."""
 
 from dataclasses import replace
@@ -97,7 +97,7 @@ for a0 in 0..{_STEPS}:
 
 def _row(n: int, atom: str = "mma_m16n8k16_f16_f32") -> dict:
     """A register row of the kernel whole: no cut, and no split across the sequence, whose pieces hold no state."""
-    pins = {"PLACE": "fuse", "REDUCE@map.1/scan": "", "WORK": "w2x1", "STAGE": "d1/reg", "TILE": f"{atom}/f1x{n // 8}/k4"}
+    pins = {"PLACE": "fuse", "REDUCE@map.1/scan": "", "WORK": "w2x1", "STAGE@map.1/scan": "d1/reg", "TILE": f"{atom}/f1x{n // 8}/k4"}
     return {"FAST_MATH": True, **pins}
 
 

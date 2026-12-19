@@ -212,13 +212,10 @@ def _resident_tiles(tile: TileOp, ctx) -> tuple[Tile, ...]:
 
 def pinned_terms(terms: tuple, row: Mapping[str, str]) -> tuple:
     """The terms of ``terms`` (:func:`schedule_terms`) a ``row`` of knobs can schedule: those whose states may take
-    the storage the row names for them, at their key or bare where no operand takes the value (``d1/reg``,
-    ``serial``); every term where the row names none."""
+    the storage the row names for them at their keys; every term where the row names none."""
 
     def takes(term: TileOp, stages: tuple) -> bool:
         named = [row[key] for key in classic_state_keys(term) if key in row]
-        if not named and row.get("STAGE") in ("d1/reg", "serial"):
-            named = [row["STAGE"]]
         return all(storage in {stage.spell() for stage in stages} for storage in named)
 
     return tuple(term for term in terms if takes(*term[:2])) or terms
