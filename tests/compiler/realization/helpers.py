@@ -394,9 +394,10 @@ def correct(case: Case) -> None:
     narrow = _has_narrow_operand(program)
     for name in program.outputs:
         got, reference = _comparable(program, name, np.asarray(result.outputs[name]), np.asarray(want.outputs[name]))
-        # An all-zero reference is met by a kernel that computes nothing: the comparison would check no value.
-        assert np.any(reference != 0), f"{case.id}: output {name} is zero everywhere in the reference"
-        np.testing.assert_allclose(got, reference, err_msg=f"{case.id}: output {name}", **_tolerance(narrow, reference))
+        tolerance = _tolerance(narrow, reference)
+        # A comparison an all-zero output passes checks nothing: the case's inputs leave the reference at zero.
+        assert not np.allclose(np.zeros_like(reference), reference, **tolerance), f"{case.id}: output {name} is zero in the reference"
+        np.testing.assert_allclose(got, reference, err_msg=f"{case.id}: output {name}", **tolerance)
 
 
 def _comparable(program, name: str, got: np.ndarray, reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -427,17 +428,18 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
         shape = tuple(dim.as_static() if dim.is_static else (dim.hint or DEFAULT_SEQ_HINT) for dim in dims)
         return (rng.standard_normal(shape) * 0.05).astype(np.float32)
 
-    def stored(tensor) -> np.ndarray:  # noqa: ANN001
-        """Seeded values held in the buffer's own dtype: an fp8 buffer holds their codes, and a buffer of e2m1 pairs,
-        every byte of which is two values, random bytes. A float array cast to a byte carrier would be all zeros."""
-        values = seeded(tensor.shape)
-        if tensor.dtype.name in ("f8e4m3", "f8e5m2"):
-            return encode_f8(values, tensor.dtype.name)
-        if tensor.dtype.logical_elems == 2 and tensor.dtype.np == np.uint8:
+    def stored(dims, dtype) -> np.ndarray:  # noqa: ANN001
+        """Seeded values held in ``dtype``. A float array cast to a byte carrier would be all zeros, so an fp8 buffer
+        holds the codes of unit-sized values (a block scale's size: smaller ones underflow its codes), and a buffer
+        of e2m1 pairs, every byte of which is two values, random bytes."""
+        values = seeded(dims)
+        if dtype.name in ("f8e4m3", "f8e5m2"):
+            return encode_f8(values * 20, dtype.name)
+        if dtype.logical_elems == 2 and dtype.np == np.uint8:
             return rng.integers(0, 256, values.shape, dtype=np.uint8)
         return values
 
-    feed: dict[str, np.ndarray] = {name: stored(program.buffer(name)) for name in program.inputs}
+    feed: dict[str, np.ndarray] = {name: stored(program.buffer(name).shape, program.buffer(name).dtype) for name in program.inputs}
     for node_id, node in program.nodes.items():
         # A constant the runtime derives from a symbolic extent (a dynamic mean's count) is the backend's to fill.
         if not isinstance(node.op, ConstantOp) or node_id in feed or node.op.context_value is not None:
@@ -446,7 +448,7 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
         parts = op.source_parts or (((op.source_path, op.source_shape or node.output.shape),) if op.source_path else ())
         for path, shape in parts:
             if path not in sources:
-                sources[path] = seeded(shape)
+                sources[path] = stored(shape, node.output.dtype)
         if not parts:
             feed[node_id] = np.array([op.value], dtype=np.float32) if op.value is not None else seeded(node.output.shape)
     # Both graphs bind the same source weights through their own transpose / reshape chains.
@@ -471,11 +473,11 @@ def _has_narrow_operand(program) -> bool:
 def _tolerance(narrow: bool, reference: np.ndarray) -> dict[str, float]:
     """Comparison bounds, scaled by the reference's own peak when an operand is narrow: the drift bound is roughly K
     times the peak times the operand epsilon, so a constant either fails the long case or stops asserting anything
-    about the short one."""
+    about the short one, and a floor under the peak would pass a kernel that writes zeros."""
     if not narrow:
         return {"rtol": 1e-4, "atol": 1e-5}
     peak = float(np.max(np.abs(reference))) if reference.size else 0.0
-    return {"rtol": 0.05, "atol": max(5e-3, 0.05 * peak)}
+    return {"rtol": 0.05, "atol": 0.05 * peak}
 
 
 # --- latency ------------------------------------------------------------------------------------
