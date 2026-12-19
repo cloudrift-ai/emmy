@@ -393,19 +393,35 @@ def correct(case: Case) -> None:
         want, _ = greedy.run(greedy.compile(program.copy()), input_data=dict(feed))
     narrow = _has_narrow_operand(program)
     for name in program.outputs:
-        got, reference = _comparable(program, name, np.asarray(result.outputs[name]), np.asarray(want.outputs[name]))
-        np.testing.assert_allclose(got, reference, err_msg=f"{case.id}: output {name}", **_tolerance(narrow, reference))
+        got, reference = np.asarray(result.outputs[name]), np.asarray(want.outputs[name])
+        if (dtype := program.buffer(name).dtype.name) in _CODE_DTYPES:
+            got, reference = _code_steps(got, dtype), _code_steps(reference, dtype)
+            # A comparison an all-zero output passes checks nothing: the case's inputs leave the reference at zero.
+            assert np.any(reference != 0), f"{case.id}: output {name} is zero in the reference"
+            off = np.abs(got - reference)
+            assert off.max() <= 1 and off.mean() <= CODE_FLIPS, f"{case.id}: output {name}: {np.count_nonzero(off)} codes off"
+            continue
+        tolerance = _tolerance(narrow, reference)
+        assert not np.allclose(np.zeros_like(reference), reference, **tolerance), f"{case.id}: output {name} is zero in the reference"
+        np.testing.assert_allclose(got, reference, err_msg=f"{case.id}: output {name}", **tolerance)
 
 
-def _comparable(program, name: str, got: np.ndarray, reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The two sides of one output as the VALUES they stand for. A packed-pair output (two e2m1 codes to the byte)
-    is decoded first: its bytes are not values, and the same value has two spellings at zero."""
-    from emmy.compiler.dtype import decode_f4x2  # noqa: PLC0415
+#: Outputs stored as fp8 or fp4 codes. Re-encoding a value turns a drift far under the tolerance into a flip to the
+#: next code wherever the value sits at a rounding boundary, so these compare by code: no code more than one step
+#: from the reference's, and at most ``CODE_FLIPS`` of them one step away. A wrong kernel moves far more of them.
+_CODE_DTYPES = ("f8e4m3", "f8e5m2", "f4e2m1x2")
+CODE_FLIPS = 0.01
 
-    tensor = program.buffer(name)
-    if tensor is not None and tensor.dtype.logical_elems == 2 and got.dtype == np.uint8 and reference.dtype == np.uint8:
-        return decode_f4x2(got), decode_f4x2(reference)
-    return got, reference
+
+def _code_steps(codes: np.ndarray, dtype: str) -> np.ndarray:
+    """Each code as its signed position on its dtype's grid, so adjacent values are one apart. A sign-magnitude code
+    orders its magnitude bits; a byte of e2m1 pairs holds two codes, and zero has two spellings."""
+    codes = codes.astype(np.int64)
+    if dtype == "f4e2m1x2":
+        codes, sign = np.stack([codes & 0xF, codes >> 4], axis=-1), 0x8
+    else:
+        sign = 0x80
+    return np.where(codes & sign, -(codes & (sign - 1)), codes & (sign - 1))
 
 
 def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> dict[str, np.ndarray]:
@@ -413,6 +429,7 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
     not saturate. A symbolic axis resolves to its own ``Dim`` hint — the size ``emmy run`` already resolves a
     symbolic reproducer to. An input is a BUFFER name, not a node id."""
     from emmy.compiler.dim import DEFAULT_SEQ_HINT, Dim  # noqa: PLC0415
+    from emmy.compiler.dtype import encode_f8  # noqa: PLC0415
     from emmy.compiler.ir.base import ConstantOp  # noqa: PLC0415
     from emmy.compiler.loader.binder import bind_constants  # noqa: PLC0415
 
@@ -424,7 +441,19 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
         shape = tuple(dim.as_static() if dim.is_static else (dim.hint or DEFAULT_SEQ_HINT) for dim in dims)
         return (rng.standard_normal(shape) * 0.05).astype(np.float32)
 
-    feed: dict[str, np.ndarray] = {name: seeded(program.buffer(name).shape) for name in program.inputs}
+    def stored(dims, dtype) -> np.ndarray:  # noqa: ANN001
+        """Seeded values held in ``dtype``. A float array cast to a byte carrier would be all zeros, so an fp8 buffer
+        holds the codes of unit-sized non-negative values (a block scale's size and sign: smaller ones underflow its
+        codes, and the block-scaled mma reads them unsigned), and a buffer of e2m1 pairs, every byte of which is two
+        values, random bytes."""
+        values = seeded(dims)
+        if dtype.name in ("f8e4m3", "f8e5m2"):
+            return encode_f8(np.abs(values) * 20, dtype.name)
+        if dtype.logical_elems == 2 and dtype.np == np.uint8:
+            return rng.integers(0, 256, values.shape, dtype=np.uint8)
+        return values
+
+    feed: dict[str, np.ndarray] = {name: stored(program.buffer(name).shape, program.buffer(name).dtype) for name in program.inputs}
     for node_id, node in program.nodes.items():
         # A constant the runtime derives from a symbolic extent (a dynamic mean's count) is the backend's to fill.
         if not isinstance(node.op, ConstantOp) or node_id in feed or node.op.context_value is not None:
@@ -433,7 +462,7 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
         parts = op.source_parts or (((op.source_path, op.source_shape or node.output.shape),) if op.source_path else ())
         for path, shape in parts:
             if path not in sources:
-                sources[path] = seeded(shape)
+                sources[path] = stored(shape, node.output.dtype)
         if not parts:
             feed[node_id] = np.array([op.value], dtype=np.float32) if op.value is not None else seeded(node.output.shape)
     # Both graphs bind the same source weights through their own transpose / reshape chains.
@@ -442,7 +471,7 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
 
 
 #: Dtypes narrow enough that rounding the OPERANDS dominates the comparison.
-_NARROW_DTYPES = ("f16", "bf16", "e4m3", "e5m2")
+_NARROW_DTYPES = ("f16", "bf16", "f8e4m3", "f8e5m2", "f4e2m1x2")
 
 
 def _has_narrow_operand(program) -> bool:
@@ -458,11 +487,11 @@ def _has_narrow_operand(program) -> bool:
 def _tolerance(narrow: bool, reference: np.ndarray) -> dict[str, float]:
     """Comparison bounds, scaled by the reference's own peak when an operand is narrow: the drift bound is roughly K
     times the peak times the operand epsilon, so a constant either fails the long case or stops asserting anything
-    about the short one."""
+    about the short one, and a floor under the peak would pass a kernel that writes zeros."""
     if not narrow:
         return {"rtol": 1e-4, "atol": 1e-5}
     peak = float(np.max(np.abs(reference))) if reference.size else 0.0
-    return {"rtol": 0.05, "atol": max(5e-3, 0.05 * peak)}
+    return {"rtol": 0.05, "atol": 0.05 * peak}
 
 
 # --- latency ------------------------------------------------------------------------------------
