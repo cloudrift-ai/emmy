@@ -450,20 +450,31 @@ def compile_with_kernels(graph, *, ctx=None, passes=None, decide=None, **run):
     return compiled, recorder.kernels(compiled)
 
 
-def first_seam_cuts(graph, ctx=None) -> dict[str, str]:
-    """The ``PLACE`` pins that cut each kernel of ``graph`` at its first subroutine seam, in the walk's order: lifted
-    first where ``graph`` holds no tile yet."""
+def rootmost_cuts(graph, ctx=None) -> dict[str, str]:
+    """The ``PLACE`` pins that cut each kernel of ``graph`` at its root-most subroutine seam, the fewest calls away
+    from the kernel's stores (the first in the walk's order among those): lifted first where ``graph`` holds no tile
+    yet. A recurrence's seed is as far as its recurrence: no call names it, and the recurrence starts from it."""
+    from emmy.compiler.ir.stmt import Call, Subroutine
     from emmy.compiler.ir.tile import TileOp
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
-    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, outlined
 
     if not any(isinstance(node.op, TileOp) for node in graph.nodes.values()):
         graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx, db=None)
     pins: dict[str, str] = {}
     for node in graph.nodes.values():
         if isinstance(node.op, TileOp) and node.op.op is not None:
-            seam = next((seam for seam in cuttable_seams(node.op.with_io(graph, node)) if seam.target is not None), None)
-            if seam is not None:
+            tile = node.op.with_io(graph, node)
+            depth: dict = {}
+            frontier, level = [outlined(tile)], 1
+            while frontier:
+                called = [call.target for stmts in frontier for call in stmts.iter_of_type(Call)]
+                seeds = (target.seed for target in called if isinstance(target.seed, Subroutine))
+                found = [target for target in (*called, *seeds) if target not in depth]
+                depth.update((target, level) for target in found)
+                frontier, level = [target.body for target in dict.fromkeys(found)], level + 1
+            stored = [seam for seam in cuttable_seams(tile) if seam.target is not None]
+            if seam := min(stored, key=lambda seam: depth[seam.target], default=None):
                 pins[seam.spelling] = "cut"
     return pins
 

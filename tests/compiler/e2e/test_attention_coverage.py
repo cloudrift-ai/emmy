@@ -121,11 +121,11 @@ from tests.compiler.helpers import (
     F32_PRODUCTS,
     compile_with_kernels,
     direct_classic_leaf,
-    first_seam_cuts,
     from_pretrained_or_skip,
     requires_cuda,
     requires_hopper,
     requires_sm,
+    rootmost_cuts,
     statements,
 )
 
@@ -788,7 +788,7 @@ def _run_self_attn_tinyllama(seq_len: int, threshold: float = 1e-4, *, direct: b
     attn_cpu = attn.cpu()
     graph = trace_module(attn_cpu, (x,), kwargs={"position_embeddings": (cos, sin)})
     backend = CudaBackend()
-    with pinned_knobs(first_seam_cuts(graph) if cut else {}):
+    with pinned_knobs(rootmost_cuts(graph) if cut else {}):
         if direct:
             from emmy.compiler.context import Context  # noqa: PLC0415
             from emmy.compiler.pipeline import CUDA_PASSES, Pipeline  # noqa: PLC0415

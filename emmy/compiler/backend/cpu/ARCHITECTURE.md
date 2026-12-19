@@ -28,7 +28,13 @@ a piece's included, it reads that kernel's seams (`kernel_seams`) and asks `arm`
 - a seam whose cone reads constants alone — a quantized weight's decode — is fused, so the weight streams at its
   stored width and is decoded inside the projection that reads it;
 - a value the kernel can keep stays computed where it is read, and a joined seam is not taken;
-- every other seam is cut, so each value is computed once.
+- every other seam is cut, so each value is computed once;
+- but a kernel that runs no state of its own and stores several output regions is cut at them alone, and each piece
+  decides its own subroutines at its own fork. A cut holds the subroutines of one content in one piece, so cut beside
+  the regions that store them, they would give back the kernel as it was, and the pass would not end.
+
+A cut at the output regions alone of a kernel that runs states leaves a piece the state's port under the parent's name,
+which the CPU does not build; such a kernel is cut at every seam.
 
 ## The CPU schedule (`ir/schedule/cpu.py`)
 

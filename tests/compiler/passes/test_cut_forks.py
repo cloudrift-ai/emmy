@@ -811,7 +811,7 @@ def test_softmax_statistic_cut_is_offered_and_pinned_cut_lowers() -> None:
     assert [call.target for call in denominator.target.body.iter_of_type(Call)] == [exponent.target]
     offered = _offered(_softmax_graph())
     assert {"PLACE": "fuse"} in offered and all({seam.spelling: "cut"} in offered for seam in (maximum, exponent, denominator))
-    lowered = _lower_cut(_softmax_graph(), "PLACE", Context.probe())  # the root-most seam: the exponent
+    lowered = _lower_cut(_softmax_graph(), exponent.spelling, Context.probe())
     cuda = _kernels(lowered)
     assert len(cuda) == 2
     values = np.linspace(-3, 3, 128, dtype=np.float16).reshape(4, 32)
