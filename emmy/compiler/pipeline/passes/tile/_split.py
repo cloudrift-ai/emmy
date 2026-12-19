@@ -619,7 +619,7 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
         dtype = next((load.dtype for load in loaded_buffers(tile.op) if load.input == name and load.dtype is not None), F32)
         reached = ([reach(write.index[place]) for write in writes] for place in range(len(writes[0].index)))
         shape = tuple(max(dims, key=lambda dim: dim.as_static() if dim.is_static else dim.hint or 0) for dims in reached)
-        ports.append(Tensor(name=state_port(name, prefix), shape=shape, dtype=dtype))
+        ports.append(Tensor(name=state_port(tile, name, prefix), shape=shape, dtype=dtype))
     return tuple(ports)
 
 

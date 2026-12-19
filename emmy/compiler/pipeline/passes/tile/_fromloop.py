@@ -51,6 +51,7 @@ from emmy.compiler.ir.stmt import (
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
 from emmy.compiler.ir.tile.ir import guarded_store, loaded_buffers
+from emmy.compiler.structural import digest
 
 
 def _stamp_axes(loop: Loop) -> Loop:
@@ -1064,11 +1065,11 @@ def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]] | None:
     return shapes
 
 
-def state_port(buffer: str, node: str) -> str:
-    """The port the node ``node`` keeps a buffer of its kernel's own in (``TileOp.own_buffers``): named after the node
-    and the buffer. A recurrence's buffer is named by its content, so two kernels at one node, a kernel and the piece of
-    it a fragment puts there, name the same state's port alike only where they carry the same steps."""
-    return f"{node}__{buffer}"
+def state_port(tile: TileOp, buffer: str, node: str) -> str:
+    """The port the node ``node`` keeps ``buffer``, one of the buffers of ``tile``'s own (``TileOp.own_buffers``), in:
+    named after the node, the kernel and the buffer. A piece a fragment puts at a node can hold the same state as the
+    kernel it replaces there, and the two ports are both in the graph while the fragment is spliced in."""
+    return f"{node}_{digest(tile.identity_key(structural=False) or '')[:10]}__{buffer}"
 
 
 def node_ports(tile: TileOp) -> tuple[str, ...]:
@@ -1083,7 +1084,7 @@ def own_ports(tile: TileOp, prefix: str) -> dict[str, str]:
     under ``prefix`` where ``tile`` is bound to no node. Read off the node, never named again from it: a node is
     named after its first output, which a cut may hand to another piece than the one that named the ports."""
     owned = [name for name in tile.own_buffers if name not in tile.outputs]
-    return dict(zip(owned, node_ports(tile) or [state_port(name, prefix) for name in owned], strict=True))
+    return dict(zip(owned, node_ports(tile) or [state_port(tile, name, prefix) for name in owned], strict=True))
 
 
 def ported(carrying: TileOp, port: dict[str, str]) -> TileOp:

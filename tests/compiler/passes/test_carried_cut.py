@@ -123,9 +123,11 @@ def test_the_cut_kernels_match_eager_on_the_gpu() -> None:
 
     graph, _, (module, example, _) = graph_from_code(_WALK)
     walk, seams, state = _walk(graph)
-    with pinned_knobs({**state, f"PLACE@{walk.op.name}": "fuse", "FAST_MATH": "off"}):
+    # No split across the sequence, which would part the walk itself into kernels of its own.
+    state = {**state, "REDUCE": "", "FAST_MATH": "off"}
+    with pinned_knobs({**state, f"PLACE@{walk.op.name}": "fuse"}):
         _, fused = compile_with_kernels(graph)
-    with pinned_knobs({**state, **_cuts(walk, seams), "FAST_MATH": "off"}):
+    with pinned_knobs({**state, **_cuts(walk, seams)}):
         compiled, kernels = compile_with_kernels(graph)
     assert len(kernels) == len(fused) + 1, "the two subroutines are one kernel ahead of the walk"
     result, _ = CudaBackend().run(compiled, input_data={name: tensor.numpy() for name, tensor in zip(_NAMES, example, strict=True)})
