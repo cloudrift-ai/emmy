@@ -146,6 +146,7 @@ def held(value: float, dtype: DataType) -> float | int:
     bounds = np.iinfo(dtype.np)
     return int(min(max(value, bounds.min), bounds.max))
 
+
 # Bool — appears on the explicit-mask construction ops in HF whole-model
 # traces (comparisons / logical masks feeding the attention bias). Like the
 # integer types it exists so the trace can carry the right Tensor.dtype;
