@@ -17,17 +17,18 @@ import pytest
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.expression import Var
+from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import NotSupported, definitions, recurrence
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.stmt import Body, Load, Loop, Subroutine, Write, parse_body
+from emmy.compiler.ir.stmt import Body, Load, Subroutine, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.tile._row import launched, one_step
 from emmy.compiler.wire import decode, encode
-from tests.compiler.helpers import recurrent, requires_cuda
+from tests.compiler.helpers import host_kernel, recurrent, requires_cuda
 
 STEPS, N = 3, 4
 
@@ -135,32 +136,36 @@ def _batched_graph(batch: int = 2, steps: int = STEPS, shared: bool = True) -> G
     return graph
 
 
-def test_a_carrying_loop_under_an_outer_loop_keeps_that_coordinate_in_its_port() -> None:
-    """The classic buffer is indexed ``(time, *outer, *cells)``, so the port the lift adds spells
-    the outer coordinate too; the serial form the classic schedule lifts writes that port at that
-    rank, keeps the kernel's bound I/O, and the register program declines the shape."""
-    from importlib import import_module
-
-    serial_form = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").serial_form
-    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_batched_graph())
+def _lifted_node(graph: Graph):
+    """The node the lift leaves for ``graph``'s one kernel, and its kernel bound to the node's buffers."""
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
-    tile: TileOp = node.op
+    return node, replace(node.op, outputs=dict(zip(node.buffer_names(), node.outputs, strict=True)))
 
-    assert tile.carries and [axis.extent.as_static() for axis in tile.place.free] == [2, N, N]
+
+def test_a_carrying_loop_under_an_outer_loop_keeps_that_coordinate_in_its_port() -> None:
+    """The state's buffer is indexed ``(slot, *outer, *cells)``, so the port the lift adds spells the outer
+    coordinate too; the kernel launched once a step writes that port at that rank and keeps the kernel's bound I/O.
+    Both the lifted kernel and the launched one match the recurrence."""
+    node, tile = _lifted_node(_batched_graph())
+    step = one_step(tile)
+
+    assert step is not None and [axis.extent.as_static() for axis in step.place.free] == [2, N, N]
     (state,) = (tensor for tensor in node.outputs if tensor.name != "out")
     port = tuple(dim.as_static() for dim in state.shape)
-    (stored,) = tile.states
-    # The port keeps the outer coordinate beside the state's cells, each where the state's store has it.
-    assert port == (STEPS, *(tile.axis_of(cell.name).extent.as_static() for cell in stored.write.index[1:]))
+    (stored,) = step.states
+    # The port keeps the outer coordinate beside the state's cells, each where the state's store has it, and a slot
+    # for the seed ahead of the steps.
+    assert port == (STEPS + 1, *(step.axis_of(cell.name).extent.as_static() for cell in stored.write.index[1:]))
     assert sorted(port[1:]) == sorted((2, N, N))
-    serial = serial_form(tile, node.id)
+    serial = launched(tile, node.id)
     assert serial.inputs == tile.inputs and serial.outputs == tile.outputs
     (spec,) = (spec for spec in serial.output_specs if spec.write.output == state.name)
     assert len(spec.write.index) == len(state.shape)
-    assert [axis.extent for axis in serial.place.serial] == [axis.extent for axis in tile.place.serial]
+    assert [axis.extent for axis in serial.place.serial] == [axis.extent for axis in step.place.serial]
 
     arrays = _inputs(batch=2)
-    for closed in (LoopOp(body=tile.loop_body), LoopOp(body=serial.loop_body)):
+    for closed in (host_kernel(node), LoopOp(body=serial.loop_body)):
         shapes = {"out": (2, STEPS, N, N), state.name: port}
         got = execute_loop_op_cpp(closed, arrays, {name: shape for name, shape in shapes.items() if name in closed.outputs})
         got = dict(zip(closed.outputs, got if isinstance(got, tuple) else (got,), strict=True))["out"]
@@ -170,7 +175,7 @@ def test_a_carrying_loop_under_an_outer_loop_keeps_that_coordinate_in_its_port()
 def test_a_loop_around_the_carrying_one_adds_no_cell_the_state_already_names() -> None:
     """A cut's consumer is formed again with its grid loops outside the loop that carries the state. A state whose
     cell names such a loop's coordinate has that cell already: given it a second time, the state has more cells
-    than its seed has dims, and the serial form cannot read the seed."""
+    than its seed has dims, and the kernel launched once a step cannot read the seed."""
     from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 
     step = """
@@ -188,7 +193,7 @@ def test_a_loop_around_the_carrying_one_adds_no_cell_the_state_already_names() -
     body = recurrent(f"for b in 0..2:{step}", {"S": "S0"})
     graph.add_node(LoopOp(body=body), ["x", "S0"], Tensor("out", (2, 4), "f32"), node_id="out")
 
-    tile = lift_loop_op(graph.nodes["out"].op)
+    tile = lift_loop_op(graph.nodes["out"].op, launched=True)
 
     (state,) = tile.states
     assert len(state.write.index) == 3
@@ -212,42 +217,41 @@ def _unit_seeded_graph() -> Graph:
     return graph
 
 
-def test_the_serial_form_reads_a_seed_at_every_dim_the_seed_has() -> None:
-    """The lift keeps a state's cells alone and drops the coordinate a size-one dim pins to 0; the seed
-    tensor keeps that dim, so the serial form reads it with a 0 there. Read at the cells alone, the
-    address loses its strides and the first step starts from the wrong cells."""
-    from importlib import import_module
+def _run(closed: LoopOp, arrays: dict, shapes: dict) -> np.ndarray:
+    """``closed`` run on the host over ``arrays``, its outputs at ``shapes``: what it stores in ``out``."""
+    got = execute_loop_op_cpp(closed, arrays, {name: shape for name, shape in shapes.items() if name in closed.outputs})
+    return np.asarray(dict(zip(closed.outputs, got if isinstance(got, tuple) else (got,), strict=True))["out"])
 
-    serial_form = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").serial_form
-    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_unit_seeded_graph())
-    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+
+def test_the_launched_kernel_reads_a_seed_at_every_dim_the_seed_has() -> None:
+    """The lift keeps a state's cells alone and drops the coordinate a size-one dim pins to 0; the seed
+    tensor keeps that dim, so the kernel launched once a step reads it with a 0 there. Read at the cells alone, the
+    address loses its strides and the first step starts from the wrong cells. The lifted kernel seeds its buffer
+    from the same address."""
+    node, tile = _lifted_node(_unit_seeded_graph())
     (state,) = (tensor for tensor in node.outputs if tensor.name != "out")
-    serial = LoopOp(body=serial_form(node.op, node.id).loop_body)
 
     arrays = {**_inputs(), "S0": np.random.default_rng(1).standard_normal((1, N, N)).astype(np.float32)}
     shapes = {"out": (STEPS, N, N), state.name: tuple(dim.as_static() for dim in state.shape)}
-    got = execute_loop_op_cpp(serial, arrays, {name: shape for name, shape in shapes.items() if name in serial.outputs})
-    got = dict(zip(serial.outputs, got if isinstance(got, tuple) else (got,), strict=True))["out"]
-    np.testing.assert_allclose(np.asarray(got), _reference({**arrays, "S0": arrays["S0"][0]}, "S0"), rtol=1e-5, atol=1e-6)
+    want = _reference({**arrays, "S0": arrays["S0"][0]}, "S0")
+    for closed in (host_kernel(node), LoopOp(body=launched(tile, node.id).loop_body)):
+        np.testing.assert_allclose(_run(closed, arrays, shapes), want, rtol=1e-5, atol=1e-6)
 
 
-def test_a_state_the_term_stores_every_step_needs_no_port() -> None:
-    """The roll stores a rolled recurrence's state at every step beside its own return, so that output holds
-    every step: the lift adds no buffer for the state, and the serial form reads the output one step back,
-    the seed before the first step. A step storing the state it READ keeps the port (the tests above)."""
-    from importlib import import_module
-
-    serial_form = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").serial_form
-    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_graph(stored="next"))
-    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
-    assert node.op.carries and [tensor.name for tensor in node.outputs] == ["out"]
-    serial = serial_form(node.op, node.id)
-    assert {load.input for load in serial.loop_body.iter() if isinstance(load, Load)} == {"D", "W", "U", "out"}
-    assert {write.output for write in serial.loop_body.iter() if isinstance(write, Write)} == {"out"}
+def test_a_state_the_term_stores_every_step_is_still_a_buffer_of_the_kernels_own() -> None:
+    """The roll stores a rolled recurrence's state at every step beside its own return. The lift keeps the state
+    in a buffer of its own all the same, with a slot for the seed ahead of the steps, and the kernel launched once a
+    step stores ``out`` at every launch beside that buffer."""
+    node, tile = _lifted_node(_graph(stored="next"))
+    (state,) = (tensor for tensor in node.outputs if tensor.name != "out")
+    assert tuple(dim.as_static() for dim in state.shape) == (STEPS + 1, N, N)
+    serial = launched(tile, node.id)
+    assert {write.output for write in serial.loop_body.iter() if isinstance(write, Write)} == {"out", state.name}
 
     arrays = _inputs()
-    got = execute_loop_op_cpp(LoopOp(body=serial.loop_body), arrays, {"out": (STEPS, N, N)})
-    np.testing.assert_allclose(np.asarray(got), _reference(arrays, stored="next"), rtol=1e-5, atol=1e-6)
+    shapes = {"out": (STEPS, N, N), state.name: (STEPS + 1, N, N)}
+    for closed in (host_kernel(node), LoopOp(body=serial.loop_body)):
+        np.testing.assert_allclose(_run(closed, arrays, shapes), _reference(arrays, stored="next"), rtol=1e-5, atol=1e-6)
 
 
 @pytest.mark.parametrize("read", ["c", "1 <= c ? c - 1 : 0"])
@@ -255,7 +259,7 @@ def test_a_kernel_that_reads_another_step_than_the_one_before_is_not_launched_on
     """An output mixes the state at the step the same loop stores, or at the first step where there is none before. A
     launch a step finds in the state's buffer the step before alone, and the seed ahead of the first, so this kernel
     runs its steps itself."""
-    from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, serial_form
+    from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, own_ports, ported
 
     seen = f"""
         for c in 0..{STEPS}:
@@ -270,11 +274,11 @@ def test_a_kernel_that_reads_another_step_than_the_one_before_is_not_launched_on
         """
     body = recurrent(dedent(_text("c, i, j", stored="next")) + dedent(seen), {"S": 0.0})
     lifted = lift_loop_op(LoopOp(body=body))
-    assert lifted.own_buffers and not lifted.carries
+    assert lifted.own_buffers and lift_loop_op(LoopOp(body=body), launched=True) is None
     (state,) = lifted.own_buffers
     shapes = {"out": (STEPS, N, N), "seen": (STEPS, N, N), state: (STEPS + 1, N, N)}
     bound = replace(lifted, outputs={name: Tensor(name, shape, "f32") for name, shape in shapes.items()})
-    serial = LoopOp(body=serial_form(bound, "seen").loop_body)
+    serial = LoopOp(body=ported(bound, own_ports(bound, "seen")).loop_body)
 
     arrays = _inputs()
     got = dict(zip(serial.outputs, execute_loop_op_cpp(serial, arrays, shapes), strict=True))
@@ -284,64 +288,45 @@ def test_a_kernel_that_reads_another_step_than_the_one_before_is_not_launched_on
     np.testing.assert_allclose(got["seen"], np.einsum("ik,ckj->cij", arrays["W"], states[at]), rtol=1e-5, atol=1e-6)
 
 
-def test_a_store_under_a_size_one_axis_is_still_the_states_own() -> None:
-    """A size-one dim of the output is a ``0`` in the store, or an extent-one axis where the lift bound it back.
-    Either way it holds one position and is no coordinate of the state, so the store still holds every step of the
-    state and the kernel keeps no second buffer for it."""
-    from emmy.compiler.pipeline.passes.tile._fromloop import stored_form, stored_states
-
-    def stored(unit: str, head: str = "") -> bool:
-        """Whether the per-step store keeps the body's one state, which its recurrence names by its content."""
-        cells = f"""
-            for i in 0..{N}:
-                for j in 0..{N}:
-                    own = load S[c - 1, i, j]
-                    next = multiply(own, 2.0)
-                    S[c, i, j] = next
-                    out[c, {unit}, i, j] = next
-        """
-        nest = f"{head}\n" + "\n".join(f"    {line}" for line in cells.splitlines()) if head else cells
-        body = recurrent(f"for c in 0..{STEPS}:\n" + "\n".join(f"    {line}" for line in dedent(nest).splitlines()), {"S": 0.0})
-        plain, states = stored_form(body)
-        (loop,) = (stmt for stmt in plain if isinstance(stmt, Loop))
-        (state,) = states
-        return set(stored_states(loop, (), states)) == {state}
-
-    assert stored("0")
-    assert stored("_row", "for _row in 0..1:")
-    assert not stored("b", "for b in 0..2:"), "a coordinate of two positions the state does not have"
-
-
-def test_the_lift_carries_the_state_in_the_term() -> None:
-    """The kernel's term is one step and the loop that carries the state its serial axis: the state is a store of
-    the kernel into a buffer of its own, over the two free coordinates the block is indexed by, with the loop's
-    seed; the step's ``W @ S`` stays a contraction, its B a slab over the state one step back. The node gains the
-    state's port for the classic realization, and the closed program spells the carrying loop outside the cells."""
+def test_the_lift_runs_the_steps_in_a_buffer_of_its_own() -> None:
+    """The lifted kernel runs the steps itself, a loop of its term: the state is a buffer of its own, the seed in
+    slot 0 and step ``k`` stored at slot ``k + 1``, and the node gains its port. Lifted as one step, the term is one
+    step and the loop that carries the state its serial axis: the state is a store into that buffer, over the two
+    free coordinates the block is indexed by, with the loop's seed; the step's ``W @ S`` stays a contraction, its B a
+    slab over the state one step back, and the closed program spells the carrying loop outside the cells."""
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_graph())
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
     tile: TileOp = node.op
 
-    assert tile.carries and [axis.extent.as_static() for axis in tile.place.serial] == [STEPS]
-    carry, seed = tile.states[0].write, tile.states[0].seed
-    cells = [entry.name for entry in carry.index[1:]]
-    assert str(seed.body).strip().endswith("0.0") and [tile.axis_of(cell).extent.as_static() for cell in cells] == [N, N]
-    assert {axis.name for axis in tile.place.free} == set(cells)
+    assert not tile.place.serial and not tile.states and len(tile.own_buffers) == 1
+    (own,) = tile.own_buffers
+    slots = [spec.write.index[0] for spec in tile.output_specs if spec.write.output == own]
+    assert len(slots) == 2 and slots[0] == Literal(0, "int"), "the seed in slot 0, then each step's slot"
     (state,) = (tensor for tensor in node.outputs if tensor.name != "out")
-    assert tuple(dim.as_static() for dim in state.shape) == (STEPS, N, N) and lifted.outputs == ["out"]
+    assert tuple(dim.as_static() for dim in state.shape) == (STEPS + 1, N, N) and lifted.outputs == ["out"]
     assert not [load for load in loaded_buffers(tile.op) if load.input == state.name], "the term reads no buffer of the node"
-    (mix,) = (site.node for site in tile.sites if site.node.axis is not None)
+
+    step = one_step(tile)
+    assert step is not None and [axis.extent.as_static() for axis in step.place.serial] == [STEPS]
+    carry, seed = step.states[0].write, step.states[0].seed
+    cells = [entry.name for entry in carry.index[1:]]
+    assert str(seed.body).strip().endswith("0.0") and [step.axis_of(cell).extent.as_static() for cell in cells] == [N, N]
+    assert {axis.name for axis in step.place.free} == set(cells)
+    (mix,) = (site.node for site in step.sites if site.node.axis is not None)
     assert mix.as_contraction() is not None and any(
         slab is not None and slab.load.input == carry.output for slab in map(Fold.as_slab, mix.operands)
     )
 
     arrays = _inputs()
-    closed = LoopOp(body=tile.loop_body)
-    got = np.asarray(execute_loop_op_cpp(closed, arrays, {"out": (STEPS, N, N)}))
+    np.testing.assert_allclose(
+        _run(host_kernel(node), arrays, {"out": (STEPS, N, N), state.name: (STEPS + 1, N, N)}), _reference(arrays), rtol=1e-5, atol=1e-6
+    )
+    got = np.asarray(execute_loop_op_cpp(LoopOp(body=step.loop_body), arrays, {"out": (STEPS, N, N)}))
     np.testing.assert_allclose(got, _reference(arrays), rtol=1e-5, atol=1e-6)
 
 
 def test_the_classic_realization_is_filed_under_the_kernel_its_fork_was_offered() -> None:
-    """The classic schedule runs the serial form, a term of its own, but the kernel stays the lifted
+    """The classic schedule runs the kernel launched once a step, a term of its own, but the kernel stays the lifted
     one — the tile its schedule fork was offered, the nearest unscheduled tile on the rewrite chain
     (``kernel_tile``): its measurements are filed under that tile's identity, so a measured row vouches
     at the fork that offered the schedule, and the definition a row stores computes that identity again."""
@@ -356,9 +341,9 @@ def test_the_classic_realization_is_filed_under_the_kernel_its_fork_was_offered(
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     scheduled = next(ancestor for ancestor in op.source_chain() if isinstance(ancestor, TileOp))
 
-    assert scheduled.place.serial, "the classic schedule realizes the serial form"
+    assert scheduled.place.serial, "the classic schedule launches the kernel once a step"
     identity = tile.identity_key(structural=False, with_io=True)
-    assert scheduled.identity_key(structural=False, with_io=True) != identity, "the serial form is another term"
+    assert scheduled.identity_key(structural=False, with_io=True) != identity, "the launched kernel is another term"
     assert kernel_tile(op).schedule is None and kernel_identity(op) == kernel_identity(scheduled) == identity
     row = kernel_row(kernel_tile(op))
     assert KernelDef(loop_ir=row.loop_ir, formed=row.formed).exact_identity == identity
@@ -367,9 +352,9 @@ def test_the_classic_realization_is_filed_under_the_kernel_its_fork_was_offered(
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize(
-    ("batched", "stored"), [(False, "own"), (True, "own"), (False, "next")], ids=["root", "under-an-outer-loop", "no-port"]
+    ("batched", "stored"), [(False, "own"), (True, "own"), (False, "next")], ids=["root", "under-an-outer-loop", "state-stored-every-step"]
 )
-def test_the_lifted_step_runs_one_launch_per_step_on_the_gpu(batched: bool, stored: str) -> None:
+def test_the_lifted_kernel_matches_the_recurrence_on_the_gpu(batched: bool, stored: str) -> None:
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
 
     arrays = _inputs(batch=2 if batched else None)

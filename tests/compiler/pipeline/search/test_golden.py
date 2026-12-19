@@ -146,9 +146,10 @@ def test_restamp_respells_a_rows_site_keys() -> None:
 
 
 def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
-    """A kernel that carries a state is scheduled as its serial form (one launch per step), and its rows' scoped keys
-    address that form's sites; a restamp offers the row those keys, not the lifted tile's (whose ``scan`` the serial
-    form has already peeled), so the row keeps every key and its measurement."""
+    """A row that keeps a kernel's state in registers schedules the kernel launched once a step (``_row.launched``),
+    and its scoped keys address that term's sites: the state's fragment geometry (``TILE@map.1/scan``) is a key of
+    that term alone. A restamp offers the row the keys of the term the row names (``_row.pinned_terms``), not the
+    lifted kernel's, so the row keeps every key and its measurement."""
     from dataclasses import replace
 
     from emmy.compiler.graph import Graph
@@ -162,12 +163,12 @@ def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
 
     document = GoldenFile.load(Path(__file__).resolve().parents[4] / "emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json")
     keyed = {
-        kernel.ref: [row for row in document.rows if row.kernel == kernel.ref and any("@" in key for key in row.knobs)]
+        kernel.ref: [row for row in document.rows if row.kernel == kernel.ref and row.knobs.get("STAGE@map.1/scan") == "d1/reg"]
         for kernel in document.kernels
     }
     kernel = next(kernel for kernel in document.kernels if keyed[kernel.ref] and carries(kernel))
     rows = keyed[kernel.ref]
-    assert all(any(key.startswith("REDUCE@") for key in row.knobs) for row in rows)
+    assert all(row.knobs.get("TILE@map.1/scan") for row in rows)
     # Of its program alone: a whole-file restamp would lower every program the cut-down file holds no kernel of.
     fresh, report = restamp(replace(document, kernels=[kernel], routing=[], rows=rows), traced=kernel.traced)
     assert not report.dropped_keys and not report.respelled_rows, report.lines()
