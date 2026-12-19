@@ -838,7 +838,7 @@ mod tests {
                 form
             };
             let down = of("    x = load X[i, 5 - k]");
-            assert!(down.contains("load X[a0, 5 - a1]"), "{down}");
+            assert!(down.contains("load X[a0, -a1 + 5]"), "{down}");
             let guarded = of(
                 "    v = load X[i, k]\n    let zero = 0.0\n    x = select:\n      v when k < 3\n      zero when true",
             );

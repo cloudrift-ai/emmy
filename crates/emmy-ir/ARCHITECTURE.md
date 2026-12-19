@@ -249,7 +249,7 @@ reduction the range its guard leaves (`guards_as_ranges`). The merge of nests (`
 two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over the
 loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree` which
 nests stand in one loop. A nest is compared by its reductions each in its own loop and direction, since the loop they
-stand in holds other nests' too.
+stand in holds other nests' too; each part keeps the place of the statement it was taken from.
 
 `normalize/demand.rs` gathers what every value is read under from the whole body first, its readers in the scopes below
 among them (`Facts`: a polyhedron beside the tests that are no constraint), and simplifies after. An index or a range
@@ -367,8 +367,9 @@ stores; among the operands of a commutative operation, the accumulators, then th
 then the computed values with the deeper cone first. Then both go by value. Changing a rule moves identities: a restamp
 decision.
 The order permutes and names, and the operand order inside a value reads the ranks the order gives. A sum whose terms
-are all negative opens with its offset (`0.5 - x`, `7 - a0`): a negation of a narrow integer on its own would wrap at
-its type, where the sum computes at the wider type the offset gives it. The order reads what each
+are all negative opens with a float offset (`0.5 - x`): a negation of a narrow integer on its own would wrap at its
+type, where the sum computes at the float type the offset gives it. An integer offset gives the sum no type, so the sum
+stays `-a0 + 7`. The order reads what each
 statement computes, and no step ahead of it reads the order. So the normal form of the operations (`operations`) runs
 those steps until one whole round leaves the body alone, and takes the order once, of the body they leave. For the
 order to be one, a number must not read what the order decides: the numbering keys a
