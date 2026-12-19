@@ -117,7 +117,7 @@ def placement(graph: Graph, seams) -> dict[str, str]:
         seam.spelling: "cut"
         for seam in seams
         if "cut" in seam.values and not (seam.target is not None and seam.outputs)
-        if seam.target is None or not set(seam.target.buffers) <= constants
+        if seam.target is None or not (seam.target.buffers and set(seam.target.buffers) <= constants)
     }
 
 

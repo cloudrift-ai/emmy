@@ -274,7 +274,40 @@ def test_where_nothing_is_measured_the_pick_cuts_the_steps_of_a_kernel_with_a_gr
     options = _CUT._placement_forks(whole, whole.op)
     assert {"PLACE": "fuse"} in [option.knobs for option in options]
     _, pins = launched(lifted)
-    assert recurrence_unmeasured(SimpleNamespace(root_op=whole.op, options=options)).knobs == pins
+    fork = SimpleNamespace(root_op=whole.op, options=options, match=SimpleNamespace(root=whole))
+    assert recurrence_unmeasured(fork).knobs == pins
+    assert recurrence_unmeasured(SimpleNamespace(**{**vars(fork), "options": options[1:2]})) is None, "a fork the pins decided is no ballot"
+
+
+def test_a_retired_cut_of_the_steps_is_not_built_again_by_the_policy() -> None:
+    """The policy builds its cut of the steps off the ballot (``greedy.recurrence_unmeasured``). Once a retry retires
+    that decision at the kernel's fork, the fork decides again over the rest: the decision is not built again."""
+    from emmy.compiler.pipeline.pipeline import Run, _choice_knobs  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.policy.greedy import greedy_decide, tile_identity  # noqa: PLC0415
+
+    graph = graph_from_code(_BESIDE)[0]
+    _, pins = launched(_lifted(graph_from_code(_BESIDE)[0]))
+    taken: list[dict] = []
+
+    def watching(decide):
+        def at(fork):
+            chosen = decide(fork)
+            if fork.root_op is not None and fork.root_op.own_buffers:
+                taken.append((fork.node_id, dict(chosen.knobs), tile_identity(_choice_knobs(chosen, chosen, fork.root_op))))
+            return chosen
+
+        return at
+
+    pipeline = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"])
+    Run(pipeline=pipeline, ctx=Context.from_target((12, 0))).resolve(
+        graph.copy(), watching(greedy_decide(prior=None, placement_prior=None))
+    )
+    ((node_id, knobs, identity),) = taken[:1]
+    assert knobs == pins, "unretired, the policy cuts the steps apart"
+    taken.clear()
+    retired = greedy_decide({node_id: {identity}}, prior=None, placement_prior=None)
+    Run(pipeline=pipeline, ctx=Context.from_target((12, 0))).resolve(graph.copy(), watching(retired))
+    assert taken and taken[0][1] != pins
 
 
 @requires_cuda

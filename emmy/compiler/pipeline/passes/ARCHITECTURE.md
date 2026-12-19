@@ -242,18 +242,22 @@ both call a third seam: joined, one kernel computes that value for both. The two
 then spliced through the Loop IR splicer and lifted as one piece, which writes the workspace and the region's outputs.
 In the GDN decode recurrence the producer of the recurrence output `o` and the new-state region share the correction the
 update subtracts, and both read the state: joined, one kernel reads the state, writes the new state and computes `o`.
-The pin and the route key name both halves joined by `+`, `PLACE@<subroutine>+store.<n>=cut`, and a composed route lists
-it beside its other keys. The single cuts of each half stay arms beside it. Nothing here forms the chunked prefill
+The pin and the route key name both halves joined by `+`, `PLACE@<subroutine>+store.<n>=cut`, and a decision of several
+seams lists it beside its other keys. The single cuts of each half stay arms beside it. Nothing here forms the chunked prefill
 recurrence as one kernel.
 
 A projection that owns more outputs than it can bind also offers the full-projection cut (`full_projection_seams`) as
 one decision: every reduction that sums products, every reduction computed once ahead of a sweep, and the output regions
 left once those are stored. A reduction each cell of a sweep folds for itself stays in the region that reads it.
 
-The unpinned fork offers the fused kernel beside every seam as its own structural arm, the root-most seam's first among
-the cuts. Bare `PLACE=cut` names no site: it cuts the root-most subroutine — the fewest calls away from the kernel's
-stores — of every kernel no cut minted, once. A cut leaves only pieces, each a new kernel of its own name, which the
-pins its parent read never address. `PLACE@k_<hash>=cut` cuts the root-most subroutine of the one kernel of that name.
+`kernel_seams` is the one list of a kernel's seams, each with the values its key takes: `fuse` and `cut` for a
+subroutine, an output region or a joined pair, `fuse` and `keep` for a value the kernel can keep. A decision is a map of
+seams to values, and `arm` realizes any one of them: it cuts what the decision cuts, then the piece that holds a kept
+value keeps it. The unpinned fork offers the fused kernel, one arm per seam and value, and the full-projection cut, in
+the order `kernel_seams` lists them. Any other decision is no arm of the ballot: a pin, a recorded route or the policy
+asks `arm` for it, and nothing registers it anywhere. A cut leaves only pieces, each a new kernel of its own name, which
+the pins its parent read never address. `cut` and `keep` name their seam, so a bare `PLACE=cut` or `PLACE=keep`, and a
+kernel pin `PLACE@k_<hash>=cut` with no seam, are refused by name.
 Unpinned recursive placement converges in practice — pieces collapse onto shared identities as the kernel shrinks —
 rather than being cut off by any count or depth guard.
 Scoped `PLACE@<seam>=cut` pins are authoritative and COMPOSE: every pin that names a seam of one kernel joins a single
@@ -265,37 +269,31 @@ other seams mint; a buffer no launch reads is one the backend refuses. Workspace
 workspaces are then spliced into one kernel by the ordinary fusion splicer. The reader stays outside that region,
 preserving the selected workspace edge. The fused producer re-enters the cut pass, where an output region can separate
 it again. Input argument order and prior cross-CTA split receipts survive. Packed storage retains its required
-boundary. A bare pinned cut supplies the root-most subroutine of that single decision beside the scoped cuts.
-A value no kernel of its own can compute ahead of the steps it reads has one arm beside fuse, `keep` (`kept_seams`,
-`realize_kept`): a value of a step, and, in a kernel that runs its recurrences itself, a value that reads one. One
+boundary.
+A value no kernel of its own can compute ahead of the steps it reads has one arm beside fuse, `keep` (`realize_kept`): a value of a step, and, in a kernel that runs its recurrences itself, a value that reads one. One
 kernel replaces the parent, with the value stored once (a value of a step once a step) in a buffer of its own and
 every reader loading it; values kept together are stored in the order they call each other, ahead of what reads them.
-It is offered where the lift holds that kernel and one block owns each cell of the buffer with every reader of it,
-and the kernel it leaves has its placement decided: no cut of a kernel that loads what it stores is offered. A
-`PLACE@<seam>=keep` pin names such a seam, and is taken ahead of any cut; every keep pin that names a value of one
-kernel joins one decision. A bare `PLACE=keep` is refused.
+Where `keep` is legal is read off the kernel, not tried (`_can_keep`): the buffer has a type, a value of a step is
+stored at a step the body holds (`stepped_at`), and one block owns each cell of the buffer with every reader of it —
+each grid loop a call of the value reads, every call takes bare at one parameter. The kernel `keep` leaves has its
+placement decided: no cut of a kernel that loads what it stores is offered. One decision may keep a value beside a cut;
+a cut of what the value reads changes the value, so no piece holds it and the decision is refused.
 Every cut piece, split partial and finalize is a kernel of its own name, `k_` and the first 12 hex digits
 of its exact identity (`pipeline/ARCHITECTURE.md`), and a KERNEL pin `FAMILY@k_<hash>` names every kernel of that
 name, matched by equality (`knob.kernel_pin`, `knob.pinned_kernel`). A `PLACE` kernel pin may name a seam of that
 kernel after a slash: `PLACE@k_3f2a1b9c04de/s_5f848d94b6da=cut` cuts only kernels of that name, and the other children
-settle to fuse; without a seam it cuts that kernel's root-most subroutine. A kernel with kernel pins of its own reads
+take their own forks. A kernel with kernel pins of its own reads
 only those; a plain pin (`PLACE`, `PLACE@<seam>`) applies only to kernels no cut minted, which carry no `cut.piece`
 node hint. To pin a piece anywhere down a chain of cuts, pin it by its own name, read off a dump or a first compile.
 A kernel pin no kernel resolves is rejected by the realized-pin audit. A scoped pin whose seam is none of a kernel's
-addresses another kernel of the graph: a subroutine's key is its content's. A kernel such a pin fails to address
-fuses, deterministic, so under a pin-driven compile the unpinned placement fork returns only where no live pin is left
-to read: a pinned cut's pieces, which take their own fork. Newly fused producers and pieces of unpinned cuts can
+addresses another kernel of the graph: a subroutine's key is its content's. It says nothing about this kernel, which
+takes its own fork as with no pin. Newly fused producers and pieces of unpinned cuts can
 expose smaller seams before scheduling. The environment is the pass's one pin source (`knob.family_pins`); a measured
 route row never becomes a pin — the deploy's evidence pick takes one of the pass's own offered arms with it
-(`pins.spelled_arm`), and every piece the arm mints is a brand-new kernel whose own forks consult its own rows. A
-row that names several of a kernel's seams (the composed decision a pinned compile consumed them as, written by
-`run --record-greedy`) can only be taken if that composition is on the ballot, so beside its single seams the pass
-offers one composed arm per such decision: each the run's DB stores on the kernel's exact identity (the rule's
-`db`, `SearchDB.decisions_on`), and each a replay registers (`pins.composed_routes`, a golden's restamp and the
-placement walk from its own routing rows). A decision that keeps several values is the arm that keeps them all, one
-that cuts several seams the arm that cuts them all; a decision is every `PLACE` seam whose value is not `fuse`
-(`pins.decided`). `kernel_seams` is the one list of a kernel's seams with the values each key takes. Every
-fresh piece remains open for its own placement decision, including a child of a composed cut. Deploy consults that
+(`pins.spelled_arm`): the ballot's arm where the row is one, else `arm` of the row's decision, every `PLACE` seam whose
+value is not `fuse` (`pins.decided`). A row whose keys are not all seams of the kernel decides nothing: a row is one
+decision of its kernel. Every piece the arm mints is a brand-new kernel whose own forks consult its own rows, and every
+fresh piece remains open for its own placement decision, including a child of a cut of several seams. Deploy consults that
 piece's evidence; restamp follows the stored route path on the fresh pieces and fuses where the path has no later cut.
 An old child identity never decides whether the fresh child may expose another fork.
 

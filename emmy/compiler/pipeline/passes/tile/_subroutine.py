@@ -426,20 +426,23 @@ def _owned(tile: TileOp, target: Subroutine) -> bool:
 def _grid(tile: TileOp) -> set[str] | None:
     """The loops of ``tile``'s Loop body that its grid is: keeping a value adds a store and its loads and no loop, so
     the kept kernel's grid is the kernel's own. The lift reads the kernel written out, under names of its own, so a
-    grid axis is found where it is a coordinate of a store, as the loop the body's store of that buffer takes bare at
-    the same place. ``None`` where a grid axis is no such loop."""
+    grid axis is found where a store's coordinate reads it, as the loops the body's store of that buffer reads at the
+    same place (``3 - i`` reads ``i``; a flat ``4 * t + i`` reads both). Where a place reads more than the axis, every
+    loop it reads counts: a loop too many only asks more of the readers. ``None`` where a grid axis is read by no
+    store."""
+    loops = {loop.axis.name for loop in tile.loop.body.iter_of_type(Loop)}
     stores: dict[str, set] = {}
     for write in tile.loop.body.iter_of_type(Write):
         stores.setdefault(write.output, set()).add(write.index)
-    found: dict[str, set] = {}
+    axes = {axis.name for axis in tile.place.free if axis.extent != 1}
+    reached: set[str] = set()
+    grid: set[str] = set()
     for spec in tile.output_specs:
         for at, index in enumerate(spec.write.index):
-            if isinstance(index, Var):
-                found.setdefault(index.name, set()).update(written[at] for written in stores.get(spec.write.output, ()))
-    grid = [found.get(axis.name, set()) for axis in tile.place.free if axis.extent != 1]
-    if any(len(loops) != 1 or not isinstance(next(iter(loops)), Var) for loops in grid):
-        return None
-    return {next(iter(loops)).name for loops in grid}
+            if read := index.free_vars() & axes:
+                reached |= read
+                grid |= {name for written in stores.get(spec.write.output, ()) for name in written[at].free_vars() & loops}
+    return grid if reached == axes else None
 
 
 def _rooted_calls(body: Body) -> list[tuple[Subroutine, tuple]]:
@@ -808,7 +811,7 @@ def arm(root: Node, decision, seams: tuple[Seam, ...] | None = None) -> Deferred
 
 
 def _resolved(tile: TileOp, seams: tuple[Seam, ...], decision: dict[str, str]):
-    """The seams ``decision`` cuts, the pairs it joins and the spellings of the values it keeps, or ``None`` where a
+    """The seams ``decision`` cuts, the pairs it joins and the seams of the values it keeps, or ``None`` where a
     key is no seam of ``seams`` taking its value. An output region is read with the subroutines the decision cuts
     already stored, as one decision cuts them: a value two stores call keeps them in one region until it is cut."""
     named = {seam.spelling: seam for seam in seams}
@@ -824,13 +827,13 @@ def _resolved(tile: TileOp, seams: tuple[Seam, ...], decision: dict[str, str]):
     regions = {seam.spelling: seam for seam in region_seams(tile, targets)} if targets else {}
     cut: list[Seam] = []
     joins: list[tuple[Seam, Seam]] = []
-    kept: list[str] = []
+    kept: list[Seam] = []
     for key, value in decision.items():
         seam = regions.get(key, named.get(key))
         if seam is None or value not in seam.values:
             return None
         if value == "keep":
-            kept.append(key)
+            kept.append(seam)
             continue
         found = [seam]
         if seam.target is not None and seam.outputs:
@@ -841,7 +844,7 @@ def _resolved(tile: TileOp, seams: tuple[Seam, ...], decision: dict[str, str]):
     return tuple(cut), tuple(joins), tuple(kept)
 
 
-def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[str, ...] = ()) -> Graph:
+def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = ()) -> Graph:
     """The fragment that replaces ``root``'s kernel cut at ``seams``: one piece per subroutine, storing its
     workspace, one per output region, storing the kernel's own outputs, and the piece that keeps the rest. Several
     seams are one composed decision. ``joins`` pairs a subroutine with an output region, both among ``seams``: one
@@ -921,17 +924,19 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[str, ...] = ()
     return fragment
 
 
-def _lift_pieces(fragment: Graph, tile: TileOp, keeps: tuple[str, ...] = (), **decided) -> None:
+def _lift_pieces(fragment: Graph, tile: TileOp, keeps: tuple[Seam, ...] = (), **decided) -> None:
     """Lift every Loop kernel of ``fragment``, the pieces that replace ``tile``'s kernel: each a new kernel, with the
-    parent's split receipt and ``decided`` of its own decisions taken. A piece that holds one of the values ``keeps``
-    spells keeps it (:func:`kept_kernel`), its placement decided as the kernel that keeps a value's is."""
-    left = list(keeps)
+    parent's split receipt and ``decided`` of its own decisions taken. A piece that holds one of the values of
+    ``keeps``, the same subroutine over the same buffers, keeps it (:func:`kept_kernel`), its placement decided as the
+    kernel that keeps a value's is. The value is found by what it is, never by its spelling, which numbers two of one
+    content by the buffer order of the kernel that holds them."""
+    left = [seam.target for seam in keeps]
     for node in fragment.nodes.values():
         if isinstance(node.op, LoopOp):
             lifted = lift_kernel(node.op.with_io(fragment, node))
             taken = dict(decided)
-            if kept := [seam for seam in (_kept(lifted) if left else ()) if seam.spelling in left]:
-                left = [spelling for spelling in left if spelling not in {seam.spelling for seam in kept}]
+            if kept := [seam for seam in (_kept(lifted) if left else ()) if seam.target in left]:
+                left = [target for target in left if target not in {seam.target for seam in kept}]
                 spelled = {seam.target: f"{node.id}__kept_{seam_token(lifted, seam.spelling)}" for seam in kept}
                 loop, tensors = kept_kernel(lifted, spelled)
                 node.op, node.outputs = LoopOp(body=loop.body), (*node.outputs, *tensors)
@@ -947,7 +952,7 @@ def _lift_pieces(fragment: Graph, tile: TileOp, keeps: tuple[str, ...] = (), **d
             # A piece with buffers of its own owns their ports, laid out as the piece stores them.
             node.outputs = (*node.outputs, *state_ports(lifted, node.id, [tensor.name for tensor in node.outputs]))
     if left:
-        raise ValueError(f"no kernel the cut of {tile.name!r} leaves holds the values {left} to keep")
+        raise ValueError(f"no kernel the cut of {tile.name!r} leaves holds the values {[target.name for target in left]} to keep")
 
 
 def _add_kernel(fragment: Graph, root: Node, piece: LoopOp, outputs, renamed: dict[str, str], workspaces=(), own=()) -> None:
@@ -966,13 +971,12 @@ def _add_kernel(fragment: Graph, root: Node, piece: LoopOp, outputs, renamed: di
     fragment.outputs.extend(renamed[name] for name in ordered)
 
 
-def realize_kept(root: Node, keeps: tuple[str, ...]) -> Graph:
-    """The fragment that replaces ``root``'s kernel with the one kernel that keeps the values ``keeps`` spells
+def realize_kept(root: Node, keeps: tuple[Seam, ...]) -> Graph:
+    """The fragment that replaces ``root``'s kernel with the one kernel that keeps the values of the seams ``keeps``
     (:func:`kept_kernel`). It is a new kernel, like a piece of a cut. Its placement is decided: a further cut of a
     kernel that loads what it stores is not offered."""
     tile: TileOp = root.op
-    found = {seam.spelling: seam.target for seam in _kept(tile)}
-    loop, tensors = kept_kernel(tile, {found[key]: f"{root.id}__kept_{seam_token(tile, key)}" for key in keeps})
+    loop, tensors = kept_kernel(tile, {seam.target: f"{root.id}__kept_{seam_token(tile, seam.spelling)}" for seam in keeps})
     renamed = output_map(root)
     fragment = input_fragment(root, tile.inputs.__getitem__)
     # A state's port is its kernel's own buffer: the kept kernel takes its own, once it is lifted.

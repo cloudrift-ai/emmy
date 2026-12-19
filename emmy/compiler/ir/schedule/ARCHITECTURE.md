@@ -413,8 +413,8 @@ restore omitted unit coordinates against the seed tensor's bound shape before co
 
 `WORK=w<M>x1` assigns independent groups of sixteen value rows to warps. `TILE` names an FP16 atom with both
 C→A and C→B repacking support and `f1x<N>`, where `N` covers all state columns. The atom registry supplies
-the fragment geometry: eight columns for m16n8k16, sixteen for Volta m8n8k4. `STAGE=d1/reg` gives the carried state
-one register slot across steps; there is no shared-memory ring or operand prefetch. Equal loads, pointwise
+the fragment geometry: eight columns for m16n8k16, sixteen for Volta m8n8k4. `STAGE@<state>=d1/reg` gives the carried
+state one register slot across steps; there is no shared-memory ring or operand prefetch. Equal loads, pointwise
 operations, and products share FP32 register results within a step. Operand conversions stay beside each MMA
 to shorten their live ranges. All reads finish before the carried slot is updated.
 
