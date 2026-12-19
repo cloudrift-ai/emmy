@@ -346,16 +346,26 @@ def test_a_block_owns_a_cell_the_step_repeats_over_though_it_stands_behind_the_o
 def test_a_block_a_column_matches_the_ordered_launches():
     backend = CudaBackend()
     programs = []
-    for storage in ("d1/smem", ""):
+    for storage in ("d1/smem", "serial"):
         with pinned_knobs({"PLACE": "fuse", "FAST_MATH": False, "STAGE": storage}):
             programs.append(Pipeline.build(CUDA_PASSES).run(_column_step(), ctx=Context.probe()))
     (shared_op,) = (node.op for node in programs[0].nodes.values() if isinstance(node.op, CudaOp))
-    assert not shared_op.serial and shared_op.knobs["STAGE"] == "d1/smem"
+    assert not shared_op.serial and shared_op.knobs[_SCAN] == "d1/smem"
     assert shared_op.grid[0] == (32,), "one block a column, where the place of the column gave one block for the state"
     seed = (np.random.default_rng(0).random((32, 32)) + 0.1).astype(np.float32)
     held, launched = (backend.run(program, input_data={"seed": seed})[0].outputs["out"] for program in programs)
     np.testing.assert_allclose(held, launched, rtol=1e-6)
     np.testing.assert_allclose(held[-1].sum(0), np.ones(32), rtol=1e-5)
+
+
+@pytest.mark.parametrize("storage", ["d1/smem", "serial", ""])
+def test_a_bare_stage_pin_names_the_state_where_it_is_the_kernel_s_one_stage_site(storage: str) -> None:
+    """A state's key is its route, so a bare ``STAGE`` pin names one site of the kernel, and here the state is the
+    only one: it takes the value, the empty one keeping its steps in one launch."""
+    with pinned_knobs({"PLACE": "fuse", "FAST_MATH": False, "STAGE": storage}):
+        compiled = Pipeline.build(CUDA_PASSES).run(_column_step(), ctx=Context.from_target((12, 0)))
+    (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
+    assert op.knobs[_SCAN] == storage and bool(op.serial) == (storage == "serial")
 
 
 def test_ordered_launches_store_a_scan_s_last_state_at_the_last_launch_alone():

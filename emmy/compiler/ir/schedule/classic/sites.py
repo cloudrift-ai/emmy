@@ -1032,15 +1032,17 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
     @cached_property
     def bare_pins(self) -> frozendict[str, str]:
         """The bare pins of ambiguous families: a family key the row spells while this kernel
-        spells the family at several sites. Such a pin names ONE site — some site carries the
-        value and every other is OFF — so each site offers the value beside OFF, and
-        :meth:`unrealized_bare_pin` asks the completed schedule which site carried it."""
-        keys = [*(key for site in self.node_sites for key in site.keys), *self.kernel_site.keys]
+        spells the family at routes alone (several sites, or a carried state, whose key is always its route).
+        Such a pin names ONE site — some site carries the value and every other is OFF — so each site offers
+        the value beside OFF, and :meth:`unrealized_bare_pin` asks the completed schedule which site carried it."""
+        keys = {key for site in self.node_sites for key in site.keys} | set(self.kernel_site.keys)
         return frozendict(
             {
                 family: value
                 for family in ("TILE", "REDUCE", "STAGE")
-                if (value := self.row.get(family)) is not None and sum(1 for key in keys if key.partition("@")[0] == family) > 1
+                if (value := self.row.get(family)) is not None
+                and family not in keys
+                and any(key.partition("@")[0] == family for key in keys)
             }
         )
 
@@ -1062,6 +1064,7 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
                 self.validate_pins
                 or family in self._strict_row_keys
                 or any(self._site_offers(site, family, value) for site in self.node_sites)
+                or (family == "STAGE" and any(stage.spell() == value for stage in self.state_stages))
             ):
                 return f"bare {family} pin {value} is realized by no site of this kernel"
         return None

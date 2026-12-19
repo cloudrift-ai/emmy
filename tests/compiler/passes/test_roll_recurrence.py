@@ -964,11 +964,11 @@ def test_the_kernel_of_the_rows_matches_eager_under_a_work_split_over_both_its_a
         tensor.name: (rng.standard_normal(tuple(dim.as_static() for dim in tensor.shape)) * 0.3).astype(np.float32)
         for tensor in map(graph.buffer, graph.inputs)
     }
-    with pinned_knobs({"FAST_MATH": False, "WORK": "t16x8", "TILE@map.1/inner": "f1"}):
+    with pinned_knobs({"FAST_MATH": False, "WORK": "t16x8", "TILE@map.1/inner": "f1", "STAGE@map.1/scan": "serial"}):
         compiled = Pipeline.build(CUDA_PASSES).run(graph)
         result, _ = run_program(compiled, arrays)
 
-    (rows,) = (node.op for node in compiled.nodes.values() if len(node.outputs) == 2 and node.outputs[1].name not in compiled.outputs)
+    (rows,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp) and node.op.serial)
     staged = [value for key, value in rows.knobs.items() if key.partition("@")[0] == "STAGE"]
     assert rows.knobs["WORK"] == "t16x8" and staged and not any("tma" in value for value in staged)
     reference = module(*(torch.from_numpy(arrays[name]) for name in ("q", "k", "v", "g", "s0")))
