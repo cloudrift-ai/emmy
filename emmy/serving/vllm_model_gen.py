@@ -517,7 +517,8 @@ def _emmy_query_key(layers, rows, dtype, positions):
 
     arena, plans = BufferArena(), PlanTemplateCache()
     for layer in layers:
-        if not isinstance(layer, Qwen4ExpQSAAttention):
+        # Upstream's layer runs these norms and the rope inside its own fused kernel, and never calls the method below.
+        if not isinstance(layer, Qwen4ExpQSAAttention) or getattr(layer, "use_fused_qsa_prepare", False):
             continue
         # The cache the fork's rope reads for a query of the model dtype.
         rope = layer.rotary_emb
