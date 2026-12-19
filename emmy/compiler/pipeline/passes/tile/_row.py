@@ -170,16 +170,12 @@ def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[tuple[TileOp, tuple[
     bound to no node), its steps run in one launch: direct keeps each buffer in global memory, ``d1/smem`` in each
     block's shared memory. Where its steps are an outermost loop every launch can read a step back, the second is the
     kernel launched once a step (:func:`launched`): ``serial`` keeps each state in global memory, read one launch
-    back, and ``d1/reg`` in register fragments, which the lowering reads off the term of one step. A state's key is
-    the kernel's, whatever value it takes: both terms stage the operands of the same contractions, so they spell it
-    alike, and a kernel whose terms would not is a compiler bug to raise."""
+    back, and ``d1/reg`` in register fragments, which the lowering reads off the term of one step."""
     lifted = ported(tile, own_ports(tile, prefix))
     shared = (Stage(transport="smem"),) if tile.own_buffers and _shared_state_fits(lifted, ctx) else ()
     terms = ((lifted, (Stage.direct(), *shared), ()),)
     if (once := launched(tile, prefix)) is None:
         return terms
-    if (keys := classic_state_keys(lifted)) != classic_state_keys(once):
-        raise ValueError(f"the kernel {tile.name} spells its states {keys} in one launch, {classic_state_keys(once)} launched once a step")
     tiles = _resident_tiles(once, ctx)
     return (*terms, (once, (Stage(transport="serial"), *((Stage(transport="reg"),) if tiles else ())), tiles))
 

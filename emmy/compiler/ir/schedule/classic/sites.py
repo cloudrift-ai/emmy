@@ -797,7 +797,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
             return catalog
         spelled = {stage.spell(): stage for stage in catalog}
         named = self.problem.row.get(keys[0])
-        if named is None and keys[0] != "STAGE" and (bare := self.problem.bare_pins.get("STAGE")) is not None:
+        if named is None and (bare := self.problem.bare_pins.get("STAGE")) is not None:
             # A bare pin names one site of the kernel: the state offers its value beside direct, and
             # ``unrealized_bare_pin`` asks the completed schedule which site carried it. No operand is kept in
             # registers or launched once a step, so those values name the state alone.
