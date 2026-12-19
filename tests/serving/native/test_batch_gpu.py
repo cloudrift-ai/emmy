@@ -292,13 +292,18 @@ def _server(root, log, *flags):
             server.wait(timeout=60)
 
 
-async def _complete(client, prompt, *, temperature=0.0, budget=BUDGET, read=None):
+async def _complete(client, prompt, *, temperature=0.0, budget=BUDGET, read=None, opened=None, hold=None):
     """One streamed completion: its status, its tokens, when it started, when its first token came and when it
-    ended. With ``read`` the client leaves after that many events, cancelling the request."""
+    ended. With ``read`` the client leaves after that many events, cancelling the request. Once the response starts it
+    sets ``opened`` and reads nothing until ``hold`` is set, so the request keeps its slot."""
     body = {"model": "tiny", "prompt": " ".join(f"t{t}" for t in prompt), "max_tokens": budget, "ignore_eos": True}
     body |= {"temperature": temperature, "seed": 7, "stream": True}
     started, first, text, events = time.monotonic(), None, "", 0
     async with client.stream("POST", "/v1/completions", json=body) as response:
+        if opened is not None:
+            opened.set()
+        if hold is not None:
+            await hold.wait()
         if response.status_code != 200:
             return response.status_code, None, started, None, time.monotonic()
         async for line in response.aiter_lines():
@@ -314,13 +319,14 @@ async def _complete(client, prompt, *, temperature=0.0, budget=BUDGET, read=None
     return 200, [int(word[1:]) for word in text.split()], started, first, time.monotonic()
 
 
-async def _together(base, prompts, *, stagger=0.0, **options):
-    """Every prompt's completion at once, sent in their order ``stagger`` seconds apart."""
+async def _together(base, prompts, *, stagger=0.0, temperatures=None, **options):
+    """Every prompt's completion at once, sent in their order ``stagger`` seconds apart, each at its temperature."""
+    temperatures = temperatures or [0.0] * len(prompts)
     async with httpx.AsyncClient(base_url=base, timeout=600, limits=httpx.Limits(max_connections=None)) as client:
 
         async def one(index, prompt):
             await asyncio.sleep(index * stagger)
-            return await _complete(client, prompt, **options)
+            return await _complete(client, prompt, temperature=temperatures[index], **options)
 
         return await asyncio.gather(*(one(i, p) for i, p in enumerate(prompts)))
 
@@ -376,17 +382,21 @@ def test_server_batches_concurrent_requests(pack):
 
     with gpu_lock():
         with _server(root, log) as (base, _):
-            solo = [_tokens(asyncio.run(_together(base, [p], temperature=t)))[0] for p, t in zip(prompts, temperatures, strict=True)]
+            solo = [_tokens(asyncio.run(_together(base, [p], temperatures=[t])))[0] for p, t in zip(prompts, temperatures, strict=True)]
         assert all(len(tokens) == BUDGET for tokens in solo)
         with _server(root, log, "--max-num-seqs", "8", "--kv-cache-memory-bytes", str(3 * window)) as (base, server):
 
             async def overload():
+                # The eight read nothing until the four more have been answered, so all eight hold their slots.
                 async with httpx.AsyncClient(base_url=base, timeout=600) as client:
+                    opened, hold = [asyncio.Event() for _ in range(8)], asyncio.Event()
                     running = [
-                        asyncio.create_task(_complete(client, p, temperature=t)) for p, t in zip(prompts[:8], temperatures[:8], strict=True)
+                        asyncio.create_task(_complete(client, p, temperature=t, opened=o, hold=hold))
+                        for p, t, o in zip(prompts[:8], temperatures[:8], opened, strict=True)
                     ]
-                    await asyncio.sleep(0.5)
+                    await asyncio.gather(*(o.wait() for o in opened))
                     busy = await asyncio.gather(*(_complete(client, p) for p in prompts[8:12]))
+                    hold.set()
                     return await asyncio.gather(*running), busy
 
             started = time.monotonic()
@@ -411,7 +421,7 @@ def test_server_batches_concurrent_requests(pack):
             assert _device_memory(server) == baseline
         with _server(root, log, "--max-num-seqs", "32", "--gpu-memory-utilization", "0.5") as (base, _):
             started = time.monotonic()
-            results = asyncio.run(_together(base, prompts, stagger=0.002))
+            results = asyncio.run(_together(base, prompts, stagger=0.002, temperatures=temperatures))
             _report(f"{kind} at 32", results, started)
             agree(results, range(32))
         with _server(root, log, "--max-num-seqs", "8", "--kv-cache-memory-bytes", str(window)) as (base, _):
