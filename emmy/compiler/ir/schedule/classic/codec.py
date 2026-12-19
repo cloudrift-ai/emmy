@@ -226,7 +226,7 @@ class ClassicScheduleCodec:
         actual = set(row)
         if missing := expected - actual:
             raise ValueError(f"classic schedule row is missing {', '.join(sorted(missing))}")
-        if extra := actual - expected - {key for key in self._only if row[key] != self._only[key]}:
+        if extra := actual - expected - {key for key in self._only if key in row and row[key] != self._only[key]}:
             raise ValueError(f"classic schedule row has unknown keys {', '.join(sorted(extra))}")
 
     def keys(self) -> tuple[str, ...]:
