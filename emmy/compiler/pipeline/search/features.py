@@ -481,22 +481,22 @@ class Featurizer:
         return {**knob_features({**base, **knobs}), **of_pieces}
 
     def schedule(self, kernel: Op, knobs: Mapping) -> Mapping:
-        """``knobs``, a schedule row of ``kernel``, read at every site of the kernel's walk (``_row.kernel_offers``):
-        the value the row spells there, or the one value a site that spells no key offers (``unspelled``). A feature is
-        then a function of the schedule, whatever keys the codec spells. The row's term is the one whose states take
-        the storage it names. A kernel no classic schedule stands behind, and a featurizer given no card, keep the
-        row as it is."""
-        from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys, unspelled  # noqa: PLC0415
+        """``knobs``, a schedule row of ``kernel``, read at the sites of the kernel's walk (``_row.kernel_offers``): at
+        each, the value the row takes there, which is the row's where it spells the site's key and the site's one value
+        where the site spells none. The row's term is the one whose states take the storage it names. A key the row
+        spells that names no site of the walk (a row spelled before the walk) is read as it is spelled. A kernel no
+        classic schedule stands behind, and a featurizer given no card, keep the row as it is."""
+        from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys  # noqa: PLC0415
         from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
 
         tile = kernel_tile(kernel)
         if tile is None or tile.op is None or self.ctx is None or self.ctx.backend_name == "cpu":
             return knobs
-        terms = kernel_offers(tile, self.ctx)
         row = {str(key): str(value) for key, value in knobs.items()}
-        for term, stages, offers in terms:
+        for term, stages, offers in kernel_offers(tile, self.ctx):
             if all(row[key] in {stage.spell() for stage in stages} for key in classic_state_keys(term) if key in row):
-                return {**unspelled(offers), **knobs}
+                sites = {key: knobs.get(key, values[0]) for key, values in offers.items() if key in knobs or len(values) == 1}
+                return {**{key: value for key, value in knobs.items() if key not in offers}, **sites}
         return knobs
 
     def warp_eligible(self, kernel: Op) -> bool:

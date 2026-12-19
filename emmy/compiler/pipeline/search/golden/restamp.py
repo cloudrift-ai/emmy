@@ -612,15 +612,13 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         offered = None if tile is None else _offers(tile, ctx)
         changed = False
         if offered is not None:
-            # A key whose site offers one value spells nothing; a row that spells that value says what it says by
-            # leaving the key out.
-            only = unspelled(offered)
+            # A key whose site offers one value spells nothing: a row that spells that value says it by leaving it out.
             report.respelled_rows.extend(
                 f"{row.name} {key}={value!r}: its site offers this value alone"
                 for key, value in fresh_row.knobs.items()
-                if only.get(key) == str(value)
+                if _alone(key, value, offered)
             )
-            fresh_row = replace(fresh_row, knobs={key: value for key, value in fresh_row.knobs.items() if only.get(key) != str(value)})
+            fresh_row = replace(fresh_row, knobs={key: value for key, value in fresh_row.knobs.items() if not _alone(key, value, offered)})
             moved, dropped = _respelled_keys(fresh_row.knobs, frozenset(offered))
             changed = bool(dropped) or any(old != new for old, new in moved.items())
             report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
@@ -889,6 +887,15 @@ def _respelled(
 def _scoped(key: str) -> bool:
     """Whether ``key`` names a site of a classic schedule family (``TILE@…``, ``REDUCE@…``, ``STAGE@…``)."""
     return "@" in key and family_of(key) in CLASSIC_FAMILIES
+
+
+def _alone(key: str, value: object, offered: Mapping[str, tuple[str, ...]]) -> bool:
+    """Whether a row's ``key`` at ``value`` says nothing a kernel offering ``offered`` does not: its site offers
+    ``value`` alone (``unspelled``), or it is a bare key of a family every site of which offers ``value`` alone."""
+    if key in offered or _scoped(key):
+        return unspelled(offered).get(key) == str(value)
+    family = [values for other, values in offered.items() if family_of(other) == family_of(key)]
+    return bool(family) and all(values == (str(value),) for values in family)
 
 
 def _offers(tile: TileOp, ctx) -> dict[str, tuple[str, ...]]:

@@ -1134,7 +1134,13 @@ def test_two_cards_in_one_process_read_their_own_offers() -> None:
     blackwell, volta = Context.from_target((12, 0)), Context.from_target((7, 0))
 
     def stages(ctx):
-        return {value for *_, offers in kernel_offers(tile, ctx) for key, values in offers.items() if key.startswith("STAGE") for value in values}
+        return {
+            value
+            for *_, offers in kernel_offers(tile, ctx)
+            for key, values in offers.items()
+            if key.startswith("STAGE")
+            for value in values
+        }
 
     first = stages(blackwell)
     assert any("tma" in value for value in first)
