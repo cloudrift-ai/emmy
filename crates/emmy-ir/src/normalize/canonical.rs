@@ -452,7 +452,7 @@ pub(crate) fn value_canonical(
                 let narrow = |term: &Expression| {
                     type_under(term, types).is_some_and(|own| own.is_whole() && own != sum)
                 };
-                spelled_sum(form, rank, Some(&narrow))
+                spelled_sum(form, rank, Some((&narrow, sum)))
             }
             None => affine_sum(form, rank),
         };
@@ -889,13 +889,14 @@ pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression 
     spelled_sum(form, rank, None)
 }
 
-/// [`affine_sum`], where `narrow` says which terms compute at a type of their own: whole numbers of another type than
-/// the sum. With no such word, every term of a sum a float literal feeds may.
+/// [`affine_sum`] of a sum computed at a type the body says, where `narrow` says which terms compute at a type of their
+/// own: whole numbers of another type than the sum. With no such word, every term of a sum a float literal feeds may.
 fn spelled_sum(
     form: AffineTerms,
     rank: &dyn Fn(&Name) -> Key,
-    narrow: Option<&dyn Fn(&Expression) -> bool>,
+    typed: Option<(&dyn Fn(&Expression) -> bool, DType)>,
 ) -> Expression {
+    let narrow = typed.map(|(narrow, _)| narrow);
     let AffineTerms {
         terms,
         offset,
@@ -925,11 +926,11 @@ fn spelled_sum(
     // term that computes at the sum's type, a float-scaled one among them (`2.0 * z + x + y`, `z + x + y`). Every
     // operation of the sum as spelled then computes at the sum's type. An integer offset gives a sum no type, and an
     // index stays `-a0 + 7`.
-    // A whole number of another type than the sum, added more than once beside other terms, is added that many
+    // In an integer sum, a whole number of another type, added more than once beside other terms, is added that many
     // times: an integer literal gives a product no type, so `2 * x` of a byte inside a sum of a wider type would wrap
     // at the byte's width. A product that is the whole sum is its outermost operation, which computes at the sum's.
-    if let Some(narrow) = narrow
-        && !float
+    if let Some((narrow, sum)) = typed
+        && sum.is_whole()
         && (merged.len() > 1 || offset != 0.0)
         && merged.iter().any(|(c, term)| c.abs() > 1.0 && narrow(term))
     {
@@ -2491,6 +2492,13 @@ for r in 0..4:
         };
         assert_eq!(read("4 * (i / 4) + i % 4"), read("i"));
         assert_eq!(read("i % 4 + 4"), read("i"));
+    }
+
+    #[test]
+    fn a_float_sum_keeps_the_product_of_a_coordinate() {
+        let given = body("for i in 0..4:\n  i32 l = load L[i]\n  v = l / 4 + 16 * i\n  O[i] = v");
+        let spelled = text(&optimize_uncached(&given).unwrap());
+        assert!(spelled.contains("16 * "), "{spelled}");
     }
 
     #[test]
