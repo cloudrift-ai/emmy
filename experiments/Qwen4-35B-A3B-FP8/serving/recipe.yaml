@@ -1,0 +1,69 @@
+# Qwen4-35B-A3B FP8 (Qwen's checkpoint) on one RTX 5090: the serving protocol behind recipes/Qwen4-35B-A3B-FP8.
+#
+# Fit. The text weights are 35.3 GiB and the card holds 31.4, so 9.5 GiB of routed experts (the first 12 layers and
+# the gate and up projections of the 13th) stay in pinned host memory, where the GPU reads the routed ones over PCIe.
+# The 19.1 GiB n-gram table stays in the checkpoint files and vLLM reads each step's rows from disk (disk_offload).
+# Table and experts together would not fit the host's 23.5 GiB of RAM.
+#
+# Rows. Every token reads about 300 MB of experts over PCIe, so the rows past four requests are left out: 16 short
+# requests shared about 100 tok/s. The 4096/4096 rows run fewer prompts than the consumer matrix to stay under 20
+# minutes each.
+model:
+  huggingface: Qwen/Qwen4-35B-A3B-FP8
+  revision: 96ea0a8503cae69ab63ba4710bce595e50d2998e
+  task: generate
+
+engine:
+  llm:
+    tensor_parallel_size: 1
+    pipeline_parallel_size: 1
+    gpu_memory_utilization: 0.97
+    context_length: 262144
+    max_concurrent_requests: 4
+    vllm:
+      image: "vllm/vllm-openai@sha256:dcf6956985060928409ca5a818d8de1a0e40a3c907231ed7ebab1806f15e31e2"
+      extra_env:
+        # The image asks for a CUDA 13.2 driver; the card's host has 580 (CUDA 13.0). Minor-version compatibility
+        # covers the text path measured here. A host with a 595 driver does not need this.
+        NVIDIA_DISABLE_REQUIRE: "1"
+      extra_args: >-
+        --language-model-only
+        --moe-backend triton
+        --cpu-offload-gb 9.25
+        --cpu-offload-params experts
+        --engram-config.disk_offload true
+        --kv-cache-dtype nvfp4
+        --attention-config.indexer_kv_dtype fp8
+        --max-num-batched-tokens 4096
+        --no-enable-prefix-caching
+        --enable-auto-tool-choice
+        --tool-call-parser qwen4
+        --reasoning-parser qwen4
+
+benchmark:
+  seed: 0
+  temperature: 0
+  ignore_eos: true
+  num_warmups: 2
+  repeats: 1
+
+matrices:
+  - &rtx5090
+    deploy.gpu: "NVIDIA GeForce RTX 5090"
+    deploy.gpu_count: 1
+    benchmark.random_input_len:  [4096, 4096, 8192, 1000, 32768, 131072]
+    benchmark.random_output_len: [4096, 4096, 256,  1000, 64,    64]
+    benchmark.max_concurrency:   [1,    4,    4,    4,    1,     1]
+    benchmark.num_prompts:       [3,    12,   20,   20,   4,     3]
+    benchmark.repeats:           [3,    1,    1,    1,    1,     1]
+  # Full-context latency lane: three non-streaming requests, one at a time, each filling the context. A request has
+  # the 290 s a deployed request has before Relay abandons it.
+  - <<: *rtx5090
+    benchmark.session_calls: 1
+    benchmark.session_request_timeout_s: 290
+    benchmark.random_input_len: 261632
+    benchmark.random_output_len: 512
+    benchmark.max_concurrency: 1
+    benchmark.num_prompts: 3
+    benchmark.num_warmups: 0
+    benchmark.repeats: 1
