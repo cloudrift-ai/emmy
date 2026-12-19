@@ -139,8 +139,9 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     that owns no free axis, its size-one row bound back so a tier has a row to tile. Every question reads ``shapes``,
     so a bare nest a cut is forming binds the row its stored definition binds when the lift takes it back: the piece
     and its stored definition are one kernel with one identity. ``launched`` forms it as one step of its states
-    instead (``_fromloop.peeled_steps``), ``None`` where it is none: a realization of the kernel, never a kernel."""
-    shapes = io_shapes(loop) if shapes is None else shapes
+    instead (``_fromloop.peeled_steps``), ``None`` where it is none: a realization of the kernel, never a kernel.
+    The kernel keeps ``loop`` as the program it was formed from (``wire.formed_from``)."""
+    given, shapes = loop, io_shapes(loop) if shapes is None else shapes
     # The lift forms a fold from a reduce loop, and which reductions share a loop is settled by the normal form of
     # the kernel with its subroutines written out: each is computed where it is read.
     loop = loop.written_out()
@@ -158,8 +159,8 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     for position in row_candidates(loop, tile, shapes):
         bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes), launched=launched)
         if bound is not None and binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
-            return bound
-    return _store_ordered(tile)
+            return replace(bound, loop=given)
+    return replace(_store_ordered(tile), loop=given)
 
 
 def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[tuple[TileOp, tuple[Stage, ...], tuple[Tile, ...]], ...]:

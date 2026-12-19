@@ -21,11 +21,11 @@ def rewrite(match: Match, root: Node, ctx=None):
     loop: LoopOp = root.op
     tile = lift_kernel(loop)
     if not tile.own_buffers:
-        return replace(tile, loop=loop, outputs={root.output.name: root.output})
+        return replace(tile, outputs={root.output.name: root.output})
     # A buffer of the kernel's own, which it stores and loads again: the node gains its port here, a splice where
     # every other lift is a rebind — which threads the loop op in as the tile's ``source``, so the splice does the
     # same. Register storage drops a state's port again.
     ports = tuple(port for port in state_ports(tile, root.id) if port.name not in root.buffer_names())
     match.output = redirects(root, "__lifted")
-    lifted = replace(tile, source=loop, loop=loop)
+    lifted = replace(tile, source=loop)
     return add_output_piece(input_fragment(root, match.graph.buffer), root, lifted, list(root.inputs), suffix="__lifted", states=ports)

@@ -48,7 +48,6 @@ from emmy.compiler.ir.address import clamp_to, gmem_axis_step
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Literal, SimplifyCtx, Var, affine_form, apply
-from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Reduce, Work
@@ -573,7 +572,7 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
     fresh: list[str] = []  # the buffers the kernels before this one stored
 
     def piece(body: Body) -> tuple[TileOp, list[str]]:
-        lifted = _formed(body, shapes)
+        lifted = lift_nest(body, shapes)
         reads = {load.input for load in body.loads}
         inputs = _piece_inputs(root, body, *(name for name in fresh if name in reads))
         return replace(lifted, knobs=consume_kernel_row(lifted.knobs)), inputs
@@ -589,12 +588,6 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
 def _seed_buffers(state) -> tuple[str, ...]:
     """The buffers the seed of ``state`` reads: none where the seed is a number."""
     return () if isinstance(state.seed, Literal) else state.seed.buffers
-
-
-def _formed(body: Body, shapes: dict) -> TileOp:
-    """A piece of a split, lifted from the nest ``body`` that forms it, which it keeps (``TileOp.loop``): a walk
-    that runs a state's steps can be launched once a step, which the lift reads off that nest."""
-    return replace(lift_nest(body, shapes), loop=LoopOp(body=body))
 
 
 def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tuple[Tensor, ...]:
@@ -810,7 +803,7 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
     }
 
     def piece(body: Body) -> TileOp:
-        lifted = _formed(body, shapes)
+        lifted = lift_nest(body, shapes)
         return replace(lifted, knobs=consume_kernel_row(lifted.knobs))
 
     def add(name: str, body: Body, inputs: list[str], *, carried: bool = False) -> None:

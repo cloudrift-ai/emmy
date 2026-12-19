@@ -804,7 +804,6 @@ def _lift_pieces(fragment: Graph, tile: TileOp, **decided) -> None:
             node.op = replace(
                 lifted,
                 op=rewrite_twisted(lifted.op, lifted.axes),
-                loop=loop,
                 split_consumed=tile.split_taken,
                 knobs=consume_kernel_row(lifted.knobs),
                 **decided,

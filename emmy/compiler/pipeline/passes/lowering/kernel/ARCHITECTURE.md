@@ -63,7 +63,7 @@ next row, and when no row keeps the store, the `LoweringError` names the kernel 
 materialization returns before this check: its state port has no store by design, and `_drop_private_ports` removes it.
 
 For a register materialization, `010_materialize` calls `resident_walk` (`_registers.py`) instead of `factorize`: it
-emits the carrying kernel's Fold tree as register fragments. The ordered axis becomes a `Loop` inside the CTA,
+emits the term of one step (`_row.one_step` of the kernel the row realizes) as register fragments. The ordered axis becomes a `Loop` inside the CTA,
 enclosed by FP32 state declarations. Equal fragment
 expressions share results. The schedule proves row ownership before lowering; the emitter uses the atom's
 geometry with existing `FragmentApply`, `MmaSyncPtx`, `FragmentPromote`, and `RegStore` nodes. `FragmentRepack`

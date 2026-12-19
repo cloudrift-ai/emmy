@@ -198,10 +198,9 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   kernel may keep it instead
   (`PLACE@s_<12 hex>=keep`, see Seam). A recurrence's storing kernel stores the state into a buffer
   whose first coordinate is the step, outside the loops over its cells, and reads that buffer one step back. In Tile IR
-  a kernel that is the steps of its states and nothing else carries them: its term is one step and the loop of the
-  step is the kernel's serial axis, the store into the state rides among the kernel's stores, and a slab over a load
-  of the state is how the step reads it at any cell. Any other kernel runs its states' steps itself: the steps a loop
-  of its term, the state one of its own buffers, whose first slot holds the seed. A step may call another recurrence,
+  every kernel runs its states' steps itself: the steps a loop of its term, the state one of its own buffers, whose
+  first slot holds the seed. Where that loop is outermost and reads the state one step back, the schedule may launch
+  the kernel once a step instead (see Serial axis). A step may call another recurrence,
   started from its seed at every call. Cutting a recurrence out into the kernel of its own steps is a choice of the
   placement fork, but for a kernel that would run it in one block, with no grid, which the lift cuts. A step affine in
   the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan`

@@ -1054,7 +1054,7 @@ def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]] | None:
     buffers (:attr:`TileOp.own_buffers`) by the static shape of the cells one block holds, the positions its free
     axes fill dropped (:func:`block_positions`). ``None`` where a block reaches another's cells or a shape is
     symbolic: shared memory cannot hold those buffers."""
-    if tile.place.serial or tile.carries or not tile.own_buffers:
+    if tile.place.serial or not tile.own_buffers:
         return None
     free = {axis.name for axis in tile.place.free}
     loads = list(loaded_buffers(tile.op))
@@ -1187,7 +1187,7 @@ def in_two_slots(tile: TileOp) -> TileOp:
     is of the last slot, so a step stores over the slot two steps back, which nothing loads again. It stores one cell
     many times, which no body of a kernel may: it is how the kernel's memory is laid out, taken where the term is
     lowered to Kernel IR and where shared memory is sized for it."""
-    if tile.place.serial or tile.carries or not tile.own_buffers:
+    if tile.place.serial or not tile.own_buffers:
         return tile
     body = tile.stored_body
     loops = [stmt for stmt in body.iter() if isinstance(stmt, Loop)]

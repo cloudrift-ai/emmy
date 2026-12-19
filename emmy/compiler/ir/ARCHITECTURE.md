@@ -496,10 +496,10 @@ stored there. The seed comes back beside the body. A kernel that runs the steps 
 own buffer, in a slot ahead of the first step (`seeded`, over the nests as `storing_nests` hands them out): a step
 loads the slot at its own coordinate and stores the next one, which is how the host runner and the lift read such a
 kernel.
-Where a kernel is the steps of its states and nothing else, the Tile lift takes the loop of the step as the kernel's
-serial axis instead: the term is one step, the store into the state one of the kernel's stores, and a load of the
-state a slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes those steps as launches in order over a state
-buffer, or, where the row's `STAGE` keeps the state in shared memory or registers, inside a CTA as a loop.
+The Tile lift keeps that form for every kernel. Where the loop of the step is outermost and reads the state one step
+back, the classic schedule may launch the kernel once a step instead, along a serial axis
+(`ir/tile/ARCHITECTURE.md`): the term is then one step, and the state a buffer in global memory or register fragments.
+Kept in one launch, the state is in global or shared memory.
 
 **A loop may walk a range.** A `Loop` states where its axis walks when that is not all of it: a start and an exclusive
 end (`axis::Range`), each an integer of the coordinates around the loop and the symbolic dims. Its text is

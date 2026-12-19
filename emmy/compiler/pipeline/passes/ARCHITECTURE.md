@@ -126,14 +126,11 @@ them back. A chain that starts from the state of another recurrence is a recurre
 cut leaves no chain to roll. An inner recurrence that reads the outer state does not roll. A running sum is a recurrence
 over its own axis (`025_lower_scan`), so it fuses as any other; the lift reads one the kernel calls only at its own
 steps back as an ordered reduction (`running_sums`), the scan it has always scheduled, and keeps one another recurrence
-reads a recurrence. The runner launches one kernel's steps to completion before the next kernel's first, so two pieces
-that read the state could not interleave step by step: `030_cut` cuts out of a kernel that carries a state between
-launches only a cone that reads no state, which a kernel ahead of the loop computes for every step (below). Where the
-state lives is the row's `STAGE` at the state's route (`map.1/scan`), a site of the same schedule. Register storage
-realizes the ordered axis inside a CTA when every state read stays within its warp's rows. Shared storage does when the
-complete state belongs to one CTA per independent batch and fits the card's shared-memory limit; kernel lowering
-realizes it, keeping the scheduled reduction order and requested snapshots while moving the ordered axis into the CTA.
-Global storage, one launch per step, is the third value.
+reads a recurrence. Where the state lives is the row's `STAGE` at the state's route (`map.1/scan`), a site of the same
+schedule. The kernel in one launch keeps it in global memory, or in each block's shared memory where a block holds its
+cells and they fit (`035_shared_carry`). Where the loop of the step is outermost and reads the state one step back,
+the schedule also offers the kernel launched once a step: global storage over a port of the state, or register
+storage, which realizes the steps inside a CTA when every state read stays within its warp's rows.
 
 `020_twisted` first applies the general exp-family Fold rewrite described at the boundary below. The single `030_cut`
 pass runs to a fixpoint over three ordered domains: the placement of the kernel's subroutines, the layout of a

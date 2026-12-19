@@ -49,8 +49,8 @@ seed. Nothing in the term says "state": a store and a load of the buffer, a slot
 side by side, each recurrence's beside the ones that read it, are one loop over a batch they share where there is one,
 and that batch is a grid axis (the normal form's nest merge).
 
-Launched once a step, a kernel that is the steps of its states and nothing else is lifted as the term of one step
-(`_row.one_step`), which **carries a state** from launch to launch (`TileOp.carries`). That term is ONE STEP, an
+Launched once a step, a kernel whose outermost loop is the steps of its states, each read one step back, is lifted as
+the term of one step (`_row.one_step`), which **carries a state** from launch to launch (`TileOp.carries`). That term is ONE STEP, an
 ordinary term, and the loop that carries the state is its serial axis (`Placement.serial`), outermost: the steps run
 in order. It is a realization of the kernel the schedule offers, never a node's op. The lift reads the recurrence's
 storing kernel (`stored_in_place`, `ir/ARCHITECTURE.md`): the state is a buffer the kernel keeps for itself, its store
