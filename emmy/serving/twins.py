@@ -106,12 +106,15 @@ def twins_in_build_order(graphs, fork_less, *, of=None):
     costs most, decide it. Before any of them decides, the scope settles folded every weight ``fork_less`` (graph ->
     names; :func:`fork_less_weights`) finds a fork-less reader of in any of them. A program that binds no checkpoint
     tensor has a scope of its own, and so does each of native generation's twins (``-native``): native preparation
-    compiles every program alone, under no settled layout. The grouping needs the exact same set: two twins of one
-    wrapper that differed by one bound tensor would get separate scopes here, though serving shares one per wrapper.
+    compiles every program alone, under no settled layout, but a batched step's Gated DeltaNet layer (``gdn8-batch``),
+    which it compiles in the layouts of the plugin's, so the pack binds its weights once. The grouping needs the exact
+    same set: two twins of one wrapper that differed by one bound tensor would get separate scopes here, though serving
+    shares one per wrapper.
     With ``of``, only the family of program ``of`` is built: no other program is lowered for ``fork_less``."""
     families: dict[frozenset, list] = {}
     for key, graph in graphs.items():
-        alone = "-native" in str(key) or not _bound_tensors(graph)
+        native = "-native" in str(key) and not (str(key).startswith("gdn") and "-batch" in str(key))
+        alone = native or not _bound_tensors(graph)
         families.setdefault(frozenset({("own", key)}) if alone else _bound_tensors(graph), []).append(key)
     for keys in families.values():
         if of is not None and of not in keys:
@@ -247,9 +250,9 @@ def native_twins(model: str, serving: ServingConfig) -> dict[str, Graph]:
     when it names none, as ``emmy serve --native`` does; at the config's decode and prefill widths, where native's
     trunk is the plugin's twins, and at native's own wider chunk when the config names one; with its cache data type;
     with its expert and embedding budgets on the device; for a config that answers images, with the image path
-    (``native/vision.py``), whose tower pieces are the plugin's tower twins; and under speculative decoding with the
-    checkpoint's multi-token-prediction head drafting the config's draft tokens. Unlike the other twins they read the
-    checkpoint: native preparation traces the loaded model."""
+    (``native/vision.py``), whose tower pieces are the plugin's tower twins; under speculative decoding with the
+    checkpoint's multi-token-prediction head drafting the config's draft tokens; and with its batched steps. Unlike
+    the other twins they read the checkpoint: native preparation traces the loaded model."""
     from emmy import config  # noqa: PLC0415
     from emmy.compiler.loader.safetensors import split_revision  # noqa: PLC0415
     from emmy.serving.native.prepare import PREFILL_SIZE, load_drafter, load_model, trace_programs  # noqa: PLC0415
@@ -268,6 +271,7 @@ def native_twins(model: str, serving: ServingConfig) -> dict[str, Graph]:
             kv_cache_dtype=serving.kv_cache_dtype,
             drafter=drafter,
             vision=model if serving.images else None,
+            batch_widths=serving.native_batch,
         )
 
 

@@ -58,6 +58,9 @@ def test_twins_bind_one_layers_tensors_and_build_narrowest_first():
         )
     )
     assert len({id(native[key]) for key in ("c", "c1-native", "e16-native")}) == 3 and native["c"] is native["a"]
+    # But a batched step's Gated DeltaNet layer, which it compiles in the layouts of the plugin's twins.
+    batched = dict(twins_in_build_order({**graphs, "gdn8-batch-native": _traced(8, "layers.0.w")}, lambda _graph: set()))
+    assert batched["gdn8-batch-native"] is batched["c"]
     # A record of one realization builds its own family alone, the same twins in the same order, and lowers no other.
     lowered = []
     family = list(twins_in_build_order(graphs, lambda graph: lowered.append(graph) or set(), of="e"))
