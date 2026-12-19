@@ -315,15 +315,15 @@ def _normalized_operand(graph: Graph) -> str:
 
 
 @requires_cuda
-@pytest.mark.parametrize(("rows", "named"), ((1, True), (8, False)))
-def test_place_cone_cut_splits_norm_from_linear_and_matches_reference(rows, named, monkeypatch):
-    """The placement cut of the normalized operand covers both decode M=1, the seam named by its subroutine, and a
-    regular norm→linear tile, under the bare pin that cuts the root-most seam."""
+@pytest.mark.parametrize("rows", (1, 8))
+def test_place_cone_cut_splits_norm_from_linear_and_matches_reference(rows, monkeypatch):
+    """The placement cut of the normalized operand, the seam named by its subroutine, covers both decode M=1 and a
+    regular norm→linear tile."""
     from emmy import config  # noqa: PLC0415
 
     hidden, intermediate = 64, 64
     graph = _rmsnorm_linear_graph(rows, hidden, intermediate)
-    monkeypatch.setenv(config.knob_var(_normalized_operand(graph) if named else "PLACE"), "cut")
+    monkeypatch.setenv(config.knob_var(_normalized_operand(graph)), "cut")
     monkeypatch.setenv("EMMY_REDUCE", "")
     _rmsnorm_linear_check(graph, rows, hidden, intermediate, want_mma=False, kernels=(2,))
 

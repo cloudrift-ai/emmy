@@ -475,7 +475,7 @@ def rootmost_cuts(graph, ctx=None) -> dict[str, str]:
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 
     if not any(isinstance(node.op, TileOp) for node in graph.nodes.values()):
-        graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx, db=None)
+        graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx, db=None)
     tiles = [node.op.with_io(graph, node) for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.op is not None]
     return {seam.spelling: "cut" for seam in map(_rootmost, tiles) if seam is not None}
 
