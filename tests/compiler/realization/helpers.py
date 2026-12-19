@@ -394,6 +394,8 @@ def correct(case: Case) -> None:
     narrow = _has_narrow_operand(program)
     for name in program.outputs:
         got, reference = _comparable(program, name, np.asarray(result.outputs[name]), np.asarray(want.outputs[name]))
+        # An all-zero reference is met by a kernel that computes nothing: the comparison would check no value.
+        assert np.any(reference != 0), f"{case.id}: output {name} is zero everywhere in the reference"
         np.testing.assert_allclose(got, reference, err_msg=f"{case.id}: output {name}", **_tolerance(narrow, reference))
 
 
@@ -413,6 +415,7 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
     not saturate. A symbolic axis resolves to its own ``Dim`` hint — the size ``emmy run`` already resolves a
     symbolic reproducer to. An input is a BUFFER name, not a node id."""
     from emmy.compiler.dim import DEFAULT_SEQ_HINT, Dim  # noqa: PLC0415
+    from emmy.compiler.dtype import encode_f8  # noqa: PLC0415
     from emmy.compiler.ir.base import ConstantOp  # noqa: PLC0415
     from emmy.compiler.loader.binder import bind_constants  # noqa: PLC0415
 
@@ -424,7 +427,17 @@ def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> d
         shape = tuple(dim.as_static() if dim.is_static else (dim.hint or DEFAULT_SEQ_HINT) for dim in dims)
         return (rng.standard_normal(shape) * 0.05).astype(np.float32)
 
-    feed: dict[str, np.ndarray] = {name: seeded(program.buffer(name).shape) for name in program.inputs}
+    def stored(tensor) -> np.ndarray:  # noqa: ANN001
+        """Seeded values held in the buffer's own dtype: an fp8 buffer holds their codes, and a buffer of e2m1 pairs,
+        every byte of which is two values, random bytes. A float array cast to a byte carrier would be all zeros."""
+        values = seeded(tensor.shape)
+        if tensor.dtype.name in ("f8e4m3", "f8e5m2"):
+            return encode_f8(values, tensor.dtype.name)
+        if tensor.dtype.logical_elems == 2 and tensor.dtype.np == np.uint8:
+            return rng.integers(0, 256, values.shape, dtype=np.uint8)
+        return values
+
+    feed: dict[str, np.ndarray] = {name: stored(program.buffer(name)) for name in program.inputs}
     for node_id, node in program.nodes.items():
         # A constant the runtime derives from a symbolic extent (a dynamic mean's count) is the backend's to fill.
         if not isinstance(node.op, ConstantOp) or node_id in feed or node.op.context_value is not None:
