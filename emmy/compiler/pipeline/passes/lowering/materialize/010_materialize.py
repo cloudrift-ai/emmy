@@ -87,7 +87,7 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
 def _in_registers(match: Match, root: Node, tile: TileOp):
     """The kernel of a row that keeps the state in registers: the term of one step of the kernel launched once a
     step (``_row.launched``) in fragments, and the port of the state gone from the node where nothing reads it."""
-    from emmy.compiler.pipeline.passes.lowering.kernel._resident import Unresident, resident_walk  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.lowering.kernel._registers import Unresident, resident_walk  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._row import one_step  # noqa: PLC0415
     from emmy.compiler.wire import kernel_tile  # noqa: PLC0415
 

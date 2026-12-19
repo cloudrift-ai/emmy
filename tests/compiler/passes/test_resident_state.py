@@ -19,7 +19,7 @@ from emmy.compiler.ir.schedule.classic.schedule import classic_state_tile_keys
 from emmy.compiler.ir.stmt import Loop, Write
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.lowering.kernel._resident import Unresident, resident_walk
+from emmy.compiler.pipeline.passes.lowering.kernel._registers import Unresident, resident_walk
 from emmy.compiler.pipeline.passes.tile._row import _resident_tiles, launched, one_step
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, statements
