@@ -10,8 +10,9 @@
 //!   ([`rejoined`]).
 //! - *One coordinate.* Two coordinates correspond where the nests touch one buffer at one position by them, by the
 //!   same expression: first where one nest stores what the other loads, then where both load or both store. The
-//!   coordinates left go by their extent: each nest in turn gives each the first free coordinate of the nest joined so
-//!   far ([`by_extent`]). No two coordinates of one nest are one, nor two of different extents.
+//!   coordinates left go by their extent once they are cut, and a digit takes none: each nest in turn gives each it
+//!   walks whole the first free one of the nest joined so far ([`by_extent`]). No two coordinates of one nest are one,
+//!   nor two of different extents.
 //! - *What is legal* is asked of every correspondence first ([`Shared::refuse`]): a buffer one nest stores and another
 //!   touches is touched at the merged coordinate at every access, beside one value of every other name the two indices
 //!   read. The steps of a state run in order, so there a load of an earlier step is legal too.
@@ -1264,8 +1265,9 @@ fn touched_alike(read: &[Read]) -> BTreeSet<(Coordinate, Coordinate)> {
     out
 }
 
-/// Each nest in turn gives each coordinate no nest before it has the first free coordinate of equal extent of the nest
-/// joined so far, in the order that nest's loops stand in.
+/// Each nest in turn gives each coordinate it walks whole, and no nest before it has, the first free coordinate of
+/// equal extent of the nest joined so far, in the order that nest's loops stand in. A digit is a part of a coordinate:
+/// a chunk of 2 tokens would meet it where a chunk of 3 does not.
 fn by_extent(read: &[Read], shared: &mut Shared) {
     let mut joined: Vec<usize> = Vec::new();
     for nest in read {
