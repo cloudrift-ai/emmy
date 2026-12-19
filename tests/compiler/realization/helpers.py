@@ -393,22 +393,35 @@ def correct(case: Case) -> None:
         want, _ = greedy.run(greedy.compile(program.copy()), input_data=dict(feed))
     narrow = _has_narrow_operand(program)
     for name in program.outputs:
-        got, reference = _comparable(program, name, np.asarray(result.outputs[name]), np.asarray(want.outputs[name]))
+        got, reference = np.asarray(result.outputs[name]), np.asarray(want.outputs[name])
+        if (dtype := program.buffer(name).dtype.name) in _CODE_DTYPES:
+            got, reference = _code_steps(got, dtype), _code_steps(reference, dtype)
+            # A comparison an all-zero output passes checks nothing: the case's inputs leave the reference at zero.
+            assert np.any(reference != 0), f"{case.id}: output {name} is zero in the reference"
+            off = np.abs(got - reference)
+            assert off.max() <= 1 and off.mean() <= CODE_FLIPS, f"{case.id}: output {name}: {np.count_nonzero(off)} codes off"
+            continue
         tolerance = _tolerance(narrow, reference)
-        # A comparison an all-zero output passes checks nothing: the case's inputs leave the reference at zero.
         assert not np.allclose(np.zeros_like(reference), reference, **tolerance), f"{case.id}: output {name} is zero in the reference"
         np.testing.assert_allclose(got, reference, err_msg=f"{case.id}: output {name}", **tolerance)
 
 
-def _comparable(program, name: str, got: np.ndarray, reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The two sides of one output as the VALUES they stand for. A packed-pair output (two e2m1 codes to the byte)
-    is decoded first: its bytes are not values, and the same value has two spellings at zero."""
-    from emmy.compiler.dtype import decode_f4x2  # noqa: PLC0415
+#: Outputs stored as fp8 or fp4 codes. Re-encoding a value turns a drift far under the tolerance into a flip to the
+#: next code wherever the value sits at a rounding boundary, so these compare by code: no code more than one step
+#: from the reference's, and at most ``CODE_FLIPS`` of them one step away. A wrong kernel moves far more of them.
+_CODE_DTYPES = ("f8e4m3", "f8e5m2", "f4e2m1x2")
+CODE_FLIPS = 0.01
 
-    tensor = program.buffer(name)
-    if tensor is not None and tensor.dtype.logical_elems == 2 and got.dtype == np.uint8 and reference.dtype == np.uint8:
-        return decode_f4x2(got), decode_f4x2(reference)
-    return got, reference
+
+def _code_steps(codes: np.ndarray, dtype: str) -> np.ndarray:
+    """Each code as its signed position on its dtype's grid, so adjacent values are one apart. A sign-magnitude code
+    orders its magnitude bits; a byte of e2m1 pairs holds two codes, and zero has two spellings."""
+    codes = codes.astype(np.int64)
+    if dtype == "f4e2m1x2":
+        codes, sign = np.stack([codes & 0xF, codes >> 4], axis=-1), 0x8
+    else:
+        sign = 0x80
+    return np.where(codes & sign, -(codes & (sign - 1)), codes & (sign - 1))
 
 
 def seeded_inputs(program, *, sources: dict[str, np.ndarray] | None = None) -> dict[str, np.ndarray]:
