@@ -875,6 +875,33 @@ O[0] = t",
   O21[i1] = v20",
     ),
     (
+        "a nest whose loop the direction step takes apart keeps its store",
+        "for i1 in 0..2:
+  for k2 in 0..3:
+    for k4 in 0..2:
+      f32 x10 = load X[k2 + i1]
+      t9 <- add(t9, x10) over k4
+      f32 x13 = load Y[k2 <= k4 ? k4 - k2 : 0]
+      t9 <- add(t9, x13) over k4
+    t3 <- maximum(t3, t9) over k2
+    f32 x21 = load X[0]
+    t20 <- minimum(t20, x21) over k2
+  f32 v22 = t3 - t20
+  O23[i1] = v22
+  for k24 in 0..3:
+    f32 x26 = load X[0]
+    t25 <- add(t25, x26) over k24
+    f32 x27 = load X[0]
+    t25 <- add(t25, x27) over k24
+  O29[i1] = t25
+for i30 in 0..1:
+  for i31 in 0..2:
+    for k32 in i31..1:
+      f32 x34 = load W[0]
+      t33 <- add(t33, x34) over k32
+    O38[i30, i31] = t33",
+    ),
+    (
         "a literal less a byte",
         "for i in 0..4:
   u8 x = load U[i]
