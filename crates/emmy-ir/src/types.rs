@@ -41,7 +41,9 @@ pub fn promoted<E>(
             Expr::Cast(CastTarget::Known(LitType::Int), _) => return Ok(Some(DType::I32)),
             Expr::Cast(..) => return Ok(Some(DType::F32)),
             Expr::Apply(op, operands) => (op.known(), operands.to_vec()),
-            Expr::Ternary(_, one, other) => (Some(Operation::Add), vec![one.clone(), other.clone()]),
+            Expr::Ternary(_, one, other) => {
+                (Some(Operation::Add), vec![one.clone(), other.clone()])
+            }
             _ => return Ok(Some(DType::I32)),
         };
         let mut held = Vec::with_capacity(operands.len());

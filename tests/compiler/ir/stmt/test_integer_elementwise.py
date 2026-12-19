@@ -6,7 +6,7 @@ from importlib import import_module
 
 import pytest
 
-from emmy.compiler.dtype import F32, F8E4M3, U32
+from emmy.compiler.dtype import F8E4M3, F32, U32
 from emmy.compiler.graph import Node, Tensor
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.loop.render import RenderCtx
