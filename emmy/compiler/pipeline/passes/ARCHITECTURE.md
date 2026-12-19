@@ -248,14 +248,22 @@ recurrence as one kernel.
 
 A projection that owns more outputs than it can bind also offers the full-projection cut (`full_projection_seams`) as
 one decision: every reduction that sums products, every reduction computed once ahead of a sweep, and the output regions
-left once those are stored. A reduction each cell of a sweep folds for itself stays in the region that reads it.
+left once those are stored. A reduction each cell of a sweep folds for itself stays in the region that reads it. It is on
+the ballot by what the kernel computes, not by what was measured: such a kernel builds around one reduce and lowers every
+other inside the projection, one cell at a time, and this is the one decision under which each reduction it cannot bind
+is the root of a kernel of its own. It is not every seam cut: a seam it leaves fused is one no reduction of the
+projection needs moved. `arm` realizes it as it realizes any decision of several seams, called with its seams. A joined
+pair is one seam, one key, so its arm is a single-seam arm like any other.
 
-`kernel_seams` is the one list of a kernel's seams, each with the values its key takes: `fuse` and `cut` for a
-subroutine, an output region or a joined pair, `fuse` and `keep` for a value the kernel can keep. A decision is a map of
+`kernel_seams` is the one list of a kernel's seams, each with the values its key takes, by one rule: a seam takes `cut`
+where a piece can compute its value ahead of the readers, and `keep` where no piece can and the kernel can store the
+value once for them. A subroutine, an output region and a joined pair take `fuse` and `cut`; a value of a step, and in a
+kernel that runs its recurrences itself a value that reads one, take `fuse` and `keep`. A decision is a map of
 seams to values, and `arm` realizes any one of them: it cuts what the decision cuts, then the piece that holds a kept
 value keeps it. The unpinned fork offers the fused kernel, one arm per seam and value, and the full-projection cut, in
 the order `kernel_seams` lists them. Any other decision is no arm of the ballot: a pin, a recorded route or the policy
-asks `arm` for it, and nothing registers it anywhere. A cut leaves only pieces, each a new kernel of its own name, which
+asks `arm` for it, and nothing registers it anywhere. A measured one is still picked with no pin: its routing row and its
+pieces' rows price it at the fork (`_route_candidates`). A cut leaves only pieces, each a new kernel of its own name, which
 the pins its parent read never address. `cut` and `keep` name their seam, so a bare `PLACE=cut` or `PLACE=keep`, and a
 kernel pin `PLACE@k_<hash>=cut` with no seam, are refused by name.
 Unpinned recursive placement converges in practice — pieces collapse onto shared identities as the kernel shrinks —

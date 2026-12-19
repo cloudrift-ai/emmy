@@ -311,22 +311,35 @@ def _only_copied(body: Body, target: Subroutine) -> bool:
 
 
 def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
-    """Every seam of ``tile``'s kernel: the subroutines it keeps and the reductions it folds, at any depth, and its
-    output regions where it has several. A subroutine with no parameter that folds nothing is a scalar the kernel
-    computes in passing, and one that only loads copies global memory: storing either removes no work. A subroutine
-    that calls a recurrence runs inside the step, after the step before it, so its own kernel would run every step
-    ahead of the first. One the kernel only copies to its outputs is the kernel itself (:func:`_only_copied`).
-
-    A recurrence is a seam where the kernel is not the kernel of its steps already (``own_steps``). Uncut, its steps
-    are a loop of the kernel's term and its state a buffer of the kernel's own. Cut, it is the kernel of its own steps,
-    which stores every one, or the last where nothing reads another, and what read it reads that workspace. Its seed is
-    a seam like any subroutine: a seed the kernel computes, cut, is a buffer the state starts from."""
+    """The seams of ``tile``'s kernel a cut takes (:func:`kernel_seams`): each value a piece can compute ahead of its
+    readers, and the kernel's output regions where it has several."""
     if tile.loop is None:
         return ()
+    return (*(seam for seam in _value_seams(tile) if "cut" in seam.values), *region_seams(tile))
+
+
+def _value_seams(tile: TileOp) -> list[Seam]:
+    """Each value of ``tile``'s kernel that is a seam, with the values its key takes, by one rule: ``cut`` where a
+    piece can compute the value ahead of its readers, ``keep`` where none can and the kernel can store it once for
+    them (:func:`_can_keep`).
+
+    A piece computes ahead what the kernel keeps and the reductions it folds, at any depth. A subroutine with no
+    parameter that folds nothing is a scalar the kernel computes in passing, and one that only loads copies global
+    memory: storing either removes no work. One the kernel only copies to its outputs is the kernel itself
+    (:func:`_only_copied`). A recurrence is a seam where the kernel is not the kernel of its steps already
+    (``own_steps``). Uncut, its steps are a loop of the kernel's term and its state a buffer of the kernel's own. Cut,
+    it is the kernel of its own steps, which stores every one, or the last where nothing reads another, and what read
+    it reads that workspace. Its seed is a seam like any subroutine: a seed the kernel computes, cut, is a buffer the
+    state starts from.
+
+    No piece computes ahead a value of a step, which reads its recurrence a step back, or a value that calls a
+    recurrence, which runs inside the step, after the step before it. In a kernel that runs its recurrences itself
+    either is kept: the kernel computes it once into a buffer of its own and every reader loads it
+    (:func:`kept_kernel`)."""
     body = outlined(tile)
     carried = recurrences(body)
     stored = _stored_whole(body)
-    offered = [
+    ahead = [
         target
         for target in definitions(body)
         if target not in stored
@@ -337,13 +350,23 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         and not _only_copied(body, target)
     ]
     # A seed the kernel computes is a value ahead of the first step: no call names it, its recurrence starts from it.
-    offered.extend(target.seed for target in carried if not read_whole(target.seed) and target.seed not in offered)
+    ahead.extend(target.seed for target in carried if not read_whole(target.seed) and target.seed not in ahead)
     # Read as the lift reads the kernel, where every call of a recurrence stands in the kernel's own statements. The
     # outlined kernel holds the same recurrences in the same order, each over the subroutines it keeps.
     written = steps_written_out(tile.loop.body)
     own = own_steps(written)
-    offered.extend(target for read, target in zip(recurrences(written), carried, strict=True) if read not in own)
-    return (*_spelled(tile, offered), *region_seams(tile))
+    ahead.extend(target for read, target in zip(recurrences(written), carried, strict=True) if read not in own)
+    behind: list[Subroutine] = []
+    if tile.own_buffers:
+        raw = tile.loop.body
+        steps = recurrences(raw)
+        stepped = [stmt.target for stmt in raw.iter() if isinstance(stmt, Call) and stmt.recur is not None]
+        reading = [target for target in definitions(raw) if target not in steps and target.seed is None and recurrences(target.body)]
+        behind = [target for target in dict.fromkeys((*stepped, *reading)) if target not in ahead]
+    seams = _spelled(tile, [*ahead, *behind])
+    known: dict = {}
+    kept = [replace(seam, values=("fuse", "keep")) for seam in seams[len(ahead) :] if _can_keep(tile, seam.target, known)]
+    return [*seams[: len(ahead)], *kept]
 
 
 def steps_apart(tile: TileOp) -> tuple[Seam, ...]:
@@ -592,40 +615,20 @@ def full_projection_seams(tile: TileOp, seams) -> tuple[Seam, ...]:
 
 
 def kernel_seams(tile: TileOp) -> tuple[Seam, ...]:
-    """Every seam of ``tile``'s kernel with the values its ``PLACE`` key takes, the one list of them: each seam a cut
-    takes (:func:`cuttable_seams`, an output region among them), ``fuse`` or ``cut``; each value the kernel can keep,
-    ``fuse`` or ``keep``; each subroutine and output region a cut may join (:func:`join_pairs`), ``fuse`` or ``cut``.
-    A decision of several seams is a set of these keys, no key of its own.
-
-    A kernel keeps a value of a step, and a value that reads a recurrence the kernel runs itself. Neither is a seam of
-    a cut: a value of a step reads its recurrence a step back, so no kernel of its own can compute it ahead of the
-    steps, and a value that reads a recurrence runs after its steps. Kept, the kernel computes the value once into a
-    buffer of its own and every reader loads it (:func:`kept_kernel`). Where it can is read off the kernel
-    (:func:`_can_keep`)."""
+    """Every seam of ``tile``'s kernel with the values its ``PLACE`` key takes, the one list of them: each value that is
+    a seam, ``fuse`` and ``cut`` where a piece can compute it ahead of its readers, ``fuse`` and ``keep`` where none
+    can (:func:`_value_seams`); each output region, where the kernel has several, and each subroutine and output region
+    a cut may join (:func:`join_pairs`), ``fuse`` or ``cut``. A decision of several seams is a set of these keys, no
+    key of its own."""
     if tile.loop is None:
         return ()
-    cuts = cuttable_seams(tile)
+    values = _value_seams(tile)
+    cuts = (*(seam for seam in values if "cut" in seam.values), *region_seams(tile))
     return (
         *cuts,
-        *_kept(tile),
+        *(seam for seam in values if "keep" in seam.values),
         *(Seam(joined_spelling(producer, region), producer.target, region.outputs) for producer, region in join_pairs(tile, cuts)),
     )
-
-
-def _kept(tile: TileOp) -> list[Seam]:
-    """The seams of :func:`kernel_seams` that keep a value."""
-    if not tile.own_buffers:
-        return []
-    body = tile.loop.body
-    carried = recurrences(body)
-    stepped = [stmt.target for stmt in body.iter() if isinstance(stmt, Call) and stmt.recur is not None]
-    reading = [target for target in definitions(body) if target not in carried and target.seed is None and recurrences(target.body)]
-    known: dict = {}
-    return [
-        replace(seam, values=("fuse", "keep"))
-        for seam in _spelled(tile, list(dict.fromkeys((*stepped, *reading))))
-        if _can_keep(tile, seam.target, known)
-    ]
 
 
 def joined_spelling(producer: Seam, region: Seam) -> str:
@@ -935,7 +938,7 @@ def _lift_pieces(fragment: Graph, tile: TileOp, keeps: tuple[Seam, ...] = (), **
         if isinstance(node.op, LoopOp):
             lifted = lift_kernel(node.op.with_io(fragment, node))
             taken = dict(decided)
-            if kept := [seam for seam in (_kept(lifted) if left else ()) if seam.target in left]:
+            if kept := [seam for seam in (_value_seams(lifted) if left else ()) if "keep" in seam.values and seam.target in left]:
                 left = [target for target in left if target not in {seam.target for seam in kept}]
                 spelled = {seam.target: f"{node.id}__kept_{seam_token(lifted, seam.spelling)}" for seam in kept}
                 loop, tensors = kept_kernel(lifted, spelled)

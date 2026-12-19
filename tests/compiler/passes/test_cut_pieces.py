@@ -1529,3 +1529,41 @@ for a0 in 0..2:
     fragment = realize(root, (walk,))
     (steps,) = (node for node in fragment.nodes.values() if isinstance(node.op, TileOp) and node.output.name != "out")
     assert [str(tensor.dtype) for tensor in steps.outputs] == ["f32"]
+
+
+def test_a_measured_decision_of_two_seams_is_picked_from_the_db_with_no_pin() -> None:
+    """A decision of several seams is no arm of the ballot, but a measured one is still a candidate: its routing row
+    and its pieces' rows in the DB price it at the fork, and the compile takes it, with no pin, over the unmeasured
+    fused kernel. The pieces are the kernels the decision minted."""
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.golden import import_rows
+    from emmy.compiler.pipeline.search.policy.greedy import greedy_decide
+
+    graph = _norm_residual_graph()
+    document = inventory_document(graph)
+    [target] = document.targets()
+    tile = target.op()
+    two = [seam for seam in cuttable_seams(tile) if seam.target is not None][:2]
+    decision = {seam.spelling: "cut" for seam in two}
+    assert len(decision) == 2
+    alone = Graph()
+    for name, tensor in tile.inputs.items():
+        alone.add_node(InputOp(), [], tensor, node_id=name)
+    root = alone.add_node(tile, list(tile.inputs), next(iter(tile.outputs.values())), node_id=next(iter(tile.outputs)))
+    ballot = [option.knobs for option in _CUT._placement_forks(alone.nodes[root], tile)]
+    assert decision not in ballot, "the decision of two seams is no arm of the ballot"
+    document, route = _routed(document, decision)
+    assert route is not None and len(route.children) >= 2
+    ctx = Context.from_target((12, 0), gpu_name=document.gpu_name or None)
+    db = SearchDB()
+    import_rows(db, ctx, document, document.rows, source="golden:test")
+
+    def built(evidence) -> set[str]:
+        lowered = Pipeline.build(LOOP_PASSES).run(graph.copy(), ctx=ctx)
+        decide = greedy_decide(prior=None, placement_prior=None, db=evidence)
+        terminal, _ = Run(pipeline=Pipeline.build(["tile/lift", "tile/cut"]), ctx=ctx).resolve(lowered, decide)
+        return {node.op.identity_key(structural=False, with_io=True) for node in terminal.nodes.values() if isinstance(node.op, TileOp)}
+
+    pieces = {document.kernel(ref).exact_identity for ref in route.children}
+    assert pieces <= built(db)
+    assert not pieces <= built(None), "with nothing measured the fork takes its first arm, the fused kernel"
