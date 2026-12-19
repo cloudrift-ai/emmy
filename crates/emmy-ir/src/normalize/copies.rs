@@ -433,14 +433,20 @@ pub(super) fn one_kernel(one: &Body, other: &Body) -> Result<bool> {
 fn starts_infinite(body: &Body, ctx: &SimplifyCtx) -> bool {
     body.stmts().iter().any(|stmt| {
         let infinite = |inner: &Arc<Statement>| match &**inner {
-            Statement::Accum(a) => (a.op.known().and_then(|op| op.info().neutral)).is_some_and(f64::is_infinite),
+            Statement::Accum(a) => {
+                (a.op.known().and_then(|op| op.info().neutral)).is_some_and(f64::is_infinite)
+            }
             _ => false,
         };
         match &**stmt {
-            Statement::Loop(l) if l.walk().is_empty(ctx) && l.body.stmts().iter().any(infinite) => true,
+            Statement::Loop(l) if l.walk().is_empty(ctx) && l.body.stmts().iter().any(infinite) => {
+                true
+            }
             _ => {
                 let inner = inner_ctx(ctx, stmt);
-                stmt.nested().iter().any(|child| starts_infinite(child, &inner))
+                stmt.nested()
+                    .iter()
+                    .any(|child| starts_infinite(child, &inner))
             }
         }
     })

@@ -958,10 +958,12 @@ pub fn assigned_dtype(value: &Bound<'_, PyAny>, dtype_of: &Bound<'_, PyAny>) -> 
     Ok(dtype.text().to_string())
 }
 
-/// The dtype a fold of values of `value` holds, `selecting` whether its combine picks one of them
-/// (`emmy_ir::types::folded`).
+/// The dtype a fold by the combine `op` of values of `value` holds (`emmy_ir::types::folded`).
 #[pyfunction]
-pub fn folded_dtype(selecting: bool, value: &str) -> PyResult<String> {
+pub fn folded_dtype(op: &str, value: &str) -> PyResult<String> {
+    let selecting = ElementwiseOp::new(op)
+        .info()
+        .is_some_and(|info| info.selecting);
     Ok(emmy_ir::types::folded(selecting, value.parse().py()?)
         .text()
         .to_string())

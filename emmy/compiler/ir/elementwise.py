@@ -154,10 +154,8 @@ class ElementwiseImpl(Wire):
     _IDENTITY: dict[str, float] = dict(OP_IDENTITY)
     # Selecting ops *choose* an existing input value (max/min family) rather
     # than accumulate magnitude — so an Accum over one may stay in the input
-    # dtype, and the flash recognizer's rowmax keys off it. The property is the
-    # operation table's; ``max`` and ``min`` are numpy spellings this side alone
-    # resolves, so they join here.
-    _SELECTING: frozenset[str] = SELECTING_OPS | frozenset({"max", "min"})
+    # dtype, and the flash recognizer's rowmax keys off it.
+    _SELECTING: frozenset[str] = SELECTING_OPS
     # semiring pairing — a reduce combine ``⊕`` mapped to the products ``⊗``
     # that distribute over it (``a·(b⊕c) == a·b ⊕ a·c``), so a contraction
     # ``Σ_k a⊗b`` is a matmul over ``⊕``. Only ``(+, ×)`` is exercised today;

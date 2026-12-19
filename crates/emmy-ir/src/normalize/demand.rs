@@ -514,7 +514,10 @@ fn scope(
 /// Whether `body` reads memory: a load, or a read of a subroutine's storing kernel.
 fn reads_memory(body: &Body) -> bool {
     body.iter_stmts().iter().any(|stmt| {
-        matches!(&**stmt, Statement::Load(_) | Statement::Recur(_) | Statement::Call(_))
+        matches!(
+            &**stmt,
+            Statement::Load(_) | Statement::Recur(_) | Statement::Call(_)
+        )
     })
 }
 

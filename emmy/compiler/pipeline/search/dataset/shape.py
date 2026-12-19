@@ -204,6 +204,6 @@ def op_label(s: dict) -> str:
     ``--kernel`` filter against measured ``perf`` rows, whose own op identity is a digest with nothing
     readable in it. Extra non-``S_*`` keys are ignored, so a full feature dict may be passed
     directly."""
-    kind = "matmul" if is_matmul(s) else ("reduce" if (s.get("S_reduce_add", 0) or s.get("S_reduce_max", 0)) else "pointwise")
+    kind = "matmul" if is_matmul(s) else ("reduce" if (s.get("S_reduce_add", 0) or s.get("S_reduce_maximum", 0)) else "pointwise")
     free, red = int(s.get("S_ext_free_max", 0)), int(s.get("S_ext_reduce_max", 0))
     return f"{kind:9} free={free}" + (f" red={red}" if red else "")
