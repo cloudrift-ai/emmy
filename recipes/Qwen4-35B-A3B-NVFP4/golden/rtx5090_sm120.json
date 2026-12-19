@@ -5266,10 +5266,62 @@
     "        in6 when true",
     "      view_2[a0, a1 + 256 * a4] = v11"
    ]},"inputs":["_unsafe_view__place_f050271914_0","_unsafe_view__place_d923c90c2e_0","positions","cos_sin"],"outputs":[["view_2","bf16",[{"sym":"num_tokens","hint":8},4096]],["view_3","bf16",[{"sym":"num_tokens","hint":8},512]]]}
+  ]},"formed":true},
+  {"loop_ir":{"inputs":["add__place_c6c3397185_0","sel","w_down","w_down_f4_pairs","w_down_scale_2","w_down_scale"],"outputs":["add__place_62e92a2069_0"],"nodes":[
+   {"id":"add__place_c6c3397185_0","op":"input","outputs":[["add__place_c6c3397185_0","bf16",[1,8,512]]]},
+   {"id":"sel","op":"input","outputs":[["sel","i64",[8]]]},
+   {"id":"w_down","op":"input","outputs":[["w_down","f4e2m1x2",[256,2048,256]]]},
+   {"id":"w_down_f4_pairs","op":"input","outputs":[["w_down_f4_pairs","bf16",[256,2]]]},
+   {"id":"w_down_scale","op":"input","outputs":[["w_down_scale","f8e4m3",[256,2048,32]]]},
+   {"id":"w_down_scale_2","op":"input","outputs":[["w_down_scale_2","f32",[256,2048,1]]]},
+   {"id":"add__place_62e92a2069_0","op":"loop","attrs":{"body":[
+    "sub s_d6b988ce0b43(p0 in 0..8, p1 in 0..32, p2 in 0..2048) -> v2:",
+    "  i64 in0 = load sel[p0]",
+    "  f8e4m3 in1 = load w_down_scale[(int)in0 < 0 ? (int)in0 + 256 : (int)in0, p2, p1]",
+    "  v0 = from_f8e4m3(in1)",
+    "  f32 in2 = load w_down_scale_2[(int)in0 < 0 ? (int)in0 + 256 : (int)in0, p2, 0]",
+    "  v1 = in2 * v0",
+    "  f16 v2 = v1",
+    "sub s_31c733b4b6ed(p0 in 0..8, p1 in 0..256, p2 in 0..2048) -> v0:",
+    "  i64 in0 = load sel[p0]",
+    "  f4e2m1x2 in1 = load w_down[(int)in0 < 0 ? (int)in0 + 256 : (int)in0, p2, p1]",
+    "  i32 v0 = in1",
+    "for a0 in 0..2048:",
+    "  for a1 in 0..8:",
+    "    for a2 in 0..512:",
+    "      v0 = call s_d6b988ce0b43[sel, w_down_scale, w_down_scale_2](a1, a2 / 16, a0)",
+    "      bf16 v1 = v0",
+    "      v2 = call s_31c733b4b6ed[sel, w_down](a1, a2 / 2, a0)",
+    "      bf16 in0 = load w_down_f4_pairs[(int)v2 < 0 ? (int)v2 + 256 : (int)v2, a2 % 2]",
+    "      bf16 v3 = in0 * v1",
+    "      bf16 in1 = load add__place_c6c3397185_0[0, a1, a2]",
+    "      v4 = in1 * v3",
+    "      acc0 <- add(acc0, v4) over a2",
+    "    bf16 v5 = acc0",
+    "    add__place_62e92a2069_0[a0, a1] = v5"
+   ]},"inputs":["add__place_c6c3397185_0","sel","w_down","w_down_f4_pairs","w_down_scale_2","w_down_scale"],"outputs":[["add__place_62e92a2069_0","bf16",[2048,8]]]}
+  ]},"formed":true},
+  {"loop_ir":{"inputs":["add__place_62e92a2069_0","shared","scores"],"outputs":["add"],"nodes":[
+   {"id":"add__place_62e92a2069_0","op":"input","outputs":[["add__place_62e92a2069_0","bf16",[2048,8]]]},
+   {"id":"scores","op":"input","outputs":[["scores","bf16",[8]]]},
+   {"id":"shared","op":"input","outputs":[["shared","bf16",[1,2048]]]},
+   {"id":"add","op":"loop","attrs":{"body":[
+    "let bf16 v0 = 1.0",
+    "for a0 in 0..2048:",
+    "  for a1 in 0..8:",
+    "    bf16 in0 = load add__place_62e92a2069_0[a0, a1]",
+    "    bf16 v1 = in0 * v0",
+    "    bf16 in1 = load scores[a1]",
+    "    v2 = in1 * v1",
+    "    acc0 <- add(acc0, v2) over a1",
+    "  bf16 v3 = acc0",
+    "  bf16 in2 = load shared[0, a0]",
+    "  bf16 v4 = in2 + v3",
+    "  add[0, a0] = v4"
+   ]},"inputs":["add__place_62e92a2069_0","shared","scores"],"outputs":[["add","bf16",[1,2048]]]}
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@s_9baa9228c55e":"cut"},"children":[13,14]},
   {"parent":1,"arm":{"PLACE@s_2ad276c2ee0e":"cut"},"children":[15,16]},
   {"parent":15,"arm":{"PLACE@s_4fbb2ddb506b":"cut"},"children":[17,18]},
   {"parent":2,"arm":{"PLACE@s_ae52bf21d752":"cut"},"children":[19,20]},
@@ -5322,13 +5374,15 @@
   {"parent":124,"arm":{"REDUCE@map.1/reduce":"g4k"},"children":[128,129]},
   {"parent":12,"arm":{"PLACE@s_4b4aceb949b1":"cut"},"children":[130,131]},
   {"parent":131,"arm":{"PLACE@s_04e3d6058274":"cut"},"children":[132,133]},
-  {"parent":133,"arm":{"PLACE@store.1":"cut"},"children":[134,135]}
+  {"parent":133,"arm":{"PLACE@store.1":"cut"},"children":[134,135]},
+  {"parent":0,"arm":{"PLACE@s_9baa9228c55e":"cut"},"children":[13,14]},
+  {"parent":14,"arm":{"PLACE@s_a36c73e442e6":"cut"},"children":[136,137]}
  ],
  "rows": [
   {"name":"expert-slots@nvfp4.k_12d0d67a11f0.dynamic",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":37.736617028713226,"tcompile_us":20.53644425339169,"eager_us":23560.433281792535,"kernels":[0,13,14]}}},
+   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":13.369513675570488,"tcompile_us":20.55217019209625,"eager_us":23562.650639960106,"kernels":[0,13,14,136,137]}}},
   {"name":"expert-sym@nvfp4.k_6ec74ea3a0da.dynamic",
    "kernel":1,
    "bindings":{"num_tokens":512},
@@ -5825,5 +5879,20 @@
    "bindings":{"num_tokens":8},
    "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
    "knobs":{"REDUCE@map.1/map.2/inner":"","REDUCE@map.2/map.2/inner":"","WORK":"","RASTER":""},
-   "measurements":{"emmy_us":3.2449522987008095,"reference_us":3.2742745243012905,"reference_backend":"same-input-greedy","tried":1}}
+   "measurements":{"emmy_us":3.2449522987008095,"reference_us":3.2742745243012905,"reference_backend":"same-input-greedy","tried":1}},
+  {"name":"expert-slots@nvfp4.k_12d0d67a11f0.dynamic.k_e10014028d49",
+   "kernel":13,
+   "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
+   "knobs":{"WORK":"t128","TILE":"","REDUCE":"coop/v8","STAGE":"","RASTER":""},
+   "measurements":{"emmy_us":7.424291223287582,"reference_us":7.691722828894854,"reference_backend":"same-input-greedy","tried":101}},
+  {"name":"expert-slots@nvfp4.k_12d0d67a11f0.dynamic.k_a726edfc3a01",
+   "kernel":136,
+   "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
+   "knobs":{"WORK":"t16x8","REDUCE":"coop/v8","RASTER":""},
+   "measurements":{"emmy_us":4.346785135567188,"reference_us":4.687999840825796,"reference_backend":"same-input-greedy","tried":100}},
+  {"name":"expert-slots@nvfp4.k_12d0d67a11f0.dynamic.k_c95cd7294299",
+   "kernel":137,
+   "pins":{"FAST_MATH":false,"FAST_EXP":false,"F16_MMA_F32_ACC":false,"FP8_MMA":false,"TF32_MMA":false,"F32_AS_BF16_MMA":false,"FAST_DIV":false,"FAST_SQRT":false,"FLUSH_TO_ZERO":false,"CONTRACT_FMA":true},
+   "knobs":{"WORK":"t32","TILE":"f1","REDUCE":"","STAGE":"","RASTER":""},
+   "measurements":{"emmy_us":0.8651988464407623,"reference_us":1.0800567688420415,"reference_backend":"same-input-greedy","tried":100}}
  ]}
