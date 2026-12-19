@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::normalize_body;
 use super::testing::{body, text};
 use crate::Name;
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::{ElementwiseOp, Eval, Operation};
 use crate::expr::{Expr, Expression, LitType, Num};
@@ -192,10 +192,10 @@ impl Run {
         place: &[i64],
         walk: Option<&Arc<Subroutine>>,
     ) -> Num {
-        if let Some(seed) = &sub.seed
-            && place[0] < 0
-        {
-            return self.call(seed, &place[1..], None);
+        match &sub.seed {
+            Some(Seed::Value(seed)) if place[0] < 0 => return self.call(seed, &place[1..], None),
+            Some(Seed::Number(number)) if place[0] < 0 => return number.value,
+            _ => {}
         }
         let walk = if sub.is_recurrence() { Some(sub) } else { walk };
         let key = (object(Some(sub)), object(walk), place.to_vec());

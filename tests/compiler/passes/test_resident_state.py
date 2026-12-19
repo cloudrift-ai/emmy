@@ -1,6 +1,7 @@
-"""A carried state kept in register fragments (``STAGE=d1/reg``): the steps as one loop inside the CTA."""
+"""A state kept in register fragments (``STAGE=d1/reg``) by the kernel launched once a step: the steps as one loop
+inside the CTA."""
 
-from importlib import import_module
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -18,7 +19,8 @@ from emmy.compiler.ir.schedule.classic.schedule import classic_state_tile_keys
 from emmy.compiler.ir.stmt import Loop, Write
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.lowering.kernel._resident import Unresident, resident_walk
+from emmy.compiler.pipeline.passes.lowering.kernel._registers import Unresident, resident_walk
+from emmy.compiler.pipeline.passes.tile._row import _resident_tiles, launched, one_step
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, statements
 
@@ -94,7 +96,9 @@ for a0 in 0..{_STEPS}:
 
 
 def _row(n: int, atom: str = "mma_m16n8k16_f16_f32") -> dict:
-    return {"FAST_MATH": True, "PLACE": "fuse", "WORK": "w2x1", "STAGE": "d1/reg", "TILE": f"{atom}/f1x{n // 8}/k4"}
+    """A register row of the kernel whole: no cut, and no split across the sequence, whose pieces hold no state."""
+    pins = {"PLACE": "fuse", "REDUCE@map.1/scan": "", "WORK": "w2x1", "STAGE": "d1/reg", "TILE": f"{atom}/f1x{n // 8}/k4"}
+    return {"FAST_MATH": True, **pins}
 
 
 def _feed(n: int, seed: int = 0) -> dict:
@@ -121,9 +125,17 @@ def _reference(feed: dict, *, row_first: bool = False) -> np.ndarray:
 
 
 def _lifted(n: int, **layout) -> TileOp:
+    """The kernel as lifted, which runs its steps itself, bound to its node's buffers as the schedule reads it."""
     graph = Pipeline.build(["tile/lift"], select=["lift"]).run(_graph(n, **layout))
-    (tile,) = (node.op for node in graph.nodes.values() if isinstance(node.op, TileOp))
-    return tile
+    (node,) = (node for node in graph.nodes.values() if isinstance(node.op, TileOp))
+    return replace(node.op, outputs=dict(zip(node.buffer_names(), node.outputs, strict=True)))
+
+
+def _one_step(n: int, **layout) -> TileOp:
+    """The kernel lifted as one step of its state: the form registers keep the state of."""
+    step = one_step(_lifted(n, **layout))
+    assert step is not None, "the kernel can be launched once a step"
+    return step
 
 
 def test_the_steps_run_as_one_loop_and_the_state_has_no_store():
@@ -133,7 +145,7 @@ def test_the_steps_run_as_one_loop_and_the_state_has_no_store():
     with pinned_knobs(_row(n)):
         compiled, kernels = compile_with_kernels(_graph(n), ctx=Context.from_target((12, 0)))
     (kernel,) = kernels.values()
-    (step,) = _lifted(n).place.serial
+    (step,) = _one_step(n).place.serial
     (loop,) = [stmt for stmt in statements(kernel, Loop) if stmt.axis.name == step.name]
     assert not kernel.serial and not statements(kernel, Write)
     assert {store.dst_buffer for store in statements(kernel, RegStore)} == {"out"}
@@ -145,7 +157,7 @@ def test_the_row_and_the_column_are_what_the_step_does_with_a_cell_not_where_it_
     """The step folds over the key, so the key is the state's column; a product takes the value from the state
     alone, so the value is its row. A state stored with the value ahead of the key has the same matrix: the same
     column and row, wherever its store keeps them."""
-    for state in (_lifted(32).resident_state, _lifted(32, row_first=True).resident_state):
+    for state in (_one_step(32).resident_state, _one_step(32, row_first=True).resident_state):
         # The output is stored head by key by value: its matrix does not follow the state's store.
         (out,) = state.outputs
         _, head, key, value = (entry.name for entry in out.write.index)
@@ -158,7 +170,7 @@ def test_a_value_that_does_not_read_the_column_is_computed_once():
     """``k S`` reads the state's row and no column, so it is one product for every column block of the state:
     its atom steps number the product's axis over ``atom_k``, not that times the column blocks."""
     n, atom = 32, ATOM_REGISTRY["mma_m16n8k16_f16_f32"]
-    body = resident_walk(_lifted(n), atom, 2, 4).body
+    body = resident_walk(_one_step(n), atom, 2, 4).body
     assert len(list(body.iter_of_type(MmaSyncPtx))) == n // atom.atom_k
     # The same holds for a read of memory: ``g`` and ``v`` read no column, so each is one block, and ``k`` at the
     # state's column is a block for each.
@@ -169,9 +181,9 @@ def test_a_value_that_does_not_read_the_column_is_computed_once():
 def test_a_state_the_fragments_do_not_tile_is_not_offered():
     """Sixteen rows a warp and eight columns a fragment: a state of 24 rows has no register row, and the builder
     says why."""
-    assert _lifted(24).resident_state is None
+    assert _one_step(24).resident_state is None
     with pytest.raises(Unresident, match="whole fragments"):
-        resident_walk(_lifted(24), ATOM_REGISTRY["mma_m16n8k16_f16_f32"], 2, 4)
+        resident_walk(_one_step(24), ATOM_REGISTRY["mma_m16n8k16_f16_f32"], 2, 4)
 
 
 @pytest.mark.parametrize("name", _ATOMS)
@@ -180,7 +192,7 @@ def test_a_states_fragments_become_the_operands_of_the_atom_that_reads_them(name
     f32 elements as they are for a TF32 one. Left untold it packed halves for every atom, and a bfloat16 product
     read them as bfloat16."""
     atom = ATOM_REGISTRY[name]
-    body = resident_walk(_lifted(32), atom, 2, 4).body
+    body = resident_walk(_one_step(32), atom, 2, 4).body
     repacks = list(body.iter_of_type(FragmentRepack))
     assert repacks and {repack.ab_dtype for repack in repacks} == {atom.ab_dtype}
     # An operand of 32-bit floats is the columns of one accumulator; a pair of halves takes two.
@@ -193,11 +205,11 @@ def test_registers_offer_the_tf32_atom_under_its_gate_and_the_split_to_a_row_alo
     whatever the gate says."""
     from emmy.compiler.ir.schedule.classic import ClassicProblem
 
-    schedule = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule")
     tile, ctx = _lifted(32), Context.from_target((12, 0))
-    tiles = schedule._resident_tiles(tile, ctx)
+    serial = launched(tile, "out")
+    tiles = _resident_tiles(serial, ctx)
     assert {plan.atom.name for plan in tiles} >= {"mma_m16n8k16_f16_f32", "mma_m16n8k8_tf32_f32", "mma_m16n8k8_tf32x3_f32"}
-    serial = schedule.serial_form(tile, "out").scheduled()
+    serial = serial.scheduled()
 
     def offered(row=None, **gates) -> set[str]:
         problem = ClassicProblem(serial, ctx, row=row or {}, state_stages=(Stage(transport="reg"),), state_tiles=tiles, **gates)

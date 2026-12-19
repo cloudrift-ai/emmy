@@ -471,7 +471,8 @@ named, and it has cells — a delta rule's step reads OTHER cells of its own sta
 the steps OUTSIDE the cells and the state kept across them. A recurrence spells that as a `Subroutine` whose first
 parameter is the step and the rest the cell, and whose body reads itself one step back with `Recur` (`v = recur(p0 - 1,
 k, p2)`), at any cell; its `seed` is a subroutine over the cells, the value before the first step (`sub S(...) -> v seed
-T[b]:`, the buffers the seed reads). A `Recur` names no target, so a subroutine never holds itself. The body around it
+T[b]:`, the buffers the seed reads), or one number (`seed 0.0`): the normal form writes a seed that is a literal and
+nothing else in place, and a read before the first step binds the number. A `Recur` names no target, so a subroutine never holds itself. The body around it
 reads the recurrence at a step with a `Call` like any subroutine. A recurrence's own body holds every operation
 (`recurrence` in `loop/assembly` writes it from a body that stores the state at its step and reads it one step back).
 Several states are one recurrence each, and a recurrence may be called from inside the step of another: its state starts
@@ -495,10 +496,10 @@ stored there. The seed comes back beside the body. A kernel that runs the steps 
 own buffer, in a slot ahead of the first step (`seeded`, over the nests as `storing_nests` hands them out): a step
 loads the slot at its own coordinate and stores the next one, which is how the host runner and the lift read such a
 kernel.
-Where a kernel is the steps of its states and nothing else, the Tile lift takes the loop of the step as the kernel's
-serial axis instead: the term is one step, the store into the state one of the kernel's stores, and a load of the
-state a slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes those steps as launches in order over a state
-buffer, or, where the row's `STAGE` keeps the state in shared memory or registers, inside a CTA as a loop.
+The Tile lift keeps that form for every kernel. Where the loop of the step is outermost and reads the state one step
+back, the classic schedule may launch the kernel once a step instead, along a serial axis
+(`ir/tile/ARCHITECTURE.md`): the term is then one step, and the state a buffer in global memory or register fragments.
+Kept in one launch, the state is in global or shared memory.
 
 **A loop may walk a range.** A `Loop` states where its axis walks when that is not all of it: a start and an exclusive
 end (`axis::Range`), each an integer of the coordinates around the loop and the symbolic dims. Its text is

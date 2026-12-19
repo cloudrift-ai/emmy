@@ -463,9 +463,7 @@ mod tests {
         // A value it reads off a recurrence is one like any other.
         let walked = |sum: &str| {
             normal(&format!(
-                "sub start(i in 0..4) -> z:
-  let f32 z = 1.0
-sub walk(t in 0..8, i in 0..4) -> s seed start[]:
+                "sub walk(t in 0..8, i in 0..4) -> s seed 1.0:
   f32 x = load X[t, i]
   back = recur(t - 1, i)
   s = x * back

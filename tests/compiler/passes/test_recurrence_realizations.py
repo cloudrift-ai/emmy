@@ -1,0 +1,69 @@
+"""Each recurrence is one Tile kernel, a loop of its term over a buffer of its own, with two realizations the
+schedule chooses between: the kernel launched once a step, and its steps run inside one launch. Both compute what the
+program does, on the card, for the chunk rule at one and at four chunks, the triangular solve and the delta rule."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+
+from emmy.commands.trace import graph_from_code
+from emmy.compiler.ir.cuda import CudaOp
+from emmy.compiler.pipeline.search.pins import pinned_knobs
+from tests.compiler.helpers import compile_with_kernels, requires_cuda, uncut
+from tests.compiler.passes.test_roll_recurrence import _GATED_DELTA_RULE, _INVERSE, _ONE_CHUNK, _delta, _inputs
+
+_CASES = {
+    "one chunk": (_ONE_CHUNK, ("q", "k", "v", "g", "beta")),
+    "four chunks": (_GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2"), ("q", "k", "v", "g", "beta")),
+    "solve": (_INVERSE.format(n=16), ("a",)),
+    "delta rule": (_delta(cat=True), ("q", "k", "v", "g")),
+}
+
+#: Each state in global memory, and no reduction split across the steps (a walk, which leaves no state): a kernel
+#: whose steps are its outermost loop is launched once a step.
+_LAUNCHED = {"FAST_MATH": False, "REDUCE": "", "STAGE": "", "STAGE@map.1/scan": "serial"}
+#: Each state in shared memory, the steps of the whole kernel run inside one launch.
+_ONE_LAUNCH = {"FAST_MATH": False, "WORK": "t32", "STAGE@map.1/scan": "d1/smem"}
+
+
+def _compiled(code: str, pins: dict, **kwargs):
+    graph, _, (module, _, _) = graph_from_code(code)
+    with pinned_knobs(pins):
+        compiled, _ = compile_with_kernels(graph, **kwargs)
+    return graph, module, compiled
+
+
+def _matches_eager(graph, module, compiled, inputs: tuple[str, ...]) -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+
+    arrays = _inputs(graph)
+    result, _ = run_program(compiled, arrays)
+    reference = module(*(torch.from_numpy(arrays[name]) for name in inputs))
+    for got, want in zip(result.outputs.values(), reference if isinstance(reference, tuple) else (reference,), strict=True):
+        np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
+
+
+def _launches(compiled) -> list[tuple]:
+    return [node.op.serial for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("case", list(_CASES))
+def test_a_recurrence_launched_once_a_step_matches_eager_on_the_gpu(case: str) -> None:
+    code, inputs = _CASES[case]
+    graph, module, compiled = _compiled(code, _LAUNCHED)
+    assert any(_launches(compiled)), "a kernel is launched once a step"
+    _matches_eager(graph, module, compiled, inputs)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("case", list(_CASES))
+def test_a_recurrence_whose_steps_run_inside_one_launch_matches_eager_on_the_gpu(case: str) -> None:
+    code, inputs = _CASES[case]
+    graph, module, compiled = _compiled(code, _ONE_LAUNCH, decide=uncut())
+    assert not any(_launches(compiled)), "every kernel runs its steps inside one launch"
+    _matches_eager(graph, module, compiled, inputs)

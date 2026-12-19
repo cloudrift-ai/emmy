@@ -165,13 +165,13 @@ def promoted_sweep(op, output_specs: tuple[OutputSpec, ...], *, free: tuple[Axis
     nodes = tuple(site.node for site in sites(op))
     contractions = tuple(node for node in nodes if node.as_contraction() is not None)
     reduces = tuple(node for node in nodes if isinstance(node, Fold) and node.axis is not None)
-    one_block = all(axis.extent.is_static and axis.extent.as_static() == 1 for axis in free)
+    gridless = all(axis.extent.is_static and axis.extent.as_static() == 1 for axis in free)
     return {
         name
         for name in shared
         if (rides[0][name].is_static and rides[0][name].as_static() == 1)
         or any(any(name in edge.free_axes for edge in con.operands) for con in contractions)
-        or (all(name in reduce.free_axes for reduce in reduces) and (reduces or one_block))
+        or (all(name in reduce.free_axes for reduce in reduces) and (reduces or gridless))
     }
 
 

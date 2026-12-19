@@ -24,6 +24,7 @@ from emmy.compiler.ir.stmt import Body, Write
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.passes.tile import _compose_walk as compose_walk
 from emmy.compiler.pipeline.passes.tile._fromloop import carried, stored_form
+from emmy.compiler.pipeline.passes.tile._row import one_step
 from tests.compiler.helpers import recurrent, requires_cuda
 
 
@@ -75,7 +76,7 @@ def _composed(graph: Graph) -> Graph:
     """``graph`` with its one kernel that carries a state replaced by the kernels of the composition of its steps,
     each buffer of theirs shaped as the walk's output."""
     (node,) = (node for node in graph.nodes.values() if _carries(node.op))
-    walk = compose_walk.walk_of(*(carried(node.op) if isinstance(node.op, TileOp) else stored_form(node.op.body)))
+    walk = compose_walk.walk_of(*(carried(one_step(node.op)) if isinstance(node.op, TileOp) else stored_form(node.op.body)))
     tensor = node.outputs[0]
     result = Graph()
     for node_id in graph.topological_order():
@@ -109,8 +110,10 @@ def _inputs(batch: int, rows: int, names: tuple[str, ...] = ("a",)) -> dict[str,
 
 
 def _carries(op) -> bool:
+    """Whether ``op`` runs the steps of a state: a kernel that can be launched once a step, or a Loop kernel that
+    holds a recurrence."""
     if isinstance(op, TileOp):
-        return op.carries
+        return one_step(op) is not None
     return isinstance(op, LoopOp) and any(target.seed is not None for target in definitions(op.body))
 
 

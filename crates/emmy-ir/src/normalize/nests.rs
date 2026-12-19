@@ -32,7 +32,7 @@ use super::ranges::{canonical_directions, reductions_to_turn};
 use super::siblings::reductions_apart;
 use super::{extend_simplify_ctx, operations, until_final};
 use crate::axis::{Axis, Dim};
-use crate::body::{Body, Subroutine, exposed_defines, free_names};
+use crate::body::{Body, Seed, Subroutine, exposed_defines, free_names};
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expr, Expression, Interval, SimplifyCtx};
 use crate::numbering::{Chains, Form, Number, Place, digest, touches};
@@ -513,7 +513,7 @@ fn loads_within(
             _ => {}
         }
     }
-    if let Some(seed) = &target.seed {
+    if let Some(seed) = target.seed.as_ref().and_then(Seed::value) {
         let cell: Vec<Expression> = target.axes[1..]
             .iter()
             .map(|axis| spelled(&Expression::var(&axis.name)))
@@ -1999,9 +1999,7 @@ for j in 0..4:
     fn a_call_of_a_recurrence_loads_no_step_past_the_one_it_names() {
         let kernel = |step: &str| {
             format!(
-                "sub zero(p0 in 0..4) -> z:
-  let z = 0.0
-sub state(p0 in 0..8, p1 in 0..4) -> new seed zero[]:
+                "sub state(p0 in 0..8, p1 in 0..4) -> new seed 0.0:
   old = recur(p0 - 1, p1)
   k = load kept[p0, p1]
   new = old + k

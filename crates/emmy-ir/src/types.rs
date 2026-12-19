@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::{DType, promote};
 use crate::elementwise::Operation;
 use crate::expr::{CastTarget, Expr, Expression, LitType};
@@ -200,14 +200,19 @@ pub(crate) fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> 
     through.then_some((name, value))
 }
 
-/// The type of what `sub` returns, read once: a recurrence starts from its seed and has its type.
+/// The type of what `sub` returns, read once: a recurrence starts from its seed and has its type, a number's the one a
+/// binding of it says none takes.
 pub(crate) fn returned(sub: &Arc<Subroutine>, made: &mut Returned) -> Option<DType> {
     let key = Arc::as_ptr(sub) as usize;
     if let Some(found) = made.get(&key) {
         return *found;
     }
     let dtype = match &sub.seed {
-        Some(seed) => returned(seed, made),
+        Some(Seed::Value(seed)) => returned(seed, made),
+        Some(Seed::Number(number)) => type_under(
+            &Expression::literal(number.value, number.dtype),
+            &HashMap::new(),
+        ),
         None => types_of(&sub.body, made, &mut |_, _| ())
             .get(&sub.result)
             .copied(),

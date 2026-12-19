@@ -90,17 +90,15 @@ def test_featureless_candidates_survive_the_bayesian_phase_without_repeats():
 
 
 def test_candidates_spell_the_carried_states_storage_on_every_row_that_can_hold_it():
-    """A kernel that carries a state has a ``STAGE`` site for it, at the carrying fold. Every schedule row offers the state in global
-    memory; the rows a one-dimensional cooperative thread tile runs offer it in shared memory too, and no other."""
+    """A kernel that carries a state has a ``STAGE`` site for it, at the carrying fold. Its rows offer the state in
+    global memory in one launch and launched once a step (``serial``), and in shared memory, whose rows a
+    one-dimensional thread tile runs and no other."""
     with pinned_knobs({"FAST_MATH": True}):
         _, rows = schedule_space(_carried_state_graph(), Context.from_target((7, 0)))
-    arms: dict[tuple, set] = {}
-    for row in rows:
-        arms.setdefault(tuple(sorted((k, v) for k, v in row.items() if k != _SCAN)), set()).add(row[_SCAN])
-    assert arms and all("WORK" in dict(schedule) for schedule in arms)
-    shared = {dict(schedule)["WORK"] for schedule, offered in arms.items() if offered == {"", "d1/smem"}}
+    assert rows and all("WORK" in row for row in rows)
+    assert {row[_SCAN] for row in rows} == {"", "serial", "d1/smem"}
+    shared = {row["WORK"] for row in rows if row[_SCAN] == "d1/smem"}
     assert shared and all(work.startswith("t") and "x" not in work for work in shared)
-    assert all(offered == {""} for schedule, offered in arms.items() if dict(schedule)["WORK"] not in shared)
 
 
 def test_a_two_valued_knob_keeps_its_arms_apart_and_the_other_arm_is_proposed_next():

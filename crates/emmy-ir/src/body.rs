@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::expr::{Expression, Num};
+use crate::expr::{Expression, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
 use crate::numbering::{Key, Number, expression_key, subroutine_number};
 use crate::statement::{Roles, Statement, StatementType};
@@ -1014,6 +1014,58 @@ pub fn free_names(stmt: &Statement) -> Vec<Name> {
     unique(reads.into_iter().filter(|name| !defined.contains(name)))
 }
 
+/// What a recurrence holds before its first step: a value over its cell, or one number at every cell, which a read
+/// before the first step binds in place.
+#[derive(Clone, Debug)]
+pub enum Seed {
+    Value(Arc<Subroutine>),
+    Number(Lit),
+}
+
+impl Seed {
+    /// The subroutine it is, where it is a value.
+    pub fn value(&self) -> Option<&Arc<Subroutine>> {
+        match self {
+            Seed::Value(value) => Some(value),
+            Seed::Number(_) => None,
+        }
+    }
+
+    /// It with its value what `over` makes of it; a number stays.
+    pub fn map<E>(
+        &self,
+        over: impl FnOnce(&Arc<Subroutine>) -> std::result::Result<Arc<Subroutine>, E>,
+    ) -> std::result::Result<Seed, E> {
+        Ok(match self {
+            Seed::Value(value) => Seed::Value(over(value)?),
+            Seed::Number(_) => self.clone(),
+        })
+    }
+
+    /// Its read at `cell`, bound to `name`: a call of the value, or the number.
+    pub fn read(&self, name: Name, cell: Exprs) -> Arc<Statement> {
+        match self {
+            Seed::Value(value) => crate::statement::Call::of(name, value, cell),
+            Seed::Number(number) => Arc::new(Statement::Let(crate::statement::Let {
+                name,
+                value: Expression::literal(number.value, number.dtype),
+                dtype: None,
+            })),
+        }
+    }
+}
+
+/// Two seeds are one value by object, or one number.
+impl PartialEq for Seed {
+    fn eq(&self, other: &Seed) -> bool {
+        match (self, other) {
+            (Seed::Value(one), Seed::Value(other)) => Arc::ptr_eq(one, other),
+            (Seed::Number(one), Seed::Number(other)) => one == other,
+            _ => false,
+        }
+    }
+}
+
 /// One shared, read-only value with explicit coordinate parameters: a reduction, or a value a cut can store.
 /// Compared by object, and a normal form's subroutines are one object per content
 /// ([`canonical_subroutine`](crate::normalize::canonical_subroutine)).
@@ -1023,8 +1075,8 @@ pub struct Subroutine {
     pub body: Body,
     pub result: Name,
     /// The value before the first step, where this is a recurrence: a subroutine over the parameters after the
-    /// step, the cell. The body reads the recurrence one step back through `Recur`.
-    pub seed: Option<Arc<Subroutine>>,
+    /// step, the cell, or a number. The body reads the recurrence one step back through `Recur`.
+    pub seed: Option<Seed>,
     /// The buffers the body and the seed read, each once, in first appearance.
     pub buffers: Names,
     /// How many arguments this subroutine reads a recurrence at, where it has no seed and reads one: a value of a
@@ -1050,7 +1102,7 @@ impl Subroutine {
         axes: Axes,
         body: Body,
         result: Name,
-        seed: Option<Arc<Subroutine>>,
+        seed: Option<Seed>,
     ) -> Result<Arc<Subroutine>> {
         Subroutine::formed(name, axes, body, result, seed, None)
     }
@@ -1061,7 +1113,7 @@ impl Subroutine {
         axes: Axes,
         body: Body,
         result: Name,
-        seed: Option<Arc<Subroutine>>,
+        seed: Option<Seed>,
         content: Arc<str>,
     ) -> Result<Arc<Subroutine>> {
         Subroutine::formed(name, axes, body, result, seed, Some(content))
@@ -1072,7 +1124,7 @@ impl Subroutine {
         axes: Axes,
         body: Body,
         result: Name,
-        seed: Option<Arc<Subroutine>>,
+        seed: Option<Seed>,
         canonical: Option<Arc<str>>,
     ) -> Result<Arc<Subroutine>> {
         if body.stmts().iter().any(|stmt| stmt.has_side_effects()) {
@@ -1106,10 +1158,15 @@ impl Subroutine {
             }
             read = Some(at);
         }
-        if let Some(seed) = &seed {
+        if axes.is_empty() && seed.is_some() {
+            return Err(Error::Value(
+                "a recurrence's first parameter is its step".into(),
+            ));
+        }
+        if let Some(seed) = seed.as_ref().and_then(Seed::value) {
             let cell: Vec<_> = axes.iter().skip(1).map(|axis| &axis.extent).collect();
             let seeded: Vec<_> = seed.axes.iter().map(|axis| &axis.extent).collect();
-            if axes.is_empty() || cell != seeded {
+            if cell != seeded {
                 return Err(Error::Value(
                     "a recurrence's seed is a subroutine over its cell: the parameters after the step".into(),
                 ));
@@ -1121,10 +1178,11 @@ impl Subroutine {
             }
         }
         let buffers: Names = unique(
-            stmts
-                .iter()
-                .flat_map(|stmt| stmt.external_reads())
-                .chain(seed.iter().flat_map(|seed| seed.buffers.iter().copied())),
+            stmts.iter().flat_map(|stmt| stmt.external_reads()).chain(
+                seed.iter()
+                    .flat_map(Seed::value)
+                    .flat_map(|seed| seed.buffers.iter().copied()),
+            ),
         )
         .into();
         let open = read.filter(|_| seed.is_none());
@@ -1154,11 +1212,9 @@ impl Subroutine {
         self: &Arc<Self>,
         axes: Axes,
         body: Body,
-        seed: Option<Arc<Subroutine>>,
+        seed: Option<Seed>,
     ) -> Result<Arc<Subroutine>> {
-        let same = body.ptr_eq(&self.body)
-            && seed.as_ref().map(Arc::as_ptr) == self.seed.as_ref().map(Arc::as_ptr)
-            && Arc::ptr_eq(&axes, &self.axes);
+        let same = body.ptr_eq(&self.body) && seed == self.seed && Arc::ptr_eq(&axes, &self.axes);
         if same {
             return Ok(self.clone());
         }
@@ -1183,7 +1239,9 @@ impl Subroutine {
             return Ok(found.clone());
         }
         let seed = self.seed.as_ref();
-        let seed = seed.map(|seed| seed.mapped(over, made)).transpose()?;
+        let seed = seed
+            .map(|seed| seed.map(|seed| seed.mapped(over, made)))
+            .transpose()?;
         let body = self.body.mapped(over, made)?;
         let found = over(self.with_parts(self.axes.clone(), body, seed)?)?;
         made.insert(key, found.clone());
@@ -1221,10 +1279,12 @@ impl Subroutine {
             .zip(buffers.iter().cloned())
             .collect();
         let body = self.body.rename_buffers(&mapping);
-        let seed = self
-            .seed
-            .as_ref()
-            .map(|seed| seed.with_buffers(seed.buffers.iter().map(|name| mapping[name]).collect()));
+        let seed = self.seed.as_ref().map(|seed| match seed {
+            Seed::Value(seed) => Seed::Value(
+                seed.with_buffers(seed.buffers.iter().map(|name| mapping[name]).collect()),
+            ),
+            number => number.clone(),
+        });
         let distinct = buffers.iter().collect::<HashSet<_>>().len() == buffers.len();
         let renamed = Arc::new(Subroutine {
             name: self.name,

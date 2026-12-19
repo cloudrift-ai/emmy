@@ -25,7 +25,8 @@ from emmy.compiler.ir.tile.ops import UnbindableProjection
 from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
-from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, scheduled_form
+from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._row import schedule_terms
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from emmy.compiler.pipeline.search.pool import PoolSample
 from emmy.compiler.pipeline.search.ranking import enumerate_graph
@@ -238,7 +239,8 @@ def test_the_codec_respells_a_value_the_builder_does_not_read(graph, pins, spell
     (tile,) = (node.op for node in cut.nodes.values() if isinstance(node.op, TileOp))
     with pinned_knobs(pins):
         leaf = next(iter_leaves(classic_forks(tile, tile.knobs, ctx))).knobs
-    codec = ClassicScheduleCodec(ClassicScheduleContext(scheduled_form(tile, tile.name), ctx))
+    ((term, _, _),) = schedule_terms(tile, ctx, tile.name)  # a kernel with no state is offered on itself alone
+    codec = ClassicScheduleCodec(ClassicScheduleContext(term.scheduled(), ctx))
     row = {key: leaf[key] for key in codec.keys()}
     assert {key: row[key] for key in spelled} != spelled
     assert codec.canonical({**row, **spelled}) == row

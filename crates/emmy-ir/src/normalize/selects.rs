@@ -1821,9 +1821,7 @@ for i in 0..8:
             )
         };
         format!(
-            "sub start(i in 0..8) -> z:
-  let f32 z = 0.0
-sub S(t in 0..3, i in 0..8) -> s seed start[]:
+            "sub S(t in 0..3, i in 0..8) -> s seed 0.0:
   x = load a[8 * t + i]
   back = recur(t - 1, i)
   s = x + back

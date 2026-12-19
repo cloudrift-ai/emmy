@@ -661,8 +661,8 @@ store(out, S)
 **Row.** A static loop over one matrix state, with maps and additive products, takes register storage:
 `WORK=w<M>x1`, `STAGE=d1/reg` at the state's route, which keeps the state in registers across all steps of one
 launch, and at the same route a `TILE` of an f16 atom with `f1x<N>` covering the state's columns. Any other
-recurrence a kernel carries is one launch per step over a state buffer, or `STAGE=d1/smem` where one CTA owns the whole
-state. A kernel that runs its steps itself runs them inside one launch, its own buffers in global memory or, under
+recurrence a kernel carries keeps its state in a global buffer, inside one launch or one launch per step (`serial`),
+or `STAGE=d1/smem` where one CTA owns the whole state. A kernel that runs its steps itself runs them inside one launch, its own buffers in global memory or, under
 `STAGE=d1/smem`, in the shared memory of the block that owns them (`ir/schedule/ARCHITECTURE.md`).
 
 **Verdict: gap, and most of it is evidence.** The recurrence of a 27B-class layer (48 heads, head size 128), RTX 5090,
