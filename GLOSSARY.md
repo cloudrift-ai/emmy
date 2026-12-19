@@ -189,11 +189,12 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   folded value selected against its seed past the end (`TileOp.masked`).
 - **Carried state** — A recurrence's state. In Loop IR a recurrence is a subroutine with a seed: its first parameter is
   the step and the rest the cell, its body reads itself one step back (`recur(step - 1, cell)`, at any cell), and its
-  seed, a subroutine over the cells, is the value before the first step. The body around it calls it at a step. Its
-  steps are ordered and its step is any computation, so it has no op. A **value of a step** is a subroutine that reads
-  the recurrence a step back and has no seed: the step calls it, and a call from outside the step names the recurrence
-  (`call v[...](...) recur S[...]`). It is what a step computes beside its state that the rest of the kernel reads. No
-  cut takes it: the cut reads the kernel with it computed where it is read. The kernel may keep it instead
+  seed, a subroutine over the cells or one number (`seed 0.0`), is the value before the first step. The body around
+  it calls it at a step. Its steps are ordered and its step is any computation, so it has no op. A **value of a step**
+  is a subroutine that reads the recurrence a step back and has no seed: the step calls it, and a call from outside
+  the step names the recurrence (`call v[...](...) recur S[...]`). It is what a step computes beside its state that
+  the rest of the kernel reads. No cut takes it: the cut reads the kernel with it computed where it is read. The
+  kernel may keep it instead
   (`PLACE@s_<12 hex>=keep`, see Seam). A recurrence's storing kernel stores the state into a buffer
   whose first coordinate is the step, outside the loops over its cells, and reads that buffer one step back. In Tile IR
   a kernel that is the steps of its states and nothing else carries them: its term is one step and the loop of the

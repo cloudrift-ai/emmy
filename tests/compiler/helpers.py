@@ -23,7 +23,7 @@ def recurrent(body, seeds: Mapping[str, str | float]):
     from emmy.compiler.ir.expression import Literal, Var
     from emmy.compiler.ir.loop.analysis import BodyAnalysis
     from emmy.compiler.ir.loop.assembly import recurrence
-    from emmy.compiler.ir.stmt import Assign, Body, Load, Subroutine, parse_body
+    from emmy.compiler.ir.stmt import Body, Load, Subroutine, parse_body
 
     body = parse_body(body) if isinstance(body, str) else body
     for state, seed in seeds.items():
@@ -31,8 +31,8 @@ def recurrent(body, seeds: Mapping[str, str | float]):
         axes = {axis.name: axis for axis in scope.enclosing}
         cell = tuple(axes[entry.name] for entry in write.index[1:])
         at = tuple(Var(axis.name) for axis in cell)
-        first = Load(("seed",), seed, at) if isinstance(seed, str) else Assign("seed", Literal(float(seed)))
-        body = recurrence(body, state, Subroutine("seed", cell, Body((first,)), "seed"))
+        start = Subroutine("seed", cell, Body((Load(("seed",), seed, at),)), "seed") if isinstance(seed, str) else Literal(float(seed))
+        body = recurrence(body, state, start)
     return body
 
 

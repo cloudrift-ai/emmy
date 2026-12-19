@@ -17,7 +17,7 @@ use super::{
     assign, canonical_subroutine, extend_simplify_ctx, inner_ctx, until_final, with_bodies,
 };
 use crate::axis::Axis;
-use crate::body::{Body, Subroutine, free_names, ordered_sibling_defs};
+use crate::body::{Body, Seed, Subroutine, free_names, ordered_sibling_defs};
 use crate::expr::{Expression, SimplifyCtx};
 use crate::field::{Exprs, SubroutineRef};
 use crate::order::topological_sort;
@@ -88,7 +88,7 @@ fn source_statements(body: &Body, seen: &mut HashSet<usize>) -> usize {
                 let mut reach = Some(named);
                 while let Some(sub) = reach.filter(|sub| seen.insert(object(sub))) {
                     count += source_statements(&sub.body, seen);
-                    reach = sub.seed.as_ref();
+                    reach = sub.seed.as_ref().and_then(Seed::value);
                 }
             }
         }
@@ -113,10 +113,7 @@ fn expands(body: &Body, steps: bool, seen: &mut HashSet<usize>) -> bool {
                     || read_before_first(call).is_some()
                     || (seen.insert(object(&call.target.0))
                         && (expands(&call.target.body, steps, seen)
-                            || call
-                                .target
-                                .seed
-                                .as_ref()
+                            || (call.target.seed.as_ref().and_then(Seed::value))
                                 .is_some_and(|seed| expands(&seed.body, steps, seen))))
             }
             _ => false,
@@ -252,11 +249,13 @@ impl Expansion {
             }
             with_bodies(stmt, bodies)
         } else if let Statement::Call(call) = &**stmt {
-            let seed = read_before_first(call);
-            let call = seed.as_ref().unwrap_or(call);
+            // A read of the seed is the statement it is: a call of the value, or the number.
+            if let Some(seed) = read_before_first(call) {
+                return self.statement(&seed, stays, scopes, written, taken, placed);
+            }
             if kept(&call.target, self.steps) {
                 let target = self.subroutine(&call.target.0)?;
-                match seed.is_none() && Arc::ptr_eq(&target, &call.target.0) {
+                match Arc::ptr_eq(&target, &call.target.0) {
                     true => stmt.clone(),
                     false => Arc::new(Statement::Call(Call {
                         target: SubroutineRef(target),
@@ -355,19 +354,16 @@ impl Expansion {
             return Ok(known.clone());
         }
         // A seed is no call: it is what its recurrence starts from, and is written out like any body.
-        let seed = sub
-            .seed
-            .as_ref()
-            .map(|seed| self.subroutine(seed))
-            .transpose()?;
-        let mut reseeded = seed.filter(|new| !sub.seed.iter().any(|old| Arc::ptr_eq(new, old)));
+        let given = sub.seed.as_ref().and_then(Seed::value);
+        let seed = given.map(|seed| self.subroutine(seed)).transpose()?;
+        let mut reseeded = seed.filter(|new| given.is_some_and(|old| !Arc::ptr_eq(new, old)));
         let out = until_final(sub.clone(), "the expansion of a recurrence", |out| {
             let body = self.body(&out.body, &out.axes)?;
             let seed = reseeded.take();
             if body.ptr_eq(&out.body) && seed.is_none() {
                 return Ok(None);
             }
-            let seed = seed.or_else(|| out.seed.clone());
+            let seed = seed.map(Seed::Value).or_else(|| out.seed.clone());
             let formed = out.with_parts(out.axes.clone(), body, seed)?;
             match formed.is_recurrence() {
                 true => canonical_subroutine(&formed).map(Some),

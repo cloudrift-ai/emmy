@@ -1,5 +1,5 @@
 //! Where a recurrence is read at its seed: before its first step, and at a cell no earlier step defined. Both reads are
-//! calls of the seed.
+//! reads of the seed: a call of it, or the number it is.
 //!
 //! A call that names a step before the first one is a read of the seed wherever it stands ([`read_before_first`]).
 //!
@@ -19,10 +19,9 @@ use std::sync::Arc;
 
 use super::subroutines::RETURN;
 use super::{inner_ctx, with_bodies};
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed};
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expression, IntegerPolyhedron, SimplifyCtx};
-use crate::field::SubroutineRef;
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -36,15 +35,15 @@ struct Ahead {
 
 /// `stored`, the kernel that stores a recurrence (`normalize::subroutines`), with every read of the recurrence at a
 /// coordinate no earlier step reached a call of its `seed`.
-pub(crate) fn read_recurrence_seeds(stored: &Body, seed: &Arc<Subroutine>) -> Result<Body> {
+pub(crate) fn read_recurrence_seeds(stored: &Body, seed: &Seed) -> Result<Body> {
     match ahead(stored) {
         Some(found) => seeded_calls(stored, &found, seed, &SimplifyCtx::empty()),
         None => Ok(stored.clone()),
     }
 }
 
-/// `call`, where it calls a recurrence at a step before its first, as the call of the seed at the same cell.
-pub(crate) fn read_before_first(call: &Call) -> Option<Call> {
+/// `call`, where it calls a recurrence at a step before its first, as the read of the seed at the same cell.
+pub(crate) fn read_before_first(call: &Call) -> Option<Arc<Statement>> {
     let seed = call.target.seed.as_ref()?;
     let step = call
         .args
@@ -52,12 +51,7 @@ pub(crate) fn read_before_first(call: &Call) -> Option<Call> {
         .filter(|step| step.free_vars().is_empty())?;
     let step = step.simplify(&SimplifyCtx::empty()).ok()?;
     step.int_literal().filter(|step| *step < 0)?;
-    Some(Call {
-        name: call.name,
-        target: SubroutineRef(seed.clone()),
-        args: call.args[1..].to_vec().into(),
-        recur: None,
-    })
+    Some(seed.read(call.name, call.args[1..].to_vec().into()))
 }
 
 fn ahead(body: &Body) -> Option<Ahead> {
@@ -121,12 +115,7 @@ fn ahead(body: &Body) -> Option<Ahead> {
     None
 }
 
-fn seeded_calls(
-    body: &Body,
-    found: &Ahead,
-    seed: &Arc<Subroutine>,
-    ctx: &SimplifyCtx,
-) -> Result<Body> {
+fn seeded_calls(body: &Body, found: &Ahead, seed: &Seed, ctx: &SimplifyCtx) -> Result<Body> {
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
         let mut stmt = stmt.clone();
@@ -155,7 +144,7 @@ fn seeded_calls(
             )
             .simplify(ctx)?;
             if past.range(ctx).is_some_and(|range| range.lo >= 0) {
-                stmt = Call::of(recur.name, seed, recur.args[1..].to_vec().into());
+                stmt = seed.read(recur.name, recur.args[1..].to_vec().into());
             }
         }
         out.push(stmt);

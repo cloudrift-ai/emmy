@@ -25,7 +25,7 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.expression import Literal, Var
+from emmy.compiler.ir.expression import Literal, Var, promoted_dtype
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import (
     NotSupported,
@@ -503,7 +503,8 @@ def rootmost(tile: TileOp, seams) -> Seam | None:
     frontier, level = [outlined(tile)], 1
     while frontier:
         called = [call.target for stmts in frontier for call in stmts.iter_of_type(Call)]
-        found = [target for target in (*called, *(target.seed for target in called if target.seed is not None)) if target not in depth]
+        seeds = (target.seed for target in called if isinstance(target.seed, Subroutine))
+        found = [target for target in (*called, *seeds) if target not in depth]
         depth.update((target, level) for target in found)
         frontier, level = [target.body for target in dict.fromkeys(found)], level + 1
     stored = [seam for seam in seams if seam.target is not None]
@@ -631,7 +632,8 @@ def value_dtype(target: Subroutine, inputs, known: dict, state=None):
     if target.seed is None:
         known[target] = _returned(target, inputs, known, None)
         return known[target]
-    seeded = value_dtype(target.seed, inputs, known)
+    number = isinstance(target.seed, Literal)
+    seeded = get_dtype(promoted_dtype(target.seed, lambda _: None)) if number else value_dtype(target.seed, inputs, known)
     state = _promoted(seeded, _returned(target, inputs, known, seeded))
     if state != seeded and _promoted(seeded, _returned(target, inputs, known, state)) != state:
         state = None

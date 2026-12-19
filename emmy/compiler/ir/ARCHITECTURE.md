@@ -471,7 +471,8 @@ named, and it has cells — a delta rule's step reads OTHER cells of its own sta
 the steps OUTSIDE the cells and the state kept across them. A recurrence spells that as a `Subroutine` whose first
 parameter is the step and the rest the cell, and whose body reads itself one step back with `Recur` (`v = recur(p0 - 1,
 k, p2)`), at any cell; its `seed` is a subroutine over the cells, the value before the first step (`sub S(...) -> v seed
-T[b]:`, the buffers the seed reads). A `Recur` names no target, so a subroutine never holds itself. The body around it
+T[b]:`, the buffers the seed reads), or one number (`seed 0.0`): the normal form writes a seed that is a literal and
+nothing else in place, and a read before the first step binds the number. A `Recur` names no target, so a subroutine never holds itself. The body around it
 reads the recurrence at a step with a `Call` like any subroutine. A recurrence's own body holds every operation
 (`recurrence` in `loop/assembly` writes it from a body that stores the state at its step and reads it one step back).
 Several states are one recurrence each, and a recurrence may be called from inside the step of another: its state starts

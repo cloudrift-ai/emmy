@@ -17,7 +17,7 @@ import pytest
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.expression import Var
+from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import NotSupported, definitions, recurrence
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
@@ -324,7 +324,7 @@ def test_the_lift_carries_the_state_in_the_term() -> None:
     assert tile.carries and [axis.extent.as_static() for axis in tile.place.serial] == [STEPS]
     carry, seed = tile.states[0].write, tile.states[0].seed
     cells = [entry.name for entry in carry.index[1:]]
-    assert str(seed.body).strip().endswith("0.0") and [tile.axis_of(cell).extent.as_static() for cell in cells] == [N, N]
+    assert seed == Literal(0.0) and [tile.axis_of(cell).extent.as_static() for cell in cells] == [N, N]
     assert {axis.name for axis in tile.place.free} == set(cells)
     (state,) = (tensor for tensor in node.outputs if tensor.name != "out")
     assert tuple(dim.as_static() for dim in state.shape) == (STEPS, N, N) and lifted.outputs == ["out"]

@@ -670,15 +670,15 @@ def _added(target: Subroutine) -> Subroutine | None:
     """What each step of the recurrence ``target`` adds, where it is a running sum: a step is a sum, one term of it
     the step before at its own cell, from zero."""
     lagged = [stmt for stmt in target.body.iter() if isinstance(stmt, Recur)]
-    last, zero = target.body[-1], target.seed.body[0]
-    if len(lagged) != 1 or not isinstance(last, Assign) or last.name != target.result or not isinstance(zero, (Assign, Let)):
+    last = target.body[-1]
+    if len(lagged) != 1 or not isinstance(last, Assign) or last.name != target.result:
         return None
     before = Var(lagged[0].name)
     # One step back at its own cell: a size-one axis of the cell reads its one position.
     at = in_step(target, lagged[0].args)
     own = at is not None and all(arg == Var(axis.name) or axis.extent == 1 for arg, axis in zip(at, target.axes, strict=True))
     one_back = lagged[0].args[0] == BinaryExpression("-", Var(target.params[0]), Literal(1, "int"))
-    if not own or not one_back or zero.value not in (Literal(0.0), Literal(0, "int")):
+    if not own or not one_back or target.seed not in (Literal(0.0), Literal(0, "int")):
         return None
 
     def rest(value: Expression) -> Expression | None:
@@ -880,9 +880,11 @@ def carries(loop: Loop, states: dict[str, State]) -> tuple[State, ...]:
     return tuple(state for state in states.values() if state.step == loop.axis.name)
 
 
-def read_whole(seed: Subroutine) -> bool:
-    """Whether ``seed`` is a buffer or a number: one load or one constant, which a launch reads at any step. Any
-    other seed is a value the kernel computes ahead of the first step."""
+def read_whole(seed: Subroutine | Literal) -> bool:
+    """Whether ``seed`` is a buffer or a number: a number, one load or one constant, which a launch reads at any step.
+    Any other seed is a value the kernel computes ahead of the first step."""
+    if isinstance(seed, Literal):
+        return True
     return len(seed.body) == 1 and isinstance(seed.body[0], (Load, Assign, Let)) and seed.body[0].defines() == (seed.result,)
 
 
@@ -892,6 +894,8 @@ def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
     seed = state.seed
     # The lift keeps a state only where its seed reads a buffer or a number whole (``peeled_steps``).
     assert read_whole(seed), f"the seed of {state.name!r} is neither a buffer nor a number"
+    if isinstance(seed, Literal):
+        return Let(name=name, value=seed)
     (stmt,) = seed.body
     params = dict(zip(seed.params, at, strict=True))
     if isinstance(stmt, Load):
