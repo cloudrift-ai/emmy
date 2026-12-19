@@ -457,7 +457,18 @@ def _environ_pins(family: str) -> tuple[tuple[str, str], ...]:
     scoped = sorted(
         (family + "@" + name[len(prefix) + 1 :].lower(), value) for name, value in os.environ.items() if name.startswith(prefix + "@")
     )
+    if family == "PLACE":
+        for key, value in (*pairs, *scoped):
+            _check_placement_pin(key, value)
     return tuple((*pairs, *scoped))
+
+
+def _check_placement_pin(key: str, value: str) -> None:
+    """Refuse a ``PLACE`` pin no seam can take: its value is ``fuse``, ``cut`` or ``keep``, and ``cut`` and ``keep``
+    name their seam, so a bare one, or a kernel pin ``PLACE@k_<hash>`` with no seam after its ``/``, names none."""
+    seam = (axis_of(key) or "").partition("/")[2] if kernel_scoped(key) else axis_of(key)
+    if value not in {"fuse", "cut", "keep"} or (value != "fuse" and not seam):
+        raise ValueError(f"bad PLACE pin {key}={value!r}; expected 'fuse', or 'cut' or 'keep' at a seam")
 
 
 def parse_knob_spec(raw: str) -> dict[str, str]:

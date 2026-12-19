@@ -141,14 +141,6 @@ def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None
     assert one_step(fused.op) is not None and not any("__kept_" in tensor.name for tensor in fused.outputs)
 
 
-@pytest.mark.parametrize("value", ["keep", "cut"])
-def test_a_bare_keep_or_cut_pin_is_refused_by_name(value: str) -> None:
-    """``keep`` and ``cut`` name their seam: a bare ``PLACE=keep`` or ``PLACE=cut`` says which seam of no kernel."""
-    graph = graph_from_code(_KEPT)[0]
-    with pinned_knobs({"PLACE": value}), pytest.raises(ValueError, match="'cut' or 'keep' at a seam"):
-        Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
-
-
 def test_a_kept_value_matches_eager_on_every_backend(run_graph) -> None:
     graph, _, (module, example, _) = graph_from_code(_KEPT)
     with torch.no_grad():

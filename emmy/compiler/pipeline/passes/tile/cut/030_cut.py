@@ -76,13 +76,11 @@ def _pinned(tile: TileOp, seams, piece: bool) -> dict[str, str] | None:
     The pins that name a seam of this kernel are one decision (:func:`arm`), whatever their values: a cut, a kept
     value and a fuse beside each other. A pin that names no seam of this kernel says nothing about it: it addresses
     another kernel of the graph, and this one takes its own fork. A bare ``PLACE=fuse`` fuses every kernel no pin
-    names a seam of; ``cut`` and ``keep`` name their seam, so a bare one names none and is refused. A pin decides the
+    names a seam of; a pin that names no seam at ``cut`` or ``keep`` is refused where it is read
+    (:func:`~emmy.compiler.pipeline.knob.family_pins`). A pin decides the
     forks it names: every piece a pinned cut mints takes its own fork, which a pin naming the piece decides."""
     scoped_pins, source_keys = _placement_pins(tile, piece)
     pins = [(name, value) for name, value in scoped_pins if family_of(name) == "PLACE"]
-    for name, value in pins:
-        if value not in {"fuse", "cut", "keep"} or (name == "PLACE" and value != "fuse"):
-            raise ValueError(f"bad PLACE pin {source_keys.get(name, name)}={value!r}; expected 'fuse', or 'cut' or 'keep' at a seam")
     named = {seam.spelling: seam for seam in seams}
     cuts = [name for name, value in pins if value == "cut"]
     targets = tuple(named[half].target for name in cuts for half in joined_halves(name) if half in named and not named[half].outputs)

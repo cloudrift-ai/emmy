@@ -782,3 +782,23 @@ def test_a_kernel_scoped_place_pin_is_not_realized_by_a_sibling_seam():
     receipts = [{"PLACE@s_0123456789ab": "cut"}]
     assert unreproducible_pin_flag({"PLACE@s_0123456789ab": "cut"}, [{}], placement_knobs=receipts) is None
     assert unreproducible_pin_flag({"PLACE@k_0000000000ab": "cut"}, [{}], placement_knobs=receipts) is not None
+
+
+@pytest.mark.parametrize("pin", [{"PLACE": "cut"}, {"PLACE": "keep"}, {"PLACE@k_0000000000ab": "cut"}, {"PLACE@s_0123456789ab": "split"}])
+def test_a_place_pin_no_seam_can_take_is_refused_where_it_is_read(pin: dict) -> None:
+    """``cut`` and ``keep`` name their seam, so a bare one, or a kernel pin with no seam after its name, is refused
+    when the pins are read, before any kernel is asked; so is a value no seam takes."""
+    from emmy.compiler.pipeline.knob import family_pins
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    with pinned_knobs(pin), pytest.raises(ValueError, match="'cut' or 'keep' at a seam"):
+        family_pins("PLACE")
+
+
+def test_a_place_pin_at_a_seam_and_a_bare_fuse_are_read() -> None:
+    from emmy.compiler.pipeline.knob import family_pins
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    pins = {"PLACE": "fuse", "PLACE@store.1": "cut", "PLACE@k_0000000000ab/s_0123456789ab": "keep"}
+    with pinned_knobs(pins):
+        assert dict(family_pins("PLACE", kernels=True)) == pins

@@ -748,13 +748,12 @@ def test_unknown_child_site_pin_stays_unmatched_and_terminates() -> None:
     assert len(pieces) == 3
 
 
-@pytest.mark.parametrize("suffix", (f"/{_NO_SEAM}", ""))
-def test_stale_child_site_pin_is_reported_unmatched(suffix: str) -> None:
+def test_stale_child_site_pin_is_reported_unmatched() -> None:
     from emmy.compiler.pipeline.search.pins import unreproducible_pin_flag
 
     graph, root = _requant_kernel()
     _, parent = _composed_arm(graph, root)
-    stale = f"PLACE@k_deadbeef0000{suffix}"
+    stale = f"PLACE@k_deadbeef0000/{_NO_SEAM}"
 
     pieces, trace, unmatched = _pinned_requant_cut({**parent, stale: "cut"})
 
