@@ -851,6 +851,30 @@ O[0] = t",
   O[i] = v",
     ),
     (
+        "a loop whose reductions are taken apart and merged again each round",
+        "for i1 in 0..3:
+  for k2 in (1 <= i1 ? i1 - 1 : 0)..i1 + 1 of 4:
+    f32 x4 = load X[i1, (k2 + i1) / 2]
+    t3 <- add(t3, x4) over k2
+    f32 x6 = load W[i1 + 5 - k2, 9 - i1 - k2]
+    f32 x7 = load Y[9 - k2, k2]
+    f32 v8 = x6 * x7
+    t5 <- minimum(t5, v8) over k2
+    for k10 in k2..5:
+      f32 x12 = load W[k10, k10]
+      t11 <- minimum(t11, x12) over k10
+      f32 x14 = load Y[10 - k10 - k2, k10]
+      t13 <- minimum(t13, x14) over k10
+      f32 x16 = load W[k10, k10]
+      t15 <- add(t15, x16) over k10
+    f32 v17 = t11 + t13
+    f32 v18 = v17 * t15
+    t9 <- minimum(t9, v18) over k2
+  f32 v19 = t3 + t5
+  f32 v20 = v19 - t9
+  O21[i1] = v20",
+    ),
+    (
         "a literal less a byte",
         "for i in 0..4:
   u8 x = load U[i]
