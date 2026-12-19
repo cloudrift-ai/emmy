@@ -99,26 +99,29 @@ def _placed(fork):
     """The CPU's pick at a fork of the cut pipeline: at a placement fork the arm of the kernel's decision
     (:func:`placement`), and the first arm at any other. Every piece a cut leaves is a kernel of its own and is decided
     the same way at its own fork, so every seam of the program is placed in one pass."""
-    from emmy.compiler.pipeline.passes.tile._subroutine import arm, kernel_seams  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import arm  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import _structural_domain  # noqa: PLC0415
 
     if _structural_domain(fork.options) != ("PLACE",):
         return next(fork.leaves())
-    seams = kernel_seams(fork.match.root.op)
-    return arm(fork.match.root, placement(fork.match.graph, seams), seams)
+    return arm(fork.match.root, placement(fork.match.graph, fork.match.root.op))
 
 
-def placement(graph: Graph, seams) -> dict[str, str]:
-    """The CPU's decision on a kernel of ``graph`` with ``seams`` (:func:`kernel_seams`): a subroutine that reads
-    constants alone, a weight's decode, stays inside its consumer, so the weight streams once at its stored width; a
-    value the kernel could keep stays computed where it is read; every other seam a cut takes is cut, none joined."""
+def placement(graph: Graph, tile: TileOp) -> dict[str, str]:
+    """The CPU's decision on ``tile``, a kernel of ``graph``, at its seams (:func:`kernel_seams`). Every seam a cut
+    takes is cut, none joined, but a subroutine that reads constants alone, a weight's decode, which stays inside its
+    consumer, so the weight streams once at its stored width. A value the kernel could keep stays computed where it
+    is read. A kernel that runs no state of its own and stores several output regions is cut at them alone, each
+    piece deciding its own subroutines at its own fork: a cut holds the subroutines of one content in one piece, so
+    cut beside the regions that store them they would leave the kernel as it was, to be cut again. A kernel that
+    runs states is cut at every seam, since a cut at its regions alone leaves a piece the state's port under the
+    parent's name, which the CPU does not build."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams  # noqa: PLC0415
+
     constants = {nid for nid, node in graph.nodes.items() if isinstance(node.op, ConstantOp)}
-    return {
-        seam.spelling: "cut"
-        for seam in seams
-        if "cut" in seam.values and not (seam.target is not None and seam.outputs)
-        if seam.target is None or not (seam.target.buffers and set(seam.target.buffers) <= constants)
-    }
+    cut = [seam for seam in kernel_seams(tile) if "cut" in seam.values and not (seam.target is not None and seam.outputs)]
+    regions = [seam for seam in cut if seam.target is None] if not tile.own_buffers else []
+    return {seam.spelling: "cut" for seam in (regions or cut) if seam.target is None or not set(seam.target.buffers) <= constants}
 
 
 def _cut_everywhere(graph: Graph, ctx: Context) -> Graph:

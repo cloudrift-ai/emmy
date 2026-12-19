@@ -97,7 +97,7 @@ def test_one_pass_of_the_cut_places_every_seam(make, strategies) -> None:
 
     cut = _cut_everywhere(make(dt.F32), Context.from_target((12, 0)))
     tiles = [node.op.with_io(cut, node) for node in cut.nodes.values() if isinstance(node.op, TileOp) and node.op.op is not None]
-    assert len(tiles) == len(strategies) and not any(placement(cut, kernel_seams(tile)) for tile in tiles)
+    assert len(tiles) == len(strategies) and not any(placement(cut, tile) for tile in tiles)
 
 
 # Large enough that every piece splits across threads.
