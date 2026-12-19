@@ -73,6 +73,23 @@ for stock vLLM without MTP on other prompts. MTP does not trace for this family.
 it: move Emmy's hosted layers to upstream vLLM 0.35 and Transformers 5.26 or later, support the image's Python 3.14,
 then record a golden on the card.
 
+A golden for this card is committed at `golden/rtx5090_sm120.json`, recorded on 2026-12-19 at the serving shape in
+`serving-rtx5090.env`: 13 targets, 136 kernels and 97 measured rows in the standard lane, each target checked against
+eager PyTorch and timed beside `torch.compile`. With it as the only evidence, under strict evidence, the same test
+server gave 124 tok/s for one user (41 before), 88 tok/s for four, and 6.2 s to the first token of the 29K-token prompt
+(65 s before). Eight targets are level with `torch.compile` or faster. Five are behind:
+
+| Target | Emmy | `torch.compile` | Why |
+| --- | --- | --- | --- |
+| post, 512 rows (dynamic) | 761 us | 101 us | its tune ran out of host memory (23.5 GiB) three times |
+| post, 1,024 rows | 235 us | 164 us | tuned once |
+| expert slots | 37.7 us | 21 us | the greedy pick is kept: the tuned kernel set does not finish when run whole |
+| query and key | 22 us | 7 us | upstream vLLM runs this step itself, so the program is not used on this image |
+| expert and pre, 512 rows (dynamic) | 31.5 and 46 us | 27 and 42 us | close |
+
+The rows are not promoted into the card's hardware golden, so the priors do not train on them, and there is no
+fast-math lane. Four users gain little because the decode step is captured for one row only.
+
 ## Reproduce
 
 ```bash
