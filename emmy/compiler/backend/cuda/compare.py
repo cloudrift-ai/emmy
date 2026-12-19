@@ -804,22 +804,41 @@ async def _bench_interleaved(
     """
     import torch
 
-    from emmy.compiler.backend.cuda.program import GraphCaptureError
+    from emmy.compiler.backend.cuda.program import GraphCaptureError, _calibrate_batch_sizes
 
     # Each entry: (start_event, stop_event, batch_size_used). The callback supplies the largest
-    # per-launch batch; whole-program Emmy windows calibrate their batch from the summed latency.
+    # per-launch batch, which bounds each backend's own; whole-program Emmy windows calibrate their batch from the
+    # summed latency.
     # Each captured window submits one graph, with elapsed time normalized by its own batch size.
     failed = {name: fn for name, fn in torch_fns.items() if isinstance(fn, BackendFailure)}
     torch_fns = {name: fn for name, fn in torch_fns.items() if name not in failed}
     torch_events: dict[str, list[tuple[torch.cuda.Event, torch.cuda.Event, int]]] = {name: [] for name in torch_fns}
     captures = {}
 
+    batches: dict[int, dict[str, int]] = {}
+
+    def own_batch(name: str, batch_size: int) -> int:
+        """A backend's batch inside a window of ``batch_size`` Emmy launches: Emmy's own rule on the backend's own
+        latency, as its last window read it, and never more than Emmy's. The window's size is that of Emmy's
+        fastest kernel, and a backend that takes milliseconds a forward, repeated that many times, queues seconds
+        of GPU work behind every iteration."""
+        if batch_size <= 1 or not torch_events[name]:
+            return batch_size
+        start, stop, used = torch_events[name][-1]
+        return min(batch_size, _calibrate_batch_sizes([start.elapsed_time(stop) / used])[0])
+
     def on_iter(batch_size: int = 1) -> None:
-        if capture_graphs and batch_size not in captures:
-            captures[batch_size] = _capture_torch_fns(torch_fns, batch_size)
-            if captures[batch_size] is None:
-                raise GraphCaptureError("torch batch capture failed")
+        if batch_size not in batches:
+            batches[batch_size] = {name: own_batch(name, batch_size) for name in torch_fns}
+            if capture_graphs:
+                captures[batch_size] = {}
+                for size in sorted(set(batches[batch_size].values())):
+                    captured = _capture_torch_fns({n: fn for n, fn in torch_fns.items() if batches[batch_size][n] == size}, size)
+                    if captured is None:
+                        raise GraphCaptureError("torch batch capture failed")
+                    captures[batch_size].update(captured)
         for name, fn in torch_fns.items():
+            own = batches[batch_size][name]
             start = torch.cuda.Event(enable_timing=True)
             stop = torch.cuda.Event(enable_timing=True)
             with torch.no_grad():
@@ -827,10 +846,10 @@ async def _bench_interleaved(
                 if capture_graphs:
                     captures[batch_size][name]()
                 else:
-                    for _ in range(batch_size):
+                    for _ in range(own):
                         fn()
                 stop.record()
-            torch_events[name].append((start, stop, batch_size))
+            torch_events[name].append((start, stop, own))
 
     bench = await backend.benchmark_async(
         compiled_graph, warmup=warmup, num_iters=iters, on_iter=on_iter, capture_graphs=capture_graphs, input_data=input_data
