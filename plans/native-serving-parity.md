@@ -1000,6 +1000,29 @@ What the session changes for the milestones:
     design's agreement with its solo run, also with prompt lengths mixed; device memory at rest at each `--max-num-seqs`
     beside stock's column; the single-request bar cells re-checked at concurrency one, unregressed. Needs 21.
 
+    **Built (PR #1586), with no RTX 5090.** The scheduler in `emmy-server`'s worker thread, `--max-num-seqs` (one by
+    default), and the request memory above one request: what `--gpu-memory-utilization` leaves after the programs load,
+    or `--kv-cache-memory-bytes`, the server refusing to start below one region of the window. Three cases the design
+    left open: a batched turn over more running requests than the widest program holds runs one batched step per group
+    of that width; a generator that drafts has no batched program until 24, so its requests take their own verify steps
+    one after another; a batched step samples its positive-temperature rows on one host core (23). A request whose output
+    channel is full sits out the turns, so a slow client stops only its own work. The tower's rows are freed at the end
+    of the image prompt, not at retirement. Checked on the RTX 4080 through the HTTP server, on the tiny Qwen3.5 (Gated
+    DeltaNet and attention, 8,192 context, no prefill chunks) and Qwen3.5-MoE (64 context, 4-row chunks, experts paged
+    at 8 and staged at 16): at 8 requests with room for three regions and at 32, prompts of 1 to 1,500 tokens, every
+    fifth sampled at 0.8, each request's 16 tokens equal its solo run's; four requests above `--max-num-seqs 8` are
+    answered busy; cancelled requests free their regions (with room for one region, the next request still runs); the
+    server's device memory after four mixed rounds with cancellations equals its baseline; a short request that would
+    fit beside a running one waits behind an older long one. At concurrency one the server's tokens equal main's (20
+    runs a pack, greedy and 0.8) and memory at rest is main's (244 and 240 MiB); logits are not exposed over HTTP, and
+    the runtime calls at one request are main's. The batched rows' log-probabilities part from solo by a median 3.0e-4,
+    p99 4.7e-4, max 5.6e-4 nats (Gated DeltaNet) and 3.2e-8, 9.9e-4, 1.4e-3 (MoE), as milestone 21 measured; through
+    the server no generated token differed. Timings on the surrogates are a sanity check only: 32 requests took 4.0 s
+    (Gated DeltaNet, prompts to 1,500 tokens one row a step) and 0.16 s (MoE). Waits for the RTX 5090: the benchmark
+    client at 8 and 32 on both recipes, device memory at rest per `--max-num-seqs` beside stock, and the single-request
+    cells at concurrency one. `vllm bench serve` is not in the development environment; `emmy serve --bench` has no
+    flag for mixed prompt lengths (the client's `--random-range-ratio`).
+
 23. **Sampling above temperature zero at concurrency.** Native's sampler is one host-core vocabulary sort per token per
     request; at concurrency 32 that is 32 sorts a step on one core, and retiring the plugin lane means serving positive
     temperature, not only greedy. Per 19's design: the host sorts the rows on its cores in parallel first, and a

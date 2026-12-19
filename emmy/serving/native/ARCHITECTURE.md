@@ -8,7 +8,8 @@ DeltaNet layers. It runs in one model dtype, FP16 or BF16: the checkpoint's, as 
 The output head retains FP32 logits through sampling so 16-bit rounding cannot create a false maximum tie.
 The Rust runtime submits the exported launches and retains the KV cache. Compiled GPU reductions select greedy
 tokens; positive-temperature sampling runs on the CPU. No Python model operation runs after preparation. The
-experimental native HTTP adapter serves one active request; this is not a performance replacement for vLLM. The existing serving integration remains the default.
+experimental native HTTP adapter serves up to `--max-num-seqs` requests at once (one by default); this is not a
+performance replacement for vLLM. The existing serving integration remains the default.
 
 ## Preparation
 
@@ -483,10 +484,9 @@ introduced in PR #871; they do not qualify the combined implementation. The
 stale schedule coverage, not a full-checkpoint qualification of the merged path.
 
 The serving foundation is implemented: standalone execution, cached generation, request reset, CUDA graph replay,
-and the [native HTTP adapter](../../../crates/emmy-server/ARCHITECTURE.md). Its scope remains one active request
-on one GPU. Paging currently allocates the full context at load; per-request allocation and reclamation,
-continuous batching, and prefix reuse are not implemented ("Concurrent requests: the design" below says how the
-first two are to be built). The
+and the [native HTTP adapter](../../../crates/emmy-server/ARCHITECTURE.md), on one GPU. Per-request regions, their
+reclamation and continuous batching of undrafted requests are built ("Concurrent requests: the design" below); batched
+verify steps, shared chunk and verify steps, and prefix reuse are not. The
 [manual-schedule comparison](../../../experiments/Qwen3-0.6B/native_manual_schedules/RESULTS.md),
 [greedy comparison](../../../experiments/Qwen3-0.6B/native_greedy/RESULTS.md), and
 [prefill comparison](../../../experiments/Qwen3-0.6B/native_prefill/RESULTS.md) retain their revision-specific evidence.
@@ -586,8 +586,8 @@ device slots hold, so its expert kernels read their pages over the link.
 ## Concurrent requests: the design
 
 The owner approved this design on 2026-12-15. The request memory, its regions, their zeroing, the state blocks and the
-batched decode steps are built ("Execution and state"); the server still serves one request at a time, since the
-scheduler is not built, and neither are batched verify steps or shared chunk and verify steps. This section is the
+batched decode steps are built ("Execution and state"), and so is the scheduler (below); batched verify steps and shared
+chunk and verify steps are not. This section is the
 design the batching work follows, written first so the programs, the pack and the goldens move once. Every
 single-request program keeps its kernels and its rows. What changes under them is where a request's cache and state
 live.
@@ -729,6 +729,17 @@ one per request today (position, prompt, the last selection, drafts, sampling co
 current block) becomes a request record the scheduler hands to each step. A pack with images runs one image request's
 prompt, its tail included, to its end before the next tower runs, since the tower writes one image's rows.
 
+*Built (milestone 22).* The scheduler is the server's worker thread (the
+[HTTP adapter](../../../crates/emmy-server/ARCHITECTURE.md) says how it admits and streams). A request's own step is a
+prefill chunk where one fits, or any step of a prompt that carries an image: such a prompt runs to its end alone, as
+the batched programs embed text tokens only, and the runtime frees the tower's rows at the prompt's end, not at
+retirement, so the next image is admitted then. Three cases the design left open are settled as follows. A batched turn
+over more running requests than the widest batched program holds runs one batched step a group of that width, in
+arrival order. A generator that drafts loads no batched program (milestone 24), so its running requests take their own
+verify steps one after another; a group of one is that request's own step, today's decode or verify step. A batched
+step samples its positive-temperature rows on one host core, row after row (milestone 23). At `--max-num-seqs 1` the
+server makes the calls it made before, and the request memory is one region of the whole context.
+
 **Selection, sampling and the drafter.** Greedy selection runs on the device at `B` rows and the host reads `B` tokens.
 At positive temperature the host downloads each such row's logits, 32 MB for 32 rows, and sorts the rows on its cores in
 parallel; a compiled sampler beside greedy selection, fed each row's draw from the host's counter, comes only if
@@ -820,7 +831,8 @@ requires `--runner generate`, rejects `--stock`, and rejects unsupported engine 
 unchanged without `--native`. Dry-run prints preparation settings and the native command without downloading,
 compiling, or starting a process.
 
-`--bench` uses the existing vLLM benchmark client, with default native concurrency one. Higher explicit concurrency
+`--max-num-seqs`, `--gpu-memory-utilization` and `--kv-cache-memory-bytes` pass to the server ("The scheduler",
+above). Above one request the prepared pack holds the batched steps at 8 and 16, unless it drafts. `--bench` uses the existing vLLM benchmark client, its concurrency `--max-num-seqs` by default; a higher one
 measures overload and receives busy responses. The client is an optional dependency; normal native serving does not
 import vLLM. Install the matching binaries from `make native-dist` before launching. See the
 [HTTP adapter contract](../../../crates/emmy-server/ARCHITECTURE.md) for API fields, cancellation, readiness, and tests.
