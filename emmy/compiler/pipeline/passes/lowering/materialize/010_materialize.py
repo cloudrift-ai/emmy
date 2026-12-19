@@ -47,7 +47,7 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
     # offers no ``g`` row, and its pin path strips the consumed ``g`` half). A surviving split
     # request is a bug — the materializer only lowers single-launch kernels.
     if tile.schedule is not None and tile.schedule.kernel.state.transport == "reg":
-        return _resident(match, root, tile)
+        return _in_registers(match, root, tile)
     from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported  # noqa: PLC0415
 
     tile = in_two_slots(ported(tile, own_ports(tile, root.id)))
@@ -84,7 +84,7 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
         raise RuleSkipped(f"kernel binder refuses this row's projection ownership: {exc}", reject=True) from exc
 
 
-def _resident(match: Match, root: Node, tile: TileOp):
+def _in_registers(match: Match, root: Node, tile: TileOp):
     """The kernel of a row that keeps the state in registers: the term of one step of the kernel launched once a
     step (``_row.launched``) in fragments, and the port of the state gone from the node where nothing reads it."""
     from emmy.compiler.pipeline.passes.lowering.kernel._resident import Unresident, resident_walk  # noqa: PLC0415

@@ -770,10 +770,10 @@ class ClassicKernelSite(Site[ClassicSchedule]):
                 for state in states
                 if state.is_direct or (state.transport == "smem" and holds_state(work, raster))
             ),
-            *(self._resident() if _RESIDENT in states else ()),
+            *(self._in_registers() if _RESIDENT in states else ()),
         )
 
-    def _resident(self) -> tuple[KernelSchedule, ...]:
+    def _in_registers(self) -> tuple[KernelSchedule, ...]:
         """The kernel choices that keep the state in registers: warps to a CTA and a fragment geometry the state's
         shape gives (:attr:`ClassicProblem.state_tiles`). A narrow accumulator is offered under the
         f16-accumulate policy; a row that names a geometry gets it whatever the policy."""

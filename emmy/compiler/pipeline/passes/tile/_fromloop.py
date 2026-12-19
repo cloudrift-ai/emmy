@@ -838,14 +838,6 @@ def _typed_states(plain: Body, body: Body) -> Body:
     return plain.map(typed) if types else plain
 
 
-def _in_floats(plain: Body, states: Collection[str]) -> bool:
-    """Whether every state of ``states`` holds floats, by the type its loads in ``plain`` say. A launch reads a
-    state it carries through a select of the state and its seed, which the lowering types as a float: an integer
-    past what a float holds exactly would come back another integer. A running sum is no state (``running_sums``):
-    it is folded as every reduction of integers is."""
-    return all(load.dtype is None or load.dtype.np.kind == "f" for load in plain.loads if load.input in states)
-
-
 def _read_a_step_back(plain: Body, state: State) -> bool:
     """Whether all that ``plain`` computes from ``state`` beside its own next step reads it one step back. A launch a
     step finds the launch before there, and none of its own step, whose cells its blocks store side by side. The
@@ -972,8 +964,8 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
 
     ``launched`` peels the kernel as one step of its states instead, for the schedule that launches it once a step
     (``_row.launched``): one outermost loop is the steps of every state and reads none at another step than the one
-    before (``_read_a_step_back``), and each state holds floats (``_in_floats``) and starts from a buffer or a
-    number, which a launch reads at any step (``read_whole``). That loop is the serial axis. ``None`` where the
+    before (``_read_a_step_back``), and each state starts from a buffer or a number, which a launch reads at any
+    step (``read_whole``). That loop is the serial axis. ``None`` where the
     kernel is no such loop."""
     plain, states = stored_form(body)
     if launched:
@@ -981,7 +973,6 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
         if not (
             states
             and serial
-            and _in_floats(plain, states)
             and all(state.step == serial[0].name and read_whole(state.seed) for state in states.values())
             and all(_read_a_step_back(plain, state) for state in states.values())
         ):
@@ -1122,7 +1113,9 @@ def ported(carrying: TileOp, port: dict[str, str]) -> TileOp:
         carry, at = states[load.input], load.index[1:]
         held, seed = f"{load.name}__prev", f"{load.name}__seed"
         chosen = Select(name=load.name, branches=(SelectBranch(held, after_first), SelectBranch(seed, Literal(True, "bool"))))
-        return Load(names=(held,), input=port[load.input], index=(step, *at)), seed_read(carry, at, seed), chosen
+        # The port holds the state at its own type, which the load says: the select of the two is at that type too.
+        stored = Load(names=(held,), input=port[load.input], index=(step, *at), dtype=load.dtype)
+        return stored, seed_read(carry, at, seed), chosen
 
     done: dict[int, Fold] = {}
 

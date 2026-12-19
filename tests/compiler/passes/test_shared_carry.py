@@ -10,17 +10,15 @@ from emmy.compiler.backend.cuda.backend import CudaBackend
 from emmy.compiler.context import Context
 from emmy.compiler.dtype import F16, F32, F64
 from emmy.compiler.graph import Graph, Tensor
-from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.cuda import CudaOp
-from emmy.compiler.ir.kernel import KernelOp, Sync
+from emmy.compiler.ir.kernel import Smem
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, Write, parse_body
+from emmy.compiler.ir.stmt import Body, Cond, Load, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.state import own_cells
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
-from emmy.compiler.pipeline.passes.tile._fromloop import carried_program, shared_state, stored_form
+from emmy.compiler.pipeline.passes.tile._fromloop import stored_form
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, statements, text
 
@@ -96,8 +94,7 @@ def _out_cells(body) -> tuple[str, ...]:
 
 def test_discarded_clamps_do_not_change_the_state_owner():
     """The batch is the state's own on every path that consumes a read, a clamped coordinate included. So is the
-    column: the step folds over the row alone. It is the batch a block owns, and the column is the row of the matrix
-    the product reads the state as, which shared memory holds."""
+    column: the step folds over the row alone."""
     # A recurrence names its state by its content: the body's one state.
     plain, states = stored_form(_body())
     (state,) = states.values()
@@ -106,11 +103,6 @@ def test_discarded_clamps_do_not_change_the_state_owner():
     plain, states = stored_form(_body(extra_reader=True))
     (state,) = states.values()
     assert own_cells(plain, state.store, states) == (), "an unmasked reader can observe the other batch"
-    # Shared storage's batch is what the step repeats over: the column is the state's own, and no batch.
-    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_graph())
-    (tile,) = (node.op.with_io(lifted, node) for node in lifted.nodes.values() if isinstance(node.op, TileOp))
-    _, carried, owned = carried_program(tile)
-    assert owned == _out_cells(tile.stored_body)[1:2]
 
 
 def test_shared_storage_serves_a_read_of_the_seed_from_the_state_it_holds():
@@ -148,7 +140,9 @@ def test_a_seed_tensor_laid_out_another_way_seeds_the_same_shared_state():
     np.testing.assert_array_equal(turned, backend.run(programs[1], input_data={"seed": array})[0].outputs["out"])
 
 
-def test_shared_storage_keeps_the_ordered_loop_inside_one_launch():
+def test_shared_storage_keeps_the_steps_inside_one_launch():
+    """Each block holds its cells of the state in shared memory and runs every step: the launch takes no step, and
+    the state's port, which no other kernel reads, leaves the node."""
     with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
         compiled, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
@@ -156,23 +150,11 @@ def test_shared_storage_keeps_the_ordered_loop_inside_one_launch():
     assert op.arg_order == ("seed", "out")
     assert op.knobs[_SCAN] == "d1/smem"
     (kernel,) = kernels.values()
-    assert "_carry_copy" in text(kernel)
-    assert "__acc" not in text(kernel)
+    assert [smem.name for smem in statements(kernel, Smem) if smem.name.endswith("__held")]
     assert len(compiled.nodes["out"].outputs) == 1
 
 
-def test_a_launch_keeps_the_batch_wherever_it_stands_on_the_grid():
-    """A launch keeps the axes of the state's batch, and a block loops over the rest. A kernel whose step is a
-    contraction with no row of its own gets a size-one row bound ahead of its grid: it holds no cell, and stays
-    with the launch. The batch need not stand first."""
-    row, batch, rows, columns = Axis("_row", 1), Axis("b", 2), Axis("r", 40), Axis("c", 40)
-    assert shared._launched((batch, rows, columns), ("b",)) == ((batch,), (rows, columns))
-    assert shared._launched((row, batch, rows, columns), ("b",)) == ((row, batch), (rows, columns))
-    assert shared._launched((rows, batch, columns), ("b",)) == ((batch,), (rows, columns))
-    assert shared._launched((rows, columns), ()) == ((), (rows, columns))
-
-
-def test_shared_storage_requires_room_for_both_states_and_the_combine():
+def test_shared_storage_requires_room_for_the_state():
     target = replace(Context.from_target((7, 0)), max_dynamic_smem=10000)
     compiled = Pipeline.build(CUDA_PASSES).run(_graph(), ctx=target)
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
@@ -207,69 +189,22 @@ def test_recorded_shared_storage_is_picked_again_without_a_pin(tmp_path):
     assert op.knobs[_SCAN] == "d1/smem" and not op.serial
 
 
-def _selected_stores() -> Body:
-    return parse_body(
-        """
-        f32 a = load x[i]
-        f32 neg = negative(a)
-        f32 b = load fallback[i]
-        chosen = select:
-            neg when i < 3
-            b when true
-        f32 out[i] = chosen
-        f32 other[i] = chosen
-        """
-    )
-
-
-def test_selected_stores_evaluate_only_the_chosen_private_cone():
-    body = _selected_stores()
-    changed = shared._guard_stores(body)
-    (branch,) = changed
-    assert isinstance(branch, Cond)
-    assert [s.input for s in branch.body if isinstance(s, Load)] == ["x"]
-    assert [s.input for s in branch.else_body if isinstance(s, Load)] == ["fallback"]
-    inputs = {"x": np.arange(6, dtype=np.float32), "fallback": np.arange(10, 16, dtype=np.float32)}
-    outputs = {"out": (6,), "other": (6,)}
-    for candidate in (body, changed):
-        op = KernelOp(body=parse_body("for i in 0..6:\n" + "\n".join(f"    {line}" for line in str(candidate).splitlines())))
-        for result in execute_loop_op_cpp(op, inputs, outputs):
-            np.testing.assert_array_equal(result, np.array([0, -1, -2, 13, 14, 15], dtype=np.float32))
-
-
-@pytest.mark.parametrize("unsafe", ["reload", "sync", "atomic", "extra_reader", "index_reader"])
-def test_selected_stores_keep_memory_effects_and_other_readers(unsafe):
-    stmts = list(_selected_stores())
-    if unsafe == "reload":
-        stmts.insert(2, *parse_body("x[i] = replacement"))
-    elif unsafe == "sync":
-        stmts.insert(2, Sync())
-    elif unsafe == "atomic":
-        (stmts[-1],) = parse_body("f32 other[i] += chosen")
-    elif unsafe == "extra_reader":
-        stmts.extend(parse_body("f32 used = abs(chosen)"))
-    else:
-        (stmts[-1],) = parse_body("f32 other[chosen] = chosen")
-    body = Body(stmts)
-    assert shared._guard_stores(body) == body
-
-
-def test_a_state_the_term_stores_every_step_has_no_port():
-    """The step stores its next state into ``out`` at the step and the cell, so that output holds every
-    step: the lift adds no buffer of its own, and the ordered launches read ``out`` one step back."""
+def test_launched_once_a_step_the_kernel_reads_the_state_s_port_one_launch_back():
+    """The lift gives the state a port on the node. Launched once a step, each launch reads the state the launch
+    before stored in it, and stores the next."""
     lifted = Pipeline.build(["tile/lift"]).run(_graph(), ctx=Context.from_target((7, 0)))
-    assert [t.name for t in lifted.nodes["out"].outputs] == ["out"]
+    (port,) = [t.name for t in lifted.nodes["out"].outputs if t.name != "out"]
     with pinned_knobs({**_PINS, "STAGE": ""}):
         compiled, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     (kernel,) = kernels.values()
-    assert op.serial and op.arg_order == ("seed", "out") and "__acc" not in text(kernel)
-    reads = [load for load in statements(kernel, Load) if load.input == "out"]
-    assert reads and statements(kernel, Write), "the lagged read is a read of the term's own output"
+    assert op.serial and "__acc" not in text(kernel)
+    assert [load for load in statements(kernel, Load) if load.input == port]
+    assert [store for store in statements(kernel, Write) if store.output == port]
 
 
 @requires_cuda
-def test_parallel_snapshot_copy_keeps_intermediate_casts():
+def test_shared_storage_keeps_intermediate_casts():
     graph = _graph()
 
     def cast_snapshot(body):
@@ -376,13 +311,13 @@ def _column_step(n=32):
 def test_a_block_owns_a_cell_the_step_repeats_over_though_it_stands_behind_the_one_it_folds():
     """The batch is the cells the step repeats over, wherever they stand: a step that folds over the row of its state
     and repeats over the column gives each column a block of its own, which holds that column alone."""
+    from emmy.compiler.pipeline.passes.tile._fromloop import own_shared_shapes  # noqa: PLC0415
+
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_column_step())
     (tile,) = (node.op.with_io(lifted, node) for node in lifted.nodes.values() if isinstance(node.op, TileOp))
-    program = carried_program(tile)
-    _, carried, owned = program
-    _, row, column = _out_cells(tile.stored_body)
-    assert owned == (column,)
-    assert shared_state(tile, program)[1] == (32,), "shared memory holds one column: the rows of it"
+    assert [axis.extent for axis in tile.place.free if axis.extent != 1] == [32], "a block a column"
+    ((_, shape),) = own_shared_shapes(tile).items()
+    assert shape[1:] == (32,), "shared memory holds one column: the rows of it, a slot a step"
 
 
 @requires_cuda
@@ -413,24 +348,6 @@ def test_ordered_launches_store_a_scan_s_last_state_at_the_last_launch_alone():
     assert stores and all(id(store) in guarded for store in stores)
 
 
-def test_shared_storage_stores_a_scan_s_last_state_once_and_copies_only_the_row_the_last_step_changed():
-    """With no step's state to keep, the shared layout stores the state after its loop over the steps, and a
-    step's copy between the two buffers covers the one row the step before it wrote, not the whole state."""
-    with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
-        compiled, kernels = compile_with_kernels(_graph(last=True), ctx=Context.from_target((7, 0)))
-    (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
-    (kernel,) = kernels.values()
-    assert not op.serial and op.arg_order == ("seed", "out") and op.knobs[_SCAN] == "d1/smem"
-    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_graph(last=True))
-    ((step,),) = (node.op.place.serial for node in lifted.nodes.values() if isinstance(node.op, TileOp))
-    (steps,) = (loop for loop in statements(kernel, Loop) if loop.axis.name == step.name)
-    assert not [store for store in steps.body.iter() if isinstance(store, Write) and store.output == "out"]
-    (closing,) = (loop for loop in statements(kernel, Loop) if loop.axis.name == "_carry_last")
-    assert [store.output for store in closing.body.iter() if isinstance(store, Write)] == ["out"]
-    (copy,) = (loop for loop in statements(kernel, Loop) if loop.axis.name == "_carry_copy")
-    assert tuple(map(str, copy.range)) == (f"thread_idx.x + 40 * {step.name} + 1360", f"40 * {step.name} + 1400")
-
-
 @requires_cuda
 @pytest.mark.parametrize("storage", ["", "d1/smem"], ids=["global", "shared"])
 @pytest.mark.parametrize("masked", [True, False], ids=["selected", "full"])
@@ -445,15 +362,3 @@ def test_a_scan_that_keeps_its_last_state_matches_the_last_step_of_one_that_keep
         assert op.knobs[_SCAN] == storage
         outputs.append(CudaBackend().run(compiled, input_data={"seed": array})[0].outputs["out"])
     np.testing.assert_array_equal(outputs[0][2], outputs[1])
-
-
-@pytest.mark.parametrize("spelled", ["i < s + 3 && s + 2 <= i", "s + 2 == i", "i - s == 2", "s + 3 > i && i >= s + 2"])
-def test_a_row_range_is_read_from_a_test_however_the_test_is_spelled(spelled):
-    """The lowering once read a row range from two bounds alone, and walked every row when the normal form wrote
-    them as the equality they are. It asks the test's integer polyhedron, which answers the same for each spelling."""
-    from emmy.compiler.ir.expression import parse
-
-    shared = import_module("emmy.compiler.pipeline.passes.lowering.materialize.035_shared_carry")
-    low, high = shared._bounds(parse(spelled), "i", {"s"})
-    assert (str(low), str(high)) == ("s + 2", "s + 3")
-    assert shared._bounds(parse(spelled), "i", set()) == (None, None), "a bound over a name the reader does not allow"
