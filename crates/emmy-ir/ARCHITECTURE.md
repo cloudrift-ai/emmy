@@ -366,10 +366,20 @@ with its reason: among siblings a scope may place either way, the blocks that st
 stores; among the operands of a commutative operation, the accumulators, then the loads and the copies that widen them,
 then the computed values with the deeper cone first. Then both go by value. Changing a rule moves identities: a restamp
 decision.
-The order permutes and names, and the operand order inside a value reads the ranks the order gives. A sum whose terms
-are all negative opens with a float offset (`0.5 - x`): a negation of a narrow integer on its own would wrap at its
-type, where the sum computes at the float type the offset gives it. An integer offset gives the sum no type, so the sum
-stays `-a0 + 7`. The order reads what each
+The order permutes and names, and the operand order inside a value reads the ranks the order gives.
+
+Every sum computes at one type. An operation reads its operands at their own types, so a sum of bytes inside a sum of
+another type wraps at the byte's width before it meets the rest: `0.5 - 2 * x` and `0.5 * (x - y)` of bytes are not
+`0.5 - 2.0 * x` and `0.5 * x - 0.5 * y`. Before the operations take any sum apart, such a sum is a value of its own
+(`sums_at_one_type`), as the join of two statements already keeps it; what a statement's own sum computes at is what
+`computes` says. A sum then spells its terms so that every operation computes at the sum's type. Where its first term
+is a narrow term (a whole number of another type than the sum) negated alone, or its first two are narrow, it opens
+with what gives it its type: a float offset (`0.5 - x`, `0.5 + y - x`), else a term at the sum's type (`z + x + y`). In
+an integer sum of a wider type, a narrow term added more than once is added that many times, since an integer literal
+gives a product no type and `2 * x` of a byte wraps. A spelling that does not know the body's types takes every term of
+a sum a float literal feeds as narrow. A sum with no narrow term keeps its order, and an index stays `-a0 + 7`.
+
+The order reads what each
 statement computes, and no step ahead of it reads the order. So the normal form of the operations (`operations`) runs
 those steps until one whole round leaves the body alone, and takes the order once, of the body they leave. For the
 order to be one, a number must not read what the order decides: the numbering keys a

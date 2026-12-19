@@ -714,7 +714,8 @@ definition of its own, `name = (dtype)source`, a `CastExpression` whose target i
 `Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the buffer's
 element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number, it is
 converted once. A literal operand is spelled at its operation's dtype. A name the body only reads (an axis, a symbolic
-size, a thread coordinate) is an integer. The nodes of one affine region compute at one dtype and stay one definition.
+size, a thread coordinate) is an integer. The nodes of one affine region compute at one dtype and stay one definition; a sum of whole numbers inside a sum of
+another type is a definition of its own from the start of normalization.
 The normal form joins a definition into its reader's region only where both compute at one type and no two
 whole-number terms of another type than the sum would meet in it: two such terms, or one negated ahead of every added
 one, compute at their own type, and a byte wraps. `check_types` (the crate's `types` module, exported by the statement package) is the same property as
