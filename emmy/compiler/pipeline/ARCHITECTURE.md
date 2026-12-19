@@ -1068,7 +1068,9 @@ one way in.
   format and copies its golden's programs, kernels and decisions; its rows are the candidates alone, and join the
   golden's rows on the kernel's exact identity, the sizes and the regime. A candidate is never a schedule its golden
   holds: two rows are one schedule when they agree on every knob that is not at its default or OFF value and is no
-  regime knob, since a tune's row spells every knob its kernel carries and a golden row only what its record pinned.
+  regime knob, each read as its knob parses it, since a tune's row spells every knob its kernel carries and a golden
+  row only what its record pinned (`db.schedule_of`). A record's write-back asks the same question of the row it
+  replaces, beside the kernel, the sizes and the regime its pins name.
   `candidates.build` fills a file from the DB instance the card's tunes wrote (`SearchDB.measured`, the group's
   kernel on the card, in its regime and at its sizes) and keeps the rows it already holds. It is not a repository
   golden: no compile, import, fit or gate reads it. The schedule export reads it when `--candidates` names it, to
