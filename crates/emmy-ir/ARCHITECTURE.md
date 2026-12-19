@@ -376,7 +376,7 @@ another type wraps at the byte's width before it meets the rest: `0.5 - 2 * x` a
 is a narrow term (a whole number of another type than the sum) negated alone, or its first two are narrow, it opens
 with what gives it its type: a float offset (`0.5 - x`, `0.5 + y - x`), else a term at the sum's type (`z + x + y`). In
 an integer sum of a wider type, a narrow term added more than once is added that many times, since an integer literal
-gives a product no type and `2 * x` of a byte wraps. A spelling that does not know the body's types takes every term of
+gives a product no type and `2 * x` of a byte wraps. A spelling that does not know the sum's type takes every term of
 a sum a float literal feeds as narrow. A sum with no narrow term keeps its order, and an index stays `-a0 + 7`.
 
 The order reads what each
