@@ -840,6 +840,17 @@ O[0] = t",
   O[i] = t",
     ),
     (
+        "a reduction placed on its own beside one whose read places the loop",
+        "for i in 0..4:
+  for k in i..5:
+    f32 x = load X[(5 - i) / 2, k % 2]
+    t <- minimum(t, x) over k
+    f32 y = load X[k, i < 2 ? i : 0]
+    s <- add(s, y) over k
+  f32 v = t + s
+  O[i] = v",
+    ),
+    (
         "a literal less a byte",
         "for i in 0..4:
   u8 x = load U[i]
