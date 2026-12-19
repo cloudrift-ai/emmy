@@ -38,7 +38,7 @@ pub(crate) fn one_region_per_sum(body: &Body) -> Body {
 
 fn definitions(body: &Body, exposed: &HashSet<Name>, across: bool) -> Body {
     let mut taken = calls::names(body);
-    let split = scope(body, &mut taken);
+    let split = scope(body, None, true, &mut taken);
     let counts = read_counts(&split, exposed);
     let types = match across {
         true => value_types(&split),
@@ -327,7 +327,30 @@ fn affine_path(value: &Expression, name: Name) -> bool {
             .all(|child| affine_path(child, name))
 }
 
-fn scope(body: &Body, taken: &mut HashSet<Name>) -> Body {
+/// Every sum of a Loop IR body computed at one type: a sum of whole numbers inside a sum of another type is a value of
+/// its own, ahead of its reader. Read before any step takes a sum apart, a value as it is written is what it computes,
+/// and the steps that take a sum apart then put back only terms of one type.
+pub(crate) fn sums_at_one_type(body: &Body) -> Body {
+    let split = scope(
+        body,
+        Some(&value_types(body)),
+        false,
+        &mut calls::names(body),
+    );
+    match split == *body {
+        true => body.clone(),
+        false => split,
+    }
+}
+
+/// `body` with each node below the root of a value defined ahead of it (`all`), or only each sum that computes at
+/// another type than the sum it stands in.
+fn scope(
+    body: &Body,
+    types: Option<&HashMap<Name, DType>>,
+    all: bool,
+    taken: &mut HashSet<Name>,
+) -> Body {
     let mut out: Vec<Arc<Statement>> = Vec::new();
     for stmt in body.stmts() {
         let nested = stmt.nested();
@@ -336,12 +359,17 @@ fn scope(body: &Body, taken: &mut HashSet<Name>) -> Body {
         } else {
             with_bodies(
                 stmt,
-                nested.iter().map(|child| scope(child, taken)).collect(),
+                nested
+                    .iter()
+                    .map(|child| scope(child, types, all, taken))
+                    .collect(),
             )
         };
         match &*stmt {
             Statement::Assign(a) => {
-                let value = split(&a.value, &a.name, affine_node_of(&a.value), &mut out, taken);
+                let region =
+                    Region::of(&a.value, types, types.and_then(|types| computes(a, types)));
+                let value = split(&a.value, &a.name, region, all, &mut out, taken);
                 out.push(if value == a.value {
                     stmt.clone()
                 } else {
@@ -350,7 +378,14 @@ fn scope(body: &Body, taken: &mut HashSet<Name>) -> Body {
             }
             Statement::Accum(acc) => {
                 // An accumulation sums a name or a literal: its value's operation is a definition ahead of it.
-                let value = part(&acc.value, &acc.name, false, &mut out, taken);
+                let value = part(
+                    &acc.value,
+                    &acc.name,
+                    Region::Outside(types),
+                    all,
+                    &mut out,
+                    taken,
+                );
                 out.push(if value == acc.value {
                     stmt.clone()
                 } else {
@@ -366,30 +401,83 @@ fn scope(body: &Body, taken: &mut HashSet<Name>) -> Body {
     body.rebuilt(out)
 }
 
+/// The affine region a node stands in, where it stands in one, and the types of the body's values where its sums
+/// compute at one type each.
+#[derive(Clone, Copy)]
+enum Region<'a> {
+    Outside(Option<&'a HashMap<Name, DType>>),
+    /// The region of a sum computed at `dtype`, where the types say one.
+    Inside(Option<&'a HashMap<Name, DType>>, Option<DType>),
+}
+
+impl<'a> Region<'a> {
+    /// The region `value` opens, where it is an affine node: its sum computes at `said`, what its statement computes
+    /// at where `value` is a statement's ([`computes`]), else at the type its operands give it.
+    fn of(
+        value: &Expression,
+        types: Option<&'a HashMap<Name, DType>>,
+        said: Option<DType>,
+    ) -> Self {
+        match affine_node_of(value) {
+            true => Region::Inside(
+                types,
+                said.or_else(|| types.and_then(|types| type_under(value, types))),
+            ),
+            false => Region::Outside(types),
+        }
+    }
+
+    /// Whether the affine `node` joins this region: a sum computes at one type, so a sum of whole numbers of another
+    /// type is a definition of its own, as it would be read from one (a byte wraps at its own width).
+    fn joins(self, node: &Expression) -> bool {
+        match self {
+            Region::Outside(_) => false,
+            Region::Inside(None, _) => true,
+            Region::Inside(Some(types), sum) => {
+                type_under(node, types).is_none_or(|own| !own.is_whole() || Some(own) == sum)
+            }
+        }
+    }
+
+    fn types(self) -> Option<&'a HashMap<Name, DType>> {
+        match self {
+            Region::Outside(types) | Region::Inside(types, _) => types,
+        }
+    }
+}
+
 /// `value` with every node below its root defined ahead of it, except the nodes of the root's own affine region when
-/// the root is one (`in_affine`).
+/// the root is one (`region`).
 fn split(
     value: &Expression,
     base: &Name,
-    in_affine: bool,
+    region: Region,
+    all: bool,
     out: &mut Vec<Arc<Statement>>,
     taken: &mut HashSet<Name>,
 ) -> Expression {
-    value.map_children(&mut |child| part(child, base, in_affine, out, taken))
+    value.map_children(&mut |child| part(child, base, region, all, out, taken))
 }
 
 /// `node` with the nodes below it defined, itself defined too unless it is a name, a literal or a node of the
-/// enclosing affine region.
+/// enclosing affine region; where not `all`, only a sum that leaves the region it stands in is.
 fn part(
     node: &Expression,
     base: &Name,
-    in_affine: bool,
+    region: Region,
+    all: bool,
     out: &mut Vec<Arc<Statement>>,
     taken: &mut HashSet<Name>,
 ) -> Expression {
     let affine = affine_node_of(node);
-    let rebuilt = split(node, base, affine, out, taken);
-    if matches!(&*rebuilt, Expr::Var(_) | Expr::Literal(_)) || (in_affine && affine) {
+    let joins = affine && region.joins(node);
+    let own = match joins {
+        true => region,
+        false => Region::of(node, region.types(), None),
+    };
+    let rebuilt = split(node, base, own, all, out, taken);
+    let leaves = affine && !joins && matches!(region, Region::Inside(..));
+    if matches!(&*rebuilt, Expr::Var(_) | Expr::Literal(_)) || joins || !(all || leaves) {
         return rebuilt;
     }
     let name = fresh(base, taken);

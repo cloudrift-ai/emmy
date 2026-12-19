@@ -218,7 +218,7 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
 fn operations_uncached(body: &Body) -> Result<Body> {
     // A call is one value of the body, and what it calls is canonical before the body is ordered: the order and the
     // digests read a subroutine by what its canonical body computes.
-    let body = &canonical_calls(body)?;
+    let body = &canonical_calls(&sums_at_one_type(body))?;
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
     let first = rename_ssa_sequential(&topological_sort(body)?);

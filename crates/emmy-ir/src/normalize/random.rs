@@ -911,6 +911,78 @@ for i30 in 0..1:
   P[i] = w",
     ),
     (
+        "two bytes a float literal meets first",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 v = 0.5 - x + y
+    f32 w = 0.5 - y + x
+    f32 u = x - 0.5 - y
+    f32 t = x + 0.5 + y
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = t",
+    ),
+    (
+        "a byte sum and a byte product a float literal meets after them",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 v = 0.5 - 2 * x
+    f32 w = 2 * x + 0.5
+    f32 u = 0.5 * (x - y)
+    f32 t = x + y + 0.5
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = t",
+    ),
+    (
+        "two bytes a float value meets first",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 z = load Z[i, j]
+    f32 v = z - x - y
+    f32 w = z + x + y
+    f32 u = 0.5 * (x - y) + z
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u",
+    ),
+    (
+        "integers an f16 value or a float literal meets first",
+        "for i in 0..4:
+  for j in 0..4:
+    i32 n = load N[i, j]
+    i32 m = load M[j, i]
+    f16 h = load H[i, j]
+    v = h - n - m
+    f16 w = 0.5 - n + m
+    let b = i < j
+    f32 u = 0.5 - b + n
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u",
+    ),
+    (
+        "a byte sum in a statement that says a wider integer",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    i32 n = load N[i, j]
+    i32 v = x + 2 * x
+    i32 w = x + n + x
+    i32 u = x * 3
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u",
+    ),
+    (
         "a guard of two tests over a choice",
         "for i in 0..2:
   for j in 0..2:

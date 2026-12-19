@@ -9,12 +9,14 @@ use super::simplify::sides_turned;
 use super::ties;
 use super::{refilled, with_bodies};
 use crate::body::{Body, free_names, unique};
+use crate::dtype::DType;
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType};
 use crate::field::Rewriter;
 use crate::numbering::{Chains, Key, Numbering, role_key, roles, spelled_key, value_numbers};
 use crate::order::ordering_constraints_within;
 use crate::statement::*;
+use crate::types::{computes, type_under, value_types};
 use crate::{Name, Result};
 
 // --- sequential names -----------------------------------------------------------------------------------
@@ -311,19 +313,39 @@ fn canonical_fields(
     stmt: &Arc<Statement>,
     rank: &dyn Fn(&Name) -> Key,
     coordinate: Option<Coordinate>,
+    types: &HashMap<Name, DType>,
 ) -> Arc<Statement> {
-    struct Canonical<'a>(&'a dyn Fn(&Name) -> Key, Option<Coordinate<'a>>);
+    struct Canonical<'a> {
+        rank: &'a dyn Fn(&Name) -> Key,
+        coordinate: Option<Coordinate<'a>>,
+        types: &'a HashMap<Name, DType>,
+        said: Option<DType>,
+    }
     impl Rewriter for Canonical<'_> {
         fn expression(&mut self, roles: Roles, expression: &Expression) -> Expression {
-            value_canonical(
+            let class = class_of(roles).unwrap_or(ExprClass::Value);
+            let said = self.said.filter(|_| class == ExprClass::Value);
+            said_canonical(
                 expression,
-                self.0,
-                class_of(roles).unwrap_or(ExprClass::Value),
-                self.1,
+                self.rank,
+                class,
+                self.coordinate,
+                Some(self.types),
+                said,
             )
         }
     }
-    let mut new = stmt.rewrite_fields(&mut Canonical(rank, coordinate));
+    // An assignment that says its type may compute its outermost operation at it ([`computes`]).
+    let said = match &**stmt {
+        Statement::Assign(assign) => computes(assign, types),
+        _ => None,
+    };
+    let mut new = stmt.rewrite_fields(&mut Canonical {
+        rank,
+        coordinate,
+        types,
+        said,
+    });
     if let Statement::Select(select) = &new
         && let [one, other] = &select.branches[..]
         && other.select.is_truthy()
@@ -383,13 +405,26 @@ pub(crate) fn value_canonical(
     rank: &dyn Fn(&Name) -> Key,
     class: ExprClass,
     coordinate: Option<Coordinate>,
+    types: Option<&HashMap<Name, DType>>,
+) -> Expression {
+    said_canonical(e, rank, class, coordinate, types, None)
+}
+
+/// [`value_canonical`] of a statement's value whose outermost operation computes at `said`.
+fn said_canonical(
+    e: &Expression,
+    rank: &dyn Fn(&Name) -> Key,
+    class: ExprClass,
+    coordinate: Option<Coordinate>,
+    types: Option<&HashMap<Name, DType>>,
+    said: Option<DType>,
 ) -> Expression {
     let class = if integers(e, coordinate) {
         ExprClass::Index
     } else {
         class
     };
-    let e = e.map_children(&mut |child| value_canonical(child, rank, class, coordinate));
+    let e = e.map_children(&mut |child| value_canonical(child, rank, class, coordinate, types));
     if let Expr::Ternary(test, if_true, if_false) = &*e
         && let Some(end) = turned(test, class, coordinate)
     {
@@ -418,7 +453,17 @@ pub(crate) fn value_canonical(
         };
     }
     if affine_node(op, args, class) {
-        return affine_sum(affine_terms(&e, class), rank);
+        let form = affine_terms(&e, class);
+        return match (class, types) {
+            (ExprClass::Value, Some(types)) => {
+                let sum = said.or_else(|| type_under(&e, types));
+                let narrow = |term: &Expression| {
+                    type_under(term, types).is_some_and(|own| own.is_whole() && Some(own) != sum)
+                };
+                spelled_sum(form, rank, Some(&narrow))
+            }
+            _ => affine_sum(form, rank),
+        };
     }
     if let [left, right] = args {
         // A remainder by one is zero and a floor division by one is its dividend for integers — an index is one; a
@@ -849,6 +894,16 @@ fn like_terms(terms: Vec<(f64, Expression)>) -> Vec<(f64, Expression)> {
 /// The sum an affine form spells, its terms the added ahead of the subtracted and by `rank` among each: the one
 /// spelling of a sum in the normal form, and the one every reader that takes a sum apart and puts it back uses.
 pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression {
+    spelled_sum(form, rank, None)
+}
+
+/// [`affine_sum`], where `narrow` says which terms compute at a type of their own: whole numbers of another type than
+/// the sum. With no such word, every term of a sum a float literal feeds may.
+fn spelled_sum(
+    form: AffineTerms,
+    rank: &dyn Fn(&Name) -> Key,
+    narrow: Option<&dyn Fn(&Expression) -> bool>,
+) -> Expression {
     let AffineTerms {
         terms,
         offset,
@@ -872,14 +927,44 @@ pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression 
     // of each by rank: two of them are two operands, so no coefficient is left to order by.
     merged.sort_by_cached_key(|(c, term)| (*c < 0.0, ranked(term, rank)));
     let spells_none = offset == 0.0 && merged.iter().all(|(c, _)| c.abs() == 1.0);
-    // A sum that adds no term opens with a float offset: `0.5 - x` and `-1.5 - x`, never `-x + 0.5`. The float literal
-    // gives the sum its type, so a term negated alone ahead of it would compute at a type of its own (a byte negated at
-    // its own width wraps). An integer offset gives the sum no type, and the sum stays `-x + 7`.
+    // An operation reads its operands at their own types: a byte negated alone, or two added, wrap at the byte's
+    // width before they meet the type of the sum. So a sum whose first term is such a term negated alone, or whose
+    // first two are, opens with what gives it its type: a float offset (`0.5 - x`, `0.5 + x - y`), or else its first
+    // term that computes at the sum's type, a float-scaled one among them (`2.0 * z + x + y`, `z + x + y`). Every
+    // operation of the sum as spelled then computes at the sum's type. An integer offset gives a sum no type, and an
+    // index stays `-a0 + 7`.
+    // A whole number of another type than the sum, added more than once beside other terms, is added that many
+    // times: an integer literal gives a product no type, so `2 * x` of a byte inside a sum of a wider type would wrap
+    // at the byte's width. A product that is the whole sum is its outermost operation, which computes at the sum's.
+    if let Some(narrow) = narrow
+        && !float
+        && (merged.len() > 1 || offset != 0.0)
+        && merged.iter().any(|(c, term)| c.abs() > 1.0 && narrow(term))
+    {
+        merged = merged
+            .into_iter()
+            .flat_map(|(c, term)| match c.abs() > 1.0 && narrow(&term) {
+                true => vec![(c.signum(), term); c.abs() as usize],
+                false => vec![(c, term)],
+            })
+            .collect();
+    }
+    let bare = |(c, term): &(f64, Expression)| {
+        c.abs() == 1.0 && narrow.map_or(float, |narrow| narrow(term))
+    };
+    let leads_bare = !(float && spells_none)
+        && merged
+            .first()
+            .is_some_and(|first| bare(first) && (first.0 < 0.0 || merged.get(1).is_some_and(bare)));
+    let typed = merged.iter().position(|term| !bare(term));
     let mut out: Option<Expression> = None;
     let mut offset = offset;
-    if float && offset != 0.0 && !merged.is_empty() && merged.iter().all(|(c, _)| *c < 0.0) {
+    if leads_bare && float && offset != 0.0 {
         out = Some(literal(offset));
         offset = 0.0;
+    } else if leads_bare && let Some(at) = typed {
+        let scaled = merged.remove(at);
+        merged.insert(0, scaled);
     }
     for (index, (coefficient, term)) in merged.into_iter().enumerate() {
         let magnitude = if coefficient.abs() == 1.0 && !(float && spells_none && index == 0) {
@@ -913,7 +998,14 @@ pub fn canonical_values(body: &Body) -> Body {
         body.stmts()
             .iter()
             // A fragment binds no axis: its names are values, and it holds no condition over coordinates.
-            .map(|stmt| canonical_fields(stmt, &|name: &Name| Key::Str(*name), None))
+            .map(|stmt| {
+                canonical_fields(
+                    stmt,
+                    &|name: &Name| Key::Str(*name),
+                    None,
+                    &known_types(body, &[]),
+                )
+            })
             .collect(),
     )
 }
@@ -967,7 +1059,30 @@ fn canonical_under(
         _ => Vec::new(),
     };
     let axes = [axes, &parameters].concat();
-    let axes = &axes[..];
+    let types = known_types(body, &axes);
+    typed_under(body, &axes, rank, conditions, &types)
+}
+
+/// The types of `body`'s values as far as the body says them: a coordinate of `axes` or of a loop is an integer, and
+/// a value the body reads from outside has a type the body does not know.
+fn known_types(body: &Body, axes: &[Name]) -> HashMap<Name, DType> {
+    let mut types = value_types(body);
+    for name in body.free() {
+        if !axes.contains(name) {
+            types.remove(name);
+        }
+    }
+    types
+}
+
+/// [`canonical_under`] with the `types` of the body's values.
+fn typed_under(
+    body: &Body,
+    axes: &[Name],
+    rank: &dyn Fn(&Name, Option<usize>) -> Key,
+    conditions: bool,
+    types: &HashMap<Name, DType>,
+) -> Body {
     let coordinate = |name: Name| axes.iter().rposition(|axis| *axis == name);
     let out: Vec<Arc<Statement>> = body
         .stmts()
@@ -977,6 +1092,7 @@ fn canonical_under(
                 stmt,
                 &|name: &Name| rank(name, coordinate(*name)),
                 conditions.then_some(&coordinate),
+                types,
             );
             let nested = rewritten.nested();
             if nested.is_empty() {
@@ -986,7 +1102,7 @@ fn canonical_under(
             bound.extend(stmt.bound_axes().iter().map(|axis| axis.name));
             let bodies = nested
                 .iter()
-                .map(|child| canonical_under(child, &bound, rank, conditions))
+                .map(|child| typed_under(child, &bound, rank, conditions, types))
                 .collect();
             with_bodies(&rewritten, bodies)
         })
