@@ -104,19 +104,18 @@ def _seams(graph: Graph) -> dict[str, str]:
     """Every seam of ``graph``'s tiles (:func:`kernel_seams`) and its placement: a subroutine that reads constants
     alone — a weight's decode — stays inside its consumer, so the weight streams once at its stored width; a value
     the kernel could keep stays computed where it is read; every other seam a cut takes is cut, none joined."""
-    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kernel_seams  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams  # noqa: PLC0415
 
     constants = {nid for nid, node in graph.nodes.items() if isinstance(node.op, ConstantOp)}
     found: dict[str, str] = {}
     for node in graph.nodes.values():
         if isinstance(node.op, TileOp) and node.op.op is not None:
-            cut = {seam.spelling: seam for seam in cuttable_seams(node.op)}
-            for key, values in kernel_seams(node.op):
-                if key in cut:
-                    reads = set(cut[key].target.buffers) if cut[key].target is not None else set()
-                    found[key] = "fuse" if reads and reads <= constants else "cut"
-                elif "keep" in values:
-                    found[key] = "fuse"
+            for seam in kernel_seams(node.op):
+                if "keep" in seam.values:
+                    found[seam.spelling] = "fuse"
+                elif seam.target is None or not seam.outputs:
+                    reads = set(seam.target.buffers) if seam.target is not None else set()
+                    found[seam.spelling] = "fuse" if reads and reads <= constants else "cut"
     return found
 
 

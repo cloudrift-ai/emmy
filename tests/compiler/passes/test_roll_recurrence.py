@@ -34,7 +34,7 @@ from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Pipeli
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._row import one_step
 from emmy.compiler.pipeline.passes.tile._split import state_ports
-from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_seams, output_map, realize, region_seams
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kernel_seams, output_map, realize, region_seams
 from emmy.compiler.tensor import Tensor
 from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, launched_walk, requires_cuda, statements, text, uncut
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
@@ -1127,7 +1127,7 @@ def test_a_state_kept_in_global_memory_is_a_buffer_the_launch_owns() -> None:
 def _every_value_kept(lifted) -> dict[str, str]:
     """The ``PLACE`` pins that keep every value the kernel of ``lifted`` that runs its recurrences can keep."""
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
-    return {seam.spelling: "keep" for seam in kept_seams(node.op)}
+    return {seam.spelling: "keep" for seam in kernel_seams(node.op) if "keep" in seam.values}
 
 
 def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -> None:
