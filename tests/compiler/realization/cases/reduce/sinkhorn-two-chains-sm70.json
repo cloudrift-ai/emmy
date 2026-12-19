@@ -48,22 +48,22 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["mul_5__place_5b455ee1ff_0"],"outputs":["mul_5"],"nodes":[
-   {"id":"mul_5__place_5b455ee1ff_0","op":"input","outputs":[["mul_5__place_5b455ee1ff_0","f32",[4,4]]]},
+  {"loop_ir":{"inputs":["mul_5__place_d2bcbe56cc_0"],"outputs":["mul_5"],"nodes":[
+   {"id":"mul_5__place_d2bcbe56cc_0","op":"input","outputs":[["mul_5__place_d2bcbe56cc_0","f32",[4,4]]]},
    {"id":"mul_5","op":"loop","attrs":{"body":[
-    "sub s_6bad2371fb81(p0 in 0..4) -> v1:",
+    "sub s_cad01254390c(p0 in 0..4) -> v1:",
     "  for a0 in 0..4:",
-    "    in0 = load mul_5__place_5b455ee1ff_0[a0, p0]",
+    "    f32 in0 = load mul_5__place_d2bcbe56cc_0[a0, p0]",
     "    acc0 <- add(acc0, in0) over a0",
     "  v0 = acc0 + 9.999999974752427e-07",
     "  v1 = reciprocal(v0)",
     "for a0 in 0..4:",
     "  for a1 in 0..4:",
-    "    v0 = call s_6bad2371fb81[mul_5__place_5b455ee1ff_0](a1)",
-    "    in0 = load mul_5__place_5b455ee1ff_0[a0, a1]",
+    "    v0 = call s_cad01254390c[mul_5__place_d2bcbe56cc_0](a1)",
+    "    f32 in0 = load mul_5__place_d2bcbe56cc_0[a0, a1]",
     "    v1 = in0 * v0",
     "    mul_5[0, 0, a0, a1] = v1"
-   ]},"inputs":["mul_5__place_5b455ee1ff_0"],"outputs":[["mul_5","f32",[1,1,4,4]]]}
+   ]},"inputs":["mul_5__place_d2bcbe56cc_0"],"outputs":[["mul_5","f32",[1,1,4,4]]]}
   ]},"formed":true,"traced":0,"origins":["add","add_1","add_1_c1_bc","add_2","add_2_c1_bc","add_3","add_3_c1_bc","add_4","add_4_c1_bc","add_5","add_5_c1_bc","add_c1_bc","mul","mul_1","mul_2","mul_3","mul_4","mul_5","reciprocal","reciprocal_1","reciprocal_1_bc","reciprocal_2","reciprocal_2_bc","reciprocal_3","reciprocal_3_bc","reciprocal_4","reciprocal_4_bc","reciprocal_5","reciprocal_5_bc","reciprocal_bc","sum_1","sum_2","sum_3","sum_4","sum_5","sum_6"]},
   {"loop_ir":{"inputs":["x"],"outputs":["mul_5__s_a8c2d6a30847__seed"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[1,1,4,4]]]},
@@ -83,32 +83,32 @@
   {"loop_ir":{"inputs":["mul_5__s_a8c2d6a30847__seed"],"outputs":["mul_5__s_a8c2d6a30847"],"nodes":[
    {"id":"mul_5__s_a8c2d6a30847__seed","op":"input","outputs":[["mul_5__s_a8c2d6a30847__seed","f32",[4,4]]]},
    {"id":"mul_5__s_a8c2d6a30847","op":"loop","attrs":{"body":[
-    "sub s_e77dce979e3c(p0 in 0..4, p1 in 0..4) -> in0:",
+    "sub s_0a5376201c30(p0 in 0..4, p1 in 0..4) -> in0:",
     "  in0 = load mul_5__s_a8c2d6a30847__seed[p1, p0]",
-    "sub s_106557ad9460(p0 in 0..2, p1 in 0..4) -> v2:",
+    "sub s_e6f91c7e12af(p0 in 0..2, p1 in 0..4) -> v2:",
     "  for a0 in 0..4:",
     "    v0 = recur(p0 - 1, p1, a0)",
     "    acc0 <- add(acc0, v0) over a0",
     "  v1 = acc0 + 9.999999974752427e-07",
     "  v2 = reciprocal(v1)",
-    "sub s_e99312b8a99b(p0 in 0..4, p1 in 0..2, p2 in 0..4) -> v2:",
-    "  v0 = call s_106557ad9460[](p1, p2)",
+    "sub s_a95e6e94a1ca(p0 in 0..4, p1 in 0..2, p2 in 0..4) -> v2:",
+    "  v0 = call s_e6f91c7e12af[](p1, p2)",
     "  v1 = recur(p1 - 1, p2, p0)",
     "  v2 = v0 * v1",
-    "sub s_da89740482cf(p0 in 0..2, p1 in 0..4) -> v2:",
+    "sub s_3ad40d2a1aa2(p0 in 0..2, p1 in 0..4) -> v2:",
     "  for a0 in 0..4:",
-    "    v0 = call s_e99312b8a99b[](a0, p0, p1)",
+    "    v0 = call s_a95e6e94a1ca[](a0, p0, p1)",
     "    acc0 <- add(acc0, v0) over a0",
     "  v1 = acc0 + 9.999999974752427e-07",
     "  v2 = reciprocal(v1)",
-    "sub s_0a20d5055059(p0 in 0..2, p1 in 0..4, p2 in 0..4) -> v2 seed s_e77dce979e3c[mul_5__s_a8c2d6a30847__seed]:",
-    "  v0 = call s_e99312b8a99b[](p1, p0, p2)",
-    "  v1 = call s_da89740482cf[](p0, p2)",
+    "sub s_6e6326624768(p0 in 0..2, p1 in 0..4, p2 in 0..4) -> v2 seed s_0a5376201c30[mul_5__s_a8c2d6a30847__seed]:",
+    "  v0 = call s_3ad40d2a1aa2[](p0, p2)",
+    "  v1 = call s_a95e6e94a1ca[](p1, p0, p2)",
     "  v2 = v0 * v1",
     "for a0 in 0..2:",
     "  for a1 in 0..4:",
     "    for a2 in 0..4:",
-    "      v0 = call s_0a20d5055059[mul_5__s_a8c2d6a30847__seed](a0, a2, a1)",
+    "      v0 = call s_6e6326624768[mul_5__s_a8c2d6a30847__seed](a0, a2, a1)",
     "      mul_5__s_a8c2d6a30847[a1, a2] = v0"
    ]},"inputs":["mul_5__s_a8c2d6a30847__seed"],"outputs":[["mul_5__s_a8c2d6a30847","f32",[4,4]]]}
   ]},"formed":true}

@@ -25,7 +25,7 @@
    {"id":"x0","op":"input","outputs":[["x0","f32",[8,1024]]]},
    {"id":"x1","op":"input","outputs":[["x1","f32",[1024,16]]]},
    {"id":"matmul__partial","op":"loop","attrs":{"body":[
-    "sub s_4e8892c01162(p0 in 0..2, p1 in 0..8, p2 in 0..16) -> acc0:",
+    "sub s_c9a4f36d8d21(p0 in 0..2, p1 in 0..8, p2 in 0..16) -> acc0:",
     "  for a0 in 512 * p0..512 * p0 + 512 of 1024 window(parent=a0 in 0..1024, partition=true):",
     "    in0 = load x1[a0, p2]",
     "    in1 = load x0[p1, a0]",
@@ -34,7 +34,7 @@
     "for a0 in 0..2:",
     "  for a1 in 0..8:",
     "    for a2 in 0..16:",
-    "      v0 = call s_4e8892c01162[x1, x0](a0, a1, a2)",
+    "      v0 = call s_c9a4f36d8d21[x1, x0](a0, a1, a2)",
     "      matmul__partial[a0, a1, a2] = v0"
    ]},"inputs":["x1","x0"],"outputs":[["matmul__partial","f32",[2,8,16]]]}
   ]},"formed":true},

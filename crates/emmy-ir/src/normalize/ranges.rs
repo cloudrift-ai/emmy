@@ -29,9 +29,7 @@ use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{
     Affine, Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, SimplifyCtx, affine_form,
 };
-use crate::numbering::{
-    Chains, Key, Numbering, role_key, roles, spelled_key, statement_tree, value_numbers,
-};
+use crate::numbering::{Chains, Key, Numbering, role_key, roles, spelled_key, value_numbers};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -770,7 +768,7 @@ fn standing(body: &Body, path: &[usize], role: &Roles) -> Result<(usize, [Key; 2
             let next = inner.at(*place);
             here = (inner, next);
         }
-        Key::Num(statement_tree(numbering, &here.1, &mut HashMap::new()))
+        Key::Num(numbering.statement(&here.1))
     };
     Ok((
         kind,

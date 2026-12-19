@@ -182,14 +182,15 @@ and a stored decision whose piece is its parent would price itself without end, 
 Where the kernel does more with the value (f32 sums that one statement rounds and another reads) the piece is another
 kernel and the seam stays offered.
 
-A seam is spelled by its subroutine's name, `PLACE@s_<12 hex>`: the digest of the subroutine's content, its buffers
-placeholders and its size hints and the types its loads say left out, as a kernel's identity leaves them out. The
-content is formed over stand-ins for the buffers, in the order the identity of the subroutine's storing kernel ranks
-them, because a normal form orders what commutes by name: two projections of one shape are one content whichever
-weight's name sorts first. Subroutines of one content that read different buffers take `.<n>`, numbered by the roles
-those buffers fill in the kernel's exact identity (`canonical_buffers`), which neither a buffer's name nor the graph
-around the kernel moves. A key therefore stays put when another part of the kernel changes, one value has one key, and
-two kernels of one identity offer the same keys.
+A seam is spelled by its subroutine's name, `PLACE@s_<12 hex>`: the first digits of the subroutine's number, which is
+the number of what its storing kernel stores and of its seed, each buffer spelled by its place in the subroutine's list
+of buffers. Like a kernel's identity the number reads no size hint and no type a load says. The content is formed over
+stand-ins for the buffers, in the order the identity of the subroutine's storing kernel ranks them, because a normal
+form orders what commutes by name: two projections of one shape are one content whichever weight's name sorts first.
+Subroutines of one content that read different buffers take `.<n>`, numbered by the roles those buffers fill in the
+kernel's exact identity (`canonical_buffers`), which neither a buffer's name nor the graph around the kernel moves. A
+key therefore stays put when another part of the kernel changes, one value has one key, and two kernels of one identity
+offer the same keys.
 
 **The cut** (`realize`) leaves one piece per subroutine: the subroutine under a loop over its parameters, storing its
 value in a workspace. Every call of it becomes a load of the workspace at the call's arguments, in the rest of the

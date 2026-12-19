@@ -14,13 +14,13 @@
 
 use std::cell::LazyCell;
 use std::cmp::Reverse;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::slice::from_ref;
 use std::sync::Arc;
 
 use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
-use super::repeated::under;
 use super::ties::unranked;
 use super::{
     affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, with_bodies,
@@ -29,9 +29,11 @@ use super::{
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
+use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Chains, Key, Number, Param, expression_key, spelled_key, value_numbers};
+use crate::numbering::{
+    Key, Value, expression_key, places, reach, role, spelled_key, touches, value_in,
+};
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
 
@@ -79,10 +81,6 @@ fn locate(scope: &Body, name: Name, loops: &mut Vec<(usize, Arc<Statement>)>) ->
     Search::Absent
 }
 
-/// The extent a parameter stands in for while sites are compared: one no coordinate expression reaches, so that no
-/// simplification reads a site's own range.
-const ANY_EXTENT: i64 = 1 << 40;
-
 /// One value of a body as a subroutine would hold it: what it is computed from, with every expression it reads of the
 /// coordinates outside it an argument, and what those arguments are made of.
 pub(super) struct Site {
@@ -102,7 +100,7 @@ pub(super) struct Site {
 /// arguments over the parameters, and the axis of each parameter that is read as it is.
 #[derive(PartialEq)]
 pub(super) struct Way {
-    content: Content,
+    content: Value,
     arguments: Vec<Expression>,
     axes: Vec<Option<Dim>>,
 }
@@ -116,7 +114,7 @@ impl Site {
     fn way(&self, buffer: &dyn Fn(&Name) -> Key) -> Option<Way> {
         let around: Vec<Name> = (0..self.arguments.len()).map(argument).collect();
         Some(Way {
-            content: numbered(&self.cone, self.result, &around, buffer)?,
+            content: value_in(&self.cone, self.result, &around, buffer)?,
             arguments: self.arguments.clone(),
             axes: self
                 .parameters
@@ -134,13 +132,10 @@ impl Site {
 }
 
 /// What one statement of a cone reads, and the expressions it reads that at.
-type Reading = (String, Vec<Expression>);
+type Reading = (Name, Exprs);
 
 /// The values of a site's parameters found so far, by their places.
 type Solved = BTreeMap<usize, Expression>;
-
-/// Per what is read and the place in its index, the range it is read at; `None` where that has no ends.
-type Reached = BTreeMap<(String, usize), Option<Interval>>;
 
 /// `ways`, each joined by every one of `more` it agrees with.
 fn joined(ways: &[Solved], more: &[Solved]) -> Vec<Solved> {
@@ -159,22 +154,6 @@ fn joined(ways: &[Solved], more: &[Solved]) -> Vec<Solved> {
         }
     }
     out
-}
-
-/// What `stmt` reads at an index, and the index: the buffer of a load, what a call calls.
-fn reading(stmt: &Statement) -> Option<Reading> {
-    match stmt {
-        Statement::Load(load) => Some((load.input.to_string(), load.index.to_vec())),
-        Statement::Call(call) => {
-            let target = &call.target.0;
-            let content = target.canonical.as_deref().unwrap_or_default();
-            Some((
-                format!("{content} {:?}", target.buffers),
-                call.args.to_vec(),
-            ))
-        }
-        _ => None,
-    }
 }
 
 /// What is below zero where `test` holds, and where it does not, of each comparison in it. An equality is two bounds,
@@ -209,34 +188,17 @@ fn quotient(sum: &Expression, offset: i64, size: i64) -> Expression {
 }
 
 /// `index` in the one spelling of a sum ([`terms`]).
-fn summed(index: &Expression, ctx: &SimplifyCtx) -> Expression {
+pub(crate) fn summed(index: &Expression, ctx: &SimplifyCtx) -> Expression {
     let one = |(terms, offset)| sum_of(terms, offset);
     terms(index, ctx).map_or_else(|_| index.clone(), one)
-}
-
-/// How far `body` reads under `ctx`: the range of each entry of the indices it reads a buffer or a call at.
-fn reached(body: &Body, ctx: &SimplifyCtx, out: &mut Reached) {
-    for stmt in body.stmts() {
-        let inner = inner_ctx(ctx, stmt);
-        stmt.nested()
-            .iter()
-            .for_each(|child| reached(child, &inner, out));
-        if let Some((read, index)) = reading(stmt) {
-            for (place, entry) in index.iter().enumerate() {
-                let range = summed(entry, ctx).range(ctx);
-                let held = out.entry((read.clone(), place)).or_insert(range);
-                *held = held.zip(range).map(|(held, range)| held.hull(range));
-            }
-        }
-    }
 }
 
 impl Site {
     /// What the cone reads at an index, each once.
     fn readings(&self) -> Vec<Reading> {
-        let stmts = self.cone.iter_stmts();
         let mut out: Vec<Reading> = Vec::new();
-        for held in stmts.iter().filter_map(|stmt| reading(stmt)) {
+        for read in touches(&self.cone, &SimplifyCtx::empty()) {
+            let held = (read.of, read.index);
             if !out.contains(&held) {
                 out.push(held);
             }
@@ -463,17 +425,14 @@ fn over(extents: &[Dim]) -> SimplifyCtx {
 /// and the values `given`, which `moved` are, do between them. Its box spans what each passes, and a cell of the box
 /// that none of them is at, or one read under a test that does not hold there, could lie outside the buffer.
 fn within(sites: &[Site], given: &[Site], moved: &[Site]) -> bool {
-    let mut each = Reached::new();
-    for site in sites.iter().chain(given) {
-        reached(&site.at(&site.passed()), &site.ctx, &mut each);
-    }
+    let each = sites.iter().chain(given);
+    let each = places(each.flat_map(|site| touches(&site.at(&site.passed()), &site.ctx)));
     let all: Vec<&Site> = sites.iter().chain(moved).collect();
     let (extents, stands, _) = parameters_of(&all);
-    let mut whole = Reached::new();
-    reached(&sites[0].at(&stands), &over(&extents), &mut whole);
-    whole.iter().all(|(read, whole)| {
-        let each = each.get(read).copied().flatten();
-        each.zip(*whole)
+    let whole = places(touches(&sites[0].at(&stands), &over(&extents)));
+    whole.iter().all(|(place, whole)| {
+        let each = each.get(place).and_then(|each| reach(each));
+        each.zip(reach(whole))
             .is_some_and(|(each, whole)| each.hull(whole) == each)
     })
 }
@@ -564,27 +523,22 @@ fn by_role(
     passed: &[Passed],
     ranks: &HashMap<Name, usize>,
     known: &mut ArgumentRoles,
-) -> Vec<usize> {
+) -> Result<Vec<usize>> {
     let count = passed.len();
     let mut order: Vec<usize> = (0..count).collect();
     if count < 2 {
-        return order;
+        return Ok(order);
     }
-    let singled = [Name::from("_self"), Name::from("_rest")];
-    let role = |place: usize| {
-        let stands: HashMap<Name, Expression> = (0..count)
-            .map(|other| {
-                let stand = singled[usize::from(other != place)];
-                (argument(other), Expression::var(&stand))
-            })
-            .collect();
-        numbered(&substituted(cone, &stands), name, &singled, &|_| Key::None)
-    };
     // The copies of one value state their arguments in one order more often than not, and then the roles are the same.
     let arguments: Vec<Name> = (0..count).map(argument).collect();
-    let roles = known
-        .entry(numbered(cone, name, &arguments, &|_| Key::None))
-        .or_insert_with(|| (0..count).map(role).collect());
+    let stated = value_in(cone, name, &arguments, &|_| Key::None);
+    let roles = match known.entry(stated) {
+        Entry::Occupied(held) => held.into_mut(),
+        Entry::Vacant(open) => {
+            let role = |place| role(cone, Some(name), &arguments, place, &[]);
+            open.insert((0..count).map(role).collect::<Result<_>>()?)
+        }
+    };
     let indexed = |place: usize| {
         let name = argument(place);
         let mut buffers: Vec<usize> = cone
@@ -615,51 +569,7 @@ fn by_role(
             form.offset as i64,
         )
     });
-    order
-}
-
-/// The number of the value `name` of `cone` and the coordinate expressions it is read at, where loops over `around`
-/// stand around the cone, each a coordinate of any extent, and `buffer` spells a buffer. The numbering reads what a
-/// value is computed from, and not where its statements stand or what they are called: it is what the normal form
-/// shares equal values by. A state read ahead of its update is what that update computes, which may read another state
-/// so: the cone is numbered again under what the states were found to be, twice for each of them, as many times as it
-/// takes to tell two cones of that many states apart.
-pub(super) fn numbered(
-    cone: &Body,
-    name: Name,
-    around: &[Name],
-    buffer: &dyn Fn(&Name) -> Key,
-) -> Option<Content> {
-    let around: Vec<Arc<Axis>> = around
-        .iter()
-        .map(|name| Axis::new(name, Dim::static_(ANY_EXTENT), None))
-        .collect();
-    let framed = under(cone, &around);
-    let mut states: HashMap<Name, Key> = (cone.defined_states().iter())
-        .map(|name| (*name, Key::None))
-        .collect();
-    let mut round = 0;
-    loop {
-        let key = |name: &Name| states.get(name).cloned().unwrap_or_else(|| buffer(name));
-        let numbering = value_numbers(&framed, &key, Chains::Flat);
-        let mut found: HashMap<Name, Content> = HashMap::new();
-        framed.walk(&mut |here| {
-            let content = (numbering.ordinal_of(here)).and_then(|at| numbering.instance(at));
-            for name in here.stmt().defines() {
-                found.extend(content.map(|content| (name, content.clone())));
-            }
-        });
-        if round == 2 * numbering.states.len() {
-            return found.remove(&name);
-        }
-        round += 1;
-        for name in &numbering.states {
-            let (number, params) = found.get(name)?;
-            let params = params.iter().cloned().map(Key::Param).collect();
-            let update = Key::tuple([Key::Num(number.clone()), Key::Tuple(params)]);
-            states.insert(*name, update);
-        }
-    }
+    Ok(order)
 }
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
@@ -686,12 +596,9 @@ fn argument(position: usize) -> Name {
 /// A value's cone, scope by scope, and the loops around its definition.
 type Cone = (Body, Vec<Arc<Statement>>);
 
-/// What tells a value from another computation ([`numbered`]).
-pub(super) type Content = (Number, Vec<Param>);
-
 /// The roles of the arguments of each value ([`by_role`]), by the number of the value over them in the order it states
 /// them.
-type ArgumentRoles = HashMap<Option<Content>, Vec<Option<Content>>>;
+type ArgumentRoles = HashMap<Option<Value>, Vec<Option<Value>>>;
 
 /// A body with some of its values calls, and each subroutine made with the values that are calls of it.
 type Outlined = (Body, Vec<(Arc<Subroutine>, Vec<Name>)>);
@@ -945,7 +852,7 @@ impl<'a> Sites<'a> {
         let Some((cone, passed, axes, ctx)) = opened(self.body, name, self.around, true)? else {
             return Ok(None);
         };
-        let order = by_role(&cone, name, &passed, &self.ranks, &mut self.roles);
+        let order = by_role(&cone, name, &passed, &self.ranks, &mut self.roles)?;
         let places: HashMap<Name, Expression> = order
             .iter()
             .enumerate()

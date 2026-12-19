@@ -16,7 +16,7 @@
    {"id":"wu","op":"input","outputs":[["wu","f32",[1024,3072]]]},
    {"id":"x","op":"input","outputs":[["x","f32",[1,32,1024]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_2c53ead0addc(p0 in 0..32, p1 in 0..3072) -> acc0:",
+    "sub s_a463b7c6d6f0(p0 in 0..32, p1 in 0..3072) -> acc0:",
     "  for a0 in 0..1024:",
     "    f32 in0 = load x[0, p0, a0]",
     "    f32 in1 = load wg[a0, p1]",
@@ -24,12 +24,12 @@
     "    acc0 <- add(acc0, v0) over a0",
     "for a0 in 0..32:",
     "  for a1 in 0..3072:",
-    "    v0 = call s_2c53ead0addc[x, wg](a0, a1)",
+    "    v0 = call s_a463b7c6d6f0[x, wg](a0, a1)",
     "    v1 = -v0",
     "    v2 = exp(v1)",
     "    v3 = v2 + 1.0",
     "    v4 = v0 / v3",
-    "    v5 = call s_2c53ead0addc[x, wu](a0, a1)",
+    "    v5 = call s_a463b7c6d6f0[x, wu](a0, a1)",
     "    v6 = v4 * v5",
     "    o[0, a0, a1] = v6"
    ]},"inputs":["x","wg","wu"],"outputs":[["o","f32",[1,32,3072]]]}

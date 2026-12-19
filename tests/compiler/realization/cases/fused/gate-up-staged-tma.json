@@ -17,7 +17,7 @@
    {"id":"wu","op":"input","outputs":[["wu","f16",[512,512]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[128,512]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_13dd023093a4(p0 in 0..128, p1 in 0..512) -> v1:",
+    "sub s_959468dea9e8(p0 in 0..128, p1 in 0..512) -> v1:",
     "  for a0 in 0..512:",
     "    f16 in0 = load x[p0, a0]",
     "    f16 in1 = load wg[p1, a0]",
@@ -26,13 +26,13 @@
     "  f16 v1 = acc0",
     "for a0 in 0..128:",
     "  for a1 in 0..512:",
-    "    v0 = call s_13dd023093a4[x, wg](a0, a1)",
+    "    v0 = call s_959468dea9e8[x, wg](a0, a1)",
     "    f32 v1 = v0",
     "    v2 = -v1",
     "    v3 = exp(v2)",
     "    v4 = v3 + 1.0",
     "    f16 v5 = v1 / v4",
-    "    v6 = call s_13dd023093a4[x, wu](a0, a1)",
+    "    v6 = call s_959468dea9e8[x, wu](a0, a1)",
     "    v7 = v5 * v6",
     "    o[a0, a1] = v7"
    ]},"inputs":["x","wg","wu"],"outputs":[["o","f16",[128,512]]]}

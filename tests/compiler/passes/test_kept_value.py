@@ -140,7 +140,7 @@ def test_a_kept_value_matches_eager_on_every_backend(run_graph) -> None:
 def test_a_barrier_stands_between_the_loop_that_stores_a_kept_value_and_the_loop_that_loads_it() -> None:
     """Spread over a block's threads, one thread stores a column of the kept value and another loads it in the
     state's step. A barrier stands between the two loops, and the pass that drops the barriers that fence no shared
-    memory keeps it."""
+    memory keeps it. Where the state's step stands ahead of the output, a second barrier fences the state it stores."""
     from emmy.compiler.context import Context  # noqa: PLC0415
     from emmy.compiler.ir.kernel.ir import Sync  # noqa: PLC0415
     from emmy.compiler.ir.stmt import Load  # noqa: PLC0415
@@ -158,8 +158,9 @@ def test_a_barrier_stands_between_the_loop_that_stores_a_kept_value_and_the_loop
         return "load" if isinstance(stmt, Load) and "__kept_" in stmt.input else ""
 
     marks = [found for stmt in statements(kernels) if (found := mark(stmt))]
-    (barrier,) = (at for at, found in enumerate(marks) if found == "sync")
-    assert "store" in marks[:barrier] and set(marks[barrier + 1 :]) == {"load"}, "the state's step loads what every thread stored"
+    barrier = marks.index("sync")
+    loads = set(marks[barrier + 1 :]) - {"sync"}
+    assert set(marks[:barrier]) == {"store"} and loads == {"load"}, "the state's step loads what every thread stored"
 
 
 @requires_cuda

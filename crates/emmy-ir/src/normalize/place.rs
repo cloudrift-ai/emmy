@@ -11,7 +11,7 @@ use crate::axis::Range;
 use crate::body::{Body, free_names};
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expression, SimplifyCtx};
-use crate::numbering::{Key, Number, Numbering, Param, value_numbers};
+use crate::numbering::{Chains, Number, Numbering, Param, spelled_key, value_numbers};
 use crate::order::{Site, is_protocol, site_kinds};
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -552,29 +552,10 @@ impl Placer<'_> {
 /// Place every pure value once, at the shallowest loop scope on its consumers' path that binds its coordinates and
 /// holds its operands; a second computation of a value a scope can already see reads the first instead.
 pub fn place_values(body: &Body) -> Result<Body> {
-    place_values_keyed(body, &HashMap::new())
+    place_values_numbered(body, &value_numbers(body, &spelled_key, Chains::Flat))
 }
 
-/// [`place_values`] with the carried states `states` names numbered under its keys rather than their names: a read of
-/// any member of a group of congruent states (`congruent_states`) is the same value, so placement merges the cones
-/// the members compute.
-pub fn place_values_keyed(body: &Body, states: &HashMap<Name, Key>) -> Result<Body> {
-    place_values_numbered(
-        body,
-        &value_numbers(
-            body,
-            &|name| {
-                states
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| crate::numbering::spelled_key(name))
-            },
-            crate::numbering::Chains::Flat,
-        ),
-    )
-}
-
-/// [`place_values_keyed`] under a numbering already taken with those keys (the one `congruent_states` found stable).
+/// [`place_values`] under `numbering`, the numbering of `body` with its buffers by name.
 pub fn place_values_numbered(body: &Body, numbering: &Numbering) -> Result<Body> {
     let mut written: HashSet<Name> = HashSet::new();
     let mut updated: HashSet<Name> = HashSet::new();

@@ -22,13 +22,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::calls::object;
-use super::canonical::canonicalize_expressions;
-use super::outline::{Content, numbered};
 use super::subroutines::canonical_calls;
 use crate::body::{Body, Subroutine};
 use crate::expr::Expression;
 use crate::field::SubroutineRef;
-use crate::numbering::Key;
+use crate::numbering::{Value, role};
 use crate::statement::{Call, Recur, Statement};
 use crate::{Name, Result};
 
@@ -76,13 +74,17 @@ fn by_content(reading: &mut Reading, sub: &Arc<Subroutine>) -> Result<Vec<usize>
     // of a recurrence is numbered by the text of what it calls.
     let step = canonical_calls(&reading.over(&sub.body, None)?)?;
     let start = canonical_calls(&reading.over(&seed.body, None)?)?;
-    let roles: Vec<(Option<Content>, Option<Content>)> = places[1..]
+    let role = |body: &Body, sub: &Subroutine, place: usize, kept: &[Name]| {
+        role(body, Some(sub.result), &sub.params(), place, kept)
+    };
+    let roles: Vec<(Option<Value>, Option<Value>)> = places[1..]
         .iter()
         .map(|place| {
             let alone = read_at(&step, &[0, *place]);
+            let walked = [sub.axes[0].name];
             Ok((
-                role(&alone, sub, *place, Some(0))?,
-                role(&start, seed, *place - 1, None)?,
+                role(&alone, sub, *place, &walked)?,
+                role(&start, seed, *place - 1, &[])?,
             ))
         })
         .collect::<Result<_>>()?;
@@ -90,36 +92,6 @@ fn by_content(reading: &mut Reading, sub: &Arc<Subroutine>) -> Result<Vec<usize>
     order[1..].sort_by(|left, right| roles[*left - 1].cmp(&roles[*right - 1]));
     reading.orders.insert(object(sub), order.clone());
     Ok(order)
-}
-
-/// What the parameter at `place` is to the value of `sub`, whose body is `body`: the number of that value where the
-/// parameter is one coordinate, the one at `step` another, and a third stands for every other parameter, with every
-/// buffer left unnamed. The coordinates stand in every expression as their binding ranks them, so a sum of two is
-/// one spelling whichever the parameters were named.
-fn role(
-    body: &Body,
-    sub: &Subroutine,
-    place: usize,
-    step: Option<usize>,
-) -> Result<Option<Content>> {
-    let around = [
-        Name::from("_step"),
-        Name::from("_self"),
-        Name::from("_rest"),
-    ];
-    let stands: HashMap<Name, Expression> = (sub.axes.iter().enumerate())
-        .map(|(other, axis)| {
-            let stand = match other {
-                other if Some(other) == step => around[0],
-                other if other == place => around[1],
-                _ => around[2],
-            };
-            (axis.name, Expression::var(&stand))
-        })
-        .collect();
-    let singled = body.map_each(&mut |stmt| Statement::substitute(stmt, &stands));
-    let spelled = canonicalize_expressions(&singled, &around, true)?;
-    Ok(numbered(&spelled, sub.result, &around, &|_| Key::None))
 }
 
 /// `body` with each read of a recurrence a step back at the arguments `kept` alone, in that order.
