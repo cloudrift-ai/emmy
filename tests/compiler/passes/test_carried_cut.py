@@ -1,6 +1,7 @@
-"""``tile/cut/030_cut`` on a kernel that carries a state: a subroutine that reads no state is a seam.
+"""``tile/cut/030_cut`` on a kernel that runs a state's steps: a subroutine that reads no state is a seam.
 
-A kernel carries a state between launches where it is the kernel of that state's steps: what the cut of a recurrence
+The lift holds every recurrence as a loop of the term, its state a buffer of the kernel's own. A kernel can also be
+launched once a step where it is the kernel of that state's steps (``_row.one_step``): what the cut of a recurrence
 leaves, or a kernel whose one loop reads the state back. Uncut, a recurrence's steps are a loop of the kernel that
 reads it (``test_steps_in_a_launch.py``)."""
 
@@ -15,6 +16,7 @@ from emmy.compiler.ir.loop.assembly import definitions
 from emmy.compiler.ir.stmt import Write
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.tile._row import one_step
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, launched_walk, requires_cuda
@@ -40,8 +42,9 @@ def _tiles(graph) -> list:
 
 
 def _walk(graph):
-    """The kernel that carries the state and its seams, with the pin that makes it: the state is read at its last
-    step alone, so the lift holds it as a loop of one kernel, and cut out it is the kernel of its own steps."""
+    """The kernel of the state's steps and its seams, with the pin that makes it: the state is read at its last
+    step alone, so the lift holds it as a loop of one kernel, and cut out it is the kernel of its own steps, which
+    can be launched once a step."""
     walk, state = launched_walk(Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph))
     return walk, cuttable_seams(walk.op), state
 
@@ -64,37 +67,39 @@ def test_the_lift_stores_every_step_ahead_of_what_reads_the_last_one() -> None:
     assert start == step != output
 
 
-def test_a_subroutine_that_reads_no_state_is_a_seam_of_the_kernel_that_carries_it() -> None:
+def test_a_subroutine_that_reads_no_state_is_a_seam_of_the_kernel_of_its_steps() -> None:
     """The two products of the chunk's own operands are the same at whichever step reads them, so each is a seam.
     The product with the state runs inside the step, after the step before it, and is none."""
     walk, seams, _ = _walk(graph_from_code(_WALK)[0])
     assert len(seams) == 2 and not any(
         target.seed is not None for seam in seams for target in (seam.target, *definitions(seam.target.body))
     )
-    steps = walk.op.place.serial[0].extent
+    steps = one_step(walk.op).place.serial[0].extent
     assert all(steps in [axis.extent for axis in seam.target.axes] for seam in seams), "each reads its chunk by the step"
 
 
 def test_a_cut_computes_the_subroutine_ahead_of_the_loop_for_every_step() -> None:
-    """The kernel of a subroutine that reads no state carries nothing and has no serial axis: it computes every step's
-    cells ahead, the step a coordinate of its workspace. The kernel that keeps the state reads them back, and keeps
-    the buffer the state starts from among its inputs."""
+    """The kernel of a subroutine that reads no state has no buffer of its own and no step to launch: it computes
+    every step's cells ahead, the step a coordinate of its workspace. The kernel that keeps the state reads them back,
+    and keeps the buffer the state starts from among its inputs."""
     graph = graph_from_code(_WALK)[0]
     walk, seams, state = _walk(graph)
-    (seed,) = (buffer for spec in walk.op.states for buffer in spec.seed.buffers)
+    (seed,) = (buffer for spec in one_step(walk.op).states for buffer in spec.seed.buffers)
     with pinned_knobs({**state, **_cuts(walk, seams)}):
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
-    (keeps,) = (node for node in _tiles(cut) if node.op.carries)
-    steps = keeps.op.place.serial[0].extent.as_static()
+    (keeps,) = (node for node in _tiles(cut) if one_step(node.op) is not None)
+    step = one_step(keeps.op)
+    steps = step.place.serial[0].extent.as_static()
     workspaces = [name for name in keeps.inputs if isinstance(cut.producer(name).op, TileOp)]
     assert len(workspaces) == 2 and all(cut.buffer(name).shape[0].as_static() == steps for name in workspaces)
     ahead = [cut.producer(name).op for name in workspaces]
-    assert not any(tile.carries or tile.place.serial for tile in ahead)
+    assert not any(tile.own_buffers or one_step(tile) is not None for tile in ahead)
     assert seed in keeps.inputs and not cuttable_seams(keeps.op), "what is left of the step reads the state"
-    (state,) = keeps.op.states
+    (state,) = step.states
     (port,) = (tensor for tensor in keeps.outputs if tensor.name not in {spec.write.output for spec in keeps.op.output_specs})
-    cells = [keeps.op.axis_of(cell.name).extent for cell in state.write.index[1:]]
+    cells = [step.axis_of(cell.name).extent for cell in state.write.index[1:]]
     assert list(port.shape[1:]) == cells, "the state's buffer is laid out as the kernel that keeps the state stores it"
+    assert port.shape[0].as_static() == steps + 1, "the seed in its first slot, each step in the slot after it"
 
 
 def _held(got, want: torch.Tensor) -> None:
@@ -118,9 +123,11 @@ def test_the_cut_kernels_match_eager_on_the_gpu() -> None:
 
     graph, _, (module, example, _) = graph_from_code(_WALK)
     walk, seams, state = _walk(graph)
-    with pinned_knobs({**state, f"PLACE@{walk.op.name}": "fuse", "FAST_MATH": "off"}):
+    # No split across the sequence, which would part the walk itself into kernels of its own.
+    state = {**state, "REDUCE": "", "FAST_MATH": "off"}
+    with pinned_knobs({**state, f"PLACE@{walk.op.name}": "fuse"}):
         _, fused = compile_with_kernels(graph)
-    with pinned_knobs({**state, **_cuts(walk, seams), "FAST_MATH": "off"}):
+    with pinned_knobs({**state, **_cuts(walk, seams)}):
         compiled, kernels = compile_with_kernels(graph)
     assert len(kernels) == len(fused) + 1, "the two subroutines are one kernel ahead of the walk"
     result, _ = CudaBackend().run(compiled, input_data={name: tensor.numpy() for name, tensor in zip(_NAMES, example, strict=True)})
@@ -152,8 +159,8 @@ _READ_BACK_NAMES = ("q", "k", "state")
 def test_a_state_read_only_steps_back_runs_in_the_loop_that_reads_it() -> None:
     """The output reads the state a step back at two cells, and no call of the state stands at a step of its own. The
     kernel runs the state all the same: its step runs in the loop the output reads it back along, after the output,
-    so the lift holds one kernel with the output's steps for its serial axis. The loop runs one step more than the
-    state has, since nothing reads the last one."""
+    so the lift holds one kernel, and launched once a step its serial axis is the output's steps. The loop runs one
+    step more than the state has, since nothing reads the last one."""
     from emmy.compiler.ir.loop import LoopOp  # noqa: PLC0415
     from emmy.compiler.ir.loop.assembly import recurrences  # noqa: PLC0415
     from emmy.compiler.ir.stmt import written_out  # noqa: PLC0415
@@ -164,22 +171,23 @@ def test_a_state_read_only_steps_back_runs_in_the_loop_that_reads_it() -> None:
     body = written_out(kernel.body)
     (state,) = recurrences(body)
     (walk,) = _tiles(Pipeline.build(["tile/lift"]).run(fused))
-    (steps,) = walk.op.place.serial
-    assert walk.op.carries and steps.extent.as_static() == 4 and state.axes[0].extent.as_static() == 3
+    (steps,) = one_step(walk.op).place.serial
+    assert steps.extent.as_static() == 4 and state.axes[0].extent.as_static() == 3
 
 
 def test_a_state_read_only_steps_back_is_a_seam_and_cut_out_it_is_the_kernel_of_its_own_steps() -> None:
     """No output holds such a state, so keeping it in the kernel that reads it is a choice: the state is a seam.
-    Cut, it is a kernel of its own that stores every step in a workspace, the kernel that stores the output carries
-    nothing and reads that workspace, and no port of the state is left on it."""
+    Cut, it is a kernel of its own that stores every step in a workspace, the kernel that stores the output has no
+    step to launch and reads that workspace, and no port of the state is left on it."""
     graph = graph_from_code(_READ_BACK)[0]
     (walk,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph))
     (seam,) = _state_seams(walk.op)
     with pinned_knobs({f"PLACE@{walk.op.name}/{seam.spelling.partition('@')[2]}": "cut", "PLACE": "fuse"}):
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
-    (keeps,) = (node for node in _tiles(cut) if node.op.carries)
-    (reads,) = (node for node in _tiles(cut) if not node.op.carries)
-    (workspace,) = keeps.outputs
+    (keeps,) = (node for node in _tiles(cut) if one_step(node.op) is not None)
+    (reads,) = (node for node in _tiles(cut) if one_step(node.op) is None)
+    assert not reads.op.own_buffers
+    (workspace,) = (tensor for tensor in keeps.outputs if tensor.name in reads.inputs)
     assert workspace.name in reads.inputs and sorted(dim.as_static() for dim in workspace.shape) == [2, 3, 8, 8], "every step is stored"
     assert [tensor.name for tensor in reads.outputs] == list(cut.outputs)
 

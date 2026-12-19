@@ -18,6 +18,7 @@ from emmy.compiler.ir.stmt import Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._row import one_step
 from emmy.compiler.pipeline.passes.tile._split import split_forks
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_kernel, kept_seams, owned_by_a_block
 from emmy.compiler.pipeline.search.pins import pinned_knobs
@@ -47,7 +48,7 @@ def _tiles(graph) -> list:
 
 
 def _walk(graph):
-    """The lifted kernel that carries the state."""
+    """The lifted kernel that runs the state's steps."""
     (walk,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph))
     return walk
 
@@ -67,11 +68,11 @@ def test_a_state_steps_over_the_cells_the_loops_around_its_step_loop_do_not_bind
     """The batch and the column the step does not mix are loops around the loop the output reads the state back
     along, and every read of the state is at that batch and column. So a round of the two runs the step of its own
     cells alone: both are grid axes every store of the kernel rides, the state's too, and the state's step sweeps the
-    cell it mixes."""
-    walk = _walk(graph_from_code(_KEPT)[0])
-    (state,) = walk.op.states
-    around = {axis.name for axis in walk.op.place.free}
-    assert sorted(axis.extent.as_static() for axis in walk.op.place.free)[0] == 2
+    cell it mixes. Launched once a step, the kernel shows it: the two are its free axes."""
+    step = one_step(_walk(graph_from_code(_KEPT)[0]).op)
+    (state,) = step.states
+    around = {axis.name for axis in step.place.free}
+    assert sorted(axis.extent.as_static() for axis in step.place.free)[0] == 2
     assert len(around) == 2 and around <= {index.name for index in state.write.index if isinstance(index, Var)}
     assert len(state.sweep) == 1 and not around & {axis.name for axis in state.sweep}
 
@@ -94,7 +95,7 @@ def test_the_kernel_that_keeps_a_value_stores_it_once_a_step_ahead_of_what_loads
     with pinned_knobs(_keep(_walk(graph))):
         (kept,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph))
     (buffer,) = (tensor.name for tensor in kept.outputs if "__kept_" in tensor.name)
-    assert kept.op.carries and kept.op.placement_decided and owned_by_a_block(kept.op, buffer)
+    assert one_step(kept.op) is not None and kept.op.placement_decided and owned_by_a_block(kept.op, buffer)
     body = kept.op.stored_body
     touched = [stmt for stmt in body.iter() if buffer in (getattr(stmt, "input", None), getattr(stmt, "output", None))]
     stores = [stmt for stmt in touched if isinstance(stmt, Write)]
@@ -106,9 +107,9 @@ def test_a_kernel_that_keeps_a_value_offers_no_split_of_its_state() -> None:
     walk = _walk(graph_from_code(_KEPT)[0])
     (seam,) = kept_seams(walk.op)
     loop, _ = kept_kernel(walk.op, {seam.target: "kept"})
-    kept = replace(walk, op=lift_loop_op(loop))
+    kept = replace(walk, op=replace(lift_loop_op(loop), loop=loop))  # the kernel the lift took, as the lift records it
     assert "g2k" in [value for fork in split_forks(None, walk) for value in fork.knobs.values()]
-    assert kept.op.carries and split_forks(None, kept) is None
+    assert one_step(kept.op) is not None and split_forks(None, kept) is None
 
 
 def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None:
@@ -117,7 +118,7 @@ def test_a_keep_pin_that_names_no_value_of_this_kernel_leaves_it_fused() -> None
     graph = graph_from_code(_KEPT)[0]
     with pinned_knobs({"PLACE@s_ffffffffffff": "keep"}):
         (fused,) = _tiles(Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph))
-    assert fused.op.carries and not any("__kept_" in tensor.name for tensor in fused.outputs)
+    assert one_step(fused.op) is not None and not any("__kept_" in tensor.name for tensor in fused.outputs)
 
 
 def test_a_bare_keep_pin_is_refused_by_name() -> None:
@@ -140,7 +141,7 @@ def test_a_kept_value_matches_eager_on_every_backend(run_graph) -> None:
 def test_a_barrier_stands_between_the_loop_that_stores_a_kept_value_and_the_loop_that_loads_it() -> None:
     """Spread over a block's threads, one thread stores a column of the kept value and another loads it in the
     state's step. A barrier stands between the two loops, and the pass that drops the barriers that fence no shared
-    memory keeps it. Where the state's step stands ahead of the output, a second barrier fences the state it stores."""
+    memory keeps it. The block holds the state in shared memory, so other barriers fence the state's stores."""
     from emmy.compiler.context import Context  # noqa: PLC0415
     from emmy.compiler.ir.kernel.ir import Sync  # noqa: PLC0415
     from emmy.compiler.ir.stmt import Load  # noqa: PLC0415
@@ -158,9 +159,9 @@ def test_a_barrier_stands_between_the_loop_that_stores_a_kept_value_and_the_loop
         return "load" if isinstance(stmt, Load) and "__kept_" in stmt.input else ""
 
     marks = [found for stmt in statements(kernels) if (found := mark(stmt))]
-    barrier = marks.index("sync")
-    loads = set(marks[barrier + 1 :]) - {"sync"}
-    assert set(marks[:barrier]) == {"store"} and loads == {"load"}, "the state's step loads what every thread stored"
+    store, load = marks.index("store"), marks.index("load")
+    assert marks.count("store") == 1 and store < load, "one store, ahead of every load"
+    assert "sync" in marks[store:load], "the state's step loads what every thread stored"
 
 
 @requires_cuda
@@ -274,7 +275,7 @@ def test_a_value_of_a_step_no_type_says_is_not_kept() -> None:
     type has none, so the value is no seam: the kernel that would keep it says no type says what it holds."""
     walk, _ = _hand_walk("let f32 z = 0.0", _BOTH)
     assert kept_seams(walk.op), "typed, the value is kept"
-    walk, gain = _hand_walk("let z = 0", _BOTH)
+    walk, gain = _hand_walk("let z = i", _BOTH)
     assert not kept_seams(walk.op)
     with pytest.raises(ValueError, match="no type says what the kept value"):
         kept_kernel(walk.op, {gain: "kept"})

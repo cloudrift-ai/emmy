@@ -176,10 +176,11 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   Emmy a scan is a Fold with an **observer**: a pure per-step function over the carried state whose results only
   kernel-boundary output writes consume. A serial scan preserves every prefix directly. A cooperative warp scan
   preserves the same prefixes by combining consecutive lane groups and carrying each group's final state forward.
-- **Serial axis / lagged read** — The classic schedule's realization of a carried state: a `Placement.serial` axis
-  is launched once per coordinate, in order, the coordinate a runtime `int` in the body, and the kernel reads its
-  own output strictly behind the step it writes (`S[c − 1]` while writing `S[c]`). The state lives in the buffer,
-  so the step is any `Fold`; the schedule's fork rewrites the carrying kernel's term into this form (`serial_form`).
+- **Serial axis / lagged read** — The realization of a recurrence launched once a step: a `Placement.serial` axis is
+  launched once per coordinate, in order, the coordinate a runtime `int` in the body, and each launch reads the state's
+  buffer at the slot the launch before stored (the seed at the first) and stores the next slot. The state lives in the
+  buffer, so the step is any `Fold`. It is one of the terms the schedule offers a kernel whose steps are its outermost
+  loop (`_row.launched`), spelled `STAGE@map.<n>/scan=serial`; the kernel itself is always the loop of its term.
 - **Range** — Where a loop's axis walks when that is not all of it: a start and an exclusive end over the coordinates
   around the loop and the symbolic dims (`for a4 in 0..a0 + 2 of 62:`). The values lie inside `0..extent`, so the
   extent stays the bound every index is analysed under. Loop IR's normal form moves a mask to a fold's neutral
@@ -189,17 +190,17 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   folded value selected against its seed past the end (`TileOp.masked`).
 - **Carried state** — A recurrence's state. In Loop IR a recurrence is a subroutine with a seed: its first parameter is
   the step and the rest the cell, its body reads itself one step back (`recur(step - 1, cell)`, at any cell), and its
-  seed, a subroutine over the cells, is the value before the first step. The body around it calls it at a step. Its
-  steps are ordered and its step is any computation, so it has no op. A **value of a step** is a subroutine that reads
-  the recurrence a step back and has no seed: the step calls it, and a call from outside the step names the recurrence
-  (`call v[...](...) recur S[...]`). It is what a step computes beside its state that the rest of the kernel reads. No
-  cut takes it: the cut reads the kernel with it computed where it is read. The kernel may keep it instead
+  seed, a subroutine over the cells or one number (`seed 0.0`), is the value before the first step. The body around
+  it calls it at a step. Its steps are ordered and its step is any computation, so it has no op. A **value of a step**
+  is a subroutine that reads the recurrence a step back and has no seed: the step calls it, and a call from outside
+  the step names the recurrence (`call v[...](...) recur S[...]`). It is what a step computes beside its state that
+  the rest of the kernel reads. No cut takes it: the cut reads the kernel with it computed where it is read. The
+  kernel may keep it instead
   (`PLACE@s_<12 hex>=keep`, see Seam). A recurrence's storing kernel stores the state into a buffer
   whose first coordinate is the step, outside the loops over its cells, and reads that buffer one step back. In Tile IR
-  a kernel that is the steps of its states and nothing else carries them: its term is one step and the loop of the
-  step is the kernel's serial axis, the store into the state rides among the kernel's stores, and a slab over a load
-  of the state is how the step reads it at any cell. Any other kernel runs its states' steps itself: the steps a loop
-  of its term, the state one of its own buffers, whose first slot holds the seed. A step may call another recurrence,
+  every kernel runs its states' steps itself: the steps a loop of its term, the state one of its own buffers, whose
+  first slot holds the seed. Where that loop is outermost and reads the state one step back, the schedule may launch
+  the kernel once a step instead (see Serial axis). A step may call another recurrence,
   started from its seed at every call. Cutting a recurrence out into the kernel of its own steps is a choice of the
   placement fork, but for a kernel that would run it in one block, with no grid, which the lift cuts. A step affine in
   the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan`

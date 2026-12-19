@@ -152,12 +152,9 @@ def classic_stage_key(sites, edge: EdgeSite) -> str:
 
 
 def classic_state_keys(sites) -> tuple[str, ...]:
-    """The canonical key of each carried state's storage, by the rule every ``STAGE`` site follows: bare when it
-    is the kernel's one ``STAGE`` site, else the state's route (:attr:`TileOp.state_routes`)."""
-    routes = sites.state_routes
-    if len(routes) == 1 and not sites.stage_edges:
-        return ("STAGE",)
-    keys = tuple(f"STAGE@{route}" for route in routes)
+    """The canonical key of each carried state's storage: the state's route (:attr:`TileOp.state_routes`), never
+    bare, so a state is spelled one way whatever storage it takes and whichever term of its kernel takes it."""
+    keys = tuple(f"STAGE@{route}" for route in sites.state_routes)
     if taken := {f"STAGE@{sites.sites[edge[0]].path}" for edge in sites.stage_edges} & set(keys):
         raise ValueError(f"a carried state and a staged consumer share the key {sorted(taken)[0]}")
     return keys

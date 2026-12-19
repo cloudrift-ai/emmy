@@ -62,8 +62,8 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
-from emmy.compiler.pipeline.passes.tile._fromloop import scheduled_form
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
+from emmy.compiler.pipeline.passes.tile._row import pinned_terms, schedule_terms
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
@@ -560,14 +560,14 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         return f"{_label(document.kernel(ref))} was re-keyed" if moved else None
 
     def keys_of(ref: int) -> frozenset[str] | None:
-        """The schedule keys the surviving kernel ``ref`` offers: the row keys of the tile this restamp built it as, in
-        the form the classic schedule addresses — the serial form of a kernel that carries a state, as the schedule
-        pass offers it. ``None`` for a kernel this restamp did not build (out of scope, or kept from the file)."""
+        """The schedule keys the surviving kernel ``ref`` offers: the row keys of the tile this restamp built it as, on
+        every term the schedule pass offers it on (``schedule_terms``). ``None`` for a kernel this restamp did not
+        build (out of scope, or kept from the file)."""
         identity = _identity(next(kernel for kernel in kernels if kernel.ref == ref))
         tile = tiles.get(identity or "")
         if tile is None:
             return None
-        return frozenset(classic_keys(scheduled_form(tile, tile.name)))
+        return frozenset(key for term, _, _ in schedule_terms(tile, ctx, tile.name) for key in classic_keys(term.scheduled()))
 
     codecs: dict[tuple, ClassicScheduleCodec | None] = {}
 
@@ -576,7 +576,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         ``bindings`` (:meth:`ClassicScheduleCodec.canonical`): on the tile this restamp built the kernel as, or, for a
         kernel it carries unchanged, on the stored body lifted at the row's sizes. Unchanged where the kernel is
         neither, or a complete row does not decode (``golden realize`` names such a row)."""
-        key = (ref, tuple(sorted(bindings.items())))
+        key = (ref, tuple(sorted(bindings.items())), tuple(sorted((k, str(v)) for k, v in knobs.items() if k.startswith("STAGE"))))
         if key not in codecs:
             kernel = next(kernel for kernel in kernels if kernel.ref == ref)
             tile = tiles.get(_identity(kernel) or "")
@@ -585,7 +585,10 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     tile = kernel.op(bindings)
                 except Exception:  # noqa: BLE001 — a body the compiler stopped taking back keeps its rows as they are
                     tile = None
-            scheduled = None if not isinstance(tile, TileOp) else scheduled_form(tile, tile.name)
+            scheduled = None
+            if isinstance(tile, TileOp):
+                (term, *_), *_ = pinned_terms(schedule_terms(tile, ctx, tile.name), {k: str(v) for k, v in knobs.items()})
+                scheduled = term.scheduled()
             classic = isinstance(getattr(scheduled, "op", None), Fold)
             codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if classic else None
         codec = codecs[key]

@@ -19,11 +19,12 @@ use sha2::Digest;
 use super::operations;
 use super::seeds::read_recurrence_seeds;
 use crate::axis::Axis;
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::field::Names;
 use crate::identity::canonicalize_identity;
 use crate::statement::{Loop, Statement, StatementType, Write};
 use crate::text::definition_text;
+use crate::types::literal_binding;
 use crate::{Error, Name, Result};
 
 /// The buffer the storing kernel writes; no body reads it.
@@ -161,7 +162,7 @@ fn storing(sub: &Subroutine) -> Result<Body> {
     let mut stored = operations(&nest(sub, if sub.is_open() { VALUE } else { RETURN }))?;
     if let Some(seed) = &sub.seed {
         // A read of a recurrence at a cell no earlier step defined is a read of its seed.
-        let read = read_recurrence_seeds(&stored, seed)?;
+        let read = read_recurrence_seeds(&stored, &in_place(seed.clone()))?;
         if !read.ptr_eq(&stored) {
             stored = operations(&read)?;
         }
@@ -213,7 +214,11 @@ fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         None => return Err(Error::Value("a subroutine's body lost its store".into())),
     };
     let axes: crate::field::Axes = axes.into();
-    let seed = sub.seed.as_ref().map(canonical_subroutine).transpose()?;
+    let seed = sub
+        .seed
+        .as_ref()
+        .map(|seed| seed.map(canonical_subroutine).map(in_place))
+        .transpose()?;
     let unnamed = Subroutine::new(
         Name::from("s"),
         axes.clone(),
@@ -241,12 +246,29 @@ fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
             }
         }
     }
-    if let Some(content) = seed.as_ref().and_then(|seed| seed.canonical.as_deref()) {
+    if let Some(content) = seed
+        .as_ref()
+        .and_then(Seed::value)
+        .and_then(|seed| seed.canonical.as_deref())
+    {
         exact.push('\n');
         exact.push_str(content);
     }
     let content = Arc::from(digest(&exact).as_str());
     Subroutine::canonical(name, axes, body, store.values[0], seed, content).map(interned)
+}
+
+/// `seed` written in place where it is one number and nothing else: a value that binds its result to a literal that
+/// reads through as itself (`types::literal_binding`).
+fn in_place(seed: Seed) -> Seed {
+    let number = seed.value().and_then(|value| match value.body.stmts() {
+        [only] => literal_binding(only).filter(|(name, _)| **name == value.result),
+        _ => None,
+    });
+    match number.and_then(|(_, number)| number.as_literal().cloned()) {
+        Some(number) => Seed::Number(number),
+        None => seed,
+    }
 }
 
 /// The one object of `canonical`'s content and buffer binding.
@@ -315,6 +337,46 @@ mod tests {
         match &**calls[0].stmt() {
             Statement::Call(call) => call.target.0.clone(),
             _ => unreachable!(),
+        }
+    }
+
+    /// A seed that is one number and nothing else is written in place; one that reads a buffer, or is a number at
+    /// another type than a literal has, stays a subroutine.
+    #[test]
+    fn a_seed_of_one_number_is_written_in_place() {
+        let walked = |seed: &str, buffers: &str| {
+            text(
+                &normalize_body(&body(&format!(
+                    "sub start(i in 0..4) -> z:
+  {seed}
+sub walk(t in 0..3, i in 0..4) -> s seed start[{buffers}]:
+  x = load X[t, i]
+  back = recur(t - 1, i)
+  s = x + back
+for t in 0..3:
+  for i in 0..4:
+    s = call walk[X{}](t, i)
+    out[t, i] = s",
+                    if buffers.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {buffers}")
+                    }
+                )))
+                .unwrap(),
+            )
+        };
+        for number in ["let f32 z = 0.5", "z = 0.5"] {
+            let seen = walked(number, "");
+            assert!(
+                seen.contains(" seed 0.5:") && seen.matches("sub ").count() == 1,
+                "{seen}"
+            );
+            assert_eq!(text(&normalize_body(&body(&seen)).unwrap()), seen);
+        }
+        for value in [("z = load S[i]", "S"), ("let f16 z = 0.5", "")] {
+            let seen = walked(value.0, value.1);
+            assert_eq!(seen.matches("sub ").count(), 2, "{seen}");
         }
     }
 

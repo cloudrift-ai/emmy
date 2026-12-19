@@ -23,7 +23,7 @@ def recurrent(body, seeds: Mapping[str, str | float]):
     from emmy.compiler.ir.expression import Literal, Var
     from emmy.compiler.ir.loop.analysis import BodyAnalysis
     from emmy.compiler.ir.loop.assembly import recurrence
-    from emmy.compiler.ir.stmt import Assign, Body, Load, Subroutine, parse_body
+    from emmy.compiler.ir.stmt import Body, Load, Subroutine, parse_body
 
     body = parse_body(body) if isinstance(body, str) else body
     for state, seed in seeds.items():
@@ -31,8 +31,8 @@ def recurrent(body, seeds: Mapping[str, str | float]):
         axes = {axis.name: axis for axis in scope.enclosing}
         cell = tuple(axes[entry.name] for entry in write.index[1:])
         at = tuple(Var(axis.name) for axis in cell)
-        first = Load(("seed",), seed, at) if isinstance(seed, str) else Assign("seed", Literal(float(seed)))
-        body = recurrence(body, state, Subroutine("seed", cell, Body((first,)), "seed"))
+        start = Subroutine("seed", cell, Body((Load(("seed",), seed, at),)), "seed") if isinstance(seed, str) else Literal(float(seed))
+        body = recurrence(body, state, start)
     return body
 
 
@@ -480,11 +480,14 @@ def steps_cut(lifted):
 
 
 def launched_walk(lifted):
-    """The one kernel :func:`launched` leaves that carries a state between launches, and the pins that make it."""
+    """The one kernel :func:`launched` leaves that the schedule can launch once a step (``_row.launched``), and the
+    pins that make it. Its node holds the kernel as lifted, which runs its steps itself; ``_row.one_step`` reads it as
+    one step of its state."""
     from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline.passes.tile._row import one_step
 
     pieces, pins = launched(lifted)
-    (walk,) = (node for node in pieces.nodes.values() if isinstance(node.op, TileOp) and node.op.carries)
+    (walk,) = (node for node in pieces.nodes.values() if isinstance(node.op, TileOp) and one_step(node.op) is not None)
     return walk, pins
 
 
@@ -497,10 +500,8 @@ def host_kernel(node):
     from emmy.compiler.pipeline.passes.tile._fromloop import own_ports
 
     tile = node.op
-    carried = {spec.write.output for spec in tile.states}
     bound = replace(tile, outputs=dict(zip(node.buffer_names(), node.outputs, strict=True)))
-    ports = {name: port for name, port in own_ports(bound, node.id).items() if name not in carried}
-    return LoopOp(body=tile.loop_body.rename_buffers(ports))
+    return LoopOp(body=tile.loop_body.rename_buffers(own_ports(bound, node.id)))
 
 
 @contextlib.contextmanager
