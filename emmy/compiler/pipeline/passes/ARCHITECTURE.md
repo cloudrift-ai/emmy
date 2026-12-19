@@ -95,25 +95,20 @@ which is the granularity of the tile IR's nodes, so a body and its chain spellin
 cones, the edges between them and the seams `030_cut` offers do not depend on how a program was spelled
 (`test_total_lift.py` pins it). `010_lift` reads a kernel's recurrences from its storing kernel, and holds every
 kernel fusion makes: a recurrence inside the step of another, one a reader calls at a step of its choice, one that
-feeds another, a seed a producer computes. Where the kernel is the steps of its states and nothing else (one outermost
-loop is the steps of every state, nothing reads a state at another step than the one before, each state holds floats and
-starts from a buffer or a number), the loop of the steps is the kernel's serial axis (`Placement.serial`) and its body
-the term, one step, with the store into the state among the kernel's stores. The classic schedule's fork realizes that
-kernel over a state buffer (`serial_form`): the state a buffer the node owns and keeps every step of, a load of the
-state a load of that buffer one launch back (the seed at the first), and the store into the state a store of its value
-at this step. The step's own algebra is untouched, so a contraction over the previous state is a contraction whose B
-slab is that buffer. Any other kernel runs its steps itself (`peeled_steps`): each state's steps are a loop of the term,
-ordered because the kernel loads there what it stored at the round before (`Loop.reads_back`), and the state a buffer of
-the kernel's own whose first slot holds the seed (`seeded`), so a step loads the slot at its own coordinate and stores
-the next one. The buffer has a slot for the seed and for every step in the term, its identity, the host runner and the
-CPU's kernel: a kernel stores each cell once. A state whose step loads no slot but its own and the one it stores, and
-which is read after the steps at the last step alone, needs two. Its Kernel IR keeps two, each step storing over the
-slot two steps back (`in_two_slots`, which reads that off the term where it is lowered and where shared memory is sized
-for it). Such a buffer, and a value the kernel keeps, is one of the kernel's own buffers (`TileOp.own_buffers`): the
-node owns it as a port and its launch keeps it live. The nests such a kernel holds share the loops the normal form gives
-them (`merge_sibling_nests`, which the IR `ARCHITECTURE.md` describes). A batch every nest has is their outermost loop,
-so it is a grid axis, and every grid axis of the kernel is bound around the whole term: a round of the batch holds every
-nest, in order.
+feeds another, a seed a producer computes. It runs every recurrence itself (`peeled_steps`): each state's steps are a
+loop of the term, ordered because the kernel loads there what it stored at the round before (`Loop.reads_back`), and
+the state a buffer of the kernel's own whose first slot holds the seed (`seeded`), so a step loads the slot at its own
+coordinate and stores the next one. The buffer has a slot for the seed and for every step in the term, its identity,
+the host runner and the CPU's kernel: a kernel stores each cell once. Launching such a kernel once a step is a
+schedule term of it, offered where one outermost loop is the steps of every state and nothing reads a state at another
+step than the one before (`_row.launched`, which the IR `ARCHITECTURE.md` describes). A state whose step loads no slot
+but its own and the one it stores, and which is read after the steps at the last step alone, needs two. Its Kernel IR
+keeps two, each step storing over the slot two steps back (`in_two_slots`, which reads that off the term where it is
+lowered and where shared memory is sized for it). Such a buffer, and a value the kernel keeps, is one of the kernel's
+own buffers (`TileOp.own_buffers`): the node owns it as a port and its launch keeps it live. The nests such a kernel
+holds share the loops the normal form gives them (`merge_sibling_nests`, which the IR `ARCHITECTURE.md` describes). A
+batch every nest has is their outermost loop, so it is a grid axis, and every grid axis of the kernel is bound around
+the whole term: a round of the batch holds every nest, in order.
 
 A kernel runs the steps of a recurrence in a nest of their own, and the nest merge puts that nest into the loop its
 readers share where there is one (the output of a chunk loop reads the state the chunk before left). The loop may run
@@ -905,8 +900,8 @@ steps is a call of the recurrence at that step, or at its last where the store k
 buffer a recurrence's step or seed reads from a member is the member's value, inline in the step; a recurrence that
 feeds another is called from the other's step. The merged kernel holds every recurrence of the region and no store of
 a state. Storing is `030_cut`'s fork, decided by evidence: which recurrences become kernels of their own steps, and
-which of a step's other values are stored. A kernel that would run a recurrence in one block, with no grid, is the one
-exception: the lift cuts its recurrences out, an arm of one (`gridded`). A step that holds its producer inline
+which of a step's other values are stored. A kernel that would run a recurrence in one block, with no grid, is an
+ordinary arm of that fork, as every other kernel is. A step that holds its producer inline
 recomputes a value that reads no state once per cell of the state
 until a cut stores it, so a fused arm of such a kernel is slow by construction and the seams are what make it fast.
 
