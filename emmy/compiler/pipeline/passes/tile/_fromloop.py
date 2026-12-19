@@ -17,14 +17,12 @@ from math import prod
 from typing import NamedTuple
 
 from emmy.compiler.dim import Dim
-from emmy.compiler.dtype import F32
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import (
     BinaryExpression,
     Expression,
     Literal,
-    TernaryExpression,
     Var,
     apply,
 )
@@ -53,7 +51,6 @@ from emmy.compiler.ir.stmt import (
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
 from emmy.compiler.ir.tile.ir import guarded_store, loaded_buffers
-from emmy.compiler.ir.tile.state import state_cells
 
 
 def _stamp_axes(loop: Loop) -> Loop:

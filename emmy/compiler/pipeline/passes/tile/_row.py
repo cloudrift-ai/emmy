@@ -32,7 +32,14 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, output_regions
 from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
-from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, lift_loop_op, own_ports, own_shared_shapes, ported, shared_state_bytes
+from emmy.compiler.pipeline.passes.tile._fromloop import (
+    in_two_slots,
+    lift_loop_op,
+    own_ports,
+    own_shared_shapes,
+    ported,
+    shared_state_bytes,
+)
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
 from emmy.compiler.structural import form
 from emmy.compiler.wire import formed_from
@@ -179,7 +186,9 @@ def _shared_state_fits(tile: TileOp, ctx) -> bool:
     holds (:func:`own_shared_shapes`), a state in two slots where it needs no more (:func:`in_two_slots`). What only
     the lowered kernel shows is the kernel lowering's to decline."""
     shapes = own_shared_shapes(in_two_slots(tile))
-    return shapes is not None and sum(shared_state_bytes(shape, tile.outputs[name].dtype) for name, shape in shapes.items()) <= ctx.max_dynamic_smem
+    if shapes is None:
+        return False
+    return sum(shared_state_bytes(shape, tile.outputs[name].dtype) for name, shape in shapes.items()) <= ctx.max_dynamic_smem
 
 
 def _resident_tiles(tile: TileOp, ctx) -> tuple[Tile, ...]:

@@ -23,7 +23,8 @@ from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, statements, text
 
 shared = import_module("emmy.compiler.pipeline.passes.lowering.materialize.035_shared_carry")
-_PINS = {"PLACE": "fuse", "WORK": "t512", "REDUCE": "coop-t/n8/v4", "FAST_MATH": True}
+#: A row both terms take: the kernel in one launch offers no cooperative reduce inside its steps.
+_PINS = {"PLACE": "fuse", "WORK": "t512", "REDUCE": "", "FAST_MATH": True}
 #: Where a row spells the state's storage: at the carrying fold. The step stages an operand too, masked or not: the
 #: normal form reads a masked step's operands as the unmasked step does, so both have the two stage sites.
 _SCAN = "STAGE@map.1/scan"
@@ -105,27 +106,33 @@ def test_discarded_clamps_do_not_change_the_state_owner():
     assert own_cells(plain, state.store, states) == (), "an unmasked reader can observe the other batch"
 
 
-def test_shared_storage_serves_a_read_of_the_seed_from_the_state_it_holds():
+def _port_untouched(kernels) -> bool:
+    """Whether the kernel reads and writes the state's port nowhere: each step's state is the one the block holds."""
+    touched = {s.input for s in statements(kernels, Load)} | {s.output for s in statements(kernels, Write)}
+    return "out__state0__held" in touched and not touched & {"out__state0"}
+
+
+def test_shared_storage_reads_the_seed_where_no_step_has_been():
     """The normal form reads the seed where no step has been: a step's coefficients come from the row it is about
-    to define, which no earlier step touched. The state the block holds still is the seed there, so the kernel reads
-    the seed buffer once, to fill that state, and every read of the step comes from shared memory."""
+    to define, which no earlier step touched. The block holds the cells of the state that are its own in shared
+    memory, filled from the seed; it reads that row from the seed, and every read of the state comes from what it
+    holds."""
     plain, _ = stored_form(LoopOp(body=_body()).body)
     assert [load.input for load in plain.loads].count("seed") == 1, "the normal form spells the coefficient's row as the seed's"
 
-    with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
-        _, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
-    assert [load.input for load in statements(kernels, Load)].count("seed") == 1
+    with pinned_knobs({**_PINS, _SCAN: "d1/smem"}):
+        compiled, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
+    assert _port_untouched(kernels)
 
 
-def test_shared_storage_serves_a_read_of_a_seed_tensor_laid_out_another_way_than_the_state():
+def test_shared_storage_reads_a_seed_tensor_laid_out_another_way_than_the_state():
     """Which dim of the seed tensor a cell of the state stands at is what the seed's own index says. A seed tensor
-    that keeps the column ahead of the row is read once all the same, and the step's reads of it come from the state
-    the block holds."""
-    with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
+    that keeps the column ahead of the row fills the same shared state, and the steps read only what it holds."""
+    with pinned_knobs({**_PINS, _SCAN: "d1/smem"}):
         compiled, kernels = compile_with_kernels(_graph(seed_turned=True), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     assert not op.serial and op.knobs[_SCAN] == "d1/smem"
-    assert [load.input for load in statements(kernels, Load)].count("seed") == 1
+    assert _port_untouched(kernels)
 
 
 @requires_cuda
@@ -133,7 +140,7 @@ def test_a_seed_tensor_laid_out_another_way_seeds_the_same_shared_state():
     backend = CudaBackend()
     programs = []
     for turned in (True, False):
-        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "coop-t/v2", _SCAN: "d1/smem"}):
+        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "", _SCAN: "d1/smem"}):
             programs.append(Pipeline.build(CUDA_PASSES).run(_graph(seed_turned=turned), ctx=Context.probe()))
     array = (np.random.default_rng(0).standard_normal((2, 40, 40)) * 0.03).astype(np.float32)
     turned = backend.run(programs[0], input_data={"seed": np.ascontiguousarray(array.transpose(0, 2, 1))})[0].outputs["out"]
@@ -143,7 +150,7 @@ def test_a_seed_tensor_laid_out_another_way_seeds_the_same_shared_state():
 def test_shared_storage_keeps_the_steps_inside_one_launch():
     """Each block holds its cells of the state in shared memory and runs every step: the launch takes no step, and
     the state's port, which no other kernel reads, leaves the node."""
-    with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
+    with pinned_knobs({**_PINS, _SCAN: "d1/smem"}):
         compiled, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     assert not op.serial
@@ -171,7 +178,7 @@ def test_recorded_shared_storage_is_picked_again_without_a_pin(tmp_path):
     path = tmp_path / "state.json"
     document.dump(path)
     target = document.targets()[0]
-    with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
+    with pinned_knobs({**_PINS, _SCAN: "d1/smem"}):
         compiled = Pipeline.build(CUDA_PASSES).run(target.program({}), ctx=Context.from_target((7, 0), gpu_name=card), db=None)
         nodes = [n for n in compiled.nodes.values() if isinstance(n.op, CudaOp)]
         record_greedy_pick(
@@ -222,7 +229,7 @@ def test_shared_storage_keeps_intermediate_casts():
     array = (np.random.default_rng(0).standard_normal((2, 40, 40)) * 0.03).astype(np.float32)
     outputs = []
     for storage in ("", "d1/smem"):
-        with pinned_knobs({**_PINS, "STAGE": storage}):
+        with pinned_knobs({**_PINS, _SCAN: storage}):
             compiled = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.probe())
         outputs.append(CudaBackend().run(compiled, input_data={"seed": array})[0].outputs["out"])
     np.testing.assert_array_equal(*outputs)
@@ -235,7 +242,7 @@ def test_shared_state_does_not_round_the_seed_before_its_first_use():
     array = np.random.default_rng(0).standard_normal((2, 40, 40)) * 0.03
     outputs = []
     for storage in ("", "d1/smem"):
-        with pinned_knobs({**_PINS, "STAGE": storage}):
+        with pinned_knobs({**_PINS, _SCAN: storage}):
             compiled = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.probe())
         outputs.append(CudaBackend().run(compiled, input_data={"seed": array})[0].outputs["out"])
     np.testing.assert_array_equal(*outputs)
@@ -249,7 +256,7 @@ def test_shared_state_matches_the_global_state_on_the_same_inputs(dtype, masked)
     backend = CudaBackend()
     candidates = []
     for storage in ("", "d1/smem"):
-        with pinned_knobs({**_PINS, "STAGE": storage}):
+        with pinned_knobs({**_PINS, _SCAN: storage}):
             candidates.append(Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.probe()))
     for seed in (0, 1):
         array = (np.random.default_rng(seed).standard_normal((2, 40, 40)) * 0.03).astype(dtype.np)
@@ -262,7 +269,7 @@ def test_a_state_stored_with_its_batch_inside_takes_shared_storage(masked):
     """Where the batch stands in the state's store is a layout. The step is the same, so a block owns the same
     batch and shared memory holds the same matrix: the kernel runs its steps inside one launch, as the scan with its
     batch first does."""
-    with pinned_knobs({**_PINS, "STAGE": "d1/smem"}):
+    with pinned_knobs({**_PINS, _SCAN: "d1/smem"}):
         compiled = Pipeline.build(CUDA_PASSES).run(_graph(masked=masked, batch_inside=True), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     assert not op.serial and op.knobs[_SCAN] == "d1/smem"
@@ -275,7 +282,7 @@ def test_a_state_stored_with_its_batch_inside_matches_the_one_stored_batch_first
     programs = []
     for inside, storage in ((True, "d1/smem"), (False, "")):
         # A row every card offers: the shared one must be realized, or the two programs are one kernel twice.
-        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "coop-t/v2", _SCAN: storage}):
+        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "", _SCAN: storage}):
             programs.append(Pipeline.build(CUDA_PASSES).run(_graph(masked=masked, batch_inside=inside), ctx=Context.probe()))
     (shared_op,) = (node.op for node in programs[0].nodes.values() if isinstance(node.op, CudaOp))
     assert not shared_op.serial and shared_op.knobs[_SCAN] == "d1/smem"
@@ -311,10 +318,11 @@ def _column_step(n=32):
 def test_a_block_owns_a_cell_the_step_repeats_over_though_it_stands_behind_the_one_it_folds():
     """The batch is the cells the step repeats over, wherever they stand: a step that folds over the row of its state
     and repeats over the column gives each column a block of its own, which holds that column alone."""
-    from emmy.compiler.pipeline.passes.tile._fromloop import own_shared_shapes  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import own_ports, own_shared_shapes, ported  # noqa: PLC0415
 
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_column_step())
-    (tile,) = (node.op.with_io(lifted, node) for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    tile = ported(node.op.with_io(lifted, node), own_ports(node.op, node.id))
     assert [axis.extent for axis in tile.place.free if axis.extent != 1] == [32], "a block a column"
     ((_, shape),) = own_shared_shapes(tile).items()
     assert shape[1:] == (32,), "shared memory holds one column: the rows of it, a slot a step"
@@ -356,7 +364,7 @@ def test_a_scan_that_keeps_its_last_state_matches_the_last_step_of_one_that_keep
     outputs = []
     for last in (False, True):
         # A row every card since Volta realizes, so the storage under test is the one compiled.
-        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "coop-t/v2", _SCAN: storage}):
+        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "", _SCAN: storage}):
             compiled = Pipeline.build(CUDA_PASSES).run(_graph(masked=masked, last=last), ctx=Context.probe())
         (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
         assert op.knobs[_SCAN] == storage

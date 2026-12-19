@@ -62,8 +62,8 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
-from emmy.compiler.pipeline.passes.tile._row import pinned_terms, schedule_terms
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
+from emmy.compiler.pipeline.passes.tile._row import pinned_terms, schedule_terms
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
@@ -585,7 +585,10 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     tile = kernel.op(bindings)
                 except Exception:  # noqa: BLE001 — a body the compiler stopped taking back keeps its rows as they are
                     tile = None
-            scheduled = None if not isinstance(tile, TileOp) else pinned_terms(schedule_terms(tile, ctx, tile.name), {k: str(v) for k, v in knobs.items()})[0][0].scheduled()
+            scheduled = None
+            if isinstance(tile, TileOp):
+                (term, *_), *_ = pinned_terms(schedule_terms(tile, ctx, tile.name), {k: str(v) for k, v in knobs.items()})
+                scheduled = term.scheduled()
             classic = isinstance(getattr(scheduled, "op", None), Fold)
             codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if classic else None
         codec = codecs[key]
