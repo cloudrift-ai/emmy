@@ -78,7 +78,7 @@ coefficient of its sum does not read, the same rule on the walk's own statements
 alike, one map for every row of a batch, names no one row. Nothing guesses it from the place: such a state takes no
 register storage and no split.
 
-A kernel that carries a state takes the cuts of any kernel at the seams whose cone reads no state (`030_cut`), and
+A kernel that holds a recurrence takes the cuts of any kernel at the seams whose cone reads no state (`030_cut`), and
 a state has one kernel-set decision of its own, the **split across the sequence** (`REDUCE@map.1/scan=g<n>k[<p>]`,
 bare where the step has no reduction of its own; offered by `030_cut` through `_split.realize_carry_split`). It needs
 the step AFFINE in the state and column-wise (`Fold.affine`, asked of the step with the state's name, cells, next

@@ -65,7 +65,6 @@ from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.tile._fromloop import node_ports, read_whole
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
 from emmy.compiler.pipeline.passes.tile._split import input_fragment, state_ports
-from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
 from emmy.compiler.structural import digest
 from emmy.compiler.tensor import Tensor
 
@@ -803,7 +802,6 @@ def _lift_pieces(fragment: Graph, tile: TileOp, **decided) -> None:
             lifted = lift_kernel(loop)
             node.op = replace(
                 lifted,
-                op=rewrite_twisted(lifted.op, lifted.axes),
                 split_consumed=tile.split_taken,
                 knobs=consume_kernel_row(lifted.knobs),
                 **decided,

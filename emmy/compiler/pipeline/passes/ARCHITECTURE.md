@@ -365,7 +365,7 @@ split's independent projection SIBLING has no sliced axis, so it carries the con
 refusals (one additive state, a distributive projection, an output that rounds once) sit beside the offer in
 `tile/_split.py`; the walk's own catalog carries no `GRID` stage at all.
 
-A kernel that carries a state takes the same fork across its steps (GLOSSARY, "Carried state"), and it has two
+A kernel that holds a recurrence takes the same fork across its steps (GLOSSARY, "Carried state"), and it has two
 realizations of one decision. Where one matrix acts on every kept cell (`Fold.affine`), the parts' maps are dense:
 a probe or the step itself gives them, and a prefix carries the state across them. Where a step defines one row of
 the state from the rows above and writes the cells left of that row's diagonal, no one matrix does; a part's map
@@ -914,7 +914,7 @@ that canonical input:
   one and stores nothing: it reads the other's workspace at the address it computes, so each weight is read once. A
   channel that reads a coordinate only as `i // d` where another reads it plainly (GQA's k beside q) is a subroutine of
   its own, computed once per group of `d`. What makes a subroutine a seam is what it computes and reads; operation
-  family, expected speed, row order, and search-space size are not asked. A kernel that carries a state offers the
+  family, expected speed, row order, and search-space size are not asked. A kernel that holds a recurrence offers the
   subroutines that read no state: such a value is the same at whichever step reads it, so its kernel computes every
   step's cells ahead, the step among the workspace's coordinates where the value reads it, and the kernel that keeps the
   state reads them back. A value that reads the state runs inside the step and is no seam. A workspace spans its

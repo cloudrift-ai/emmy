@@ -597,9 +597,9 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
     ``tile``, or of ``declared`` where the tile is not bound to its node yet: a value a cut's arm keeps) needs
     none."""
 
-    def reach(index) -> Dim:
-        """One past the last position ``index`` reaches: a coordinate, a number, a coordinate some slots on, or the
-        digits of a coordinate."""
+    def reach(index) -> tuple[Dim, int]:
+        """One past the last position ``index`` reaches (a coordinate, a number, a coordinate some slots on, or the
+        digits of a coordinate), and the least that is: every extent is at least one."""
         anchor, terms = affine_form(index, index.free_vars()) or (None, {})
         anchor = None if anchor is None else anchor.simplify(SimplifyCtx.empty())
         # An own buffer is stored at a sum of coordinates and a number.
@@ -607,7 +607,19 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
             f"TileOp {tile.name!r}: no extent bounds the store of one of its own buffers at {index}"
         )
         ends = (by * tile.axis_of(name).extent for name, by in terms.items())
-        return sum(ends, Dim(1 + int(anchor.value) - sum(terms.values())))
+        return sum(ends, Dim(1 + int(anchor.value) - sum(terms.values()))), 1 + int(anchor.value)
+
+    def widest(reaches: list[tuple[Dim, int]]) -> Dim:
+        """The reach no other passes: a number at most another's least, or a size the same as another's or a number
+        apart. Reaches that pass one another at some sizes have no one slot count."""
+
+        def covers(this: tuple[Dim, int], other: tuple[Dim, int]) -> bool:
+            gap = this[0] - other[0]
+            return (gap.is_static and gap.as_static() >= 0) or (other[0].is_static and this[1] >= other[0].as_static())
+
+        found = next((this for this in reaches if all(covers(this, other) for other in reaches)), None)
+        assert found is not None, f"TileOp {tile.name!r}: the stores of one of its own buffers reach {[str(r) for r, _ in reaches]}"
+        return found[0]
 
     ports = []
     for name in tile.own_buffers:
@@ -616,7 +628,7 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
         writes = [spec.write for spec in tile.output_specs if spec.write.output == name]
         dtype = next((load.dtype for load in loaded_buffers(tile.op) if load.input == name and load.dtype is not None), F32)
         reached = ([reach(write.index[place]) for write in writes] for place in range(len(writes[0].index)))
-        shape = tuple(max(dims, key=lambda dim: dim.as_static() if dim.is_static else dim.hint or 0) for dims in reached)
+        shape = tuple(widest(reaches) for reaches in reached)
         ports.append(Tensor(name=state_port(tile, name, prefix), shape=shape, dtype=dtype))
     return tuple(ports)
 

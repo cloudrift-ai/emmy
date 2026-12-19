@@ -664,6 +664,14 @@ class State(NamedTuple):
         return self.store.values[0]
 
 
+def _from_zero(seed: Subroutine | Literal) -> bool:
+    """Whether a recurrence starts from zero: the number written in place, or a seed that binds it at a type."""
+    zeros = (Literal(0.0), Literal(0, "int"))
+    if isinstance(seed, Literal):
+        return seed in zeros
+    return len(seed.body) == 1 and isinstance(seed.body[0], (Assign, Let)) and seed.body[0].value in zeros
+
+
 def _added(target: Subroutine) -> Subroutine | None:
     """What each step of the recurrence ``target`` adds, where it is a running sum: a step is a sum, one term of it
     the step before at its own cell, from zero."""
@@ -676,7 +684,7 @@ def _added(target: Subroutine) -> Subroutine | None:
     at = in_step(target, lagged[0].args)
     own = at is not None and all(arg == Var(axis.name) or axis.extent == 1 for arg, axis in zip(at, target.axes, strict=True))
     one_back = lagged[0].args[0] == BinaryExpression("-", Var(target.params[0]), Literal(1, "int"))
-    if not own or not one_back or target.seed not in (Literal(0.0), Literal(0, "int")):
+    if not own or not one_back or not _from_zero(target.seed):
         return None
 
     def rest(value: Expression) -> Expression | None:
@@ -1199,10 +1207,10 @@ def in_two_slots(tile: TileOp) -> TileOp:
             for loop in loops
             if any(write.output == name and write.index[0] == next_step(Var(loop.axis.name)) for write in Body(loop.body).writes)
         ]
-        if len(steps) != 1 or not slots.is_static:
+        if len(steps) != 1:
             return False
         ((loop, step),) = steps
-        last = Literal(slots.as_static() - 1, "int")
+        last = Literal(slots.as_static() - 1, "int") if slots.is_static else (slots - 1).expression
         within = [load.index[0] for load in Body(loop.body).loads if load.input == name]
         early = [load for load in body.loads if load.input == name and load.index[0] != last]
         return len(early) == len(within) and all(at in (step, next_step(step)) for at in within)

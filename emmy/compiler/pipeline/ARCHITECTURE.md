@@ -898,8 +898,8 @@ truth are an op (its body, its io, and the decisions on `op.knobs`), a golden fi
 the decisions, the measurements). What is computed:
 
 - **The kernel of an op** is the tile its schedule fork was offered: the nearest unscheduled `TileOp` on the op's
-  `source` chain (`wire.kernel_tile`). A schedule that realizes the kernel through another term (a carried state's
-  serial form) does not change which tile that is, so a scheduled tile and the `KernelOp` and `CudaOp` lowered from
+  `source` chain (`wire.kernel_tile`). A schedule that realizes the kernel through another term (the kernel launched once a
+  step) does not change which tile that is, so a scheduled tile and the `KernelOp` and `CudaOp` lowered from
   it name the same kernel.
 - **Its exact identity** is that tile's (`wire.kernel_identity`) — the one key measured evidence joins on: a `perf`
   row, a routing row, a fork's offer and a golden's stored kernel name one kernel alike.

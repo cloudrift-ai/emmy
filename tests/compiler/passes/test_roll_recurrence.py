@@ -406,9 +406,50 @@ def test_an_integer_count_rolls_and_matches_eager() -> None:
         np.testing.assert_array_equal(arrays[name].reshape(want.shape), want.numpy())
 
 
+_INT_CUMSUM = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    def forward(self, x):
+        return torch.cumsum(x.to(torch.int64), 1)
+m = M()
+m(torch.randn(2, 16, 8))
+"""
+
+_SHIFTED_COUNT = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    def forward(self, m):
+        return torch.cumsum(m, dim=-1) - 1
+m = M()
+m(torch.ones(2, 16, dtype=torch.int64))
+"""
+
 _BIG_COUNT = _COUNT.replace(
     "torch.zeros(x.shape[0], x.shape[2], dtype=torch.int64)", "torch.full((x.shape[0], x.shape[2]), 16777217, dtype=torch.int64)"
 )
+
+
+def test_an_integer_running_sum_is_a_scan() -> None:
+    """A running sum of integers starts from a zero bound at its type, which is no number written in place: it is
+    still a sum the lift reads as an ordered reduction, with no buffer of the kernel's own."""
+    graph, _, _ = graph_from_code(_INT_CUMSUM)
+    (kernel,) = (node.op for node in _lifted(graph).nodes.values() if isinstance(node.op, TileOp))
+    assert kernel.own_buffers == ()
+
+
+def test_a_port_holds_a_slot_for_every_step_of_a_symbolic_count() -> None:
+    """Launched once a step, a recurrence over ``seq_len`` steps stores step ``t`` in slot ``t + 1`` of its port: the
+    port has ``1 + seq_len`` slots, the slot of the seed among them. In one launch it needs two."""
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import launched as launched_once  # noqa: PLC0415
+
+    graph, _, _ = graph_from_code(_SHIFTED_COUNT, dynamic_shapes={"m": {1: torch.export.Dim("seq_len", min=2, max=4096)}})
+    lifted = _lifted(graph)
+    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    (port,) = own_ports(node.op, node.id).values()
+    once = launched_once(node.op, node.id)
+    assert once is not None and str(once.outputs[port].shape[0]) == "1 + seq_len"
+    assert in_two_slots(ported(node.op, own_ports(node.op, node.id))).outputs[port].shape[0] == 2
 
 
 def test_an_integer_state_is_kept_at_its_own_type() -> None:
