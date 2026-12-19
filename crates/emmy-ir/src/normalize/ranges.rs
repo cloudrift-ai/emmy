@@ -942,12 +942,8 @@ mod tests {
                 let shorter = guarded(op, nothing, &format!("k < {end} + 1"), false);
                 assert_eq!(shorter, ranged(op, &format!("0..{end} + 1")));
             }
-            // A test of the axis's own quotient is the test of the axis: `k < k / 2 + i` is `k < 2 * i - 1`.
             let own = guarded(op, nothing, "k < k / 2 + i", false);
-            assert!(
-                own.contains("a1 in 0..minimum(8, 2 * a0 - 1) of 8:"),
-                "{own}"
-            );
+            assert!(own.contains("a1 in 0..8:"), "{own}");
             let kept = guarded(op, "0.5", "k <= i", false);
             assert!(kept.contains("a1 in 0..8:"), "{kept}");
         }

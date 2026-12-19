@@ -291,9 +291,6 @@ pub(super) fn simplify_binary(
                 if let Some(decided) = static_cmp(op, la, lb).or_else(apart) {
                     return Ok(Expression::int(decided as i64));
                 }
-                if let Some(test) = dividend_test(op, &left, &right) {
-                    return test.simplify_as(ctx, class);
-                }
                 if let Some((low, high)) = met(op, la, lb) {
                     return Ok(pinned_sides(left, right, la, lb, low, high));
                 }
@@ -492,62 +489,6 @@ fn signed_terms(e: &Expression, sign: i64, out: &mut Vec<(i64, Expression)>) {
         }
         _ => out.push((sign, e.clone())),
     }
-}
-
-/// The test `left op right` of integers, whose sides differ by one quotient of an integer by a positive literal taken
-/// once, as the test of the dividend: a floor quotient is below an integer `c` exactly where its dividend is below
-/// `c` times the divisor. `i / 2 < 1` is `i < 2`, and `k <= i / 2` is `2 * k <= i`. `None` for any other test.
-fn dividend_test(op: Operation, left: &Expression, right: &Expression) -> Option<Expression> {
-    let (op, left, right) = match op.mirror() {
-        Some(mirrored) if matches!(op, Operation::Greater | Operation::GreaterEqual) => {
-            (mirrored, right, left)
-        }
-        _ => (op, left, right),
-    };
-    let mut terms = Vec::new();
-    signed_terms(left, 1, &mut terms);
-    signed_terms(right, -1, &mut terms);
-    let terms = collected(terms)?;
-    let quotient = |term: &Expression| match term.as_binary() {
-        Some((Operation::Divide | Operation::FloorDivide, q, d)) => {
-            d.int_literal().filter(|d| *d > 0).map(|d| (q.clone(), d))
-        }
-        _ => None,
-    };
-    let [(sign @ (1 | -1), (q, d))] = &(terms.iter())
-        .filter_map(|(by, term)| Some((*by, quotient(term)?)))
-        .collect::<Vec<_>>()[..]
-    else {
-        return None;
-    };
-    // `left - right` is `sign * q / d` beside the rest: the test is of the quotient against `c`, the rest moved over.
-    let c = (terms.iter())
-        .filter(|(_, term)| quotient(term).is_none())
-        .map(|(by, term)| {
-            Expression::binary(
-                Operation::Multiply,
-                Expression::int(-sign * by),
-                term.clone(),
-            )
-        })
-        .fold(Expression::int(0), |sum, term| {
-            Expression::binary(Operation::Add, sum, term)
-        });
-    let times = |c: Expression| Expression::binary(Operation::Multiply, c, Expression::int(*d));
-    let next = || Expression::binary(Operation::Add, c.clone(), Expression::int(1));
-    let at = |op, a, b| Expression::binary(op, a, b);
-    let (below, from) = (
-        at(Operation::Less, q.clone(), times(next())),
-        at(Operation::LessEqual, times(c.clone()), q.clone()),
-    );
-    Some(match (op, sign) {
-        (Operation::Less, 1) => at(Operation::Less, q.clone(), times(c.clone())),
-        (Operation::LessEqual, 1) => below,
-        (Operation::Less, _) => at(Operation::LessEqual, times(next()), q.clone()),
-        (Operation::LessEqual, _) => from,
-        (Operation::Equal, _) => at(Operation::LogicalAnd, from, below),
-        _ => return None,
-    })
 }
 
 /// The range of `left - right`, what both read counted once: `i + 2` is never below `i + 1`, though each takes values
@@ -1379,13 +1320,9 @@ mod tests {
         assert_eq!(seen("i / 2 < i + 1"), "1");
         assert_eq!(seen("3 * (i / 2) < 2 * i + 1"), "1");
         assert_eq!(seen("(i + j) / 4 <= i + j"), "1");
-        // At zero the two are one value, so which is the larger is the coordinate's to say: a test of a quotient is
-        // the test of its dividend.
-        assert_eq!(seen("i / 2 < i"), "i < i * 2");
-        assert_eq!(seen("i / 2 < j"), "i < j * 2");
-        assert_eq!(seen("i / 2 < 1"), "i < 2");
-        assert_eq!(seen("j <= i / 3"), "j * 3 <= i");
-        assert_eq!(seen("i / 3 == 1"), "3 <= i && i < 6");
+        // At zero the two are one value, so which is the larger is the coordinate's to say, by its digits.
+        assert_eq!(seen("i / 2 < i"), "-1 * (i % 2) + -1 * (i / 2) < 0");
+        assert_eq!(seen("i / 2 < j"), "i / 2 < j");
         assert_eq!(seen("i < 4 * (i / 4) + 2"), "i % 4 + -2 < 0");
         assert_eq!(seen("i - 4 * (i / 4) < 2"), "i % 4 < 2");
     }
