@@ -24,7 +24,8 @@ use crate::{Error, Name, Result};
 /// promotion of its operands' dtypes ([`promote`]). A literal contributes no dtype (`2 * x` computes at `x`'s, as
 /// `x + x` does), so a value of literals alone is f32, or i32 where every literal is an integer; but a float literal
 /// over integer operands alone makes the operation a float one (`0.5 * code`). A choice promotes its two sides, and a
-/// cast to `int` is i32.
+/// cast to `int` is i32. An operation the compiler knows no property of (an fp8 or fp4 conversion) promotes its
+/// operands as one with no integer form: the decode of an fp8 value is an f32.
 pub fn promoted<E>(
     value: &Expression,
     of: &mut dyn FnMut(&Name) -> std::result::Result<Option<DType>, E>,
@@ -34,13 +35,15 @@ pub fn promoted<E>(
         value: &Expression,
         of: &mut dyn FnMut(&Name) -> std::result::Result<Option<DType>, E>,
     ) -> std::result::Result<Option<DType>, E> {
-        let (op, operands) = match (&**value, value.operation()) {
-            (Expr::Var(name), _) => return Ok(Some(of(name)?.unwrap_or(DType::F32))),
-            (Expr::Literal(_), _) => return Ok(None),
-            (Expr::Cast(CastTarget::Known(LitType::Int), _), _) => return Ok(Some(DType::I32)),
-            (Expr::Cast(..), _) => return Ok(Some(DType::F32)),
-            (_, Some((op, operands))) => (op, operands.to_vec()),
-            (Expr::Ternary(_, one, other), _) => (Operation::Add, vec![one.clone(), other.clone()]),
+        let (op, operands) = match &**value {
+            Expr::Var(name) => return Ok(Some(of(name)?.unwrap_or(DType::F32))),
+            Expr::Literal(_) => return Ok(None),
+            Expr::Cast(CastTarget::Known(LitType::Int), _) => return Ok(Some(DType::I32)),
+            Expr::Cast(..) => return Ok(Some(DType::F32)),
+            Expr::Apply(op, operands) => (op.known(), operands.to_vec()),
+            Expr::Ternary(_, one, other) => {
+                (Some(Operation::Add), vec![one.clone(), other.clone()])
+            }
             _ => return Ok(Some(DType::I32)),
         };
         let mut held = Vec::with_capacity(operands.len());
@@ -54,7 +57,7 @@ pub fn promoted<E>(
         {
             held.push(DType::F32);
         }
-        Ok((!held.is_empty()).then(|| promote(Some(op), &held)))
+        Ok((!held.is_empty()).then(|| promote(op, &held)))
     }
     fn integers(value: &Expression) -> bool {
         !matches!(&**value, Expr::Literal(literal) if literal.dtype == LitType::Float)
