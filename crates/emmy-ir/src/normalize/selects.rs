@@ -1645,6 +1645,21 @@ for i in 0..8:
         text(&normal)
     }
 
+    /// A test of a quotient is the test of its dividend, so a guard has one form whether or not it divides.
+    #[test]
+    fn a_test_of_a_quotient_is_the_test_of_its_dividend() {
+        let guarded = |test: &str| {
+            normal(&format!(
+                "for i in 0..8:\n  for k in 0..4:\n    x = load X[i, k]\n    y = load Y[i, k]\n    v = select:\n      x when {test}\n      y when true\n    O[i, k] = v"
+            ))
+        };
+        assert_eq!(guarded("i / 2 < 1"), guarded("i < 2"));
+        assert_eq!(guarded("i / 2 < k"), guarded("i < 2 * k"));
+        assert_eq!(guarded("k <= (i + 1) / 3"), guarded("3 * k <= i + 1"));
+        assert_eq!(guarded("i / 4 == 1"), guarded("4 <= i && i < 8"));
+        assert!(!guarded("i / 2 < k").contains(" / "));
+    }
+
     #[test]
     fn branches_that_are_one_body_at_a_stride_are_that_body_at_the_coordinate() {
         let seen = normal(&chunks(["exp"; 4], ["q"; 4]));
