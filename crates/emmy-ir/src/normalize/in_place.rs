@@ -18,7 +18,7 @@ use super::calls::object;
 use super::canonical_subroutine;
 use super::subroutines::{nest, unnest};
 use crate::axis::Axis;
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::expr::Expression;
 use crate::field::{Exprs, SubroutineRef};
 use crate::statement::{Call, Load, Recur, Statement};
@@ -119,7 +119,7 @@ impl InPlace {
         self.at.insert(object(sub), index);
         self.held.push(sub.clone());
         self.reach(&sub.body)?;
-        if let Some(seed) = &sub.seed {
+        if let Some(seed) = sub.seed.as_ref().and_then(Seed::value) {
             let seed = self.enter(seed)?;
             self.seeds.insert(index, seed);
         }
@@ -379,10 +379,11 @@ impl Back<'_> {
         let own = given.is_recurrence().then_some(index);
         let body = self.body(&Body::new(flat), own)?;
         let passed = self.passed.get(&index).map(|passed| passed.value.clone());
+        // A number is no nest: it stays the seed.
         let seed = match (passed, self.reading.seeds.get(&index)) {
-            (Some(value), _) => Some(self.value(&value)?),
-            (None, Some(seed)) => Some(self.recurrence(*seed)?),
-            (None, None) => None,
+            (Some(value), _) => Some(Seed::Value(self.value(&value)?)),
+            (None, Some(seed)) => Some(Seed::Value(self.recurrence(*seed)?)),
+            (None, None) => given.seed.clone(),
         };
         let found = canonical_subroutine(&Subroutine::new(
             given.name,
@@ -424,9 +425,7 @@ mod tests {
 
     /// A state over four cells, each step a sum over the state before. The step computes the sum once for its four
     /// cells, and the output reads the same sum of every step.
-    const SHARED: &str = "sub zero(j in 0..4) -> z:
-  let f32 z = 0.0
-sub S(c in 0..3, j in 0..4) -> s seed zero[]:
+    const SHARED: &str = "sub S(c in 0..3, j in 0..4) -> s seed 0.0:
   for k in 0..4:
     back = recur(c - 1, k)
     w = load W[c, k]

@@ -534,7 +534,7 @@ def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[Def
         return None
     # The composition reads the seed where no step writes, at the index the walk stores at.
     buffers = match.graph.buffer if match is not None else None
-    if buffers is not None and any(buffers(seed).shape != buffers(walk.writes[0].output).shape for seed in walk.carry.seed.buffers):
+    if buffers is not None and any(buffers(seed).shape != buffers(walk.writes[0].output).shape for seed in _seed_buffers(walk.carry)):
         return None
     (time,) = tile.place.serial
     steps = time.extent.as_static()
@@ -584,6 +584,11 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
         fresh += stores
     op, inputs = piece(made[-1][0])
     return add_output_piece(frag, output_root(root, {stored}), op, inputs)
+
+
+def _seed_buffers(state) -> tuple[str, ...]:
+    """The buffers the seed of ``state`` reads: none where the seed is a number."""
+    return () if isinstance(state.seed, Literal) else state.seed.buffers
 
 
 def _formed(body: Body, shapes: dict) -> TileOp:
@@ -883,7 +888,7 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
     )
     if not single:
         prefix_body = as_recurrences(prefix_body, {carried: carry.seed})
-    seeded = list(carry.seed.buffers)
+    seeded = list(_seed_buffers(carry))
     read = [probe_states] if pairs == 0 and direct is None else [maps[pairs], *offsets[pairs : pairs + 1 - linear]]
     written = output_root(root, {spec.write.output for spec in tile.output_specs if spec not in tile.states})
 

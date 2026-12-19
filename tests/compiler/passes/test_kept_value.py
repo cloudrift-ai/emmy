@@ -275,7 +275,7 @@ def test_a_value_of_a_step_no_type_says_is_not_kept() -> None:
     type has none, so the value is no seam: the kernel that would keep it says no type says what it holds."""
     walk, _ = _hand_walk("let f32 z = 0.0", _BOTH)
     assert kept_seams(walk.op), "typed, the value is kept"
-    walk, gain = _hand_walk("let z = 0", _BOTH)
+    walk, gain = _hand_walk("let z = i", _BOTH)
     assert not kept_seams(walk.op)
     with pytest.raises(ValueError, match="no type says what the kept value"):
         kept_kernel(walk.op, {gain: "kept"})

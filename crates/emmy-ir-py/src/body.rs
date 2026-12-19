@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use emmy_ir::Name;
-use emmy_ir::body::{Body, StmtRef, Subroutine, exposed_defines, free_names};
+use emmy_ir::body::{Body, Seed, StmtRef, Subroutine, exposed_defines, free_names};
+use emmy_ir::expr::Expression;
 use emmy_ir::normalize::{canonical_contents, with_content, with_contents};
 use emmy_ir::statement::Statement;
 use emmy_ir::text::{body_lines, body_text, parse_body as parse_body_text};
@@ -770,11 +771,11 @@ impl PySubroutine {
         axes: &Bound<'_, PyAny>,
         body: &Bound<'_, PyAny>,
         result: &str,
-        seed: Option<&Bound<'_, PySubroutine>>,
+        seed: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<PySubroutine> {
         let (axes, _) = <emmy_ir::field::Axes as PyField>::from_py(axes)?;
         let body = PyBody::from_iterable(body)?;
-        let seed = seed.map(|seed| seed.get().sub.clone());
+        let seed = seed.map(seed_from_py).transpose()?;
         let sub = Subroutine::new(name.into(), axes, body, result.into(), seed).py()?;
         Ok(PySubroutine {
             sub,
@@ -782,13 +783,18 @@ impl PySubroutine {
         })
     }
 
-    /// The value before the first step, where this is a recurrence: a subroutine over the cell.
+    /// The value before the first step, where this is a recurrence: a subroutine over the cell, or a `Literal`.
     #[getter]
-    fn seed<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PySubroutine>>> {
+    fn seed<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
         self.sub
             .seed
             .as_ref()
-            .map(|seed| PySubroutine::wrap(py, seed))
+            .map(|seed| match seed {
+                Seed::Value(seed) => Ok(PySubroutine::wrap(py, seed)?.into_any()),
+                Seed::Number(number) => Ok(Expression::literal(number.value, number.dtype)
+                    .to_py(py)?
+                    .into_bound(py)),
+            })
             .transpose()
     }
 
@@ -897,8 +903,7 @@ impl PySubroutine {
             this.axes(py)?,
             this.body(py)?,
             this.result(py)?,
-            this.seed(py)?
-                .map_or_else(|| py.None().into_bound(py), |seed| seed.into_any()),
+            this.seed(py)?.unwrap_or_else(|| py.None().into_bound(py)),
             this.sub.canonical.as_deref().into_pyobject(py)?,
         ];
         let module = py.import("emmy.emmy_ir")?;
@@ -910,6 +915,17 @@ impl PySubroutine {
 
     fn __repr__(&self) -> String {
         format!("Subroutine({:?})", &*self.sub.name)
+    }
+}
+
+/// A recurrence's seed from Python: a `Subroutine`, or a number.
+fn seed_from_py(seed: &Bound<'_, PyAny>) -> PyResult<Seed> {
+    if let Ok(value) = seed.cast::<PySubroutine>() {
+        return Ok(Seed::Value(value.get().sub.clone()));
+    }
+    match <Expression as PyField>::from_py(seed)?.0.as_literal() {
+        Some(number) => Ok(Seed::Number(number.clone())),
+        None => Err(PyTypeError::new_err("a seed is a Subroutine or a Literal")),
     }
 }
 
@@ -961,7 +977,7 @@ pub fn _subroutine_from_parts<'py>(
     axes: &Bound<'py, PyAny>,
     body: &Bound<'py, PyAny>,
     result: &str,
-    seed: Option<&Bound<'py, PySubroutine>>,
+    seed: Option<&Bound<'py, PyAny>>,
     content: Option<&str>,
 ) -> PyResult<Bound<'py, PySubroutine>> {
     let sub = PySubroutine::new(name, axes, body, result, seed)?.sub;

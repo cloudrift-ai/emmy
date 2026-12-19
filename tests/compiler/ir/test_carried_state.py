@@ -310,7 +310,7 @@ def test_the_lift_runs_the_steps_in_a_buffer_of_its_own() -> None:
     assert step is not None and [axis.extent.as_static() for axis in step.place.serial] == [STEPS]
     carry, seed = step.states[0].write, step.states[0].seed
     cells = [entry.name for entry in carry.index[1:]]
-    assert str(seed.body).strip().endswith("0.0") and [step.axis_of(cell).extent.as_static() for cell in cells] == [N, N]
+    assert seed == Literal(0.0) and [step.axis_of(cell).extent.as_static() for cell in cells] == [N, N]
     assert {axis.name for axis in step.place.free} == set(cells)
     (mix,) = (site.node for site in step.sites if site.node.axis is not None)
     assert mix.as_contraction() is not None and any(

@@ -20,6 +20,7 @@ from emmy.compiler.ir.stmt import (
     Body,
     Call,
     Cond,
+    Let,
     Load,
     Loop,
     Recur,
@@ -79,7 +80,8 @@ def recurrences(*bodies: Body) -> tuple[Subroutine, ...]:
 
 def fed(found: Collection[Subroutine]) -> set[Subroutine]:
     """The recurrences among ``found`` that another's step or seed reads."""
-    return {each for target in found for each in recurrences(target.body, target.seed.body)}
+    seeds = [target.seed.body for target in found if isinstance(target.seed, Subroutine)]
+    return set(recurrences(*(target.body for target in found), *seeds))
 
 
 def own_steps(body: Body) -> set[Subroutine]:
@@ -261,7 +263,7 @@ def _readers(body: Body) -> tuple[tuple[Subroutine | None, Body, tuple], ...]:
     seed of each recurrence among those with what that seed reaches."""
     found = list(definitions(body))
     for target in found:  # grows as it is walked: a seed's own calls reach subroutines, recurrences among them
-        if target.seed is not None:
+        if isinstance(target.seed, Subroutine):
             found += [each for each in (target.seed, *definitions(target.seed.body)) if each not in found]
     return ((None, body, ()), *((target, target.body, target.axes) for target in found))
 
@@ -347,10 +349,10 @@ def cut_subroutines(
     def stored_step(stmt: Call, workspace: str) -> tuple[Statement, ...]:
         """A read of a recurrence's workspace: the step it names, and its seed where that is before the first. A
         call at a number is of a step it has: the normal form reads the seed at one before the first."""
-        step, cell = stmt.args[0], stmt.args[1:]
+        step, cell, seed = stmt.args[0], stmt.args[1:], stmt.target.seed
         if isinstance(step, (Var, Literal)) or stmt.target in last:
             return (Load((stmt.name,), workspace, stored_at(stmt.target, stmt.args)),)
-        seed = read(Call(f"{stmt.name}__seed", stmt.target.seed, cell))
+        seed = (Let(f"{stmt.name}__seed", seed),) if isinstance(seed, Literal) else read(Call(f"{stmt.name}__seed", seed, cell))
         started = BinaryExpression("<=", Literal(0, "int"), step)
         at = (TernaryExpression(started, step, Literal(0, "int")), *cell)
         held = f"{stmt.name}__step"
@@ -358,7 +360,10 @@ def cut_subroutines(
         return (Load((held,), workspace, stored_at(stmt.target, at)), *seed, chosen)
 
     def stored_seed(seed: Subroutine) -> Subroutine:
-        """What a recurrence's piece starts from: the workspace that holds its seed, or the seed over workspaces."""
+        """What a recurrence's piece starts from: the workspace that holds its seed, or the seed over workspaces, or
+        the number it is."""
+        if isinstance(seed, Literal):
+            return seed
         if seed not in cuts:
             return reading[seed]
         at = tuple(Var(axis.name) for axis in seed.axes)
@@ -534,8 +539,11 @@ def storing_nests(body: Body) -> tuple[Body, dict[str, Subroutine]]:
     nests = Body((*(stmt for piece in ahead.values() for stmt in expand_calls(piece)), *expand_calls(rest)))
 
     def over_states(target: Subroutine) -> Subroutine:
-        """The seed of ``target`` reading the states, over the state's cells in the order the store keeps them."""
+        """The seed of ``target`` reading the states, over the state's cells in the order the store keeps them, or the
+        number it is."""
         seed = target.seed
+        if isinstance(seed, Literal):
+            return seed
         at = tuple(Var(axis.name) for axis in seed.axes)
         _, (call,) = cut_subroutines(Body((Call(seed.result, seed, at),)), cuts, orders, in_place=in_place)
         stored = call.target
@@ -557,16 +565,19 @@ def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, t
     and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
     may be more than the recurrence has."""
     extents: dict[str, tuple] = {}
+    cells: dict[str, tuple[Axis, ...]] = {}
     for write, scope in BodyAnalysis.from_body(nests).writes:
         if write.output in seeds:
-            # A state of one step is stored at ``0``, under no loop of its own.
+            # A state of one step is stored at ``0``, under no loop of its own. Its cells are the loops it is stored at.
             steps = next((axis.extent for axis in scope.enclosing if write.index[0] == Var(axis.name)), 1)
-            extents[write.output] = (steps + 1, *(axis.extent for axis in seeds[write.output].axes))
+            cells[write.output] = tuple(next(axis for axis in scope.enclosing if cell == Var(axis.name)) for cell in write.index[1:])
+            extents[write.output] = (steps + 1, *(axis.extent for axis in cells[write.output]))
     stmts: list[Statement] = []
     for name, seed in seeds.items():
-        at = tuple(Var(axis.name) for axis in seed.axes)
-        fill: tuple[Statement, ...] = (Call(f"{name}__seed", seed, at), Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
-        for axis in reversed(seed.axes):
+        at = tuple(Var(axis.name) for axis in cells[name])
+        read = Let(f"{name}__seed", seed) if isinstance(seed, Literal) else Call(f"{name}__seed", seed, at)
+        fill: tuple[Statement, ...] = (read, Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
+        for axis in reversed(cells[name]):
             fill = (Loop(axis, fill),)
         # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
         stmts += [stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill))]
