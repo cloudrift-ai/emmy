@@ -462,6 +462,8 @@ class Featurizer:
         base = {**self.base, **stamps(kernel)}
         if pieces is None and self.warp_eligible(kernel):
             base["S_warp_eligible"] = 1.0
+        if pieces is None:
+            knobs = self.schedule(kernel, knobs)
         if (key := _state_key(kernel, knobs)) is not None:
             # A carried state's storage is no operand fill: the row prices it as its own facts.
             base["D_state_shared"] = float(knobs[key] == "d1/smem")
@@ -477,6 +479,25 @@ class Featurizer:
             # where the pieces do work the kernel never did, as dense maps composed for a rank-one step.
             of_pieces["P_varying_ratio"] = of_pieces["P_sum_ext_varying_trips"] / base["S_ext_varying_trips"]
         return {**knob_features({**base, **knobs}), **of_pieces}
+
+    def schedule(self, kernel: Op, knobs: Mapping) -> Mapping:
+        """``knobs``, a schedule row of ``kernel``, read at every site of the kernel's walk (``_row.kernel_offers``):
+        the value the row spells there, or the one value a site that spells no key offers (``unspelled``). A feature is
+        then a function of the schedule, whatever keys the codec spells. The row's term is the one whose states take
+        the storage it names. A kernel no classic schedule stands behind, and a featurizer given no card, keep the
+        row as it is."""
+        from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys, unspelled  # noqa: PLC0415
+        from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
+
+        tile = kernel_tile(kernel)
+        if tile is None or tile.op is None or self.ctx is None or self.ctx.backend_name == "cpu":
+            return knobs
+        terms = kernel_offers(tile, self.ctx)
+        row = {str(key): str(value) for key, value in knobs.items()}
+        for term, stages, offers in terms:
+            if all(row[key] in {stage.spell() for stage in stages} for key in classic_state_keys(term) if key in row):
+                return {**unspelled(offers), **knobs}
+        return knobs
 
     def warp_eligible(self, kernel: Op) -> bool:
         """Whether the classic schedule space of ``kernel`` holds a warp plan on this card — the scheduling

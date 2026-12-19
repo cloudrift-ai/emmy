@@ -56,14 +56,14 @@ from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
-from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
+from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, unspelled
 from emmy.compiler.ir.stmt import Body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
-from emmy.compiler.pipeline.passes.tile._row import pinned_terms, schedule_terms
+from emmy.compiler.pipeline.passes.tile._row import kernel_offers, pinned_terms, schedule_terms
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
@@ -554,15 +554,12 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         moved = fresh.get(ref) is not None and fresh[ref].exact_identity != _identity(document.kernel(ref))
         return f"{_label(document.kernel(ref))} was re-keyed" if moved else None
 
-    def keys_of(ref: int) -> frozenset[str] | None:
-        """The schedule keys the surviving kernel ``ref`` offers: the row keys of the tile this restamp built it as, on
-        every term the schedule pass offers it on (``schedule_terms``). ``None`` for a kernel this restamp did not
-        build (out of scope, or kept from the file)."""
+    def offers_of(ref: int) -> dict[str, tuple[str, ...]] | None:
+        """What each schedule key of the surviving kernel ``ref`` offers (``_row.kernel_offers``), on the tile this
+        restamp built it as. ``None`` for a kernel this restamp did not build (out of scope, or kept from the file)."""
         identity = _identity(next(kernel for kernel in kernels if kernel.ref == ref))
         tile = tiles.get(identity or "")
-        if tile is None:
-            return None
-        return frozenset(key for term, _, _ in schedule_terms(tile, ctx, tile.name) for key in classic_keys(term.scheduled()))
+        return None if tile is None else _offers(tile, ctx)
 
     codecs: dict[tuple, ClassicScheduleCodec | None] = {}
 
@@ -585,7 +582,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 (term, *_), *_ = pinned_terms(schedule_terms(tile, ctx, tile.name), {k: str(v) for k, v in knobs.items()})
                 scheduled = term.scheduled()
             classic = isinstance(getattr(scheduled, "op", None), Fold)
-            codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if classic else None
+            codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx), _offers(tile, ctx)) if classic else None
         codec = codecs[key]
         if codec is None:
             return knobs
@@ -606,10 +603,19 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         report.retired_keys.extend(f"{row.name} {key}" for key in retired)
         knobs = None if row.knobs is None else {key: value for key, value in row.knobs.items() if key not in retired}
         fresh_row = replace(row, kernel=stored_as[row.kernel], knobs=knobs)
-        offered_keys = keys_of(fresh_row.kernel) if fresh_row.knobs else None
+        offered = offers_of(fresh_row.kernel) if fresh_row.knobs else None
         changed = False
-        if offered_keys is not None:
-            moved, dropped = _respelled_keys(fresh_row.knobs, offered_keys)
+        if offered is not None:
+            # A key whose site offers one value spells nothing; a row that spells that value says what it says by
+            # leaving the key out.
+            only = unspelled(offered)
+            report.respelled_rows.extend(
+                f"{row.name} {key}={value!r}: its site offers this value alone"
+                for key, value in fresh_row.knobs.items()
+                if only.get(key) == str(value)
+            )
+            fresh_row = replace(fresh_row, knobs={key: value for key, value in fresh_row.knobs.items() if only.get(key) != str(value)})
+            moved, dropped = _respelled_keys(fresh_row.knobs, frozenset(offered))
             changed = bool(dropped) or any(old != new for old, new in moved.items())
             report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
             report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
@@ -877,6 +883,11 @@ def _respelled(
 def _scoped(key: str) -> bool:
     """Whether ``key`` names a site of a classic schedule family (``TILE@…``, ``REDUCE@…``, ``STAGE@…``)."""
     return "@" in key and family_of(key) in CLASSIC_FAMILIES
+
+
+def _offers(tile: TileOp, ctx) -> dict[str, tuple[str, ...]]:
+    """What each schedule key of ``tile``'s kernel offers on ``ctx``'s card, over every term it is offered on."""
+    return {key: values for *_, each in kernel_offers(tile, ctx) for key, values in each.items()}
 
 
 def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tuple[dict[str, str], list[str]]:

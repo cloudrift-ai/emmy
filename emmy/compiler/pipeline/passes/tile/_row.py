@@ -236,8 +236,8 @@ def one_step(tile: TileOp) -> TileOp | None:
     rewritten (``_twist``) as every kernel's is before its schedule (``020_twisted``)."""
     if tile.op is None or not tile.own_buffers or (loop := formed_from(tile)) is None:
         return None
-    found = _LAUNCHED.get(id(tile))
-    if found is None or found[0] is not tile:
+    walk = _walk(tile)
+    if "launched" not in walk:
         carrying = lift_kernel(loop, shapes=io_shapes(tile), launched=True)
         if carrying is not None:
             carrying = replace(
@@ -252,15 +252,49 @@ def one_step(tile: TileOp) -> TileOp | None:
                 placement_decided=tile.placement_decided,
                 layout_decided=tile.layout_decided,
             )
-        if len(_LAUNCHED) > 512:
-            _LAUNCHED.clear()
-        found = _LAUNCHED[id(tile)] = (tile, carrying)
+        walk["launched"] = carrying
+    return walk["launched"]
+
+
+def kernel_offers(tile: TileOp, ctx) -> tuple[tuple[TileOp, tuple[Stage, ...], dict[str, tuple[str, ...]]], ...]:
+    """Each term the classic schedule offers ``tile`` on (:func:`schedule_terms`), scheduled, with the storage its
+    states may take and the values each of its keys offers on ``ctx``'s card: its site's catalog (``site_offers``),
+    joined over the kernel's terms, since a row schedules the kernel on one of them and says which by its states'
+    storage. A key whose site offers one value spells nothing (``unspelled``). Read once per kernel and card."""
+    from emmy.compiler.ir.schedule.classic.sites import ClassicProblem, site_offers  # noqa: PLC0415
+
+    walk = _walk(tile)
+    card = ("offers", ctx.hardware_id(), ctx.structural_key())
+    if card not in walk:
+        terms = [
+            (scheduled, stages, tiles)
+            for term, stages, tiles in schedule_terms(tile, ctx, tile.name)
+            if isinstance((scheduled := term.scheduled()).op, Fold)
+        ]
+        offers = [site_offers(ClassicProblem(term, ctx, state_stages=stages, state_tiles=tiles)) for term, stages, tiles in terms]
+        joined: dict[str, set[str]] = {}
+        for each in offers:
+            for key, values in each.items():
+                joined.setdefault(key, set()).update(values)
+        walk[card] = tuple(
+            (term, stages, {key: tuple(sorted(joined[key])) for key in each}) for (term, stages, _), each in zip(terms, offers, strict=True)
+        )
+    return walk[card]
+
+
+def _walk(tile: TileOp) -> dict:
+    """What is read once of ``tile``'s kernel: its launched lift (:func:`one_step`) and, per card, its sites' offers
+    (:func:`kernel_offers`). Kept by the kernel's ``id`` beside the kernel itself, so an ``id`` is never read for
+    another object; a kernel is no key (``Op`` holds no hash), and nothing of it is stored on the op."""
+    found = _WALKS.get(id(tile))
+    if found is None or found[0] is not tile:
+        if len(_WALKS) > 512:
+            _WALKS.clear()
+        found = _WALKS[id(tile)] = (tile, {})
     return found[1]
 
 
-#: Each kernel's launched lift by the kernel's ``id``, beside the kernel that keeps the ``id`` its own: a kernel is
-#: no key (``Op`` holds no hash), and the schedule, the split and the readers of its sites each ask for it.
-_LAUNCHED: dict[int, tuple[TileOp, TileOp | None]] = {}
+_WALKS: dict[int, tuple[TileOp, dict]] = {}
 
 
 def _stores(tile: TileOp) -> set[str] | None:

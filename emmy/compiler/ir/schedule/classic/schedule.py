@@ -6,6 +6,7 @@ what they are and how each one is spelled."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from emmy.compiler.ir.schedule.base import Schedule
@@ -141,6 +142,12 @@ def classic_keys(tile_op) -> tuple[str, ...]:
         *classic_state_tile_keys(tile_op),
         *classic_state_keys(tile_op),
     )
+
+
+def unspelled(offers: Mapping[str, tuple[str, ...]]) -> dict[str, str]:
+    """The keys of ``offers`` (``sites.site_offers``) a row does not spell, each with the one value its site offers: a
+    site with one legal value spells no key, and a row says what it takes there by saying nothing."""
+    return {key: offer[0] for key, offer in offers.items() if len(offer) == 1}
 
 
 def classic_stage_key(sites, edge: EdgeSite) -> str:
