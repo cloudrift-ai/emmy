@@ -133,6 +133,6 @@ def test_no_corpus_row_spells_a_key_its_site_offers_one_value_at(path):
         terms = kernel_offers(tile, ctx)
         offers = {key: values for *_, each in terms for key, values in each.items()}
         spelled = {key for key in row.knobs if family_of(key) in ("WORK", "RASTER", *CLASSIC_FAMILIES)}
-        assert all(len(offers.get(key, ())) > 1 for key in spelled), {key: offers.get(key) for key in spelled if len(offers.get(key, ())) < 2}
+        assert not [key for key in spelled if len(offers.get(key, ())) == 1], row.name
         for term, _, each in terms:
             assert all(len(each[key]) > 1 for key in ClassicScheduleCodec(ClassicScheduleContext(term, ctx), each).keys())

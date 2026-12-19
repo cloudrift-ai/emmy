@@ -554,12 +554,22 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         moved = fresh.get(ref) is not None and fresh[ref].exact_identity != _identity(document.kernel(ref))
         return f"{_label(document.kernel(ref))} was re-keyed" if moved else None
 
-    def offers_of(ref: int) -> dict[str, tuple[str, ...]] | None:
-        """What each schedule key of the surviving kernel ``ref`` offers (``_row.kernel_offers``), on the tile this
-        restamp built it as. ``None`` for a kernel this restamp did not build (out of scope, or kept from the file)."""
-        identity = _identity(next(kernel for kernel in kernels if kernel.ref == ref))
-        tile = tiles.get(identity or "")
-        return None if tile is None else _offers(tile, ctx)
+    lifts: dict[tuple, TileOp | None] = {}
+
+    def tile_of(ref: int, bindings: dict) -> TileOp | None:
+        """The tile of the surviving kernel ``ref`` at ``bindings``: the one this restamp built it as, or, for a kernel
+        it carries unchanged, the stored body lifted at the row's sizes. ``None`` where the kernel is neither."""
+        key = (ref, tuple(sorted(bindings.items())))
+        if key not in lifts:
+            kernel = next(kernel for kernel in kernels if kernel.ref == ref)
+            tile = tiles.get(_identity(kernel) or "")
+            if tile is None and kernel.formed:
+                try:
+                    tile = kernel.op(bindings)
+                except Exception:  # noqa: BLE001 — a body the compiler stopped taking back keeps its rows as they are
+                    tile = None
+            lifts[key] = tile if isinstance(tile, TileOp) else None
+        return lifts[key]
 
     codecs: dict[tuple, ClassicScheduleCodec | None] = {}
 
@@ -570,15 +580,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         neither, or a complete row does not decode (``golden realize`` names such a row)."""
         key = (ref, tuple(sorted(bindings.items())), tuple(sorted((k, str(v)) for k, v in knobs.items() if k.startswith("STAGE"))))
         if key not in codecs:
-            kernel = next(kernel for kernel in kernels if kernel.ref == ref)
-            tile = tiles.get(_identity(kernel) or "")
-            if tile is None and kernel.formed:
-                try:
-                    tile = kernel.op(bindings)
-                except Exception:  # noqa: BLE001 — a body the compiler stopped taking back keeps its rows as they are
-                    tile = None
-            scheduled = None
-            if isinstance(tile, TileOp):
+            tile, scheduled = tile_of(ref, bindings), None
+            if tile is not None:
                 (term, *_), *_ = pinned_terms(schedule_terms(tile, ctx, tile.name), {k: str(v) for k, v in knobs.items()})
                 scheduled = term.scheduled()
             classic = isinstance(getattr(scheduled, "op", None), Fold)
@@ -603,7 +606,10 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         report.retired_keys.extend(f"{row.name} {key}" for key in retired)
         knobs = None if row.knobs is None else {key: value for key, value in row.knobs.items() if key not in retired}
         fresh_row = replace(row, kernel=stored_as[row.kernel], knobs=knobs)
-        offered = offers_of(fresh_row.kernel) if fresh_row.knobs else None
+        # The keys of a kernel this restamp built, and of one it carries where the rows it carries are spelled too.
+        spelled_here = row.kernel in scope or traced is None or _identity(next(k for k in kernels if k.ref == fresh_row.kernel)) in tiles
+        tile = tile_of(fresh_row.kernel, fresh_row.bindings) if fresh_row.knobs and spelled_here else None
+        offered = None if tile is None else _offers(tile, ctx)
         changed = False
         if offered is not None:
             # A key whose site offers one value spells nothing; a row that spells that value says what it says by
