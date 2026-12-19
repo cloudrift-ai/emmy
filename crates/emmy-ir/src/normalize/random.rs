@@ -822,6 +822,24 @@ const REVIEWED: &[(&str, &str)] = &[
 O[0] = t",
     ),
     (
+        "a range read under demand where its loop takes no trip, under a loop the direction step reverses",
+        "for i in 0..3:
+  for k in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    for j in 0..2:
+      f32 x = load W[0]
+      let f32 z = 0.0
+      v = select:
+        x when j - 1 < k - 1
+        z when true
+      s <- add(s, v) over j
+    let f32 y = 0.0
+    w = select:
+      s when 0 == i
+      y when true
+    t <- add(t, w) over k
+  O[i] = t",
+    ),
+    (
         "a literal less a byte",
         "for i in 0..4:
   u8 x = load U[i]
