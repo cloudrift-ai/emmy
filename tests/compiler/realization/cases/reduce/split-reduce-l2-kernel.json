@@ -53,9 +53,9 @@
   {"name":"k_sqrt_reduce.44833ca5c32a",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}},
+   "knobs":{"WORK":"","REDUCE":""}},
   {"name":"k_sqrt_reduce.dc4f85ea743f",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}}
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

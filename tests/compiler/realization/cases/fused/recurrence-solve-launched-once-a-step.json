@@ -399,7 +399,7 @@
   {"name":"k_301673ed4a90.k_1786a6bedab8",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","TILE":"","RASTER":""}},
+   "knobs":{"TILE":""}},
   {"name":"k_301673ed4a90.k_17dadb460fff",
    "kernel":2,
    "pins":{"FAST_MATH":false},
@@ -407,5 +407,5 @@
   {"name":"k_301673ed4a90.k_c31a19d53c39",
    "kernel":3,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","TILE":"","RASTER":""}}
+   "knobs":{"TILE":""}}
  ]}

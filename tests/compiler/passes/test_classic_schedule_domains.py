@@ -1122,3 +1122,21 @@ def test_two_output_tiled_roots_merge_into_one_grid_binding() -> None:
     )
     assert merged.axes == (m,)
     assert [stmt.defines() for stmt in merged.body] == [("v0",), ("v1",)]
+
+
+def test_two_cards_in_one_process_read_their_own_offers() -> None:
+    """The walk's memo keys a kernel's offers by the card: what one card offers is never what another reads, in either
+    order and on a second ask."""
+    from emmy.compiler.pipeline.passes.tile._row import kernel_offers
+    from tests.compiler.helpers import case_target_tile
+
+    tile = case_target_tile("matmul/f16-mma-f16acc-tma.json")
+    blackwell, volta = Context.from_target((12, 0)), Context.from_target((7, 0))
+
+    def stages(ctx):
+        return {value for *_, offers in kernel_offers(tile, ctx) for key, values in offers.items() if key.startswith("STAGE") for value in values}
+
+    first = stages(blackwell)
+    assert any("tma" in value for value in first)
+    assert not any("tma" in value for value in stages(volta))
+    assert stages(blackwell) == first

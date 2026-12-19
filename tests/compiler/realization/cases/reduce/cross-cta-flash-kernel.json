@@ -115,9 +115,9 @@
   {"name":"k_sdpa_075fec.952511e0427b",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"TILE@twist":"","TILE@twist.1/inner":"","REDUCE@twist":"","REDUCE@twist.1/inner":"","STAGE@twist":"","STAGE@twist.1/inner":"","WORK":"","RASTER":""}},
+   "knobs":{"TILE@twist":"","TILE@twist.1/inner":"","REDUCE@twist":"","WORK":"","RASTER":""}},
   {"name":"k_sdpa_075fec.cd4684d08d58",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}}
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

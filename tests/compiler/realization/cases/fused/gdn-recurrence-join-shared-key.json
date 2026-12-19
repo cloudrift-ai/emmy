@@ -205,13 +205,13 @@
   {"name":"k_mean_reduce_126ef7.7cbed2fa45bb",
    "kernel":1,
    "pins":{"FAST_MATH":true},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}},
+   "knobs":{"WORK":"","REDUCE":""}},
   {"name":"k_mean_reduce_126ef7.77e46a0cd87f",
    "kernel":2,
    "pins":{"FAST_MATH":true},
-   "knobs":{"TILE@map.1/inner":"f4x4","TILE@map.1/inner.2/map.3/map.1/inner":"","REDUCE@map.1/inner":"","REDUCE@map.1/inner.2/map.3/map.1/inner":"","STAGE@map.1/inner":"","STAGE@map.1/inner.2/map.3/map.1/inner":"","WORK":"","RASTER":""}},
+   "knobs":{"TILE@map.1/inner":"f4x4","REDUCE@map.1/inner":"","REDUCE@map.1/inner.2/map.3/map.1/inner":"","STAGE@map.1/inner":"","WORK":"","RASTER":""}},
   {"name":"k_mean_reduce_126ef7.7cb71ce4fd16",
    "kernel":3,
    "pins":{"FAST_MATH":true},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}}
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

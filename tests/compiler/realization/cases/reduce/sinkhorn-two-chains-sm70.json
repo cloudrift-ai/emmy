@@ -145,13 +145,13 @@
   {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_a5a60de24892",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}},
+   "knobs":{"WORK":"","REDUCE":""}},
   {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_20c80af048ca",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}},
+   "knobs":{"WORK":"","REDUCE":""}},
   {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_230e1bf0b8a7",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"REDUCE@map.1/reduce":"","REDUCE@map.2/reduce":"","WORK":"","RASTER":""}}
+   "knobs":{"REDUCE@map.1/reduce":"","WORK":""}}
  ]}

@@ -63,9 +63,9 @@
   {"name":"k_rms_norm_3fbe25.b05eac70b4b1",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","RASTER":"","TILE":"f4"}},
+   "knobs":{"TILE":"f4"}},
   {"name":"k_rms_norm_3fbe25.146605b6f325",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"t128","REDUCE":"coop","RASTER":""}}
+   "knobs":{"WORK":"t128","REDUCE":"coop"}}
  ]}

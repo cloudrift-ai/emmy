@@ -417,7 +417,7 @@
   {"name":"k_linear_reduce.4ee8d02336ac",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","RASTER":"","REDUCE":""}},
+   "knobs":{"WORK":"","REDUCE":""}},
   {"name":"k_linear_reduce.530f577c6ee3",
    "kernel":1,
    "pins":{"FAST_MATH":false},

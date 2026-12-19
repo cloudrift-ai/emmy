@@ -52,5 +52,5 @@
   {"name":"k_sdpa_c2141f",
    "kernel":0,
    "pins":{"FAST_MATH":true},
-   "knobs":{"TILE@map.1/twist":"","TILE@map.1/twist.1/inner":"","REDUCE@map.1/twist":"","REDUCE@map.1/twist.1/inner":"","STAGE@map.1/twist":"","STAGE@map.1/twist.1/inner":"","WORK":"","RASTER":""}}
+   "knobs":{"TILE@map.1/twist":"","TILE@map.1/twist.1/inner":"","REDUCE@map.1/twist":"","STAGE@map.1/twist":"","WORK":"","RASTER":""}}
  ]}

@@ -57,7 +57,7 @@
   {"name":"k_matmul_2967be.c73bd7d12d00",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}},
+   "knobs":{"WORK":"","REDUCE":""}},
   {"name":"k_matmul_2967be.0c863e512c76",
    "kernel":1,
    "pins":{"FAST_MATH":false},
