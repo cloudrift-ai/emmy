@@ -166,7 +166,7 @@ class _LocalSupport:
 
 #: Every non-direct storage a carried state has a spelling for.
 _RESIDENT = Stage(transport="reg")
-_STATE_STAGES = (Stage(transport="smem"), _RESIDENT)
+_STATE_STAGES = (Stage(transport="serial"), Stage(transport="smem"), _RESIDENT)
 
 
 def _producers(tile_op) -> frozenset[NodeId]:
@@ -768,12 +768,12 @@ class ClassicKernelSite(Site[ClassicSchedule]):
                 for work in self._works()
                 for raster in self._rasters()
                 for state in states
-                if state.is_direct or (state.transport == "smem" and holds_state(work, raster))
+                if state.transport in ("direct", "serial") or (state.transport == "smem" and holds_state(work, raster))
             ),
-            *(self._resident() if _RESIDENT in states else ()),
+            *(self._in_registers() if _RESIDENT in states else ()),
         )
 
-    def _resident(self) -> tuple[KernelSchedule, ...]:
+    def _in_registers(self) -> tuple[KernelSchedule, ...]:
         """The kernel choices that keep the state in registers: warps to a CTA and a fragment geometry the state's
         shape gives (:attr:`ClassicProblem.state_tiles`). A narrow accumulator is offered under the
         f16-accumulate policy; a row that names a geometry gets it whatever the policy."""
@@ -790,21 +790,20 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         )
 
     def _states(self) -> tuple[Stage, ...]:
-        """Where the carried states may be kept, one storage for all of them: direct, and the storage their
-        ownership proof admits."""
+        """Where the states may be kept, one storage for all of them (:attr:`ClassicProblem.state_stages`)."""
         keys = classic_state_keys(self.problem.tile)
-        catalog = (Stage.direct(), *self.problem.state_stages)
+        catalog = self.problem.state_stages
         if not keys:
             return catalog
         spelled = {stage.spell(): stage for stage in catalog}
         named = self.problem.row.get(keys[0])
-        if named is None and keys[0] != "STAGE" and (bare := self.problem.bare_pins.get("STAGE")) is not None:
+        if named is None and (bare := self.problem.bare_pins.get("STAGE")) is not None:
             # A bare pin names one site of the kernel: the state offers its value beside direct, and
-            # ``unrealized_bare_pin`` asks the completed schedule which site carried it. Registers hold no
-            # operand, so that value names the state alone.
-            if bare == _RESIDENT.spell():
-                return (_RESIDENT,) if _RESIDENT in catalog else ()
-            return tuple(dict.fromkeys((Stage.direct(), spelled.get(bare, Stage.direct()))))
+            # ``unrealized_bare_pin`` asks the completed schedule which site carried it. No operand is kept in
+            # registers or launched once a step, so those values name the state alone.
+            if bare in ("d1/reg", "serial"):
+                return (spelled[bare],) if bare in spelled else ()
+            return tuple(dict.fromkeys(stage for stage in (Stage.direct(), spelled.get(bare, Stage.direct())) if stage in catalog))
         if named in spelled:
             return (spelled[named],)
         # A value no state takes (an operand transport published to every kernel) names another site.
@@ -919,11 +918,11 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
     #: fragments cannot evaluate declines the row where it is lowered. Empty where :attr:`state_stages` holds no
     #: register storage.
     state_tiles: tuple[Tile, ...] = ()
-    #: The storage, beside direct, the kernel's states may take: shared memory for the one state a kernel carries,
-    #: where one CTA owns each state whole, or for each buffer of its own of a kernel that runs its states itself,
-    #: at the cells a block holds; registers where :attr:`state_tiles` offers a geometry. Empty where the states
-    #: stay global.
-    state_stages: tuple[Stage, ...] = ()
+    #: The storage the kernel's states may take. Direct is global memory: one launch for a kernel that runs its
+    #: steps itself, a launch a step for the kernel launched once a step. Shared memory keeps each buffer of the
+    #: kernel's own at the cells a block holds, registers the state of a kernel launched once a step where
+    #: :attr:`state_tiles` offers a geometry.
+    state_stages: tuple[Stage, ...] = (Stage.direct(),)
     #: Row keys whose values must be accepted exactly. Strict replay adds only the keys it supplies,
     #: leaving unrelated inherited pins under their original published-row reading.
     _strict_row_keys: frozenset[str] = frozenset()
@@ -1033,15 +1032,17 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
     @cached_property
     def bare_pins(self) -> frozendict[str, str]:
         """The bare pins of ambiguous families: a family key the row spells while this kernel
-        spells the family at several sites. Such a pin names ONE site — some site carries the
-        value and every other is OFF — so each site offers the value beside OFF, and
-        :meth:`unrealized_bare_pin` asks the completed schedule which site carried it."""
-        keys = [*(key for site in self.node_sites for key in site.keys), *self.kernel_site.keys]
+        spells the family at routes alone (several sites, or a carried state, whose key is always its route).
+        Such a pin names ONE site — some site carries the value and every other is OFF — so each site offers
+        the value beside OFF, and :meth:`unrealized_bare_pin` asks the completed schedule which site carried it."""
+        keys = {key for site in self.node_sites for key in site.keys} | set(self.kernel_site.keys)
         return frozendict(
             {
                 family: value
                 for family in ("TILE", "REDUCE", "STAGE")
-                if (value := self.row.get(family)) is not None and sum(1 for key in keys if key.partition("@")[0] == family) > 1
+                if (value := self.row.get(family)) is not None
+                and family not in keys
+                and any(key.partition("@")[0] == family for key in keys)
             }
         )
 
@@ -1063,6 +1064,7 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
                 self.validate_pins
                 or family in self._strict_row_keys
                 or any(self._site_offers(site, family, value) for site in self.node_sites)
+                or (family == "STAGE" and any(stage.spell() == value for stage in self.state_stages))
             ):
                 return f"bare {family} pin {value} is realized by no site of this kernel"
         return None

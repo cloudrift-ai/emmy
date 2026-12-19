@@ -335,7 +335,9 @@ so a row measured under a bare pin reads back the same way it was pinned. Each s
 value beside OFF, and the completed schedule is asked which site carried it (`unrealized_bare_pin`) — the one place
 in the enumeration where a pin is decided across sites rather than at one. Reading it as a conjunction instead makes
 it unsatisfiable on exactly the kernels that need it most: attention spells `TILE` at its score contraction and at
-its chunked value channel, and no schedule carries one mma tile at both.
+its chunked value channel, and no schedule carries one mma tile at both. On a kernel with a state and an operand
+site, a bare `STAGE` pin says the same: one of them carries the value and every other keeps its value OFF, a state's
+OFF being direct, in one launch. A value only a state takes (`d1/reg`, `serial`) can only be carried there.
 
 The precision policy (one flag of the problem per atom gate, `space.ATOM_GATES`) filters the CATALOG: an
 f16-accumulate, FP8 or TF32 atom is offered unpinned only where the compile allowed it. The TF32 atoms are the cells of
@@ -374,22 +376,20 @@ fresh piece re-enters the same rule. `030_cut` presents its restricted structura
 
 ## Storage of a carried state
 
-`STAGE` names where a site keeps a value it reads more than once: an operand reused along an axis, or the state a
-kernel carries across the steps of a loop. A carrying kernel therefore has one more `STAGE` site, the kernel site's
-own, keyed at the state's route, `map.1/scan` (`classic_state_keys`; bare when the row has no other `STAGE` site). It
-takes three values. Empty keeps the state in a global buffer, one launch per step. `d1/smem` keeps it in shared
-memory and runs the steps inside one launch; the schedule offers it where the state reads prove CTA ownership, both
-buffers fit the card's shared memory, and the row runs a one-dimensional cooperative thread tile (`holds_state`).
-`d1/reg` keeps it in registers, one slot without prefetch.
-
-A kernel that runs its states itself, inside one launch, keeps each buffer of its own (a state's slots, a kept value)
-at a route of its own, `map.<n>/scan` for the `n`-th (`TileOp.state_routes`), and the buffers take one storage,
-spelled under every key. A state takes two slots in either where it needs no more (`in_two_slots`). Direct keeps them
-in global memory. `d1/smem` keeps each in the shared memory of the block that
-owns it, at the cells one block holds (`own_shared_shapes`: the positions a free axis fills, the same in every store
-and load, dropped); the schedule offers it where those cells fit together, and under a sweep width (`WORK=t<n>`), where
-a cell of the grid is a block. A sweep width is offered to such a kernel though a store of its own buffers has no
-sweep (one value a head, as a state's seed): every lane runs every round, and stores the same value.
+`STAGE` names where a site keeps a value it reads more than once: an operand reused along an axis, or a buffer of
+the kernel's own (a state's slots, a kept value). A kernel with such buffers has one more `STAGE` site for each, at
+its route `map.<n>/scan` for the `n`-th (`TileOp.state_routes`, `classic_state_keys`), never bare, so one state is
+spelled one way whatever storage it takes, and the buffers take one storage, spelled under every key. The kernel is offered on its terms
+(`_row.schedule_terms`), and the storage says which. On the kernel itself its steps run inside one launch: direct
+keeps the buffers in global memory, and `d1/smem` keeps each in the shared memory of the block that owns it, at the
+cells one block holds (`own_shared_shapes`: the positions a free axis fills, the same in every store and load,
+dropped); the schedule offers it where one block owns those cells with their readers and they fit together, a state in
+two slots where it needs no more (`in_two_slots`). Where the kernel's steps are its outermost loop and each reads its
+state one step back, the kernel launched once a step is the other term (`_row.launched`): `serial` keeps the state in
+a global buffer, one launch per step, and `d1/reg` keeps it in registers, one slot without prefetch. Both are values
+over that term, and so is the split across the sequence (`REDUCE@map.<n>/scan`). A sweep width (`WORK=t<n>`) is offered to a
+kernel with buffers of its own though a store of them has no sweep (one value a head, as a state's seed): every lane
+runs every round, and stores the same value.
 
 The `reg` transport names stored register intermediates. Reuse can span consumers or loop iterations; recurrence
 is not part of the transport's meaning. The current implementation supports this transport through the ordered

@@ -710,7 +710,15 @@ for a0 in 0..4:
         let mut seeds = Vec::new();
         normal.walk(&mut |here| {
             if let Statement::Call(call) = &**here.stmt() {
-                seeds.push(call.target.seed.as_ref().unwrap().buffers.to_vec());
+                seeds.push(
+                    call.target
+                        .seed
+                        .as_ref()
+                        .and_then(crate::body::Seed::value)
+                        .unwrap()
+                        .buffers
+                        .to_vec(),
+                );
             }
         });
         seeds.sort();
@@ -760,9 +768,7 @@ for a0 in 0..4:
     /// buffers it reads, even where the order its body's statements sort into would.
     #[test]
     fn a_recurrence_keeps_its_identity_under_any_spelling_of_its_buffers() {
-        let text = "sub z(q in 0..4, r in 0..4) -> c:
-  let f32 c = 0.0
-sub walk(t in 0..2, i in 0..4, j in 0..4) -> v seed z[]:
+        let text = "sub walk(t in 0..2, i in 0..4, j in 0..4) -> v seed 0.0:
   for k in 0..2:
     x = load A[0, 2 * t + k, i]
     y = load B[0, 2 * t + k, j]

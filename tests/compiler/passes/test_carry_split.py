@@ -21,9 +21,10 @@ from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import carries_partition
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
+from emmy.compiler.pipeline.passes.tile._row import one_step
 from emmy.compiler.pipeline.passes.tile._split import _affine_state, split_forks
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import launched, recurrent, requires_cuda
+from tests.compiler.helpers import host_kernel, launched, recurrent, requires_cuda
 from tests.compiler.ir.test_carried_state import N, _graph, _inputs, _reference, _step, _text
 
 STEPS = 8
@@ -35,7 +36,7 @@ def _run(graph, batch: int | None = None, shared: bool = True) -> dict[str, np.n
     for node_id in graph.topological_order():
         node = graph.nodes[node_id]
         if isinstance(node.op, TileOp):
-            loop = LoopOp(body=node.op.loop_body)
+            loop = host_kernel(node)
             shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
             result = execute_loop_op_cpp(loop, arrays, shapes)
             arrays.update(zip(loop.outputs, result if isinstance(result, tuple) else (result,), strict=True))
@@ -43,9 +44,21 @@ def _run(graph, batch: int | None = None, shared: bool = True) -> dict[str, np.n
 
 
 def _affine(tile: TileOp):
-    """The affine reading of ``tile``'s step in the one state it carries."""
-    found = _affine_state(tile)
+    """The affine reading of ``tile``'s step in the one state it carries, read off the kernel launched once a step."""
+    step = one_step(tile)
+    found = None if step is None else _affine_state(step)
     return None if found is None else found[1]
+
+
+def _walks(tile: TileOp) -> bool:
+    """Whether ``tile`` runs the steps of a state: a buffer of its own holds them."""
+    return bool(tile.own_buffers)
+
+
+def _slots(node) -> int:
+    """The slots of the one buffer of its own ``node`` keeps a state in: the seed's, then one a step."""
+    (port,) = node.outputs[1:]
+    return port.shape[0].as_static()
 
 
 def _cut(graph, pins: dict) -> object:
@@ -67,14 +80,16 @@ def test_a_stored_carried_kernel_relifts_with_one_state_port() -> None:
     assert fresh.op.with_io(replayed, fresh).identity_key(structural=False, with_io=True) == stored.exact_identity
 
 
-def test_an_unmapped_carried_kernel_uses_ordered_cuda_launches() -> None:
-    """The scalar fallback owns the same global state port as a classic schedule."""
+def test_an_unscheduled_walk_runs_its_steps_in_one_launch() -> None:
+    """With no schedule, the walk lowers as the lift holds it: one launch that runs every step itself, the state in
+    a buffer of the kernel's own, the port a classic schedule keeps it in too."""
     from emmy.compiler.ir.cuda import CudaOp  # noqa: PLC0415
 
     graph = Pipeline.build(["tile/lift", "lowering/materialize", "lowering/kernel", "lowering/cuda"]).run(_graph(steps=STEPS))
-    (op,) = (node.op for node in graph.nodes.values() if isinstance(node.op, CudaOp))
-    assert len(op.serial) == 1 and op.serial[0][1] == STEPS
-    # The carried state is in registers: the kernel takes no local memory.
+    (node,) = (node for node in graph.nodes.values() if isinstance(node.op, CudaOp))
+    op = node.op
+    assert not op.serial and len(op.own_buffers) == 1 and op.own_buffers[0] in {tensor.name for tensor in node.outputs}
+    # The kernel takes no local memory.
     assert ".local" not in op.kernel_source
 
 
@@ -146,22 +161,23 @@ def test_a_step_that_treats_two_cells_of_its_state_alike_names_no_row_and_offers
 
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_batched_graph(steps=STEPS))
     (node,) = (n for n in lifted.nodes.values() if isinstance(n.op, TileOp))
-    roles = node.op.state_roles
+    step = one_step(node.op)
+    roles = step.state_roles
     assert len(roles.mixed) == 1 and len(roles.rows) == 2 and not roles.batch
     assert _affine(node.op) is None and split_forks(Match(graph=lifted, root_node_id=node.id, rule=None), node) is None
-    assert node.op.resident_state is None
+    assert step.resident_state is None
 
 
 @pytest.mark.parametrize("parts", [2, 4])
 def test_the_split_parts_match_the_sequential_walk(parts: int) -> None:
     """Pinned, the split mints the probe, the prefix and the walk; run as Loop IR they reproduce
-    the sequential walk, and the walk's step axis carries the partition receipt."""
+    the sequential walk. The walk runs the steps of one part, its state a buffer of its own, and its step axis
+    carries the partition receipt."""
     graph = _cut(_graph(steps=STEPS), {"REDUCE": f"g{parts}k"})
     tiles = {node.id: node.op for node in graph.nodes.values() if isinstance(node.op, TileOp)}
     assert sorted(tiles) == ["out", "out__probe", "out__probe_seed", "out__start"]
-    walk = tiles["out"]
-    assert walk.carries and carries_partition(walk) and walk.place.serial[0].extent.as_static() == STEPS // parts
-    assert tiles["out__probe"].carries and tiles["out__start"].carries and not tiles["out__probe_seed"].carries
+    assert carries_partition(tiles["out"]) and _slots(graph.nodes["out"]) == STEPS // parts + 1
+    assert _walks(tiles["out__probe"]) and _walks(tiles["out__start"]) and not _walks(tiles["out__probe_seed"])
 
     arrays = _run(graph)
     np.testing.assert_allclose(arrays["out"], _reference(arrays), rtol=1e-4, atol=1e-5)
@@ -172,7 +188,7 @@ SCAN = "REDUCE@map.1/scan"  # the carrying site: a bare pin would reach the prod
 
 def _launched(fused) -> dict[str, str]:
     """The pins that cut each recurrence of ``fused``'s one kernel out, into the kernel of its own steps: the
-    kernel that carries a state between launches, which the split takes."""
+    kernel that can be launched once a step, which the split takes."""
     return launched(Pipeline.build(["tile/lift"], select=["lift"]).run(fused))[1]
 
 
@@ -188,7 +204,7 @@ def test_a_piece_of_a_split_walk_keeps_every_cell_a_grid_axis() -> None:
     walk = next(node.op for node in graph.nodes.values() if node.id == "out")
     (store,) = walk.output_specs
     free = {axis.name for axis in walk.place.free}
-    assert not walk.carries and all(isinstance(entry, Var) and entry.name in free for entry in store.write.index)
+    assert not _walks(walk) and all(isinstance(entry, Var) and entry.name in free for entry in store.write.index)
 
 
 @pytest.mark.parametrize("pin", ["g2k1", "g4k1", "g4k2", "g8k1", "g8k3"])
@@ -206,13 +222,13 @@ def test_the_parts_maps_compose_pairwise_and_match_the_sequential_walk(pin: str)
     read = ["out__map0", "out__offset0"] if parts == STEPS else ["out__probe", "out__probe_seed"]
     composed = [f"out__{kind}{level}" for level in range(1, pairs + 1) for kind in ("map", "offset", "start")]
     assert sorted(tiles) == sorted(["out", "out__start", *read, *composed])
-    carrying = {name for name, tile in tiles.items() if tile.carries}
+    carrying = {name for name, tile in tiles.items() if _walks(tile)}
     left = -(-parts // 2**pairs)
     # One step a part carries nothing in the probe's place or the walk's; one map left applies to the seed.
     walked = {*(["out", "out__probe"] if parts < STEPS else []), *([f"out__start{pairs}"] if left > 1 else [])}
     assert carrying == walked
     if left > 1:
-        assert tiles[f"out__start{pairs}"].place.serial[0].extent.as_static() == left
+        assert _slots(graph.nodes[f"out__start{pairs}"]) == left + 1
 
     arrays = _run(graph)
     np.testing.assert_allclose(arrays["out"], _reference(arrays), rtol=1e-4, atol=1e-5)
@@ -259,7 +275,7 @@ def test_the_row_substitution_composes_to_its_last_state_and_matches_eager(pin: 
     fused = Pipeline.build(LOOP_PASSES).run(graph)
     with pinned_knobs({**_launched(fused), **({SCAN: pin} if pin else {})}):
         graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(fused)
-    carrying = [node.op for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
+    carrying = [node.op for node in graph.nodes.values() if isinstance(node.op, TileOp) and _walks(node.op)]
     # Two parts walk a probe and a prefix; six read their maps off the step, and one map left carries nothing.
     assert len(carrying) == {"": 1, "g2k": 2, "g6k3": 0}.get(pin, 1), "no walk: the prefix stores the last state"
     assert sum("__map" in node.id for node in graph.nodes.values()) == (int(pin[3:] or 0) + 1 if pin.startswith("g6") else 0)
@@ -305,7 +321,7 @@ def test_the_chunk_loop_of_the_gated_delta_rule_composes_and_matches_eager(pin: 
     cut = {**_launched(fused), "REDUCE": ""}
     with pinned_knobs(cut):
         apart = Pipeline.build(["tile/cut"], select=["cut"]).run(lifted)
-    carrying = [node for node in apart.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
+    carrying = [node for node in apart.nodes.values() if isinstance(node.op, TileOp) and _walks(node.op)]
     (chunks,) = (node.op.with_io(apart, node).name for node in carrying if _affine(node.op) is not None)
     with pinned_knobs({**cut, f"REDUCE@{chunks}": pin}):
         graph = Pipeline.build(["tile/cut"], select=["cut"]).run(lifted)
@@ -421,7 +437,7 @@ def test_the_delta_rule_splits_and_matches_eager() -> None:
     fused = Pipeline.build(LOOP_PASSES).run(graph)
     with pinned_knobs({**_launched(fused), "REDUCE": "g2k"}):
         graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(fused)
-    carrying = [node.op for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.carries]
+    carrying = [node.op for node in graph.nodes.values() if isinstance(node.op, TileOp) and _walks(node.op)]
     assert len(carrying) == 3 and sum(carries_partition(tile) for tile in carrying) == 2
 
     arrays = run_loops(graph)

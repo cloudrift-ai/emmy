@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::{Key, Number, Param, Tag, block_number, expression_key, hash_parts, params_key};
 use crate::Name;
-use crate::body::{Body, StmtRef, Subroutine};
+use crate::body::{Body, Seed, StmtRef, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, ExprType, Expression, Num, affine_form};
 use crate::normalize::subroutines::{RETURN, nest};
@@ -1277,10 +1277,14 @@ pub fn subroutine_number(sub: &Subroutine) -> Number {
     };
     let stored = block_number(&nest(sub, RETURN), &place);
     let seed = match &sub.seed {
-        Some(seed) => Key::tuple([
+        Some(Seed::Value(seed)) => Key::tuple([
             Key::Num(seed.number()),
             Key::tuple(seed.buffers.iter().map(place)),
         ]),
+        Some(Seed::Number(number)) => expression_key(
+            &Expression::literal(number.value, number.dtype),
+            &mut |_| None,
+        ),
         None => Key::None,
     };
     hash_parts([Key::tag(Tag::Call), Key::Num(stored), seed])

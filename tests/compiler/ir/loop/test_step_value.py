@@ -4,14 +4,17 @@ host runner as eager PyTorch computes it."""
 
 from __future__ import annotations
 
+import pickle
+
 import numpy as np
 import pytest
 import torch
 
+from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import cut_subroutines, definitions
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Call, Recur, expand_calls, parse_body
+from emmy.compiler.ir.stmt import Call, Recur, Subroutine, expand_calls, parse_body
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
 
 _WALK = """\
@@ -44,6 +47,20 @@ def test_a_value_of_a_step_is_one_subroutine_its_step_and_its_reader_call() -> N
     (outside,) = (stmt for stmt in body.iter_of_type(Call) if stmt.target is gain)
     assert inside.target is gain and inside.recur is None, "the step's call reads the recurrence it stands in"
     assert outside.recur is walk, "a call outside the step names the recurrence"
+
+
+def test_a_seed_is_a_subroutine_or_a_number_through_the_binding() -> None:
+    walk = {target.name: target for target in definitions(parse_body(_WALK))}["walk"]
+    assert isinstance(walk.seed, Subroutine) and walk.seed.name == "start"
+    again = Subroutine(walk.name, walk.axes, walk.body, walk.result, seed=walk.seed)
+    assert again.seed is walk.seed and pickle.loads(pickle.dumps(again)).seed.name == "start"
+    number = Subroutine(walk.name, walk.axes, walk.body, walk.result, seed=Literal(0.0))
+    assert number.seed == Literal(0.0) and pickle.loads(pickle.dumps(number)).seed == Literal(0.0)
+    spelled = _WALK.replace("seed start[]", "seed 0.0").replace("sub start(i in 0..4) -> z:\n  let f32 z = 0.0\n", "")
+    assert str(parse_body(spelled)) == spelled.rstrip()
+    assert {target.name: target for target in definitions(parse_body(spelled))}["walk"].seed == Literal(0.0)
+    with pytest.raises(TypeError, match="a Subroutine or a Literal"):
+        Subroutine(walk.name, walk.axes, walk.body, walk.result, seed=Var("x"))
 
 
 def test_a_value_of_a_step_is_refused_where_nothing_says_which_recurrence_it_reads() -> None:
@@ -96,8 +113,8 @@ def test_the_chunk_rule_written_by_hand_matches_eager(chunk: int, tokens: int) -
     targets = {target.name: target for target in definitions(body)}
     assert sorted(name for name, target in targets.items() if target.seed is not None) == ["A", "G", "S"]
     assert [name for name, target in targets.items() if target.open] == ["vnew"]
-    # Fourteen subroutines, the three seeds among them, and one store: the text does not grow with the chunks.
-    assert len(targets) == 11 and len(str(body).splitlines()) == 154
+    # Twelve subroutines, the one seed that computes among them, and one store: the text does not grow with the chunks.
+    assert len(targets) == 11 and len(str(body).splitlines()) == 150
 
     rng = np.random.default_rng(0)
     arrays = {

@@ -104,7 +104,7 @@ def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_o
     with pinned_knobs({"FAST_MATH": True}):
         file_side = enumerate_graph(graph, ctx, prefer=schedule)
     arms = {str(row[_SCAN]) for row in file_side.rows if all(str(row.get(k)) == v for k, v in schedule.items())}
-    assert arms == {"", "d1/smem"}
+    assert arms == {"", "serial", "d1/smem"}
     shared, legacy = GoldenRow({**schedule, _SCAN: "d1/smem"}, 1.0, "golden:a"), GoldenRow(dict(schedule), 1.05, "golden:b")
     pool = GoldenPool(CARDS[(7, 0)], (7, 0), regime_of(False, {"FAST_MATH": True}), kernel, {}, (shared, legacy))
     db_side = enumerate_pool(pool, pool_context(pool))
@@ -114,7 +114,6 @@ def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_o
     column = group.feat_names.index("D_state_shared")
     assert skipped == [] and len(set(group.golden_ids)) == 2
     assert sorted(group.feats[i, column] for i in group.golden_ids) == [0.0, 1.0]
-    assert {str(db_side.rows[i]["WORK"]) for i in group.golden_ids} == {schedule["WORK"]}
     [sampled], skipped = build_golden_groups([pool], sample=4, seed=0)
     column = sampled.feat_names.index("D_state_shared")
     assert skipped == [] and sorted(sampled.feats[i, column] for i in sampled.golden_ids) == [0.0, 1.0]

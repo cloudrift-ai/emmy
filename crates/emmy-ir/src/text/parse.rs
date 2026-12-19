@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::axis::{Axis, Dim, Window};
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::ElementwiseOp;
 use crate::expr::{Expression, Num, Parser, TokenKind};
@@ -220,7 +220,11 @@ impl Line {
         }
         self.parser.require("->")?;
         let result = self.name()?;
-        let seed = if self.word("seed") {
+        let seed = if !self.word("seed") {
+            None
+        } else if let Some(number) = self.parser.number()? {
+            Some(Seed::Number(number))
+        } else {
             let label = self.name()?;
             let Some(seed) = subs.get(&label).cloned() else {
                 return Err(self.parser.error(&format!(
@@ -229,9 +233,7 @@ impl Line {
                 )));
             };
             // The seed's buffers, as the recurrence binds them: one seed text serves every binding.
-            Some(self.bound(seed)?)
-        } else {
-            None
+            Some(Seed::Value(self.bound(seed)?))
         };
         self.parser.require(":")?;
         let body = block(nested, subs)?;

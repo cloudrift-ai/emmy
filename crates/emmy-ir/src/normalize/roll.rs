@@ -45,7 +45,7 @@ use super::outline::{outline_value, stored_subroutine};
 use super::selects::{alone, lies_in, placed, placed_from, taken};
 use super::subroutines::{RETURN, is_store, nest, unnest};
 use crate::axis::{Axis, Dim};
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, Interval, SimplifyCtx, affine_form};
@@ -286,7 +286,7 @@ impl Values {
                 return *known;
             }
             let mut calls = called(&sub.body, values, by_object);
-            if let Some(seed) = &sub.seed {
+            if let Some(seed) = sub.seed.as_ref().and_then(Seed::value) {
                 calls.push(enter(seed, values, by_object));
             }
             values.push(Value {
@@ -1681,7 +1681,7 @@ fn seed_buffer(place: usize) -> Name {
 
 /// Which seed of its step a recurrence starts from, where it is one a step was read with ([`Reading::over`]).
 fn seeded_from(sub: &Subroutine) -> Option<usize> {
-    let seed = sub.seed.as_ref()?;
+    let seed = sub.seed.as_ref()?.value()?;
     let [stmt] = seed.body.stmts() else {
         return None;
     };
@@ -1774,6 +1774,10 @@ impl Reading<'_> {
                         sub.name
                     )));
                 }
+                // From a number, and reading nothing of the step, it is the same recurrence at every step.
+                let Seed::Value(seed) = seed else {
+                    return Ok(sub.clone());
+                };
                 let inner = self.body(&sub.body)?;
                 let start = self.over(seed)?;
                 let stored = Body::new(vec![Load::of(
@@ -1785,7 +1789,7 @@ impl Reading<'_> {
                 self.seeds.push(start.clone());
                 self.held.push(sub.clone());
                 let stored = start.with_parts(start.axes.clone(), stored, None)?;
-                sub.with_parts(sub.axes.clone(), inner, Some(stored))?
+                sub.with_parts(sub.axes.clone(), inner, Some(Seed::Value(stored)))?
             }
         };
         self.done.insert(object(sub), found.clone());
@@ -1812,10 +1816,7 @@ fn reads(
         })
     };
     within(&sub.body, seen)
-        || sub
-            .seed
-            .as_ref()
-            .is_some_and(|seed| within(&seed.body, seen))
+        || (sub.seed.as_ref().and_then(Seed::value)).is_some_and(|seed| within(&seed.body, seen))
 }
 
 /// A chain as one recurrence ([`recurrence`]).
@@ -1912,7 +1913,7 @@ fn recurrence(
         let mut cell = vec![walk.clone()];
         cell.extend(axes);
         let start = Subroutine::new(
-            inner.seed.as_ref().unwrap().name,
+            inner.seed.as_ref().and_then(Seed::value).unwrap().name,
             cell.into(),
             back(&flat, &Expression::var(STEP), &calls, &closed, &starts),
             result,
@@ -1950,7 +1951,13 @@ fn recurrence(
             Axis::new(&outer, Dim::static_(steps as i64), None),
         ];
         axes.extend(inner.axes[1..].iter().cloned());
-        let over = Subroutine::new(inner.name, axes.into(), body, inner.result, Some(start))?;
+        let over = Subroutine::new(
+            inner.name,
+            axes.into(),
+            body,
+            inner.result,
+            Some(Seed::Value(start)),
+        )?;
         places.insert(place, over.clone());
         closed.insert(object(inner), over);
     }
@@ -2034,7 +2041,13 @@ fn recurrence(
             })
         });
     Ok(Rolled {
-        recurrence: Subroutine::new(first.name, axes.into(), body, result, Some(seed))?,
+        recurrence: Subroutine::new(
+            first.name,
+            axes.into(),
+            body,
+            result,
+            Some(Seed::Value(seed)),
+        )?,
         cells,
         held: places,
     })
@@ -2191,9 +2204,11 @@ fn retargeted(
         }
         let inner = calls(&sub.body, read, start, done)?;
         let seed = (sub.seed.as_ref())
-            .map(|seed| match start(seed)? {
-                Some(read) => Ok(read),
-                None => over(seed, read, start, done),
+            .map(|seed| {
+                seed.map(|seed| match start(seed)? {
+                    Some(read) => Ok(read),
+                    None => over(seed, read, start, done),
+                })
             })
             .transpose()?;
         let found = sub.with_parts(sub.axes.clone(), inner, seed)?;

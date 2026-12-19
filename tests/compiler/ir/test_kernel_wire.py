@@ -6,7 +6,7 @@ kernel was formed from, bound to its own buffers. An export lowers those wires a
 back as the same kernel under the current compiler — the lift, the twist and the identity strategy giving it the
 same exact identity, clustered identity and ``S_*`` stamps — for every kind of kernel the compiler mints, which is
 what the realization corpus lets this assert without a GPU: a fused kernel, the pieces of a placement cut, a
-cross-CTA split's pieces, the kernels of two recurrences the lift cuts apart, a twisted attention kernel. The one kind
+cross-CTA split's pieces, the kernels of two recurrences a cut takes apart, a twisted attention kernel. The one kind
 formed from no loop op — a piece carved from a twisted tree, whose derived body the lift does not take back — keeps
 its derived body, whose buffers
 still say which symbolic dims a measurement of it binds (what ``priced_arms`` projects a parent's sizes onto), and is
@@ -107,18 +107,19 @@ def test_bindings_are_the_hints_a_bench_sizes_a_symbolic_kernel_by():
 
 
 @pytest.mark.parametrize("program", ["root", "under-an-outer-loop"])
-def test_a_kernel_that_carries_a_state_re_lowers_from_its_wire_to_itself(program):
-    """A carried state reaches the lifted kernel as an extra port, the buffer its classic (serial) realization owns,
-    which the lift adds on its own. The wire spells only what the body writes, so lowering the wire alone adds that
-    port once, as the kernel's own program did, and comes back as the same kernel."""
+def test_a_kernel_that_runs_a_recurrence_re_lowers_from_its_wire_to_itself(program):
+    """A state reaches the lifted kernel as an extra port, the buffer of the kernel's own that the lift adds on its
+    own. The wire spells only what the body writes, so lowering the wire alone adds that port once, as the kernel's
+    own program did, and comes back as the same kernel."""
     from emmy.compiler.context import Context
     from emmy.compiler.ir.loop import LoopOp
     from emmy.compiler.ir.stmt import Body, Write
+    from emmy.compiler.pipeline.passes.tile._row import one_step
     from tests.compiler.ir.test_carried_state import _batched_graph, _graph
 
     ctx = Context.from_target((12, 0))
     [tile] = _relowered((_graph() if program == "root" else _batched_graph()).to_wire(), ctx)
-    assert tile.carries
+    assert tile.own_buffers and one_step(tile) is not None, "the kernel runs its steps itself and can be launched once a step"
     wire = kernel_wire(tile)
     [node] = (node for node in Graph.from_wire(wire).nodes.values() if isinstance(node.op, LoopOp))
     assert [tensor.name for tensor in node.outputs] == [write.output for write in Body(node.op.body).iter_of_type(Write)]

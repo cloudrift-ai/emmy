@@ -1514,9 +1514,9 @@ for a0 in 0..3:
     assert len([target for target in definitions(outlined(root.op)) if target.seed is not None]) == 1
 
 
-def test_a_cut_of_a_recurrence_whose_seed_says_no_type_is_refused_by_name() -> None:
+def test_a_cut_of_a_recurrence_from_a_number_stores_its_steps_at_the_promotion_of_the_number_and_the_step() -> None:
     """A recurrence cut into the kernel of its steps stores them in a workspace of the state's type: the promotion of
-    its seed and its step. A seed that says no type leaves the state none, and the cut says so."""
+    its seed and its step. An integer zero written in place and a 16-bit step make an f32 state."""
     _, root = _lifted(
         """
 sub zero(p0 in 0..4) -> v0:
@@ -1536,6 +1536,9 @@ for a0 in 0..2:
         {"out": (2, 4)},
     )
     (walk,) = cuttable_seams(root.op)
-    assert walk.target.seed is not None
-    with pytest.raises(ValueError, match="no type says what their workspaces hold"):
-        realize(root, (walk,))
+    from emmy.compiler.ir.expression import Literal  # noqa: PLC0415
+
+    assert walk.target.seed == Literal(0, "int")
+    fragment = realize(root, (walk,))
+    (steps,) = (node for node in fragment.nodes.values() if isinstance(node.op, TileOp) and node.output.name != "out")
+    assert [str(tensor.dtype) for tensor in steps.outputs] == ["f32"]

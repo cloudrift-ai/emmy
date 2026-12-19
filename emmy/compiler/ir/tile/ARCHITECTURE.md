@@ -49,19 +49,21 @@ seed. Nothing in the term says "state": a store and a load of the buffer, a slot
 side by side, each recurrence's beside the ones that read it, are one loop over a batch they share where there is one,
 and that batch is a grid axis (the normal form's nest merge).
 
-A kernel that is the steps of its states and nothing else **carries a state** from launch to launch
-(`TileOp.carries`). Its term is ONE STEP, an ordinary term, and the loop that carries the state is the kernel's serial
-axis (`Placement.serial`), outermost: the steps run in order, whatever runs them. The lift reads the recurrence's storing kernel (`stored_in_place`, `ir/ARCHITECTURE.md`): the state
-is a buffer the kernel keeps for itself, its store at the step and the cell rides among the kernel's stores
-(`TileOp.states` names the ones that are, each with its seed), and the step reads it through slabs like any other: a
-load of the state one step back, at any cell, so a contraction over the previous state (`Σ_k W[i,k] · S[c - 1,k,j]`) is
-an ordinary nested fold whose B is that slab. Nothing in the term says "state": the kernel's stores do. A per-step
-output is a store like any other, and the closed program opens the serial loop around the step, which is the loop of
-steps the storing kernel holds. A parallel loop the source spelled around the carrying one runs one recurrence per
-trip, so its coordinate joins the state's cell and the steps still stand outermost. A size-one dim, which the normal
-form pins to `0` in every index over the state, holds no cell: the lift drops that coordinate from the state's update
-and from every read of it, so a state's cell is its axes alone, and the step's affine reading and the split across the
-sequence count a read's coordinates against them.
+Launched once a step, a kernel whose outermost loop is the steps of its states, each read one step back, is lifted as
+the term of one step (`_row.one_step`), which **carries a state** from launch to launch (`TileOp.carries`). That term is ONE STEP, an
+ordinary term, and the loop that carries the state is its serial axis (`Placement.serial`), outermost: the steps run
+in order. It is a realization of the kernel the schedule offers, never a node's op. The lift reads the recurrence's
+storing kernel (`stored_in_place`, `ir/ARCHITECTURE.md`): the state is a buffer the kernel keeps for itself, its store
+at the step and the cell rides among the kernel's stores (`TileOp.states` names the ones that are, each with its
+seed), and the step reads it through slabs like any other: a load of the state one step back, at any cell, so a
+contraction over the previous state (`Σ_k W[i,k] · S[c - 1,k,j]`) is an ordinary nested fold whose B is that slab.
+Nothing in the term says "state": the kernel's stores do. A per-step output is a store like any other, and the closed
+program opens the serial loop around the step, which is the loop of steps the storing kernel holds. A parallel loop
+the source spelled around the carrying one runs one recurrence per trip, so its coordinate joins the state's cell and
+the steps still stand outermost. A size-one dim, which the normal form pins to `0` in every index over the state,
+holds no cell: the lift drops that coordinate from the state's update and from every read of it, so a state's cell is
+its axes alone, and the step's affine reading and the split across the sequence count a read's coordinates against
+them.
 
 **A state's cells are read by what the step does with each, never by where a cell stands in the state's store**
 (`TileOp.state_roles`, the one rule in `state.state_cells`). The order of a store's coordinates is a layout, and a
@@ -76,7 +78,7 @@ coefficient of its sum does not read, the same rule on the walk's own statements
 alike, one map for every row of a batch, names no one row. Nothing guesses it from the place: such a state takes no
 register storage and no split.
 
-A kernel that carries a state takes the cuts of any kernel at the seams whose cone reads no state (`030_cut`), and
+A kernel that holds a recurrence takes the cuts of any kernel at the seams whose cone reads no state (`030_cut`), and
 a state has one kernel-set decision of its own, the **split across the sequence** (`REDUCE@map.1/scan=g<n>k[<p>]`,
 bare where the step has no reduction of its own; offered by `030_cut` through `_split.realize_carry_split`). It needs
 the step AFFINE in the state and column-wise (`Fold.affine`, asked of the step with the state's name, cells, next
@@ -117,27 +119,26 @@ the step's own matrix had. That decides where the split pays. A step that is its
 walk does the same products one after another. A step that changes one row of its state is the identity plus a
 rank-one term, the dense form does not keep that, and its walk is cheaper than any composition of dense maps.
 
-The classic schedule realizes the steps as ordered launches along the kernel's **serial axis** (`Placement.serial`) with
-a global state buffer: at its fork the kernel's term is taken with the state as a buffer the node owns (`serial_form`),
-each slab over the state a load of that buffer one launch back, the seed at the first, and the state's update a write to
-it. That form is a realization of the kernel, not another kernel: the kernel keeps the lifted tile's identity, the one
-its fork and its golden rows name. A size-one dim the Loop IR spelled `0` in the state's cell stays a dim of the buffer,
-as the seed tensor keeps it. Register storage reads the carrying kernel's step itself and realizes the loop inside each
-CTA when the state rows are independent. An unmapped classic fallback takes the same serial form during materialization.
-Every reader of a kernel's schedule sites takes the kernel through one more step, `TileOp.scheduled` (`scheduled_form`):
-a block of a split walks from zero, and every term keeps its range, stated of its axis as a tier walks it. Like the
-serial form it is a realization of the kernel, and the kernel keeps the identity of the tile its fork was offered. The
-schedule is enumerated on that form and the kernel lowering takes it. A tier reads a range itself: a scalar walk and a
-cooperative reduce as their loop's bounds, the chunk tier as the chunks it walks and the mask of the block a bound cuts.
-A tile folds a rectangle of every position, so a contraction that walks a range is no tile site unless the chunk tier
-folds it (`TileOp.contracts`). `Fold.block_start` is the one place that says which coordinate moves a block; the
-lowering's nest order and the tile's shared coordinates (`batch_axes`) ask it. Re-lifting a stored kernel reuses the
-state ports it already owns. The state's port, added at the lift for the classic realization, disappears during
-materialization, and externally read snapshots remain global outputs. A state the term itself stores every step, beside
-its own store, at the step and the cell, has no port at all: that output holds every step, so the serial form reads
-it one step back (`stored_states`) and the shared-carry storage finds its state buffer there. Both preserve
-previous-state reads until the step has finished evaluating its outputs. The domain and choices are described in
-[`ir/schedule/ARCHITECTURE.md`](../schedule/ARCHITECTURE.md).
+A recurrence is always lifted as a loop of the term whose state is a buffer of the kernel's own, the seed in slot 0
+and each step's state in the slot after it. The classic schedule offers that kernel on its terms
+(`_row.schedule_terms`): the kernel itself, its steps run inside one launch with each buffer of its own in global or
+in shared memory, and, where its steps are its outermost loop and every step reads its state one step back, the kernel
+launched once a step along its **serial axis** (`Placement.serial`, `_row.launched`): the term of one step, each slab
+over the state a load of the state's buffer at the slot the launch before stored, the seed at the first, and the
+state's update a store of the next slot; a store that does not read the step is made by the last launch alone.
+Register storage takes that term too, and realizes the loop inside each CTA when the state rows are independent. Each
+term is a realization of the kernel, not another kernel: the kernel keeps the lifted tile's identity, the one its fork
+and its golden rows name. A size-one dim the Loop IR spelled `0` in the state's cell stays a dim of the buffer, as the
+seed tensor keeps it. Every reader of a kernel's schedule sites takes the term through one more step,
+`TileOp.scheduled`: a block of a split walks from zero, and every term keeps its range, stated of its axis as a tier
+walks it. The schedule is enumerated on that form and the kernel lowering takes it. A tier reads a range itself: a
+scalar walk and a cooperative reduce as their loop's bounds, the chunk tier as the chunks it walks and the mask of the
+block a bound cuts. A tile folds a rectangle of every position, so a contraction that walks a range is no tile site
+unless the chunk tier folds it (`TileOp.contracts`). `Fold.block_start` is the one place that says which coordinate
+moves a block; the lowering's nest order and the tile's shared coordinates (`batch_axes`) ask it. Re-lifting a stored
+kernel reuses the ports it already owns. A buffer of the kernel's own that shared memory or registers hold leaves the
+node during materialization, and externally read snapshots remain global outputs. The domain and choices are described
+in [`ir/schedule/ARCHITECTURE.md`](../schedule/ARCHITECTURE.md).
 
 ## Total lift
 
