@@ -18,7 +18,6 @@ from emmy.compiler.ir.atom import ATOM_REGISTRY, AtomKind, atoms_for, wide_accum
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule.catalog import (
     STAGE_DEPTHS,
-    WARP_LANES,
     coop_reduce_moves,
     scalar_tile_moves,
     stage_moves,
@@ -30,6 +29,7 @@ from emmy.compiler.ir.schedule.mask import cell_uniform, coordinate_aliases, sel
 from emmy.compiler.ir.schedule.packing import block_scaled_atom
 from emmy.compiler.ir.schedule.views import ContractionFacts, NodeId
 from emmy.compiler.ir.stmt import Assign, Body, Let, Load, Loop, Select, Write
+from emmy.gpu import REGS_PER_BLOCK, WARP_SIZE
 
 from .schedule import NodeSchedule, binds_root, node_id_spelling, packed_works
 
@@ -94,7 +94,7 @@ def _reduction_domain(tile: TileOp, node, target) -> tuple[Reduce, ...]:
             *(
                 choice
                 for choice in coop_reduce_moves()
-                if 1 < choice.coop <= WARP_LANES and choice.reg == choice.coop_columns == 1 and not choice.coop_transposed
+                if 1 < choice.coop <= WARP_SIZE and choice.reg == choice.coop_columns == 1 and not choice.coop_transposed
             ),
         )
     transposed_ok = _transposed_reduction_ok(tile) and is_root
@@ -109,7 +109,7 @@ def _reduction_domain(tile: TileOp, node, target) -> tuple[Reduce, ...]:
         *(
             choice
             for choice in coop_reduce_moves(transposed_lanes=lanes)
-            if not choice.coop_transposed or (choice.coop % WARP_LANES == 0 and transposed_ok and (columns_ok or choice.coop_columns == 1))
+            if not choice.coop_transposed or (choice.coop % WARP_SIZE == 0 and transposed_ok and (columns_ok or choice.coop_columns == 1))
         ),
     )
 
@@ -749,11 +749,9 @@ def _wgmma_register_refusal(node: Fold, plan: Tile) -> str | None:
     envelope does not spill: ptxas refuses the kernel."""
     if not (plan.is_warp and plan.atom.is_wgmma):
         return None
-    from emmy.compiler.ir.schedule.catalog import MAX_REGISTERS_PER_CTA, MAX_REGISTERS_PER_THREAD  # noqa: PLC0415
-
     channels = max(1, len(node.bilinear_channels()))
     required = channels * plan.reg_m * plan.reg_n * plan.atom.accumulator_registers_per_lane + _WGMMA_LIVE_REGISTERS
-    available = min(MAX_REGISTERS_PER_THREAD, MAX_REGISTERS_PER_CTA // plan.block_threads)
+    available = _register_envelope(plan.block_threads)
     if required <= available:
         return None
     return (
@@ -1093,10 +1091,12 @@ def _paired_registers(node: Fold, producer: Fold, placed: PlacedTile, stage: Res
     return max(consumer, consumer_c + producer_regs)
 
 
-def _register_envelope(placed: PlacedTile) -> int:
-    from emmy.compiler.ir.schedule.catalog import MAX_REGISTERS_PER_CTA, MAX_REGISTERS_PER_THREAD  # noqa: PLC0415
+def _register_envelope(block_threads: int) -> int:
+    """The registers each of ``block_threads`` threads may hold: the card's register file shared out over the block,
+    at most what one thread can address."""
+    from emmy.compiler.ir.schedule.catalog import MAX_REGISTERS_PER_THREAD  # noqa: PLC0415
 
-    return min(MAX_REGISTERS_PER_THREAD, MAX_REGISTERS_PER_CTA // placed.block_threads)
+    return min(MAX_REGISTERS_PER_THREAD, REGS_PER_BLOCK // block_threads)
 
 
 def chunk_partial_columns(node: Fold, producer: Fold | None, placed: PlacedTile, stage: ResolvedStage | None) -> int:
@@ -1108,7 +1108,7 @@ def chunk_partial_columns(node: Fold, producer: Fold | None, placed: PlacedTile,
     row = placed.reg_n
     if not node.chunked() or producer is None or stage is None or stage.bk_elems % placed.atom.atom_n:
         return row
-    return row if _paired_registers(node, producer, placed, stage, row) <= _register_envelope(placed) else min(row, 2)
+    return row if _paired_registers(node, producer, placed, stage, row) <= _register_envelope(placed.block_threads) else min(row, 2)
 
 
 def _paired_budget_refusal(node: Fold, producer: Fold | None, placed: PlacedTile, stage: ResolvedStage | None) -> str | None:
@@ -1117,7 +1117,7 @@ def _paired_budget_refusal(node: Fold, producer: Fold | None, placed: PlacedTile
     if stage.bk_elems % placed.atom.atom_n:
         return None
     required = _paired_registers(node, producer, placed, stage, chunk_partial_columns(node, producer, placed, stage))
-    available = _register_envelope(placed)
+    available = _register_envelope(placed.block_threads)
     if required <= available:
         return None
     return (

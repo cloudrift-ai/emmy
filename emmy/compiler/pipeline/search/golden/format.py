@@ -403,11 +403,10 @@ class GoldenFile(Wire):
         if kernel.traced is None or not kernel.origins:
             return None
         program = self.program(kernel.traced)
-        body = Graph.from_wire(kernel.loop_ir)
         origins = set(kernel.origins)
         computed = {buffer for origin in origins for buffer in program.nodes[origin].buffer_names()}
         reads = set(CompilerDump.frontend_reproducer_from_origins(program, origins).inputs)
-        bound = {node_id for node_id, node in body.nodes.items() if isinstance(node.op, InputOp)}
+        bound = set(kernel.loop_ir["inputs"])
         # The kernel may read a constant, or a buffer computed from constants alone (a weight the trace transposed, an
         # ``arange``); it may not read an activation the twin computes inside or never sees.
         constants: set[str] = set()
@@ -416,10 +415,10 @@ class GoldenFile(Wire):
             if not isinstance(node.op, InputOp) and all(name in constants for name in node.inputs):
                 constants.update(node.buffer_names())
         traced = {buffer for node in program.nodes.values() for buffer in node.buffer_names()}
-        if not (set(body.outputs) <= computed and reads <= bound and not (bound - reads) & (traced - constants)):
+        if not (set(kernel.loop_ir["outputs"]) <= computed and reads <= bound and not (bound - reads) & (traced - constants)):
             return None
         graph = specialize_program(CompilerDump.frontend_reproducer_from_origins(program, origins), kernel.bindings)
-        graph.outputs = list(body.outputs)
+        graph.outputs = list(kernel.loop_ir["outputs"])
         # A computed constant is bound only where the twin's lowering folds it into a constant (:meth:`executable`); one
         # it computes in a kernel of its own would leave the kernel reading random data beside the twin's. The same
         # holds for a buffer the trace does not hold: a weight the lowering transposed is such a constant, a
@@ -547,9 +546,10 @@ class GoldenFile(Wire):
 
     def upsert_row(self, row: Row) -> Row:
         """Store ``row``, replacing the row of the same kernel, sizes, regime and schedule when one is stored —
-        including later decisions but ignoring explicit OFF defaults. Keep its name and equivalent input pins."""
+        including later decisions but ignoring explicit OFF defaults. Keep its name and its pins, of the same regime
+        (``space.regime_pins``)."""
         from emmy.compiler.pipeline.knob import is_off_value, values_equal  # noqa: PLC0415
-        from emmy.compiler.pipeline.search.space import precision_pins  # noqa: PLC0415
+        from emmy.compiler.pipeline.search.space import regime_pins  # noqa: PLC0415
 
         def knobs(r: Row) -> dict:
             return {key: value for key, value in (r.knobs or {}).items() if not is_off_value(family_of(key), value)}
@@ -559,7 +559,7 @@ class GoldenFile(Wire):
             existing = knobs(stored)
             if (
                 (stored.kernel, stored.bindings) == (row.kernel, row.bindings)
-                and (stored.pins | precision_pins(stored.pins)) == (row.pins | precision_pins(row.pins))
+                and regime_pins(stored.pins) == regime_pins(row.pins)
                 and existing.keys() == wanted.keys()
                 and all(values_equal(key, value, wanted[key]) for key, value in existing.items())
             ):

@@ -239,7 +239,7 @@ _OBSOLETE_TABLES = (
 #: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity and context key, and
 #: what a context's regime measures. A file holding another is re-created; bump when any changes. The DB tests pin
 #: kernel and context identities.
-VERSION = 34  # Tied buffers take the one order every naming of them gives: a kernel with tied buffers moved.
+VERSION = 35  # An integer sum folds in i64 and an integer scan starts from its type's identity: those kernels move.
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
 _PERF_SEL = "c.gpu_name, c.arch, c.backend, p.kernel, p.bindings, p.schedule, p.status, p.us, p.error, p.source, c.cold_cache, c.precision"
@@ -260,6 +260,12 @@ def _schedule_row(knobs: dict) -> dict:
         if is_placement_knob(name, value):
             raise ValueError(f"{name}={value!r} is a placement knob: a kernel-set decision is a routing row, not a perf row")
     return {str(name): value for name, value in knobs.items()}
+
+
+def perf_key(bindings, knobs) -> tuple[str, str]:
+    """Which measurements of a kernel in one context (the card, and the regime the pins spell: ``space.regime_pins``)
+    are one ``perf`` row, of which the DB keeps one (:meth:`SearchDB.record_perf_row`): the sizes and the schedule."""
+    return knobs_json(bindings), row_text(_schedule_row(dict(knobs)))
 
 
 def _wire_json(wire: dict) -> str:
@@ -555,7 +561,7 @@ class SearchDB:
         from emmy.compiler.pipeline.search.space import precision_pins  # noqa: PLC0415
 
         context = self._context_id(row.backend, row.gpu, row.arch, row.cold_cache, knobs_json(precision_pins(row.precision)), create=True)
-        key = (context, row.kernel, knobs_json(row.bindings), row_text(_schedule_row(row.knobs)))
+        key = (context, row.kernel, *perf_key(row.bindings, row.knobs))
         existing = self._conn.execute(
             "SELECT status, source FROM perf WHERE context = ? AND kernel = ? AND bindings = ? AND schedule = ?", key
         ).fetchone()

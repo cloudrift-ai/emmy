@@ -89,11 +89,29 @@ pub fn assigned<E>(
     })
 }
 
+/// The dtype a fold of values of `value` holds. A combine that picks one of the values (`selecting`: max, min) stays at
+/// their type: an f16 max folds in f16. Any other builds magnitude, so it holds the widest of their kind, as torch sums:
+/// an integer in i64, exact where an f32 rounds past 2**24 and a narrow integer wraps; a float in f32, which keeps what a
+/// 16-bit sum loses.
+pub fn folded(selecting: bool, value: DType) -> DType {
+    match selecting {
+        true => value,
+        false => {
+            let widest = if value.is_integer() {
+                DType::I64
+            } else {
+                DType::F32
+            };
+            promote(Some(Operation::Add), &[value, widest])
+        }
+    }
+}
+
 /// The type of each value `body` defines, at any depth: the one its statement says, else the one its operands give it
-/// together. A reduction that says none and picks no value of those it folds adds at f32. A name the body only reads is
-/// a coordinate, an integer. A float literal is spelled into the operations that read its name, so it gives them no type
-/// there either. A value whose operands do not all say their types has none here, but where the others decide it
-/// ([`type_under`]): a load says its buffer's once the loops are joined.
+/// together. A reduction that says none holds what [`folded`] says. A name the body only reads is a coordinate, an
+/// integer. A float literal is spelled into the operations that read its name, so it gives them no type there either. A
+/// value whose operands do not all say their types has none here, but where the others decide it ([`type_under`]): a
+/// load says its buffer's once the loops are joined.
 pub fn value_types(body: &Body) -> HashMap<Name, DType> {
     types_of(body, &mut Returned::new(), &mut |_, _| ())
 }
@@ -135,11 +153,13 @@ fn types_of(body: &Body, made: &mut Returned, said: Said) -> HashMap<Name, DType
             Statement::Call(call) => returned(&call.target.0, made),
             Statement::Assign(assign) => of(&assign.value),
             Statement::Let(held) => of(&held.value),
-            // A combine that picks one of the values it folds stays at their type.
-            Statement::Accum(accum) if accum.op.info().is_some_and(|op| op.selecting) => {
-                of(&accum.value)
+            Statement::Accum(accum) => {
+                let selecting = accum.op.info().is_some_and(|op| op.selecting);
+                match of(&accum.value) {
+                    Some(value) => Some(folded(selecting, value)),
+                    None => (!selecting).then_some(DType::F32),
+                }
             }
-            Statement::Accum(_) => Some(DType::F32),
             Statement::Select(select) => whatever(&types, &mut |of| {
                 let held = select.branches.iter().map(|branch| of(&branch.value));
                 promote(Some(Operation::Add), &held.collect::<Vec<_>>())

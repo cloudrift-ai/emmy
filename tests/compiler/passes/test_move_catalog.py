@@ -22,7 +22,6 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.frontend.ir import MatmulOp
 from emmy.compiler.ir.schedule import Reduce, Tile, Work, derive_workers, resolve_site_tile
-from emmy.compiler.ir.schedule.catalog import MAX_BLOCK_THREADS as _MAX_BLOCK_THREADS
 from emmy.compiler.ir.schedule.catalog import coop_reduce_moves, scalar_tile_moves
 from emmy.compiler.ir.schedule.classic.schedule import packed_works
 from emmy.compiler.ir.stmt import parse_body
@@ -32,6 +31,7 @@ from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.knob import axis_of, complete_kernel_row, family_of, family_value, is_off_value
 from emmy.compiler.pipeline.passes.tile._fromloop import fold_from_loop
 from emmy.compiler.pipeline.pipeline import Run
+from emmy.gpu import MAX_THREADS_PER_BLOCK as _MAX_BLOCK_THREADS
 from tests.compiler.terms import contraction, projection
 
 # The hand-computed legal products as explicit literals — the per-cell tile, one-dimensional thread

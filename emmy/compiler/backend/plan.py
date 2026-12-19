@@ -240,7 +240,7 @@ def plan_from_graph(graph: Graph) -> ExecutionPlan:
                 runtime_args=tuple(getattr(op, "runtime_args", ())),
                 serial=tuple(getattr(op, "serial", ())),
                 writes=node.buffer_names(),
-                own=tuple(name for name in getattr(op, "own_buffers", ()) if name in node.buffer_names()),
+                own=tuple(getattr(op, "own_buffers", ())),
             )
         )
 

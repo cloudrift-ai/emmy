@@ -120,7 +120,7 @@ def _append(graph, *, ctx, document: GoldenFile, name_prefix: str | None = None,
     """Append one traced program's kernels to ``document`` — at every set of sizes the row templates bind, since a
     kernel specialized at a size is a kernel of its own — and a row per kernel and template. Returns the kernels
     added."""
-    from .restamp import lift_targets, target_origins  # noqa: PLC0415
+    from .restamp import lift_targets  # noqa: PLC0415
 
     prepare_traced_graph(graph)
     traced = intern(document.programs, graph)
@@ -131,8 +131,8 @@ def _append(graph, *, ctx, document: GoldenFile, name_prefix: str | None = None,
     added = 0
     for bindings, group in by_bindings.items():
         program = specialize_program(graph, dict(bindings))
-        origins = target_origins(graph, program, ctx)
-        for outputs, tile in lift_targets(program, ctx).items():
+        origins: dict[frozenset[str], tuple[str, ...]] = {}
+        for outputs, tile in lift_targets(program, ctx, origins=origins).items():
             kernel = definition(tile, traced=traced, origins=origins.get(outputs, ()), bindings=dict(bindings))
             stored_before = len(document.kernels)
             stored = document.add_kernel(kernel)

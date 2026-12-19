@@ -209,13 +209,13 @@ It also keeps the size-one axes the kernel's placement holds (the
 row the lift binds back, a matvec's unit row) at their place among the placement's axes, so a piece that computes what a
 program's kernel computes stores it in that kernel's shape and is that kernel. A sum of products whose parameters only
 index its loads is laid out in the contraction's own coordinates and keeps none. A reduction's workspace holds the f32
-carrier. Any other value is stored at the dtype it is computed at, the way the lift types a term's results, so a later
-output encode cannot choose an earlier value's type. A reduction its reader rounds is such a value: the piece rounds it
-once and stores the narrower dtype, and a 16-bit workspace is one a warp atom's copy transports can stage. Each piece
-is a Loop kernel like any other: its normal form says what stays a subroutine in it, so a further cut is the same
-rewrite of its own body; it is lifted once, from its own body, through the same entry as `010_lift`, and its sites are
-the ones that body earns. A recurrence the kernel carries stays a recurrence in the rest: a subroutine its step calls
-is cut like any other, and the step reads the workspace.
+carrier, an i64 one for integers. Any other value is stored at the dtype it is computed at, the way the lift types a
+term's results, so a later output encode cannot choose an earlier value's type. A reduction its reader rounds is such a
+value: the piece rounds it once and stores the narrower dtype, and a 16-bit workspace is one a warp atom's copy
+transports can stage. Each piece is a Loop kernel like any other: its normal form says what stays a subroutine in it, so
+a further cut is the same rewrite of its own body; it is lifted once, from its own body, through the same entry as
+`010_lift`, and its sites are the ones that body earns. A recurrence the kernel carries stays a recurrence in the rest:
+a subroutine its step calls is cut like any other, and the step reads the workspace.
 
 A structural arm carries the redirect of the kernel's buffers onto its fragment's outputs as data
 (`DeferredFork.output`), set where the arm is enumerated and applied to the match by the engine when the arm is
@@ -931,19 +931,19 @@ that canonical input:
   downstream output encode cannot choose that earlier operand's precision: a BF16 operand feeding an FP8 output remains
   BF16 at the cut. An operand decoded from codes the kernel itself quantized is stored as its codes, at the storage
   dtype, and each reader decodes them; a packed dtype's codes are not (the packed buffer discussion above). A
-  reduction's workspace holds the f32 carrier. Where a rounding is its one reader (the spelled store rounding above)
-  the seam is the rounded reduction: the piece stores the converted dtype and each reader loads it as it is, so the
-  edge stays a slab the copy transports and the chunk tier's streamed value accept. The new producer and consumer are
-  fresh unmapped TileOps, so further legal cuts and schedules use the same ordinary passes. Cross-CTA partial workspaces
-  order their free axes by output storage layout. An unpinned cut may expose more cut choices. A pinned cut decides the
-  one fork its pins name: each piece it mints is a new kernel, marked with the `cut.piece` node hint, that no pin names
-  unless a kernel pin on its name does, so a piece no pin addresses takes the fork an unpinned compile's piece takes —
-  evidence, the prior, or a strict refusal (the recorded GDN routes once compiled every piece whole under their own
-  pins, and no piece's own seam was ever measured; a pinned cut once decided a piece fused with no fork asked, which
-  left the tiny Gated DeltaNet programs' pieces one thread block recomputing their whole cone per cell). If the parent
-  already carries a cross-CTA split receipt, every placement piece inherits it, so a later cut cannot make the same
-  split pending again. A piece minted by a structural apply stays in the ordinary pass sequence; no schedule-specific
-  visitor discovers or realizes another placement decision.
+  reduction's workspace holds the f32 carrier (i64 for integers). Where a rounding is its one reader (the spelled store
+  rounding above) the seam is the rounded reduction: the piece stores the converted dtype and each reader loads it as it
+  is, so the edge stays a slab the copy transports and the chunk tier's streamed value accept. The new producer and
+  consumer are fresh unmapped TileOps, so further legal cuts and schedules use the same ordinary passes. Cross-CTA
+  partial workspaces order their free axes by output storage layout. An unpinned cut may expose more cut choices. A
+  pinned cut decides the one fork its pins name: each piece it mints is a new kernel, marked with the `cut.piece` node
+  hint, that no pin names unless a kernel pin on its name does, so a piece no pin addresses takes the fork an unpinned
+  compile's piece takes — evidence, the prior, or a strict refusal (the recorded GDN routes once compiled every piece
+  whole under their own pins, and no piece's own seam was ever measured; a pinned cut once decided a piece fused with no
+  fork asked, which left the tiny Gated DeltaNet programs' pieces one thread block recomputing their whole cone per
+  cell). If the parent already carries a cross-CTA split receipt, every placement piece inherits it, so a later cut
+  cannot make the same split pending again. A piece minted by a structural apply stays in the ordinary pass sequence; no
+  schedule-specific visitor discovers or realizes another placement decision.
 
 - **A transposed constant may keep source storage.** The folded transpose and source layout are separate arms after
   placement. The source arm replaces the constant input and reverses each two-dimensional read, then forms a fresh

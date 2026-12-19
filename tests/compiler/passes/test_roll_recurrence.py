@@ -226,26 +226,37 @@ def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_
             np.testing.assert_allclose(arrays[name].reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-5)
 
 
-def _steps_on_the_gpu(code: str, pins: dict, inputs: tuple[str, ...] = ("q", "k", "v", "g")) -> tuple[CudaOp, KernelOp]:
-    """``code`` compiled for the card under ``pins``, every placement fork beyond them keeping what its kernel holds:
-    one kernel runs the steps itself, and the outputs match eager. Returns that kernel and its Kernel IR."""
-    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+def _steps(code: str, pins: dict, ctx: Context | None = None) -> tuple[Graph, str, KernelOp]:
+    """``code`` compiled for the card under ``pins``, every placement fork beyond them keeping what its kernel holds
+    (the live card's context unless ``ctx`` names one): the program, and the node id and Kernel IR of the one kernel
+    that runs the steps itself, a loop whose rounds run in order inside one launch."""
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, _ = graph_from_code(code)
+    with pinned_knobs({"FAST_MATH": False, **pins}):
+        compiled, kernels = compile_with_kernels(graph, ctx=ctx, decide=uncut())
+    ((node_id, kernel),) = (
+        (node_id, kernels[node_id])
+        for node_id, node in compiled.nodes.items()
+        if isinstance(node.op, CudaOp)
+        and not node.op.serial
+        and any(isinstance(stmt, Loop) and stmt.reads_back for stmt in kernels[node_id].body.iter())
+    )
+    return compiled, node_id, kernel
+
+
+def _steps_on_the_gpu(code: str, pins: dict, inputs: tuple[str, ...] = ("q", "k", "v", "g")) -> tuple[CudaOp, KernelOp]:
+    """:func:`_steps` on the live card, and the outputs match eager. Returns that kernel's CUDA op and its Kernel IR."""
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
 
     graph, _, (module, _, _) = graph_from_code(code)
     arrays = _inputs(graph)
-    with pinned_knobs({"FAST_MATH": False, **pins}):
-        compiled, kernels = compile_with_kernels(graph, decide=uncut())
-        result, _ = run_program(compiled, arrays)
-    ((node_id, steps),) = (
-        (node_id, node.op)
-        for node_id, node in compiled.nodes.items()
-        if isinstance(node.op, CudaOp) and node.op.own_buffers and not node.op.serial
-    )
+    compiled, node_id, kernel = _steps(code, pins)
+    result, _ = run_program(compiled, arrays)
     reference = module(*(torch.from_numpy(arrays[name]) for name in inputs))
     for got, want in zip(result.outputs.values(), reference if isinstance(reference, tuple) else (reference,), strict=True):
         np.testing.assert_allclose(np.asarray(got).reshape(want.shape), want.numpy(), rtol=1e-4, atol=1e-4)
-    return steps, kernels[node_id]
+    return compiled.nodes[node_id].op, kernel
 
 
 def test_where_nothing_is_measured_the_pick_cuts_the_steps_of_a_kernel_with_a_grid() -> None:
@@ -311,28 +322,6 @@ def test_a_sweep_width_gives_each_head_a_block_of_its_own_on_the_gpu(width: int)
     threads, which share the loops of each round and meet at its end: one block a head."""
     steps, _ = _steps_on_the_gpu(_GROUPED, {"WORK": f"t{width}"})
     assert (steps.grid[0], steps.block[0]) == ((2,), (width,)), "two heads, a block each"
-
-
-@requires_cuda
-@pytest.mark.xdist_group("cuda")
-@pytest.mark.parametrize("case", ["grouped", "gated", "one chunk"])
-def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_the_gpu(case: str) -> None:
-    """A block a head holds every cell of its head's states, so each buffer of the kernel's own may live in the
-    block's shared memory (``STAGE@map.<n>/scan=d1/smem``, one storage for all of them), the head the grid binds
-    dropped from its index: the delta rule's state, and the gated delta rule's decays' running sum, rows and chunks.
-    In one chunk the decays' seed is one value a head, which every lane of the block stores. No buffer of the
-    kernel's own is left in global memory, and the outputs match eager."""
-    gated = ("q", "k", "v", "g", "beta")
-    code, inputs, buffers = {
-        "grouped": (_GROUPED, ("q", "k", "v", "g"), 1),
-        "gated": (_GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2"), gated, 3),
-        "one chunk": (_ONE_CHUNK, gated, 2),
-    }[case]
-    steps, kernel = _steps_on_the_gpu(code, {"WORK": "t32", "STAGE@map.1/scan": "d1/smem"}, inputs)
-    held = {stmt.name for stmt in kernel.body.iter() if isinstance(stmt, Smem)}
-    assert len(held) == buffers and (steps.grid[0], steps.block[0]) == ((2,), (32,)), "a block a head"
-    stored = {stmt.output for stmt in kernel.body.iter() if isinstance(stmt, Write)}
-    assert stored & {stmt.input for stmt in kernel.body.iter() if isinstance(stmt, Load)} == held
 
 
 @pytest.mark.parametrize("seed", ["torch.ones(B, D, D, dtype=q.dtype)", "torch.full((B, D, D), 0.5, dtype=q.dtype)"])
@@ -998,6 +987,69 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
 _ONE_CHUNK = _GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "8, 2")
 
 
+#: Each kernel a block a head runs, with every buffer of its own in shared memory: its code, its inputs and how many
+#: buffers it holds there.
+_HELD = {
+    "grouped": (_GROUPED, ("q", "k", "v", "g"), 1),
+    "gated": (_GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2"), ("q", "k", "v", "g", "beta"), 3),
+    "one chunk": (_ONE_CHUNK, ("q", "k", "v", "g", "beta"), 2),
+}
+_IN_SHARED_MEMORY = {"WORK": "t32", "STAGE@map.1/scan": "d1/smem"}
+
+
+def _held(kernel: KernelOp) -> set[str]:
+    """The buffers ``kernel`` holds in shared memory, each stored and loaded again inside the launch."""
+    held = {stmt.name for stmt in kernel.body.iter() if isinstance(stmt, Smem)}
+    stored = {stmt.output for stmt in kernel.body.iter() if isinstance(stmt, Write)}
+    assert stored & {stmt.input for stmt in kernel.body.iter() if isinstance(stmt, Load)} == held
+    return held
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("case", list(_HELD))
+def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_the_gpu(case: str) -> None:
+    """A block a head holds every cell of its head's states, so each buffer of the kernel's own may live in the
+    block's shared memory (``STAGE@map.<n>/scan=d1/smem``, one storage for all of them), the head the grid binds
+    dropped from its index: the delta rule's state, and the gated delta rule's decays' running sum, rows and chunks.
+    In one chunk the decays' seed is one value a head, which every lane of the block stores. No buffer of the
+    kernel's own is left in global memory, and the outputs match eager."""
+    code, inputs, buffers = _HELD[case]
+    steps, kernel = _steps_on_the_gpu(code, _IN_SHARED_MEMORY, inputs)
+    assert len(_held(kernel)) == buffers and (steps.grid[0], steps.block[0]) == ((2,), (32,)), "a block a head"
+
+
+@pytest.mark.parametrize("case", [*_HELD, "every value kept"])
+def test_a_buffer_held_in_shared_memory_is_no_buffer_the_launch_owns(case: str) -> None:
+    """Compiled for the card, which needs no card: the kernel that runs the steps itself holds each buffer of its own
+    in shared memory, and its CUDA op names none of them. ``CudaOp.own_buffers`` is the node's buffers the launch
+    stores and loads again, which the slab planner keeps for it (``KernelLaunch.own``); a slab is none of them."""
+    from emmy.compiler.backend.plan import plan_from_graph  # noqa: PLC0415
+
+    if case == "every value kept":
+        pins = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
+        code, buffers = _ONE_CHUNK, 2 + len(pins)
+    else:
+        (code, _, buffers), pins = _HELD[case], _IN_SHARED_MEMORY
+    compiled, node_id, kernel = _steps(code, pins, Context.from_target((12, 0)))
+    assert len(_held(kernel)) == buffers
+    assert compiled.nodes[node_id].op.own_buffers == ()
+    (launch,) = (launch for launch in plan_from_graph(compiled).launches if launch.node_id == node_id)
+    assert launch.own == ()
+
+
+def test_a_state_kept_in_global_memory_is_a_buffer_the_launch_owns() -> None:
+    """Compiled for the card, which needs no card: a state the kernel keeps in global memory is one of the node's
+    buffers the launch stores and loads again, so its CUDA op and the slab planner both name it."""
+    from emmy.compiler.backend.plan import plan_from_graph  # noqa: PLC0415
+
+    compiled, node_id, _ = _steps(_INVERSE.format(n=8), {}, Context.from_target((12, 0)))
+    node = compiled.nodes[node_id]
+    assert node.op.own_buffers and set(node.op.own_buffers) < set(node.buffer_names())
+    (launch,) = (launch for launch in plan_from_graph(compiled).launches if launch.node_id == node_id)
+    assert launch.own == node.op.own_buffers
+
+
 def _every_value_kept(lifted) -> dict[str, str]:
     """The ``PLACE`` pins that keep every value the kernel of ``lifted`` that runs its recurrences can keep."""
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
@@ -1110,8 +1162,8 @@ for t in 0..n:
 @pytest.mark.xdist_group("cuda")
 def test_a_kernel_that_keeps_every_value_that_reads_a_recurrence_matches_eager_on_the_gpu() -> None:
     pins = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
-    steps, _ = _steps_on_the_gpu(_ONE_CHUNK, pins, ("q", "k", "v", "g", "beta"))
-    assert len(steps.own_buffers) == 2 + len(pins)
+    _, kernel = _steps_on_the_gpu(_ONE_CHUNK, pins, ("q", "k", "v", "g", "beta"))
+    assert len(_held(kernel)) == 2 + len(pins)
 
 
 @pytest.mark.parametrize(("chunk", "tokens"), [(4, 32), (8, 32), (64, 256)])

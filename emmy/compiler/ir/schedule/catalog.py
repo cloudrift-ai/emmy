@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 from emmy.compiler.ir.atom import ATOM_REGISTRY
+from emmy.gpu import MAX_THREADS_PER_BLOCK, WARP_SIZE
 
 from . import Reduce, Stage, Tile
 
@@ -169,12 +170,9 @@ class Space:
         yield from walk(0, {}, tuple(b.coeff for b in self.bounds))
 
 
-MAX_BLOCK_THREADS = 1024
-WARP_LANES = 32
 MAX_FRAGMENT_CELLS = 32
 MAX_FRAGMENT_REGISTERS = 128
 MAX_REGISTERS_PER_THREAD = 255
-MAX_REGISTERS_PER_CTA = 64 * 1024
 
 _SCALAR_REGISTER_SPACE = Space(
     dims=(
@@ -192,7 +190,7 @@ _SCALAR_PARALLEL_TILE_SPACE = Space(
         Dimension("reg_n", (1, 2, 4, 26)),
         Dimension("reg_m", (1, 2, 4, 6, 8, 10, 12, 14, 26)),
     ),
-    bounds=(Bound(("par_n", "par_m"), limit=MAX_BLOCK_THREADS),),
+    bounds=(Bound(("par_n", "par_m"), limit=MAX_THREADS_PER_BLOCK),),
 )
 
 
@@ -234,7 +232,7 @@ _WARP_TILE_SPACE = Space(
         Dimension("bk", (1, 2, 4, 8, 16, 32)),
     ),
     bounds=(
-        Bound(("wm", "wn"), limit=MAX_BLOCK_THREADS, coeff=WARP_LANES),
+        Bound(("wm", "wn"), limit=MAX_THREADS_PER_BLOCK, coeff=WARP_SIZE),
         Bound(("fm", "fn"), limit=MAX_FRAGMENT_CELLS),
     ),
 )
@@ -357,14 +355,11 @@ def coop_reduce_moves(*, transposed_lanes: tuple[int, ...] = (32,)) -> list[Redu
 __all__ = [
     "Bound",
     "Dimension",
-    "MAX_BLOCK_THREADS",
     "MAX_FRAGMENT_CELLS",
     "MAX_FRAGMENT_REGISTERS",
-    "MAX_REGISTERS_PER_CTA",
     "MAX_REGISTERS_PER_THREAD",
     "SPLITK_WIDTHS",
     "Space",
-    "WARP_LANES",
     "coop_reduce_moves",
     "producer_band_moves",
     "raster_moves",

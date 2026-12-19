@@ -55,7 +55,7 @@ from emmy.compiler.ir.expression import BinaryExpression, Literal, TernaryExpres
 from emmy.compiler.ir.kernel import Tile
 from emmy.compiler.ir.kernel.ir import Smem, Sync, TreeHalve, WarpBroadcast, WarpShuffle
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.schedule import Raster
+from emmy.compiler.ir.schedule import Raster, Work
 from emmy.compiler.ir.schedule.classic.schedule import binds_root
 from emmy.compiler.ir.schedule.views import cone_seam
 from emmy.compiler.ir.sigma import Sigma
@@ -64,6 +64,7 @@ from emmy.compiler.ir.tile import FoldMove, Level, Reduce, ReduceStage
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.ir import observed_result_names
 from emmy.compiler.ir.tile.ops import UnbindableProjection, chain_members, projection_regions, sched_of, tiled_edges
+from emmy.compiler.ir.types import stamp_types
 from emmy.compiler.pipeline.passes.lowering.kernel._atom import (
     copy_cell,
     reduce_codegen,
@@ -73,6 +74,7 @@ from emmy.compiler.pipeline.passes.lowering.kernel._atom import (
 from emmy.compiler.pipeline.passes.lowering.kernel._siblings import over_rounds
 from emmy.compiler.pipeline.passes.lowering.kernel._stage import sync_row_fill
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
+from emmy.gpu import WARP_SIZE
 
 _guard_reductions = import_module("emmy.compiler.pipeline.passes.lowering.kernel.090_guard_reductions")
 
@@ -149,26 +151,6 @@ def _wire(op: Fold) -> Handle:
     return _wire(op.operands[0]) if op.operands else Handle("")
 
 
-def _sweep_workers(tile) -> int:
-    """The ``WORK`` thread width available to a free output sweep, or 1.
-
-    Only a kernel with no tiled site and no reduction reaches the sweep arm, so reading the width
-    here costs nothing on every other path: a warp inventory (a contraction's) and a bare direct
-    inventory both answer 1."""
-    from emmy.compiler.ir.schedule import Work  # noqa: PLC0415
-
-    work = Work.parse((tile.knobs or {}).get("WORK", "") or "")
-    return work.units[0] if work.kind == "thread" and work.units[1] == 1 else 1
-
-
-def _packed_cells(tile) -> int:
-    """The cells of a cooperative reduce one CTA holds: the thread inventory's second unit."""
-    from emmy.compiler.ir.schedule import Work  # noqa: PLC0415
-
-    work = Work.parse((tile.knobs or {}).get("WORK", "") or "")
-    return work.units[1] if work.kind == "thread" else 1
-
-
 def factorize(tile, root, store=None, sm_count: int = 0) -> Tile:
     """The entry to the recursive emitter — build the ambient :class:`Ctx` from the ``TileOp`` and its
     root graph node, then dispatch its ``op`` into a bound ``Tile`` via :func:`_factorize`. ``out_val``
@@ -184,6 +166,8 @@ def factorize(tile, root, store=None, sm_count: int = 0) -> Tile:
         tile = replace(tile, place=tile.place.on_grid())
 
     op = tile.op
+    # The kernel's ``WORK`` inventory and launch order, as the accepted schedule holds them.
+    work, raster = (tile.schedule.kernel.work, tile.schedule.kernel.raster) if tile.schedule is not None else (Work(), Raster())
     ctx = Ctx(
         grid=tuple(tile.place.grid),
         serial=tuple(tile.place.serial),
@@ -192,12 +176,10 @@ def factorize(tile, root, store=None, sm_count: int = 0) -> Tile:
         workers=tile.workers,
         free=tuple(tile.place.free),
         sched=sched_of(tile),
-        # The launch-order codec rides the TileOp's stamped knobs (kernel-scoped metadata, no
-        # per-node structure) — parse it once here; ``grid_tile`` applies it where the 2-D
-        # (m, n) block grid makes it meaningful.
-        raster=Raster.parse((tile.knobs or {}).get("RASTER", "")),
-        sweep_workers=_sweep_workers(tile),
-        packed_cells=_packed_cells(tile),
+        # ``grid_tile`` applies the launch order where the 2-D (m, n) block grid makes it meaningful.
+        raster=raster,
+        sweep_workers=work.units[0] if work.kind == "thread" and work.units[1] == 1 else 1,
+        packed_cells=work.units[1] if work.kind == "thread" else 1,
         sm_count=sm_count,
     )
     out_val = _wire(op).name if op is not None else ""
@@ -816,7 +798,7 @@ def _restage_loads(stmts: list[Statement], buf: str, smem: str, n_grid: int, gri
 
 
 def emit_combine(
-    fold: Fold, t: str, n_threads: int, *, warp_size: int = 32, segmented: bool = False, inner: tuple[str, int] | None = None
+    fold: Fold, t: str, n_threads: int, *, warp_size: int = WARP_SIZE, segmented: bool = False, inner: tuple[str, int] | None = None
 ) -> list[Statement]:
     """Build the cross-thread combine of a cooperative reduce — the algebra read off the
     ``red`` fold NODE's stored ``combine`` — over ``n_threads`` cooperating threads,
@@ -1222,17 +1204,22 @@ def _tile_reduce_axis(
             stmt = stmt.replace(body=Body(tuple(_restage_loads(list(stmt.body), staged, slab, len(grid_vars), grid_vars))))
             tail = _restage_loads(tail, staged, slab, len(grid_vars), grid_vars)
         own = lane if plan.coop > 1 else None
-        fold.extend(_scan_fold(member, stmt, plan, own) if member.observe is not None else _strided_fold(member, stmt, plan, ctx, own))
+        if member.observe is not None:
+            fold.extend(_scan_fold(member, stmt, plan, own, ctx.inputs or {}))
+        else:
+            fold.extend(_strided_fold(member, stmt, plan, ctx, own))
     close = _lane_close(tail, lane, coop, ctx, out_val) if tail or not output_specs else []
     return state, fold, close, lane
 
 
-def _scan_fold(op: Fold, rloop: Loop, plan: Reduce, lane: Axis) -> list[Statement]:
+def _scan_fold(op: Fold, rloop: Loop, plan: Reduce, lane: Axis, inputs: dict) -> list[Statement]:
     """Scan consecutive lane groups, retaining each prefix for the observer and broadcasting
     the group's final state before the next group. Padded lanes contribute the monoid identity;
-    every lane participates in the shuffles, while only valid prefixes reach the boundary."""
+    every lane participates in the shuffles, while only valid prefixes reach the boundary. Each
+    state is held at the dtype its fold holds (``stamp_types``): an integer running sum is exact."""
     axis, width = rloop.axis, plan.coop
     state = op.combine.results
+    held = {s.name: s.dtype for s in stamp_types(rloop.body, {name: t.dtype for name, t in inputs.items()}).iter() if isinstance(s, Accum)}
     previous = tuple(f"{name}__previous" for name in state)
     chunk = Axis(name=f"{axis.name}_chunk", extent=axis.extent)
     coordinate = BinaryExpression("+", Var(chunk.name), Var(lane.name))
@@ -1242,19 +1229,19 @@ def _scan_fold(op: Fold, rloop: Loop, plan: Reduce, lane: Axis) -> list[Statemen
     padded = rloop.range is not None or not (axis.extent.is_static and axis.extent.as_static() % width == 0)
     read = Sigma({axis.name: BinaryExpression("%", coordinate, axis.extent_expression()) if padded else coordinate})
     last = max(i for i, stmt in enumerate(rloop.body) if isinstance(stmt, Accum) and stmt.name in state)
-    body: list[Statement] = [Assign(other, Var(name), dtype=F32) for name, other in zip(state, previous, strict=True)]
+    body: list[Statement] = [Assign(other, Var(name), dtype=held[name]) for name, other in zip(state, previous, strict=True)]
     for stmt in rloop.body[: last + 1]:
         stmt = stmt.rewrite(lambda name: name, sigma=read)
         if isinstance(stmt, Accum) and stmt.name in state:
             empty = f"{stmt.name}__empty"
-            body.append(Init(name=empty, identity=stmt.op.identity, dtype=F32))
+            body.append(Init(name=empty, identity=stmt.op.identity, dtype=held[stmt.name]))
             if padded:
                 masked = f"{stmt.name}__scan_mask"
                 body.extend(_named(stmt, f"{stmt.name}__v"))
                 kept = SelectBranch(_named_value(stmt, f"{stmt.name}__v"), valid)
                 body.append(Select(name=masked, branches=(kept, SelectBranch(empty, Literal(1, "int")))))
                 stmt = stmt.replace(value=masked)
-            stmt = stmt.replace(base=empty, axes=(chunk.name,), dtype=F32)
+            stmt = stmt.replace(base=empty, axes=(chunk.name,), dtype=held[stmt.name])
         body.append(stmt)
     body.append(
         WarpShuffle(state=state, state_b=op.combine.params[len(state) :], combine_states=tuple(op.combine.body), length=width, prefix=True)
@@ -1264,7 +1251,7 @@ def _scan_fold(op: Fold, rloop: Loop, plan: Reduce, lane: Axis) -> list[Statemen
     body.extend([Cond(cond=valid, body=tuple(observed))] if padded else observed)
     body.append(WarpBroadcast(state=state, length=width))
     return [
-        *(Init(name=name, identity=seed, dtype=F32) for name, seed in zip(state, op.init, strict=True)),
+        *(Init(name=name, identity=seed, dtype=held[name]) for name, seed in zip(state, op.init, strict=True)),
         Loop.strided(
             axis=chunk,
             start=first,

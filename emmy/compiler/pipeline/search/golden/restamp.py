@@ -67,9 +67,10 @@ from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
-from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, row_text
+from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, perf_key
 from emmy.compiler.pipeline.search.inventory import KernelInventory
 from emmy.compiler.pipeline.search.pins import composed_routes, decided, spelled_arm, unpinned_decisions
+from emmy.compiler.pipeline.search.space import regime_pins
 from emmy.compiler.specialize import specialize_program
 from emmy.compiler.wire import declared_outputs, name_of, wire_class, wire_writes
 
@@ -87,36 +88,26 @@ def definition(tile, **provenance) -> Kernel:
     return Kernel(loop_ir=row.loop_ir, formed=row.formed, **provenance).keyed(row.exact_identity)
 
 
-def lift_targets(graph, ctx: Context) -> dict[frozenset[str], TileOp]:
+def lift_targets(graph, ctx: Context, *, origins: dict | None = None) -> dict[frozenset[str], TileOp]:
     """The kernels ``graph`` lowers to at ``ctx``, lifted, by the set of buffers each writes — the one lowering a
     trace inventory and a restamp share, so a stored target and its fresh lowering can only differ where the
-    compiler differs."""
-    lowered = Pipeline.build([*pipeline.LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx, db=None)
+    compiler differs. With ``origins``, each kernel before the lift puts there, under the buffers it writes, the
+    traced ops it computes when it computes every one of them whole — the frontend slice that is its exact Torch twin;
+    a kernel holding part of an op, and a piece of a kernel the lift splits, has none."""
+    fused = Pipeline.build(pipeline.LOOP_PASSES).run(graph, ctx=ctx, db=None)
+    if origins is not None:
+        totals = provenance.totals(fused)
+        for node in (node for node in fused.nodes.values() if isinstance(node.op, LoopOp)):
+            coverage = provenance.coverage(provenance.get(node), totals)
+            whole = tuple(sorted(origin for origin in coverage if origin in graph.nodes))
+            origins[frozenset(node.buffer_names())] = whole if whole and all(coverage[origin][2] for origin in whole) else ()
+    lowered = Pipeline.build(["tile/lift"]).run(fused, ctx=ctx, db=None)
     out: dict[frozenset[str], TileOp] = {}
     for node in lowered.nodes.values():
         if isinstance(node.op, TileOp):
             tile = node.op.with_io(lowered, node)
             out[frozenset(declared_outputs(tile))] = tile
     return out
-
-
-def whole_origins(coverage: Mapping, program) -> tuple[str, ...]:
-    """The traced ops a kernel computes, when it computes every one of them whole — the frontend slice that is the
-    kernel's exact Torch twin. Empty for a kernel holding part of an op."""
-    origins = tuple(sorted(origin for origin in coverage if origin in program.nodes))
-    return origins if origins and all(coverage[origin][2] for origin in origins) else ()
-
-
-def target_origins(graph: Graph, program: Graph, ctx: Context) -> dict[frozenset[str], tuple[str, ...]]:
-    """The :func:`whole_origins` of each kernel traced program ``graph``, specialized as ``program``, lowers to, by
-    the set of buffers it writes (the keys of :func:`lift_targets`)."""
-    fused = Pipeline.build(pipeline.LOOP_PASSES).run(program.copy(), ctx=ctx, db=None)
-    totals = provenance.totals(fused)
-    return {
-        frozenset(node.buffer_names()): whole_origins(provenance.coverage(provenance.get(node), totals), graph)
-        for node in fused.nodes.values()
-        if isinstance(node.op, LoopOp)
-    }
 
 
 def mint(
@@ -375,9 +366,11 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
     for (index, bindings), kernels in groups.items():
         program = document.program(index)
         specialized = specialize_program(program, dict(bindings))
-        lifted = lift_targets(specialized, ctx)
-        origins, stood_for, split = None, set(), set()
-        stands = {kernel.ref: next((outputs for outputs in lifted if wire_writes(kernel.loop_ir) <= outputs), None) for kernel in kernels}
+        origins: dict[frozenset[str], tuple[str, ...]] = {}
+        lifted = lift_targets(specialized, ctx, origins=origins)
+        stood_for, split = set(), set()
+        writes = {kernel.ref: wire_writes(kernel.loop_ir) for kernel in kernels}
+        stands = {kernel.ref: next((outputs for outputs in lifted if writes[kernel.ref] <= outputs), None) for kernel in kernels}
         # The lowering names the buffer a recurrence is stored in after the recurrence, so a kernel can come back as it
         # was under another name: a target no fresh kernel writes the outputs of stands for the fresh kernel of its
         # own identity that no other target stands for.
@@ -392,14 +385,13 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     None,
                 )
         for kernel in kernels:
-            writes, outputs = wire_writes(kernel.loop_ir), stands[kernel.ref]
+            outputs = stands[kernel.ref]
             if outputs is None:
                 fresh[kernel.ref] = None
-                split |= writes
+                split |= writes[kernel.ref]
                 report.dropped_kernels.append(f"{_label(kernel)}: no fresh kernel writes its outputs")
                 continue
-            if writes < outputs:  # the fresh kernel writes more: it computes other ops of the program too
-                origins = origins if origins is not None else target_origins(program, specialized, ctx)
+            if writes[kernel.ref] < outputs:  # the fresh kernel writes more: it computes other ops of the program too
                 kernel = replace(kernel, origins=origins.get(outputs, ()))
             tile = lifted[outputs]
             stood_for.add(outputs)
@@ -409,7 +401,6 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         # write its outputs. A program holding some of its kernels on purpose (a realization case) keeps just those.
         for outputs, tile in lifted.items():
             if outputs not in stood_for and (not stood_for or outputs & split):
-                origins = origins if origins is not None else target_origins(program, specialized, ctx)
                 unheld.append(definition(tile, traced=index, origins=origins.get(outputs, ()), bindings=dict(bindings)))
                 tiles[tile.identity_key(structural=False, with_io=True)] = tile
 
@@ -505,9 +496,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                 same = True
             if not same:
                 routing[index] = None
-                report.dropped_routes.append(
-                    f"{_label(document.kernel(route.parent))} {route.arm}: the fresh parent does not take it the same way"
-                )
+                why = f"the respell stopped at {RESPELL_TRIES} cuts" if found is False else "the fresh parent does not take it the same way"
+                report.dropped_routes.append(f"{_label(document.kernel(route.parent))} {route.arm}: {why}")
                 for child in route.children:
                     fresh.setdefault(child, None)
                 continue
@@ -657,12 +647,13 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
 
 
 def _standing(rows: list[Row], report: Report) -> tuple[list[Row], list[int]]:
-    """``rows`` with one row per measurement key — kernel, regime, sizes and schedule — and the sources of the rows
-    kept. Rows on one key are measurements of one kernel; the one kept is the one an import of the file leaves
-    standing (``SearchDB.record_perf_row``: the row written last wins, and a proposal is no measurement), and each
-    other is named in ``report.dropped_rows``."""
+    """``rows`` with one row per measurement key — the kernel, the regime its pins spell and the DB's key
+    (:func:`~emmy.compiler.pipeline.search.db.perf_key`) — and the sources of the rows kept. Rows on one key are
+    measurements of one kernel; the one kept is the one an import of the file leaves standing
+    (``SearchDB.record_perf_row``: the row written last wins, and a proposal is no measurement), and each other is
+    named in ``report.dropped_rows``."""
     keys = [
-        None if row.knobs is None else (row.kernel, knobs_json(row.pins), knobs_json(row.bindings), row_text(row.knobs)) for row in rows
+        None if row.knobs is None else (row.kernel, knobs_json(regime_pins(row.pins)), *perf_key(row.bindings, row.knobs)) for row in rows
     ]
     standing: dict[tuple, int] = {}
     for index, (row, key) in enumerate(zip(rows, keys, strict=True)):
@@ -728,9 +719,10 @@ RESPELL_TRIES = 256
 
 def _respelled(
     document: GoldenFile, root: Kernel, path: list[RoutingRow], parent: Kernel, tiles: dict[str, TileOp], ctx: Context
-) -> tuple | None:
+) -> tuple | bool | None:
     """The last route of ``path`` spelled by the seams whose cut mints its stored pieces on the fresh ``parent``, and
-    those pieces, their tiles added to ``tiles``; ``None`` when no cut of the parent does. A seam's key is the name of
+    those pieces, their tiles added to ``tiles``; ``None`` when no cut of the parent does, ``False`` when the search
+    stopped at its bound before it found one. A seam's key is the name of
     its subroutine, which is its content's, so a change to how a value is written moves the key while the computation
     stays: the stored pieces, whose identities this compiler computes from their stored bodies, are what the decision
     cut.
@@ -828,13 +820,17 @@ def _respelled(
 
     best: tuple = ((0, False, False), (), ())
     realized: set = set()
+    ran_out = False
 
     def take(groups) -> bool:
         """Realize the cuts of ``groups`` not realized yet; whether one is the best so far."""
-        nonlocal best
+        nonlocal best, ran_out
         better = False
         for chosen, joins in tries(groups):
-            if not chosen or (chosen, joins) in realized or len(realized) == RESPELL_TRIES or best[0][0] == len(stored):
+            if not chosen or (chosen, joins) in realized or best[0][0] == len(stored):
+                continue
+            if len(realized) == RESPELL_TRIES:
+                ran_out = True
                 continue
             realized.add((chosen, joins))
             if (found := minted(chosen, joins)) > best[0]:
@@ -868,7 +864,7 @@ def _respelled(
                         groups, improved = trial, True
     (same, alike, sized_alike), chosen, joins = best
     if not chosen or not (same == len(stored) or alike or sized_alike):
-        return None
+        return False if ran_out else None
     joined = {id(seam) for pair in joins for seam in pair}
     arm = {key: value for key, value in route.arm.items() if family_of(key) != "PLACE"}
     arm.update((seam.spelling, "cut") for seam in chosen if id(seam) not in joined)

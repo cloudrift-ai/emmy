@@ -81,6 +81,7 @@ from emmy.compiler.ir.kernel.ir import (
     swizzle_base,
 )
 from emmy.compiler.ir.stmt import Body, Cond, Let, Load, Loop, Statement, Write, exposed_defines
+from emmy.gpu import REGS_PER_BLOCK
 
 
 def _mul(a: Expression, b: Expression) -> Expression:
@@ -1272,15 +1273,14 @@ _EMPTY_MBAR = "_mbar_empty"
 # Register redistribution between the bands (``setmaxnreg``, sm_90+ — every warp-spec kernel is
 # TMA-gated, so the ``sm_<nn>a`` compile arch is already in effect). The proven pre-rebuild split:
 # producers drop to the 24-register floor, consumers raise to 240. ``setmaxnreg.inc`` claims from
-# the SM's per-CTA pool, so emit the pair only when the raised total provably fits the 64K-register
-# file — past that envelope the split still runs, just without redistribution. ``setmaxnreg`` is a
+# the SM's per-CTA pool, so emit the pair only when the raised total provably fits the register file
+# (``REGS_PER_BLOCK``) — past that envelope the split still runs, just without redistribution. ``setmaxnreg`` is a
 # warp-GROUP instruction (``.sync.aligned`` over all four warps), so a band that is not whole warp
 # groups — the one-warp producer of ``+p1`` — runs without it: beside two consumer groups, that
 # kernel hung on the H100.
 _PRODUCER_REGS = 24
 _WARP_GROUP = 128
 _CONSUMER_REGS = 240
-_SM_REGFILE = 65536
 
 
 def _end_var(k0: str, k_end: Expression | None) -> Var | None:
@@ -1348,7 +1348,7 @@ def _producer_band_kloop(
     setmaxnreg = (
         aux_threads % _WARP_GROUP == 0
         and block_threads % _WARP_GROUP == 0
-        and _CONSUMER_REGS * block_threads + _PRODUCER_REGS * aux_threads <= _SM_REGFILE
+        and _CONSUMER_REGS * block_threads + _PRODUCER_REGS * aux_threads <= REGS_PER_BLOCK
     )
 
     # Producer: prefetch chunk ``c = i + ring - 1`` into slot ``c % ring`` (k0 clamped to the last

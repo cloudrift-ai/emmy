@@ -91,12 +91,12 @@ class Context:
     # Hardware-universal per-CTA thread cap (CUDA compute capability ≥ 2.0).
     # Used by ``KernelOp.validate`` to filter autotune variants whose launch
     # geometry would be rejected by the driver before the kernel ever runs.
-    max_threads_per_cta: int = 1024
+    max_threads_per_cta: int = gpu.MAX_THREADS_PER_BLOCK
     # Hardware warp width — 32 on every NVIDIA arch we target. Carried on
     # ``Context`` so cooperative-reduce gating (``010_partition_loops``)
     # and warp-shuffle dispatch (``100_materialize_tile``) read a single
     # source of truth instead of redefining the constant module-locally.
-    warp_size: int = 32
+    warp_size: int = gpu.WARP_SIZE
     # Shared-memory vector-load width in bytes — ``LDS.128`` carries 128
     # bits (16 bytes) per lane on every NVIDIA arch since Volta, so this
     # is genuinely hardware-universal. Element counts are derived per

@@ -46,6 +46,7 @@ affine_node = _ir.affine_node
 placeholder = _ir.placeholder
 promoted_dtype = _ir.promoted_dtype
 assigned_dtype = _ir.assigned_dtype
+folded_dtype = _ir.folded_dtype
 PLACEHOLDER_PREFIX = _ir.PLACEHOLDER_PREFIX
 
 for _cls in (Expression, Var, Literal, Builtin, BinaryExpression, FunctionCallExpression, TernaryExpression, CastExpression, FlatIndex):

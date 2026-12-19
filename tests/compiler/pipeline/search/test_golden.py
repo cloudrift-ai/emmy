@@ -203,17 +203,27 @@ def test_restamp_stores_a_kernel_no_program_reaches_as_it_reads() -> None:
 def test_restamp_keeps_of_one_keys_rows_the_one_an_import_keeps() -> None:
     """Rows on one measurement key — kernel, regime, sizes, schedule — are measurements of one kernel, whether or not
     the restamp spelled them anew: the measured row written last stands, as a DB import leaves it, a proposal never
-    over a measurement, and each other row leaves, named."""
+    over a measurement, and each other row leaves, named. A regime is what the pins spell, so pins that only write out
+    a default are the regime of the pins that omit it."""
     from emmy.compiler.pipeline.search.golden import Measurements, Row
     from emmy.compiler.pipeline.search.golden.restamp import Report, _standing
+    from emmy.compiler.pipeline.search.space import precision_pins
 
-    def row(name: str, us: float | None = None, kernel: int = 0, knobs: dict | None = None) -> Row:
-        return Row(name=name, kernel=kernel, knobs=knobs or {"WORK": "w4x1"}, measurements=None if us is None else Measurements(emmy_us=us))
+    def row(name: str, us: float | None = None, kernel: int = 0, knobs: dict | None = None, pins: dict | None = None) -> Row:
+        measurements = None if us is None else Measurements(emmy_us=us)
+        return Row(name=name, kernel=kernel, knobs=knobs or {"WORK": "w4x1"}, pins=pins or {}, measurements=measurements)
 
-    rows = [row("first", 2.0), row("second", 3.0), row("proposal"), row("other kernel", 1.0, kernel=1), row("w2", knobs={"WORK": "w2x1"})]
+    rows = [
+        row("first", 2.0),
+        row("second", 3.0, pins=precision_pins({"FAST_MATH": False})),
+        row("proposal"),
+        row("other kernel", 1.0, kernel=1),
+        row("w2", knobs={"WORK": "w2x1"}),
+        row("fast", 4.0, pins={"FAST_MATH": True}),
+    ]
     report = Report(sources=list(range(len(rows))))
     kept, sources = _standing(rows, report)
-    assert [row.name for row in kept] == ["second", "other kernel", "w2"] and sources == [1, 3, 4]
+    assert [row.name for row in kept] == ["second", "other kernel", "w2", "fast"] and sources == [1, 3, 4, 5]
     assert report.dropped_rows == ["first: the schedule of second", "proposal: the schedule of second"]
 
 

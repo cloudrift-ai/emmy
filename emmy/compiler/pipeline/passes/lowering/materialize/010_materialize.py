@@ -35,7 +35,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, reduce_plan, sched_of
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
-from emmy.compiler.pipeline.passes.lowering.kernel._siblings import with_barriers
+from emmy.compiler.pipeline.passes.lowering.kernel._siblings import own_buffers, with_barriers
 
 PATTERN = [Pattern("root", TileOp)]
 
@@ -62,7 +62,7 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
         if materialized.block_threads is not None:
             # The threads of a block share out the kernel's statements. One that reads a buffer of the kernel's own
             # an earlier one wrote reads cells other threads wrote, so a barrier stands ahead of it: a kept value.
-            own = {tensor.name for tensor in root.outputs}
+            own = own_buffers(materialized.body, (tensor.name for tensor in root.outputs))
             materialized = materialized.with_bodies((Body(with_barriers(materialized.body, lambda _: True, own)),))
         body = Body((materialized,))
         unbound = _unbound_names(tile, root, body)
