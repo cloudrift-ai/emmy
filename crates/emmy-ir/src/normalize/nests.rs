@@ -72,6 +72,7 @@ pub fn merge_sibling_nests(body: &Body) -> Result<Body> {
         read = read_over(&nests, &cuts)?;
         shared = Shared::of(&mut read)?;
     }
+    by_extent(&read, &mut shared);
     let waiting = |nests: &[usize]| {
         let stores = nests.iter().flat_map(|nest| read[*nest].stores());
         circular(stores.map(|own| own.buffer))
@@ -1047,7 +1048,6 @@ impl Shared {
             .iter()
             .map(|(class, held)| (*class, held.len()))
             .collect();
-        by_extent(read, &mut shared);
         Ok(shared)
     }
 
@@ -1269,7 +1269,8 @@ fn touched_alike(read: &[Read]) -> BTreeSet<(Coordinate, Coordinate)> {
 fn by_extent(read: &[Read], shared: &mut Shared) {
     let mut joined: Vec<usize> = Vec::new();
     for nest in read {
-        for held in &nest.coordinates {
+        let whole = (nest.coordinates.iter()).filter(|held| digits_of(nest, held.at.index).len() == 1);
+        for held in whole.clone() {
             let class = shared.class[&held.at];
             if joined.contains(&class) {
                 continue;
@@ -1286,7 +1287,7 @@ fn by_extent(read: &[Read], shared: &mut Shared) {
                 shared.join(read, first, held.at);
             }
         }
-        for held in &nest.coordinates {
+        for held in whole {
             let class = shared.class[&held.at];
             if !joined.contains(&class) {
                 joined.push(class);
@@ -2332,6 +2333,51 @@ for c in 0..8:
     p[a0, a1] = in0
     o[a1, a0] = in1";
         assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// A digit takes no match by extent: `t8` is one nest whether it is stored in the loops of `t12` or in a loop of its
+    /// own, and the loop of six of `t16` meets it in neither.
+    #[test]
+    fn a_coordinate_cut_into_digits_takes_no_match_by_extent() {
+        let head = "for i in 0..6:
+  a = load y[i]
+  b = tanh(a)
+  t16[i] = b
+  t3[i] = a
+";
+        let own = "for i in 0..6:
+  c = load y[5 - i]
+  d = load x[i]
+  e = c - d
+  t8[i] = e
+for p in 0..2:
+  for q in 0..3:
+    c = load y[5 - 3 * p - q]
+    d = load x[3 * p + q]
+    e = c - d
+    t12[p, q] = e";
+        let digits = "for p in 0..2:
+  for q in 0..3:
+    c = load y[5 - 3 * p - q]
+    d = load x[3 * p + q]
+    e = c - d
+    t8[3 * p + q] = e
+    t12[p, q] = e";
+        let shared = "for a0 in 0..6:
+  in0 = load y[a0]
+  v0 = tanh(in0)
+  t16[a0] = v0
+  t3[a0] = in0
+for a1 in 0..2:
+  for a2 in 0..3:
+    in1 = load y[-(3 * a1) - a2 + 5]
+    in2 = load x[3 * a1 + a2]
+    v1 = in1 - in2
+    t8[3 * a1 + a2] = v1
+    t12[a1, a2] = v1";
+        assert_eq!(merged(&format!("{head}{own}")), shared);
+        assert_eq!(merged(&format!("{head}{digits}")), shared);
         assert_eq!(merged(shared), shared);
     }
 
