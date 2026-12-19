@@ -10,9 +10,9 @@
 //!   ([`rejoined`]).
 //! - *One coordinate.* Two coordinates correspond where the nests touch one buffer at one position by them, by the
 //!   same expression: first where one nest stores what the other loads, then where both load or both store. The
-//!   coordinates left go by their extent once they are cut, and a digit takes none: each nest in turn gives each it
-//!   walks whole the first free one of the nest joined so far ([`by_extent`]). No two coordinates of one nest are one,
-//!   nor two of different extents.
+//!   coordinates left go by their extent once they are cut, a digit to a digit and a whole loop to a whole loop: each
+//!   nest in turn gives each the first free coordinate of the nest joined so far ([`by_extent`]). No two coordinates of
+//!   one nest are one, nor two of different extents.
 //! - *What is legal* is asked of every correspondence first ([`Shared::refuse`]): a buffer one nest stores and another
 //!   touches is touched at the merged coordinate at every access, beside one value of every other name the two indices
 //!   read. The steps of a state run in order, so there a load of an earlier step is legal too.
@@ -1265,20 +1265,23 @@ fn touched_alike(read: &[Read]) -> BTreeSet<(Coordinate, Coordinate)> {
     out
 }
 
-/// Each nest in turn gives each coordinate it walks whole, and no nest before it has, the first free coordinate of
-/// equal extent of the nest joined so far, in the order that nest's loops stand in. A digit is a part of a coordinate:
-/// a chunk of 2 tokens would meet it where a chunk of 3 does not.
+/// Each nest in turn gives each coordinate no nest before it has the first free coordinate of equal extent of the nest
+/// joined so far, in the order that nest's loops stand in. A loop is whole where some nest walks it whole, and meets
+/// only a whole loop; a digit meets only a digit: a chunk of 2 tokens would meet a digit where a chunk of 3 does not.
 fn by_extent(read: &[Read], shared: &mut Shared) {
+    let whole = |shared: &Shared, class: usize| {
+        (shared.members[&class].iter()).any(|at| digits_of(&read[at.nest], at.index).len() == 1)
+    };
     let mut joined: Vec<usize> = Vec::new();
     for nest in read {
-        let whole = (nest.coordinates.iter()).filter(|held| digits_of(nest, held.at.index).len() == 1);
-        for held in whole.clone() {
+        for held in &nest.coordinates {
             let class = shared.class[&held.at];
             if joined.contains(&class) {
                 continue;
             }
             let mut free = joined.clone();
-            free.retain(|other| shared.joins(read, *other, class));
+            let kind = whole(shared, class);
+            free.retain(|other| whole(shared, *other) == kind && shared.joins(read, *other, class));
             if free.len() > 1 {
                 let order = shared.order(read).unwrap_or_default();
                 free.sort_by_key(|other| order.iter().position(|held| held == other));
@@ -1289,7 +1292,7 @@ fn by_extent(read: &[Read], shared: &mut Shared) {
                 shared.join(read, first, held.at);
             }
         }
-        for held in whole {
+        for held in &nest.coordinates {
             let class = shared.class[&held.at];
             if !joined.contains(&class) {
                 joined.push(class);
@@ -2338,10 +2341,10 @@ for c in 0..8:
         assert_eq!(merged(shared), shared);
     }
 
-    /// A digit takes no match by extent: `t8` is one nest whether it is stored in the loops of `t12` or in a loop of its
-    /// own, and the loop of six of `t16` meets it in neither.
+    /// A whole loop meets no digit by extent: `t8` is one nest whether it is stored in the loops of `t12` or in a loop of
+    /// its own, and the loop of six of `t16` meets it in neither.
     #[test]
-    fn a_coordinate_cut_into_digits_takes_no_match_by_extent() {
+    fn a_whole_loop_meets_no_digit_by_extent() {
         let head = "for i in 0..6:
   a = load y[i]
   b = tanh(a)
