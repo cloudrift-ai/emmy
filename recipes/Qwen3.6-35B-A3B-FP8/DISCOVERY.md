@@ -26,10 +26,10 @@ faster than stock's; each is one request.
 
 **Memory at rest is a tie, not a pass.** Native held 31,440 MiB on both boots. Stock held 30,528 MiB on its first boot
 and 31,468 to 31,470 on three more (two were added after the gate to read this): native is 28 MiB under three of them
-and 912 MiB over the first. Stock fills the card while it loads and keeps a different amount afterwards. Native is
-848 MiB over the plugin, so "matches or beats the plugin in every cell" holds for speed and GSM8K and not for memory.
-Each expert a layer taken off the card frees about 127 MiB, at a cost in speed and another export; that is the
-owner's call.
+and 912 MiB over the first. Stock fills the card while it loads and keeps a different amount afterwards. Native is 848
+MiB over the plugin, so "matches or beats the plugin in every cell" holds for speed and GSM8K and not for memory. Each
+expert a layer taken off the card frees about 127 MiB, at a cost in speed and another export; that is the owner's call.
+The owner accepted the tie on 2026-12-17.
 
 **Probes.** Six greedy 64-token probes (three at 256 tokens, three at 7,680) part from stock in all six. In five the
 token native takes is stock's second choice, 0 to 0.375 below its first in log probability. In one it is not in

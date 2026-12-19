@@ -67,6 +67,13 @@ enum Command {
         logits: Option<PathBuf>,
         request: Option<u64>,
     },
+    /// One batched step of the requests `requests` names, one row each, in that order. `logits`
+    /// receives every row's logits, the requests' order, a row inside its prompt included.
+    GenerationBatch {
+        requests: Vec<u64>,
+        capture: bool,
+        logits: Option<PathBuf>,
+    },
     /// Retire the request `request` names.
     RetireGeneration {
         request: u64,
@@ -176,6 +183,11 @@ impl Worker {
                 logits,
                 request,
             } => self.generation_step(capture, prefill, logits, request),
+            Command::GenerationBatch {
+                requests,
+                capture,
+                logits,
+            } => self.generation_batch(&requests, capture, logits),
             Command::RetireGeneration { request } => {
                 let generator = self.generator.as_mut().context("no loaded generator")?;
                 let retired = self.requests.remove(&request).context("no such request")?;
@@ -333,6 +345,32 @@ impl Worker {
             std::fs::write(path, generator.logits(request)?)?;
         }
         Ok(json!({"tokens": tokens, "position": request.position()}))
+    }
+
+    fn generation_batch(
+        &mut self,
+        ids: &[u64],
+        capture: bool,
+        logits: Option<PathBuf>,
+    ) -> Result<Value> {
+        let generator = self.generator.as_mut().context("no loaded generator")?;
+        let mut held: BTreeMap<u64, &mut Generation> = self
+            .requests
+            .iter_mut()
+            .filter(|(id, _)| ids.contains(id))
+            .map(|(id, request)| (*id, request))
+            .collect();
+        // Named twice, a request is missing the second time.
+        let mut requests = ids
+            .iter()
+            .map(|id| held.remove(id).context("no such request"))
+            .collect::<Result<Vec<_>>>()?;
+        let tokens = generator.batch(&mut requests, capture, false)?;
+        if let Some(path) = logits {
+            std::fs::write(path, generator.batch_logits(&requests)?)?;
+        }
+        let positions: Vec<usize> = requests.iter().map(|r| r.position()).collect();
+        Ok(json!({"tokens": tokens, "positions": positions}))
     }
 
     fn generate(

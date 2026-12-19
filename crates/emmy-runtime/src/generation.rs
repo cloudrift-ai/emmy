@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const GENERATION_FORMAT: u32 = 17;
+const GENERATION_FORMAT: u32 = 18;
 const DEFAULT_TEMPERATURE: f64 = 0.0;
 const DEFAULT_TOP_P: f64 = 1.0;
 const DEFAULT_SEED: u64 = 0;
@@ -172,6 +172,9 @@ pub struct Config {
     pub vision: Option<Vision>,
     /// The tokens the verify program drafts a step; zero for a pack without one.
     pub drafts: usize,
+    /// The batched steps' widths, narrowest first: a step of several requests runs at the narrowest
+    /// that holds them, one row a request, the rows past them padding.
+    pub batch_sizes: Vec<usize>,
 }
 
 /// Whether the prefill program may take the chunk at `position` of a request whose region holds
@@ -246,6 +249,11 @@ impl Config {
             verify_reach(self.drafts) < self.context_length,
             "invalid draft count"
         );
+        ensure!(
+            self.batch_sizes.first().is_none_or(|&size| size > 1)
+                && self.batch_sizes.windows(2).all(|pair| pair[0] < pair[1]),
+            "invalid batch sizes"
+        );
         Ok(())
     }
 
@@ -292,6 +300,8 @@ enum Last {
     Chunk(usize),
     /// The verify program, with the rows of the tokens it generated.
     Verify(usize),
+    /// The batched program at this index, and the request's row of it.
+    Batch(usize, usize),
 }
 
 /// What is one per request: its region of the request memory and the block of it that holds its
@@ -333,6 +343,12 @@ pub struct Generator {
     // The prefill chunk programs, widest first, each with its rows and its tables.
     prefill: Vec<(usize, Executor, Tables)>,
     verify: Option<(Executor, Tables)>,
+    // The batched programs, narrowest first, each with its rows and its tables; none in a generator
+    // that drafts.
+    batches: Vec<(usize, Executor, Tables)>,
+    // The reserved region and block a batched step's padded rows read and write: one position and
+    // one block, which nothing reads back.
+    padding: Option<Request>,
     executor: Executor,
     tables: Tables,
     memory: RequestMemory,
@@ -526,31 +542,38 @@ fn paging_of<'a>(
 /// What a program's table of a request-memory buffer points at.
 enum Entry {
     /// A cache buffer's pages, each `page_bytes` past the one before from the buffer's start in
-    /// the request's region.
+    /// the request's region; a batched program's, one page a row, at each row's request's.
     Cache {
         name: String,
         pages: usize,
         page_bytes: usize,
     },
-    /// A state buffer, read from the request's current block.
+    /// A state buffer, read from the current block of each row's request.
     State(String),
     /// The buffer `state`'s next value is written into, `rows` rows: the blocks after the current
-    /// one, a row each.
+    /// one, a row each; a batched program's, each row's request's next block.
     Next { state: String, rows: usize },
 }
 
 /// One program's page tables of the request memory, in one allocation the host rewrites before
-/// each step from the request's region and current block. The kernels and a captured graph hold
-/// only the tables' addresses, so nothing they hold changes with the request.
+/// each step from its requests' regions and current blocks: one request, or one a row of a
+/// batched program. The kernels and a captured graph hold only the tables' addresses, so nothing
+/// they hold changes with the requests.
 struct Tables {
     memory: Option<DeviceMemory>,
     entries: Vec<Entry>,
+    requests: usize,
 }
 
 impl Tables {
     /// Bind every buffer of the request memory `executor`'s program reaches to its part of one
-    /// table allocation.
-    fn bind(device: &Device, executor: &mut Executor, config: &Config) -> Result<Self> {
+    /// table allocation, for `requests` requests: one, or a batched program's rows.
+    fn bind(
+        device: &Device,
+        executor: &mut Executor,
+        config: &Config,
+        requests: usize,
+    ) -> Result<Self> {
         let program = executor.program();
         let env = program.default_env();
         let mut entries = Vec::new();
@@ -561,18 +584,32 @@ impl Tables {
         {
             let (paging, _) = paging_of(program, name, &env)?;
             let buffer = program.buffer(name)?;
+            let pages = paging.page_count(buffer, &env)?;
+            ensure!(
+                requests == 1 || pages == requests,
+                "a batched program reads cache buffer {name} in {pages} pages, not one a row"
+            );
             entries.push(Entry::Cache {
                 name: name.clone(),
-                pages: paging.page_count(buffer, &env)?,
+                pages,
                 page_bytes: paging.page_bytes(buffer, &env)?,
             });
         }
         for (state, next) in &config.state {
             if program.paged.contains_key(state) {
+                let (_, (_, rows, _)) = paging_of(program, state, &env)?;
+                ensure!(
+                    rows == requests,
+                    "{state} holds {rows} rows, not one a request"
+                );
                 entries.push(Entry::State(state.clone()));
             }
             if program.paged.contains_key(next) {
                 let (_, (_, rows, _)) = paging_of(program, next, &env)?;
+                ensure!(
+                    requests == 1 || rows == requests,
+                    "{next} holds {rows} rows, not one a request"
+                );
                 let state = state.clone();
                 entries.push(Entry::Next { state, rows });
             }
@@ -581,7 +618,7 @@ impl Tables {
             .iter()
             .map(|entry| match entry {
                 Entry::Cache { name, pages, .. } => (name.clone(), *pages),
-                Entry::State(name) => (name.clone(), 1),
+                Entry::State(name) => (name.clone(), requests),
                 Entry::Next { state, rows } => (config.state[state].clone(), *rows),
             })
             .collect();
@@ -595,16 +632,25 @@ impl Tables {
             executor.set_external(&Paging::table(&name), ptr, n * ENTRY_BYTES)?;
             at += n;
         }
-        Ok(Self { memory, entries })
+        Ok(Self {
+            memory,
+            entries,
+            requests,
+        })
     }
 
-    /// Point every table at `request`'s region: the cache at its positions, a state at its
-    /// current block and a next value at the blocks after it.
-    fn write(&self, memory: &RequestMemory, request: &Request) -> Result<()> {
+    /// Point every table at `requests`' regions, one a row of a batched program: the cache at
+    /// their positions, a state at their current block and a next value at the blocks after it.
+    fn write(&self, memory: &RequestMemory, requests: &[&Request]) -> Result<()> {
         let Some(tables) = &self.memory else {
             return Ok(());
         };
-        let (region, current) = (&request.region, request.current);
+        ensure!(
+            requests.len() == self.requests,
+            "a program of {} requests takes {}",
+            self.requests,
+            requests.len()
+        );
         let mut bytes = Vec::new();
         for entry in &self.entries {
             match entry {
@@ -613,16 +659,23 @@ impl Tables {
                     pages,
                     page_bytes,
                 } => {
-                    let base = memory.cache(region, name)?;
-                    bytes.extend(
-                        (0..*pages)
-                            .flat_map(|page| (base + (page * page_bytes) as u64).to_le_bytes()),
-                    );
+                    for request in requests {
+                        let base = memory.cache(&request.region, name)?;
+                        let pages = if self.requests == 1 { *pages } else { 1 };
+                        bytes
+                            .extend((0..pages).flat_map(|page| {
+                                (base + (page * page_bytes) as u64).to_le_bytes()
+                            }));
+                    }
                 }
                 Entry::State(name) => {
-                    bytes.extend(memory.state(region, current, name)?.to_le_bytes());
+                    for request in requests {
+                        let state = memory.state(&request.region, request.current, name)?;
+                        bytes.extend(state.to_le_bytes());
+                    }
                 }
-                Entry::Next { state, rows } => {
+                Entry::Next { state, rows } if self.requests == 1 => {
+                    let (region, current) = (&requests[0].region, requests[0].current);
                     ensure!(
                         rows < &region.blocks,
                         "a step of {rows} rows needs more state blocks than the request's {}",
@@ -631,6 +684,12 @@ impl Tables {
                     for row in 1..=*rows {
                         let block = (current + row) % region.blocks;
                         bytes.extend(memory.state(region, block, state)?.to_le_bytes());
+                    }
+                }
+                Entry::Next { state, .. } => {
+                    for request in requests {
+                        let block = (request.current + 1) % request.region.blocks;
+                        bytes.extend(memory.state(&request.region, block, state)?.to_le_bytes());
                     }
                 }
             }
@@ -695,6 +754,48 @@ fn load_verify(root: &Path, config: &Config, vocab: i64) -> Result<Artifact> {
         .collect();
     check_interface(&verify, &inputs, rows, rows, vocab, &outputs)?;
     Ok(verify)
+}
+
+/// Load the pack's batched programs, narrowest first, and check each one's interface: a step of
+/// one token for each of its rows, each at its own position, in a pack with a tower also each row's
+/// M-RoPE position, with routed experts also the count of the step's requests, writing every row's
+/// logits and greedy token.
+fn load_batches(root: &Path, config: &Config, vocab: i64) -> Result<Vec<(usize, Artifact)>> {
+    config
+        .batch_sizes
+        .iter()
+        .map(|&size| {
+            let batch = Artifact::load(root, &format!("batch{size}"))?;
+            let rows = size as i64;
+            check_buffer(&batch, "position", "i64", "input", &[rows])?;
+            check_buffer(&batch, "tokens", "i64", "input", &[rows])?;
+            let counted = batch.program.inputs.iter().any(|name| name == "count");
+            if counted {
+                check_buffer(&batch, "count", "i64", "input", &[1])?;
+            }
+            if config.vision.is_some() {
+                check_buffer(
+                    &batch,
+                    STEP_INPUTS[0],
+                    "i64",
+                    "input",
+                    &input_shape(STEP_INPUTS[0], rows),
+                )?;
+            }
+            check_buffer(&batch, "logits", "f32", "output", &[rows, vocab])?;
+            check_buffer(&batch, "token", "i64", "output", &[rows])?;
+            let inputs: Vec<&str> = ["position", "tokens"]
+                .into_iter()
+                .chain(config.vision.iter().map(|_| STEP_INPUTS[0]))
+                .chain(counted.then_some("count"))
+                .collect();
+            ensure!(
+                batch.program.inputs == inputs && batch.program.outputs == ["logits", "token"],
+                "invalid batched generation interface"
+            );
+            Ok((size, batch))
+        })
+        .collect()
 }
 
 /// The names of the buffers a program takes from decode, by how it takes them (`shared`).
@@ -826,6 +927,35 @@ fn words(bytes: &[u8]) -> Vec<i64> {
         .collect()
 }
 
+/// A token sampled from `request`'s row of `logits` at its temperature: the generated-token index
+/// is one for the first token after the prompt.
+fn sample_row(config: &Config, request: &Request, logits: &[u8]) -> Result<i64> {
+    let logits: Vec<f32> = logits
+        .as_chunks::<LOGIT_BYTES>()
+        .0
+        .iter()
+        .map(|word| f32::from_le_bytes(*word))
+        .collect();
+    ensure!(logits.len() == config.vocab_size, "invalid logits size");
+    sample(
+        &logits,
+        &request.sampling,
+        (request.position + 1 - request.prompt.len()) as u64,
+    )
+}
+
+/// `request`'s next token, which its next step embeds: a nonfinite logit leaves a greedy pick out
+/// of range. An EOS stops it.
+fn chosen(config: &Config, request: &mut Request, token: i64, ignore_eos: bool) -> Result<i64> {
+    ensure!(
+        token >= 0 && (token as usize) < config.vocab_size,
+        "invalid selected token"
+    );
+    request.selected = token;
+    request.stopped = !ignore_eos && config.eos_ids.contains(&token);
+    Ok(token)
+}
+
 impl Generator {
     /// Load the pack at `root`; with `draft` off a pack's verify program stays unloaded and every
     /// step decodes one token. `memory` is the request memory's bytes: by default one region of
@@ -847,6 +977,11 @@ impl Generator {
         let mut verify_artifact = (draft && config.drafts > 0)
             .then(|| load_verify(root, &config, vocab))
             .transpose()?;
+        // A generator that drafts runs no batched step: a step of drafting requests is a verify step.
+        let mut batch_artifacts = match verify_artifact {
+            Some(_) => Vec::new(),
+            None => load_batches(root, &config, vocab)?,
+        };
         let prefill_shared = prefill_artifacts
             .iter_mut()
             .map(|(_, p)| shared(&artifact, p, &config))
@@ -855,6 +990,10 @@ impl Generator {
             .as_mut()
             .map(|v| shared(&artifact, v, &config))
             .transpose()?;
+        let batch_shared = batch_artifacts
+            .iter_mut()
+            .map(|(_, b)| shared(&artifact, b, &config))
+            .collect::<Result<Vec<_>>>()?;
         let layout = layout(&artifact, &config)?;
 
         // The buffers the pager holds keep every page at its home, read straight from the pack: the
@@ -874,7 +1013,8 @@ impl Generator {
         check_held(
             std::iter::once(&artifact)
                 .chain(prefill_artifacts.iter().map(|(_, p)| p))
-                .chain(&verify_artifact),
+                .chain(&verify_artifact)
+                .chain(batch_artifacts.iter().map(|(_, b)| b)),
             &held,
             &config.memory().collect(),
         )?;
@@ -890,7 +1030,7 @@ impl Generator {
         for name in &decoded {
             pager.bind(&mut executor, name)?;
         }
-        let tables = Tables::bind(device, &mut executor, &config)?;
+        let tables = Tables::bind(device, &mut executor, &config, 1)?;
         let tower = match &config.vision {
             Some(vision) => Some(Tower::load(device, vision, towers, &executor, &pager)?),
             None => None,
@@ -900,17 +1040,29 @@ impl Generator {
             .zip(&prefill_shared)
             .map(|((size, artifact), shared)| {
                 let mut chunk = borrow(device, &executor, artifact, shared)?;
-                let tables = Tables::bind(device, &mut chunk, &config)?;
+                let tables = Tables::bind(device, &mut chunk, &config, 1)?;
                 Ok((size, chunk, tables))
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut chunks: Vec<_> = prefill
+        let mut batches = batch_artifacts
+            .into_iter()
+            .zip(&batch_shared)
+            .map(|((size, artifact), shared)| {
+                let mut batch = borrow(device, &executor, artifact, shared)?;
+                let tables = Tables::bind(device, &mut batch, &config, size)?;
+                Ok((size, batch, tables))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // The prefill chunks and the batched steps that stage their pages share the staging memory:
+        // they run one at a time.
+        let mut staging: Vec<_> = prefill
             .iter_mut()
             .zip(prefill_shared)
+            .chain(batches.iter_mut().zip(batch_shared))
             .filter(|(_, shared)| !shared.staged.is_empty())
-            .map(|((_, chunk, _), shared)| (chunk, shared.staged))
+            .map(|((_, program, _), shared)| (program, shared.staged))
             .collect();
-        pager.stage(device, &mut chunks)?;
+        pager.stage(device, &mut staging)?;
 
         let verify = verify_artifact
             .zip(verify_shared)
@@ -920,19 +1072,42 @@ impl Generator {
                     "only prefill chunks stage their pages"
                 );
                 let mut verify = borrow(device, &executor, artifact, &shared)?;
-                let tables = Tables::bind(device, &mut verify, &config)?;
+                let tables = Tables::bind(device, &mut verify, &config, 1)?;
                 Ok((verify, tables))
             })
             .transpose()?;
         let blocks = 2 + verify.as_ref().map_or(0, |_| config.drafts);
-        let bytes = memory.unwrap_or(layout.region_bytes(config.context_length, blocks));
-        let memory = RequestMemory::new(device, layout, bytes)?;
+        // A pack with batched steps also holds their padded rows' region: one position and one
+        // block, taken first.
+        let padded = !batches.is_empty();
+        let padding_bytes = if padded { layout.region_bytes(1, 1) } else { 0 };
+        let bytes =
+            memory.unwrap_or(layout.region_bytes(config.context_length, blocks) + padding_bytes);
+        let mut memory = RequestMemory::new(device, layout, bytes)?;
+        let padding = padded
+            .then(|| -> Result<Request> {
+                Ok(Request {
+                    region: memory.admit(1, 1)?,
+                    current: 0,
+                    sampling: Sampling::default(),
+                    position: 0,
+                    prompt: vec![0],
+                    selected: 0,
+                    drafts: Vec::new(),
+                    last: Last::Decode,
+                    rows: None,
+                    stopped: true,
+                })
+            })
+            .transpose()?;
 
         Ok(Self {
             tower,
             image: None,
             prefill,
             verify,
+            batches,
+            padding,
             executor,
             tables,
             memory,
@@ -1065,7 +1240,7 @@ impl Generator {
                 slot.copy_from_slice(&token.to_le_bytes());
             }
             set_window(prefill, position, rows, self.config.context_length)?;
-            tables.write(&self.memory, request)?;
+            tables.write(&self.memory, &[request])?;
             prefill.bind("position", &(position as i64).to_le_bytes())?;
             prefill.bind("tokens", &tokens)?;
             if self.config.drafts > 0 {
@@ -1130,7 +1305,7 @@ impl Generator {
             verify_reach(drafts),
             self.config.context_length,
         )?;
-        tables.write(&self.memory, request)?;
+        tables.write(&self.memory, &[request])?;
         verify.bind("position", &(request.position as i64).to_le_bytes())?;
         verify.bind("tokens", &tokens)?;
         if let Some(rows) = &request.rows {
@@ -1191,7 +1366,7 @@ impl Generator {
             .unwrap_or(request.selected);
         request.last = Last::Decode;
         set_window(&mut self.executor, position, 1, self.config.context_length)?;
-        self.tables.write(&self.memory, request)?;
+        self.tables.write(&self.memory, &[request])?;
         self.executor
             .bind("position", &(position as i64).to_le_bytes())?;
         self.executor.bind("tokens", &token.to_le_bytes())?;
@@ -1212,6 +1387,119 @@ impl Generator {
         self.select(request, ignore_eos).map(Some)
     }
 
+    /// One batched step: a token for each of `requests`, each its own row at its own position, at
+    /// the narrowest batched width that holds them, the rows past them padding over the reserved
+    /// region and block. A row embeds the prompt's token at its position while the prompt lasts,
+    /// else the request's last selection, as a decode step does, and the step's window is its
+    /// widest row's. A step of one request is the decode step itself. Returns each request's
+    /// token: none for a row inside its prompt.
+    pub fn batch(
+        &mut self,
+        requests: &mut [&mut Request],
+        capture: bool,
+        ignore_eos: bool,
+    ) -> Result<Vec<Option<i64>>> {
+        if let [request] = requests {
+            return Ok(vec![self.step(request, capture, ignore_eos)?]);
+        }
+        let count = requests.len();
+        let index = self
+            .batches
+            .iter()
+            .position(|(rows, ..)| *rows >= count)
+            .with_context(|| format!("no batched program holds {count} requests"))?;
+        // A row embeds a text token: an image request's prompt runs to its end alone.
+        ensure!(
+            requests.iter().all(|request| !request.stopped
+                && request.position < request.capacity()
+                && request
+                    .rows
+                    .as_ref()
+                    .is_none_or(|rows| rows.row(request.position).1 < 0)),
+            "a request of the batch is stopped, its region is full or its next token is an image's"
+        );
+        let padding = self.padding.as_ref().context("no padding region")?;
+        let (rows, executor, tables) = &mut self.batches[index];
+        let rows = *rows;
+        let held: Vec<&Request> = requests
+            .iter()
+            .map(|request| &**request)
+            .chain(std::iter::repeat_n(padding, rows - count))
+            .collect();
+        // The prompt's token at each row's position while its prompt lasts, else its last selection;
+        // a padded row embeds token zero at position zero.
+        let (positions, tokens): (Vec<i64>, Vec<i64>) = held
+            .iter()
+            .enumerate()
+            .map(|(row, request)| match row < count {
+                true => (
+                    request.position as i64,
+                    request
+                        .prompt
+                        .get(request.position)
+                        .copied()
+                        .unwrap_or(request.selected),
+                ),
+                false => (0, 0),
+            })
+            .unzip();
+        let widest = held[..count].iter().map(|r| r.position).max().unwrap_or(0);
+        set_window(executor, widest, 1, self.config.context_length)?;
+        tables.write(&self.memory, &held)?;
+        let words_of =
+            |values: &[i64]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        executor.bind("position", &words_of(&positions))?;
+        executor.bind("tokens", &words_of(&tokens))?;
+        if self.tower.is_some() {
+            // A padded row rotates at position zero.
+            let mrope: Vec<i64> = held
+                .iter()
+                .enumerate()
+                .flat_map(|(row, request)| match (row < count, &request.rows) {
+                    (true, Some(rows)) => rows.row(request.position).0,
+                    _ => [0; 3],
+                })
+                .collect();
+            executor.bind(STEP_INPUTS[0], &words_of(&mrope))?;
+        }
+        if executor.program().inputs.iter().any(|name| name == "count") {
+            executor.bind("count", &(count as i64).to_le_bytes())?;
+        }
+        for request in requests.iter_mut() {
+            request.stopped = true;
+        }
+        executor.advance(capture)?;
+        let picks = words(&executor.output("token")?);
+        let sampled = requests.iter().any(|r| r.sampling.temperature != 0.0);
+        let logits = if sampled {
+            executor.output("logits")?
+        } else {
+            Vec::new()
+        };
+        let row_bytes = self.config.vocab_size * LOGIT_BYTES;
+        let mut generated = Vec::with_capacity(count);
+        for (row, request) in requests.iter_mut().enumerate() {
+            request.current = (request.current + 1) % request.region.blocks;
+            request.position += 1;
+            request.last = Last::Batch(index, row);
+            if request.position < request.prompt.len() {
+                request.stopped = false;
+                generated.push(None);
+                continue;
+            }
+            let token = match request.sampling.temperature == 0.0 {
+                true => picks[row],
+                false => sample_row(
+                    &self.config,
+                    request,
+                    &logits[row * row_bytes..(row + 1) * row_bytes],
+                )?,
+            };
+            generated.push(Some(chosen(&self.config, request, token, ignore_eos)?));
+        }
+        Ok(generated)
+    }
+
     /// The token the program that took the token before the request's position generated: its
     /// greedy pick, or at positive temperature one sampled here from its logits. The next step
     /// embeds it.
@@ -1224,31 +1512,9 @@ impl Generator {
             // The program's own greedy pick; a nonfinite logit leaves it out of range.
             words(&executor.output("token")?)[0]
         } else {
-            let bytes = executor.output("logits")?;
-            let logits: Vec<f32> = bytes
-                .as_chunks::<LOGIT_BYTES>()
-                .0
-                .iter()
-                .map(|word| f32::from_le_bytes(*word))
-                .collect();
-            ensure!(
-                logits.len() == self.config.vocab_size,
-                "invalid logits size"
-            );
-            // The generated-token index: one for the first token after the prompt.
-            sample(
-                &logits,
-                &request.sampling,
-                (request.position + 1 - request.prompt.len()) as u64,
-            )?
+            sample_row(&self.config, request, &executor.output("logits")?)?
         };
-        ensure!(
-            token >= 0 && (token as usize) < self.config.vocab_size,
-            "invalid selected token"
-        );
-        request.selected = token;
-        request.stopped = !ignore_eos && self.config.eos_ids.contains(&token);
-        Ok(token)
+        chosen(&self.config, request, token, ignore_eos)
     }
 
     /// Diagnostic transfer only; a step at positive temperature downloads them anyway. A verify
@@ -1264,6 +1530,28 @@ impl Generator {
             }
             Last::Chunk(index) => self.prefill[index].1.output("logits"),
             Last::Decode => self.executor.output("logits"),
+            Last::Batch(index, row) => {
+                let bytes = self.batches[index].1.output("logits")?;
+                let row_bytes = self.config.vocab_size * LOGIT_BYTES;
+                Ok(bytes[row * row_bytes..(row + 1) * row_bytes].to_vec())
+            }
+        }
+    }
+
+    /// The logits of the requests of one `batch` call, row after row in their order: a batched step's output read
+    /// once, and a step of one request's as `logits` reads it.
+    pub fn batch_logits(&self, requests: &[&mut Request]) -> Result<Vec<u8>> {
+        match requests {
+            [request] => self.logits(request),
+            [first, ..] => {
+                let Last::Batch(index, _) = first.last else {
+                    anyhow::bail!("the requests did not run a batched step")
+                };
+                let mut bytes = self.batches[index].1.output("logits")?;
+                bytes.truncate(requests.len() * self.config.vocab_size * LOGIT_BYTES);
+                Ok(bytes)
+            }
+            [] => Ok(Vec::new()),
         }
     }
 
@@ -1532,6 +1820,7 @@ mod tests {
             ]),
             vision: None,
             drafts: 0,
+            batch_sizes: vec![8, 16],
         };
         config.validate().unwrap();
         // A verify step's reach must stay inside the context.
@@ -1556,6 +1845,12 @@ mod tests {
         config.prefill_sizes = vec![4, 2];
         config.validate().unwrap();
         config.prefill_sizes.clear();
+        // Batched widths are several rows, narrowest first.
+        for sizes in [vec![1, 8], vec![16, 8], vec![8, 8]] {
+            config.batch_sizes = sizes;
+            assert!(config.validate().is_err());
+        }
+        config.batch_sizes.clear();
         config.context_length = MAX_CONTEXT + 1;
         assert!(config.validate().is_err());
         config.context_length = 8;

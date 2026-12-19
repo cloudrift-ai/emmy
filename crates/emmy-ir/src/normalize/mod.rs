@@ -222,18 +222,19 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
     let first = rename_ssa_sequential(&topological_sort(body)?);
-    // The split feeds the steps ahead of it, so the steps run again after a split that changed the body. The order
-    // permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
-    // turn spells by: the form is final when one whole round leaves the body alone.
+    // The split feeds the steps ahead of it, so the steps run again after a split that changed the body, until one
+    // whole round leaves it alone. The order permutes and names, and ranks the operands inside a value by the places
+    // it gave. It reads what each statement computes and no step ahead of it reads the order, so it is taken once, of
+    // the body the rounds leave.
     let settled = until_final(first, "the normal form of the operations", |stmts| {
         let prepared = prepare_body(stmts)?;
         let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
         if split != prepared {
             return Ok(Some(split));
         }
-        let next = drop_unread_values(&canonical_order(&prepared)?);
-        Ok((next != *stmts).then_some(next))
+        Ok((prepared != *stmts).then_some(prepared))
     })?;
+    let settled = drop_unread_values(&canonical_order(&settled)?);
     Ok(drop_computed_types(&settled))
 }
 
