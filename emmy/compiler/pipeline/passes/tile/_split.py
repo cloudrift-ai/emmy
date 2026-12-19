@@ -68,12 +68,10 @@ from emmy.compiler.pipeline.passes.tile._fromloop import (
     buffer_seed,
     carried,
     carries,
-    carrying_loops,
     seed_read,
     state_port,
-    stored_states,
 )
-from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_nest, reformed
+from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_nest, one_step, reformed
 from emmy.compiler.pipeline.search.space import REDUCE, WORK
 from emmy.compiler.structural import digest
 
@@ -259,8 +257,8 @@ def split_forks(match: Match | None, root: Node, *, unsplit_tile: TileOp | None 
     a pin with no ``g`` half decides UNSPLIT, exactly as a spelled row with no ``g`` half does.
     Enumeration-only callers may omit ``match``; materializing an arm requires it."""
     tile: TileOp = root.op
-    if tile.carries:
-        return _carry_split_forks(match, root, tile)
+    if (carrying := one_step(tile)) is not None:
+        return _carry_split_forks(match, root, carrying)
     node = head(tile.op)
     if not split_pending(tile):
         return None
@@ -479,7 +477,7 @@ def _carry_split_forks(match: Match, root: Node, tile: TileOp) -> list[DeferredF
     written = {spec.write.output for spec in tile.output_specs if spec not in tile.states}
     # The split is the state's: bare where the step has no reduction of its own to split, else at the state's route.
     key = f"REDUCE@{tile.state_routes[0]}" if tile.family_sites["REDUCE"] else "REDUCE"
-    unsplit = DeferredFork(lambda: replace(tile, split_consumed=True), {key: ""})
+    unsplit = DeferredFork(lambda: replace(root.op, split_consumed=True), {key: ""})
     element = axis_of(key)
     pin = kernel_pin("REDUCE", tile.name)
     if pin is None:
@@ -541,7 +539,7 @@ def _walk_split_forks(match: Match | None, root: Node, tile: TileOp) -> list[Def
     (time,) = tile.place.serial
     steps = time.extent.as_static()
     key = f"REDUCE@{tile.state_routes[0]}" if tile.family_sites["REDUCE"] else "REDUCE"
-    unsplit = DeferredFork(lambda: replace(tile, split_consumed=True), {key: ""})
+    unsplit = DeferredFork(lambda: replace(root.op, split_consumed=True), {key: ""})
     spelling = Reduce.of(cta=steps, pairs=(steps - 1).bit_length()).spell()
     (stored,) = (spec.write.output for spec in tile.output_specs if spec not in tile.states)
     output = redirects(output_root(root, {stored})) if match is not None else None  # an enumeration-only arm carries none
@@ -566,7 +564,7 @@ def realize_walk_split(match: Match, root: Node) -> Graph:
     (``_compose_walk.composition`` at one row a part), lifted from Loop IR like the walk: the first holds what every
     row starts from, then one a level composes neighbour parts. None carries a state, and the last stores what the
     walk stored."""
-    tile: TileOp = root.op
+    tile = one_step(root.op)
     made = composition(_row_walk(tile))
     (stored,) = (spec.write.output for spec in tile.output_specs if spec not in tile.states)
     shapes = io_shapes(tile)
@@ -598,13 +596,10 @@ def piece_prefix(node: str, parent: TileOp) -> str:
 
 def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tuple[Tensor, ...]:
     """The buffers the node of ``tile`` owns for the kernel's own buffers (``TileOp.own_buffers``), named under
-    ``prefix``: one per buffer, with a slot for every position a store of it reaches. The lift adds them to the node.
-    A carried state's port is indexed by the step and the state's cell, the index ``serial_form`` writes, and register
-    storage drops it again; a state the term stores that way itself (``stored_states``) has that output for its
-    buffer and no port. A buffer the node has already under the kernel's own name for it (an output of ``tile``, or
-    of ``declared`` where the tile is not bound to its node yet: a value a cut's arm keeps) needs none."""
-    plain, states = carried(tile)
-    stored = {state for loop, above in carrying_loops(plain, states) for state in stored_states(loop, above, states)}
+    ``prefix``: one per buffer, with a slot for every position a store of it reaches, of the type its loads say. The
+    lift adds them to the node. A buffer the node has already under the kernel's own name for it (an output of
+    ``tile``, or of ``declared`` where the tile is not bound to its node yet: a value a cut's arm keeps) needs
+    none."""
 
     def reach(index) -> Dim:
         """One past the last position ``index`` reaches: a coordinate, a number, a coordinate some slots on, or the
@@ -620,18 +615,12 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
 
     ports = []
     for name in tile.own_buffers:
-        if name in stored or name in declared or name in tile.outputs:
+        if name in declared or name in tile.outputs:
             continue
         writes = [spec.write for spec in tile.output_specs if spec.write.output == name]
-        dtype = F32
-        if name in states:
-            # A size-one dim a carried state spells ``0`` holds no cell, and its port has none.
-            shape = tuple(tile.axis_of(index.name).extent for index in writes[0].index if isinstance(index, Var))
-        else:
-            # A buffer stored and loaded in one launch holds what its loads say: a state's own type.
-            dtype = next((load.dtype for load in loaded_buffers(tile.op) if load.input == name and load.dtype is not None), F32)
-            reached = ([reach(write.index[place]) for write in writes] for place in range(len(writes[0].index)))
-            shape = tuple(max(dims, key=lambda dim: dim.as_static() if dim.is_static else dim.hint or 0) for dims in reached)
+        dtype = next((load.dtype for load in loaded_buffers(tile.op) if load.input == name and load.dtype is not None), F32)
+        reached = ([reach(write.index[place]) for write in writes] for place in range(len(writes[0].index)))
+        shape = tuple(max(dims, key=lambda dim: dim.as_static() if dim.is_static else dim.hint or 0) for dims in reached)
         ports.append(Tensor(name=state_port(tile, name, prefix, declared), shape=shape, dtype=dtype))
     return tuple(ports)
 
@@ -665,7 +654,7 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
 
     Three walks of a part's range where the sequence took one, for ``cta`` times the parallelism:
     the price a card mostly idle on one CTA per head pays gladly, and evidence's to decide."""
-    tile: TileOp = root.op
+    tile = one_step(root.op)
     found = _affine_state(tile)
     assert found is not None, "the split offer fires on affine carried states only"
     carry, view = found
@@ -823,7 +812,7 @@ def realize_carry_split(match: Match, root: Node, cta: int, pairs: int = 0) -> G
 
     def add(name: str, body: Body, inputs: list[str], *, carried: bool = False) -> None:
         made = replace(piece(body), split_consumed=True) if carried else piece(body)
-        ports = state_ports(made, name) if made.carries else ()
+        ports = state_ports(made, name)
         frag.add_node(op=made, inputs=inputs, outputs=(Tensor(name, shapes[name], F32), *ports), node_id=name)
 
     frag = input_fragment(root, match.graph.buffer)

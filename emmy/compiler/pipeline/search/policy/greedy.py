@@ -356,12 +356,14 @@ def recurrence_unmeasured(fp: ForkPoint) -> object | None:
     is the cut of its steps (``steps_apart``), each recurrence the kernel of its own steps. An arm that keeps a
     recurrence inside a kernel is taken on evidence or a pin, never by the placement prior alone: the prior was fit
     on no such arm, and its pick kept a Gated DeltaNet chunk whole while recomputing the solve's value for every
-    cell of the chunk's state, past the watchdog. No size or speed bounds it. ``None`` for any other fork."""
+    cell of the chunk's state, past the watchdog. No size or speed bounds it. ``None`` for any other fork, and for a
+    kernel the schedule can launch once a step (``_row.launched``), whose steps no cut takes apart unmeasured."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import one_step  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._subroutine import steps_apart  # noqa: PLC0415
 
     tile = fp.root_op
-    if not isinstance(tile, TileOp) or not tile.own_buffers or tile.carries:
+    if not isinstance(tile, TileOp) or not tile.own_buffers or one_step(tile) is not None:
         return None
     want = {seam.spelling: "cut" for seam in steps_apart(tile)}
     return next((option for option in fp.options if want and getattr(option, "knobs", None) == want), None)

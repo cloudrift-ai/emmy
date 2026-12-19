@@ -56,13 +56,13 @@ from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
-from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
+from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys, classic_state_keys
 from emmy.compiler.ir.stmt import Body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
-from emmy.compiler.pipeline.passes.tile._fromloop import scheduled_form
+from emmy.compiler.pipeline.passes.tile._row import schedule_terms
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
@@ -560,14 +560,14 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         return f"{_label(document.kernel(ref))} was re-keyed" if moved else None
 
     def keys_of(ref: int) -> frozenset[str] | None:
-        """The schedule keys the surviving kernel ``ref`` offers: the row keys of the tile this restamp built it as, in
-        the form the classic schedule addresses — the serial form of a kernel that carries a state, as the schedule
-        pass offers it. ``None`` for a kernel this restamp did not build (out of scope, or kept from the file)."""
+        """The schedule keys the surviving kernel ``ref`` offers: the row keys of the tile this restamp built it as, on
+        every term the schedule pass offers it on (``schedule_terms``). ``None`` for a kernel this restamp did not
+        build (out of scope, or kept from the file)."""
         identity = _identity(next(kernel for kernel in kernels if kernel.ref == ref))
         tile = tiles.get(identity or "")
         if tile is None:
             return None
-        return frozenset(classic_keys(scheduled_form(tile, tile.name)))
+        return frozenset(key for term, _, _ in schedule_terms(tile, ctx, tile.name) for key in classic_keys(term.scheduled()))
 
     codecs: dict[tuple, ClassicScheduleCodec | None] = {}
 
@@ -576,7 +576,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         ``bindings`` (:meth:`ClassicScheduleCodec.canonical`): on the tile this restamp built the kernel as, or, for a
         kernel it carries unchanged, on the stored body lifted at the row's sizes. Unchanged where the kernel is
         neither, or a complete row does not decode (``golden realize`` names such a row)."""
-        key = (ref, tuple(sorted(bindings.items())))
+        key = (ref, tuple(sorted(bindings.items())), tuple(sorted((k, str(v)) for k, v in knobs.items() if k.startswith("STAGE"))))
         if key not in codecs:
             kernel = next(kernel for kernel in kernels if kernel.ref == ref)
             tile = tiles.get(_identity(kernel) or "")
@@ -585,7 +585,7 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
                     tile = kernel.op(bindings)
                 except Exception:  # noqa: BLE001 — a body the compiler stopped taking back keeps its rows as they are
                     tile = None
-            scheduled = None if not isinstance(tile, TileOp) else scheduled_form(tile, tile.name)
+            scheduled = None if not isinstance(tile, TileOp) else _term_of(schedule_terms(tile, ctx, tile.name), knobs).scheduled()
             classic = isinstance(getattr(scheduled, "op", None), Fold)
             codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if classic else None
         codec = codecs[key]
@@ -664,6 +664,16 @@ def _standing(rows: list[Row], report: Report) -> tuple[list[Row], list[int]]:
         f"{rows[index].name}: the schedule of {rows[standing[keys[index]]].name}" for index in range(len(rows)) if index not in kept
     )
     return [rows[index] for index in kept], [report.sources[index] for index in kept]
+
+
+def _term_of(terms: tuple, knobs: dict) -> TileOp:
+    """The term of ``terms`` (``schedule_terms``) a row's ``knobs`` schedule: the first whose states may take the
+    storage the row names for them, else the first."""
+    for term, stages, _ in terms:
+        keys = classic_state_keys(term)
+        if not keys or str(knobs.get(keys[0], "")) in {stage.spell() for stage in stages}:
+            return term
+    return terms[0][0]
 
 
 def carried(

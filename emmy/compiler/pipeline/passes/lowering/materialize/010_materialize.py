@@ -48,9 +48,9 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
     # request is a bug — the materializer only lowers single-launch kernels.
     if tile.schedule is not None and tile.schedule.kernel.state.transport == "reg":
         return _resident(match, root, tile)
-    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, serial_form  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported  # noqa: PLC0415
 
-    tile = in_two_slots(serial_form(tile, root.id))
+    tile = in_two_slots(ported(tile, own_ports(tile, root.id)))
     node, root = root, replace(root, outputs=tuple(tile.outputs.get(tensor.name, tensor) for tensor in root.outputs))
     # The schedule addressed the kernel with each range left on its term (``TileOp.scheduled``), and every tier
     # reads a range itself: as the bounds of its loop, or as the chunks it walks and the mask of the block a bound cuts.
@@ -85,8 +85,8 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
 
 
 def _resident(match: Match, root: Node, tile: TileOp):
-    """The kernel of a row that keeps the state in registers: the carrying kernel's own term in fragments, and
-    the port of the state gone from the node where nothing reads it."""
+    """The kernel of a row that keeps the state in registers: the term of one step of the kernel launched once a
+    step (``_row.launched``) in fragments, and the port of the state gone from the node where nothing reads it."""
     from emmy.compiler.pipeline.passes.lowering.kernel._resident import Unresident, resident_walk  # noqa: PLC0415
 
     choice = tile.schedule.kernel

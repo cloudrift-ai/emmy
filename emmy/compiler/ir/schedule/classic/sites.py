@@ -790,10 +790,9 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         )
 
     def _states(self) -> tuple[Stage, ...]:
-        """Where the carried states may be kept, one storage for all of them: direct, and the storage their
-        ownership proof admits."""
+        """Where the states may be kept, one storage for all of them (:attr:`ClassicProblem.state_stages`)."""
         keys = classic_state_keys(self.problem.tile)
-        catalog = (Stage.direct(), *self.problem.state_stages)
+        catalog = self.problem.state_stages
         if not keys:
             return catalog
         spelled = {stage.spell(): stage for stage in catalog}
@@ -804,7 +803,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
             # operand, so that value names the state alone.
             if bare == _RESIDENT.spell():
                 return (_RESIDENT,) if _RESIDENT in catalog else ()
-            return tuple(dict.fromkeys((Stage.direct(), spelled.get(bare, Stage.direct()))))
+            return tuple(dict.fromkeys(stage for stage in (Stage.direct(), spelled.get(bare, Stage.direct())) if stage in catalog))
         if named in spelled:
             return (spelled[named],)
         # A value no state takes (an operand transport published to every kernel) names another site.
@@ -919,11 +918,11 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
     #: fragments cannot evaluate declines the row where it is lowered. Empty where :attr:`state_stages` holds no
     #: register storage.
     state_tiles: tuple[Tile, ...] = ()
-    #: The storage, beside direct, the kernel's states may take: shared memory for the one state a kernel carries,
-    #: where one CTA owns each state whole, or for each buffer of its own of a kernel that runs its states itself,
-    #: at the cells a block holds; registers where :attr:`state_tiles` offers a geometry. Empty where the states
-    #: stay global.
-    state_stages: tuple[Stage, ...] = ()
+    #: The storage the kernel's states may take. Direct is global memory: one launch for a kernel that runs its
+    #: steps itself, a launch a step for the kernel launched once a step. Shared memory keeps each buffer of the
+    #: kernel's own at the cells a block holds, registers the state of a kernel launched once a step where
+    #: :attr:`state_tiles` offers a geometry.
+    state_stages: tuple[Stage, ...] = (Stage.direct(),)
     #: Row keys whose values must be accepted exactly. Strict replay adds only the keys it supplies,
     #: leaving unrelated inherited pins under their original published-row reading.
     _strict_row_keys: frozenset[str] = frozenset()
