@@ -444,15 +444,17 @@ pub(crate) fn value_canonical(
     }
     if affine_node(op, args, class) {
         let form = affine_terms(&e, class);
-        return match (class, types) {
-            (ExprClass::Value, Some(types)) => {
-                let sum = said.or_else(|| type_under(&e, types));
+        // A sum of a type the body does not say is spelled as one whose types are not known.
+        let typed = types.filter(|_| class == ExprClass::Value);
+        return match typed.and_then(|types| Some((types, said.or_else(|| type_under(&e, types))?)))
+        {
+            Some((types, sum)) => {
                 let narrow = |term: &Expression| {
-                    type_under(term, types).is_some_and(|own| own.is_whole() && Some(own) != sum)
+                    type_under(term, types).is_some_and(|own| own.is_whole() && own != sum)
                 };
                 spelled_sum(form, rank, Some(&narrow))
             }
-            _ => affine_sum(form, rank),
+            None => affine_sum(form, rank),
         };
     }
     if let [left, right] = args {
@@ -2489,5 +2491,12 @@ for r in 0..4:
         };
         assert_eq!(read("4 * (i / 4) + i % 4"), read("i"));
         assert_eq!(read("i % 4 + 4"), read("i"));
+    }
+
+    #[test]
+    fn a_sum_of_a_type_the_body_does_not_say_keeps_its_products() {
+        let given = body("i32 k = load K[0]\nv = r - 64 * k\nO[0] = v");
+        let spelled = text(&canonical_values(&given));
+        assert!(spelled.contains("64 * "), "{spelled}");
     }
 }

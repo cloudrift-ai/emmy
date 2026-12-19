@@ -406,13 +406,14 @@ impl Split<'_> {
     }
 
     /// Whether the affine `node` joins the region of a sum computed at `sum`: a sum computes at one type, so a sum of
-    /// whole numbers of another type is a definition of its own, as it would be read from one (a byte wraps).
+    /// whole numbers of another type is a definition of its own, as it would be read from one (a byte wraps). A sum
+    /// of a type the body does not say takes every node in.
     fn joins(self, node: &Expression, sum: Option<DType>) -> bool {
-        match self {
-            Split::All => true,
-            Split::Narrow(types) => {
-                type_under(node, types).is_none_or(|own| !own.is_whole() || Some(own) == sum)
+        match (self, sum) {
+            (Split::Narrow(types), Some(sum)) => {
+                type_under(node, types).is_none_or(|own| !own.is_whole() || own == sum)
             }
+            _ => true,
         }
     }
 }
