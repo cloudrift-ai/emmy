@@ -979,6 +979,8 @@ impl Generator {
             serde_json::from_slice(&std::fs::read(root.join("manifest.json"))?)?;
         let config: Config = serde_json::from_value(manifest["key"]["generation"].clone())?;
         config.validate()?;
+        // The device's free memory before this generator takes any: a utilization counts its own.
+        let (free, _) = device.memory()?;
 
         let artifact = Artifact::load(root, PROGRAM)?;
         let (vocab, inputs) = (config.vocab_size as i64, config.inputs());
@@ -1098,9 +1100,11 @@ impl Generator {
         let bytes = match memory {
             Memory::Request => window,
             Memory::Bytes(bytes) => bytes,
+            // As vLLM's: of the device's memory this fraction is the instance's, the programs
+            // loaded above among it; other processes' memory is not.
             Memory::Utilization(fraction) => {
-                let (free, total) = device.memory()?;
-                ((total as f64 * fraction) as usize).saturating_sub(total - free)
+                let (left, total) = device.memory()?;
+                ((total as f64 * fraction) as usize).saturating_sub(free.saturating_sub(left))
             }
         };
         ensure!(
@@ -1180,6 +1184,7 @@ impl Generator {
         budget: Option<usize>,
     ) -> Result<(usize, usize)> {
         let context = self.config.context_length;
+        ensure!(prompt <= context, "generation exceeds context capacity");
         let budget = budget.unwrap_or(context - prompt);
         ensure!(
             budget <= context - prompt,

@@ -55,8 +55,12 @@ async fn main() -> Result<()> {
         "--gpu-memory-utilization must be in (0, 1]"
     );
     // One request at a time keeps today's footprint: one region of the whole context.
+    anyhow::ensure!(
+        args.max_num_seqs > 1 || args.kv_cache_memory_bytes.is_none(),
+        "--kv-cache-memory-bytes sizes the request memory above one request"
+    );
     let memory = match (args.max_num_seqs, args.kv_cache_memory_bytes) {
-        (1, None) => Memory::Request,
+        (1, _) => Memory::Request,
         (_, Some(bytes)) => Memory::Bytes(bytes),
         (_, None) => Memory::Utilization(args.gpu_memory_utilization),
     };

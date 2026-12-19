@@ -64,6 +64,9 @@ impl Worker {
     /// running request, alternating while both wait. A request whose output is full sits out
     /// until its client reads, and a request that ends, is cancelled or whose client leaves is
     /// retired, its region freed, before its admission is released.
+    ///
+    /// A thread of its own prepares each arrived prompt, an image's download included, so a slow
+    /// preparation holds back only the requests that arrived after it.
     pub fn run(
         self,
         mut jobs: mpsc::Receiver<Job>,
@@ -71,7 +74,7 @@ impl Worker {
         shutdown: Arc<AtomicBool>,
     ) {
         let Self {
-            mut generator,
+            generator,
             text,
             images,
             context,
@@ -82,96 +85,117 @@ impl Worker {
             images: images.as_ref(),
             context,
         };
-        let mut waiting: VecDeque<Waiting> = VecDeque::new();
-        let mut running: Vec<Running> = Vec::new();
-        // Finished requests whose last outputs wait for room in their channel.
-        let mut closing: Vec<(Job, VecDeque<Output>)> = Vec::new();
-        let mut alone_next = true;
-        ready.store(true, Ordering::Release);
-        loop {
-            let idle = waiting.is_empty() && running.is_empty() && closing.is_empty();
-            let mut arrived = Vec::new();
-            if idle {
-                match jobs.blocking_recv() {
-                    Some(job) => arrived.push(job),
-                    None => break,
-                }
-            }
-            while let Ok(job) = jobs.try_recv() {
-                arrived.push(job);
-            }
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-            waiting.extend(
-                arrived
-                    .into_iter()
-                    .filter_map(|job| prepare.accept(job, &shutdown)),
-            );
-            let step = (|| -> Result<bool> {
-                waiting.retain(|w| !cancelled(&w.job, &shutdown));
-                for r in extract(&mut running, |r| cancelled(&r.job, &shutdown)) {
-                    generator.retire(r.request);
-                }
-                closing.retain_mut(|(job, held)| flush(job, held, &shutdown) == Flush::Pending);
-                admit(&mut generator, &mut waiting, &mut running, &text, &eos)?;
-                for r in &mut running {
-                    flush(&r.job, &mut r.held, &shutdown);
-                }
-                let states: Vec<_> = running
-                    .iter()
-                    .map(|r| (r.held.is_empty(), generator.alone(&r.request)))
-                    .collect();
-                let Some(next) = turn(&states, alone_next) else {
-                    return Ok(false);
-                };
-                let stepped = match next {
-                    Turn::Alone(index) => {
-                        alone_next = false;
-                        let r = &mut running[index];
-                        let tokens =
-                            generator.advance(&mut r.request, true, r.job.request.ignore_eos)?;
-                        vec![(index, tokens)]
-                    }
-                    Turn::Together(indices) => {
-                        alone_next = true;
-                        together(&mut generator, &mut running, &indices)?
-                    }
-                };
-                for (index, tokens) in stepped {
-                    running[index].deliver(tokens)?;
-                }
-                for r in extract(&mut running, |r| r.done) {
-                    generator.retire(r.request);
-                    let (job, mut held) = (r.job, r.held);
-                    if flush(&job, &mut held, &shutdown) == Flush::Pending {
-                        closing.push((job, held));
+        let (accepted, prepared) = std::sync::mpsc::channel::<Waiting>();
+        std::thread::scope(|scope| {
+            let shutdown = &shutdown;
+            scope.spawn(move || {
+                while let Some(job) = jobs.blocking_recv() {
+                    let Some(w) = prepare.accept(job, shutdown) else {
+                        continue;
+                    };
+                    // The scheduler has stopped: it failed, or the server shuts down.
+                    if let Err(std::sync::mpsc::SendError(w)) = accepted.send(w) {
+                        send(&w.job, Output::Error(ApiError::unavailable()), shutdown);
                     }
                 }
-                Ok(true)
-            })();
-            match step {
-                Ok(true) => (),
-                Ok(false) => std::thread::sleep(OUTPUT_POLL),
-                Err(error) => {
-                    // No retry and no new work after any execution/text-decoding failure.
-                    eprintln!("native request failed: {error:#}");
-                    ready.store(false, Ordering::Release);
-                    // Synchronize/release device state before the jobs release admission.
-                    drop(generator);
-                    let jobs = running.into_iter().map(|r| r.job);
-                    let jobs = jobs.chain(waiting.into_iter().map(|w| w.job));
-                    for job in jobs.chain(closing.into_iter().map(|(job, _)| job)) {
-                        send(&job, Output::Error(ApiError::unavailable()), &shutdown);
-                    }
-                    return;
-                }
+            });
+            schedule(generator, prepared, &text, &eos, &ready, shutdown);
+        });
+    }
+}
+
+/// The scheduler over the prepared requests `prepared` gives, in arrival order, until it closes
+/// or shutdown ([`Worker::run`]).
+fn schedule(
+    mut generator: Generator,
+    prepared: std::sync::mpsc::Receiver<Waiting>,
+    text: &Text,
+    eos: &[i64],
+    ready: &AtomicBool,
+    shutdown: &AtomicBool,
+) {
+    let mut waiting: VecDeque<Waiting> = VecDeque::new();
+    let mut running: Vec<Running> = Vec::new();
+    // Finished requests whose last outputs wait for room in their channel.
+    let mut closing: Vec<(Job, VecDeque<Output>)> = Vec::new();
+    let mut alone_next = true;
+    ready.store(true, Ordering::Release);
+    loop {
+        let idle = waiting.is_empty() && running.is_empty() && closing.is_empty();
+        if idle {
+            match prepared.recv() {
+                Ok(w) => waiting.push_back(w),
+                Err(_) => break,
             }
         }
-        ready.store(false, Ordering::Release);
-        for r in running {
-            generator.retire(r.request);
+        waiting.extend(prepared.try_iter());
+        if shutdown.load(Ordering::Acquire) {
+            break;
         }
+        let step = (|| -> Result<bool> {
+            waiting.retain(|w| !cancelled(&w.job, shutdown));
+            for r in extract(&mut running, |r| cancelled(&r.job, shutdown)) {
+                generator.retire(r.request);
+            }
+            closing.retain_mut(|(job, held)| flush(job, held, shutdown) == Flush::Pending);
+            admit(&mut generator, &mut waiting, &mut running, text, eos)?;
+            for r in &mut running {
+                flush(&r.job, &mut r.held, shutdown);
+            }
+            let states: Vec<_> = running
+                .iter()
+                .map(|r| (r.held.is_empty(), generator.alone(&r.request)))
+                .collect();
+            let Some(next) = turn(&states, alone_next) else {
+                return Ok(false);
+            };
+            let stepped = match next {
+                Turn::Alone(index) => {
+                    alone_next = false;
+                    let r = &mut running[index];
+                    let tokens =
+                        generator.advance(&mut r.request, true, r.job.request.ignore_eos)?;
+                    vec![(index, tokens)]
+                }
+                Turn::Together(indices) => {
+                    alone_next = true;
+                    together(&mut generator, &mut running, &indices)?
+                }
+            };
+            for (index, tokens) in stepped {
+                running[index].deliver(tokens)?;
+            }
+            for r in extract(&mut running, |r| r.done) {
+                generator.retire(r.request);
+                let (job, mut held) = (r.job, r.held);
+                if flush(&job, &mut held, shutdown) == Flush::Pending {
+                    closing.push((job, held));
+                }
+            }
+            Ok(true)
+        })();
+        match step {
+            Ok(true) => (),
+            Ok(false) => std::thread::sleep(OUTPUT_POLL),
+            Err(error) => {
+                // No retry and no new work after any execution/text-decoding failure.
+                eprintln!("native request failed: {error:#}");
+                ready.store(false, Ordering::Release);
+                // Synchronize/release device state before the jobs release admission.
+                drop(generator);
+                let jobs = running.into_iter().map(|r| r.job);
+                let jobs = jobs.chain(waiting.into_iter().map(|w| w.job));
+                fail(
+                    jobs.chain(closing.into_iter().map(|(job, _)| job)),
+                    shutdown,
+                );
+                return;
+            }
+        }
+    }
+    ready.store(false, Ordering::Release);
+    for r in running {
+        generator.retire(r.request);
     }
 }
 
@@ -313,7 +337,7 @@ fn admit<'a>(
         {
             break;
         }
-        let w = waiting.pop_front().expect("a waiting request");
+        // The request leaves the queue once admitted: a failed admission leaves it to be told.
         let request = match &w.image {
             Some(image) => {
                 let started = Instant::now();
@@ -329,6 +353,7 @@ fn admit<'a>(
             }
             None => generator.admit(&w.ids, sampling, budget)?,
         };
+        let w = waiting.pop_front().expect("a waiting request");
         let r = &w.job.request;
         let eos = if r.ignore_eos { &[][..] } else { eos };
         let decoder = Decoder::new(&text.tokenizer, eos, r.stops());
@@ -439,6 +464,19 @@ fn flush(job: &Job, held: &mut VecDeque<Output>, shutdown: &AtomicBool) -> Flush
     }
     Flush::Done
 }
+/// Tell every job the server failed: each takes its error once its channel has room, so a
+/// client that does not read holds back no other's.
+fn fail(jobs: impl Iterator<Item = Job>, shutdown: &AtomicBool) {
+    let error = || VecDeque::from([Output::Error(ApiError::unavailable())]);
+    let mut failing: Vec<_> = jobs.map(|job| (job, error())).collect();
+    loop {
+        failing.retain_mut(|(job, held)| flush(job, held, shutdown) == Flush::Pending);
+        if failing.is_empty() {
+            return;
+        }
+        std::thread::sleep(OUTPUT_POLL);
+    }
+}
 fn cancelled(job: &Job, shutdown: &AtomicBool) -> bool {
     job.output.is_closed() || shutdown.load(Ordering::Acquire)
 }
@@ -484,6 +522,34 @@ mod tests {
         assert_eq!(turn(&states, false), Some(Turn::Alone(1)));
         assert_eq!(turn(&[(false, true), (false, false)], true), None);
         assert_eq!(turn(&[], true), None);
+    }
+
+    #[test]
+    fn a_failure_reaches_every_client_while_one_does_not_read() {
+        let semaphore = Arc::new(Semaphore::new(2));
+        let job = |capacity| {
+            let (output, receiver) = mpsc::channel(capacity);
+            let request = r#"{"model":"test","prompt":"hi"}"#;
+            let job = Job {
+                request: serde_json::from_str::<Request>(request).unwrap(),
+                output,
+                _permit: semaphore.clone().try_acquire_owned().unwrap(),
+            };
+            (job, receiver)
+        };
+        // The first client's channel is full and it does not read; the second's has room.
+        let ((full, mut unread), (open, mut reading)) = (job(1), job(1));
+        full.output
+            .try_send(Output::Started(1))
+            .unwrap_or_else(|_| panic!("empty channel"));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = shutdown.clone();
+        let worker = std::thread::spawn(move || fail([full, open].into_iter(), &flag));
+        assert!(matches!(reading.blocking_recv(), Some(Output::Error(_))));
+        assert!(matches!(unread.blocking_recv(), Some(Output::Started(1))));
+        assert!(matches!(unread.blocking_recv(), Some(Output::Error(_))));
+        worker.join().unwrap();
+        assert_eq!(semaphore.available_permits(), 2);
     }
 
     #[test]

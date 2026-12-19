@@ -12,6 +12,8 @@ import tempfile
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+#: The batched steps' widths a pack prepared to serve more than one request holds.
+BATCH_WIDTHS = (8, 16)
 
 
 def options(arguments):
@@ -84,11 +86,13 @@ def prepare(
     kv_cache_dtype="auto",
     images=False,
     drafts=0,
+    batch_widths=(),
 ):
     """Export weights and the same checkpoint's tokenizer/template into one serving bundle; ``context`` defaults to the
     checkpoint's window. With ``images`` the bundle answers images: the pack holds the vision tower, and the bundle
     the checkpoint's image processor config, its largest image bounded by the tower's widest program. ``drafts`` above
-    zero drafts that many tokens a step with the checkpoint's multi-token-prediction head."""
+    zero drafts that many tokens a step with the checkpoint's multi-token-prediction head. ``batch_widths`` are the
+    batched steps' widths, which decode several requests in one step."""
     from transformers import AutoConfig, AutoTokenizer
 
     from emmy.serving.native.prepare import default_context, export_checkpoint
@@ -110,6 +114,7 @@ def prepare(
         kv_cache_dtype=kv_cache_dtype,
         images=images,
         drafts=drafts,
+        batch_widths=batch_widths,
     )
     if images:
         (root / "preprocessor_config.json").write_text(json.dumps(_processor(model, revision)))
@@ -227,6 +232,8 @@ def launch(args, arguments):
             kv_cache_dtype=opts.kv_cache_dtype,
             images=opts.images,
             drafts=opts.drafts,
+            # Above one request the pack holds the design's batched steps; a pack that drafts loads none.
+            batch_widths=BATCH_WIDTHS if opts.max_num_seqs > 1 and not opts.drafts else (),
         )
         logger.info("Prepared native serving artifact: %s", root)
         if opts.export:

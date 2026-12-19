@@ -292,18 +292,13 @@ def _server(root, log, *flags):
             server.wait(timeout=60)
 
 
-async def _complete(client, prompt, *, temperature=0.0, budget=BUDGET, read=None, opened=None, hold=None):
+async def _complete(client, prompt, *, temperature=0.0, budget=BUDGET, read=None):
     """One streamed completion: its status, its tokens, when it started, when its first token came and when it
-    ended. With ``read`` the client leaves after that many events, cancelling the request. Once the response starts it
-    sets ``opened`` and reads nothing until ``hold`` is set, so the request keeps its slot."""
+    ended. With ``read`` the client leaves after that many events, cancelling the request."""
     body = {"model": "tiny", "prompt": " ".join(f"t{t}" for t in prompt), "max_tokens": budget, "ignore_eos": True}
     body |= {"temperature": temperature, "seed": 7, "stream": True}
     started, first, text, events = time.monotonic(), None, "", 0
     async with client.stream("POST", "/v1/completions", json=body) as response:
-        if opened is not None:
-            opened.set()
-        if hold is not None:
-            await hold.wait()
         if response.status_code != 200:
             return response.status_code, None, started, None, time.monotonic()
         async for line in response.aiter_lines():
@@ -359,11 +354,10 @@ def _report(name, results, started):
 
 def test_server_batches_concurrent_requests(pack):
     """The server at 8 and 32 requests, prompt lengths mixed, every fifth request sampled at temperature 0.8: at 8
-    with room for three regions, so most requests wait for one, and four more arrive than it accepts and are answered
-    busy; at 32 with the memory the utilization gives. Every accepted request's tokens are its solo run's, served one
-    request at a time; requests cancelled mid-stream free their regions (a server with room for one region at a time
-    still serves the next request), and the server's device memory after a long mixed run is what it held after the
-    first batch."""
+    with room for three regions, so most requests wait for one; at 32 with the memory the utilization gives. Every
+    request's tokens are its solo run's, served one request at a time; requests cancelled mid-stream free their
+    regions (a server with room for one region at a time still serves the next request), and the server's device
+    memory after a long mixed run is what it held after the first batch."""
     kind, root, tmp_path = pack
     _text_pack(root)
     log = tmp_path / "server.log"
@@ -372,37 +366,18 @@ def test_server_batches_concurrent_requests(pack):
     window, _ = _region_bytes(root, tmp_path, [])
 
     def agree(results, indices):
-        """The greedy requests' tokens are their solo runs'; a sampled one's are reported."""
-        tokens = _tokens(results)
-        for got, index in zip(tokens, indices, strict=True):
-            if temperatures[index] == 0.0:
-                assert got == solo[index], (index, got, solo[index])
-            elif got != solo[index]:
-                print(f"{kind}: sampled request {index} parted from its solo run")
+        """Every request's tokens are its solo run's: a sampled one draws from its own seed, step by step."""
+        for got, index in zip(_tokens(results), indices, strict=True):
+            assert got == solo[index], (index, temperatures[index], got, solo[index])
 
     with gpu_lock():
         with _server(root, log) as (base, _):
             solo = [_tokens(asyncio.run(_together(base, [p], temperatures=[t])))[0] for p, t in zip(prompts, temperatures, strict=True)]
         assert all(len(tokens) == BUDGET for tokens in solo)
         with _server(root, log, "--max-num-seqs", "8", "--kv-cache-memory-bytes", str(3 * window)) as (base, server):
-
-            async def overload():
-                # The eight read nothing until the four more have been answered, so all eight hold their slots.
-                async with httpx.AsyncClient(base_url=base, timeout=600) as client:
-                    opened, hold = [asyncio.Event() for _ in range(8)], asyncio.Event()
-                    running = [
-                        asyncio.create_task(_complete(client, p, temperature=t, opened=o, hold=hold))
-                        for p, t, o in zip(prompts[:8], temperatures[:8], opened, strict=True)
-                    ]
-                    await asyncio.gather(*(o.wait() for o in opened))
-                    busy = await asyncio.gather(*(_complete(client, p) for p in prompts[8:12]))
-                    hold.set()
-                    return await asyncio.gather(*running), busy
-
             started = time.monotonic()
-            accepted, busy = asyncio.run(overload())
+            accepted = asyncio.run(_together(base, prompts[:8], temperatures=temperatures[:8]))
             _report(f"{kind} at 8, room for 3", accepted, started)
-            assert [status for status, *_ in busy] == [429] * 4
             agree(accepted, range(8))
             baseline = _device_memory(server)
             for at in range(0, 32, 8):
@@ -431,8 +406,9 @@ def test_server_batches_concurrent_requests(pack):
 
 
 def test_server_admits_in_arrival_order(pack):
-    """A short request runs; a long one arrives whose region the memory holds only once the short one retires; then
-    a second short one, which would fit beside the first. It waits behind the long one: no request is skipped."""
+    """A short request runs; a long one arrives whose region the memory holds only once the short one retires; then,
+    while the first still runs, a second short one, which would fit beside it. It waits behind the long one: no
+    request is skipped."""
     kind, root, tmp_path = pack
     if kind != "gdn":
         pytest.skip("a short and a long request take regions of two sizes only past the window step")
@@ -448,11 +424,46 @@ def test_server_admits_in_arrival_order(pack):
 
         async def arrivals():
             async with httpx.AsyncClient(base_url=base, timeout=600) as client:
-                first = asyncio.create_task(_complete(client, short, budget=400))
-                await asyncio.sleep(0.3)
+                first = asyncio.create_task(_complete(client, short, budget=4000))
+                await asyncio.sleep(0.2)
                 second = asyncio.create_task(_complete(client, long))
-                await asyncio.sleep(0.3)
-                return await first, await second, await _complete(client, short)
+                await asyncio.sleep(0.2)
+                third = asyncio.create_task(_complete(client, short))
+                return await first, await second, await third
 
         first, second, third = asyncio.run(arrivals())
-    assert second[3] > first[4] and third[3] > second[4], (first[2:], second[2:], third[2:])
+    times = (first[2:], second[2:], third[2:])
+    assert third[2] < first[4], ("the second short request came after the first ended", times)
+    assert second[3] > first[4] and third[3] > second[4], times
+
+
+def test_server_answers_busy_above_its_requests(pack):
+    """With room for one region, a long prompt prefills a token a step and the requests after it wait for its region;
+    every request above ``--max-num-seqs`` is answered busy. The long prompt's first token comes after the busy
+    answers, so no accepted request could have ended and freed its slot before them."""
+    kind, root, tmp_path = pack
+    if kind != "gdn":
+        pytest.skip("only the Gated DeltaNet pack's context holds a prompt that prefills for seconds")
+    _text_pack(root)
+    rng = np.random.default_rng(4)
+    long = rng.integers(2, 64, size=8000).tolist()
+    shorts = [rng.integers(2, 64, size=8).tolist() for _ in range(5)]
+    window, _ = _region_bytes(root, tmp_path, [])
+    with (
+        gpu_lock(),
+        _server(root, tmp_path / "server.log", "--max-num-seqs", "3", "--kv-cache-memory-bytes", str(window)) as (base, _),
+    ):
+
+        async def overload():
+            async with httpx.AsyncClient(base_url=base, timeout=600) as client:
+                accepted = [asyncio.create_task(_complete(client, long))]
+                await asyncio.sleep(0.2)
+                accepted += [asyncio.create_task(_complete(client, p)) for p in shorts[:2]]
+                await asyncio.sleep(0.2)
+                busy = await asyncio.gather(*(_complete(client, p) for p in shorts[2:]))
+                return await asyncio.gather(*accepted), busy
+
+        accepted, busy = asyncio.run(overload())
+    assert [status for status, *_ in busy] == [429] * 3
+    assert accepted[0][3] > max(end for *_, end in busy), "the long prompt's prefill ended before the busy answers"
+    assert all(len(tokens) == BUDGET for tokens in _tokens(accepted))
