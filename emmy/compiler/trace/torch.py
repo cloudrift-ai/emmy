@@ -14,6 +14,8 @@ import math
 import operator
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from emmy.compiler.dtype import get as resolve_dtype
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
@@ -440,17 +442,29 @@ def _resolve_inputs(fx_node: Any, node_map: dict[str, NodeRef], g: Graph | None 
             # Inherit dtype from the consuming op's output — scalar literals
             # in mixed-dtype graphs (fp16 * 0.5, etc.) must stay in the
             # consumer's dtype to avoid widening every elementwise step. A
-            # bool-output consumer (a mask-construction comparison like
-            # ``x > 0.5``) compares in the operand's domain, not bool — the
-            # literal falls back to f32 there.
+            # bool-output consumer (a comparison like ``x > 0.5``) compares in
+            # the operand's domain, not bool: an integer scalar against an
+            # integer tensor at the tensor's dtype (a bool tensor's is i64), as
+            # torch promotes them, and any other literal at f32.
             dtype = _get_dtype(fx_node)
+            if dtype == "bool":
+                tensor = next((_get_dtype(t) for t in fx_node.args if hasattr(t, "meta")), "f32")
+                integer = isinstance(a, int) and tensor.startswith(("int", "uint", "bool"))
+                dtype = ("int64" if tensor == "bool" else tensor) if integer else "f32"
             # An open slice end (``sys.maxsize``) rounds past int64 as a float; any end past the dim means the same.
             if isinstance(a, int) and abs(a) > 2**62:
                 a = 2**62 if a > 0 else -(2**62)
+            # An integer scalar stays a whole number (a float rounds it past 2**53), wrapped to its dtype as torch
+            # wraps it: ``u == 300`` of a u8 tensor compares with 44.
+            np_dtype = np.dtype(resolve_dtype(dtype).np)
+            if isinstance(a, int) and np_dtype.kind in "iu":
+                bits = 8 * np_dtype.itemsize
+                a &= (1 << bits) - 1
+                a -= (1 << bits) if np_dtype.kind == "i" and a >> (bits - 1) else 0
             const_id = g.add_node(
-                op=ConstantOp(name=const_name, value=float(a)),
+                op=ConstantOp(name=const_name, value=a if isinstance(a, int) and np_dtype.kind in "iu" else float(a)),
                 inputs=[],
-                output=Tensor(const_name, (1,), "f32" if dtype == "bool" else dtype),
+                output=Tensor(const_name, (1,), dtype),
                 node_id=const_name,
             )
             node_map[const_name] = const_id
@@ -1529,6 +1543,13 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
                 raise NotImplementedError("aten.softplus currently supports only beta=1 and threshold=20")
             input_ids = input_ids[:1]
         canonical = _ATEN_TO_NUMPY.get(op_name, op_name)
+        if op_name == "div":
+            # ``rounding_mode`` says which quotient: none is the true one, "floor" the floor. No operation truncates.
+            mode = fx_node.args[2] if len(fx_node.args) > 2 else (fx_node.kwargs or {}).get("rounding_mode")
+            if mode == "trunc":
+                raise NotImplementedError("aten.div with rounding_mode='trunc' has no operation")
+            if mode == "floor":
+                canonical = "floor_divide"
         # Disambiguate gelu's tanh approximation from the default erf form
         # — the FX node carries ``kwargs={'approximate': 'tanh'}`` only in
         # that case, and the decomposition rule keys on op name.
