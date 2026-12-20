@@ -168,7 +168,7 @@ def test_split_workspace_preserves_output_axis_order(monkeypatch, free_order) ->
     assert tuple(dim.as_static() for dim in partial.output.shape) == (2, 4, 64, 256)
     # The piece is formed as its own kernel, which names its axes afresh: the tile axes are told by extent. Head and
     # channel fuse into one column axis, contiguous in ``b``; the row stays its own.
-    assert {axis.extent.as_static() for axis in sched_of(partial.op)._mn_for(partial.op.op)} == {64, 4 * 256}
+    assert {axis.extent.as_static() for axis in sched_of(partial.op).mn_of(partial.op.op)} == {64, 4 * 256}
     result.validate()
 
 
@@ -249,7 +249,7 @@ def test_a_matvec_partial_tiles_its_unit_row_not_the_partition(monkeypatch) -> N
     monkeypatch.setenv("EMMY_REDUCE", "g2k")
     (partial,) = [piece for piece in _tile_pieces(_matmul(m=1)) if len(piece.place.free) > 1]
     (node,) = [node for node in partial.views if node.as_contraction() is not None]
-    m, _ = sched_of(partial)._mn_for(node)
+    m, _ = sched_of(partial).mn_of(node)
     assert m.extent == Dim(1) and m.name not in node.as_contraction().shared_axes
 
 
