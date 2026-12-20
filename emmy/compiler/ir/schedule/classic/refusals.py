@@ -186,7 +186,7 @@ def _channel_dtype(tile: TileOp, node, target):
     """
     from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
 
-    dtypes = {edge_dtypes(edge, tile.inputs)[0] for edge in node.operands[1:]}
+    dtypes = {edge_dtypes(edge, tile.loaded)[0] for edge in node.operands[1:]}
     if len(dtypes) == 1:
         return next(iter(dtypes))
     # Streamed operands of several dtypes meet in a cell of 16 bits or fewer, which converts the others: the TF32
@@ -217,7 +217,7 @@ def _f32_product(tile: TileOp, target, node) -> bool:
 
     if node.chunked() or tile.packed_reading(node)[1] is not None:
         return False
-    return _family_dtype(tile, node, target, edge_dtypes(node.operands[0], tile.inputs)[0]) == F32
+    return _family_dtype(tile, node, target, edge_dtypes(node.operands[0], tile.loaded)[0]) == F32
 
 
 def _f32_as_bf16_atoms(tile: TileOp, target, node) -> tuple[str, ...]:
@@ -255,7 +255,7 @@ def _node_refusal(tile: TileOp, target, node, fragment_epilogue: bool, packed: t
     view = node.as_contraction()
     if view is None or (view.product.name, view.plus.name) != ("multiply", "add"):
         return "the mma atom realizes only the (multiply, add) semiring instance"
-    if not tile.inputs:
+    if not tile.loaded:
         return "no typed inputs expose operand dtypes"
     if tile.grid_sched.swept(node):
         # The pair is the sweep's, and each store of the region spells both.
@@ -280,7 +280,7 @@ def _node_refusal(tile: TileOp, target, node, fragment_epilogue: bool, packed: t
         return why
 
     a_edge = node.operands[0]
-    dtype = edge_dtypes(a_edge, tile.inputs)[0]
+    dtype = edge_dtypes(a_edge, tile.loaded)[0]
     if (pair := packed[1]) is not None:
         # The block-scaled cell's own three demands. Each states its reason here rather than
         # dropping the tier where the atom list is built, so a node that misses one says which.
@@ -425,9 +425,9 @@ def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None
     from emmy.compiler.ir.tile.ops import edge_dtypes  # noqa: PLC0415 — tile.ops reads this package; module level would cycle
 
     a_edge = node.operands[0]
-    dtype = edge_dtypes(a_edge, tile.inputs)[0]
+    dtype = edge_dtypes(a_edge, tile.loaded)[0]
     a_is_load = a_edge.as_slab() is not None
-    a_step = gmem_axis_step(a_edge.as_slab().load, node.axis, tile.inputs) if a_is_load else None
+    a_step = gmem_axis_step(a_edge.as_slab().load, node.axis, tile.loaded) if a_is_load else None
     shapes = {**tile.inputs, **tile.outputs}
     # The axes the fragment's (m, n) land on, trailing last: the grid's, or the sweep's (:meth:`Sched.mn_of`).
     landing = tile.grid_sched.mn_of(node) if tile.grid_sched.swept(node) else tile.place.free
@@ -906,16 +906,22 @@ class _Relation:
             object.__setattr__(self, name, frozendict(getattr(self, name)))
 
 
-def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, pairs, nests, allowed_works) -> str | None:
+def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, swept, pairs, nests, allowed_works) -> str | None:
     """Why ``pick`` cannot extend a prefix whose compatibility facts are ``relation``, or ``None``.
 
     ``pick`` is a site's tile choice or one of its supports; both carry ``node``, ``work``, ``axes`` and
-    ``fragments``, and the rules read nothing else. The shared-root, chain and nested-tile rules (``roots``,
+    ``fragments``, and the rules read nothing else. The shared-root, chain and nested-tile rules (``roots``, with
+    ``swept`` the sites whose output rides the block's sweep,
     ``pairs``, ``nests``: the kernel's) are the binder's dispatch applied at the offer; the inventory, canonical-form and physical-axis
     rules read the tile; the seam rule reads the claims, which only a support completes with its transport's K
     slab — so a choice passing here may still have no support that does."""
     node = pick.node
-    if site in roots and binds_root(node) and any(binds_root(relation.nodes[other]) for other in roots if other in relation.nodes):
+
+    def binds(at: NodeId, choice) -> bool:
+        # A tile over the block's sweep binds its own region, never the kernel's root (``_factor._swept_tiles``).
+        return binds_root(choice) and not (at in swept and choice.tile.is_tiled)
+
+    if site in roots and binds(site, node) and any(binds(other, relation.nodes[other]) for other in roots if other in relation.nodes):
         return "a second scheduled root on a projection its outputs do not partition by root"
     for root, member in pairs:
         if site not in (root, member):

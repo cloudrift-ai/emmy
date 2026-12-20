@@ -12,8 +12,8 @@ import torch
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.context import Context
 from emmy.compiler.ir.kernel import KernelOp
-from emmy.compiler.ir.pure.fold import binding_extents
-from emmy.compiler.ir.schedule.classic.refusals import _swept_root_refusal, _warp_atoms
+from emmy.compiler.ir.kernel.ir import MmaSyncPtx, Smem
+from emmy.compiler.ir.schedule.classic.refusals import _swept_root_refusal
 from emmy.compiler.ir.schedule.classic.schedule import classic_node_key, classic_state_keys
 from emmy.compiler.ir.stmt import Let, Loop
 from emmy.compiler.ir.tile import TileOp
@@ -51,7 +51,14 @@ _BF16 = (
     .replace("            state = state +", "            scores.append(q[:, c] @ k[:, c].transpose(1, 2))\n            state = state +")
     .replace("return torch.stack(outs, 1)", "return torch.stack(outs, 1), torch.stack(scores, 1)")
 )
+# And a second product of the same kind, the values against the keys: two tiles in one kernel.
+_TWO = (
+    _BF16.replace("outs, scores = [], []", "outs, scores, pairs = [], [], []")
+    .replace("            state = state +", "            pairs.append(v[:, c] @ k[:, c].transpose(1, 2))\n            state = state +")
+    .replace("torch.stack(scores, 1)", "torch.stack(scores, 1), torch.stack(pairs, 1)")
+)
 _NAMES = ("q", "k", "v", "state")
+_MMA = "mma_m16n8k16_bf16_f32"
 CTX = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
 
 
@@ -77,10 +84,25 @@ def _swept_sites(piece: TileOp) -> list[int]:
     ]
 
 
-def _row(keep: dict, piece: TileOp, site: int, tile: str, work: str) -> dict[str, str]:
-    """The pins of one tiled product over the sweep: the kept values, every state read straight from its buffer."""
+def _row(keep: dict, piece: TileOp, tiles: dict[str, str], work: str) -> dict[str, str]:
+    """The pins of the tiled products over the sweep, ``tiles`` by ``TILE`` key, every other product on no tile: the
+    kept values, every state read straight from its buffer."""
     states = {key: "" for key in classic_state_keys(piece)}
-    return {**keep, **states, "FAST_MATH": "off", "WORK": work, classic_node_key(piece, "TILE", site): tile}
+    untiled = {classic_node_key(piece, "TILE", site): "" for site in piece.family_sites["TILE"]}
+    return {**keep, **states, **untiled, "FAST_MATH": "off", "WORK": work, **tiles}
+
+
+def _mma_tiles(keep: dict, node, piece: TileOp, ctx) -> dict[str, str]:
+    """One mma tile of 16-bit operands at each site over the sweep the schedule offers one, by ``TILE`` key: the
+    first the offer lists."""
+    keys = {classic_node_key(piece, "TILE", site) for site in _swept_sites(piece)}
+    offers: dict[str, str] = {}
+    with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": "w1x2"}):
+        for leaf in iter_leaves(classic_forks(piece, piece.knobs, ctx, node=node)):
+            offers.update((key, leaf.knobs[key]) for key in keys - set(offers) if str(leaf.knobs.get(key, "")).startswith(f"{_MMA}/"))
+            if set(offers) == keys:
+                break
+    return offers
 
 
 def test_a_product_over_the_sweep_offers_a_tile() -> None:
@@ -100,7 +122,7 @@ def test_a_tile_over_the_sweep_is_walked_inside_the_rounds() -> None:
     the thread's position."""
     graph, keep, _, piece = _kept(_LINEAR)
     site = _swept_sites(piece)[0]
-    with pinned_knobs(_row(keep, piece, site, "f2x2", "t16x8")):
+    with pinned_knobs(_row(keep, piece, {classic_node_key(piece, "TILE", site): "f2x2"}, "t16x8")):
         lowered = Pipeline.build([*TILE_PASSES, "lowering/materialize"]).run(graph, ctx=CTX)
     (kernel_op,) = [node.op for node in lowered.nodes.values() if isinstance(node.op, KernelOp)]
     mn = piece.grid_sched.mn_of(piece.sites[site].node)
@@ -132,7 +154,7 @@ def _run(compiled, example) -> list[np.ndarray]:
 def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> None:
     graph, keep, _, piece = _kept(_LINEAR, Context.probe())
     (module, example, _) = graph_from_code(_LINEAR)[2]
-    with pinned_knobs(_row(keep, piece, _swept_sites(piece)[0], "f2x2", "t16x8")):
+    with pinned_knobs(_row(keep, piece, {classic_node_key(piece, "TILE", _swept_sites(piece)[0]): "f2x2"}, "t16x8")):
         compiled, kernels = compile_with_kernels(graph)
     assert len(kernels) == 1
     with torch.no_grad():
@@ -142,21 +164,35 @@ def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> N
     assert float(np.sqrt(np.mean(error**2))) < 1e-4 * float(np.sqrt(np.mean(exact**2)))
 
 
+def test_two_tiles_over_the_sweep_stage_through_slabs_of_their_own() -> None:
+    """Each tile's slabs, descriptors and barriers take names of their own, so two tiles in one kernel never share a
+    buffer."""
+    graph, keep, node, piece = _kept(_TWO)
+    tiles = _mma_tiles(keep, node, piece, CTX)
+    assert len(tiles) >= 2
+    with pinned_knobs(_row(keep, piece, tiles, "w1x2")):
+        lowered = Pipeline.build([*TILE_PASSES, "lowering/materialize"]).run(graph, ctx=CTX)
+    (kernel_op,) = [node.op for node in lowered.nodes.values() if isinstance(node.op, KernelOp)]
+    declared = [stmt.name for stmt in kernel_op.body.iter() if isinstance(stmt, Smem)]
+    assert len([stmt for stmt in kernel_op.body.iter() if isinstance(stmt, MmaSyncPtx)]) >= 2
+    assert len(declared) == len(set(declared))
+
+
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
-def test_a_tensor_core_tile_over_the_sweep_matches_eager_on_the_gpu() -> None:
-    """The scores take an mma tile inside the rounds, beside the state's products on the scalar tier."""
+@pytest.mark.parametrize("code", [_BF16, _TWO], ids=["one", "two"])
+def test_a_tensor_core_tile_over_the_sweep_matches_eager_on_the_gpu(code: str) -> None:
+    """The scores take an mma tile inside the rounds, beside the state's products on the scalar tier; with two
+    products of the kind, each takes its own."""
     ctx = Context.probe()
-    graph, keep, _, piece = _kept(_BF16, ctx)
-    with binding_extents(piece.extents):
-        (site,) = [site for site in _swept_sites(piece) if "mma_m16n8k16_bf16_f32" in _warp_atoms(piece, ctx, piece.sites[site].node)]
-    (module, example, _) = graph_from_code(_BF16)[2]
-    with pinned_knobs(_row(keep, piece, site, "mma_m16n8k16_bf16_f32/f1x1", "w1x2")):
+    graph, keep, node, piece = _kept(code, ctx)
+    tiles = _mma_tiles(keep, node, piece, ctx)
+    assert tiles
+    (module, example, _) = graph_from_code(code)[2]
+    with pinned_knobs(_row(keep, piece, tiles, "w1x2")):
         compiled, kernels = compile_with_kernels(graph)
     assert len(kernels) == 1
     with torch.no_grad():
         eager = [out.double().cpu() for out in module.cuda()(*(tensor.cuda() for tensor in example))]
-    got = _run(compiled, example)
-    for want in eager:
-        (have,) = [torch.from_numpy(out).reshape(want.shape) for out in got if out.size == want.numel()]
-        torch.testing.assert_close(have, want, rtol=2e-2, atol=2e-2)
+    for have, want in zip(_run(compiled, example), eager, strict=True):
+        torch.testing.assert_close(torch.from_numpy(have).reshape(want.shape), want, rtol=2e-2, atol=2e-2)

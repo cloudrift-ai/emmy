@@ -488,6 +488,12 @@ class TileOp(Op):
         return tuple(dict.fromkeys(spec.write.output for spec in self.output_specs if spec.write.output in loaded))
 
     @cached_property
+    def loaded(self) -> frozendict:
+        """The tensors this kernel's loads read, by name: its inputs, and the buffers of its own (:attr:`own_buffers`)
+        it stores and loads again."""
+        return frozendict({**self.inputs, **{name: self.outputs[name] for name in self.own_buffers if name in self.outputs}})
+
+    @cached_property
     def carries(self) -> bool:
         """Whether this kernel carries a state (:attr:`states`), so its steps run in order along its serial axis and
         the kernel stays one kernel — the classic schedule realizes the steps as one launch each over a state buffer,
@@ -776,6 +782,12 @@ class TileOp(Op):
         if not isinstance(self.op, Fold):
             return frozenset()
         return frozenset(self.node_id(root) for root in refused_roots(self.op, tuple(self.output_specs)))
+
+    @cached_property
+    def swept_sites(self) -> frozenset[NodeId]:
+        """The sites whose output rides a store's sweep, a loop of the block the grid does not bind (:meth:`Sched.swept`):
+        a tile there is walked by that loop."""
+        return frozenset(site for site in self.node_sites if self.grid_sched.swept(self.sites[site].node))
 
     @cached_property
     def chain_pairs(self) -> tuple[tuple[NodeId, NodeId], ...]:

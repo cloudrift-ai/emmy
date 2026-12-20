@@ -282,6 +282,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
                 support,
                 relation,
                 roots=self.tile_op.shared_roots,
+                swept=self.tile_op.swept_sites,
                 pairs=self.tile_op.chain_pairs,
                 nests=self.tile_op.nested_tiles,
                 allowed_works=None,

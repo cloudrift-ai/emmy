@@ -53,7 +53,7 @@ from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import BinaryExpression, Literal, TernaryExpression, Var
 from emmy.compiler.ir.kernel import Tile
-from emmy.compiler.ir.kernel.ir import Smem, Sync, TreeHalve, WarpBroadcast, WarpShuffle
+from emmy.compiler.ir.kernel.ir import Smem, Sync, TmaDescriptor, TreeHalve, WarpBroadcast, WarpShuffle
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Raster, Work
 from emmy.compiler.ir.schedule.classic.schedule import binds_root
@@ -178,7 +178,7 @@ def factorize(tile, root, store=None, sm_count: int = 0) -> Tile:
     ctx = Ctx(
         grid=tuple(tile.place.grid),
         serial=tuple(tile.place.serial),
-        inputs=tile.inputs,
+        inputs=tile.loaded,
         output=(root.output.name if root is not None else ""),
         workers=tile.workers,
         free=tuple(tile.place.free),
@@ -507,9 +507,27 @@ def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane:
             reduce_region=reduce_region,
             store=sink,
         )
-        stmt = _walked(sealed, {side.block for side in tile.mn}, lane)
+        stmt = _respelled(_walked(sealed, {side.block for side in tile.mn}, lane), frag_ns)
         body = _spliced(body, owned, names, stmt)
     return body
+
+
+def _respelled(stmt: Statement, prefix: str) -> Statement:
+    """``stmt`` with each shared-memory buffer and TMA descriptor it declares spelled under ``prefix``: the slabs of
+    two tiles in one kernel take two names. The loads and stores of a buffer rename with it (``rename_buffers``),
+    and so do the descriptor and barrier a TMA load and an mbarrier name."""
+    declared = {inner.name for inner in Body((stmt,)).iter() if isinstance(inner, (Smem, TmaDescriptor))}
+    names = {name: f"{prefix}{name}" for name in declared}
+
+    def walk(inner: Statement) -> Statement:
+        if inner.nested():
+            inner = inner.with_bodies(tuple(Body(tuple(walk(child) for child in body)) for body in inner.nested()))
+        fields = ("name", "desc", "mbar") if isinstance(inner, (Smem, TmaDescriptor)) else ("desc", "mbar")
+        spelled = {field: names[value] for field in fields if isinstance(value := getattr(inner, field, None), str) and value in names}
+        return inner.replace(**spelled) if spelled else inner
+
+    (renamed,) = Body((walk(stmt),)).rename_buffers(names)
+    return renamed
 
 
 def _walked(sealed: Tile, blocks: set[str], lane: Axis) -> Statement:
@@ -522,9 +540,12 @@ def _walked(sealed: Tile, blocks: set[str], lane: Axis) -> Statement:
         position = BinaryExpression("/", Var(lane.name), Literal(stride, "int")) if stride > 1 else Var(lane.name)
         decode.insert(0, Let(name=axis.name, value=BinaryExpression("%", position, Literal(extent, "int")), dtype=I32))
         stride *= extent
-    stmts: tuple = tuple(sealed.body)
+    # A shared buffer and a TMA descriptor are the block's, declared once ahead of the loops that walk the tile.
+    declared = tuple(stmt for stmt in sealed.body if isinstance(stmt, (Smem, TmaDescriptor)))
+    stmts: tuple = tuple(stmt for stmt in sealed.body if not isinstance(stmt, (Smem, TmaDescriptor)))
     for axis in reversed(tuple(axis for axis in sealed.axes if axis.name in blocks)):
         stmts = (Loop(axis=axis, body=Body(stmts)),)
+    stmts = (*declared, *stmts)
     if stride > lane.extent.as_static():
         raise UnbindableProjection(f"a tile over the sweep needs {stride} threads, and the block has {lane.extent.as_static()}")
     if stride < lane.extent.as_static() and any(isinstance(stmt, Sync) for stmt in sealed.body.iter()):
