@@ -240,8 +240,14 @@ fn renamed(body: &Body, kept: Option<HashSet<Name>>) -> Body {
 
 /// `body` with every scope's members in the canonical order: dependency-valid, then by the sibling's category and by
 /// what it gives under each of `numberings` in turn. `outer` are the names the scope around the body
-/// binds (`ordering_constraints_within`).
-fn ordered(body: &Body, numberings: &[Numbering], outer: &HashSet<Name>) -> Result<Body> {
+/// binds, and `types` the kernel's value types, under which updates of one accumulator may commute
+/// (`ordering_constraints_within`).
+fn ordered(
+    body: &Body,
+    numberings: &[Numbering],
+    outer: &HashSet<Name>,
+    types: Option<&HashMap<Name, DType>>,
+) -> Result<Body> {
     let rebuilt = body.try_map_each(&mut |stmt| {
         let nested = stmt.nested();
         if nested.is_empty() {
@@ -249,7 +255,7 @@ fn ordered(body: &Body, numberings: &[Numbering], outer: &HashSet<Name>) -> Resu
         }
         let bodies: Result<Vec<Body>> = nested
             .iter()
-            .map(|child| ordered(child, numberings, &HashSet::new()))
+            .map(|child| ordered(child, numberings, &HashSet::new(), types))
             .collect();
         Ok(with_bodies(stmt, bodies?))
     })?;
@@ -263,7 +269,7 @@ fn ordered(body: &Body, numberings: &[Numbering], outer: &HashSet<Name>) -> Resu
             Key::tuple([category].into_iter().chain(trees))
         })
         .collect();
-    let incoming = ordering_constraints_within(&rebuilt, true, outer);
+    let incoming = ordering_constraints_within(&rebuilt, true, outer, types);
     let order =
         rebuilt.topological_permutation(&incoming, Some(&|index| priorities[index].clone()))?;
     Ok(rebuilt.rebuilt(
@@ -285,7 +291,7 @@ pub fn fragment_order(body: &Body, outer: &HashSet<Name>) -> Result<Body> {
     }
     let unnamed = value_numbers(body, &|_| Key::None, Chains::Flat);
     let named = value_numbers(body, &spelled_key, Chains::Flat);
-    ordered(body, &[unnamed, named], outer)
+    ordered(body, &[unnamed, named], outer, None)
 }
 
 pub fn canonical_order(body: &Body) -> Result<Body> {
@@ -297,7 +303,12 @@ pub fn canonical_order(body: &Body) -> Result<Body> {
     if role.values().collect::<HashSet<_>>().len() < role.len() {
         numberings.push(value_numbers(&stmts, &spelled_key, Chains::Flat));
     }
-    let placed = ordered(&stmts, &numberings, &HashSet::new())?;
+    let placed = ordered(
+        &stmts,
+        &numberings,
+        &HashSet::new(),
+        Some(&value_types(&stmts)),
+    )?;
     let result = rename_ssa_sequential(&placed);
     let operand = ties::operand_ranks(&placed, &result, &numberings[0]);
     let operand_key = |name: &Name| operand.get(name).cloned().unwrap_or_else(ties::unranked);
