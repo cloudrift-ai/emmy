@@ -474,10 +474,16 @@ way that fails without it. What the design asks of them beyond the prototype:
    `f16` masks" of the rules below. No stored kernel holds a `where` of two f16 values. 25 of the 560 distinct
    kernels the 506 stored programs lower to re-key, all of them i64 `where`s that now take i64 from their values
    and say no type: the next token's choice, a MoE router's choice of experts, and the KV page decisions. On main
-   those computed in f32 under a bool test, wrong past 2**24. Left: a `maximum` or `minimum` of two integers
-   still computes in f32, wrong past 2**24 as the `where` was, since the operation table gives it no integer form;
-   the paging kernels take i64 minima of page indices (a small PR of its own; it re-keys integer maxima). A u8
-   statement has no PTX rule, a sum of two bytes on main too (the next PR that changes the PTX crate).
+   those computed in f32 under a bool test. Their indices stay far below 2**24, so that was latent, but the paging
+   program's eviction key, `(clock + 1) * (slots + 1) + slot`, grows with the pager's step counter: past 2**24, about
+   2**24 / (slots + 1) steps, main can give one slot to two pages or evict a page the step reads. Two of the 25 change
+   a value, that key's kernels, and only there; the other 23 give the same values. A traced f16 `where` keeps torch's
+   values on both builds (the trace declares it f16), and is now one `selp.b16`; a card test holds it to torch.
+   Left: a `maximum` or `minimum` of two integers still computes in f32, wrong past 2**24 as the `where` was, since
+   the operation table gives it no integer form; the paging kernels take i64 minima of page indices (a small PR of its
+   own; it re-keys integer maxima). An i64 sum with a bare loop index (`x * 9 + i`) is held as f32 after it, though
+   it stays i64 with the index named first; the stored paging key names it, and no sweep of the stored kernels ran. A
+   u8 statement has no PTX rule, a sum of two bytes on main too (the next PR that changes the PTX crate).
 4. A subroutine that only passes on another's result is merged into it (32 of the Gated DeltaNet chunks have one).
 5. A rewrite may assume that the values a kernel loads or computes are finite. Main already does where it folds
    `x - x` and `x * 0` to 0.

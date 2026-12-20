@@ -390,6 +390,36 @@ def test_a_where_of_two_halves_selects_at_f16_and_reads_its_test_as_it_stands():
     assert typed("bool c = a < b\nf32 v = where(c, a, b)")[-1] == "f32 v = where(c, a__f32, b__f32)"
 
 
+@requires_cuda
+def test_a_where_of_two_halves_and_what_reads_it_round_as_torch_does():
+    """``where(a > 0, a, b) * a + b`` on f16 is three f16 operations in torch, each rounded, and so it is on the card:
+    the ``where`` selects between the halves as they stand, and a product past 65504 is inf, even where the sum after
+    it would come back in range."""
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.ir.cuda import CudaOp
+    from emmy.compiler.trace.torch import trace_module
+
+    class Chain(torch.nn.Module):
+        def forward(self, a, b):
+            return torch.where(a > 0, a, b) * a + b
+
+    rng = np.random.default_rng(0)
+    a = torch.from_numpy((rng.standard_normal(1024) * 4).astype(np.float16))
+    b = torch.from_numpy((rng.standard_normal(1024) * 4).astype(np.float16))
+    a[:2], b[:2] = torch.tensor([300.0, 1.001]), torch.tensor([-30000.0, 1.0])
+    backend = CudaBackend()
+    compiled = backend.compile(trace_module(Chain(), (a, b)))
+    sources = "\n".join(n.op.kernel_source for n in compiled.nodes.values() if isinstance(n.op, CudaOp))
+    assert "selp.b16" in sources and "selp.f32" not in sources, sources
+    result, _ = backend.run(compiled, input_data={"a": a.numpy(), "b": b.numpy()})
+    out = next(iter(result.outputs.values())).reshape(-1)
+    expected = Chain()(a, b).numpy()
+    assert np.isinf(expected[0]) and np.isinf(out[0])
+    np.testing.assert_array_equal(out, expected)
+
+
 def test_a_where_of_two_long_integers_selects_at_i64_under_a_truth_value():
     """A ``where`` of two i64 values under a bool test is an i64 selection. Its test once took part in its type, so it
     computed in f32, and an index past 2**24 came back another index."""
