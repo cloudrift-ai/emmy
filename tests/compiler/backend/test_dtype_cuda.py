@@ -426,7 +426,19 @@ _PAST_F32 = 2**24 + 1  # the least whole number an f32 does not hold
 @requires_cuda
 @pytest.mark.parametrize(
     "case",
-    ["maximum", "clamp", "abs", "bitwise_not", "truth_plus", "index_sum", "true_divide", "floor_divide", "remainder"],
+    [
+        "maximum",
+        "clamp",
+        "abs",
+        "bitwise_not",
+        "truth_plus",
+        "index_sum",
+        "scalar_equal",
+        "count",
+        "true_divide",
+        "floor_divide",
+        "remainder",
+    ],
 )
 def test_an_operation_over_long_integers_gives_what_torch_gives(case):
     """i64 operations traced from torch, at values an f32 does not hold and with negative operands: each computes as
@@ -445,6 +457,8 @@ def test_an_operation_over_long_integers_gives_what_torch_gives(case):
         "bitwise_not": lambda x, y: ~x,
         "truth_plus": lambda x, y: (x > y) + x,
         "index_sum": lambda x, y: x * 9 + torch.arange(x.shape[0]),
+        "scalar_equal": lambda x, y: x == 2**24,
+        "count": lambda x, y: (x > y).sum(),
         "true_divide": lambda x, y: torch.div(x, y),
         "floor_divide": lambda x, y: torch.div(x, y, rounding_mode="floor"),
         "remainder": lambda x, y: x % y,

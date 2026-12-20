@@ -440,17 +440,22 @@ def _resolve_inputs(fx_node: Any, node_map: dict[str, NodeRef], g: Graph | None 
             # Inherit dtype from the consuming op's output — scalar literals
             # in mixed-dtype graphs (fp16 * 0.5, etc.) must stay in the
             # consumer's dtype to avoid widening every elementwise step. A
-            # bool-output consumer (a mask-construction comparison like
-            # ``x > 0.5``) compares in the operand's domain, not bool — the
-            # literal falls back to f32 there.
+            # bool-output consumer (a comparison like ``x > 0.5``) compares in
+            # the operand's domain, not bool: an integer scalar against an
+            # integer tensor at the tensor's dtype (a bool tensor's is i64), as
+            # torch promotes them, and any other literal at f32.
             dtype = _get_dtype(fx_node)
+            if dtype == "bool":
+                tensor = next((_get_dtype(t) for t in fx_node.args if hasattr(t, "meta")), "f32")
+                integer = isinstance(a, int) and tensor.startswith(("int", "uint", "bool"))
+                dtype = ("int64" if tensor == "bool" else tensor) if integer else "f32"
             # An open slice end (``sys.maxsize``) rounds past int64 as a float; any end past the dim means the same.
             if isinstance(a, int) and abs(a) > 2**62:
                 a = 2**62 if a > 0 else -(2**62)
             const_id = g.add_node(
                 op=ConstantOp(name=const_name, value=float(a)),
                 inputs=[],
-                output=Tensor(const_name, (1,), "f32" if dtype == "bool" else dtype),
+                output=Tensor(const_name, (1,), dtype),
                 node_id=const_name,
             )
             node_map[const_name] = const_id

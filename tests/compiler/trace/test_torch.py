@@ -179,6 +179,27 @@ def test_a_division_traces_to_the_quotient_its_rounding_mode_names(mode, operati
         trace_module(Div("trunc"), (x, y))
 
 
+@pytest.mark.parametrize(
+    ("form", "dtype", "scalar"),
+    [(lambda t: t == 2**24 + 1, "int64", "i64"), (lambda t: t > 0.5, "int64", "f32"), (lambda t: t > 0.5, "float16", "f32")],
+)
+def test_a_comparison_with_a_scalar_compares_in_the_tensors_domain(form, dtype, scalar):
+    """An integer scalar against an integer tensor is an integer of the tensor's dtype, as torch promotes them: 2**24 + 1
+    stays itself, where an f32 constant would round it to 2**24. A float scalar stays an f32 constant."""
+    import torch
+
+    from emmy.compiler.ir.base import ConstantOp
+    from emmy.compiler.trace.torch import trace_module
+
+    class Compare(torch.nn.Module):
+        def forward(self, t):
+            return form(t)
+
+    g = trace_module(Compare(), (torch.ones(2, dtype=getattr(torch, dtype)),))
+    (constant,) = [n for n in g.nodes.values() if isinstance(n.op, ConstantOp)]
+    assert constant.outputs[0].dtype.name == scalar
+
+
 def test_trace_bool_mask_ops():
     """Bool-output mask ops trace: the whole-model explicit-mask construction
     (comparisons feeding torch.where) carries dtype 'bool' on its outputs, and
