@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from functools import singledispatch
 from itertools import count
 
-from emmy.compiler.dtype import F32, INTEGER_NAMES
+from emmy.compiler.dtype import F32, INTEGER_NAMES, held
 from emmy.compiler.ir.address import flat_index
 from emmy.compiler.ir.elementwise import reduce_spelling
 from emmy.compiler.ir.expression import (
@@ -437,7 +437,7 @@ def _(stmt: Accum, ctx: RenderCtx) -> list[str]:
 @render_stmt.register
 def _(stmt: Init, ctx: RenderCtx) -> list[str]:
     ctx.ssa_dtypes[stmt.name] = stmt.dtype.name
-    return [f"{_pad(ctx.indent)}{type_name(stmt.dtype)} {stmt.name} = {_float_lit(float(stmt.identity))};"]
+    return [f"{_pad(ctx.indent)}{type_name(stmt.dtype)} {stmt.name} = {_seed_lit(held(stmt.identity, stmt.dtype))};"]
 
 
 @render_stmt.register
@@ -496,13 +496,22 @@ def _seeds(node: Loop, ctx: RenderCtx) -> list[str]:
     for s in node.body:
         if isinstance(s, Accum) and s.name not in seen:
             seen.add(s.name)
-            identity = s.op.identity
-            if identity is None:
+            dtype = s.dtype or F32
+            start = s.op.seed(dtype)
+            if start is None:
                 raise ValueError(f"Accum {s.name!r} op {s.op.name!r} has no identity")
             if node.seed:
-                out.append(f"{_pad(ctx.indent)}{type_name(s.dtype)} {s.name} = {_float_lit(float(identity))};")
+                out.append(f"{_pad(ctx.indent)}{type_name(s.dtype)} {s.name} = {_seed_lit(start)};")
             ctx.ssa_dtypes[s.name] = (s.dtype or F32).name
     return out
+
+
+def _seed_lit(start: float | int) -> str:
+    """A fold's start as a C literal. A negative integer is one past it less one: an integer type's lowest value is
+    no literal in C."""
+    if isinstance(start, float):
+        return _float_lit(start)
+    return f"{start + 1} - 1" if start < 0 else str(start)
 
 
 def _extent_c(node: Loop, ctx: RenderCtx) -> str:

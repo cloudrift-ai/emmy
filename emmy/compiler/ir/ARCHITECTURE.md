@@ -389,7 +389,7 @@ expressions among other things is read by a subclass of `Parser`, which takes ea
 | `IntegerPolyhedron`                                                          | The one reading of a condition: the integer points a conjunction of affine comparisons over loop coordinates holds at, built a constraint at a time (GLOSSARY). The normal form spells a condition from it, and every step or pass that asks what a condition says (a range, a pinned coordinate, whether a test follows or cannot hold) asks it; none matches a spelling. |
 | `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. The rule is the crate's (`types.rs`), which the merge of a sum's terms asks too. |
 | `assigned_dtype`                                                             | The dtype an assignment that says none computes at: `promoted_dtype`, but f32 for an f16 square or power. The compiler stamps it and the normal form reads it. |
-| `folded_dtype`                                                               | The dtype a fold holds: a max or a min its values' own, any other the widest of their kind (i64 for an integer, f32 for a float). The compiler stamps it, the cut types a reduction's workspace by it, and the normal form reads it. |
+| `folded_dtype`                                                               | The dtype a fold by an operation (its name) holds: a max or a min its values' own, any other the widest of their kind (i64 for an integer, f32 for a float). The compiler stamps it, the cut types a reduction's workspace by it, and the normal form reads it. |
 
 ## `frontend/ir.py`
 
@@ -715,7 +715,8 @@ definition of its own, `name = (dtype)source`, a `CastExpression` whose target i
 `Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the buffer's
 element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number, it is
 converted once. A literal operand is spelled at its operation's dtype. A name the body only reads (an axis, a symbolic
-size, a thread coordinate) is an integer. The nodes of one affine region compute at one dtype and stay one definition.
+size, a thread coordinate) is an integer. The nodes of one affine region compute at one dtype and stay one definition;
+a sum of whole numbers inside a sum of another type is a definition of its own from the start of normalization.
 The normal form joins a definition into its reader's region only where both compute at one type and no two
 whole-number terms of another type than the sum would meet in it: two such terms, or one negated ahead of every added
 one, compute at their own type, and a byte wraps. `check_types` (the crate's `types` module, exported by the statement package) is the same property as
@@ -1606,7 +1607,9 @@ it in-process via cppyy / Cling (cached by the rendered source), then calls it w
 output array. One output returns an array; multiple outputs return a tuple in the operation's graph-populated ABI
 order. Each Write's own scope determines its output shape, so independent sibling nests may reuse axis names with
 different extents. This powers `LoopOp.forward`, so post-fusion graphs run through the default `Backend.run` topo-walk
-like any pre-fusion graph.
+like any pre-fusion graph. A fold starts from its operation's identity as its type holds it (`ElementwiseImpl.seed`): an
+integer type holds no infinity and no stand-in for one, so an integer maximum starts from the type's lowest value and a
+minimum from its highest, as a scan's seed and the PTX compiler's integer states do.
 
 ## `tile/`
 

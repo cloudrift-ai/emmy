@@ -81,8 +81,8 @@ def test_reduce_multiset_distinguishes_one_vs_two_reduce():
     two = structure_features(_softmax_body())
     assert one["S_n_reduce_loop"] == 1.0
     assert two["S_n_reduce_loop"] == 2.0
-    assert two["S_reduce_max"] == 1.0 and two["S_reduce_add"] == 1.0
-    assert "S_reduce_max" not in one
+    assert two["S_reduce_maximum"] == 1.0 and two["S_reduce_add"] == 1.0
+    assert "S_reduce_maximum" not in one
     assert one != two
 
 

@@ -163,3 +163,13 @@ def test_an_fp8_decode_is_a_float_value():
     )
     typed = str(explicit_conversions(body, {"scale": F8E4M3, "lhs": F32, "out": F32}, frozenset())).splitlines()
     assert "f32 v = (f32)s" in typed, typed
+
+
+@pytest.mark.parametrize(("op", "start"), [("maximum", "-2147483647 - 1"), ("minimum", "2147483647"), ("add", "0")])
+def test_an_integer_fold_starts_from_its_types_bound(op, start):
+    """An integer type holds no infinity: a maximum over ``i32`` starts from the type's lowest value and a minimum from
+    its highest, as a scan's seed does. A float stand-in (``-1e+30f``) converted to an integer is undefined in C."""
+    ctx = RenderCtx()
+    ctx.ssa_dtypes.update(x="i32")
+    lines = render_typed(parse_body(f"for k in 0..4:\n  i32 t <- {op}(t, x) over k"), ctx)
+    assert lines[0] == f"    int t = {start};", lines
