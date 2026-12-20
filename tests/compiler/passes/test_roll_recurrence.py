@@ -1178,9 +1178,9 @@ def _every_value_kept(lifted) -> dict[str, str]:
 def _every_value_held() -> tuple[dict[str, str], int]:
     """The pins that keep every value of the chunk rule's kernel, and how many buffers of its own it holds in shared
     memory: its two states and one a kept value. Its products take no tile, so the storage is the prior's only
-    choice."""
+    choice: the bare pin reaches every product, wherever the form places it."""
     keep = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
-    return {**keep, "TILE@map.2/map.2/inner": "", "TILE@map.6/inner": ""}, 2 + len(keep)
+    return {**keep, "TILE": ""}, 2 + len(keep)
 
 
 def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -> None:
