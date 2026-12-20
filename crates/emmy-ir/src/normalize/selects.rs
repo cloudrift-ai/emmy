@@ -1804,11 +1804,10 @@ for i in 0..8:
         let seen = normal(&chunks("", &sums("  ")));
         assert!(!seen.contains("select"), "{seen}");
         assert_eq!(seen.matches(" <- add(").count(), 1, "{seen}");
-        // The one sum is read at the quotient of the joined coordinate, which every chunk's rows share: it is
-        // repeated work, a subroutine over the four chunks.
-        assert!(seen.contains("(p0 in 0..4) -> acc0:"), "{seen}");
-        assert!(seen.contains("load k[8 * p0 + a0]"), "{seen}");
-        assert!(seen.contains("](a0 / 8)"), "{seen}");
+        // The one sum is read at the quotient of the joined coordinate, which is a loop of its own: the sum stands in it,
+        // once per chunk, ahead of the chunk's rows.
+        assert!(!seen.contains(") -> "), "{seen}");
+        assert!(seen.contains("load k[8 * a0 + a1]"), "{seen}");
         assert_eq!(normal(&chunks(&sums(""), "")), seen);
         // A test that compares the chunk's number, the coordinate's quotient, says the same ranges: one form.
         let by_number = chunks("", &sums("  ")).replace(

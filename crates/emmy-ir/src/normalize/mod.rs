@@ -288,7 +288,14 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             stmts.clone()
         };
         let read = fold_neutral_operands(&fold_literal_wheres(&inline_literals(&merged)));
-        let simplified = simplify_body(&read)?;
+        let mut simplified = simplify_body(&read)?;
+        // A loop read by its digits is their loops, of what the simplification left: a quotient of a quotient is one.
+        if canonical_loops {
+            let split = split_coordinates(&simplified);
+            if !split.ptr_eq(&simplified) {
+                simplified = simplify_body(&split)?;
+            }
+        }
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
         if settled && simplified == *stmts {

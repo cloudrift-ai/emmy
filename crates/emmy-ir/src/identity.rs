@@ -730,8 +730,8 @@ mod tests {
         let first = normal(&make(["batch", "row", "column"], [0, 1, 2]));
         let second = normal(&make(["b", "m", "n"], [2, 0, 1]));
         assert_eq!(first, second);
-        // The three loops nest in that order: each header one level deeper, the batch outermost.
-        let headers: Vec<&str> = first.lines().take(3).collect();
+        // The loops nest in that order: each header one level deeper, the batch outermost as its two digits.
+        let headers: Vec<&str> = first.lines().take(4).collect();
         let depths: Vec<usize> = headers
             .iter()
             .map(|header| header.find("for ").unwrap())
@@ -740,8 +740,8 @@ mod tests {
             .iter()
             .map(|header| header.split(" in ").nth(1).unwrap())
             .collect();
-        assert_eq!(depths, [0, 2, 4], "{first}");
-        assert_eq!(extents, ["0..6:", "0..128:", "0..128:"], "{first}");
+        assert_eq!(depths, [0, 2, 4, 6], "{first}");
+        assert_eq!(extents, ["0..2:", "0..3:", "0..128:", "0..128:"], "{first}");
     }
 
     /// Axis and parent provenance names cannot choose the order of otherwise ambiguous loops.
