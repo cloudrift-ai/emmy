@@ -10,8 +10,9 @@
 //!   ([`rejoined`]).
 //! - *One coordinate.* Two coordinates correspond where the nests touch one buffer at one position by them, by the
 //!   same expression: first where one nest stores what the other loads, then where both load or both store. The
-//!   coordinates left go by their extent: each nest in turn gives each the first free coordinate of the nest joined so
-//!   far ([`by_extent`]). No two coordinates of one nest are one, nor two of different extents.
+//!   coordinates left go by their extent once they are cut, a digit to a digit and a whole loop to a whole loop: each
+//!   nest in turn gives each the first free coordinate of the nest joined so far ([`by_extent`]). No two coordinates of
+//!   one nest are one, nor two of different extents.
 //! - *What is legal* is asked of every correspondence first ([`Shared::refuse`]): a buffer one nest stores and another
 //!   touches is touched at the merged coordinate at every access, beside one value of every other name the two indices
 //!   read. The steps of a state run in order, so there a load of an earlier step is legal too.
@@ -72,6 +73,7 @@ pub fn merge_sibling_nests(body: &Body) -> Result<Body> {
         read = read_over(&nests, &cuts)?;
         shared = Shared::of(&mut read)?;
     }
+    by_extent(&read, &mut shared);
     let waiting = |nests: &[usize]| {
         let stores = nests.iter().flat_map(|nest| read[*nest].stores());
         circular(stores.map(|own| own.buffer))
@@ -1047,7 +1049,6 @@ impl Shared {
             .iter()
             .map(|(class, held)| (*class, held.len()))
             .collect();
-        by_extent(read, &mut shared);
         Ok(shared)
     }
 
@@ -1265,8 +1266,12 @@ fn touched_alike(read: &[Read]) -> BTreeSet<(Coordinate, Coordinate)> {
 }
 
 /// Each nest in turn gives each coordinate no nest before it has the first free coordinate of equal extent of the nest
-/// joined so far, in the order that nest's loops stand in.
+/// joined so far, in the order that nest's loops stand in. A loop is whole where some nest walks it whole, and meets
+/// only a whole loop; a digit meets only a digit: a chunk of 2 tokens would meet a digit where a chunk of 3 does not.
 fn by_extent(read: &[Read], shared: &mut Shared) {
+    let whole = |shared: &Shared, class: usize| {
+        (shared.members[&class].iter()).any(|at| digits_of(&read[at.nest], at.index).len() == 1)
+    };
     let mut joined: Vec<usize> = Vec::new();
     for nest in read {
         for held in &nest.coordinates {
@@ -1275,7 +1280,8 @@ fn by_extent(read: &[Read], shared: &mut Shared) {
                 continue;
             }
             let mut free = joined.clone();
-            free.retain(|other| shared.joins(read, *other, class));
+            let kind = whole(shared, class);
+            free.retain(|other| whole(shared, *other) == kind && shared.joins(read, *other, class));
             if free.len() > 1 {
                 let order = shared.order(read).unwrap_or_default();
                 free.sort_by_key(|other| order.iter().position(|held| held == other));
@@ -2332,6 +2338,51 @@ for c in 0..8:
     p[a0, a1] = in0
     o[a1, a0] = in1";
         assert_eq!(merged(kernel), shared);
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// A whole loop meets no digit by extent: `t8` is one nest whether it is stored in the loops of `t12` or in a loop of
+    /// its own, and the loop of six of `t16` meets it in neither.
+    #[test]
+    fn a_whole_loop_meets_no_digit_by_extent() {
+        let head = "for i in 0..6:
+  a = load y[i]
+  b = tanh(a)
+  t16[i] = b
+  t3[i] = a
+";
+        let own = "for i in 0..6:
+  c = load y[5 - i]
+  d = load x[i]
+  e = c - d
+  t8[i] = e
+for p in 0..2:
+  for q in 0..3:
+    c = load y[5 - 3 * p - q]
+    d = load x[3 * p + q]
+    e = c - d
+    t12[p, q] = e";
+        let digits = "for p in 0..2:
+  for q in 0..3:
+    c = load y[5 - 3 * p - q]
+    d = load x[3 * p + q]
+    e = c - d
+    t8[3 * p + q] = e
+    t12[p, q] = e";
+        let shared = "for a0 in 0..6:
+  in0 = load y[a0]
+  v0 = tanh(in0)
+  t16[a0] = v0
+  t3[a0] = in0
+for a1 in 0..2:
+  for a2 in 0..3:
+    in1 = load y[-(3 * a1) - a2 + 5]
+    in2 = load x[3 * a1 + a2]
+    v1 = in1 - in2
+    t8[3 * a1 + a2] = v1
+    t12[a1, a2] = v1";
+        assert_eq!(merged(&format!("{head}{own}")), shared);
+        assert_eq!(merged(&format!("{head}{digits}")), shared);
         assert_eq!(merged(shared), shared);
     }
 
