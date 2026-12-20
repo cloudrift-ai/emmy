@@ -1,0 +1,25 @@
+# A total and a reader of the total in one body: the outer loop is shared, the inner loops are not, since the reader
+# needs the finished total.
+# body
+for i in 0..8:
+  for k in 0..16:
+    f32 s = load S[i, k]
+    acc <- add(acc, s) over k
+  T[i] = acc
+for i in 0..8:
+  for k in 0..16:
+    f32 s = load S[i, k]
+    f32 t = load T[i]
+    r = s / t
+    R[i, k] = r
+# form
+for a0 in 0..8:
+  for a1 in 0..16:
+    f32 in0 = load S[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+  T[a0] = acc0
+  f32 in1 = load T[a0]
+  for a2 in 0..16:
+    f32 in2 = load S[a0, a2]
+    v0 = in2 / in1
+    R[a0, a2] = v0

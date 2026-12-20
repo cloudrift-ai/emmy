@@ -484,6 +484,32 @@ way that fails without it. What the design asks of them beyond the prototype:
    own; it re-keys integer maxima). An i64 sum with a bare loop index (`x * 9 + i`) is held as f32 after it, though
    it stays i64 with the index named first; the stored paging key names it, and no sweep of the stored kernels ran. A
    u8 statement has no PTX rule, a sum of two bytes on main too (the next PR that changes the PTX crate).
+   **Integers: done in #1617.** One rule, in the crate (`dtype::promote`, the `integer` field of the operation
+   table): an operation with an integer meaning whose operands are all whole numbers computes at their integer type.
+   A maximum, a minimum, an abs, a square, a copy, a bitwise not and a choice now have one. A loop index is an i32 and
+   a cast has its target's type. Over truth values alone, a bitwise operation, a maximum, a minimum or a choice keeps a
+   truth value; any other operation is an i32, as C promotes them, so `c + c` is `2 * c` as the normal form writes it,
+   and a count of truth values folds at i64 (`folded`). A true division and a float literal make the operation a
+   float one. Integer algebra declared a narrower integer, or a bitwise not, computes at its operands' type and
+   converts. The trace holds an integer scalar whole, wrapped to its tensor's dtype, traces
+   `div(rounding_mode="floor")` as a floor division and refuses `"trunc"`. Main was wrong at any size for a true
+   division of integers (7 / 2 gave 3.0), for a truncating one (-7 / 2 gave -4), and for `~x` of an integer (a logical
+   not: `~7` gave 0); past 2**24 for an integer maximum, minimum, abs, a truth value in a sum and a scalar in a
+   comparison (`x == 2**24 + 1`); past 2**53 for any integer scalar. No stored program reaches any of these at the
+   sizes it serves. 34 of the 560 distinct kernels re-key in 29 programs, none with another value: integer maxima and
+   minima lose a declared i64 (image-row clamps, page decisions), an `&` or `|` of truth values loses a declared bool
+   (page decisions, MoE router), and a cast of an integer to f32 in weight dequantization is now an explicit
+   conversion, which main kept only in a buffer's type and fusion dropped. An address is computed in 64 bits whatever
+   the cell count: each index part is widened as it is scaled, and a grid past 2**32 threads decodes in 64 bits (a PTX
+   test holds a 2**34-cell buffer). Left, each refused or exact in every stored program:
+   - `div(rounding_mode="trunc")` of integers is refused in the trace; it needs one table row and `div.s64`.
+   - `fmod` of integers computes in f32 and the PTX refuses it; `relu`, `floor`, `ceil` and `trunc` of integers
+     compute in f32 (no integer meaning in the table).
+   - u8 arithmetic has no PTX rule.
+   - A gather's row `(int)v` is held at 32 bits, which needs a table of more than 2**31 rows.
+   - The type pass gives a subroutine call's result no type, so Loop IR that still holds a call (a recurrence the
+     normal form keeps, as the MoE router's page count) types an integer sum over it at f32. No compiled kernel holds
+     one: a cut stores the recurrence's value and the kernel reads it back at i64.
 4. A subroutine that only passes on another's result is merged into it (32 of the Gated DeltaNet chunks have one).
 5. A rewrite may assume that the values a kernel loads or computes are finite. Main already does where it folds
    `x - x` and `x * 0` to 0.
@@ -791,11 +817,19 @@ with the memos empty.
 
 Each goes to the PR of the four rules the user kept (under "Found after PR 9b"), with its kernel or seed as a test.
 
-- **Wrong answer, on main too:** a guarded index reads a cell its source could name but never takes.
-  `X[0 == k ? (0 == i ? 0 : 3) : 1]` is read under `0 == k`; the integer polyhedron does not see that `k == 0`,
-  `k >= i` and `i >= 1` cannot all hold.
-- **Wrong answer, on main too:** a range read under its guard may widen inside its axis, but a load of
-  `X[2 * i - 2 * j]` inside the axis is not inside the buffer. Each load's index has to be checked over the new walk.
+- **Closed by #1608 (PR A), both wrong answers:** a guarded index read a cell its source could name but never takes
+  (`X[0 == k ? (0 == i ? 0 : 3) : 1]` under `0 == k`), and a range read under its guard widened inside its axis while
+  a load of `X[2 * i - 2 * j]` in it read past the buffer. The rule: a read moves only where every cell it then reads
+  lies between two cells the given read is proved to take, position by position, and a range moves only where every
+  read of memory inside it stays between two of the given walk. A cell is proved taken by a point where the read runs,
+  with exact eliminations over the integer polyhedron. The crate's random-kernel check now holds a form to the cells
+  the source reads, not to its buffer's widest index, and eight reviewed kernels hold the two faults and their
+  neighbours (a whole number of the walked axis, a stepped walk, a subroutine's box). What it costs: a read inside a
+  subroutine never moves by its parameter's box, since no caller is known to read every cell of it, and a guard whose
+  cells no point proves stays. No stored program changes form. Left, on main too and the same with it, from its
+  review: a step whose place is read from a `let` is wrong and not final (H7, K1, K2); a step read through a choice
+  reads past the source (H8, H9); two kernels raise that the rounds did not settle (J5, J7); one is not final (B13).
+  They go to the next PR of the form, each with its kernel.
 - A loop of one trip written out seeds a maximum or minimum with the ±1e30 stand-in, which a spelled infinity does not
   survive, and a start of -inf times a computed zero folds to 0. On main too.
 - The order tells two loads apart by buffer name where their indices differ only in integers (`x[a0]` beside

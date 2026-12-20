@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use super::normalize_body;
-use super::testing::{afresh, body, text};
+use super::testing::{afresh, body, both_orders, text};
 use crate::Name;
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
@@ -28,9 +28,6 @@ struct Run {
     /// The least and the last place read of each dimension of each buffer.
     read: HashMap<(Name, usize), (i64, i64)>,
     stored: HashMap<(Name, Vec<i64>), f64>,
-    /// Whether a loop walks its whole axis where its range reads another: a load may be read at every place its loops
-    /// reach, as a test around the value skips no load either.
-    whole: bool,
     /// The values of the subroutines called so far, by the subroutine, the recurrence it reads, and the place.
     called: HashMap<(usize, usize, Vec<i64>), Num>,
 }
@@ -168,11 +165,8 @@ fn evaluated(e: &Expression, at: &Values, types: &Types, stated: Option<DType>) 
 }
 
 impl Run {
-    fn of(kernel: &Body, whole: bool) -> Run {
-        let mut run = Run {
-            whole,
-            ..Run::default()
-        };
+    fn of(kernel: &Body) -> Run {
+        let mut run = Run::default();
         let types = value_types(kernel);
         run.body(kernel, &mut Values::new(), &types, &mut Vec::new(), None);
         run
@@ -222,6 +216,13 @@ impl Run {
         for stmt in kernel.stmts() {
             match &**stmt {
                 Statement::Loop(l) => self.trips(l, at, types, open, walk),
+                Statement::Cond(c) => {
+                    let taken = match evaluated(&c.cond, at, types, None).truthy() {
+                        true => &c.body,
+                        false => &c.else_body,
+                    };
+                    self.body(taken, at, types, open, walk);
+                }
                 Statement::Load(load) => {
                     let place = (load.input, Self::place(&load.index, at));
                     for (dimension, at) in place.1.iter().enumerate() {
@@ -316,16 +317,13 @@ impl Run {
                 at.insert(accum.name, Num::Float(f64::from(nothing as f32)));
             }
         }
-        let (from, to) = match &l.range {
-            Some((from, to))
-                if !self.whole || (from.as_literal().is_some() && to.as_literal().is_some()) =>
-            {
+        let (first, last) = match &l.range {
+            Some((from, to)) => {
                 let place = Self::place(&[from.clone(), to.clone()], at);
-                (Num::Int(place[0]), Num::Int(place[1]))
+                (place[0], place[1])
             }
-            _ => (Num::Int(0), Num::Int(l.axis.extent.as_static().unwrap())),
+            None => (0, l.axis.extent.as_static().unwrap()),
         };
-        let (first, last) = (from.as_int().unwrap(), to.as_int().unwrap());
         let inside = first >= 0 && last <= l.axis.extent.as_static().unwrap();
         assert!(inside || last <= first, "a range leaves its axis");
         open.push(l.axis.name);
@@ -744,11 +742,10 @@ impl Made {
 /// for what [`read_while_running`] says.
 fn checked(given: &str) -> String {
     let normal = normalize_body(&body(given)).unwrap_or_else(|e| panic!("{e}\n{given}"));
-    let (want, got) = (Run::of(&body(given), false), Run::of(&normal, false));
-    let reached = Run::of(&body(given), true).read;
+    let (want, got) = (Run::of(&body(given)), Run::of(&normal));
     let told = || format!("{given}\n\n{}", text(&normal));
     for (buffer, (least, last)) in &got.read {
-        let (from, to) = reached[buffer];
+        let (from, to) = want.read[buffer];
         let inside = *least >= from.min(0) && *last <= to;
         assert!(inside, "{buffer:?} is read at {least}..={last}\n{}", told());
     }
@@ -796,6 +793,38 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
+    (
+        "a ranged walk read only at the row its guard picks, which main moved past the cells it reads (seed 20303270, shrunk)",
+        "for i1 in 0..1:
+  for k2 in 0..3:
+    for k4 in (1 <= k2 ? k2 - 1 : 0)..2:
+      f32 x6 = load W[3 - k4 - k2]
+      t5 <- maximum(t5, x6) over k4
+    let f32 z17 = 0.0
+    v18 = select:
+      t5 when k2 == i1
+      z17 when true
+    t3 <- add(t3, v18) over k2
+  O[i1] = t3",
+    ),
+    (
+        "a test pinned by two bounds once a coordinate is read in, under two spellings (seed 21605499, shrunk)",
+        "for i1 in 0..2:
+  for k8 in 0..4:
+    f32 x11 = load X[k8 < i1 ? k8 : i1, 13 - k8 - i1]
+    for k14 in (1 <= k8 ? k8 - 1 : 0)..k8 + 1 of 4:
+      f32 x16 = load W[1, 0 == k14 ? i1 : 1]
+      t15 <- add(t15, x16) over k14
+      f32 x18 = load X[2 * k14, 13 - k14 - i1]
+      t17 <- add(t17, x18) over k14
+    f32 v19 = t15 + t17
+    let f32 z20 = 0.0
+    v21 = select:
+      v19 when 0 == k8
+      z20 when true
+    t13 <- add(t13, v21) over k8
+  O26[i1] = t13",
+    ),
     (
         "an index read under its guard where the loop starts at the coordinate it reads",
         "for i in 0..3:
@@ -1752,13 +1781,249 @@ for i14 in 0..4:
   O20[i14] = t16
   O21[i14] = t16",
     ),
+    (
+        // Where `k == 0` the loop from `i` says `i == 0`, so the source never reads `X[3]`.
+        "an index read under its guard where the guard's branch sends it to a cell no trip takes",
+        "for i in 0..2:
+  for k in i..2:
+    f32 x = load X[0 == k ? (0 == i ? 0 : 3) : 1]
+    f32 w = load W[k]
+    v = select:
+      x when 0 == k
+      w when true
+    t <- add(t, v) over k
+  O[i] = t",
+    ),
+    (
+        // The walk widens inside its axis, but at `i = 2` and `j = 0` the load reads `X[4]`, past `X[2]`.
+        "a range read under its guard that stays inside its axis and reads past the cells a load takes",
+        "for i in 0..3:
+  for j in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    f32 x = load X[2 * i - 2 * j]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        // A whole number the loop computes is read at the place of the load that reads it: the walk keeps reading it.
+        "a range read under its guard whose load reads a whole number of the walked axis",
+        "for i in 0..3:
+  for j in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    let i32 p = j
+    f32 x = load X[p]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        "an index read through a whole number its guard would send to a cell no trip takes",
+        "for i in 0..2:
+  for k in i..2:
+    let i32 p = 0 == k ? (0 == i ? 0 : 3) : 1
+    f32 x = load X[p]
+    f32 w = load W[k]
+    v = select:
+      x when 0 == k
+      w when true
+    t <- add(t, v) over k
+  O[i] = t",
+    ),
+    (
+        "a range whose start is a whole number its guard would widen past the cells a load takes",
+        "for i in 0..3:
+  let i32 n = 1 <= i ? i - 1 : 0
+  for j in n..i + 1 of 3:
+    f32 x = load X[2 * i - 2 * j]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        "a range whose end is a whole number its guard would widen past the cells a load takes",
+        "for i in 0..3:
+  let i32 e = 0 == i ? 3 : 1
+  for j in 0..e of 3:
+    f32 x = load X[3 * i + j]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        // A whole number an index reads through another, one loop down, is read at the place too: given the guard,
+        // the direction step turned the loop back and forth.
+        "a range read under its guard whose load reads a whole number of a whole number of the walked axis",
+        "for i in 0..3:
+  for j in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    let i32 a = j
+    for m in 0..2 of 2:
+      let i32 p = a + m
+      f32 x = load X[p]
+      u <- add(u, x) over m
+    s <- add(s, u) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        // The kernel's own subroutine holds cells no caller reads: `j < i` takes none of them.
+        "an index read under its guard in a subroutine whose box holds cells no caller reads",
+        "for i in 0..2:
+  for j in i..2:
+    for k in j..2:
+      f32 x = load X[0 == k ? (0 == i ? 0 : 3) : 1]
+      f32 w = load W[k]
+      v = select:
+        x when 0 == k
+        w when true
+      t <- add(t, v) over k
+    O[i, j] = t",
+    ),
 ];
 
 #[test]
 fn the_reviewed_kernels_give_one_answer() {
-    for (name, kernel) in REVIEWED {
-        let checked = std::panic::catch_unwind(|| checked(kernel));
-        assert!(checked.is_ok(), "{name}");
+    let failed: Vec<&str> = (REVIEWED.iter())
+        .filter(|(_, kernel)| std::panic::catch_unwind(|| checked(kernel)).is_err())
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Kernels that update one fold twice, written to break the rule that such updates commute: each with its two parts
+/// in either order computes what it says, and its normal form is final. Some commute (one maximum, one minimum over
+/// infinities); the others must not, for a read or a store of the running value between them, a term that is converted
+/// on its way in, or a loop that reads the running value.
+const TWO_UPDATES: &[&str] = &[
+    "for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    r = m * 2
+    R[i, k] = r
+    if k < 2:
+{part}
+      m <- maximum(m, x) over k
+{part}
+      for j in 0..2 seed=false:
+        y = load Y[i, k, j]
+        m <- maximum(m, y) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    let f32 p = inf
+    let f32 n = -inf
+    v = select:
+      p when x < 0.0
+      n when 0.5 < x
+      x when true
+    if k < 3:
+{part}
+      m <- minimum(m, v) over k
+{part}
+      for j in 0..2 seed=false:
+        f32 y = load Y[i, k, j]
+        w = select:
+          n when y < -0.5
+          y when true
+        m <- minimum(m, w) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, x) over k
+    r = m * 2
+    R[i, k] = r
+{part}
+    m <- add(m, y) over k
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- maximum(m, x) over k
+    R[i, k] = m
+{part}
+    m <- maximum(m, y) over k
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    let f32 z = -inf
+    v = select:
+      z when k == 1
+      x when true
+{part}
+    m <- add(m, v) over k
+{part}
+    for j in 0..2 seed=false:
+      u8 y = load Y[i, k, j]
+      m <- add(m, y) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    i32 a = load A[i, k]
+{part}
+    m <- maximum(m, a) over k
+{part}
+    for j in 0..2 seed=false:
+      u8 y = load Y[i, k, j]
+      m <- maximum(m, y) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    m <- add(m, x) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      z = m * y
+      m <- add(m, z) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    z = m * y
+{part}
+    m <- add(m, x) over k
+{part}
+    m <- add(m, z) over k
+{part}
+  O[i] = m",
+];
+
+#[test]
+fn two_updates_of_one_fold_give_one_answer_in_either_order() {
+    for kernel in TWO_UPDATES {
+        for given in both_orders(kernel) {
+            let normal = checked(&given);
+            assert_eq!(text(&afresh(&normal)), normal, "{given}");
+        }
     }
 }
 

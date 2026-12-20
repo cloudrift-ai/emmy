@@ -1,0 +1,21 @@
+# Loops 8 x 4 beside one loop of 8: the loop of 8 is shared, and holds the single nest's statements beside the loop
+# of 4.
+# body, kernels
+for i in 0..8:
+  for j in 0..4:
+    f32 x = load X[i, j]
+    p = x * 2
+    P[i, j] = p
+for i in 0..8:
+  f32 y = load Y[i]
+  q = y + 1
+  Q[i] = q
+# form
+for a0 in 0..8:
+  f32 in0 = load Y[a0]
+  v0 = in0 + 1
+  for a1 in 0..4:
+    f32 in1 = load X[a0, a1]
+    v1 = 2 * in1
+    P[a0, a1] = v1
+  Q[a0] = v0

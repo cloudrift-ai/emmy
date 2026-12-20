@@ -23,9 +23,11 @@ use crate::{Error, Name, Result};
 /// The dtype a value expression computes at: a name's dtype by `of` (f32 where it has none), and for an operation the
 /// promotion of its operands' dtypes ([`promote`]). A literal contributes no dtype (`2 * x` computes at `x`'s, as
 /// `x + x` does), so a value of literals alone is f32, or i32 where every literal is an integer; but a float literal
-/// over integer operands alone makes the operation a float one (`0.5 * code`). A choice ([`Expression::choice`])
-/// promotes its two values alone: its test gives it no type. A cast to `int` is i32. An operation the compiler knows no property of (an fp8 or fp4 conversion) promotes its
-/// operands as one with no integer form: the decode of an fp8 value is an f32.
+/// over integer operands alone makes the operation a float one (`0.5 * code`), and an integer literal over truth values
+/// alone an i32 one, as C promotes them (`where(c, d, 9)` is 9 where `c` fails). A choice ([`Expression::choice`])
+/// promotes its two values alone, as a `where`: its test gives it no type. A cast has its target's type:
+/// `(int)` is i32, `(long long)` i64. An operation the compiler knows no property of (an fp8 or fp4 conversion)
+/// promotes its operands as one with no integer form: the decode of an fp8 value is an f32.
 pub fn promoted<E>(
     value: &Expression,
     of: &mut dyn FnMut(&Name) -> std::result::Result<Option<DType>, E>,
@@ -38,11 +40,11 @@ pub fn promoted<E>(
         let (op, operands) = match &**value {
             Expr::Var(name) => return Ok(Some(of(name)?.unwrap_or(DType::F32))),
             Expr::Literal(_) => return Ok(None),
-            Expr::Cast(CastTarget::Known(LitType::Int), _) => return Ok(Some(DType::I32)),
-            Expr::Cast(..) => return Ok(Some(DType::F32)),
-            _ if let Some((_, values)) = value.choice() => {
-                (Some(Operation::Add), values.map(Expression::clone).to_vec())
-            }
+            Expr::Cast(target, _) => return Ok(Some(cast_dtype(target).unwrap_or(DType::F32))),
+            _ if let Some((_, values)) = value.choice() => (
+                Some(Operation::Where),
+                values.map(Expression::clone).to_vec(),
+            ),
             Expr::Apply(op, operands) => (op.known(), operands.to_vec()),
             _ => return Ok(Some(DType::I32)),
         };
@@ -50,12 +52,18 @@ pub fn promoted<E>(
         for operand in &operands {
             held.extend(named(operand, of)?);
         }
-        let floats = |e: &Expression| matches!(&**e, Expr::Literal(literal) if literal.dtype == LitType::Float);
+        let literal = |e: &Expression, of: LitType| matches!(&**e, Expr::Literal(literal) if literal.dtype == of);
         if !held.is_empty()
             && held.iter().all(|dtype| dtype.is_whole())
-            && operands.iter().any(floats)
+            && operands.iter().any(|e| literal(e, LitType::Float))
         {
             held.push(DType::F32);
+        }
+        if !held.is_empty()
+            && held.iter().all(|dtype| *dtype == DType::Bool)
+            && operands.iter().any(|e| literal(e, LitType::Int))
+        {
+            held.push(DType::I32);
         }
         Ok((!held.is_empty()).then(|| promote(op, &held)))
     }
@@ -94,13 +102,13 @@ pub fn assigned<E>(
 
 /// The dtype a fold of values of `value` holds. A combine that picks one of the values (`selecting`: max, min) stays at
 /// their type: an f16 max folds in f16. Any other builds magnitude, so it holds the widest of their kind, as torch sums:
-/// an integer in i64, exact where an f32 rounds past 2**24 and a narrow integer wraps; a float in f32, which keeps what a
-/// 16-bit sum loses.
+/// an integer or a truth value (a count) in i64, exact where an f32 rounds past 2**24 and a narrow integer wraps; a
+/// float in f32, which keeps what a 16-bit sum loses.
 pub fn folded(selecting: bool, value: DType) -> DType {
     match selecting {
         true => value,
         false => {
-            let widest = if value.is_integer() {
+            let widest = if value.is_whole() {
                 DType::I64
             } else {
                 DType::F32
@@ -165,7 +173,7 @@ fn types_of(body: &Body, made: &mut Returned, said: Said) -> HashMap<Name, DType
             }
             Statement::Select(select) => whatever(&types, &mut |of| {
                 let held = select.branches.iter().map(|branch| of(&branch.value));
-                promote(Some(Operation::Add), &held.collect::<Vec<_>>())
+                promote(Some(Operation::Where), &held.collect::<Vec<_>>())
             }),
             _ => None,
         };
@@ -262,18 +270,25 @@ pub(crate) fn computed_at(assign: &Assign, types: &HashMap<Name, DType>) -> Opti
 }
 
 /// The type the operation of `assign` computes at ahead of any conversion of what it gives: `f16` where its operands and
-/// its value are, and `f32` for any other floats. Integer algebra said to be another integer computes at that width, as
-/// the compiler types it: `i32 v = -x` of a byte does not wrap.
+/// its value are, and `f32` for any other floats. Integer algebra said to be a wider integer computes at that width, as
+/// the compiler types it: `i32 v = -x` of a byte does not wrap. Said to be a narrower one, or a bitwise not, it computes
+/// at its operands' type and converts, as torch does: `i32 v = x // y` of i64 values, `i64 v = bitwise_not(c)`.
 pub(crate) fn computes(assign: &Assign, types: &HashMap<Name, DType>) -> Option<DType> {
     let given = type_under(&assign.value, types);
     let algebra = || {
         let floats = |e: &Expression| matches!(e.as_literal(), Some(literal) if literal.dtype == LitType::Float);
         let operation = assign.value.operation();
-        operation.is_some_and(|(op, operands)| op.info().integer && !operands.iter().any(floats))
+        operation.is_some_and(|(op, operands)| {
+            op.info().integer && op != Operation::BitwiseNot && !operands.iter().any(floats)
+        })
     };
     match (given, assign.dtype) {
         (Some(DType::F16), Some(to)) if to != DType::F16 => Some(DType::F32),
-        (Some(from), Some(to)) if from.is_whole() && to.is_whole() && algebra() => Some(to),
+        (Some(from), Some(to))
+            if from.is_whole() && to.is_whole() && to.width() >= from.width() && algebra() =>
+        {
+            Some(to)
+        }
         _ => given,
     }
 }
@@ -589,6 +604,64 @@ mod tests {
         assert_eq!(typed("v = i < 2 ? a : b"), f16);
         assert_eq!(typed("v = maximum(a, b)"), f16);
         assert_eq!(typed("f32 v = where(c, a, b)"), f32);
+    }
+
+    /// An operation with an integer meaning over whole numbers alone computes at their integer type: a truth value is
+    /// an integer of width one, a coordinate an `i32`, an integer literal takes its neighbours' type and a cast its
+    /// target's. A true division, a float function and a float operand or literal make it a float one.
+    #[test]
+    fn an_operation_over_whole_numbers_computes_at_their_integer_type() {
+        let head = "i64 x = load X[i]\ni64 y = load Y[i]\ni32 n = load N[i]\nu8 u = load U[i]\n\
+                    f32 f = load F[i]\nbool c = x < y\nbool e = y < x\n";
+        let typed = |line: &str, name: &str| {
+            let body = parse_body(&format!(
+                "for i in 0..4:\n{}",
+                indent(&format!("{head}{line}"))
+            ))
+            .unwrap();
+            value_types(&body)[&Name::new(name)]
+        };
+        let (i64, i32, f32) = (DType::I64, DType::I32, DType::F32);
+        for (value, dtype) in [
+            ("maximum(x, y)", i64),
+            ("minimum(x, 3)", i64),
+            ("maximum(i, 3)", i32),
+            ("abs(x)", i64),
+            ("square(x)", i64),
+            ("copy(x)", i64),
+            ("positive(x)", i64),
+            ("bitwise_not(x)", i64),
+            ("bitwise_not(c)", DType::Bool),
+            ("c & e", DType::Bool),
+            ("c + x", i64),
+            ("c * u", DType::U8),
+            ("c * 3", DType::I32),
+            ("c + e", DType::I32),
+            ("c * e", DType::I32),
+            ("maximum(c, e)", DType::Bool),
+            ("where(c, e, 0)", DType::I32),
+            ("where(c, e, true)", DType::Bool),
+            ("c & true", DType::Bool),
+            ("x * 9 + i", i64),
+            ("(i64)n + n", i64),
+            ("(long long)n + n", i64),
+            ("x // y", i64),
+            ("x % y", i64),
+            ("0.5 * x", f32),
+            ("x / y", f32),
+            ("exp(x)", f32),
+            ("maximum(x, f)", f32),
+            ("maximum(x, 0.5)", f32),
+        ] {
+            assert_eq!(typed(&format!("v = {value}"), "v"), dtype, "{value}");
+        }
+        for (fold, dtype) in [
+            ("add(t, c)", i64),
+            ("maximum(t, i)", i32),
+            ("minimum(t, x)", i64),
+        ] {
+            assert_eq!(typed(&format!("t <- {fold} over i"), "t"), dtype, "{fold}");
+        }
     }
 
     fn indent(text: &str) -> String {

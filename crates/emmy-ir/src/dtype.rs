@@ -59,9 +59,10 @@ impl DType {
             || (used <= digits && (least..=-least).contains(&exponent))
     }
 
-    fn width(self) -> i32 {
+    pub(crate) fn width(self) -> i32 {
         use DType::*;
         match self {
+            Bool => 1,
             U8 => 8,
             I16 | U16 => 16,
             I32 | U32 => 32,
@@ -77,6 +78,7 @@ impl DType {
     fn integer(signed: bool, width: i32) -> DType {
         use DType::*;
         match (signed, width) {
+            (false, 1) => Bool,
             (false, 8) => U8,
             (true, 16) => I16,
             (false, 16) => U16,
@@ -88,13 +90,26 @@ impl DType {
     }
 }
 
-/// Promote an elementwise op's argument dtypes to one result dtype: the common integer dtype by the C rank and sign
-/// rule for integer arithmetic on integers, `f16` when every argument is `f16`, else `f32`.
+/// Promote an elementwise op's argument dtypes to one result dtype: for an operation with an integer meaning over whole
+/// numbers alone, their common integer dtype by the C rank and sign rule, a truth value ranking below every integer
+/// (`c + x` of an i64 is an i64). Over truth values alone a bitwise operation, a maximum, a minimum or a choice gives a
+/// truth value (`a & b`), as torch does, and any other integer operation an i32, as C promotes them, so `c + c` is
+/// `2 * c` and no arithmetic wraps at one bit; a fold that sums them, a count, holds an i64 (`types::folded`). `f16`
+/// when every argument is `f16`; else `f32`.
 pub fn promote(op: Option<Operation>, arg_dtypes: &[DType]) -> DType {
     if !arg_dtypes.is_empty()
         && op.is_some_and(|op| op.info().integer)
-        && arg_dtypes.iter().all(|d| d.is_integer())
+        && arg_dtypes.iter().all(|d| d.is_whole())
     {
+        use Operation::{BitwiseAnd, BitwiseNot, BitwiseOr, BitwiseXor, Maximum, Minimum, Where};
+        if arg_dtypes.iter().all(|d| *d == DType::Bool)
+            && !matches!(
+                op,
+                Some(BitwiseAnd | BitwiseOr | BitwiseXor | BitwiseNot | Maximum | Minimum | Where)
+            )
+        {
+            return DType::I32;
+        }
         let widest = |signed: bool| {
             arg_dtypes
                 .iter()

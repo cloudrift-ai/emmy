@@ -697,10 +697,9 @@ a composite function (`sigmoid`, `relu`, `square`, `reciprocal`) is its definiti
 generators read for the statements that keep one operation (`FragmentApply`, a carried program). An approximate
 instruction is an operation a kernel body names (`exp_fast`, `divide_fast`, `reciprocal_fast`, `sqrt_fast`,
 `log_fast`, …, picked by `130_approximate_math`): the PTX compiler writes the hardware's approximate instruction,
-with `.ftz` when the kernel flushes to zero, and the host reference computes it exactly. Boolean masks retain the
-historical f32 SSA convention, so Torch's `bitwise_not` spelling is a logical zero-test (`mask == 0`); explicitly
-bool-stamped values use the same semantics. Integer complement is not inferred from that name and fails closed until
-it has a typed consumer.
+with `.ftz` when the kernel flushes to zero, and the host reference computes it exactly. `bitwise_not` is the
+integer complement of an integer and the logical not of a truth value; a mask held as a float keeps the zero-test
+(`mask == 0`).
 
 No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion rules
 live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load` and `Write` its dtype by
@@ -709,8 +708,11 @@ widest of their kind, i64 for an integer and f32 for a float, as torch sums), an
 for an assignment (`assigned_dtype`): the promotion, but f32 for an f16 square or power, which the normal form reads as
 well. The tile lift alone reads the promotion of a square, to type the values a cut stores. `explicit_conversions` then
 makes every operation take its operands at the dtype it computes at: natively at f16 where the target has the operation
-there (`target.native_f16_ops`) and every operand is f16, over integers where every operand is one, else in f32 with the
-result converted once. A value read at another dtype gets a
+there (`target.native_f16_ops`) and every operand is f16, as integers where the operation has an integer meaning and
+every operand is a whole number (the crate's `dtype::promote`: a maximum, an abs, a bitwise not, a truth value in a
+sum; a true division and a float literal make it a float one), else in f32 with the result converted once. Integer
+algebra declared a wider integer computes at that width; declared a narrower one, or a bitwise not, it computes at its
+operands' type and converts, as torch does. A value read at another dtype gets a
 definition of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, an
 `Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the buffer's
 element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number, it is
@@ -1228,10 +1230,12 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   so a read turned and the same read unturned are spelled alike. A load reads memory on every trip, so its index drops a
   guard (`p ? i : 0`, what a scatter's lowering writes so a read no branch takes stays inside its buffer) only where the
   unguarded index is proved inside the buffer. A body states no shape of a buffer but what its indices say: the guarded
-  index reads inside it at every point, and so does every index between two it takes. A guard of the place the whole
-  value is read at stays, where the reads beside this one keep it. A step reads a recurrence, and a loop walks its
-  range, on the same terms. A masked step and its unmasked twin are one body after this step, so they have one schedule
-  space.
+  index reads inside it at every point, and so does every index between two it takes, each proved by a point where the
+  read runs. A guard of the place the whole value is read at stays, where the reads beside this one keep it. A step
+  reads a recurrence on the same terms, and a loop walks a new range only where every read of memory inside it stays
+  between two its given walk makes, so a normal form reads no cell its source does not. A read of memory runs whoever
+  reads its value, so the whole numbers its index or a loop's range reads are not read under that value's tests. A
+  masked step and its unmasked twin are one body after this step, so they have one schedule space.
 - `flatten_selects` — a select says each thing it tests once. A select that picks another select holds that select's
   branches, each under its own test, whoever else reads the inner one; a branch that reads, where it holds, the cell the branch
   after it reads binds that branch's value (where the test's polyhedron pins the row to `s + 2`, a read of row
@@ -1417,6 +1421,11 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   left blank, and by those numbers only where the shapes tie, so a kernel at two sizes is in one order
   (`test_a_kernel_has_the_same_form_at_two_sizes`). Dependency and effect constraints
   (`order.ordering_constraints`) bound the order; a heap-based Kahn sort takes the least-priority ready statement.
+  Updates of one accumulator by one commutative and associative combine, each term of the accumulator's type, with no
+  read of the running value between them, bound nothing among themselves: an update beside a loop that holds another
+  stands after that loop, whichever was written first. The value numbering reads an accumulator's updates in the order
+  they stand, so two such updates that only it could tell apart (two leaf updates of one loop over two buffers) keep the
+  order they were written in.
   Names are then given sequentially, a commutative operation lists its operands by value and then by those names, and
   a final axis unification restores shared reduction dimensions without merging dependent loops. The order is final
   on its own output because nothing it sorts by reads what it decides: a statement's shape and a block's spelled

@@ -251,6 +251,15 @@ filename: no suffix means every stage must pass, `_xfail_<stage>` means it is a 
 Before adding a case, read `tests/compiler/realization/ARCHITECTURE.md` — it owns what earns a case, the knob spelling
 rules, and what deliberately stays in Python.
 
+### The fusion forms
+
+`tests/compiler/forms/` holds the forms loop fusion must give, as data: each case file is one computation, its
+spellings in Loop IR (a body for the normal form, kernels for kernel fusion) and the one final form they must all give.
+A decision about the form, the user's or one every rule of the form agrees with, earns a case; a form nobody decided
+does not. A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a red node
+green**, and a marked node that passes loses its mark in the PR that made it pass. Before adding a case, read
+`tests/compiler/forms/ARCHITECTURE.md`.
+
 ### macOS: the suite exits 139 (SIGSEGV)
 
 The loop backend JIT-compiles kernels in-process through cppyy / Cling (`emmy/compiler/ir/loop/runner.py`), and

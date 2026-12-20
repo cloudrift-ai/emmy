@@ -1,0 +1,38 @@
+# Two updates of one fold in one block, in both orders: one form. The updates do not depend on each other, so the order
+# of statements places them by its own ties: the inner loop, a block without a side effect, before the update.
+# body
+for i in 0..8:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    r = m * 2
+    R[i, k] = r
+    if k < 2:
+      m <- maximum(m, x) over k
+      for j in 0..2 seed=false:
+        f32 y = load Y[i, k, j]
+        m <- maximum(m, y) over k, j
+  O[i] = m
+# body
+for i in 0..8:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    r = m * 2
+    R[i, k] = r
+    if k < 2:
+      for j in 0..2 seed=false:
+        f32 y = load Y[i, k, j]
+        m <- maximum(m, y) over k, j
+      m <- maximum(m, x) over k
+  O[i] = m
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    v0 = 2 * acc0
+    f32 in0 = load X[a0, a1]
+    if a1 < 2:
+      for a2 in 0..2 seed=false:
+        f32 in1 = load Y[a0, a1, a2]
+        acc0 <- maximum(acc0, in1) over a1, a2
+      acc0 <- maximum(acc0, in0) over a1
+    R[a0, a1] = v0
+  O[a0] = acc0
