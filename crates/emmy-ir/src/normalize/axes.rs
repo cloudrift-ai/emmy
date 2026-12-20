@@ -1,12 +1,12 @@
-//! The axis steps: a free loop of extent one is inlined, a canonical extent-one reduction is its single update, a
-//! loop read by a quotient or a remainder is the loops of its digits, and an outer free-loop chain takes row-major
-//! output storage order.
+//! The axis steps: a free loop of extent one is inlined, a canonical extent-one reduction is its single update, a nest
+//! has a loop for each coordinate its reads index, and an outer free-loop chain takes row-major output storage order.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls;
 use super::definitions::fresh;
+use super::simplify::simplify_body;
 use super::{assign, canonicalize_expressions, substituted, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_ssa};
@@ -15,6 +15,7 @@ use crate::expr::{Affine, Expr, Expression, affine_form};
 use crate::field::AxisRef;
 use crate::numbering::{Chains, Key, descriptor, digest, role};
 use crate::statement::*;
+use crate::types::value_types;
 use crate::{Name, Result};
 
 // --- size-one axes ----------------------------------------------------------------------------------------
@@ -179,14 +180,30 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
 
 // --- the digits of a coordinate ----------------------------------------------------------------------------
 
-/// Every loop that its body reads by a quotient or a remainder (`h / 3`, `h % 3`) as the loops of the coordinate's
-/// digits, the highest outermost, the coordinate they spell (`3 * q + r`) where it stood: the quotient then folds to
-/// the digit above and the remainder to the digits below, so an index reads its loops by sums alone. A loop keeps its
+/// Every loop of a nest as the coordinates its reads index, no more and no fewer. A loop its body reads by a quotient
+/// or a remainder (`h / 3`, `h % 3`) is the loops of the coordinate's digits, the highest outermost, the coordinate they
+/// spell (`3 * q + r`) where it stood: the quotient then folds to the digit above and the remainder to the digits below,
+/// so an index reads its loops by sums alone. Two loops that nothing reads apart, only as the digits of one coordinate
+/// (`T[3 * a + b]`), are the loop of that coordinate. The two cannot both hold of a loop: a join stands only where it
+/// leaves no quotient and no remainder. A fold of a fold of one operation, the outer one reading the inner alone, is
+/// one fold over both loops, as a fold over a loop of digits is: a sum of sums is the sum over both. A loop keeps its
 /// quotient where a divisor does not divide its extent, or where two divisors do not divide one another: then no digits
 /// spell what each reads. A loop that walks a range or steps is kept as it is.
-pub fn split_coordinates(body: &Body) -> Body {
+pub fn loops_of_coordinates(body: &Body) -> Body {
     body.map(&mut |stmt| match &**stmt {
-        Statement::Loop(l) => Some(vec![over_digits(l).unwrap_or_else(|| stmt.clone())]),
+        Statement::Loop(l) => {
+            let folded = one_fold(l);
+            let l = folded.as_ref().unwrap_or(l);
+            let out = over_digits(l).or_else(|| joined(l));
+            Some(vec![
+                out.or_else(|| {
+                    folded
+                        .as_ref()
+                        .map(|l| Arc::new(Statement::Loop(l.clone())))
+                })
+                .unwrap_or_else(|| stmt.clone()),
+            ])
+        }
         _ => Some(vec![stmt.clone()]),
     })
 }
@@ -217,6 +234,131 @@ fn over_digits(l: &Loop) -> Option<Arc<Statement>> {
         body = loop_over(axis, body, &Loop { seed, ..l.clone() });
     }
     body.stmts().first().cloned()
+}
+
+/// `l` and the one loop it holds as the loop of the coordinate they are the digits of, either the higher, where joined
+/// the body reads that coordinate by no quotient and no remainder: nothing read either loop alone. A fold over one of
+/// them is a fold over both, the inner loop seeding nothing.
+fn joined(l: &Loop) -> Option<Arc<Statement>> {
+    let [inner] = l.body.stmts() else {
+        return None;
+    };
+    let Statement::Loop(m) = &**inner else {
+        return None;
+    };
+    if [l, m].iter().any(|l| l.range.is_some() || l.step.is_some()) {
+        return None;
+    }
+    let (a, b) = (l.axis.name, m.axis.name);
+    let (high, low) = (l.axis.extent.as_static()?, m.axis.extent.as_static()?);
+    let (mut folds, mut apart) = (false, false);
+    m.body.walk(&mut |here| {
+        if let Statement::Accum(accum) = &**here.stmt() {
+            folds |= accum.axes.contains(&a);
+            apart |= accum.axes.contains(&a) != accum.axes.contains(&b);
+        }
+    });
+    if apart || m.seed == folds {
+        return None;
+    }
+    let mut taken = calls::names(&l.body);
+    taken.extend([a, b]);
+    let name = fresh(&a, &mut taken);
+    let at =
+        |operation, by| Expression::binary(operation, Expression::var(&name), Expression::int(by));
+    let (divide, remainder) = (Operation::Divide, Operation::Remainder);
+    for (of_a, of_b) in [
+        (at(divide, low), at(remainder, low)),
+        (at(remainder, high), at(divide, high)),
+    ] {
+        let sigma = HashMap::from([(a, of_a), (b, of_b)]);
+        let body = m
+            .body
+            .map_each(&mut |stmt| Statement::substitute(stmt, &sigma));
+        let axis = Axis::new(&name, Dim::static_(high * low), None);
+        let one = simplify_body(&loop_over(axis, body, l)).ok()?;
+        let Statement::Loop(over) = &**one.stmts().first()? else {
+            return None;
+        };
+        if divisors(&over.body, name, high * low).is_empty() {
+            return one.stmts().first().cloned();
+        }
+    }
+    None
+}
+
+/// `l`, which ends in a loop that folds one state and an update of `l`'s own state by that state alone, as one fold over
+/// both loops: the inner loop seeds nothing, and its update updates the outer state at the inner one's type. `None`
+/// where the inner state is read in its loop, or the two folds differ in their operation or their type.
+fn one_fold(l: &Loop) -> Option<Loop> {
+    let [before @ .., inner, outer] = l.body.stmts() else {
+        return None;
+    };
+    let (Statement::Loop(m), Statement::Accum(total)) = (&**inner, &**outer) else {
+        return None;
+    };
+    let state = *total.value.as_var()?;
+    let ahead = Body::new(before.to_vec());
+    if !m.seed
+        || total.base.is_some()
+        || m.body.escaping_states() != HashSet::from([state])
+        || !ahead.escaping_states().is_empty()
+    {
+        return None;
+    }
+    // The two fold in one type where the inner one's is known.
+    let types = value_types(&l.body);
+    let held = |accum: &Accum| accum.dtype.or_else(|| types.get(&accum.name).copied());
+    let mut alone = true;
+    m.body.walk(&mut |here| match &**here.stmt() {
+        Statement::Accum(accum) if accum.name == state => {
+            alone &= accum.op == total.op && accum.base.is_none() && !accum.value.reads(state);
+            alone &= held(accum).is_none_or(|inner| Some(inner) == held(total));
+        }
+        stmt => {
+            alone &=
+                !stmt.expressions().iter().any(|e| e.reads(state)) && !stmt.deps().contains(&state)
+        }
+    });
+    // Nothing reads the outer state but its update.
+    let reads = |stmt: &Statement, name: Name| {
+        stmt.expressions().iter().any(|e| e.reads(name)) || stmt.deps().contains(&name)
+    };
+    ahead.walk(&mut |here| alone &= !reads(here.stmt(), total.name));
+    m.body
+        .walk(&mut |here| alone &= !reads(here.stmt(), total.name));
+    if !alone {
+        return None;
+    }
+    let body = m.body.map_stmts(&mut |stmt| match &**stmt {
+        Statement::Accum(accum) if accum.name == state => {
+            let mut axes: Vec<Name> = accum
+                .axes
+                .iter()
+                .chain(total.axes.iter())
+                .copied()
+                .collect();
+            axes.sort();
+            axes.dedup();
+            Some(Arc::new(Statement::Accum(Accum {
+                name: total.name,
+                axes: axes.into(),
+                ..accum.clone()
+            })))
+        }
+        _ => Some(stmt.clone()),
+    });
+    let m = Loop {
+        body,
+        seed: false,
+        ..m.clone()
+    };
+    let mut stmts = before.to_vec();
+    stmts.push(Arc::new(Statement::Loop(m)));
+    Some(Loop {
+        body: l.body.rebuilt(stmts),
+        ..l.clone()
+    })
 }
 
 /// The divisors of `extent` that `body` reads the coordinate `name` by, in a quotient or a remainder of an affine sum of
@@ -289,7 +431,9 @@ pub(crate) fn digits_at(
     at: &Expression,
 ) -> Option<Vec<(Name, Expression)>> {
     let sum = Affine::of(entry, &|name| extent(name).is_some())?;
-    let mut terms: Vec<(i64, Name)> = (sum.terms.into_iter()).map(|(name, multiple)| (multiple, name)).collect();
+    let mut terms: Vec<(i64, Name)> = (sum.terms.into_iter())
+        .map(|(name, multiple)| (multiple, name))
+        .collect();
     terms.sort();
     if sum.constant != 0 || terms.is_empty() {
         return None;
@@ -680,6 +824,44 @@ for i in 0..4:
         }
     }
 
+    /// Loops read only as the digits of one coordinate are its loop: one sum, spelled over the coordinate, as a sum of
+    /// sums over its digits, or as one fold over both, has one form, and so has a store over the digits.
+    #[test]
+    fn loops_read_only_as_the_digits_of_one_coordinate_are_its_loop() {
+        for op in ["add", "maximum"] {
+            let one = final_form(&format!(
+                "for i in 0..3:\n  for c in 0..8:\n    x = load X[i, c]\n    t <- {op}(t, x) over c\n  O[i] = t"
+            ));
+            let sums = format!(
+                "for i in 0..3:\n  for a in 0..2:\n    for b in 0..4:\n      x = load X[i, 4 * a + b]\n      \
+                 s <- {op}(s, x) over b\n    t <- {op}(t, s) over a\n  O[i] = t"
+            );
+            let both = format!(
+                "for i in 0..3:\n  for a in 0..2:\n    for b in 0..4 seed=false:\n      x = load X[i, 4 * a + b]\n      \
+                 t <- {op}(t, x) over a, b\n  O[i] = t"
+            );
+            assert!(!one.contains("seed=false"), "{one}");
+            assert_eq!(final_form(&sums), one);
+            assert_eq!(final_form(&both), one);
+        }
+        let store =
+            "for a in 0..2:\n  for b in 0..3:\n    f32 x = load X[3 * a + b]\n    T[3 * a + b] = x";
+        assert_eq!(
+            final_form(store),
+            final_form("for h in 0..6:\n  f32 x = load X[h]\n  T[h] = x")
+        );
+    }
+
+    /// A value of one digit alone between the loops keeps both: the sum of sums is one fold over the two loops.
+    #[test]
+    fn a_digit_read_alone_keeps_its_loop() {
+        let sums = "for a in 0..2:\n  w = load W[a]\n  for b in 0..4:\n    x = load X[4 * a + b]\n    y = w * x\n    \
+                    s <- add(s, y) over b\n  t <- add(t, s) over a\nO[0] = t";
+        let normal = final_form(sums);
+        assert_eq!(normal.matches("for ").count(), 2, "{normal}");
+        assert_eq!(normal.matches(" <- ").count(), 1, "{normal}");
+    }
+
     /// Divisors that divide one another cut the coordinate into as many digits.
     #[test]
     fn nested_divisors_cut_a_coordinate_into_every_digit() {
@@ -773,21 +955,6 @@ for a1 in 0..2:
   for a2 in 0..3:
     T[3 * a1 + a2] = in1"
         );
-    }
-
-    /// A store over the digits of its index, `3 * a + b`, and one over a single loop are one computation with two
-    /// forms: nothing reads a quotient, so no loop is cut, and no rule joins digits into one loop.
-    #[test]
-    fn a_store_over_digits_and_one_over_one_loop_keep_their_loops() {
-        let digits = "for a0 in 0..2:
-  for a1 in 0..3:
-    f32 in0 = load X[3 * a0 + a1]
-    T[3 * a0 + a1] = in0";
-        let one = "for a0 in 0..6:
-  f32 in0 = load X[a0]
-  T[a0] = in0";
-        assert_eq!(final_form(digits), digits);
-        assert_eq!(final_form(one), one);
     }
 
     /// A loop over one row is what it does there, whatever it holds: a reduction inside it is no reason to stay.
