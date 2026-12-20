@@ -139,6 +139,7 @@ sibling stores.
 | The order of a fold's updates (case 4) | #1620, session `fold-updates-one-order` | a PR for main |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
 | The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | branch `feature/fold-loop-holds-stores`, a session of the main plan | a PR for main, ahead of the form change |
+| The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | the same session, a second PR | after the one above; #1618 does not cover it |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
 What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer
@@ -172,7 +173,11 @@ to pass fails the run until the PR that made it pass removes its mark. A mark is
 
 - Every kernel whose form changes is re-keyed, and its measurements stop counting until a card measures it again. The
   last PR of `subroutine-form.md` owns that restamp and record.
-- After the coordinate rule, 181 stored kernels fold over more than one loop, which the Tile lift does not read yet.
+- After the coordinate rule, 181 stored kernels fold over more than one loop, which the Tile lift does not read yet:
+  one refusal in the lift, before any schedule ("reduce loop has no Accum"). 152 are plain kernels whose reduction
+  loop is cut into digits, 29 are storing kernels. Some reads take only some of the fold's digits, so #1618's proof of
+  one axis from loops read together does not cover them. Nothing breaks after the lift. On that stack 16 programs do
+  more arithmetic after the cut, the worst about 10 times; a later cut removes it.
 - The one-path prototype (#1625) breaks lowering in four more ways nobody has taken: the heads are no longer a shared
   batch, a materialized kernel reads a loop name it never binds, the delta rule splits into 5 kernels where main has 3,
   and a cut finds no subroutine ahead of the loop. The user gave the Tile lift's refusal of a store in a fold's loop to
