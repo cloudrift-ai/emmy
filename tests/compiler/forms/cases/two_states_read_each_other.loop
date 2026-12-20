@@ -1,5 +1,6 @@
-# Two states that read each other's last step, written in one loop of steps as two inner nests: one nest over the
-# steps and the cells, with both stores.
+# Two states that read each other's last step, written in one loop of steps as two inner nests, or as two nests each
+# with its own loop of steps: one nest over the steps and the cells, with both stores. The order of the text says
+# nothing.
 # body
 for t in 0..8:
   for i in 0..4:
@@ -7,6 +8,19 @@ for t in 0..8:
     f32 q0 = load q[t, i]
     pn = p0 + q0
     p[t + 1, i] = pn
+  for i in 0..4:
+    f32 p1 = load p[t, i]
+    f32 q1 = load q[t, i]
+    qn = p1 * q1
+    q[t + 1, i] = qn
+# body
+for t in 0..8:
+  for i in 0..4:
+    f32 p0 = load p[t, i]
+    f32 q0 = load q[t, i]
+    pn = p0 + q0
+    p[t + 1, i] = pn
+for t in 0..8:
   for i in 0..4:
     f32 p1 = load p[t, i]
     f32 q1 = load q[t, i]

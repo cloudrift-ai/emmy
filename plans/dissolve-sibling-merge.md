@@ -148,13 +148,15 @@ reads the forms the new rules write. Until lowering reads them, no prototype goe
 
 ## The test set
 
-Loop IR in, the expected Loop IR out, compared by structure. A case may hold several spellings of one computation that
-must all give the one form. A case the compiler does not meet yet is marked as an expected failure, and a marked case
-that starts to pass fails the run until its mark is taken off. A mark is never added to make a red case green.
+`tests/compiler/forms/`: one file per case under `cases/`, one runner, and its `ARCHITECTURE.md`. A case holds the
+spellings of one computation in Loop IR, each read as one body (the normal form) or as kernels (kernel fusion), and the
+one form they must all give: compared by the text of the normal form with names by place, and final. A spelling's
+header that ends in `xfail: <reason>` is a strict expected failure of that spelling alone; a marked spelling that starts
+to pass fails the run until the PR that made it pass removes its mark. A mark is never added to make a red case green.
 
 ## Checks every PR reports
 
-- Which cases of the test set it turns green.
+- Which spellings of the test set it turns green, their marks removed in the PR, and that no unmarked one turns red.
 - Stored kernels whose form changes, of 596; how many share fewer loops and how many more; how many forms are not
   final. None may be not final. The 506 stored programs still give 596 kernels.
 - For a kernel that holds a store and a load of one buffer: the same answers as main on the CPU runner, at a size the
