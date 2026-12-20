@@ -286,6 +286,54 @@ for a0 in 0..2:
     out[a0, a1] = v1
 """
 
+# The one fusion path's form of `test_cut_forks`' composed kernel: a normalized row stored beside a sum of squares,
+# the row's scale a value of the enclosing loop. Spelled in f32, as the test's buffers are.
+_SCALED_ROW = """
+let f32 v0 = 1.0132789611816406e-06
+let f32 v1 = 16.0
+for a0 in 0..16:
+  for a1 in 0..16:
+    f32 in0 = load q[0, a0 / 8, a0 % 8, a1]
+    v2 = in0 * in0
+    acc0 <- add(acc0, v2) over a1
+  v3 = acc0 / v1
+  v4 = v3 + v0
+  v5 = rsqrt(v4)
+  for a2 in 0..16:
+    f32 in1 = load q[0, a0 / 8, a0 % 8, a2]
+    v6 = in1 * v5
+    f32 in2 = load qw[a2]
+    v7 = in2 * v6
+    f32 in3 = load k[0, a0 / 8, a0 % 8, a2]
+    v8 = in3 * in3
+    acc1 <- add(acc1, v8) over a2
+    out__place_1840275973_0[a0 / 8, a0 % 8, a2] = v7
+  out__place_20cf2b9a2e_0[a0 / 8, a0 % 8] = acc1
+"""
+
+# The one fusion path's form of `test_cut_pieces`' row statistic: a nested sum's result stored beside a sum over the
+# same loop.
+_NESTED_SUM_STORED = """
+for a0 in 0..8:
+  for a1 in 0..4:
+    for a2 in 0..8:
+      in0 = load c[a0, a2]
+      in1 = load d[a2, a1]
+      v0 = in0 * in1
+      acc1 <- add(acc1, v0) over a2
+    in2 = load s[a0, a1]
+    acc0 <- add(acc0, in2) over a1
+    wide__place_2e039da144_0[a0, a1] = acc1
+  for a3 in 0..16:
+    for a4 in 0..8:
+      in3 = load a[a0, a4]
+      in4 = load b[a4, a3]
+      v1 = in3 * in4
+      acc2 <- add(acc2, v1) over a4
+    wide__place_a40ea18b93_0[a0, a3] = acc2
+  wide__place_9d5ae68090_0[a0] = acc0
+"""
+
 _GDN = {"g": (4, 1), "beta": (4, 1), "k": (4, 32), "v": (4, 32), "q": (4, 32), "s": (4, 32, 32), "w": (32,)}
 
 # name: (one-loop form, input shapes, output shapes, whether a store reads the carried state)
@@ -298,6 +346,18 @@ CASES = {
     "enclosing": (_ENCLOSING, {"B": (4,), "S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
     "contraction": (_CONTRACTION, {"A": (4, 16), "B": (16, 8)}, {"W": (4, 8, 16), "Y": (4, 8)}, False),
     "running-sum": (_RUNNING_SUM, {"x": (2, 4)}, {"neg": (2, 4), "out": (2, 4)}, True),
+    "scaled-row": (
+        _SCALED_ROW,
+        {"q": (1, 2, 8, 16), "qw": (16,), "k": (1, 2, 8, 16)},
+        {"out__place_20cf2b9a2e_0": (2, 8), "out__place_1840275973_0": (2, 8, 16)},
+        False,
+    ),
+    "nested-sum-stored": (
+        _NESTED_SUM_STORED,
+        {"a": (8, 8), "b": (8, 16), "c": (8, 8), "d": (8, 4), "s": (8, 4)},
+        {"wide__place_9d5ae68090_0": (8,), "wide__place_a40ea18b93_0": (8, 16), "wide__place_2e039da144_0": (8, 4)},
+        False,
+    ),
     "gdn-recurrence-join/a-load": (
         _JOIN_LOAD,
         {"add__place_35b1fc27fd_0": (4, 1, 32, 32), "q": (4, 32), "w": (32,)},

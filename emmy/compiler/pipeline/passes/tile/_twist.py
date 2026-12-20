@@ -153,8 +153,15 @@ def _inline(term: Fold, edge: Fold) -> Fold:
         else:
             params.extend(p for p, e, _ in term.bindings if e is operand)
             operands.append(operand)
-    body = Body((*(stmt for stmt in applied.body if not isinstance(stmt, Load)), *reader.body))
-    return term.replace(operands=tuple(operands), lift=Lambda.closing(tuple(params), body, reader.results))
+    computed = tuple(stmt for stmt in applied.body if not isinstance(stmt, Load))
+    lift = Lambda.closing(tuple(params), Body((*computed, *reader.body)), reader.results)
+    if term.observe is None:
+        return term.replace(operands=tuple(operands), lift=lift)
+    # The stores of the term's loop read the edge as the lift does: they compute its body too.
+    stores = term.observe.rename({param: applied.results[0]})
+    state = stores.params[len(term.lift.params) :]
+    observe = Lambda(params=(*lift.params, *state), body=Body((*computed, *stores.body)), results=stores.results)
+    return term.replace(operands=tuple(operands), lift=lift, observe=observe)
 
 
 def _factored(term: Fold, param: str) -> Fold | None:
