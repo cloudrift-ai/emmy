@@ -713,11 +713,12 @@ every node on a path between its members joins it too — and no member reads pa
 path there is one of the graph of regions: it enters a region at one loop and may leave it from another, so two
 regions never come to read each other while each is convex among the nodes alone. Two unions can each be legal and
 not both (two chains, each ending in a buffer the other's store is written over): the edges are taken in the order of
-the graph, and the union met second is refused. The regions no path joins then merge by their depth in the graph of
-regions (`_by_depth`), first fit in that same order short of two that clash: the most kernels on a path into
-a region, counting every region before it and every other node that reads anything. A path from one region to another
-adds to the depth, so the regions of one depth are convex together and no two of the merged kernels need each other's
-outputs. Loops that only sit side by side — a router's two fills, two state write-backs, projections of one stored
+the graph, and the union met second is refused. Then any two regions no path of the graph of regions joins, in either
+direction, merge, short of two that clash, whatever lies before either: their union is convex, and neither kernel
+needs the other's outputs. The pairs are taken in the order of the graph's first loop of each, and one pass is the
+fixpoint, since a merge only adds paths and members and a pair it refuses stays refused. Nothing narrows the pairs: a
+common input would be a relation the graph states, but two kernels that read none are as legal a merge. Loops that
+only sit side by side — a router's two fills, two state write-backs, projections of one stored
 activation — are then one kernel, and `030_cut` offers each output region back. Regions of different extents share no
 outer loop, so the kernel lifted whole is one thread block that sweeps each output in turn; evidence decides between
 that and the cut. One rewrite joins one region: non-reconvergent consumers become output ports of one multi-output

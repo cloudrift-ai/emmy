@@ -417,6 +417,32 @@ def _copied(source: str, name: str, extent: int = 8) -> LoopOp:
     return LoopOp(body=parse_body(f"for i in 0..{extent}:\n  v = load {source}[i]\n  {name}[i] = v"))
 
 
+def _behind_a_contraction(source: str) -> Graph:
+    """``b`` reads row 0 of a contraction of ``source`` and ``w``. ``source`` is an input, or ``c``, a loop's copy of
+    one; ``a`` copies another input."""
+    graph = Graph()
+    for name, shape in (("x", (8, 4)), ("w", (8, 4)), ("y", (8,))):
+        graph.add_node(InputOp(), [], Tensor(name, shape), node_id=name)
+    if source == "c":
+        copy = LoopOp(body=parse_body("for i in 0..8:\n  for j in 0..4:\n    v = load x[i, j]\n    c[i, j] = v"))
+        graph.add_node(copy, ["x"], Tensor("c", (8, 4)), node_id="c")
+    else:
+        graph.add_node(_copied("y", "a"), ["y"], Tensor("a", (8,)), node_id="a")
+    graph.add_node(LinearOp(), [source, "w"], Tensor("h", (8, 8)), node_id="h")
+    graph.add_node(LoopOp(body=parse_body("for i in 0..8:\n  v = load h[i, 0]\n  b[i] = v")), ["h"], Tensor("b", (8,)), node_id="b")
+    graph.inputs, graph.outputs = ["x", "w", "y"], ["c" if source == "c" else "a", "b"]
+    return graph
+
+
+@pytest.mark.parametrize(("source", "kernels"), [("x", 1), ("c", 2)])
+def test_loops_no_path_joins_are_one_kernel_whatever_lies_before_either(source: str, kernels: int) -> None:
+    """A loop behind a contraction and a loop of another input have no path between them, so they are one kernel,
+    though a node that is no loop lies before one of them. A loop the contraction reads never joins the loop that
+    reads it: the contraction lies on the path between them."""
+    fused = Pipeline.build(["loop/fusion"]).run(_behind_a_contraction(source))
+    assert sum(isinstance(node.op, LoopOp) for node in fused.nodes.values()) == kernels
+
+
 def _from_x(outputs: list[str]) -> Graph:
     graph = Graph()
     graph.add_node(InputOp(), [], Tensor("x", (8,)), node_id="x")
@@ -451,8 +477,8 @@ def _one_loop_two_readers_that_clash() -> Graph:
     return graph
 
 
-def _stores_of_one_depth_that_clash() -> Graph:
-    """Two buffers, a store over each, and a reader of the first buffer's old cells: three kernels of one depth."""
+def _stores_side_by_side_that_clash() -> Graph:
+    """Two buffers, a store over each, and a reader of the first buffer's old cells: three loops no path joins."""
     graph = _from_x(["store_a", "store_b", "old"])
     for name in ("base_a", "base_b"):
         graph.add_node(_copied("x", name), ["x"], Tensor(name, (8,)), node_id=name)
@@ -462,7 +488,7 @@ def _stores_of_one_depth_that_clash() -> Graph:
 
 
 #: Graphs on which two legal choices exclude each other, so an order has to pick.
-_CONFLICTS = (_chains_that_would_read_each_other, _one_loop_two_readers_that_clash, _stores_of_one_depth_that_clash)
+_CONFLICTS = (_chains_that_would_read_each_other, _one_loop_two_readers_that_clash, _stores_side_by_side_that_clash)
 
 
 def _stored(fused: Graph) -> list[list[str]]:
@@ -488,7 +514,7 @@ for build in cases._CONFLICTS:
 
 
 def test_two_choices_that_exclude_each_other_are_one_choice_under_five_hash_seeds(tmp_path) -> None:
-    """Where two unions are each legal and not both, or the kernels of one depth clash, the order of the graph
+    """Where two unions are each legal and not both, or two loops no path joins clash, the order of the graph
     picks, and no order a hash gives: each such graph fuses into the same kernels in five interpreters with five
     hash seeds. A loop's readers are a set, and read as one the choice followed the seed."""
     import os  # noqa: PLC0415
@@ -510,7 +536,7 @@ def test_two_choices_that_exclude_each_other_are_one_choice_under_five_hash_seed
         "_chains_that_would_read_each_other [['base_a', 'out_a'], ['base_b', 'head_b'], ['out_b']]",
         # The reader of the old cells is met first, since a store over a buffer follows its other readers.
         "_one_loop_two_readers_that_clash [['base'], ['head', 'sum'], ['store']]",
-        "_stores_of_one_depth_that_clash [['base_a', 'base_b'], ['old', 'store_b'], ['store_a']]",
+        "_stores_side_by_side_that_clash [['base_a', 'base_b'], ['old', 'store_b'], ['store_a']]",
     ]
 
 
