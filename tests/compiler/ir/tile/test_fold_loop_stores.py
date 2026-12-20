@@ -78,10 +78,127 @@ for i in 0..4:
   Z[i] = m
 """
 
-# The Gated DeltaNet recurrence's state written beside its readout: one step of the delta rule, ``s_829...`` the new
-# state, folded against the query and stored in the same loop. ``gdn-recurrence-state-kv`` of the corpus, its two
-# sibling loops one.
-_GDN_SUBS = """
+# The forms the one fusion path writes for the corpus's Gated DeltaNet cases, a fold beside a store over one loop: the
+# cut's pieces of ``gdn-recurrence-join`` (its first stores a load, its last a value of the step), the last of
+# ``gdn-recurrence-join-shared-key``, and the whole kernel of ``gdn-recurrence-state-kv``, whose store reads the state
+# transposed. Each of their two sibling loops is one.
+_JOIN_LOAD = """
+for a0 in 0..4:
+  for a1 in 0..32:
+    for a2 in 0..32:
+      f32 in0 = load add__place_35b1fc27fd_0[a0, 0, a1, a2]
+      f32 in1 = load q[a0, a2]
+      v0 = in0 * in1
+      acc1 <- add(acc1, v0) over a2
+    v1 = acc1 * acc1
+    acc0 <- add(acc0, v1) over a1
+  v2 = 0.03125 * acc0 + 9.999999974752427e-07
+  v3 = rsqrt(v2)
+  for a3 in 0..32:
+    f32 in2 = load w[a3]
+    for a4 in 0..32:
+      f32 in3 = load add__place_35b1fc27fd_0[a0, 0, a3, a4]
+      f32 in4 = load q[a0, a4]
+      v4 = in3 * in4
+      acc2 <- add(acc2, v4) over a4
+      add__placed[a0, a4, a3] = in3
+    v5 = acc2 * v3
+    v6 = in2 * v5
+    mul_7__placed[a0, a3] = v6
+"""
+_JOIN = """
+for a0 in 0..4:
+  f32 in0 = load beta[a0, 0]
+  f32 in1 = load g[a0, 0]
+  for a1 in 0..32:
+    f32 in2 = load add__place_624f2d3735_0[a0, a1]
+    f32 in3 = load v[a0, a1]
+    v0 = in3 - in2
+    v1 = in0 * v0
+    for a2 in 0..32:
+      f32 in4 = load k[a0, a2]
+      v2 = in4 * v1
+      f32 in5 = load s[a0, a2, a1]
+      v3 = in1 * in5
+      v4 = v2 + v3
+      f32 in6 = load q[a0, a2]
+      v5 = in6 * v4
+      acc1 <- add(acc1, v5) over a2
+    v6 = acc1 * acc1
+    acc0 <- add(acc0, v6) over a1
+  v7 = 0.03125 * acc0 + 9.999999974752427e-07
+  v8 = rsqrt(v7)
+  for a3 in 0..32:
+    f32 in7 = load add__place_624f2d3735_0[a0, a3]
+    f32 in8 = load v[a0, a3]
+    v9 = in8 - in7
+    v10 = in0 * v9
+    f32 in9 = load w[a3]
+    for a4 in 0..32:
+      f32 in10 = load k[a0, a4]
+      v11 = in10 * v10
+      f32 in11 = load s[a0, a4, a3]
+      v12 = in1 * in11
+      v13 = v11 + v12
+      f32 in12 = load q[a0, a4]
+      v14 = in12 * v13
+      acc2 <- add(acc2, v14) over a4
+      add__placed[a0, a4, a3] = v13
+    v15 = acc2 * v8
+    v16 = in9 * v15
+    mul_7__placed[a0, a3] = v16
+"""
+_SHARED_KEY = """
+for a0 in 0..4:
+  for a1 in 0..32:
+    f32 in0 = load k[a0, a1]
+    v0 = in0 * in0
+    acc0 <- add(acc0, v0) over a1
+  v1 = 0.03125 * acc0 + 9.999999974752427e-07
+  v2 = rsqrt(v1)
+  f32 in1 = load beta[a0, 0]
+  f32 in2 = load g[a0, 0]
+  for a2 in 0..32:
+    f32 in3 = load add_1__place_41fb91af72_0[a0, a2]
+    f32 in4 = load v[a0, a2]
+    v3 = in4 - in3
+    v4 = in1 * v3
+    for a3 in 0..32:
+      f32 in5 = load k[a0, a3]
+      v5 = in5 * v2
+      v6 = v4 * v5
+      f32 in6 = load s[a0, a3, a2]
+      v7 = in2 * in6
+      v8 = v6 + v7
+      f32 in7 = load q[a0, a3]
+      v9 = in7 * v8
+      acc2 <- add(acc2, v9) over a3
+    v10 = acc2 * acc2
+    acc1 <- add(acc1, v10) over a2
+  v11 = 0.03125 * acc1 + 9.999999974752427e-07
+  v12 = rsqrt(v11)
+  for a4 in 0..32:
+    f32 in8 = load add_1__place_41fb91af72_0[a0, a4]
+    f32 in9 = load v[a0, a4]
+    v13 = in9 - in8
+    v14 = in1 * v13
+    f32 in10 = load w[a4]
+    for a5 in 0..32:
+      f32 in11 = load k[a0, a5]
+      v15 = in11 * v2
+      v16 = v14 * v15
+      f32 in12 = load s[a0, a5, a4]
+      v17 = in2 * in12
+      v18 = v16 + v17
+      f32 in13 = load q[a0, a5]
+      v19 = in13 * v18
+      acc3 <- add(acc3, v19) over a5
+      add_1__placed[a0, a5, a4] = v18
+    v20 = acc3 * v12
+    v21 = in10 * v20
+    mul_9__placed[a0, a4] = v21
+"""
+_STATE_KV = """
 sub s_15ec636a6c3b(p0 in 0..32, p1 in 0..32, p2 in 0..4) -> v0:
   f32 in0 = load g[p2, 0]
   f32 in1 = load s[p2, p1, p0]
@@ -102,22 +219,18 @@ sub s_829502901891(p0 in 0..32, p1 in 0..32, p2 in 0..4) -> v3:
   f32 in0 = load k[p2, p0]
   v2 = in0 * v0
   v3 = v2 + v1
-"""
-_GDN_STATE_KV = (
-    _GDN_SUBS
-    + """
 for a0 in 0..4:
   for a1 in 0..32:
     for a2 in 0..32:
-      v0 = call s_829502901891[g, s, k, v, beta](a2, a1, a0)
+      v0 = call s_829502901891[g, s, k, v, beta](a1, a2, a0)
+      v1 = call s_829502901891[g, s, k, v, beta](a2, a1, a0)
       f32 in0 = load q[a0, a2]
-      v1 = in0 * v0
-      acc0 <- add(acc0, v1) over a2
-      add[a0, a2, a1] = v0
+      v2 = in0 * v1
+      acc0 <- add(acc0, v2) over a2
+      add[a0, a1, a2] = v0
     sum_2[a0, a1] = acc0
 """
-)
-_GDN = {"g": (4, 1), "beta": (4, 1), "k": (4, 32), "v": (4, 32), "q": (4, 32), "s": (4, 32, 32)}
+_GDN = {"g": (4, 1), "beta": (4, 1), "k": (4, 32), "v": (4, 32), "q": (4, 32), "s": (4, 32, 32), "w": (32,)}
 
 # name: (one-loop form, input shapes, output shapes, whether a store reads the carried state)
 CASES = {
@@ -125,7 +238,30 @@ CASES = {
     "scan": (_SCAN, {"S": (4, 16)}, {"C": (4, 16), "Y": (4,)}, True),
     "mixed": (_MIXED, {"S": (4, 16)}, {"W": (4, 16), "C": (4, 16), "Y": (4,)}, True),
     "two-folds": (_TWO_FOLDS, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,), "Z": (4,)}, False),
-    "gdn-recurrence-state-kv": (_GDN_STATE_KV, _GDN, {"add": (4, 32, 32), "sum_2": (4, 32)}, False),
+    "gdn-recurrence-join/a-load": (
+        _JOIN_LOAD,
+        {"add__place_35b1fc27fd_0": (4, 1, 32, 32), "q": (4, 32), "w": (32,)},
+        {"add__placed": (4, 32, 32), "mul_7__placed": (4, 32)},
+        False,
+    ),
+    "gdn-recurrence-join": (
+        _JOIN,
+        {"add__place_624f2d3735_0": (4, 32), **_GDN},
+        {"add__placed": (4, 32, 32), "mul_7__placed": (4, 32)},
+        False,
+    ),
+    "gdn-recurrence-join-shared-key": (
+        _SHARED_KEY,
+        {"add_1__place_41fb91af72_0": (4, 32), **_GDN},
+        {"add_1__placed": (4, 32, 32), "mul_9__placed": (4, 32)},
+        False,
+    ),
+    "gdn-recurrence-state-kv": (
+        _STATE_KV,
+        {name: shape for name, shape in _GDN.items() if name != "w"},
+        {"add": (4, 32, 32), "sum_2": (4, 32)},
+        False,
+    ),
 }
 
 
