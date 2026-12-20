@@ -40,8 +40,8 @@ use crate::{Error, Name, Result};
 pub(crate) fn operations_over_shared_loops(body: &Body) -> Result<Body> {
     until_final(operations(body)?, "the merge of sibling nests", |out| {
         let merged = merge_sibling_nests(out)?;
-        // Where every access stands under the loops it stood under, and no load reads what the body stores, the body
-        // is the one it was.
+        // Where every store stands under the loops it stood under, and no load reads what the body stores, the body is
+        // the one it was.
         if !loads_a_store(out) && placement(&merged) == placement(out) {
             return Ok(None);
         }
@@ -67,10 +67,14 @@ fn loads_a_store(body: &Body) -> bool {
     !loaded.is_disjoint(&stored)
 }
 
-/// Where the accesses of `body` stand: each loop by its extent and window over what stands in it, and each load, store
-/// and call by its buffer and its indices, every loop named by its depth and siblings in no order.
-fn placement(body: &Body) -> Vec<String> {
-    placed(body, &mut HashMap::new())
+/// Where the stores of `body` stand: each loop that stores by its extent and window over what stands in it, and each
+/// store by its buffer and its indices, every loop named by its depth and siblings in no order; and how many updates
+/// of a fold it holds. Where a load or a loop that only folds stands is the normal form's, not the merge's, but a fold
+/// the merge writes in two nests stays two.
+fn placement(body: &Body) -> (Vec<String>, usize) {
+    let mut folds = 0;
+    body.walk(&mut |here| folds += matches!(&**here.stmt(), Statement::Accum(_)) as usize);
+    (placed(body, &mut HashMap::new()), folds)
 }
 
 fn placed(body: &Body, depth: &mut HashMap<Name, Expression>) -> Vec<String> {
@@ -80,6 +84,7 @@ fn placed(body: &Body, depth: &mut HashMap<Name, Expression>) -> Vec<String> {
     let mut out = Vec::new();
     for stmt in body.stmts() {
         let part = match &**stmt {
+            Statement::Loop(_) if !stmt.has_side_effects() => continue,
             Statement::Loop(held) => {
                 let name = held.axis.name.clone();
                 let was = depth.insert(name.clone(), Expression::var(&format!("d{}", depth.len())));
@@ -91,9 +96,7 @@ fn placed(body: &Body, depth: &mut HashMap<Name, Expression>) -> Vec<String> {
                 let free = free_loop(stmt).is_some();
                 format!("({free} {:?} {:?} {inner})", held.axis.extent, held.axis.window)
             }
-            Statement::Load(load) => format!("{}{:?}", load.input, spelled(&load.index, depth)),
             Statement::Write(write) => format!("{}={:?}", write.output, spelled(&write.index, depth)),
-            Statement::Call(call) => format!("{}{:?}", call.target.0.name, spelled(&call.args, depth)),
             _ => {
                 let inner: Vec<String> = stmt.nested().iter().flat_map(|nested| placed(nested, depth)).collect();
                 if inner.is_empty() {
