@@ -926,47 +926,6 @@ const REVIEWED: &[(&str, &str)] = &[
   O[i] = v",
     ),
     (
-        "one fold over two loops read as one coordinate",
-        "for i in 0..3:
-  for a in 0..2:
-    for b in 0..4 seed=false:
-      f32 x = load X[i, 4 * a + b]
-      t <- add(t, x) over a, b
-  O[i] = t",
-    ),
-    (
-        "a sum of sums read as one coordinate",
-        "for i in 0..3:
-  for a in 0..2:
-    for b in 0..4:
-      f32 x = load X[i, 4 * a + b]
-      s <- add(s, x) over b
-    t <- add(t, s) over a
-  O[i] = t",
-    ),
-    (
-        "a maximum of maxima read as one coordinate",
-        "for i in 0..3:
-  for a in 0..2:
-    for b in 0..4:
-      f32 x = load X[i, 4 * a + b]
-      s <- maximum(s, x) over b
-    t <- maximum(t, s) over a
-  O[i] = t",
-    ),
-    (
-        "a sum of sums with a value of the outer loop between",
-        "for i in 0..3:
-  for a in 0..2:
-    f32 w = load W[a]
-    for b in 0..4:
-      f32 x = load X[i, 4 * a + b]
-      y = x * w
-      s <- add(s, y) over b
-    t <- add(t, s) over a
-  O[i] = t",
-    ),
-    (
         "a total updated twice beside a maximum its loop walks the other way",
         "for i in 0..2:
   for k in 0..i + 1 of 2:

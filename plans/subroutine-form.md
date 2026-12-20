@@ -719,10 +719,10 @@ off, and its lines (`PROPOSALS.md` in the notes, "The rules of the form, one by 
   reduction stands in a loop of its own before the merge of sibling loops joins those that walk alike. Eleven pairs
   are a test. Left: a reduction or value that reads no coordinate, inside a loop that takes no trip at some row
   (`for j in i + 1..4` under `for i in 0..4`), stays in it. The trip question has to be asked of the loops a read leaves
-  together, which needs an exact test of a point (#1608). The third is `one_loop_per_sum`: the loops of a sum of sums,
-  or of one fold over both, read only as one coordinate are one loop. Left: a sum of sums that reads its loops apart
-  against one fold over both. The fourth is `IntegerPolyhedron::union` in the merge of select branches. Left: a union
-  the join's bounds do not bound (a diagonal less its first cell).
+  together, which needs an exact test of a point (#1608). The third, one loop for a sum of sums read as one coordinate,
+  was built and taken out (branch `feature/sum-of-sums-one-loop`): it goes with the split of a coordinate. The fourth
+  is `IntegerPolyhedron::union` in the merge of select branches. Left: a union the join's bounds do not bound (a
+  diagonal less its first cell).
 
 **Still open in the form:** rotary embedding and the running sum have 3 forms, the triangular solve 2 (3 at 5 tokens),
 causal attention 3, which may be 1 now that values may be assumed finite. Rows that do not divide evenly part, as do
