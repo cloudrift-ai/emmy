@@ -10,10 +10,8 @@
 //!   ([`rejoined`]).
 //! - *One coordinate.* Two coordinates correspond where the nests touch one buffer at one position by them, by the
 //!   same expression: first where one nest stores what the other loads, then where both load or both store. The
-//!   coordinates left are one by their extent where nothing else could meet them: every coordinate that could be one
-//!   with one of them can be one with all ([`by_extent`]). Where two that could meet one cannot be one, every way of
-//!   joining them is written, and the kernel is the one of the least identity ([`pairings`]). No two coordinates of one
-//!   nest are one, nor two of different extents.
+//!   coordinates left go by their extent: every way of joining them is written, and the kernel is the one of the least
+//!   identity ([`pairings`]). No two coordinates of one nest are one, nor two of different extents.
 //! - *What is legal* is asked of every correspondence first ([`Shared::refuse`]): a buffer one nest stores and another
 //!   touches is touched at the merged coordinate at every access, beside one value of every other name the two indices
 //!   read. The steps of a state run in order, so there a load of an earlier step is legal too.
@@ -44,16 +42,12 @@ use crate::{Error, Name, Result};
 /// The normal form of `body`'s operations over the loops its nests share ([`merge_sibling_nests`]).
 pub(crate) fn operations_over_shared_loops(body: &Body) -> Result<Body> {
     until_final(operations(body)?, "the merge of sibling nests", |out| {
-        let merged = merge_sibling_nests(out)?;
-        match merged.ptr_eq(out) {
-            true => Ok(None),
-            false => operations(&merged).map(Some),
-        }
+        let merged = operations(&merge_sibling_nests(out)?)?;
+        Ok((merged != *out).then_some(merged))
     })
 }
 
-/// `body` with the nests of its stores over the loops they share, the loops in their one order. `body` itself where
-/// its loops stand so.
+/// `body` with the nests of its stores over the loops they share, the loops in their one order.
 pub fn merge_sibling_nests(body: &Body) -> Result<Body> {
     let (mut loops, mut above, mut nests) = (Vec::new(), Vec::new(), Vec::new());
     gather(body, &mut loops, &mut above, &mut 0, &mut nests)?;
@@ -81,36 +75,18 @@ pub fn merge_sibling_nests(body: &Body) -> Result<Body> {
     let all: Vec<usize> = (0..nests.len()).collect();
     let mut ways = Vec::new();
     pairings(&read, shared, &mut BTreeSet::new(), &mut ways);
-    let mut least: Option<(Number, Shared, Vec<Vec<Merged>>, Tree, Body)> = None;
-    let mut failed = None;
+    let mut least: Option<(Number, Body)> = None;
     for shared in ways {
-        let Some(order) = shared.order(&read) else {
-            failed.get_or_insert_with(|| waiting(&all));
-            continue;
-        };
+        let order = shared.order(&read).ok_or_else(|| waiting(&all))?;
         let loops = rejoined(shared.sequences(&read, &order));
-        let tree = match Tree::of(&loops, &shared.before(read.len())) {
-            Ok(tree) => tree,
-            Err(nests) => {
-                failed.get_or_insert_with(|| waiting(&nests));
-                continue;
-            }
-        };
+        let tree = Tree::of(&loops, &shared.before(read.len())).map_err(|nests| waiting(&nests))?;
         let written = tree.written(&nests, &read, &loops);
         let number = digest(&written, None, Chains::Flat).0;
-        if least.as_ref().is_none_or(|(held, ..)| number < *held) {
-            least = Some((number, shared, loops, tree, written));
+        if least.as_ref().is_none_or(|(held, _)| number < *held) {
+            least = Some((number, written));
         }
     }
-    let Some((_, shared, loops, tree, written)) = least else {
-        return Err(failed.unwrap_or_else(|| waiting(&all)));
-    };
-    Ok(
-        match !shared.loads_ahead() && tree.stands(&nests, &read, &loops) {
-            true => body.clone(),
-            false => written,
-        },
-    )
+    Ok(least.map_or_else(|| body.clone(), |(_, written)| written))
 }
 
 /// The error of a kernel that reads what it stores in `buffers` ahead of the store, in whatever order its loops run.
@@ -410,7 +386,6 @@ fn affine(entry: &Expression) -> Option<Affine> {
 struct Access {
     buffer: Name,
     stores: bool,
-    at: usize,
     index: Vec<Expression>,
     shapes: Vec<Form<Coordinate>>,
 }
@@ -594,17 +569,17 @@ impl Read {
             false => *name,
         };
         let form = |entry: &Expression| Form::of(entry, &|name| known.get(name).copied(), &value);
-        let mut found: Vec<(Name, bool, usize, Vec<Expression>)> = Vec::new();
+        let mut found: Vec<(Name, bool, Vec<Expression>)> = Vec::new();
         let mut seen = HashSet::new();
-        for (at, stmt) in &nest.stmts {
+        for (_, stmt) in &nest.stmts {
             for touch in touches(&Body::new(vec![stmt.clone()]), &SimplifyCtx::empty()) {
                 if let Statement::Call(c) = &*touch.stmt {
                     let mut within = Vec::new();
                     loads_within(&c.target, &c.args, stored, &mut within);
                     let within = within.into_iter();
-                    found.extend(within.map(|(buffer, index)| (buffer, false, *at, index)));
+                    found.extend(within.map(|(buffer, index)| (buffer, false, index)));
                 }
-                let held = (touch.of, touch.stores, *at, touch.index.to_vec());
+                let held = (touch.of, touch.stores, touch.index.to_vec());
                 if seen.insert(held.clone()) {
                     found.push(held);
                 }
@@ -612,7 +587,7 @@ impl Read {
         }
         let accesses = found
             .into_iter()
-            .map(|(buffer, stores, at, index)| {
+            .map(|(buffer, stores, index)| {
                 let index = match spelled_by.is_empty() {
                     true => index,
                     false => index
@@ -629,7 +604,6 @@ impl Read {
                 Ok(Access {
                     buffer,
                     stores,
-                    at,
                     shapes: index.iter().map(form).collect(),
                     index,
                 })
@@ -941,8 +915,6 @@ struct Meeting {
     /// whatever its cell. Where each of the two nests reads what the other stores, the first step reads nothing of the
     /// state: a load there that names a cell has no reader.
     back: Option<(Coordinate, Coordinate)>,
-    /// Whether the load stands ahead of the store in the body.
-    ahead: bool,
 }
 
 impl Meeting {
@@ -958,7 +930,6 @@ impl Meeting {
             other: other.at,
             pairs: own.facing(load),
             back: None,
-            ahead: load.at < own.at,
         };
         if own.index.len() != load.index.len() {
             return meeting;
@@ -1048,7 +1019,6 @@ impl Shared {
         for (a, b) in pairs.into_iter().chain(touched_alike(read)) {
             shared.join(read, a, b);
         }
-        by_extent(read, &mut shared);
         Ok(shared)
     }
 
@@ -1092,59 +1062,33 @@ impl Shared {
         before
     }
 
-    /// Whether a load of what the kernel stores stands ahead of the store in the body.
-    fn loads_ahead(&self) -> bool {
-        let mut ahead = self.meetings.iter().filter(|met| met.ahead);
-        ahead.any(|met| self.earlier(met).is_none())
-    }
-
     /// The two coordinates made one, with all that are one with either, where nothing speaks against it.
     fn join(&mut self, read: &[Read], a: Coordinate, b: Coordinate) {
-        let classes = [self.class[&a], self.class[&b]];
-        if classes[0] != classes[1] && self.joins(read, &classes) {
-            self.unite(&classes);
+        let (one, other) = (self.class[&a], self.class[&b]);
+        if one == other || !self.joins(read, one, other) {
+            return;
         }
+        let moved = self.members.remove(&other).unwrap_or_default();
+        for held in &moved {
+            self.class.insert(*held, one);
+        }
+        self.members.entry(one).or_default().extend(moved);
     }
 
-    /// The `classes` made one.
-    fn unite(&mut self, classes: &[usize]) {
-        let one = classes[0];
-        for other in &classes[1..] {
-            let moved = self.members.remove(other).unwrap_or_default();
-            for held in &moved {
-                self.class.insert(*held, one);
-            }
-            self.members.entry(one).or_default().extend(moved);
-        }
-    }
-
-    /// Whether `classes` may be one: of one extent, with no two coordinates of one nest, none refused, and the loops in
-    /// an order then, every loop that stands outside the one around each nest it holds.
-    fn joins(&self, read: &[Read], classes: &[usize]) -> bool {
-        let held = |class: &usize| {
-            let class = *class;
-            self.members[&class].iter().map(move |at| (class, *at))
-        };
-        let all: Vec<(usize, Coordinate)> = classes.iter().flat_map(held).collect();
-        let extent = |at: &Coordinate| read[at.nest].extent(*at);
-        all.iter().all(|(one, a)| {
-            extent(a) == extent(&all[0].1)
-                && (all.iter().filter(|(other, _)| other != one))
-                    .all(|(_, b)| a.nest != b.nest && !self.refused.contains(&(*a, *b)))
-        }) && {
-            let class = |at: Coordinate| match self.class[&at] {
-                class if classes.contains(&class) => classes[0],
+    /// Whether two classes may be one: of one extent, with no two coordinates of one nest, none refused, and the loops
+    /// in an order then.
+    fn joins(&self, read: &[Read], from: usize, to: usize) -> bool {
+        let (one, other) = (&self.members[&from], &self.members[&to]);
+        let extent =
+            |held: &BTreeSet<Coordinate>| held.first().and_then(|at| read[at.nest].extent(*at));
+        extent(one) == extent(other)
+            && one.iter().all(|a| {
+                (other.iter()).all(|b| a.nest != b.nest && !self.refused.contains(&(*a, *b)))
+            })
+            && self.have_order(read, &|at| match self.class[&at] {
+                class if class == to => from,
                 class => class,
-            };
-            let has = |nest: usize, outer: usize| {
-                let mut coordinates = read[nest].coordinates.iter();
-                coordinates.any(|held| class(held.at) == outer)
-            };
-            let outside = self.outside(read, &class);
-            let mut around = outside.iter().filter(|(_, inner)| *inner == classes[0]);
-            around.all(|(outer, _)| all.iter().all(|(_, at)| has(at.nest, *outer)))
-                && self.have_order(read, &class)
-        }
+            })
     }
 
     /// The loops that stand outside another, the coordinates the loops `class` says.
@@ -1271,33 +1215,7 @@ fn touched_alike(read: &[Read]) -> BTreeSet<(Coordinate, Coordinate)> {
     out
 }
 
-/// Classes of one extent are one where nothing else could meet them: every class that could be one with one of them can
-/// be one with all of them. Where two that could meet one class cannot be one, nothing says which meets it, and each
-/// stays apart.
-fn by_extent(read: &[Read], shared: &mut Shared) {
-    let classes: Vec<usize> = shared.members.keys().copied().collect();
-    for class in classes {
-        if !shared.members.contains_key(&class) {
-            continue;
-        }
-        let mut met = vec![class];
-        let mut at = 0;
-        while let Some(here) = met.get(at).copied() {
-            at += 1;
-            let could = shared
-                .members
-                .keys()
-                .filter(|other| !met.contains(other) && shared.joins(read, &[here, **other]));
-            let could: Vec<usize> = could.copied().collect();
-            met.extend(could);
-        }
-        if met.len() > 1 && shared.joins(read, &met) {
-            shared.unite(&met);
-        }
-    }
-}
-
-/// Every way the classes [`by_extent`] leaves apart are one by their extent, each into `out`: two classes are made one
+/// Every way the classes the buffers leave apart are one by their extent, each into `out`: two classes are made one
 /// wherever [`Shared::joins`] lets them, until no two may be. Which of these is the kernel is no rule of the merge: it
 /// is the one of the least identity ([`merge_sibling_nests`]). `apart` holds the pairs this way keeps apart.
 fn pairings(
@@ -1309,7 +1227,7 @@ fn pairings(
     let classes: Vec<usize> = shared.members.keys().copied().collect();
     let joinable: Vec<[usize; 2]> = (classes.iter().enumerate())
         .flat_map(|(at, one)| classes[at + 1..].iter().map(move |other| [*one, *other]))
-        .filter(|pair| shared.joins(read, pair))
+        .filter(|pair| shared.joins(read, pair[0], pair[1]))
         .collect();
     let kept = |pair: &[usize; 2]| {
         let (one, other) = (&shared.members[&pair[0]], &shared.members[&pair[1]]);
@@ -1330,7 +1248,7 @@ fn pairings(
     };
     let held = (first(pair[0]), first(pair[1]));
     let mut together = shared.clone();
-    together.unite(pair);
+    together.join(read, held.0, held.1);
     pairings(read, together, apart, out);
     apart.insert(held);
     pairings(read, shared, apart, out);
@@ -1499,44 +1417,6 @@ impl Tree {
         }
         self.scopes.insert(around, members);
         Ok(())
-    }
-
-    /// Whether the nests stand in these loops already: each in whole loops, in this order, two in one loop exactly
-    /// where the tree has them in one, and what is computed ahead of the stores of its scope ahead of them.
-    fn stands(&self, nests: &[Nest], read: &[Read], loops: &[Vec<Merged>]) -> bool {
-        let late = |nest: usize| {
-            read.iter().enumerate().any(|(other, storing)| {
-                other != nest
-                    && self.held[other].starts_with(&self.held[nest])
-                    && storing
-                        .stores()
-                        .any(|own| read[nest].loads(own.buffer).any(|load| own.at < load.at))
-            })
-        };
-        let mut members = self.scopes.values().flatten();
-        if members.any(|member| matches!(member, Member::Nest(nest, true) if late(*nest))) {
-            return false;
-        }
-        let mut node_of: HashMap<usize, usize> = HashMap::new();
-        let mut loop_of: HashMap<usize, usize> = HashMap::new();
-        nests
-            .iter()
-            .zip(loops)
-            .zip(&self.held)
-            .all(|((nest, loops), held)| {
-                let mut nodes: Vec<usize> = nest.loops.iter().map(|around| around.node).collect();
-                nodes.sort_unstable();
-                nodes.len() == loops.len()
-                    && loops
-                        .iter()
-                        .zip(held)
-                        .zip(&nodes)
-                        .all(|((merged, number), node)| {
-                            nest.loops[merged.digits[0].index].node == *node
-                                && *node_of.entry(*number).or_insert(*node) == *node
-                                && *loop_of.entry(*node).or_insert(*number) == *number
-                        })
-            })
     }
 
     /// The body: each nest's statements in its innermost loop, over the coordinates of the loops around it.
@@ -2362,55 +2242,45 @@ for c in 0..8:
         assert_eq!(merged(shared), shared);
     }
 
-    /// Two nests that touch no buffer in common, each with one loop of 8: one is renamed to the other and both bodies
-    /// stand in it, whether the kernel is written with two loops or with one.
+    /// Two nests that touch no buffer in common, over loops of these extents, where the loops of one extent pair more
+    /// than one way: each nest with its loops in any order, the two in either order, and every pairing written by
+    /// hand in one nest are one kernel, the one of the least identity, and it is final.
     #[test]
-    fn nests_apart_of_one_extent_share_their_loop() {
-        let exp = "  x = load X[i]\n  e = exp(x)\n  P[i] = e\n";
-        let twice = "  y = load Y[j]\n  d = 2 * y\n  Q[j] = d\n";
-        let one = format!("for i in 0..8:\n{exp}{}", twice.replace('j', "i"));
-        let (first, second) = (
-            format!("for i in 0..8:\n{exp}"),
-            format!("for j in 0..8:\n{twice}"),
-        );
-        let shared = "for a0 in 0..8:
-  in0 = load X[a0]
-  v0 = exp(in0)
-  in1 = load Y[a0]
-  v1 = 2 * in1
-  P[a0] = v0
-  Q[a0] = v1";
-        one_final_form(&[one, first.clone() + &second, second + &first], shared);
-    }
-
-    /// Two nests apart, each over a loop of 4 and one of 8: each loop meets the other nest's of its extent, whichever
-    /// order each stores its buffer in, whichever nest the kernel writes first, and in one loop nest or two.
-    #[test]
-    fn nests_apart_of_two_extents_share_both_loops_in_either_order() {
-        let index = |swapped: bool| if swapped { "[b, a]" } else { "[a, b]" };
-        let stmts = |buffer: &str, swapped: bool| {
-            let index = index(swapped);
-            format!("    v{buffer} = load {buffer}{index}\n    O{buffer}{index} = v{buffer}\n")
-        };
-        let nest = |buffer: &str, swapped: bool| {
-            format!(
-                "for a in 0..4:\n  for b in 0..8:\n{}",
-                stmts(buffer, swapped)
-            )
-        };
-        for (one, other) in [(false, false), (false, true), (true, false), (true, true)] {
-            let kernels = [
+    fn nests_apart_take_one_form_however_their_loops_pair() {
+        use crate::normalize::testing::permutations;
+        for extents in [&[8][..], &[4, 8], &[8, 8], &[4, 4, 4], &[8, 4, 8]] {
+            let own: Vec<(&str, i64)> = ["a", "b", "c"]
+                .into_iter()
+                .zip(extents.iter().copied())
+                .collect();
+            let loops = |order: &[(&str, i64)]| -> String {
+                let mut out = String::new();
+                for (depth, (name, extent)) in order.iter().enumerate() {
+                    out += &format!("{}for {name} in 0..{extent}:\n", "  ".repeat(depth));
+                }
+                out
+            };
+            let pad = "  ".repeat(own.len());
+            let store = |buffer: &str, at: &[(&str, i64)]| {
+                let at: Vec<&str> = at.iter().map(|(name, _)| *name).collect();
+                let at = at.join(", ");
                 format!(
-                    "for a in 0..4:\n  for b in 0..8:\n{}{}",
-                    stmts("X", one),
-                    stmts("Y", other)
-                ),
-                nest("X", one) + &nest("Y", other),
-                nest("Y", other) + &nest("X", one),
-            ];
-            let shared = merged(&kernels[1]);
-            assert!(!shared.contains("\nfor "), "{shared}");
-            assert_eq!(shared.matches("for ").count(), 2, "{shared}");
+                    "{pad}x{buffer} = load I{buffer}[{at}]\n{pad}y{buffer} = exp(x{buffer})\n{pad}{buffer}[{at}] = y{buffer}\n"
+                )
+            };
+            let mut kernels = Vec::new();
+            for order in permutations(&own) {
+                let (p, q) = (
+                    loops(&own) + &store("P", &own),
+                    loops(&order) + &store("Q", &own),
+                );
+                kernels.extend([p.clone() + &q, q + &p]);
+                if order.iter().zip(&own).all(|(one, other)| one.1 == other.1) {
+                    kernels.push(loops(&own) + &store("P", &own) + &store("Q", &order));
+                }
+            }
+            let shared = merged(&kernels[0]);
+            assert_eq!(shared.matches("for ").count(), own.len(), "{shared}");
             one_final_form(&kernels, &shared);
         }
     }
@@ -2623,124 +2493,5 @@ for i in 0..2:
         let (rows, columns) = form.split_once("  for a2 in 0..2:").unwrap();
         assert!(rows.contains("acc0 <- add(acc0, in0) over a1"), "{form}");
         assert!(columns.contains("v0 = acc0 * in1"), "{form}");
-    }
-    /// The normal form of `source`, which is final.
-    fn final_form(source: &str) -> String {
-        let once = text(&crate::normalize::normalize_body(&body(source)).unwrap());
-        let twice = text(&crate::normalize::normalize_body(&body(&once)).unwrap());
-        assert_eq!(once, twice, "not final:\n{source}");
-        once
-    }
-
-    /// One nest per store over `extents`, the store and its load at `index`, a permutation of the loops.
-    fn nest(store: &str, load: &str, loops: &[(&str, i64)], index: &[&str], value: &str) -> String {
-        let mut out = String::new();
-        for (depth, (name, extent)) in loops.iter().enumerate() {
-            out += &format!("{}for {name} in 0..{extent}:\n", "  ".repeat(depth));
-        }
-        let pad = "  ".repeat(loops.len());
-        let at = index.join(", ");
-        out + &format!(
-            "{pad}x_{store} = load {load}[{at}]\n{pad}y_{store} = {value}\n{pad}{store}[{at}] = y_{store}\n"
-        )
-    }
-
-    /// The stores of two nests in one nest of `loops`, the second at `index`.
-    fn one_nest(loops: &[(&str, i64)], first: &[&str], second: &[&str]) -> String {
-        let mut out = String::new();
-        for (depth, (name, extent)) in loops.iter().enumerate() {
-            out += &format!("{}for {name} in 0..{extent}:\n", "  ".repeat(depth));
-        }
-        let pad = "  ".repeat(loops.len());
-        let (p, q) = (first.join(", "), second.join(", "));
-        out + &format!(
-            "{pad}x = load X[{p}]\n{pad}e = exp(x)\n{pad}P[{p}] = e\n{pad}y = load Y[{q}]\n{pad}d = 2.0 * y\n{pad}Q[{q}] = d\n"
-        )
-    }
-
-    /// Every way two nests with no buffer in common may share their loops of one extent is one kernel: the one of
-    /// the least identity, however the loops were paired, named or ordered as written, and whichever nest stands
-    /// first.
-    #[test]
-    fn nests_whose_loops_pair_more_than_one_way_take_one_form() {
-        let p = nest("P", "X", &[("i", 8), ("j", 8)], &["i", "j"], "exp(x_P)");
-        let q = nest("Q", "Y", &[("k", 8), ("l", 8)], &["k", "l"], "2.0 * x_Q");
-        let q_turned = nest("Q", "Y", &[("l", 8), ("k", 8)], &["k", "l"], "2.0 * x_Q");
-        let q_named = nest("Q", "Y", &[("i", 8), ("j", 8)], &["i", "j"], "2.0 * x_Q");
-        let loops = [("i", 8), ("j", 8)];
-        let writings = [
-            format!("{p}{q}"),
-            format!("{q}{p}"),
-            format!("{p}{q_turned}"),
-            format!("{q_turned}{p}"),
-            format!("{p}{q_named}"),
-            one_nest(&loops, &["i", "j"], &["i", "j"]),
-            one_nest(&loops, &["i", "j"], &["j", "i"]),
-            one_nest(&[("j", 8), ("i", 8)], &["i", "j"], &["j", "i"]),
-        ];
-        let form = final_form(&writings[0]);
-        for writing in &writings {
-            assert_eq!(final_form(writing), form, "{writing}");
-        }
-        assert_eq!(form.matches("for ").count(), 2, "{form}");
-    }
-
-    /// Three loops of one extent pair six ways; each written by hand is the one kernel.
-    #[test]
-    fn three_loops_of_one_extent_pair_one_way() {
-        let loops = [("a", 4), ("b", 4), ("c", 4)];
-        let orders = crate::normalize::testing::permutations(&["a", "b", "c"]);
-        let form = final_form(&one_nest(&loops, &["a", "b", "c"], &["a", "b", "c"]));
-        for order in &orders {
-            assert_eq!(
-                final_form(&one_nest(&loops, &["a", "b", "c"], order)),
-                form,
-                "{order:?}"
-            );
-        }
-        let p = nest(
-            "P",
-            "X",
-            &[("i", 4), ("j", 4), ("k", 4)],
-            &["i", "j", "k"],
-            "exp(x_P)",
-        );
-        let q = nest(
-            "Q",
-            "Y",
-            &[("l", 4), ("m", 4), ("n", 4)],
-            &["l", "m", "n"],
-            "2.0 * x_Q",
-        );
-        assert_eq!(final_form(&format!("{q}{p}")), form);
-        assert_eq!(form.matches("for ").count(), 3, "{form}");
-    }
-
-    /// Of three loops two have one extent: the third pairs one way, the two tie.
-    #[test]
-    fn two_of_three_loops_tie() {
-        let loops = [("a", 8), ("b", 4), ("c", 8)];
-        let form = final_form(&one_nest(&loops, &["a", "b", "c"], &["a", "b", "c"]));
-        assert_eq!(
-            final_form(&one_nest(&loops, &["a", "b", "c"], &["c", "b", "a"])),
-            form
-        );
-        let p = nest(
-            "P",
-            "X",
-            &[("i", 8), ("j", 4), ("k", 8)],
-            &["i", "j", "k"],
-            "exp(x_P)",
-        );
-        let q = nest(
-            "Q",
-            "Y",
-            &[("l", 8), ("m", 4), ("n", 8)],
-            &["l", "m", "n"],
-            "2.0 * x_Q",
-        );
-        assert_eq!(final_form(&format!("{p}{q}")), form);
-        assert_eq!(final_form(&format!("{q}{p}")), form);
-        assert_eq!(form.matches("for ").count(), 3, "{form}");
     }
 }
