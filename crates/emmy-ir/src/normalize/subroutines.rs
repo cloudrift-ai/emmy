@@ -16,10 +16,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use sha2::Digest;
 
+use super::axes::digits_at;
 use super::operations;
 use super::seeds::read_recurrence_seeds;
 use crate::axis::Axis;
 use crate::body::{Body, Seed, Subroutine};
+use crate::expr::Expression;
 use crate::field::Names;
 use crate::identity::canonicalize_identity;
 use crate::statement::{Loop, Statement, StatementType, Write};
@@ -178,10 +180,14 @@ fn formed(sub: &Arc<Subroutine>, stored: &Body) -> Result<Arc<Subroutine>> {
     // The parameter loops are the ones around the store; what lies beside them is the subroutine's body.
     let (mut flat, around, store) = unnest(stored, &is_store)?;
     let mut rename: HashMap<Name, Name> = HashMap::new();
+    let mut digit_of: HashMap<Name, Expression> = HashMap::new();
+    let extent =
+        |name: Name| (around.iter().find(|axis| axis.name == name)).map(|axis| axis.extent.clone());
     let mut axes = Vec::with_capacity(sub.axes.len());
     for (position, (entry, given)) in store.index.iter().zip(sub.axes.iter()).enumerate() {
         let name = Name::from(format!("p{position}").as_str());
-        // A parameter of one value has no loop left: it keeps its extent and nothing reads it.
+        // A parameter of one value has no loop left: it keeps its extent and nothing reads it. One whose loop was cut
+        // into digits reads each digit loop as its digit of the parameter ([`digits_at`]).
         let axis = match entry.as_var() {
             Some(bound) => {
                 rename.insert(*bound, name);
@@ -193,7 +199,11 @@ fn formed(sub: &Arc<Subroutine>, stored: &Body) -> Result<Arc<Subroutine>> {
                     })?
                     .clone()
             }
-            None => given.clone(),
+            None => {
+                digit_of
+                    .extend(digits_at(entry, &extent, &Expression::var(&name)).unwrap_or_default());
+                given.clone()
+            }
         };
         axes.push(axis.renamed(&mut |_| Some(name)));
     }
@@ -203,7 +213,7 @@ fn formed(sub: &Arc<Subroutine>, stored: &Body) -> Result<Arc<Subroutine>> {
     flat.push(Arc::new(Statement::Write(store.clone())));
     let scope = operations(&Body::new(
         flat.iter()
-            .map(|stmt| Statement::rename(stmt, &rename))
+            .map(|stmt| Statement::substitute(&Statement::rename(stmt, &rename), &digit_of))
             .collect(),
     ))?;
     let (store, body) = match scope.stmts().split_last() {
