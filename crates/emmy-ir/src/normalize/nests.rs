@@ -6,19 +6,22 @@
 //! order of what they compute, and each has its coordinates in storage order ([`storage_order`]).
 //!
 //! - *Rounds in order.* A loop that loads what it stores at another value of its axis runs its rounds in order
-//!   ([`in_rounds`]). The nests in it share it, and no other nest does; it stands outside their other loops, and in one
-//!   of its rounds its coordinate is one value in all of them ([`apart`]).
+//!   ([`in_rounds`]). The nests in it share it; it stands outside their other loops, and in one of its rounds its
+//!   coordinate is one value in all of them ([`apart`]).
 //!
 //! - *Digits.* A coordinate one nest reads by a quotient (`h / 3`) and another by its parts is compared by its digits,
 //!   cut by every divisor any nest reads it by ([`cut`]). Digits every nest reads together are one loop again
 //!   ([`rejoined`]).
-//! - *One coordinate.* Two nests data runs between, through any nests, share no loop. The loops of other nests are one
-//!   by their extent, once cut, a digit to a digit and a whole loop to a whole loop, the first free one in storage
-//!   order ([`Shared::by_extent`]). No two coordinates of one nest are one, nor two of different extents.
+//! - *One coordinate.* A nest shares every loop it may share. The loops of the nests are one by their extent, once
+//!   cut, a digit to a digit and a whole loop to a whole loop, the first free one in storage order
+//!   ([`Shared::by_extent`]). No two coordinates of one nest are one, nor two of different extents. Where data runs
+//!   between two nests, a loop is one only where each round of the loading nest loads what that round or an earlier one
+//!   stores, through no nest outside the loop ([`Shared::joins`]). Data to a later round makes the loop run its rounds
+//!   in order.
 //! - *Which nest goes first* is what the nests load, never the order the body stands in: a kernel stores each cell
 //!   once, and a load of a buffer the kernel stores reads what the kernel stores there, so a nest stands behind every
 //!   one that stores what it loads. Two stores that are not provably of other cells are an error ([`stored_once`]).
-//! - *The order* of the loops is storage order ([`Shared::order`]).
+//! - *The order* of the loops is storage order, the loops that run their rounds in order outermost ([`Shared::order`]).
 //! - *Nests that load each other's stores* are an error ([`circular`]): a value of them is defined by itself.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -146,7 +149,9 @@ pub fn merge_sibling_nests(body: &Body) -> Result<Body> {
     let mut shared = Shared::of(&read);
     shared.by_extent(&read);
     let loops = rejoined(shared.sequences(&read, &shared.order()));
-    let tree = Tree::of(&loops, &shared.before).map_err(|nests| {
+    let waits =
+        |classes: &BTreeSet<usize>, nest: usize, on: usize| shared.waits(&read, classes, nest, on);
+    let tree = Tree::of(&loops, &waits).map_err(|nests| {
         let stores = nests.iter().flat_map(|nest| read[*nest].stores());
         circular(stores.map(|own| own.buffer))
     })?;
@@ -724,7 +729,14 @@ fn before(read: &[Read]) -> Vec<BTreeSet<usize>> {
     let reads = |storing: &Read, other: &Read| {
         storing.stores().any(|own| {
             let mut loads = other.loads(own.buffer);
-            loads.any(|load| !apart((storing, own), (other, load)))
+            loads.any(|load| {
+                !apart(
+                    (storing, own),
+                    (other, load),
+                    &one_round(storing, other),
+                    None,
+                )
+            })
         })
     };
     let storing = |other: &Read| {
@@ -745,7 +757,7 @@ fn stored_once(read: &[Read]) -> Result<()> {
     for (at, one) in stores.iter().enumerate() {
         let others = stores[at + 1..].iter();
         for other in others.filter(|other| other.1.buffer == one.1.buffer) {
-            if !apart(*one, *other) {
+            if !apart(*one, *other, &one_round(one.0, other.0), None) {
                 return Err(Error::Value(format!(
                     "two statements store {}, and nothing says they store other cells of it",
                     one.1.buffer
@@ -781,37 +793,74 @@ fn at_most(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> bool {
         .is_some_and(|past| past.hi <= 0)
 }
 
+/// The coordinate of `nest` a coordinate of `beside` is one value with: both in one loop of the body that runs its
+/// rounds in order, they run one round together.
+fn one_round<'a>(nest: &'a Read, beside: &'a Read) -> impl Fn(&Digit) -> Option<Name> + 'a {
+    move |held: &Digit| {
+        let (node, _) = beside.rounds.iter().find(|(_, at)| **at == held.at)?;
+        nest.rounds.contains_key(node).then_some(held.name)
+    }
+}
+
 /// Whether two accesses, each of its nest, touch other cells whatever the coordinates of the two are: one position of
 /// the one stays below the other's (the seed of a state in its first slot, and the slots of its steps). A name bound
-/// around both nests has one value in both, and so has a loop both are in that runs its rounds in order: they run one
-/// round together.
-fn apart(one: (&Read, &Access), other: (&Read, &Access)) -> bool {
+/// around both nests has one value in both, and so has a coordinate of the other that `same` names a coordinate of the
+/// one for. With `later`, a coordinate of the one and a coordinate of the other, the first is a later value than the
+/// second.
+fn apart(
+    one: (&Read, &Access),
+    other: (&Read, &Access),
+    same: &dyn Fn(&Digit) -> Option<Name>,
+    later: Option<(Coordinate, Coordinate)>,
+) -> bool {
     let (nest, beside) = (one.0, other.0);
     let theirs = |name: &Name| Name::from(format!("{name}__beside").as_str());
-    let together = |held: &&Digit| {
-        let round = beside.rounds.iter().find(|(_, at)| **at == held.at);
-        round.is_some_and(|(node, _)| nest.rounds.contains_key(node))
-    };
-    let own = beside
-        .coordinates
-        .iter()
-        .filter(|held| !together(held))
-        .map(|held| held.name);
-    let own = own.chain(beside.within.iter().copied());
-    let names: HashMap<Name, Expression> = own
-        .map(|name| (name, Expression::var(&theirs(&name))))
-        .collect();
-    let ctx = (beside.coordinates.iter()).fold(nest.ctx.clone(), |ctx, held| {
+    let mut names: HashMap<Name, Expression> = HashMap::new();
+    for held in &beside.coordinates {
+        let name = same(held).unwrap_or_else(|| theirs(&held.name));
+        names.insert(held.name, Expression::var(&name));
+    }
+    names.extend((beside.within.iter()).map(|name| (*name, Expression::var(&theirs(name)))));
+    let mut ctx = (beside.coordinates.iter()).fold(nest.ctx.clone(), |ctx, held| {
         extend_simplify_ctx(
             &ctx,
             &Axis::new(&theirs(&held.name), held.extent.clone(), None),
         )
     });
+    let mut index: Vec<Expression> = one.1.index.clone();
+    if let Some((mine, at)) = later {
+        let name = |read: &Read, at: Coordinate| {
+            read.coordinates
+                .iter()
+                .find(|held| held.at == at)
+                .map(|held| held.name)
+        };
+        let (Some(mine), Some(at)) = (name(nest, mine), name(beside, at)) else {
+            return false;
+        };
+        let Some(hi) = nest.ctx.ranges.get(&mine).map(|range| range.hi) else {
+            return false;
+        };
+        if hi < 1 {
+            return true;
+        }
+        let step = Name::from(format!("{mine}__later").as_str());
+        ctx = ctx.extend(&step, Interval::new(1, hi), None);
+        let ahead = HashMap::from([(
+            mine,
+            Expression::binary(
+                Operation::Add,
+                Expression::var(&theirs(&at)),
+                Expression::var(&step),
+            ),
+        )]);
+        index = index.iter().map(|entry| entry.substitute(&ahead)).collect();
+    }
     let below = |low: &Expression, high: &Expression| {
         let next = Expression::binary(Operation::Add, low.clone(), Expression::int(1));
         at_most(&next, high, &ctx)
     };
-    one.1.index.iter().zip(&other.1.index).any(|(one, other)| {
+    index.iter().zip(&other.1.index).any(|(one, other)| {
         let other = other.substitute(&names);
         below(one, &other) || below(&other, one)
     })
@@ -825,8 +874,10 @@ struct Shared {
     members: BTreeMap<usize, BTreeSet<Coordinate>>,
     /// Per nest, the nests that store what it loads ([`before`]).
     before: Vec<BTreeSet<usize>>,
-    /// Per two nests, whether data runs between them, either way, through any other nests.
-    linked: Vec<Vec<bool>>,
+    /// Per two nests, whether data runs from the first to the second, through any other nests.
+    reach: Vec<Vec<bool>>,
+    /// The classes that run their rounds in order.
+    rounds: BTreeSet<usize>,
 }
 
 impl Shared {
@@ -845,8 +896,9 @@ impl Shared {
             members: (all.iter().enumerate())
                 .map(|(class, at)| (class, BTreeSet::from([*at])))
                 .collect(),
-            linked: linked(&before),
+            reach: reach(&before),
             before,
+            rounds: BTreeSet::new(),
         };
         // The nests in a loop that runs its rounds in order share it.
         let mut rounds: BTreeMap<usize, Vec<Coordinate>> = BTreeMap::new();
@@ -854,6 +906,7 @@ impl Shared {
             rounds.entry(*node).or_default().push(*at);
         }
         for held in rounds.values() {
+            shared.rounds.insert(shared.class[&held[0]]);
             for at in &held[1..] {
                 shared.merge(shared.class[&held[0]], shared.class[at]);
             }
@@ -874,26 +927,44 @@ impl Shared {
         let all: Vec<Coordinate> = (read.iter())
             .flat_map(|nest| nest.coordinates.iter().map(|held| held.at))
             .collect();
-        for (at, a) in all.iter().enumerate() {
-            for b in &all[at + 1..] {
-                if whole(self, *a) == whole(self, *b) {
-                    self.join(read, *a, *b);
+        // A join may let one that was refused: a nest data runs through now shares the loop, or a nest now stands in
+        // the loops that run their rounds in order another stands in.
+        let data = !self.rounds.is_empty() || self.before.iter().any(|storing| !storing.is_empty());
+        let mut joined = true;
+        while joined {
+            joined = false;
+            for (at, a) in all.iter().enumerate() {
+                for b in &all[at + 1..] {
+                    if whole(self, *a) == whole(self, *b) {
+                        joined |= self.join(read, *a, *b) && data;
+                    }
                 }
             }
         }
     }
 
     /// The two coordinates made one, with all that are one with either, where nothing speaks against it.
-    fn join(&mut self, read: &[Read], a: Coordinate, b: Coordinate) {
+    fn join(&mut self, read: &[Read], a: Coordinate, b: Coordinate) -> bool {
         let (one, other) = (self.class[&a], self.class[&b]);
-        if one != other && self.joins(read, one, other) {
-            self.merge(one, other);
+        let Some(rounds) = (one != other)
+            .then(|| self.joins(read, one, other))
+            .flatten()
+        else {
+            return false;
+        };
+        if rounds {
+            self.rounds.insert(one);
         }
+        self.merge(one, other);
+        true
     }
 
     fn merge(&mut self, one: usize, other: usize) {
         if one == other {
             return;
+        }
+        if self.rounds.remove(&other) {
+            self.rounds.insert(one);
         }
         let moved = self.members.remove(&other).unwrap_or_default();
         for held in &moved {
@@ -902,32 +973,88 @@ impl Shared {
         self.members.entry(one).or_default().extend(moved);
     }
 
-    /// Whether two classes may be one: of one extent, with no two coordinates of one nest nor of two nests data runs
-    /// between, neither a loop that runs its rounds in order, and of nests in the same such loops: their other loops
-    /// stand inside them.
-    fn joins(&self, read: &[Read], from: usize, to: usize) -> bool {
+    /// Whether two classes may be one, and if so whether the loop runs its rounds in order: of one extent, with no two
+    /// coordinates of one nest, and where data runs between two nests, it runs to the same round or a later one, through
+    /// no nest outside the loop. Data to a later round makes the loop run its rounds in order. Any other loop is one only
+    /// between nests in the same loops that run their rounds in order: their other loops stand inside them.
+    fn joins(&self, read: &[Read], from: usize, to: usize) -> Option<bool> {
         let (one, other) = (&self.members[&from], &self.members[&to]);
-        let apart =
-            |a: &Coordinate, b: &Coordinate| a.nest != b.nest && !self.linked[a.nest][b.nest];
-        let rounds = |at: &Coordinate| read[at.nest].rounds.values().any(|held| held == at);
-        let within = |a: &Coordinate, b: &Coordinate| {
-            read[a.nest].rounds.keys().eq(read[b.nest].rounds.keys())
+        if self.extent(read, one) != self.extent(read, other) {
+            return None;
+        }
+        let inside: BTreeSet<usize> = one.iter().chain(other).map(|at| at.nest).collect();
+        let through = |a: usize, b: usize| {
+            (0..read.len()).any(|x| self.reach[a][x] && self.reach[x][b] && !inside.contains(&x))
         };
-        self.extent(read, one) == self.extent(read, other)
-            && !one.iter().chain(other).any(rounds)
-            && one
+        let mut rounds = self.rounds.contains(&from) || self.rounds.contains(&to);
+        for a in one {
+            for b in other {
+                if a.nest == b.nest || through(a.nest, b.nest) || through(b.nest, a.nest) {
+                    return None;
+                }
+                for (storing, loading) in [(*a, *b), (*b, *a)] {
+                    if !self.before[loading.nest].contains(&storing.nest) {
+                        continue;
+                    }
+                    let (nest, beside) = (&read[storing.nest], &read[loading.nest]);
+                    for own in nest.stores() {
+                        for load in beside.loads(own.buffer) {
+                            let pair = ((nest, own), (beside, load));
+                            if !apart(pair.0, pair.1, &|_| None, Some((storing, loading))) {
+                                return None;
+                            }
+                            rounds |= !apart(pair.1, pair.0, &|_| None, Some((loading, storing)));
+                        }
+                    }
+                }
+            }
+        }
+        let around = |nest: usize| {
+            let members = |class: &&usize| self.members[*class].iter().any(|at| at.nest == nest);
+            self.rounds.iter().filter(members).collect::<BTreeSet<_>>()
+        };
+        let within = one
+            .iter()
+            .all(|a| other.iter().all(|b| around(a.nest) == around(b.nest)));
+        (rounds || within).then_some(rounds)
+    }
+
+    /// Whether the nest `nest` loads what the nest `on` stores in one round of every loop of `classes`.
+    fn waits(&self, read: &[Read], classes: &BTreeSet<usize>, nest: usize, on: usize) -> bool {
+        if !self.before[nest].contains(&on) || classes.is_empty() {
+            return self.before[nest].contains(&on);
+        }
+        let (storing, loading) = (&read[on], &read[nest]);
+        let same = |held: &Digit| {
+            let class = self.class[&held.at];
+            let mine = self.members[&class].iter().find(|at| at.nest == on);
+            let mine = mine.filter(|_| classes.contains(&class))?;
+            storing
+                .coordinates
                 .iter()
-                .all(|a| other.iter().all(|b| apart(a, b) && within(a, b)))
+                .find(|own| own.at == *mine)
+                .map(|own| own.name)
+        };
+        storing.stores().any(|own| {
+            let mut loads = loading.loads(own.buffer);
+            loads.any(|load| !apart((storing, own), (loading, load), &same, None))
+        })
     }
 
     fn extent<'a>(&self, read: &'a [Read], held: &BTreeSet<Coordinate>) -> Option<&'a Dim> {
         held.first().and_then(|at| read[at.nest].extent(*at))
     }
 
-    /// The loops, outermost first: in storage order, each at its first coordinate.
+    /// The loops, outermost first: those that run their rounds in order, then the others, each in storage order at its
+    /// first coordinate.
     fn order(&self) -> Vec<usize> {
         let mut out: Vec<usize> = self.members.keys().copied().collect();
-        out.sort_by_key(|class| self.members[class].first().copied());
+        out.sort_by_key(|class| {
+            (
+                !self.rounds.contains(class),
+                self.members[class].first().copied(),
+            )
+        });
         out
     }
 
@@ -953,8 +1080,8 @@ impl Shared {
     }
 }
 
-/// Per two nests, whether data runs between them by `before`, either way, through any other nests.
-fn linked(before: &[BTreeSet<usize>]) -> Vec<Vec<bool>> {
+/// Per two nests, whether data runs from the first to the second by `before`, through any other nests.
+fn reach(before: &[BTreeSet<usize>]) -> Vec<Vec<bool>> {
     let nests = before.len();
     let mut reach = vec![vec![false; nests]; nests];
     for (other, storing) in before.iter().enumerate() {
@@ -968,9 +1095,7 @@ fn linked(before: &[BTreeSet<usize>]) -> Vec<Vec<bool>> {
             from.iter_mut().zip(&onward).for_each(|(to, on)| *to |= *on);
         }
     }
-    (0..nests)
-        .map(|a| (0..nests).map(|b| reach[a][b] || reach[b][a]).collect())
-        .collect()
+    reach
 }
 
 // --- the nests over their loops ---------------------------------------------------------------------------
@@ -1023,6 +1148,9 @@ struct Tree {
     held: Vec<Vec<usize>>,
 }
 
+/// Whether a nest loads what another stores in one round of every loop of the classes given.
+type Waits<'a> = dyn Fn(&BTreeSet<usize>, usize, usize) -> bool + 'a;
+
 enum Member {
     Nest(usize),
     Loop(usize),
@@ -1030,15 +1158,12 @@ enum Member {
 
 impl Tree {
     /// The tree, or the nests that wait on each other.
-    fn of(
-        loops: &[Vec<Merged>],
-        before: &[BTreeSet<usize>],
-    ) -> std::result::Result<Tree, Vec<usize>> {
+    fn of(loops: &[Vec<Merged>], waits: &Waits) -> std::result::Result<Tree, Vec<usize>> {
         let mut tree = Tree {
             scopes: BTreeMap::new(),
             held: vec![Vec::new(); loops.len()],
         };
-        tree.scope(None, (0..loops.len()).collect(), loops, before, &mut 0)?;
+        tree.scope(None, (0..loops.len()).collect(), loops, waits, &mut 0)?;
         Ok(tree)
     }
 
@@ -1049,10 +1174,15 @@ impl Tree {
         around: Option<usize>,
         nests: Vec<usize>,
         loops: &[Vec<Merged>],
-        before: &[BTreeSet<usize>],
+        waits: &Waits,
         made: &mut usize,
     ) -> std::result::Result<(), Vec<usize>> {
         let depth = self.held[nests[0]].len();
+        let classes: BTreeSet<usize> = loops[nests[0]][..depth]
+            .iter()
+            .map(|held| held.class)
+            .collect();
+        let on = |nest: usize, other: usize| waits(&classes, nest, other);
         let class_at = |nest: &usize| loops[*nest].get(depth).map(|held| held.class);
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for nest in nests {
@@ -1065,7 +1195,7 @@ impl Tree {
                 None => groups.push(vec![nest]),
             }
         }
-        let order = in_order(&waiting(&groups, before)).ok_or_else(|| groups.concat())?;
+        let order = in_order(&waiting(&groups, &on)).ok_or_else(|| groups.concat())?;
         let mut members = Vec::new();
         for at in order {
             let group = std::mem::take(&mut groups[at]);
@@ -1079,7 +1209,7 @@ impl Tree {
                 self.held[*nest].push(number);
             }
             members.push(Member::Loop(number));
-            self.scope(Some(number), group, loops, before, made)?;
+            self.scope(Some(number), group, loops, waits, made)?;
         }
         self.scopes.insert(around, members);
         Ok(())
@@ -1228,12 +1358,12 @@ fn digits_of(read: &Read, index: usize) -> Vec<&Digit> {
         .collect()
 }
 
-/// Which of `groups` each one waits on: the ones that store what one of its nests loads.
-fn waiting(groups: &[Vec<usize>], before: &[BTreeSet<usize>]) -> Vec<BTreeSet<usize>> {
+/// Which of `groups` each one waits on: the ones that store what one of its nests loads, by `waits`.
+fn waiting(groups: &[Vec<usize>], waits: &dyn Fn(usize, usize) -> bool) -> Vec<BTreeSet<usize>> {
     let on = |group: &[usize], other: &[usize]| {
         group
             .iter()
-            .any(|nest| other.iter().any(|held| before[*nest].contains(held)))
+            .any(|nest| other.iter().any(|held| waits(*nest, *held)))
     };
     (0..groups.len())
         .map(|at| {
@@ -1300,9 +1430,10 @@ for a2 in 0..4:
         assert_eq!(merged(shared), shared);
     }
 
-    /// A loop of steps holds the nests written in it alone: the nests beside it share their own loops.
+    /// A nest shares a loop of steps where each of its rounds loads only what that round or an earlier one stores: a
+    /// reader of each step, and a nest no data runs to.
     #[test]
-    fn a_loop_of_steps_holds_the_nests_in_it_alone() {
+    fn a_reader_of_a_step_shares_the_loop_of_steps() {
         let kernel = "for t in 0..3:
   for b in 0..4:
     old = load s[1 <= t ? t - 1 : 0, b]
@@ -1317,19 +1448,117 @@ for w in 0..3:
   v = load y[w]
   gate[w] = v";
         let shared = "for a0 in 0..3:
+  in0 = load y[a0]
   for a1 in 0..4:
-    in0 = load s[0 == a0 ? 0 : a0 - 1, a1]
-    in1 = load x[a0, a1]
-    v0 = in0 + in1
+    in1 = load s[0 == a0 ? 0 : a0 - 1, a1]
+    in2 = load x[a0, a1]
+    v0 = in1 + in2
     s[a0, a1] = v0
-for a2 in 0..3:
-  in2 = load y[a2]
-  for a3 in 0..4:
-    in3 = load s[a2, a3]
-    out[a2, a3] = in3
-  gate[a2] = in2";
+    in3 = load s[a0, a1]
+    out[a0, a1] = in3
+  gate[a0] = in0";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
+    }
+
+    /// A fold beside a store over the same loop shares it, whichever is written first.
+    #[test]
+    fn a_fold_shares_its_loop_with_a_store_beside_it() {
+        let store = "for i in 0..4:
+  for k in 0..16:
+    x = load S[i, k]
+    w = x * 2.0
+    W[i, k] = w";
+        let fold = "for i in 0..4:
+  for k in 0..16:
+    x = load S[i, k]
+    m <- add(m, x) over k
+  Y[i] = m";
+        let form = merged(&format!("{store}\n{fold}"));
+        assert_eq!(form.matches("for ").count(), 2, "{form}");
+        assert_eq!(merged(&format!("{fold}\n{store}")), form);
+        assert_eq!(merged(&form), form);
+    }
+
+    /// A store that reads a fold's total waits for the last round of the fold: the two keep loops of their own. Two
+    /// folds of one walk share it.
+    #[test]
+    fn a_store_that_reads_the_total_of_a_fold_stands_behind_it() {
+        let kernel = "for i in 0..4:
+  for k in 0..16:
+    x = load S[i, k]
+    m <- add(m, x) over k
+    y = load T[i, k]
+    n <- maximum(n, y) over k
+  for j in 0..16:
+    z = load S[i, j]
+    w = z * m
+    W[i, j] = w
+  Y[i] = n";
+        let form = merged(kernel);
+        assert_eq!(form.matches("for ").count(), 3, "{form}");
+        assert_eq!(merged(&form), form);
+    }
+
+    /// A reader of each step written inside the loop of steps or behind it is one kernel.
+    #[test]
+    fn a_reader_of_a_step_is_one_form_inside_the_steps_or_behind_them() {
+        let inside = "for t in 0..4:
+  for i in 0..4:
+    old = load s[t, i]
+    x = load X[t, i]
+    new = old + x
+    s[t + 1, i] = new
+  for j in 0..4:
+    now = load s[t + 1, j]
+    e = exp(now)
+    out[t, j] = e";
+        let behind = "for t in 0..4:
+  for i in 0..4:
+    old = load s[t, i]
+    x = load X[t, i]
+    new = old + x
+    s[t + 1, i] = new
+for u in 0..4:
+  for j in 0..4:
+    now = load s[u + 1, j]
+    e = exp(now)
+    out[u, j] = e";
+        let form = merged(inside);
+        assert_eq!(form.matches("for ").count(), 2, "{form}");
+        assert_eq!(merged(behind), form);
+        assert_eq!(merged(&form), form);
+    }
+
+    /// Two states that each read the other's step before are one kernel, written in one loop of steps or in two.
+    #[test]
+    fn two_states_that_read_each_other_are_one_form_in_one_loop_of_steps_or_two() {
+        let one = "for t in 0..4:
+  for i in 0..4:
+    p0 = load p[t, i]
+    q0 = load q[t, i]
+    sum = p0 + q0
+    p[t + 1, i] = sum
+    p1 = load p[t, i]
+    q1 = load q[t, i]
+    product = p1 * q1
+    q[t + 1, i] = product";
+        let two = "for t in 0..4:
+  for i in 0..4:
+    p0 = load p[t, i]
+    q0 = load q[t, i]
+    sum = p0 + q0
+    p[t + 1, i] = sum
+for u in 0..4:
+  for j in 0..4:
+    p1 = load p[u, j]
+    q1 = load q[u, j]
+    product = p1 * q1
+    q[u + 1, j] = product";
+        let form = merged(one);
+        assert_eq!(form.matches("for ").count(), 2, "{form}");
+        assert_eq!(merged(two), form);
+        assert_eq!(merged(&form), form);
     }
 
     /// The step reads its state at every cell, so no cell runs its steps alone: the steps stay outside, though two
@@ -1368,7 +1597,7 @@ for a3 in 0..4:
     }
 
     /// The output reads every cell of the state the step before stored. All of them are stored once the step loop is at
-    /// this step, so the output stands in the loop over the cells beside the step.
+    /// this step, so the output shares the loop over the cells with the step.
     #[test]
     fn a_load_of_an_earlier_step_shares_the_steps_whatever_its_cell() {
         let kernel = "for t in 0..8:
@@ -1387,24 +1616,21 @@ for u in 0..8:
     out[u, c] = r";
         let shared = "for a0 in 0..8:
   for a1 in 0..4:
-    in0 = load x[a0, a1]
-    in1 = load s[a0, a1]
+    in0 = load s[a0, a1]
+    in1 = load x[a0, a1]
     v0 = in0 + in1
     s[a0 + 1, a1] = v0
-for a2 in 0..8:
-  for a3 in 0..4:
-    in2 = load s[a2, a3]
-    acc0 <- add(acc0, in2) over a3
-  for a4 in 0..4:
-    in3 = load x[a2, a4]
-    v1 = acc0 * in3
-    out[a2, a4] = v1";
+    for a2 in 0..4:
+      in2 = load s[a0, a2]
+      acc0 <- add(acc0, in2) over a2
+    v1 = acc0 * in1
+    out[a0, a1] = v1";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
 
     /// As above, but at the first step the output reads what that step stores: the cells are stored in a loop ahead of
-    /// it.
+    /// it, and the output's cells run in loops of their own.
     #[test]
     fn a_load_of_this_step_waits_for_every_cell_it_reads() {
         let kernel = "for t in 0..8:
@@ -1427,14 +1653,13 @@ for u in 0..8:
     in1 = load s[0 == a0 ? 0 : a0 - 1, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
-for a2 in 0..8:
+  for a2 in 0..4:
+    in2 = load s[0 == a0 ? 0 : a0 - 1, a2]
+    acc0 <- add(acc0, in2) over a2
   for a3 in 0..4:
-    in2 = load s[0 == a2 ? 0 : a2 - 1, a3]
-    acc0 <- add(acc0, in2) over a3
-  for a4 in 0..4:
-    in3 = load x[a2, a4]
+    in3 = load x[a0, a3]
     v1 = acc0 * in3
-    out[a2, a4] = v1";
+    out[a0, a3] = v1";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -1592,7 +1817,7 @@ for t in 0..8:
     new = k + y
     s[t, i] = new";
         let form = merged(kernel);
-        assert_eq!(form.matches("for ").count(), 3, "{form}");
+        assert_eq!(form.matches("for ").count(), 2, "{form}");
         assert_eq!(merged(&form), form);
     }
 
@@ -1648,7 +1873,8 @@ for a2 in 0..8:
         assert_eq!(merged(shared), shared);
     }
 
-    /// The step loads a value that another nest computes from the step before: the two run in one loop over the steps.
+    /// The step loads a value that another nest computes from the step before: the two run in one loop over the steps
+    /// and the cells.
     #[test]
     fn a_state_is_read_back_through_another_nest() {
         let kernel = "for t in 0..8:
@@ -1668,15 +1894,14 @@ for c in 0..4:
   for a1 in 0..4:
     in0 = load s[a0 - 1, a1]
     v0 = exp(in0)
+    in1 = load x[a0, a1]
     kept[a0, a1] = v0
-  for a2 in 0..4:
-    in1 = load x[a0, a2]
-    in2 = load kept[a0, a2]
+    in2 = load kept[a0, a1]
     v1 = in1 + in2
-    s[a0, a2] = v1
-for a3 in 0..4:
-  in3 = load s[7, a3]
-  out[a3] = in3";
+    s[a0, a1] = v1
+for a2 in 0..4:
+  in3 = load s[7, a2]
+  out[a2] = in3";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -1744,9 +1969,8 @@ for a2 in 0..4:
   in3 = load r[0 == a2 ? 0 : a2 - 1]
   v1 = in2 * in3
   r[a2] = v1
-for a3 in 0..4:
-  in4 = load r[a3]
-  out[a3] = in4";
+  in4 = load r[a2]
+  out[a2] = in4";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -1801,7 +2025,7 @@ for a4 in 0..8:
     }
 
     /// A load of a buffer the kernel stores reads what the kernel stores there, wherever the text has it: among the
-    /// loops of the store and in a loop of its own.
+    /// loops of the store and in a loop of its own. Each round loads the cell it stores, so the two share the loop.
     #[test]
     fn where_a_load_stands_beside_the_store_it_reads_says_nothing() {
         let store = "for k in 0..8:
@@ -1813,9 +2037,8 @@ for a4 in 0..8:
         let shared = "for a0 in 0..8:
   in0 = load y[a0]
   b[a0] = in0
-for a1 in 0..8:
-  in1 = load b[a1]
-  p[a1] = in1";
+  in1 = load b[a0]
+  p[a0] = in1";
         let one_loop = "for c in 0..8:
   w = load b[c]
   p[c] = w
@@ -1945,13 +2168,11 @@ for c in 0..8:
     p[c, d] = u";
         let shared = "for a0 in 0..8:
   for a1 in 0..8:
-    in0 = load x[a0, a1]
-    o[a0, a1] = in0
-for a2 in 0..8:
-  for a3 in 0..8:
-    in1 = load o[a3, a2]
+    in0 = load x[a1, a0]
+    o[a1, a0] = in0
+    in1 = load o[a1, a0]
     v0 = exp(in1)
-    p[a2, a3] = v0";
+    p[a0, a1] = v0";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -2040,8 +2261,8 @@ for i in 0..4:
         assert_eq!(form, merged(&form));
     }
 
-    /// Two nests touch one cell of a buffer at an offset only where the offset is one value: at two values each runs
-    /// its own loop, or the load would stand ahead of the store of its cell.
+    /// Two nests touch one cell of a buffer at an offset only where the offset is one value: there they share the loop,
+    /// and at two values each runs its own loop, or a round could load what a later one stores.
     #[test]
     fn two_loaded_offsets_are_one_place_only_where_they_are_one_value() {
         let kernel = |offset: &str| {
@@ -2059,7 +2280,7 @@ for j in 0..8:
   out[j] = w"
             ))
         };
-        assert_eq!(kernel("k").matches("for ").count(), 2, "{}", kernel("k"));
+        assert_eq!(kernel("k").matches("for ").count(), 1, "{}", kernel("k"));
         assert_eq!(kernel("m").matches("for ").count(), 2, "{}", kernel("m"));
     }
 
@@ -2158,4 +2379,3 @@ for i in 0..2:
         assert!(columns.contains("v0 = acc0 * in1"), "{form}");
     }
 }
-

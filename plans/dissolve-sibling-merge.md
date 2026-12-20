@@ -38,7 +38,9 @@ Everything below is one of these two, or a rule about what a loop is.
 | --- | --- | --- |
 | Two kernels with no data path between them | Kernel fusion joins them; the normal form does the rest | #1610, on main |
 | Which loops pair when no buffer says | The first free loop of equal extent, in the order of the stored index | #1614, prototype |
-| A store and a load of one buffer in one body | The merge reads one fact: a loop runs its rounds in order when one round may load what another stores. Nests in such a loop share it. Every other store and load is an edge: no shared loop, the store first | #1616, prototype |
+| A store and a load of one buffer in one body | The merge reads one fact: a loop runs its rounds in order when one round may load what another stores. It stands outermost and is never cut. A store and a load that may touch one cell put the load's nest behind the store's | #1616, prototype |
+| Two nests with data between them (case 3, a reader of a step, inside the loop of steps or after it) | A nest shares every loop it may share. Two nests with data between them share a loop where each round of the loading nest loads only what that round or an earlier one stores, through no nest outside the loop. Data to a later round makes the loop run its rounds in order. Inside a shared loop a nest waits only on what its own round stores | #1626, prototype |
+| A fold beside a store over the same loop (case 6) | A loop that stores is one with the reduce loops of its walk at its place, in the merge of sibling reduce loops. A store that reads the fold's total stands at a later place and keeps its own loop | #1626, prototype |
 | A loop read by a quotient or a remainder | The loop becomes the loops of its digits, and every index is affine. No quotient is read back later | #1600 to #1613, prototype |
 | A tile over a coordinate walked by several loops | The tile reads the loops as one axis, proved from the index and the ranges | #1618, in the main plan |
 
@@ -87,24 +89,6 @@ forms not final, so the two go together.
 Check: the pair above is one subroutine; the same 8 stored kernels are final; the 5 kernels of the deletion experiment
 (the 3 `add_89` kernels, the rotary kernels of A100 programs 386 and 387) are final.
 
-### 3. A reader of a step, inside the loop of steps or after it
-
-```
-for t in 0..4:                           for t in 0..4:
-  for i in 0..4:                           for i in 0..4:
-    s[t, i] = s[t-1, i] + X[t, i]            s[t, i] = s[t-1, i] + X[t, i]
-  for j in 0..4:                         for u in 0..4:
-    out[t, j] = exp(s[t, j])               for j in 0..4:
-                                             out[u, j] = exp(s[u, j])
-```
-
-**Solution, proposed: the reader shares the loop of steps.** A nest shares every loop it may share; a loop of steps is
-no exception. A nest may share it when each of its rounds loads only what that round or an earlier one stores. This is
-the form main gives, and the form the lift that launches a kernel once per step reads (lost for 9 kernels on #1614).
-The other answer, the reader after the loop, needs a rule that keeps a nest out of a loop it could share.
-
-Open until the session of #1616 reports whether this form brings the 9 launched lifts back.
-
 ## Cases that follow from case 1
 
 ### 4. Divisors that do not nest
@@ -142,21 +126,6 @@ Direction: two updates of one fold do not depend on each other where nothing bet
 the order of statements may sort them as it sorts any two statements with no data between them. Not built, not checked
 against a fold whose running value is read. It touches no stored kernel, so it comes last.
 
-### 6. A fold beside a store over the same loop
-
-```
-for i in 0..4:
-  for k in 0..16:
-    acc <- add(acc, S[i, k]) over k
-  for k2 in 0..16:
-    W[i, k2] = S[i, k2] * 2
-  Y[i] = acc
-```
-
-Main shares the outer loop and leaves the two inner loops apart. Nobody has looked at why. First find out whether it
-is a rule (a fold's loop is kept to itself for a reason) or a gap. If the core pairs loops by extent, a fold's loop is a
-loop like any other.
-
 ## Not a case for the form
 
 **Sharing a loop can add work.** A value computed once per row is computed once per cell when the nests share the
@@ -178,7 +147,7 @@ that computes it once is a decision evidence takes. No cost goes into the merge.
 1. **The coordinate rule** (cases 1, 2 and 4), on the split stack. One step that reads the cuts a body needs and writes
    the loops, for loops and for parameters. It replaces the split step, the cut of parameters, and what is left of the
    cut in the merge.
-2. **The merge without states** (#1614, #1616), then case 3 and case 6 on that stack.
+2. **The merge without states** (#1614, #1616), then case 3 and case 6 on that stack (#1626).
 3. **The inventory.** What the lines left in the merge do, job by job, and which of them the core that kernel fusion
    uses already does. This decides the last PRs.
 4. **One core.** Kernel fusion and the normal form call the same join.
@@ -200,8 +169,15 @@ that computes it once is a decision evidence takes. No cost goes into the merge.
 To be decided by the user before any of this goes to main:
 
 - On #1614, 134 of 596 stored kernels share fewer loops than on main.
-- The lift that launches a kernel once per step is offered for 9 kernels on main and none on #1614. Case 3 may bring it
-  back.
+- The lift that launches a kernel once per step is offered for 9 kernels on main (the `stack` kernels of A100 programs
+  80 and 82 to 89) and none on #1614. On #1626 it reads 80 and 82 again; for the other 7 it is offered and refuses the
+  form ("Loop IR effects cannot be represented as output specifications").
+- On #1626 the Tile lift refuses two forms the new rules write: a nest beside a state that shares its loop of steps
+  ("Loop IR effects cannot be represented as output specifications"), and a store in the loop of a fold ("a per-step
+  store may only observe the carried state"). The lift refuses 11 of the 42 storing kernels and the launched lift 7
+  more, with 9 tests of the recurrence and cut passes
+  and 4 of the realization corpus (`reduce/sinkhorn-two-chains-sm70` at `realized`, and the key check of the three
+  `fused/gdn-recurrence-*` cases).
 - The merge no longer refuses a body that loads a cell before anything stores it, nor a call that reads past its step.
 - After the split, 181 stored kernels fold over more than one loop, which the Tile lift does not read yet.
 
