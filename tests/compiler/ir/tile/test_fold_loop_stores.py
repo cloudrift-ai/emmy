@@ -23,7 +23,7 @@ from emmy.compiler.ir.stmt import expand_calls, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOWERING_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
-from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, running_sums
 from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda
@@ -269,6 +269,23 @@ for a0 in 0..4:
       add[a0, a1, a2] = v0
     sum_2[a0, a1] = acc0
 """
+# A running sum (a recurrence called only at its own steps) whose loop also stores a value of the step.
+_RUNNING_SUM = """
+sub s_346afcc5d932(p0 in 0..2, p1 in 0..4) -> v0:
+  f32 in0 = load x[p0, p1]
+  v0 = exp(in0)
+sub s_5b3ece1a9092(p0 in 0..4, p1 in 0..2) -> v2 seed 0.0:
+  v0 = call s_346afcc5d932[x](p1, p0)
+  v1 = recur(p0 - 1, p1)
+  v2 = v0 + v1
+for a0 in 0..2:
+  for a1 in 0..4:
+    v0 = call s_346afcc5d932[x](a0, a1)
+    v1 = call s_5b3ece1a9092[x](a1, a0)
+    neg[a0, a1] = v0
+    out[a0, a1] = v1
+"""
+
 _GDN = {"g": (4, 1), "beta": (4, 1), "k": (4, 32), "v": (4, 32), "q": (4, 32), "s": (4, 32, 32), "w": (32,)}
 
 # name: (one-loop form, input shapes, output shapes, whether a store reads the carried state)
@@ -280,6 +297,7 @@ CASES = {
     "masked": (_MASKED, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
     "enclosing": (_ENCLOSING, {"B": (4,), "S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
     "contraction": (_CONTRACTION, {"A": (4, 16), "B": (16, 8)}, {"W": (4, 8, 16), "Y": (4, 8)}, False),
+    "running-sum": (_RUNNING_SUM, {"x": (2, 4)}, {"neg": (2, 4), "out": (2, 4)}, True),
     "gdn-recurrence-join/a-load": (
         _JOIN_LOAD,
         {"add__place_35b1fc27fd_0": (4, 1, 32, 32), "q": (4, 32), "w": (32,)},
@@ -341,7 +359,8 @@ def _observers(tile: TileOp):
 @pytest.mark.parametrize("name", list(CASES))
 def test_the_lift_reads_a_store_off_what_it_reads(name: str) -> None:
     """The stores of a fold's loop are its observer, which binds the round as the lift does: whether a store reads
-    the carried state is read off its body. The term lowers back to the computation the two-loop form spells."""
+    the carried state is read off its body. The term lowers back to the computation the two-loop form spells, a
+    running sum read as the accumulator of its loop."""
     body, _, _, reads_state = _case(name)
     tile, _ = _lifted(name)
     (fold,) = _observers(tile)
@@ -349,7 +368,8 @@ def test_the_lift_reads_a_store_off_what_it_reads(name: str) -> None:
     assert fold.observe.params == (*fold.lift.params, *state)
     read = {dep for stmt in fold.observe.body for dep in stmt.deps()}
     assert bool(read & set(state)) == reads_state
-    assert WrittenOut(body=tile.loop_body).body.identity() == WrittenOut(body=body).body.identity()
+    summed, _ = running_sums(body)
+    assert WrittenOut(body=tile.loop_body).body.identity() == WrittenOut(body=summed).body.identity()
 
 
 def test_a_store_under_a_loop_of_the_step_is_no_store_of_the_round() -> None:
