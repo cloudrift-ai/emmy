@@ -532,12 +532,14 @@ def fold_from_loop(loop: Loop) -> Fold:
 
 
 def scan_from_loop(loop: Loop, axes: tuple = (), levels: tuple = ()) -> tuple[Fold, tuple[Write, ...]]:
-    """Lift one reduction from its explicit ``Accum`` statements. A per-step ``Write`` makes it a
-    SCAN: the store observes the carried state, so the fold gains an observer — a pure per-step
-    tap binding fresh ``<state>__obs`` names — and each store returns rewritten to read the
-    observed name. The rewritten stores ride the stream position after the node (the observed
-    names are the fold's extra ``defines``), where boundary extraction claims them as ordinary
-    ``OutputSpec``\\ s and reconstitution splices them back into the loop."""
+    """Lift one reduction from its explicit ``Accum`` statements. A ``Write`` in its loop gives the fold
+    an observer: the stores of the loop's round, a pure lambda over what the round's lift binds and the
+    carried state after the round, binding fresh ``<value>__obs`` names (:func:`_observer`). A store
+    that reads the state is a scan's; one that reads a load or a value of the step reads it as the lift
+    does. Each store returns rewritten to read the observed name. The rewritten stores ride the stream
+    position after the node (the observed names are the fold's extra ``defines``), where boundary
+    extraction claims them as ordinary ``OutputSpec``\\ s and reconstitution splices them back into
+    the loop."""
     loop = _stamp_axes(loop)
     scope = (*axes, loop.axis)
     edges, body = lift_body(loop.body, scope, levels)
@@ -581,35 +583,62 @@ def scan_from_loop(loop: Loop, axes: tuple = (), levels: tuple = ()) -> tuple[Fo
         fold = Fold(operands=edges, lift=lift, init=init, base=combine, range=loop.range)
         return (_hoisted(fold, names, hoists, axes, levels) if hoists else fold), ()
     stored = tuple(dict.fromkeys(value for stmt in writes for value in stmt.values))
-    observe = Lambda(
-        params=(loop.axis.name, *names),
-        body=Body((*observed, *(Assign(f"{value}__obs", Var(value)) for value in stored))),
-        results=tuple(f"{value}__obs" for value in stored),
-    )
+    bound = (loop.axis.name, *(name for edge in edges for name in edge.exposes))
+    observe, kept = _observer(observed, plain, values, stored, bound, names)
+    if len(kept) != len(plain):
+        lift = Lambda.closing(bound, Body(kept), values)
     fold = Fold(operands=edges, lift=lift, init=init, base=combine, observe=observe, range=loop.range)
     renamed = tuple(stmt.replace(values=tuple(f"{value}__obs" for value in stmt.values)) for stmt in writes)
     return fold, renamed
 
 
 def _observers(step: tuple, stored: tuple[str, ...], names: tuple[str, ...], axis: str) -> tuple[tuple[Statement, ...], tuple]:
-    """Split the step of a scan into the statements that compute its STORED values from the carried
-    state — a per-step tap reading only the state, the axis and its own definitions, in step order —
-    and the rest. A stored value that is the state itself needs no statement; one that reads anything
-    the step computes is no observation of the state and is refused."""
+    """Split the step of a fold whose loop stores into the statements that read the carried state
+    toward a STORED value — the observer's alone, in step order — and the rest, which the lift reads
+    as it reads any step (:func:`_observer` copies what a store reads of them). A statement that reads
+    the state is no value of the round: a load or a loop over it cannot be one."""
     defined = {name: stmt for stmt in step for name in stmt.defines()}
+    reads_state: dict[int, bool] = {}
+
+    def reads(stmt: Statement) -> bool:
+        if id(stmt) not in reads_state:
+            reads_state[id(stmt)] = any(dep in names or (dep in defined and reads(defined[dep])) for dep in stmt.deps() if dep != axis)
+        return reads_state[id(stmt)]
+
     taken: dict[int, Statement] = {}
-    pending = [value for value in stored if value not in names]
+    pending = [value for value in stored if value in defined]
     while pending:
-        value = pending.pop()
-        stmt = defined.get(value)
-        if stmt is None or isinstance(stmt, (Load, Loop)):
-            raise ValueError(f"a per-step store may only observe the carried state {names}, not {value!r}")
-        if id(stmt) in taken:
+        stmt = defined[pending.pop()]
+        if id(stmt) in taken or not reads(stmt):
             continue
+        if isinstance(stmt, (Load, Loop)):
+            raise ValueError(f"a store of the loop over the state {names} reads {stmt.defines()[0]!r}, which cannot be a value of its round")
         taken[id(stmt)] = stmt
-        pending.extend(dep for dep in stmt.deps() if dep not in names and dep != axis)
+        pending.extend(dep for dep in stmt.deps() if dep in defined)
     observed = tuple(stmt for stmt in step if id(stmt) in taken)
     return observed, tuple(stmt for stmt in step if id(stmt) not in taken)
+
+
+def _observer(
+    observed: tuple, plain: tuple, values: tuple[str, ...], stored: tuple[str, ...], bound: tuple[str, ...], names: tuple[str, ...]
+) -> tuple[Lambda, tuple]:
+    """The stores of a fold's loop as one lambda over the round, and what is left of ``plain`` for the lift.
+
+    The lambda binds what the lift binds (``bound``: the axis and every operand-bound param), then the carried
+    state. ``observed`` reads the state (:func:`_observers`). A statement of ``plain`` a store reads beside it
+    moves in where the fold's ``values`` do not read it, and is copied in under a fresh ``<name>__obs`` where
+    they do, so the observer keeps every definition its own and the lift keeps only what its fold reads."""
+    defined = {name for stmt in observed for name in stmt.defines()}
+    wanted = [value for value in stored if value not in defined] + [dep for stmt in observed for dep in stmt.deps() if dep not in defined]
+    local = {name for stmt in plain for name in stmt.defines()}
+    plain_body = Body(plain)
+    cone = {id(member) for member in plain_body.backward_cone(tuple(dict.fromkeys(name for name in wanted if name in local))).members}
+    folded = {id(member) for member in plain_body.backward_cone(values).members}
+    fresh = {name: f"{name}__obs" for stmt in plain if id(stmt) in cone & folded for name in stmt.defines()}
+    body = (*(stmt.rename(fresh) for stmt in plain if id(stmt) in cone), *(stmt.rename(fresh) for stmt in observed))
+    taps = tuple(Assign(f"{value}__obs", Var(value)) for value in stored if value not in fresh)
+    observe = Lambda(params=(*bound, *names), body=Body((*body, *taps)), results=tuple(f"{value}__obs" for value in stored))
+    return observe, tuple(stmt for stmt in plain if id(stmt) not in cone or id(stmt) in folded)
 
 
 def _values_in_scope(levels: tuple) -> frozenset[str]:

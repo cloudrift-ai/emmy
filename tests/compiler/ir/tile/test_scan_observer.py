@@ -46,8 +46,13 @@ def _sum_fold(axis_name: str = "k", acc: str = "acc") -> Fold:
 def _observed(fold: Fold, obs: str | None = None) -> Fold:
     (acc,) = fold.combine.results
     obs = obs or f"{acc}__obs"
-    observe = Lambda(params=(fold.axis, acc), body=parse_body(f"{obs} = copy({acc})"), results=(obs,))
+    observe = Lambda(params=(*_round(fold), acc), body=parse_body(f"{obs} = copy({acc})"), results=(obs,))
     return fold.replace(observe=observe)
+
+
+def _round(fold: Fold) -> tuple[str, ...]:
+    """What the fold's round binds: the iteration var, then every operand-bound param of its lift."""
+    return fold.lift.params[: 1 + len(fold.bindings)]
 
 
 # --- formation ----------------------------------------------------------------------------------- #
@@ -63,12 +68,15 @@ def test_observer_formation_gates() -> None:
         Fold(lift=Lambda(params=(), body=parse_body(""), results=()), observe=scan.observe)
     with pytest.raises(ValueError, match="positionally"):
         # A closed λ over the same names, bound in the wrong ORDER: the observer's contract is
-        # positional — the iteration var first, then the carried state.
-        fold.replace(observe=Lambda.closing(("acc", "k"), parse_body("t = copy(acc)"), ("t",)))
+        # positional — the round's lift params first, then the carried state.
+        fold.replace(observe=Lambda.closing(("acc", *_round(fold)), parse_body("t = copy(acc)"), ("t",)))
+    with pytest.raises(ValueError, match="positionally"):
+        # The axis and the state alone leave the round's operand unbound.
+        fold.replace(observe=Lambda(params=("k", "acc"), body=parse_body("t = copy(acc)"), results=("t",)))
     with pytest.raises(ValueError, match="FRESH"):
         # Observing the state under its own name is ill-formed — the boundary distinguishes a
         # streamed store from a post-fold store by the name.
-        fold.replace(observe=Lambda(params=("k", "acc"), body=parse_body(""), results=("acc",)))
+        fold.replace(observe=Lambda(params=(*_round(fold), "acc"), body=parse_body(""), results=("acc",)))
 
 
 def test_exp_family_declines_an_observer() -> None:
@@ -110,7 +118,7 @@ def test_rewrite_threads_the_observer() -> None:
     ssa = {"acc", "acc__obs", "x0"}
     renamed = scan.rewrite(lambda name: f"{name}_r" if name in ssa else name)
     assert renamed.observe is not None
-    assert renamed.observe.params == ("k", "acc_r")
+    assert renamed.observe.params == ("k", "x0_r", "acc_r")
     assert renamed.observe.results == ("acc__obs_r",)
     assert renamed.combine.results == ("acc_r",)
 
@@ -129,17 +137,23 @@ def test_scan_from_loop_lifts_the_per_step_store() -> None:
     assert kinds.index("Accum") < kinds.index("Assign", kinds.index("Accum"))
 
 
-def test_scan_from_loop_rejects_a_store_off_the_state() -> None:
-    (bad,) = parse_body(
+def test_a_store_off_the_state_is_a_store_of_the_round() -> None:
+    """A store in a fold's loop that reads a load, not the state, is one more store of the loop: the observer reads
+    the round's operand as the lift does, and the lift is the fold's alone."""
+    (loop,) = parse_body(
         """
         for k in 0..16:
             x0 = load x[m, k]
             acc <- add(acc, x0) over k
-            out[m, k] = x0
+            v = 2 * x0
+            out[m, k] = v
         """
     )
-    with pytest.raises(ValueError, match="may only observe the carried state"):
-        scan_from_loop(bad)
+    fold, (store,) = scan_from_loop(loop)
+    assert fold.observe.params == (*_round(fold), "acc")
+    assert "acc" not in {name for stmt in fold.observe.body for name in stmt.deps()}, "the store reads no state"
+    assert not fold.lift.body.definitions, "the doubled value is the store's alone, not the lift's"
+    assert store.values == fold.observe.results == ("v__obs",)
 
 
 # --- the boundary -------------------------------------------------------------------------------- #

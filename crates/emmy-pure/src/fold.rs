@@ -426,7 +426,9 @@ fn over_range(parts: &Parts, lift: Lambda) -> Result<Lambda> {
 }
 
 impl Fold {
-    /// An observer binds the iteration var then the carried state, and defines fresh names.
+    /// An observer, the stores of the loop's round, binds what the round's lift binds (the iteration var, then every
+    /// operand-bound param) then the carried state, and defines fresh names. Whether it reads the state is a reading
+    /// of its body: a scan's does, a plain store's does not.
     fn check_observer(&self, observe: &Lambda) -> Result<()> {
         let combine = self
             .combine()?
@@ -438,14 +440,15 @@ impl Fold {
                     .into(),
             ));
         }
-        let expected: Vec<Name> = self
-            .axis()
-            .into_iter()
-            .chain(combine.results().iter().copied())
+        let lead = usize::from(self.axis().is_some()) + self.bindings().len();
+        let expected: Vec<Name> = self.0.lift.params()[..lead]
+            .iter()
+            .chain(combine.results())
+            .copied()
             .collect();
         if observe.params() != expected.as_slice() {
             return Err(Error::Value(format!(
-                "observer params {:?} must bind the iteration var then the carried state {expected:?} positionally",
+                "observer params {:?} must bind the lift's round then the carried state {expected:?} positionally",
                 observe.params()
             )));
         }
@@ -680,6 +683,20 @@ impl Fold {
         }
         let applied = self.0.lift.rename(&mapping)?;
         Ok(self.0.applied.get_or_init(|| applied))
+    }
+
+    /// The observer APPLIED to the operands, as [`Fold::applied`] applies the lift: every operand-bound param spelled
+    /// as the operand result it binds, so the observer reads the round the lift reads.
+    pub fn applied_observer(&self) -> Result<Option<Lambda>> {
+        let Some(observe) = &self.0.observe else {
+            return Ok(None);
+        };
+        let mapping: HashMap<Name, Name> = self
+            .bindings()
+            .iter()
+            .map(|binding| (binding.param, self.0.operands[binding.operand].exposes()[binding.component]))
+            .collect();
+        Ok(Some(observe.rename(&mapping)?))
     }
 
     /// The applied lift of a formed term: formation refused a lift that does not apply.
