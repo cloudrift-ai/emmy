@@ -1215,6 +1215,26 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
 - A TMA ring of more than one slot over a sweep: its last box copy arrives on a barrier the next round
   initializes again. TMA feeds a tile over a sweep in one slot until the ring guards or waits for its last prefetch.
 
+## Lowering for the one fusion path
+
+The one-path prototype (#1625) broke lowering in four ways. Each was sorted by running the test's own graph through
+main and through main with the prototype's diff; the kernels and the probes are in the notes, `lowering-breaks.md`.
+
+- **Symptoms of the prototype's form, sent back.** Its tie rule put a loop of steps outside the batch, so a state's
+  seed and steps shared no loop and the lift had no grid; the join dropped a loop's window, so a split piece lost its
+  partition receipt and a bare `REDUCE` pin split it again; a call of a recurrence was read as no read of the state's
+  cells. At the prototype's 52649653f all three pass. "A cut finds no subroutine ahead of the loop" was the first: the
+  cut found the same piece, and the prior then split the kernel of the steps it was given.
+- **A fault on main, in #1618.** A tile over a sweep that holds a loop on neither side of the tile bound no loop for
+  it. Main reaches it with no prototype: a batched product whose batch stands between its two output loops, in a
+  kernel with no grid.
+- **A test that spelled a route.** The every-value-kept case of
+  `test_a_buffer_held_in_shared_memory_is_no_buffer_the_launch_owns` said "no tile" at main's two product sites. On
+  the prototype's form the products stand at other routes, the pins named nothing there, and the prior tiled them. It
+  pins the bare `TILE` now, which reaches every product wherever the form places it. Nothing stored moves.
+- **Left with the other line:** the digit cut (`test_a_nest_that_reads_the_heads_in_groups_shares_their_batch`), and
+  the Tile lift reading a store in a fold's loop (#1630).
+
 ## PR 14: everything put off
 
 1. Move the versions still to move: the featurizer, the dataset, the plan format.

@@ -145,8 +145,26 @@ sibling stores.
 What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer
 in one body; and the merge's reading of states can be one fact, whether a loop runs its rounds in order.
 
-Order: the test set lands; the one path is built against it; the coordinate rule is built against it; then the Tile lift
-reads the forms the new rules write. Until lowering reads them, no prototype goes to main.
+Order of landing, set after the coordinate rule was first built as one step (#1636):
+
+1. The cut half of the coordinate rule: a loop or a cell read by a quotient or a remainder is cut into digits. It must
+   be final on every stored form, lower all 506 programs and turn no unmarked form case red.
+2. The one path (#1625), with its map from a buffer and from extents, and a loop cut to meet a sibling's loop.
+3. The join half of the coordinate rule: loops and cells read only together are one. It needs step 2: once `B[k + 8*l]`
+   over 8 and 3 is one loop of 24, only a join that cuts a loop to meet a sibling's loop of 8 keeps that loop shared.
+4. The Tile lift reads the forms these write (the main plan's sessions). Until lowering reads them, nothing above goes
+   to main.
+
+Heuristics chosen so far, any of which a session may replace under the requirements of point 3 of the design:
+
+- The order a coordinate's divisors are taken in: a store's first, then ascending. With ascending alone a reshape's
+  store kept a quotient and 4 stored programs stopped lowering, since a store's index must be plain loops.
+- Where no loop of equal extent is free, a loop whose extent is a multiple of a sibling's free loop is cut so that one
+  digit pairs with it. This shares loops main never shared; the count of stored kernels it changes is to be measured.
+
+Open on the coordinate rule: 16 stored forms are not final under the one-step rule (a value is a subroutine in one pass
+and inline in the next, and the order of a cut cell's digits follows the parameter order of the subroutine that holds
+it), and lowering the stored programs takes 535 s against 229 s on main, which breaks the condition on weight.
 
 ## The test set
 
