@@ -902,6 +902,31 @@ const REVIEWED: &[(&str, &str)] = &[
     O16[i1, i2] = t7",
     ),
     (
+        "a ranged loop read one place past its axis, which a round sized to its range (seed 8801365, at full size)",
+        "for i1 in 0..2:
+  for i2 in 0..2:
+    for k6 in i2 + 1..3:
+      for k8 in 0..1:
+        f32 x10 = load X[i1]
+        t9 <- maximum(t9, x10) over k8
+        f32 x12 = load X[k6]
+        t11 <- minimum(t11, x12) over k8
+      f32 v13 = t9 - t11
+      t7 <- minimum(t7, v13) over k6
+    O16[i1, i2] = t7",
+    ),
+    (
+        "a ranged maximum beside a store of what it folds, read one place past its axis (seed 21003486, store two)",
+        "for i10 in 0..1:
+  for i11 in 0..2:
+    for k12 in i11 + 1..3:
+      f32 x14 = load W[k12]
+      f32 v15 = tanh(x14)
+      t13 <- maximum(t13, v15) over k12
+      B16[i10, i11, k12] = v15
+    O17[i10, i11] = t13",
+    ),
+    (
         "one fold over two loops read as one coordinate",
         "for i in 0..3:
   for a in 0..2:

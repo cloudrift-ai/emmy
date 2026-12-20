@@ -696,7 +696,7 @@ fn placed(read: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     )
 }
 
-/// `stmt`, a reduction over a range, over the range that stands `by` further along its axis.
+/// `stmt`, a reduction over a range, over the range that stands `by` further along its axis, which that range sizes.
 fn moved(stmt: &Arc<Statement>, by: &Expression, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let of = |op, one| Expression::binary(op, one, by.clone());
     let back = |axis: &Arc<Axis>| of(Operation::Subtract, Expression::var(&axis.name));
@@ -710,7 +710,8 @@ fn moved(stmt: &Arc<Statement>, by: &Expression, ctx: &SimplifyCtx) -> Result<Ar
         range: Some((of(Operation::Add, start), of(Operation::Add, end))),
         ..l.clone()
     };
-    simplify_stmt(&Arc::new(Statement::Loop(moved)), ctx)
+    // The range sizes the axis before the body is read under it: an extent the range moved past bounds nothing.
+    simplify_stmt(&Arc::new(Statement::Loop(over(&moved, ctx)?)), ctx)
 }
 
 /// How far past the axis of `l` each place it reads by the axis stands, `None` for one that is no whole multiple of it.
