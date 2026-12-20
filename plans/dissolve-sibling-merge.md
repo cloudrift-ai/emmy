@@ -148,7 +148,7 @@ sibling stores.
 | The coordinate rule (cases 1, 2, 3) | #1600 to #1613, session `split-coordinates` | prototype stack |
 | The order of a fold's updates (case 4) | #1620, #1633, session `fold-updates-one-order` | #1620 on main: the case's pair has one form. #1633 a PR for main: two updates at one depth have one form too (the forms case `two_updates_at_one_depth`) |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
-| The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | branch `feature/fold-loop-holds-stores`, a session of the main plan | a PR for main, ahead of the form change |
+| The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | #1630, branch `feature/fold-loop-holds-stores` | a PR for main, ahead of the form change: the fold's observer is the stores of its loop, binding what the lift binds and the state; a scan is the observer that reads the state. No stored kernel and no corpus case moves |
 | The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | the same session, a second PR | after the one above; #1618 does not cover it |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
