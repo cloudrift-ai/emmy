@@ -477,8 +477,8 @@ def _one_loop_two_readers_that_clash() -> Graph:
     return graph
 
 
-def _stores_of_one_depth_that_clash() -> Graph:
-    """Two buffers, a store over each, and a reader of the first buffer's old cells: three kernels of one depth."""
+def _stores_side_by_side_that_clash() -> Graph:
+    """Two buffers, a store over each, and a reader of the first buffer's old cells: three loops no path joins."""
     graph = _from_x(["store_a", "store_b", "old"])
     for name in ("base_a", "base_b"):
         graph.add_node(_copied("x", name), ["x"], Tensor(name, (8,)), node_id=name)
@@ -488,7 +488,7 @@ def _stores_of_one_depth_that_clash() -> Graph:
 
 
 #: Graphs on which two legal choices exclude each other, so an order has to pick.
-_CONFLICTS = (_chains_that_would_read_each_other, _one_loop_two_readers_that_clash, _stores_of_one_depth_that_clash)
+_CONFLICTS = (_chains_that_would_read_each_other, _one_loop_two_readers_that_clash, _stores_side_by_side_that_clash)
 
 
 def _stored(fused: Graph) -> list[list[str]]:
@@ -514,7 +514,7 @@ for build in cases._CONFLICTS:
 
 
 def test_two_choices_that_exclude_each_other_are_one_choice_under_five_hash_seeds(tmp_path) -> None:
-    """Where two unions are each legal and not both, or the kernels of one depth clash, the order of the graph
+    """Where two unions are each legal and not both, or two loops no path joins clash, the order of the graph
     picks, and no order a hash gives: each such graph fuses into the same kernels in five interpreters with five
     hash seeds. A loop's readers are a set, and read as one the choice followed the seed."""
     import os  # noqa: PLC0415
@@ -536,7 +536,7 @@ def test_two_choices_that_exclude_each_other_are_one_choice_under_five_hash_seed
         "_chains_that_would_read_each_other [['base_a', 'out_a'], ['base_b', 'head_b'], ['out_b']]",
         # The reader of the old cells is met first, since a store over a buffer follows its other readers.
         "_one_loop_two_readers_that_clash [['base'], ['head', 'sum'], ['store']]",
-        "_stores_of_one_depth_that_clash [['base_a', 'base_b'], ['old', 'store_b'], ['store_a']]",
+        "_stores_side_by_side_that_clash [['base_a', 'base_b'], ['old', 'store_b'], ['store_a']]",
     ]
 
 
