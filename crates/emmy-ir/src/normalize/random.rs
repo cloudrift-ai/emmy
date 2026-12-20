@@ -794,6 +794,18 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
     (
+        "a scan stored inside a nested loop after the update beside it, which a total updated twice took apart",
+        "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    m <- maximum(m, x) over k
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      m <- maximum(m, y) over k, j
+      S[i, k, j] = m
+  O[i] = m",
+    ),
+    (
         "a guard implied by the ranges of the coordinates it reads (I6 B18 with the index on j)",
         "for i in 0..2:
   for j in i..2:
