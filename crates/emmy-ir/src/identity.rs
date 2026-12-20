@@ -278,7 +278,7 @@ mod tests {
             .count();
         assert_eq!(loads, 1, "{only}");
         assert_eq!(computed, 2, "{only}"); // the exponential, and twice it
-        assert_eq!(normal(&only), only);
+        assert_eq!(text(&afresh(&only)), only);
     }
 
     #[test]
@@ -1471,7 +1471,7 @@ mod tests {
             let normal_form = normalize_body(&given).unwrap();
             assert_eq!(identity_key(&normal_form, false), canonical);
             let normal_text = text(&normal_form);
-            assert_eq!(normal(&normal_text), normal_text);
+            assert_eq!(text(&afresh(&normal_text)), normal_text);
             keys.insert(canonical);
         }
         assert_eq!(keys.len(), 1);

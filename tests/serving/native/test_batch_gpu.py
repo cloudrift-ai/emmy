@@ -1,8 +1,14 @@
 """Batched decode: several requests a step, one row each, against each request's solo run."""
 
 import asyncio
+import contextlib
+import json
 import shutil
+import socket
+import subprocess
+import time
 
+import httpx
 import numpy as np
 import pytest
 import torch
@@ -213,3 +219,251 @@ def test_a_short_request_beside_a_long_one_reads_its_own_region(pack):
     parted = _parted([solo], [beside[0]])
     print(f"{kind} short beside long: parted by max {parted.max():.2e}")
     assert np.isfinite(parted).all() and parted.max() < LOOSE
+
+
+#: Tokens the server's requests generate: ``ignore_eos`` makes every request run its whole budget.
+BUDGET = 16
+
+
+def _text_pack(root):
+    """Give the pack a tokenizer whose token ``i`` is the word ``ti`` and a chat template that joins the messages, so a
+    request's text is its tokens and the server's output names the tokens it generated."""
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    vocab = json.loads((root / "manifest.json").read_text())["key"]["generation"]["vocab_size"]
+    tokenizer = Tokenizer(models.WordLevel({f"t{i}": i for i in range(vocab)}, unk_token="t0"))
+    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tokenizer.save(str(root / "tokenizer.json"))
+    (root / "chat_template.jinja").write_text("{% for m in messages %}{{ m.content }} {% endfor %}")
+
+
+def _region_bytes(root, tmp_path, prompts):
+    """The request memory's bytes for one region of the whole context and the reserved padding region, which is the
+    least the server starts with, and the bytes a region of each prompt takes, read off the worker."""
+
+    async def scenario(worker):
+        whole = (await worker.job(op="generation_memory"))["free"]
+        regions = []
+        for prompt in prompts:
+            request = await worker.admit(prompt, budget=BUDGET)
+            regions.append(whole - (await worker.job(op="generation_memory"))["free"])
+            await worker.job(op="retire_generation", request=request)
+        return MEMORY - whole, regions
+
+    padding, regions = _run(root, tmp_path, scenario)
+    window = _run_default(root)
+    return window + padding, regions
+
+
+def _run_default(root):
+    """The free bytes of the request memory a worker loads by default: one region of the whole context."""
+
+    async def run():
+        worker = NativeWorker(executable=shutil.which("emmy-runtime-worker"))
+        try:
+            await worker.run_job({"op": "load_generation", "root": str(root)}, wall_timeout_s=120)
+            return (await worker.run_job({"op": "generation_memory"}, wall_timeout_s=120))["free"]
+        finally:
+            await worker.aclose()
+
+    return asyncio.run(run())
+
+
+@contextlib.contextmanager
+def _server(root, log, *flags):
+    """``emmy-server`` over the pack with ``flags``, ready; yields its base URL and process."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    command = [shutil.which("emmy-server"), "--artifact", str(root), "--model", "tiny", "--port", str(port), *flags]
+    with open(log, "a") as stderr, subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=stderr) as server:
+        try:
+            deadline = time.monotonic() + 120
+            while True:
+                assert server.poll() is None, log.read_text()
+                with contextlib.suppress(httpx.TransportError):
+                    if httpx.get(f"http://127.0.0.1:{port}/health").status_code == 200:
+                        break
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+            yield f"http://127.0.0.1:{port}", server
+        finally:
+            server.terminate()
+            server.wait(timeout=60)
+
+
+async def _complete(client, prompt, *, temperature=0.0, budget=BUDGET, read=None):
+    """One streamed completion: its status, its tokens, when it started, when its first token came and when it
+    ended. With ``read`` the client leaves after that many events, cancelling the request."""
+    body = {"model": "tiny", "prompt": " ".join(f"t{t}" for t in prompt), "max_tokens": budget, "ignore_eos": True}
+    body |= {"temperature": temperature, "seed": 7, "stream": True}
+    started, first, text, events = time.monotonic(), None, "", 0
+    async with client.stream("POST", "/v1/completions", json=body) as response:
+        if response.status_code != 200:
+            return response.status_code, None, started, None, time.monotonic()
+        async for line in response.aiter_lines():
+            if not line.startswith("data: ") or line == "data: [DONE]":
+                continue
+            chunk = json.loads(line[6:])
+            if chunk["choices"][0]["text"]:
+                first = first or time.monotonic()
+                text += chunk["choices"][0]["text"]
+            events += 1
+            if read is not None and events >= read:
+                break
+    return 200, [int(word[1:]) for word in text.split()], started, first, time.monotonic()
+
+
+async def _together(base, prompts, *, stagger=0.0, temperatures=None, **options):
+    """Every prompt's completion at once, sent in their order ``stagger`` seconds apart, each at its temperature."""
+    temperatures = temperatures or [0.0] * len(prompts)
+    async with httpx.AsyncClient(base_url=base, timeout=600, limits=httpx.Limits(max_connections=None)) as client:
+
+        async def one(index, prompt):
+            await asyncio.sleep(index * stagger)
+            return await _complete(client, prompt, temperature=temperatures[index], **options)
+
+        return await asyncio.gather(*(one(i, p) for i, p in enumerate(prompts)))
+
+
+def _device_memory(server):
+    """The device memory the server's process holds, in MiB."""
+    query = ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]
+    rows = [line.split(", ") for line in subprocess.check_output(query, text=True).splitlines()]
+    return next(int(used) for pid, used in rows if int(pid) == server.pid)
+
+
+def _prompts(kind, count, seed):
+    """``count`` prompts of mixed lengths that fit the pack's context with the output budget."""
+    rng = np.random.default_rng(seed)
+    lengths = (1, 2, 3, 5, 9, 17, 33, 300, 700, 1500) if kind == "gdn" else (1, 2, 3, 5, 9, 17, 25, 33, 40)
+    return [rng.integers(2, 64, size=lengths[i % len(lengths)]).tolist() for i in range(count)]
+
+
+def _tokens(results):
+    """Each completion's tokens, every one of them answered."""
+    assert all(status == 200 for status, *_ in results), results
+    return [result[1] for result in results]
+
+
+def _report(name, results, started):
+    firsts = [first - start for _, _, start, first, _ in results if first]
+    print(f"{name}: {len(results)} requests in {time.monotonic() - started:.2f} s, "
+          f"first token median {np.median(firsts) * 1e3:.0f} ms")  # fmt: skip
+
+
+def test_server_batches_concurrent_requests(pack):
+    """The server at 8 and 32 requests, prompt lengths mixed, every fifth request sampled at temperature 0.8: at 8
+    with room for three regions, so most requests wait for one; at 32 with the memory the utilization gives. Every
+    request's tokens are its solo run's, served one request at a time; requests cancelled mid-stream free their
+    regions (a server with room for one region at a time still serves the next request), and the server's device
+    memory after a long mixed run is what it held after the first batch."""
+    kind, root, tmp_path = pack
+    _text_pack(root)
+    log = tmp_path / "server.log"
+    prompts = _prompts(kind, 32, 2)
+    temperatures = [0.8 if index % 5 == 4 else 0.0 for index in range(len(prompts))]
+    window, _ = _region_bytes(root, tmp_path, [])
+
+    def agree(results, indices):
+        """Every request's tokens are its solo run's: a sampled one draws from its own seed, step by step."""
+        for got, index in zip(_tokens(results), indices, strict=True):
+            assert got == solo[index], (index, temperatures[index], got, solo[index])
+
+    with gpu_lock():
+        with _server(root, log) as (base, _):
+            solo = [_tokens(asyncio.run(_together(base, [p], temperatures=[t])))[0] for p, t in zip(prompts, temperatures, strict=True)]
+        assert all(len(tokens) == BUDGET for tokens in solo)
+        with _server(root, log, "--max-num-seqs", "8", "--kv-cache-memory-bytes", str(3 * window)) as (base, server):
+            started = time.monotonic()
+            accepted = asyncio.run(_together(base, prompts[:8], temperatures=temperatures[:8]))
+            _report(f"{kind} at 8, room for 3", accepted, started)
+            agree(accepted, range(8))
+            baseline = _device_memory(server)
+            for at in range(0, 32, 8):
+                # Every other request leaves after its first event, the rest run to their end.
+                async def mixed(at=at):
+                    async with httpx.AsyncClient(base_url=base, timeout=600) as client:
+                        return await asyncio.gather(
+                            *(
+                                _complete(client, prompts[i], temperature=temperatures[i], read=1 if i % 2 else None)
+                                for i in range(at, at + 8)
+                            )
+                        )
+
+                results = asyncio.run(mixed())
+                agree([r for i, r in zip(range(at, at + 8), results, strict=True) if i % 2 == 0], range(at, at + 8, 2))
+            assert _device_memory(server) == baseline
+        with _server(root, log, "--max-num-seqs", "32", "--gpu-memory-utilization", "0.5") as (base, _):
+            started = time.monotonic()
+            results = asyncio.run(_together(base, prompts, stagger=0.002, temperatures=temperatures))
+            _report(f"{kind} at 32", results, started)
+            agree(results, range(32))
+        with _server(root, log, "--max-num-seqs", "8", "--kv-cache-memory-bytes", str(window)) as (base, _):
+            # Room for one region at a time: each cancelled request must have freed its region for the next.
+            assert all(status == 200 for status, *_ in asyncio.run(_together(base, prompts[:6], read=1)))
+            agree(asyncio.run(_together(base, prompts[:1])), range(1))
+
+
+def test_server_admits_in_arrival_order(pack):
+    """A short request runs; a long one arrives whose region the memory holds only once the short one retires; then,
+    while the first still runs, a second short one, which would fit beside it. It waits behind the long one: no
+    request is skipped."""
+    kind, root, tmp_path = pack
+    if kind != "gdn":
+        pytest.skip("a short and a long request take regions of two sizes only past the window step")
+    _text_pack(root)
+    rng = np.random.default_rng(3)
+    short, long = rng.integers(2, 64, size=8).tolist(), rng.integers(2, 64, size=4100).tolist()
+    window, (region,) = _region_bytes(root, tmp_path, [short])
+    padding = window - _run_default(root)
+    with (
+        gpu_lock(),
+        _server(root, tmp_path / "server.log", "--max-num-seqs", "4", "--kv-cache-memory-bytes", str(padding + 2 * region)) as (base, _),
+    ):
+
+        async def arrivals():
+            async with httpx.AsyncClient(base_url=base, timeout=600) as client:
+                first = asyncio.create_task(_complete(client, short, budget=4000))
+                await asyncio.sleep(0.2)
+                second = asyncio.create_task(_complete(client, long))
+                await asyncio.sleep(0.2)
+                third = asyncio.create_task(_complete(client, short))
+                return await first, await second, await third
+
+        first, second, third = asyncio.run(arrivals())
+    times = (first[2:], second[2:], third[2:])
+    assert third[2] < first[4], ("the second short request came after the first ended", times)
+    assert second[3] > first[4] and third[3] > second[4], times
+
+
+def test_server_answers_busy_above_its_requests(pack):
+    """With room for one region, a long prompt prefills a token a step and the requests after it wait for its region;
+    every request above ``--max-num-seqs`` is answered busy. The long prompt's first token comes after the busy
+    answers, so no accepted request could have ended and freed its slot before them."""
+    kind, root, tmp_path = pack
+    if kind != "gdn":
+        pytest.skip("only the Gated DeltaNet pack's context holds a prompt that prefills for seconds")
+    _text_pack(root)
+    rng = np.random.default_rng(4)
+    long = rng.integers(2, 64, size=8000).tolist()
+    shorts = [rng.integers(2, 64, size=8).tolist() for _ in range(5)]
+    window, _ = _region_bytes(root, tmp_path, [])
+    with (
+        gpu_lock(),
+        _server(root, tmp_path / "server.log", "--max-num-seqs", "3", "--kv-cache-memory-bytes", str(window)) as (base, _),
+    ):
+
+        async def overload():
+            async with httpx.AsyncClient(base_url=base, timeout=600) as client:
+                accepted = [asyncio.create_task(_complete(client, long))]
+                await asyncio.sleep(0.2)
+                accepted += [asyncio.create_task(_complete(client, p)) for p in shorts[:2]]
+                await asyncio.sleep(0.2)
+                busy = await asyncio.gather(*(_complete(client, p) for p in shorts[2:]))
+                return await asyncio.gather(*accepted), busy
+
+        accepted, busy = asyncio.run(overload())
+    assert [status for status, *_ in busy] == [429] * 3
+    assert accepted[0][3] > max(end for *_, end in busy), "the long prompt's prefill ended before the busy answers"
+    assert all(len(tokens) == BUDGET for tokens in _tokens(accepted))

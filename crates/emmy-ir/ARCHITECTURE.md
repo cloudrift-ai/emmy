@@ -357,7 +357,10 @@ in a loop does every time: building one body took milliseconds once a few hundre
 `memo::clear_all` empties the five memos, and the extension's `clear_memos` does that and purges the wrapper tables of
 what only the memos kept alive. Nothing but time is lost, and only where a body comes back: the test suite calls it
 after every test, since a memo filled to its bound keeps its bodies and their statement wrappers in the worker to the
-end of the session.
+end of the session. Because a normal form is kept under itself, the process that made a form cannot say whether it is
+final: the memo answers without normalizing anything. So every check that a form is final reads it back from its text
+with every memo emptied first, as a process that has normalized nothing: `testing::afresh` in the crate,
+`tests.compiler.helpers.afresh` in the Python tests.
 
 The canonical order decides what the digest leaves open, and the lift of a body into terms reads that order: sibling
 regions are addressed by position in every recorded cut decision, and a product's operand order is its orientation

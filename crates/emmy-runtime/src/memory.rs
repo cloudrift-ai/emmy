@@ -103,6 +103,12 @@ impl RequestMemory {
         &self.layout
     }
 
+    /// Whether a free run holds a region of `positions` positions and `blocks` state blocks.
+    pub fn fits(&self, positions: usize, blocks: usize) -> bool {
+        let bytes = self.layout.region_bytes(positions, blocks).max(ALIGNMENT);
+        self.free.0.iter().any(|&(_, run)| run >= bytes)
+    }
+
     /// Take a region of `positions` positions and `blocks` state blocks from the first free run
     /// that holds it, zeroed.
     pub fn admit(&mut self, positions: usize, blocks: usize) -> Result<Region> {

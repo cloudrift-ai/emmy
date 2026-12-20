@@ -1135,24 +1135,37 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   any operation) is a definition of its own ahead of its reader, and an `Accum` sums a name or a literal. An affine
   region is one node, as a sum is one operation: `canonicalize_expressions` spells every expression in affine form —
   like terms summed, zero terms dropped, the constant last, in the coefficient domain of its field's class (an index
-  folds integer literals alone and keeps a quotient a term, a value folds any literal and a division by a float
-  literal whose reciprocal is exact, a power of two, into the product by it) — and this step joins an affine
-  definition read exactly once, inside an affine reader, into the reader's region, so `x + x`, `2 * x` and `t = 3 * x;
-  s = t + x; o = s - x` are one body, `x / 2.0` and `0.5 * x` another, and `x - x` is `0`. The affine form
-  reassociates a sum, which every reduce schedule does already. It decides no rounding a knob owns: `x / 3.0` stays a
-  division, since whether it becomes a product by a rounded reciprocal is the division knob's choice. A chain of named
-  temps and one tree are one body up to the single-reader guard — a sum two statements read stays a definition — so
-  the readers of the normal form (the tile lift, the kernel passes, the code generators) read one operation per
-  statement; the host renderer spells a nested value as temps of its own. A reader written behind an update of a
-  total the definition read is joined where it reads none of that update: the statement that holds it moves up to the
-  definition with what it depends on, so where the text wrote it decides nothing, and a reader of the updated total
-  keeps the definition. In a Loop IR body the reader may stand in a scope under the definition's: a sum is one region
-  wherever its terms stand. Which scope holds a term follows from
-  the loops around the value, so a sum joined in one scope alone was spelled one way where a loop held two of its
-  terms outside and another way where all stood together, and the rule for what is a subroutine, which reads values
-  as they are spelled, made the one computation two subroutines. The price is one addition a cell where a part of a
-  sum stood outside a loop. A kernel's scopes are its schedule, so in a Kernel IR body (`optimize_body`) a sum joins
-  its reader in its own scope alone.
+  folds integer literals alone and keeps a quotient a term, a value folds any literal and a division by a float literal
+  whose reciprocal is exact, a power of two, into the product by it) — and this step writes an affine definition into
+  the affine reader that reads it, so `x + x`, `2 * x` and `t = 3 * x; s = t + x; o = s - x` are one body, `x / 2.0` and
+  `0.5 * x` another, and `x - x` is `0`. The affine form reassociates a sum, which every reduce schedule does already.
+  It decides no rounding a knob owns: `x / 3.0` stays a division, since whether it becomes a product by a rounded
+  reciprocal is the division knob's choice. The readers of the normal form (the tile lift, the kernel passes, the code
+  generators) read one operation per statement; the host renderer spells a nested value as temps of its own. In a Loop
+  IR body a sum is written into every sum that reads it, however many read it: how many statements read a value depends
+  on how the source was spelled, so no such count reaches the form, and a chain of named temps and one tree are one
+  body. The definition stays for the readers that are no sum, and goes where none is left. Two facts of the computation
+  keep a sum a value for a reader: the two compute at different types, or a statement the reader depends on updates a
+  total the sum read. A reader written behind such an update is joined where it reads none of it: the statement that
+  holds it moves up to the definition with what it depends on, so where the text wrote it decides nothing, and a reader
+  of the updated total keeps the definition. The reader may stand in a scope under the definition's: a sum is one region
+  wherever its terms stand. Which scope holds a term follows from the loops around the value, so a sum joined in one
+  scope alone was spelled one way where a loop held two of its terms outside and another way where all stood together,
+  and the rule for what is a subroutine, which reads values as they are spelled, made the one computation two
+  subroutines. The price is one addition a cell where a part of a sum stood outside a loop and one sum alone reads it.
+  What two sums share is a value again. Once the rounds of the form have settled, `common_parts` makes a value of each
+  part two sums hold: the terms, the constant among them, at the same multiples, where they compute something (an
+  addition, or a product by a literal). A part every term of which is added is also the part of a sum that takes every
+  one of them away, and that sum takes the value away, so no value is a negated sum. The largest parts go first. A sum
+  that holds two parts of one size that share a term reads neither: which of the two it would read is no fact of the
+  computation. A part that is the whole of a sum is read as that sum; any other is a new value, where two sums at least
+  read it. A sum reads a part only where writing the part through again gives the sum back, so the types decide as they
+  do there and the form is final. The step always runs, with no size, cost or count test, and it stands after the rounds
+  since it is the inverse of the writing through. It leaves three things unshared, and each costs an addition or a
+  product where it occurs: a part held at another multiple (`2 * (a + b)` beside `a + b`), a difference beside its
+  opposite (`x - m` beside `m - x`), and the parts of a sum that overlap. A kernel's scopes are its schedule and it
+  states its types, so in a Kernel IR body (`optimize_body`) a sum joins its reader in its own scope alone, and only
+  where exactly one statement reads it; no part becomes a value there, since a new value would state no type.
 - `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
   it, no range where it is the whole axis, and the extent the least end the analysis proves, of the range or of its
   sums, below what the extent states or past it: a body moved to other coordinates (a step of a walk, a value at the
@@ -1216,8 +1229,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   value is read at stays, where the reads beside this one keep it. A step reads a recurrence, and a loop walks its
   range, on the same terms. A masked step and its unmasked twin are one body after this step, so they have one schedule
   space.
-- `flatten_selects` — a select says each thing it tests once. A select that picks another select nothing else reads
-  holds that select's branches, each under its own test; a branch that reads, where it holds, the cell the branch
+- `flatten_selects` — a select says each thing it tests once. A select that picks another select holds that select's
+  branches, each under its own test, whoever else reads the inner one; a branch that reads, where it holds, the cell the branch
   after it reads binds that branch's value (where the test's polyhedron pins the row to `s + 2`, a read of row
   `s + 2` is a read of row `i`); two branches side by side that bind one value, the second under no test, are one, and
   so are two with a third between them that the first keeps a part from.

@@ -1607,9 +1607,6 @@ for t in 0..4:
       u <- add(u, g) over k
     O[i, j] = s";
         let form = normalize_body(&body(given)).unwrap();
-        assert_eq!(
-            text(&normalize_body(&body(&text(&form))).unwrap()),
-            text(&form)
-        );
+        assert_eq!(text(&afresh(&text(&form))), text(&form));
     }
 }

@@ -2101,7 +2101,7 @@ for r in 0..4:
                 "for a0 in 0..2:\n  for a2 in 0..4:\n    in0 = load A[a2]\n    in1 = load B[a2, a0]\n    f32 v0 = {spelling}\n    acc0 <- add(acc0, v0) over a2\n  O[a0] = acc0"
             ));
             let once = normalize_uncached(&given).unwrap();
-            assert_eq!(normalize_uncached(&once).unwrap(), once, "{}", text(&once));
+            assert_eq!(afresh(&text(&once)), once, "{}", text(&once));
         }
     }
 

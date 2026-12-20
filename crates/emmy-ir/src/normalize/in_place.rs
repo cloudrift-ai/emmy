@@ -421,7 +421,7 @@ impl Back<'_> {
 #[cfg(test)]
 mod tests {
     use crate::normalize::testing::*;
-    use crate::normalize::{normalize_body, steps_written_out, written_out};
+    use crate::normalize::{normalize_body, steps_written_out};
 
     /// A state over four cells, each step a sum over the state before. The step computes the sum once for its four
     /// cells, and the output reads the same sum of every step.
@@ -454,7 +454,7 @@ for c in 0..3:
         assert_eq!(spelled.matches(") recur s_").count(), 1, "{spelled}");
         assert_eq!(spelled.matches("acc0 <- ").count(), 1, "{spelled}");
         // The form is final, from the kernel written out and from the one the cut reads.
-        let again = normalize_body(&written_out(&normal).unwrap()).unwrap();
+        let again = written_out_afresh(&text(&normal));
         assert!(again == normal, "{spelled}\n{}", text(&again));
         let closed = steps_written_out(&normal).unwrap();
         assert!(!text(&closed).contains(") recur s_"), "{}", text(&closed));

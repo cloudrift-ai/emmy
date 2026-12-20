@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use super::normalize_body;
-use super::testing::{body, text};
+use super::testing::{afresh, body, text};
 use crate::Name;
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
@@ -766,7 +766,7 @@ fn checked(given: &str) -> String {
             told()
         );
     }
-    let again = super::normalize_uncached(&body(&text(&normal))).unwrap();
+    let again = afresh(&text(&normal));
     assert!(
         again == normal || read_while_running(&body(given)),
         "{}\nagain:\n{}",
@@ -981,6 +981,41 @@ for i30 in 0..1:
     O[i, j] = v
     P[i, j] = w
     Q[i, j] = u",
+    ),
+    (
+        "a byte sum a statement of its own that float sums read",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    u8 s = x + y
+    u8 d = x - y
+    f32 v = 0.5 - s
+    f32 w = 0.5 - d
+    f32 u = 1.5 - s + d
+    t = x - y
+    f32 r = 0.25 - t
+    f32 q = 2.0 * t + 0.5
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = r
+    S[i, j] = q",
+    ),
+    (
+        "two float sums that share a byte part",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 v = 0.5 - x + y
+    f32 w = 1.5 - x + y
+    f32 u = 0.5 + x + y
+    f32 z = 2.5 + x + y
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = z",
     ),
     (
         "a sum of a total read between two updates, beside a reader of the second",

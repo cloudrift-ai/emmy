@@ -291,10 +291,7 @@ for a in 0..2:
             text(&normalize_body(&body(&walks(false))).unwrap())
         );
         // The order is the form's own: read again, the kernel is the kernel it was.
-        assert_eq!(
-            text(&one),
-            text(&normalize_body(&body(&text(&one))).unwrap())
-        );
+        assert_eq!(text(&one), text(&afresh(&text(&one))));
     }
 
     /// A recurrence that reads itself at other cells than its own: each row of a triangle is the rows above it
