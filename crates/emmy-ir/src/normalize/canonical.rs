@@ -452,7 +452,14 @@ pub(crate) fn value_canonical(
                 let narrow = |term: &Expression| {
                     type_under(term, types).is_some_and(|own| own.is_whole() && own != sum)
                 };
-                spelled_sum(form, rank, Some((&narrow, sum)))
+                spelled_sum(
+                    form,
+                    rank,
+                    Some(SumType {
+                        dtype: sum,
+                        narrow: &narrow,
+                    }),
+                )
             }
             None => affine_sum(form, rank),
         };
@@ -889,14 +896,22 @@ pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression 
     spelled_sum(form, rank, None)
 }
 
-/// [`affine_sum`] of a sum computed at a type the body says, where `narrow` says which terms compute at a type of their
-/// own: whole numbers of another type than the sum. With no such word, every term of a sum a float literal feeds may.
+/// The type a sum computes at, as the body says it, and which of its terms compute at a type of their own: whole
+/// numbers of another type than the sum.
+#[derive(Clone, Copy)]
+struct SumType<'a> {
+    dtype: DType,
+    narrow: &'a dyn Fn(&Expression) -> bool,
+}
+
+/// [`affine_sum`] of a sum computed at the type `typed` says. With no such word, every term of a sum a float literal
+/// feeds may compute at a type of its own.
 fn spelled_sum(
     form: AffineTerms,
     rank: &dyn Fn(&Name) -> Key,
-    typed: Option<(&dyn Fn(&Expression) -> bool, DType)>,
+    typed: Option<SumType>,
 ) -> Expression {
-    let narrow = typed.map(|(narrow, _)| narrow);
+    let narrow = typed.map(|sum| sum.narrow);
     let AffineTerms {
         terms,
         offset,
@@ -929,8 +944,8 @@ fn spelled_sum(
     // In an integer sum, a whole number of another type, added more than once beside other terms, is added that many
     // times: an integer literal gives a product no type, so `2 * x` of a byte inside a sum of a wider type would wrap
     // at the byte's width. A product that is the whole sum is its outermost operation, which computes at the sum's.
-    if let Some((narrow, sum)) = typed
-        && sum.is_whole()
+    if let Some(SumType { dtype, narrow }) = typed
+        && dtype.is_whole()
         && (merged.len() > 1 || offset != 0.0)
         && merged.iter().any(|(c, term)| c.abs() > 1.0 && narrow(term))
     {
