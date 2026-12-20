@@ -5,8 +5,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls;
-use super::{assign, canonicalize_expressions, substituted, with_bodies};
+use super::definitions::fresh;
+use super::{assign, canonicalize_expressions, simplify_body, substituted, with_bodies};
+use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_ssa};
+use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, affine_form};
 use crate::field::AxisRef;
 use crate::numbering::{Chains, Key, descriptor, digest, role};
@@ -171,6 +174,132 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
         }
         Some(out)
     })
+}
+
+// --- one loop per sum --------------------------------------------------------------------------------------
+
+/// `body` with one loop over what a sum reads as one coordinate: a sum of sums that reads a buffer at `4 * a + b`, with
+/// `b` over four cells, is the sum over `c`, where `a` is `c / 4` and `b` is `c % 4`, and so is one fold over both
+/// loops. A value of `a` alone between the two loops keeps them, and so does a body that reads `c` only by its digits.
+pub(crate) fn one_loop_per_sum(body: &Body) -> Result<Body> {
+    let mut taken = body.axis_names().clone();
+    body.try_map_stmts(&mut |stmt| {
+        Ok(Some(match one_loop(stmt, &mut taken)? {
+            Some(one) => one,
+            None => stmt.clone(),
+        }))
+    })
+}
+
+/// The loop nest `stmt` as one loop, where it is a sum of sums over a coordinate it reads whole.
+fn one_loop(stmt: &Arc<Statement>, taken: &mut HashSet<Name>) -> Result<Option<Arc<Statement>>> {
+    let Statement::Loop(outer) = &**stmt else {
+        return Ok(None);
+    };
+    let [inner, sums @ ..] = outer.body.stmts() else {
+        return Ok(None);
+    };
+    let Statement::Loop(inner) = &**inner else {
+        return Ok(None);
+    };
+    // A fold over both loops stands in the inner one alone, which does not seed it.
+    let over_both = !inner.seed && sums.is_empty();
+    let cells = |l: &Loop, folds: bool| {
+        (l.axis.extent.as_static()).filter(|_| folds && l.range.is_none() && l.step.is_none())
+    };
+    let (Some(rows), Some(count)) = (
+        cells(outer, outer.is_reduce() || over_both),
+        cells(inner, inner.is_reduce()),
+    ) else {
+        return Ok(None);
+    };
+    let (both, one) = ([outer.axis.name, inner.axis.name], [inner.axis.name]);
+    // What the outer loop folds is what the inner one folded, by the same operation and at the same type.
+    let mut folds: HashMap<Name, &Accum> = HashMap::new();
+    for sum in sums {
+        match &**sum {
+            Statement::Accum(sum) if sum.axes[..] == [outer.axis.name] => {
+                match sum.value.as_var() {
+                    Some(value) if folds.insert(*value, sum).is_none() => {}
+                    _ => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        }
+    }
+    let cell = fresh(&Name::from("_cell"), taken);
+    let digit = |op| Expression::binary(op, Expression::var(&cell), Expression::int(count));
+    let at = HashMap::from([
+        (outer.axis.name, digit(Operation::Divide)),
+        (inner.axis.name, digit(Operation::Remainder)),
+    ]);
+    let mut held = Vec::new();
+    for given in inner.body.stmts() {
+        let member = Statement::substitute(given, &at);
+        held.push(match (&**given, &*member) {
+            // One fold over both loops, which the inner loop does not seed.
+            (Statement::Accum(given), Statement::Accum(fold))
+                if given.axes[..] == both && over_both =>
+            {
+                Arc::new(Statement::Accum(Accum {
+                    axes: [cell].into(),
+                    ..fold.clone()
+                }))
+            }
+            (Statement::Accum(given), Statement::Accum(fold))
+                if given.axes[..] == one && inner.seed =>
+            {
+                match folds.remove(&fold.name) {
+                    Some(sum) if sum.op == fold.op && sum.dtype == fold.dtype => {
+                        Arc::new(Statement::Accum(Accum {
+                            value: fold.value.clone(),
+                            axes: [cell].into(),
+                            ..sum.clone()
+                        }))
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            (Statement::Accum(_), _) => return Ok(None),
+            _ => member,
+        });
+    }
+    if !folds.is_empty() {
+        return Ok(None);
+    }
+    let axis = Axis::new(&cell, Dim::static_(rows * count), None);
+    let joined = simplify_body(&loop_over(axis, Body::new(held), outer))?;
+    let whole = joined
+        .iter_stmts()
+        .iter()
+        .any(|stmt| reads_whole(stmt, cell));
+    Ok(whole.then(|| joined.stmts()[0].clone()))
+}
+
+/// Whether some expression of `stmt` reads `cell` as it is, not by a quotient or a remainder alone.
+fn reads_whole(stmt: &Arc<Statement>, cell: Name) -> bool {
+    fn whole(e: &Expression, cell: Name) -> bool {
+        match e.operation() {
+            Some((op, [held, _]))
+                if held.as_var() == Some(&cell)
+                    && (op.is_division() || op == Operation::Remainder) =>
+            {
+                false
+            }
+            _ if e.as_var() == Some(&cell) => true,
+            _ => {
+                let mut found = false;
+                (**e).each_child(&mut |child| found |= whole(child, cell));
+                found
+            }
+        }
+    }
+    let mut found = false;
+    Statement::map_expressions(stmt, &mut |e| {
+        found |= whole(e, cell);
+        e.clone()
+    });
+    found
 }
 
 // --- the free-axis order ----------------------------------------------------------------------------------
@@ -575,5 +704,36 @@ for j in 0..4:
             text(&crate::normalize::written_out(&body(&first)).unwrap()),
             first
         );
+    }
+
+    /// A sum of sums read only at `4 * a + b`, and one fold over both loops, are the sum over one loop; so is a maximum
+    /// of maxima. A value of `a` alone between the loops keeps two, and so does a read of the two apart.
+    #[test]
+    fn a_sum_of_sums_read_as_one_coordinate_is_one_loop() {
+        let normal = |given: &str| text(&normalize_body(&body(given)).unwrap());
+        let nest = |inner: &str, read: &str, between: &str, fold: &str| {
+            normal(&format!(
+                "for i in 0..3:\n  for a in 0..2:\n{between}    for b in 0..4{inner}:\n      f32 x = load X[{read}]\n{fold}  O[i] = t"
+            ))
+        };
+        let one = |op: &str| {
+            normal(&format!(
+                "for i in 0..3:\n  for c in 0..8:\n    f32 x = load X[i, c]\n    t <- {op}(t, x) over c\n  O[i] = t"
+            ))
+        };
+        let sums = |op: &str| format!("      s <- {op}(s, x) over b\n    t <- {op}(t, s) over a\n");
+        assert_eq!(nest("", "i, 4 * a + b", "", &sums("add")), one("add"));
+        assert_eq!(
+            nest("", "i, 4 * a + b", "", &sums("maximum")),
+            one("maximum")
+        );
+        let both = "      t <- add(t, x) over a, b\n";
+        assert_eq!(nest(" seed=false", "i, 4 * a + b", "", both), one("add"));
+        let weighed =
+            "      f32 y = x * w\n      s <- add(s, y) over b\n    t <- add(t, s) over a\n";
+        let kept = nest("", "i, 4 * a + b", "    f32 w = load W[a]\n", weighed);
+        assert!(kept.contains("in 0..4:"), "{kept}");
+        let apart = nest("", "i, a, b", "", &sums("add"));
+        assert!(apart.contains("in 0..4:"), "{apart}");
     }
 }
