@@ -82,13 +82,10 @@ def test_equal_independent_sweeps_form_one_contraction() -> None:
     assert formed.output_specs[0].write.index == formed.output_specs[1].write.index
 
 
-def test_rectangular_and_flat_sweeps_form_one_contraction() -> None:
-    formed = reformed(_siblings(rectangular=True), {})
-    contractions = [site.node for site in formed.sites if site.node.as_contraction() is not None]
-    assert len(contractions) == 1 and len(contractions[0].bilinear_channels()) == 2
-    assert tuple(axis.extent.as_static() for axis in formed.place.free) == (1, 8)
-    assert all(not spec.sweep for spec in formed.output_specs)
-    assert len(next(spec.write.index for spec in formed.output_specs if spec.write.output == "out1")) == 3
+def test_rectangular_and_flat_sweeps_stay_apart() -> None:
+    """Flattened onto the loop of 8, the sweep over 2 by 4 is read as its quotient and remainder: digits, which the
+    merge of sibling nests matches to no whole loop."""
+    _kept_apart(_siblings(rectangular=True))
 
 
 @pytest.mark.parametrize("rectangular", [False, True], ids=["flat", "rectangular"])
@@ -176,31 +173,9 @@ def _transposed_siblings(*, incompatible=False, repeated=False, batched=False) -
 
 
 @pytest.mark.parametrize("batched", [False, True], ids=["one_shared_axis", "two_shared_axes"])
-def test_transposed_sweeps_preserve_shared_rows_and_output_order(batched) -> None:
-    tile = _transposed_siblings(batched=batched)
-    formed = reformed(tile, {})
-    contractions = [site.node for site in formed.sites if site.node.as_contraction() is not None]
-    assert len(contractions) == 1 and len(contractions[0].bilinear_channels()) == 2
-    inputs = {
-        name: np.arange(np.prod([dim.as_static() for dim in tensor.shape]), dtype=np.float32).reshape(
-            tuple(dim.as_static() for dim in tensor.shape)
-        )
-        / 10
-        for name, tensor in tile.inputs.items()
-    }
-    expected = {
-        "out0": np.tensordot(inputs["x"], inputs["w0"], axes=([-1], [0])).transpose((2, 0, 1) if batched else (1, 0)),
-        "out1": np.tensordot(inputs["x"], inputs["w1"], axes=([-1], [0])).transpose((2, 1, 0, 3) if batched else (1, 0, 2)),
-    }
-    for piece in (tile, formed):
-        loop = LoopOp(body=piece.loop_body, inputs=piece.inputs, outputs=piece.outputs)
-        actual = loop.forward(*(inputs[name] for name in piece.inputs))
-        for name, value in zip(piece.outputs, actual, strict=True):
-            np.testing.assert_allclose(value, expected[name], rtol=1e-6, atol=1e-6)
-    assert {spec.write.output: len(spec.write.index) for spec in formed.output_specs} == {
-        "out0": 3 if batched else 2,
-        "out1": 4 if batched else 3,
-    }
+def test_transposed_sweeps_of_other_shapes_stay_apart(batched) -> None:
+    """The rows are shared, but the axes left would be digits of the other sweep's loop."""
+    _kept_apart(_transposed_siblings(batched=batched))
 
 
 def test_incompatible_row_mapping_keeps_separate_sweeps() -> None:

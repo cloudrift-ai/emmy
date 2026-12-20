@@ -774,8 +774,10 @@ def test_factored_linear_runs_from_a_plan_on_checkpoint_leaves_alone():
 
 
 def _trellis_linear_graph(m: int = 16, tensors=None, cb: int = 0):
-    """The streamed computed-B linear: ``x @ decode(trellis)ᵀ``, its two spelling boundaries kept
-    observable so index-map fusion cannot replace the computed-B contraction with a planar one."""
+    """The streamed computed-B linear: ``x @ decode(trellis)ᵀ``, its left spelling boundary kept
+    observable so index-map fusion cannot replace the computed-B contraction with a planar one. The
+    core reduce is not: stored beside ``y``, its loop reads the row by its digits, so it stands apart
+    from ``y``'s row, and the head fold it holds can no longer be split."""
     from emmy.compiler.graph import Graph, Tensor
     from emmy.compiler.ir.base import InputOp
     from emmy.compiler.ir.frontend.ir import LinearOp
@@ -788,7 +790,7 @@ def _trellis_linear_graph(m: int = 16, tensors=None, cb: int = 0):
     graph.inputs, graph.outputs = ["x", "w"], ["y"]
     shape = (8, 8, 32) if tensors is None else tuple(tensors["layer.trellis"].shape)
     spell_trellis_inputs(graph, {"w": (cb, shape)})
-    graph.outputs.extend(["y_left_flat", "y_core_reduce"])
+    graph.outputs.append("y_left_flat")
     return graph
 
 

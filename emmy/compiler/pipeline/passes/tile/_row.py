@@ -18,10 +18,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from functools import lru_cache
-from math import prod
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, Var, affine_form
+from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
@@ -372,9 +371,7 @@ def _align_owned_sweeps(piece: TileOp) -> TileOp:
     if len(anchor) == 1 and all(len(sweep) == 1 for sweep in sweeps):
         if any(sweep[0].extent != anchor[0].extent or form(sweep[0].window) != form(anchor[0].window) for sweep in sweeps):
             return piece
-    elif any(axis.window is not None or not axis.extent.is_static for axis in axes) or any(
-        prod(axis.extent.as_static() for axis in sweep) != prod(axis.extent.as_static() for axis in anchor) for sweep in sweeps
-    ):
+    elif any(axis.window is not None or not axis.extent.is_static for axis in axes):
         return piece
     for (region, _, stores), sweep in zip(regions, sweeps, strict=True):
         owned = {axis.name for axis in sweep}
@@ -402,23 +399,13 @@ def _align_owned_sweeps(piece: TileOp) -> TileOp:
             return piece
 
     def sigma(sweep: tuple[Axis, ...], mapping: dict[str, Var]) -> Sigma | None:
+        # The axes left pair one to one: a sweep read as the quotient and remainder of another is a digit of it, and
+        # the merge of sibling nests matches no digit to a whole loop, so a flattened alignment would be parted again.
         remaining = tuple(axis for axis in sweep if axis.name not in mapping)
         available = tuple(axis for axis in anchor if axis.name not in {expression.name for expression in mapping.values()})
-        if prod(axis.extent.as_static() for axis in remaining) != prod(axis.extent.as_static() for axis in available):
+        if [axis.extent for axis in remaining] != [axis.extent for axis in available]:
             return None
-        flat = Var(available[0].name) if available else Literal(0, "int")
-        for axis in available[1:]:
-            flat = flat * Literal(axis.extent.as_static(), "int") + Var(axis.name)
-        substitution: dict[str, Expression] = dict(mapping)
-        for i, axis in enumerate(remaining):
-            stride = prod(follower.extent.as_static() for follower in remaining[i + 1 :])
-            expression = flat
-            if stride > 1:
-                expression = BinaryExpression("/", expression, Literal(stride, "int"))
-            if i:
-                expression = BinaryExpression("%", expression, Literal(axis.extent.as_static(), "int"))
-            substitution[axis.name] = expression
-        return Sigma(substitution)
+        return Sigma({**mapping, **{axis.name: Var(other.name) for axis, other in zip(remaining, available, strict=True)}})
 
     def loads(region: Fold) -> tuple[Load, ...]:
         return tuple(
