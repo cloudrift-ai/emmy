@@ -1084,6 +1084,40 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
   the sweep and its kept buffers stay in global memory, where main keeps them in shared memory. The bf16 toy takes
   33.3 µs against 36.4 µs, on mma tiles. PR 14 item 3.
 
+## PR 13b: where program 7's recurrence kernel spends its time
+
+In progress on `feature/tile-in-recurrence-kernel-b`. Measured first, before any code. Nsight Compute ran on the
+kernel `k_ea892526d046` (golden program 7, arm B). Each stretch of its SASS between two block barriers was matched to
+the profiler's timeline of instructions executed, and named by its loops in the Kernel IR. Shares of the scalar arm,
+871 µs:
+
+| stretch | share | µs | runs on |
+| --- | --- | --- | --- |
+| decay sum, 64 steps | 1.0% | 9 | the whole block |
+| K·Kᵀ·decay, 64×64 over 128, padded from 16×16 (the solve's seed; no tile site) | 9.5% | 83 | 64 threads |
+| the solve, 63 steps | 31.0% | 270 | 64 threads, one row each |
+| `map.5`, 16×16 over 128 (the bf16 tile site) | 2.4% | 21 | 16 threads |
+| `map.7`, the tf32 site | 0.4% | 3 | 16 threads |
+| `map.8`, v_new = k·S, 16×128 by 128×128 | 12.7% | 111 | 16 threads of one warp |
+| `map.9`, the output q·S and the chunk's own part | 29.6% | 258 | 16 threads of one warp |
+| norm, FP4 quantization, `map.15` the state update | 13.4% | 117 | mixed |
+
+- On a bf16 mma tile, `map.5` takes 2 µs. The two paired products are 24 µs together: `map.7`'s tile buys at most 3.
+- The products against the state run on 16 threads: the sweep is the 16 tokens. Each output column is spelled as
+  two axes (`a24 + 16·a25`, the FP4 quantization's groups of 16), so the state's side owns two axes of the sweep and
+  is offered no tile.
+- The solve keeps each thread's 64-cell row in global memory, in two slots. It copies the whole row each step, with
+  rows 64 floats apart: L1-bound. 48 of its 63 steps compute the padding the model's own code adds.
+- No row offers the solve's state in shared memory. The buffers index the head as `3·a0 + a1`, which
+  `own_shared_shapes` does not read as the block's own cells. And the 18 buffers together (123 KB) exceed the card's
+  99 KB, where the offer takes all or none. No seam cuts the solve out.
+- The two-dimensional thread WORKs the kernel offers are slower: `t16x8` 966 µs, `t16x16` 1,075, `t32x8` 1,559.
+
+**Done.**
+- A kept piece lifted from its stored Loop IR no longer gets a second port for a kept buffer it holds under its own
+  name. The lift pass passes the node's names to `state_ports`, as the cut does. The corpus case
+  `scan/recurrence-mma-tile-over-the-sweep` is added; its offer check failed before the fix.
+
 ## PR 14: everything put off
 
 1. Move the versions still to move: the featurizer, the dataset, the plan format.
