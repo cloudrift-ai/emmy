@@ -23,7 +23,8 @@ own work in its own PRs.
      replaced by the value.
    - A buffer both nests read. The indices of the two loads give the map, and nothing is inlined. So `P[i, j]` and
      `Q[j, i]`, both reading `X[i, j]`, share their loops with one load of `X`.
-   - Extents alone. A loop pairs with the first free loop of equal extent, in the order of the stored index.
+   - Extents alone. A loop pairs with a free loop of equal extent whatever the depth either stands at; the order of the
+     stored index only breaks a tie between loops of one extent. Shared loops stand outermost.
 
    Which map is taken where several align is a heuristic, and a session may replace it. The user: "any heuristic is
    fine as long as it fulfills our design requirements." Those are: one final form however the body was written, every
@@ -75,6 +76,35 @@ Found by reading main; a session verifies before relying on it.
 So today one piece inlines and the other pairs loops, each with its own reading of a body's nests, of the data between
 them and of what is legal. The decision is one core that takes two nests and an optional buffer, finds the map, and
 merges; the merge of sibling nests as it stands is not kept beside it.
+
+## What the parked stack lost, and the rule that keeps it
+
+An agent sorted the 134 stored kernels that share fewer loops on #1614 than on main. Two facts explain all of them, and
+both follow from decisions above.
+
+- **74 kernels: a loop of equal extent stands at another depth.** In one nest the loop is inside a loop the other nest
+  has no partner for. Main moves the shared loop outward past it; #1614 kept the order of the nest's stored index, so it
+  shared a loop only when every loop outside it was shared too. The rule, from maximal fusion (case 6 is the same
+  move): the loops of a nest that carries nothing between its rounds are a set, not a sequence. Loops pair by extent
+  whatever their depth, and the shared loops stand outermost. The order of the stored index only breaks a tie between
+  loops of one extent.
+
+  ```
+  for i in 0..4:                 for a0 in 0..8:
+    for j in 0..8:                 for a1 in 0..3:
+      A[i, j] = X[i, j]              B[a0 + 8 * a1] = Y[a0 + 8 * a1]
+  for k in 0..8:                   for a2 in 0..4:
+    for l in 0..3:                   A[a2, a0] = X[a2, a0]
+      B[k + 8 * l] = Y[k + 8 * l]
+  ```
+
+- **60 kernels: a loop must be cut into digits to meet the other nest's loop.** A loop of 2560 read as `a / 8` and
+  `a % 8` beside a loop of 320. Main finds the cut only through an input both nests load. The coordinate rule cuts the
+  loop from its own reads, with no other nest in view, and the digits then pair by extent. Checked by cutting the loops
+  by hand, not with the split stack: 51 of 63 then equal main's form, 9 share as much or more, and 3 need the first
+  rule as well.
+
+No kernel of the 134 turned on a fold's loop, a reader of a step, a tie broken by content, or a buffer both nests read.
 
 ## Open: what the one path must still answer
 
@@ -140,5 +170,5 @@ that starts to pass fails the run until its mark is taken off. A mark is never a
 - Every kernel whose form changes is re-keyed, and its measurements stop counting until a card measures it again. The
   last PR of `subroutine-form.md` owns that restamp and record.
 - After the coordinate rule, 181 stored kernels fold over more than one loop, which the Tile lift does not read yet.
-- On the parked stack, 134 of 596 stored kernels shared fewer loops than on main. That stack paired loops by extent
-  alone and dropped the map a buffer both nests read gives. The one path must not lose them: maximal fusion is the rule.
+- On the parked stack, 134 of 596 stored kernels shared fewer loops than on main. The one path must not lose them;
+  "What the parked stack lost" below says what each needs.
