@@ -191,7 +191,7 @@ mod tests {
         Z[r] = m2
             ",
         );
-        assert_eq!(accums, 1, "{listing}");
+        assert_eq!(accums, 2, "{listing}");
     }
 
     /// The total that is read while it runs is the one that stays, wherever it stands.
